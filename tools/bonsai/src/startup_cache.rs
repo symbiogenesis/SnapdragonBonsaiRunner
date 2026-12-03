@@ -605,9 +605,15 @@ fn embedded_inputs_with_digests(
                         return Err("Reparse-point embedded inputs are unsupported.".into());
                     }
                 }
-            }
-            files.insert(input.clone());
-            if *name == "include" {
+                if *name == "include" {
+                    files.insert(input.clone());
+                    if !parsed.contains(&input) {
+                        pending.insert(input);
+                    }
+                } else {
+                    files.insert(input);
+                }
+            } else if *name == "include" && !parsed.contains(&input) {
                 pending.insert(input);
             }
         }

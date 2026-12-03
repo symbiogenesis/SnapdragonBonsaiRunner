@@ -119,7 +119,6 @@ pub(crate) fn inspect(image: &Image) -> Result<Table> {
         u64::from(u32_at(&image.data, header + 36)?),
         names * 2,
     )?;
-    let mut previous: Option<String> = None;
     for index in 0..names {
         let name = text(
             image,
@@ -127,10 +126,13 @@ pub(crate) fn inspect(image: &Image) -> Result<Table> {
             TEXT_LIMIT + 1,
             &mut total_text,
         )?;
-        if previous.as_ref().is_some_and(|previous| previous >= &name) {
+        if result
+            .names
+            .last_key_value()
+            .is_some_and(|(previous, _)| previous >= &name)
+        {
             return Err("PE export names must be distinct and sorted".into());
         }
-        previous = Some(name.clone());
         let slot = u32::from(u16_at(&image.data, indices + index * 2)?);
         if usize::try_from(slot).map_err(|error| error.to_string())? >= functions {
             return Err("PE named export ordinal index exceeds its table".into());

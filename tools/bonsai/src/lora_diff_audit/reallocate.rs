@@ -189,80 +189,90 @@ fn evaluate_site_sensitivity(
         ));
     }
 
-    let raw_reasoning_present = entry.teacher_reasoning_logits.is_some()
-        || entry.base_reasoning_logits.is_some()
-        || entry.recovered_reasoning_logits.is_some();
-    let reasoning_kl_gap = if raw_reasoning_present {
-        let teacher = entry.teacher_reasoning_logits.as_ref().ok_or_else(|| {
-            format!(
+    let reasoning_kl_gap = match (
+        &entry.teacher_reasoning_logits,
+        &entry.base_reasoning_logits,
+        &entry.recovered_reasoning_logits,
+    ) {
+        (Some(teacher), Some(base), Some(recovered)) => {
+            let (_, _, gap) = per_site_fisher_weighted_kl_metrics(teacher, base, recovered)?;
+            gap
+        }
+        (None, None, None) => {
+            let gap = entry.reasoning_kl_gap.ok_or_else(|| {
+                format!(
+                    "Site '{}' requires reasoningKlGap or raw reasoning logits tuple.",
+                    entry.target
+                )
+            })?;
+            if !gap.is_finite() {
+                return Err(format!(
+                    "Site '{}' reasoningKlGap must be finite.",
+                    entry.target
+                ));
+            }
+            gap
+        }
+        (None, _, _) => {
+            return Err(format!(
                 "Site '{}' requires teacherReasoningLogits when raw reasoning logits are supplied.",
                 entry.target
-            )
-        })?;
-        let base = entry.base_reasoning_logits.as_ref().ok_or_else(|| {
-            format!(
+            ));
+        }
+        (_, None, _) => {
+            return Err(format!(
                 "Site '{}' requires baseReasoningLogits when raw reasoning logits are supplied.",
                 entry.target
-            )
-        })?;
-        let recovered = entry.recovered_reasoning_logits.as_ref().ok_or_else(|| {
-            format!(
+            ));
+        }
+        (_, _, None) => {
+            return Err(format!(
                 "Site '{}' requires recoveredReasoningLogits when raw reasoning logits are supplied.",
                 entry.target
-            )
-        })?;
-        let (_, _, gap) = per_site_fisher_weighted_kl_metrics(teacher, base, recovered)?;
-        gap
-    } else {
-        let gap = entry.reasoning_kl_gap.ok_or_else(|| {
-            format!(
-                "Site '{}' requires reasoningKlGap or raw reasoning logits tuple.",
-                entry.target
-            )
-        })?;
-        if !gap.is_finite() {
-            return Err(format!(
-                "Site '{}' reasoningKlGap must be finite.",
-                entry.target
             ));
         }
-        gap
     };
 
-    let raw_off_present = entry.teacher_thinking_off_logits.is_some()
-        || entry.base_thinking_off_logits.is_some()
-        || entry.recovered_thinking_off_logits.is_some();
-    let thinking_off_penalty = if raw_off_present {
-        let teacher = entry.teacher_thinking_off_logits.as_ref().ok_or_else(|| {
-            format!(
-                "Site '{}' requires teacherThinkingOffLogits when raw Thinking-OFF logits are supplied.",
-                entry.target
-            )
-        })?;
-        let base = entry.base_thinking_off_logits.as_ref().ok_or_else(|| {
-            format!(
-                "Site '{}' requires baseThinkingOffLogits when raw Thinking-OFF logits are supplied.",
-                entry.target
-            )
-        })?;
-        let recovered = entry.recovered_thinking_off_logits.as_ref().ok_or_else(|| {
-            format!(
-                "Site '{}' requires recoveredThinkingOffLogits when raw Thinking-OFF logits are supplied.",
-                entry.target
-            )
-        })?;
-        let (_, _, gap_off) = per_site_fisher_weighted_kl_metrics(teacher, base, recovered)?;
-        (-gap_off).max(0.0)
-    } else if let Some(penalty) = entry.thinking_off_kl_penalty {
-        if !penalty.is_finite() || penalty < 0.0 {
+    let thinking_off_penalty = match (
+        &entry.teacher_thinking_off_logits,
+        &entry.base_thinking_off_logits,
+        &entry.recovered_thinking_off_logits,
+    ) {
+        (Some(teacher), Some(base), Some(recovered)) => {
+            let (_, _, gap_off) = per_site_fisher_weighted_kl_metrics(teacher, base, recovered)?;
+            (-gap_off).max(0.0)
+        }
+        (None, None, None) => {
+            if let Some(penalty) = entry.thinking_off_kl_penalty {
+                if !penalty.is_finite() || penalty < 0.0 {
+                    return Err(format!(
+                        "Site '{}' thinkingOffKlPenalty must be finite and non-negative.",
+                        entry.target
+                    ));
+                }
+                penalty
+            } else {
+                0.0
+            }
+        }
+        (None, _, _) => {
             return Err(format!(
-                "Site '{}' thinkingOffKlPenalty must be finite and non-negative.",
+                "Site '{}' requires teacherThinkingOffLogits when raw Thinking-OFF logits are supplied.",
                 entry.target
             ));
         }
-        penalty
-    } else {
-        0.0
+        (_, None, _) => {
+            return Err(format!(
+                "Site '{}' requires baseThinkingOffLogits when raw Thinking-OFF logits are supplied.",
+                entry.target
+            ));
+        }
+        (_, _, None) => {
+            return Err(format!(
+                "Site '{}' requires recoveredThinkingOffLogits when raw Thinking-OFF logits are supplied.",
+                entry.target
+            ));
+        }
     };
 
     let weighted_utility = fisher_weight * reasoning_kl_gap - penalty_weight * thinking_off_penalty;

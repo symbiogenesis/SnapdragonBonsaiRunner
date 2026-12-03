@@ -332,11 +332,16 @@ fn normalize_aliases(aliases: Aliases) -> Result<Aliases> {
     }
     let mut result = Aliases::new();
     for (name, hosts) in aliases {
-        let key = name.to_ascii_lowercase();
-        if result.get(&key).is_some_and(|previous| previous != &hosts) {
-            return Err("Ambiguous API-set contract casing".into());
+        match result.entry(name.to_ascii_lowercase()) {
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                if entry.get() != &hosts {
+                    return Err("Ambiguous API-set contract casing".into());
+                }
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(hosts);
+            }
         }
-        result.insert(key, hosts);
     }
     Ok(result)
 }
@@ -355,18 +360,21 @@ fn audit(request: Request) -> Result<Value> {
         .keys()
         .map(|name| (name.clone(), "candidate"))
         .collect();
-    let mut modules = BTreeMap::new();
+    let mut modules: BTreeMap<&'static str, BTreeMap<String, Value>> = BTreeMap::new();
+    let mut module_count = 0_usize;
     let mut edges = Vec::new();
     while let Some((name, location)) = pending.pop() {
         budget.checkpoint()?;
-        let key = (location, name.clone());
-        if modules.contains_key(&key) {
+        if modules
+            .get(location)
+            .is_some_and(|by_name| by_name.contains_key(&name))
+        {
             continue;
         }
         if GUI_MODULES.contains(&name.as_str()) {
             return Err(format!("GUI dependency: {name}"));
         }
-        if modules.len() >= 128 {
+        if module_count >= 128 {
             return Err("Dependency closure exceeds module bound".into());
         }
         let path = if location == "candidate" {
@@ -386,7 +394,7 @@ fn audit(request: Request) -> Result<Value> {
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or("Non-Unicode module name")?;
-        modules.insert(key, json!({"name":file_name, "bytes":image.data.len(), "sha256":hasher.finalize_hex()?, "machine":"0xAA64", "normalImports":normal, "delayImports":delayed, "location":location}));
+        let module_json = json!({"name":file_name, "bytes":image.data.len(), "sha256":hasher.finalize_hex()?, "machine":"0xAA64", "normalImports":normal, "delayImports":delayed, "location":location});
         for dependency in normal
             .iter()
             .chain(delayed.iter().filter(|_| location == "candidate"))
@@ -406,12 +414,21 @@ fn audit(request: Request) -> Result<Value> {
             );
             pending.push((resolved.into(), destination));
         }
+        modules
+            .entry(location)
+            .or_default()
+            .insert(name, module_json);
+        module_count += 1;
     }
     budget.checkpoint()?;
+    let modules: Vec<_> = modules
+        .into_values()
+        .flat_map(BTreeMap::into_values)
+        .collect();
     Ok(
         json!({"schemaVersion":1,"status":"candidate-and-mandatory-named-import-closure-gui-free",
         "scope":"All candidate normal/delay imports and recursive system normal imports; optional OS delays are recorded, not followed or claimed absent. No DLL was loaded.",
-        "forwardedExportsResolved":false,"modules":modules.into_values().collect::<Vec<_>>(),"requiredEdges":edges,"modelExecuted":false,"workerPolicyChanged":false}),
+        "forwardedExportsResolved":false,"modules":modules,"requiredEdges":edges,"modelExecuted":false,"workerPolicyChanged":false}),
     )
 }
 

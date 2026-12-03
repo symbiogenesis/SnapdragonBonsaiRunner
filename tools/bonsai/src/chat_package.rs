@@ -320,12 +320,11 @@ fn verify_files_parallel(directory: &Path, files: &[PackageFile]) -> crate::Resu
     for items in groups {
         for (index, result) in items {
             if let Some(slot) = ordered.get_mut(index)
-                && (slot.is_none()
-                    || slot.as_ref().is_some_and(|existing| {
-                        existing.as_ref().is_err_and(|msg| {
-                            msg == "Startup operation cancelled after a peer failed."
-                        })
-                    }))
+                && slot.as_ref().is_none_or(|existing| {
+                    existing
+                        .as_ref()
+                        .is_err_and(|msg| msg == "Startup operation cancelled after a peer failed.")
+                })
             {
                 *slot = Some(result);
             }

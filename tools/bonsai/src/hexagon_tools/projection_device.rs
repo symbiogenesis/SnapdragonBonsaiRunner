@@ -310,7 +310,7 @@ fn output(inputs: &mut Inputs, probe: &Probe, value: &Value) -> Result<()> {
         ("weightSha256", "/tensor/sha256"),
         ("signsSha256", "/signs/sha256"),
     ] {
-        if value[field] != binding.pointer(pointer).cloned().unwrap_or(Value::Null) {
+        if binding.pointer(pointer).unwrap_or(&Value::Null) != &value[field] {
             return Err("Projection result weight/sign identity differs.".into());
         }
     }

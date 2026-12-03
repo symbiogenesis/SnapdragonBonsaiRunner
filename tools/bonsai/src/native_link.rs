@@ -381,7 +381,7 @@ fn package(manifest: &Capture, intake: &mut Intake) -> Result<BTreeMap<String, I
             return Err("Native link package contains an unsupported entry.".into());
         }
     }
-    if actual != files.keys().cloned().collect() {
+    if !actual.iter().eq(files.keys()) {
         return Err("Native link package has missing or extra entries.".into());
     }
     Ok(files)
@@ -439,14 +439,14 @@ fn verify_inputs(
             InputKind::Library | InputKind::ToolchainObject => {}
         }
         if let Some(observations) = runtime_symbols.as_deref_mut()
-            && !observations.contains_key(&key)
+            && let std::collections::btree_map::Entry::Vacant(entry) = observations.entry(key)
         {
             let observation = coff_runtime_observation(
                 &input.identity,
                 matches!(input.kind, InputKind::Library),
                 intake,
             )?;
-            observations.insert(key, observation);
+            entry.insert(observation);
         }
     }
     if inputs != arguments {
@@ -565,13 +565,10 @@ fn verify(manifest: &Capture, intake: &mut Intake) -> Result<Value> {
     let boundary = boundary
         .map(|boundary| boundary.finish(intake))
         .transpose()?;
-    let expected_images: BTreeSet<_> = package
-        .keys()
-        .filter(|name| image_name(name))
-        .cloned()
-        .collect();
-    if covered != objects.keys().cloned().collect()
-        || packaged_images != expected_images
+    if !covered.iter().eq(objects.keys())
+        || !packaged_images
+            .iter()
+            .eq(package.keys().filter(|name| image_name(name)))
         || imported_systems != systems
     {
         return Err(

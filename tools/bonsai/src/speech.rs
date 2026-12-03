@@ -123,17 +123,21 @@ fn files(root: &Path, kind: &str, source: &str) -> crate::Result<Vec<Value>> {
     } else {
         serde_json::from_value(pin["files"].clone()).map_err(|error| error.to_string())?
     };
-    if artifacts.len() != keys.len() || keys.iter().any(|key| !artifacts.contains_key(*key)) {
+    if artifacts.len() != keys.len() {
         return Err("Native speech model lock omitted a required artifact.".into());
     }
+    let ordered: Vec<&Artifact> = keys
+        .iter()
+        .map(|key| artifacts.get(*key))
+        .collect::<Option<Vec<_>>>()
+        .ok_or("Native speech model lock omitted a required artifact.")?;
     let directory = root
         .join("speech")
         .join("native")
         .join(directory)
         .join(&identity.revision);
     let mut result = Vec::with_capacity(keys.len());
-    for key in keys {
-        let artifact = &artifacts[*key];
+    for (key, artifact) in keys.iter().zip(ordered) {
         let url = format!(
             "https://huggingface.co/{}/resolve/{}/{}",
             identity.repository, identity.revision, artifact.filename

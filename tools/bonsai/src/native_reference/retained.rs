@@ -489,12 +489,13 @@ pub(super) fn extract(
                 && name
                     .split('/')
                     .all(|part| !part.is_empty() && part != "." && part != "..")
-                && expected.contains_key(&name)
                 && seen.insert(name.to_lowercase()),
             "unsafe unexpected or duplicate archive member",
         )?;
         let mode = member.unix_mode().unwrap_or(0) & 0xf000;
-        let record = &expected[&name];
+        let record = expected
+            .get(&name)
+            .ok_or("unsafe unexpected or duplicate archive member")?;
         require(
             [0, 0x8000].contains(&mode)
                 && !member.is_dir()

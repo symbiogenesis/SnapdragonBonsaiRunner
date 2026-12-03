@@ -1173,8 +1173,7 @@ pub(super) fn verify_with_contract_and_provenance(
     let raw_adapter = read_adapter_bytes(adapter_path, lock.adapter_bytes, &lock.adapter_sha256)?;
     let parsed_adapter = parse_adapter(&raw_adapter, &lock.targets, lock.adapter_max_rank)?;
 
-    let mut probes = BTreeMap::<usize, Vec<f64>>::new();
-    let mut rotated_probes = BTreeMap::<usize, Vec<f64>>::new();
+    let mut probes = BTreeMap::<usize, (Vec<f64>, Vec<f64>)>::new();
     let mut accumulators = BTreeMap::<&'static str, FamilyAccumulator>::new();
     for target in &lock.targets {
         crate::startup_cancel::checkpoint()?;
@@ -1182,25 +1181,25 @@ pub(super) fn verify_with_contract_and_provenance(
             .pairs
             .get(&target.name)
             .ok_or_else(|| format!("Missing parsed adapter pair {}", target.name))?;
-        if let std::collections::btree_map::Entry::Vacant(entry) = probes.entry(target.in_features)
-        {
-            let probe = deterministic_probe(target.in_features)?;
-            let mut rot = probe.clone();
-            let signs = base
-                .contract
-                .signs_by_width
-                .get(&target.in_features)
-                .map(Vec::as_slice);
-            apply_signs_and_hadamard(&mut rot, base.contract.block_size, signs)?;
-            entry.insert(probe);
-            rotated_probes.insert(target.in_features, rot);
-        }
-        let probe = &probes[&target.in_features];
+        let (probe, rotated_probe) = match probes.entry(target.in_features) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let probe = deterministic_probe(target.in_features)?;
+                let mut rot = probe.clone();
+                let signs = base
+                    .contract
+                    .signs_by_width
+                    .get(&target.in_features)
+                    .map(Vec::as_slice);
+                apply_signs_and_hadamard(&mut rot, base.contract.block_size, signs)?;
+                entry.insert((probe, rot))
+            }
+        };
         let rotated = base
             .contract
             .weight_names
             .contains(&target.name)
-            .then(|| rotated_probes[&target.in_features].as_slice());
+            .then_some(rotated_probe.as_slice());
         let acc = accumulators
             .entry(target.family)
             .or_insert_with(|| FamilyAccumulator::new(target.in_features, target.out_features));

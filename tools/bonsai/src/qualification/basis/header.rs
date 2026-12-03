@@ -9,17 +9,17 @@ struct Reader<'a> {
     position: usize,
 }
 
-struct Tensor {
-    name: String,
+struct Tensor<'a> {
+    name: &'a str,
     dimensions: Vec<usize>,
     offset: usize,
     bytes: usize,
 }
 
-type Ranges = BTreeMap<String, (Vec<usize>, std::ops::Range<usize>)>;
+type Ranges<'a> = BTreeMap<&'a str, (Vec<usize>, std::ops::Range<usize>)>;
 
-impl Reader<'_> {
-    fn take(&mut self, size: usize) -> Result<&[u8]> {
+impl<'a> Reader<'a> {
+    fn take(&mut self, size: usize) -> Result<&'a [u8]> {
         let end = self
             .position
             .checked_add(size)
@@ -53,9 +53,9 @@ impl Reader<'_> {
         Ok(count)
     }
 
-    fn text(&mut self) -> Result<String> {
+    fn text(&mut self) -> Result<&'a str> {
         let length = self.count(4096)?;
-        String::from_utf8(self.take(length)?.to_vec()).map_err(|error| error.to_string())
+        std::str::from_utf8(self.take(length)?).map_err(|error| error.to_string())
     }
 
     fn value(&mut self, kind: u32, depth: u32) -> Result<()> {
@@ -83,12 +83,12 @@ impl Reader<'_> {
         Ok(())
     }
 
-    fn tensors(&mut self, count: usize) -> Result<Vec<Tensor>> {
+    fn tensors(&mut self, count: usize) -> Result<Vec<Tensor<'a>>> {
         let mut names = BTreeSet::new();
         let mut tensors = Vec::new();
         for _ in 0..count {
             let name = self.text()?;
-            require(names.insert(name.clone()), "Duplicate GGUF tensor name.")?;
+            require(names.insert(name), "Duplicate GGUF tensor name.")?;
             let rank = self.u32()?;
             require((1..=4).contains(&rank), "Invalid GGUF adapter tensor rank.")?;
             let mut dimensions = Vec::new();
@@ -121,7 +121,7 @@ impl Reader<'_> {
     }
 }
 
-fn ranges(bytes: &[u8]) -> Result<Ranges> {
+fn ranges(bytes: &[u8]) -> Result<Ranges<'_>> {
     let mut reader = Reader { bytes, position: 0 };
     require(
         reader.take(4)? == b"GGUF" && reader.u32()? == 3,
@@ -133,7 +133,7 @@ fn ranges(bytes: &[u8]) -> Result<Ranges> {
     let mut keys = BTreeSet::new();
     for _ in 0..metadata {
         let key = reader.text()?;
-        require(keys.insert(key.clone()), "Duplicate GGUF metadata name.")?;
+        require(keys.insert(key), "Duplicate GGUF metadata name.")?;
         let kind = reader.u32()?;
         if key == "general.alignment" {
             require(
@@ -212,10 +212,10 @@ pub(super) fn direction_vectors(bytes: &[u8]) -> Result<BTreeMap<String, &[u8]>>
     }
     for (site, expected_a) in sites {
         let (shape_a, _) = payloads
-            .remove(&format!("{site}.lora_a"))
+            .remove(format!("{site}.lora_a").as_str())
             .ok_or("Approved adapter lacks a required A factor.")?;
         let (shape_b, range) = payloads
-            .remove(&format!("{site}.lora_b"))
+            .remove(format!("{site}.lora_b").as_str())
             .ok_or("Approved adapter lacks a required B factor.")?;
         require(
             shape_a == expected_a && shape_b == [1, 5120],

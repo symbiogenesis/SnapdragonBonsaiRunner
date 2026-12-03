@@ -939,7 +939,7 @@ fn validate_and_merge_supplement_prompts(
 
     for ctrl in &prior.zero_scale_controls {
         validate_prompt_id(&ctrl.prompt_id, "Prior zero-scale control")?;
-        if !seen_ids.insert(ctrl.prompt_id.clone()) {
+        if !seen_ids.insert(ctrl.prompt_id.as_str()) {
             return Err("Duplicate promptId in supplementEvidencePath.".into());
         }
         if !crate::identity::is_lower_hex(&ctrl.prompt_sha256, 64)
@@ -965,7 +965,7 @@ fn validate_and_merge_supplement_prompts(
 
     for pair in &prior.thinking_on_prompts {
         validate_prompt_id(&pair.prompt_id, "Prior Thinking-ON")?;
-        if !seen_ids.insert(pair.prompt_id.clone()) {
+        if !seen_ids.insert(pair.prompt_id.as_str()) {
             return Err("Duplicate promptId in supplementEvidencePath.".into());
         }
         if !THINKING_ON_CATEGORIES.contains(&pair.category.as_str()) {
@@ -1004,7 +1004,7 @@ fn validate_and_merge_supplement_prompts(
 
     for pair in &prior.thinking_off_prompts {
         validate_prompt_id(&pair.prompt_id, "Prior Thinking-OFF")?;
-        if !seen_ids.insert(pair.prompt_id.clone()) {
+        if !seen_ids.insert(pair.prompt_id.as_str()) {
             return Err("Duplicate promptId in supplementEvidencePath.".into());
         }
         if pair.category != THINKING_OFF_CATEGORY {
@@ -1038,7 +1038,7 @@ fn validate_and_merge_supplement_prompts(
     }
 
     for ctrl in &config.zero_scale_controls {
-        if !seen_ids.insert(ctrl.prompt_id.clone()) {
+        if !seen_ids.insert(ctrl.prompt_id.as_str()) {
             return Err(format!(
                 "Duplicate promptId '{}' between supplementEvidencePath and captureConfig.",
                 ctrl.prompt_id
@@ -1055,7 +1055,7 @@ fn validate_and_merge_supplement_prompts(
     }
 
     for prompt in &config.thinking_on_prompts {
-        if !seen_ids.insert(prompt.prompt_id.clone()) {
+        if !seen_ids.insert(prompt.prompt_id.as_str()) {
             return Err(format!(
                 "Duplicate promptId '{}' between supplementEvidencePath and captureConfig.",
                 prompt.prompt_id
@@ -1073,7 +1073,7 @@ fn validate_and_merge_supplement_prompts(
     }
 
     for prompt in &config.thinking_off_prompts {
-        if !seen_ids.insert(prompt.prompt_id.clone()) {
+        if !seen_ids.insert(prompt.prompt_id.as_str()) {
             return Err(format!(
                 "Duplicate promptId '{}' between supplementEvidencePath and captureConfig.",
                 prompt.prompt_id
@@ -1110,14 +1110,14 @@ fn validate_and_merge_supplement_prompts(
     Ok((merged_training_prompt_sha256s, new_ids))
 }
 
-fn verify_prior_response_pair(
-    responses: &BTreeMap<String, BlindResponseEntry>,
+fn take_and_verify_prior_response_pair(
+    responses: &mut BTreeMap<String, BlindResponseEntry>,
     prompt_id: &str,
     expected_prompt_sha256: &str,
     expected_baseline_sha256: &str,
     expected_candidate_sha256: &str,
-) -> crate::Result<BlindResponseEntry> {
-    let entry = responses.get(prompt_id).ok_or_else(|| {
+) -> crate::Result<(String, BlindResponseEntry)> {
+    let (key, entry) = responses.remove_entry(prompt_id).ok_or_else(|| {
         format!("supplementResponsesPath is missing entry for promptId '{prompt_id}'.")
     })?;
     entry.verify_text(
@@ -1126,7 +1126,7 @@ fn verify_prior_response_pair(
         expected_baseline_sha256,
         expected_candidate_sha256,
     )?;
-    Ok(entry.clone())
+    Ok((key, entry))
 }
 
 fn load_and_verify_supplement_responses(
@@ -1139,7 +1139,7 @@ fn load_and_verify_supplement_responses(
         MAX_DR_G2_RESPONSES_BYTES,
         "DR-G2 supplement responses JSON exceeds 64 MiB.",
     )?;
-    let raw_responses: BTreeMap<String, BlindResponseEntry> =
+    let mut raw_responses: BTreeMap<String, BlindResponseEntry> =
         serde_json::from_slice(crate::bounded_input::strip_utf8_bom(&resp_bytes))
             .map_err(|error| crate::cli::bounded_json_error(&error))?;
 
@@ -1153,24 +1153,24 @@ fn load_and_verify_supplement_responses(
 
     let mut verified = BTreeMap::new();
     for pair in &prior.thinking_on_prompts {
-        let entry = verify_prior_response_pair(
-            &raw_responses,
+        let (key, entry) = take_and_verify_prior_response_pair(
+            &mut raw_responses,
             &pair.prompt_id,
             &pair.prompt_sha256,
             &pair.baseline.response_sha256,
             &pair.candidate.response_sha256,
         )?;
-        verified.insert(pair.prompt_id.clone(), entry);
+        verified.insert(key, entry);
     }
     for pair in &prior.thinking_off_prompts {
-        let entry = verify_prior_response_pair(
-            &raw_responses,
+        let (key, entry) = take_and_verify_prior_response_pair(
+            &mut raw_responses,
             &pair.prompt_id,
             &pair.prompt_sha256,
             &pair.baseline.response_sha256,
             &pair.candidate.response_sha256,
         )?;
-        verified.insert(pair.prompt_id.clone(), entry);
+        verified.insert(key, entry);
     }
     Ok(verified)
 }

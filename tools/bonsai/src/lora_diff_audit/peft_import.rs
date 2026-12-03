@@ -764,34 +764,41 @@ fn classify_peft_targets(
     base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
 ) -> crate::Result<(Vec<IncludedPeftTarget>, DroppedTargetCounts)> {
     let mut by_target: BTreeMap<
-        String,
+        std::borrow::Cow<'_, str>,
         (
-            Option<(String, TensorDescriptor)>,
-            Option<(String, TensorDescriptor)>,
+            Option<(&str, &TensorDescriptor)>,
+            Option<(&str, &TensorDescriptor)>,
         ),
     > = BTreeMap::new();
 
     for (raw_key, desc) in &header.tensors {
         let (stripped, role) = split_peft_key(raw_key)?;
-        let canonical = canonical_hf_module_key(stripped).into_owned();
-        let entry = by_target.entry(canonical.clone()).or_insert((None, None));
-        match role {
-            PeftRole::A => {
-                if entry.0.is_some() {
-                    return Err(format!(
-                        "Duplicate lora_A tensor for PEFT target '{canonical}'."
-                    ));
+        let canonical = canonical_hf_module_key(stripped);
+        if let Some(entry) = by_target.get_mut(canonical.as_ref()) {
+            match role {
+                PeftRole::A => {
+                    if entry.0.is_some() {
+                        return Err(format!(
+                            "Duplicate lora_A tensor for PEFT target '{canonical}'."
+                        ));
+                    }
+                    entry.0 = Some((raw_key.as_str(), desc));
                 }
-                entry.0 = Some((raw_key.clone(), desc.clone()));
-            }
-            PeftRole::B => {
-                if entry.1.is_some() {
-                    return Err(format!(
-                        "Duplicate lora_B tensor for PEFT target '{canonical}'."
-                    ));
+                PeftRole::B => {
+                    if entry.1.is_some() {
+                        return Err(format!(
+                            "Duplicate lora_B tensor for PEFT target '{canonical}'."
+                        ));
+                    }
+                    entry.1 = Some((raw_key.as_str(), desc));
                 }
-                entry.1 = Some((raw_key.clone(), desc.clone()));
             }
+        } else {
+            let pair = match role {
+                PeftRole::A => (Some((raw_key.as_str(), desc)), None),
+                PeftRole::B => (None, Some((raw_key.as_str(), desc))),
+            };
+            by_target.insert(canonical, pair);
         }
     }
 
@@ -821,7 +828,7 @@ fn classify_peft_targets(
             continue;
         }
 
-        let Some(spec) = hf_to_spec.get(&canonical_key) else {
+        let Some(spec) = hf_to_spec.get(canonical_key.as_ref()) else {
             dropped.other_targets += 1;
             continue;
         };
@@ -834,7 +841,7 @@ fn classify_peft_targets(
                         spec.gguf_name
                     )
                 })?;
-            if !seen_gguf.insert(spec.gguf_name.clone()) {
+            if !seen_gguf.insert(spec.gguf_name.as_str()) {
                 return Err(format!(
                     "Duplicate Swift target '{}' mapped from PEFT keys.",
                     spec.gguf_name

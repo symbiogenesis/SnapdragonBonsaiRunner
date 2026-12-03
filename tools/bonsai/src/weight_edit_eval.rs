@@ -391,7 +391,11 @@ fn validate_split_list(digests: &[String], label: &str) -> Result<BTreeSet<Strin
 }
 
 fn split_digest(digests: &BTreeSet<String>, domain: &[u8]) -> Result<String> {
-    let joined = digests.iter().cloned().collect::<Vec<_>>().join("\n");
+    let joined = digests
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
     hash_domain_bytes(domain, joined.as_bytes())
 }
 
@@ -1110,8 +1114,7 @@ fn evaluate_quality(request: &ScoreRequest) -> Result<QualityReport> {
     let mut max_paired_loss: Option<i32> = None;
 
     // Map (category, dimension) -> groupId -> Vec<paired_loss>
-    let mut grouped_losses: BTreeMap<(String, String), BTreeMap<String, Vec<i32>>> =
-        BTreeMap::new();
+    let mut grouped_losses: BTreeMap<(&str, &str), BTreeMap<&str, Vec<i32>>> = BTreeMap::new();
 
     for pair in &request.pairs {
         if !pair.candidate_complete {
@@ -1159,9 +1162,9 @@ fn evaluate_quality(request: &ScoreRequest) -> Result<QualityReport> {
                 ));
             }
             grouped_losses
-                .entry((pair.category.clone(), rating.dimension.clone()))
+                .entry((pair.category.as_str(), rating.dimension.as_str()))
                 .or_default()
-                .entry(pair.group_id.clone())
+                .entry(pair.group_id.as_str())
                 .or_default()
                 .push(loss);
         }
@@ -1197,22 +1200,22 @@ fn evaluate_quality(request: &ScoreRequest) -> Result<QualityReport> {
     })
 }
 
-struct PairedMetrics {
+struct PairedMetrics<'a> {
     latency_ratios: Vec<f64>,
     private_byte_savings: Vec<i128>,
-    by_ordering: BTreeMap<String, (Vec<f64>, Vec<i128>, Vec<Value>)>,
-    by_category_ratios: BTreeMap<String, Vec<f64>>,
+    by_ordering: BTreeMap<&'a str, (Vec<f64>, Vec<i128>, Vec<Value>)>,
+    by_category_ratios: BTreeMap<&'a str, Vec<f64>>,
     pair_details: Vec<Value>,
 }
 
-fn collect_metrics(
-    request: &ScoreRequest,
+fn collect_metrics<'a>(
+    request: &'a ScoreRequest,
     arm_map: &BTreeMap<ArmKind, &ArmObservation>,
-) -> PairedMetrics {
+) -> PairedMetrics<'a> {
     let mut latency_ratios = Vec::new();
     let mut private_byte_savings = Vec::new();
-    let mut by_ordering: BTreeMap<String, (Vec<f64>, Vec<i128>, Vec<Value>)> = BTreeMap::new();
-    let mut by_category_ratios: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut by_ordering: BTreeMap<&'a str, (Vec<f64>, Vec<i128>, Vec<Value>)> = BTreeMap::new();
+    let mut by_category_ratios: BTreeMap<&'a str, Vec<f64>> = BTreeMap::new();
     let mut pair_details = Vec::with_capacity(request.pairs.len());
 
     for pair in &request.pairs {
@@ -1254,13 +1257,13 @@ fn collect_metrics(
         pair_details.push(detail.clone());
 
         let ord_entry = by_ordering
-            .entry(pair.ordering.clone())
+            .entry(pair.ordering.as_str())
             .or_insert_with(|| (Vec::new(), Vec::new(), Vec::new()));
         if let Some(r) = ratio {
             latency_ratios.push(r);
             ord_entry.0.push(r);
             by_category_ratios
-                .entry(pair.category.clone())
+                .entry(pair.category.as_str())
                 .or_default()
                 .push(r);
         }
@@ -1299,9 +1302,9 @@ fn run_score(request: ScoreRequest) -> Result<Value> {
     let median_private_byte_savings = median_i128(&metrics.private_byte_savings);
 
     let mut ordering_summaries = BTreeMap::new();
-    for (ordering, (ratios, savings, items)) in &metrics.by_ordering {
+    for (&ordering, (ratios, savings, items)) in &metrics.by_ordering {
         ordering_summaries.insert(
-            ordering.clone(),
+            ordering,
             json!({
                 "pairCount": items.len(),
                 "medianLatencyRatio": median_f64(ratios),
@@ -1314,7 +1317,7 @@ fn run_score(request: ScoreRequest) -> Result<Value> {
     let mut category_summaries = BTreeMap::new();
     let mut category_cap_passed = true;
     let mut benefit_reasons = Vec::new();
-    for (category, ratios) in &metrics.by_category_ratios {
+    for (&category, ratios) in &metrics.by_category_ratios {
         let med = median_f64(ratios);
         let within_cap = med.is_some_and(|r| r <= CATEGORY_MAX_LATENCY_RATIO);
         if !within_cap {
@@ -1324,7 +1327,7 @@ fn run_score(request: ScoreRequest) -> Result<Value> {
             ));
         }
         category_summaries.insert(
-            category.clone(),
+            category,
             json!({
                 "pairCount": ratios.len(),
                 "medianLatencyRatio": med,

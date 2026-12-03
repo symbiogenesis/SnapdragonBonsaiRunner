@@ -75,7 +75,9 @@ impl Boundary {
                 "Native link dependency import lacks a retained provider image: {module}"
             ));
         }
-        self.used.insert(module.into());
+        if !self.used.contains(module) {
+            self.used.insert(module.to_owned());
+        }
         Ok(())
     }
 
@@ -209,7 +211,9 @@ impl Boundary {
                     known.insert(name.clone());
                 }
             }
-            self.used.insert(module.clone());
+            if !self.used.contains(module.as_str()) {
+                self.used.insert(module.clone());
+            }
             stages.push(json!({
                 "module":module,"sha256":provider.identity.sha256,
                 "requestedSymbol":symbol.value(),"exportOrdinal":ordinal,
@@ -251,22 +255,17 @@ impl Boundary {
         // New forwarder/import targets extend `used`; each external image is
         // visited once, so legitimate mutual DLL imports cannot restart traversal.
         loop {
-            let next = self
-                .used
-                .iter()
-                .find(|module| {
-                    !visited.contains(*module)
-                        && self.providers.get(*module).is_some_and(|p| p.external)
-                })
-                .cloned();
-            let Some(module) = next else { break };
+            let next = self.used.iter().find_map(|module| {
+                (!visited.contains(module))
+                    .then(|| self.providers.get(module))
+                    .flatten()
+                    .filter(|p| p.external)
+                    .map(|p| (module.clone(), p.identity.clone()))
+            });
+            let Some((module, identity)) = next else {
+                break;
+            };
             visited.insert(module.clone());
-            let identity = self
-                .providers
-                .get(&module)
-                .ok_or("Missing import provider")?
-                .identity
-                .clone();
             // Reverify under the same intake/guards, keeping only one external
             // image in memory while traversing its original import records.
             let image = crate::pe_closure::parse_image(intake.read(&identity, IMAGE_LIMIT)?)?;

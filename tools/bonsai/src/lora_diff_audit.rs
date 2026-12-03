@@ -1471,26 +1471,26 @@ fn resolve_and_validate_tensors(
             .weight_map
             .get(&spec.hf_name)
             .ok_or_else(|| format!("Candidate index missing '{}'.", spec.hf_name))?
-            .clone();
+            .as_str();
         let bs = base_idx
             .weight_map
             .get(&spec.hf_name)
             .ok_or_else(|| format!("Base index missing '{}'.", spec.hf_name))?
-            .clone();
-        cand_shards.insert(cs.clone());
-        base_shards.insert(bs.clone());
+            .as_str();
+        cand_shards.insert(cs);
+        base_shards.insert(bs);
         shard_pairs.push((spec, cs, bs));
     }
 
     std::thread::scope(|scope| {
-        let c_handle = scope.spawn(move || -> crate::Result<()> {
-            for shard in &cand_shards {
+        let c_handle = scope.spawn(|| -> crate::Result<()> {
+            for &shard in &cand_shards {
                 crate::startup_cancel::checkpoint()?;
                 cand_src.ensure_shard_header(shard, deadline)?;
             }
             Ok(())
         });
-        for shard in &base_shards {
+        for &shard in &base_shards {
             crate::startup_cancel::checkpoint()?;
             base_src.ensure_shard_header(shard, deadline)?;
         }
@@ -1502,8 +1502,8 @@ fn resolve_and_validate_tensors(
 
     let mut prepared = Vec::with_capacity(shard_pairs.len());
     for (spec, cand_shard, base_shard) in shard_pairs {
-        let c_desc = cand_src.descriptor(&cand_shard, &spec.hf_name)?;
-        let b_desc = base_src.descriptor(&base_shard, &spec.hf_name)?;
+        let c_desc = cand_src.descriptor(cand_shard, &spec.hf_name)?;
+        let b_desc = base_src.descriptor(base_shard, &spec.hf_name)?;
         if c_desc.dtype != b_desc.dtype || c_desc.shape != b_desc.shape {
             return Err(format!(
                 "Tensor '{}' schema mismatch: candidate {} {:?} vs base {} {:?}.",
@@ -1530,8 +1530,8 @@ fn resolve_and_validate_tensors(
         }
         prepared.push(PreparedTensor {
             spec,
-            cand_shard,
-            base_shard,
+            cand_shard: cand_shard.to_owned(),
+            base_shard: base_shard.to_owned(),
             desc: c_desc,
             dtype,
             element_count,
@@ -2297,13 +2297,13 @@ fn run_audit(request: &Request) -> crate::Result<Value> {
     let mut cand_b_gate_up_qkv = MetricsAccum::default();
     let mut gdn_linear = MetricsAccum::default();
     let mut vocab_matrices = MetricsAccum::default();
-    let mut by_family: BTreeMap<String, (String, MetricsAccum)> = BTreeMap::new();
+    let mut by_family: BTreeMap<&str, (&str, MetricsAccum)> = BTreeMap::new();
 
     for report in &reports {
         all_audited.add(report);
         let fam_entry = by_family
-            .entry(report.family.clone())
-            .or_insert_with(|| (report.category.clone(), MetricsAccum::default()));
+            .entry(report.family.as_str())
+            .or_insert_with(|| (report.category.as_str(), MetricsAccum::default()));
         fam_entry.1.add(report);
 
         match report.category.as_str() {
@@ -2358,10 +2358,10 @@ fn run_audit(request: &Request) -> crate::Result<Value> {
     let linear_energy = linear_matrices.total_delta_energy;
 
     let mut family_json = serde_json::Map::new();
-    for (family, (category, accum)) in &by_family {
+    for (&family, &(category, ref accum)) in &by_family {
         let mut entry = accum.to_json(audited_energy, non_vocab_energy, linear_energy);
         entry["category"] = json!(category);
-        family_json.insert(family.clone(), entry);
+        family_json.insert(family.to_owned(), entry);
     }
 
     let completed = !budget_exceeded && skipped_tensors.is_empty();

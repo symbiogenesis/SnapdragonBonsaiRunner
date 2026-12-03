@@ -421,20 +421,27 @@ pub(super) fn sources(
     report: &Value,
     revision: &str,
 ) -> crate::Result<Option<BTreeMap<String, Vec<u8>>>> {
-    let have_file = report.get("replaySourceManifestFile").is_some();
-    let have_hash = report.get("replaySourceManifestSha256").is_some();
-    require(
-        have_file == have_hash,
-        "incomplete retained source manifest binding",
-    )?;
     let bundle = evidence.join("replay-source");
-    if !have_file {
-        require(!bundle.exists(), "retained source binding removed")?;
-        return Ok(None);
-    }
+    let (file, hash_val) = match (
+        report.get("replaySourceManifestFile"),
+        report.get("replaySourceManifestSha256"),
+    ) {
+        (None, None) => {
+            require(!bundle.exists(), "retained source binding removed")?;
+            return Ok(None);
+        }
+        (Some(file), Some(hash_val)) => (file, hash_val),
+        _ => return Err("incomplete retained source manifest binding".into()),
+    };
     require(
-        report["replaySourceManifestFile"] == "replay-source/source-manifest.json"
-            && crate::identity::is_lower_hex(text(report, "replaySourceManifestSha256")?, 64),
+        file == "replay-source/source-manifest.json",
+        "retained source manifest selection differs",
+    )?;
+    let hash = hash_val
+        .as_str()
+        .ok_or("Missing reference string: replaySourceManifestSha256")?;
+    require(
+        crate::identity::is_lower_hex(hash, 64),
         "retained source manifest selection differs",
     )?;
     super::directory(&bundle)?;
@@ -442,7 +449,7 @@ pub(super) fn sources(
         &bundle.join("source-manifest.json"),
         65_536,
         None,
-        Some(text(report, "replaySourceManifestSha256")?),
+        Some(hash),
     )?)?;
     keys(
         &manifest,

@@ -162,15 +162,26 @@ pub(super) fn read(file: &mut File, packed: bool, deadline: &Deadline) -> crate:
     let mut metadata_names = BTreeSet::new();
     let mut file_type = None;
     let mut alignment = 32_u64;
+    #[derive(Clone, Copy)]
+    enum KnownMeta {
+        FileType,
+        Alignment,
+    }
+
     for _ in 0..metadata_count {
         let name = reader.text()?;
-        if !metadata_names.insert(name.clone()) {
+        let known = match name.as_str() {
+            "general.file_type" => Some(KnownMeta::FileType),
+            "general.alignment" => Some(KnownMeta::Alignment),
+            _ => None,
+        };
+        if !metadata_names.insert(name) {
             return Err("PTQ1 packing header has duplicate metadata names.".into());
         }
         let tag = reader.u32(false)?;
-        match name.as_str() {
-            "general.file_type" if tag == 4 => file_type = Some(reader.u32(true)?),
-            "general.alignment" if tag == 4 => alignment = u64::from(reader.u32(false)?),
+        match known {
+            Some(KnownMeta::FileType) if tag == 4 => file_type = Some(reader.u32(true)?),
+            Some(KnownMeta::Alignment) if tag == 4 => alignment = u64::from(reader.u32(false)?),
             _ => reader.value(tag, 0)?,
         }
     }

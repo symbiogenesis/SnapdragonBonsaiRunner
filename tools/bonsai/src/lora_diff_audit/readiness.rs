@@ -2188,7 +2188,7 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
             config.blind_salt.as_deref(),
         )?;
     }
-    let responses: BTreeMap<String, BlindResponseEntry> =
+    let mut responses: BTreeMap<String, BlindResponseEntry> =
         serde_json::from_slice(crate::bounded_input::strip_utf8_bom(&responses_bytes))
             .map_err(|error| crate::cli::bounded_json_error(&error))?;
 
@@ -2204,50 +2204,52 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
     let mut items = Vec::with_capacity(total_prompts);
     let mut entries = Vec::with_capacity(total_prompts);
 
-    let mut build_arms = |prompt_id: &str,
-                          kind: &str,
-                          prompt_sha: &str,
-                          base_sha: &str,
-                          cand_sha: &str|
-     -> crate::Result<(Option<String>, String, String, BlindKeyEntry)> {
+    fn build_arms<'a>(
+        seen_ids: &mut BTreeSet<&'a str>,
+        responses: &mut BTreeMap<String, BlindResponseEntry>,
+        contract_sha256: &str,
+        blind_salt: Option<&str>,
+        prompt_id: &'a str,
+        kind: &str,
+        prompt_sha: &str,
+        base_sha: &str,
+        cand_sha: &str,
+    ) -> crate::Result<(Option<String>, String, String, BlindKeyEntry)> {
         validate_nonempty_id(prompt_id, "Blind packet promptId")?;
-        if !seen_ids.insert(prompt_id.to_owned()) {
+        if !seen_ids.insert(prompt_id) {
             return Err("Duplicate promptId across DR-G2 evidence.".into());
         }
         let resp = responses
-            .get(prompt_id)
+            .remove(prompt_id)
             .ok_or_else(|| format!("responsesPath is missing entry for promptId '{prompt_id}'."))?;
         resp.verify_text(prompt_id, prompt_sha, base_sha, cand_sha)?;
-        let swap = blind_swap_arm_a_is_candidate(
-            &evidence.contract_sha256,
-            prompt_id,
-            config.blind_salt.as_deref(),
-        )?;
+        let swap = blind_swap_arm_a_is_candidate(contract_sha256, prompt_id, blind_salt)?;
         let (arm_a, arm_b, arm_a_role, arm_b_role) = if swap {
             (
-                resp.candidate_text.clone(),
-                resp.baseline_text.clone(),
+                resp.candidate_text,
+                resp.baseline_text,
                 "candidate".to_owned(),
                 "baseline".to_owned(),
             )
         } else {
             (
-                resp.baseline_text.clone(),
-                resp.candidate_text.clone(),
+                resp.baseline_text,
+                resp.candidate_text,
                 "baseline".to_owned(),
                 "candidate".to_owned(),
             )
         };
+        let prompt_text_sha256 = resp.prompt_text.as_ref().map(|_| prompt_sha.to_owned());
         let arm_a_text_sha256 = crate::identity::sha256(arm_a.as_bytes());
         let arm_b_text_sha256 = crate::identity::sha256(arm_b.as_bytes());
         Ok((
-            resp.prompt_text.clone(),
+            resp.prompt_text,
             arm_a,
             arm_b,
             BlindKeyEntry {
                 prompt_id: prompt_id.to_owned(),
                 kind: kind.to_owned(),
-                prompt_text_sha256: resp.prompt_text.as_ref().map(|_| prompt_sha.to_owned()),
+                prompt_text_sha256,
                 image_sha256: None,
                 arm_a_role,
                 arm_b_role,
@@ -2257,10 +2259,14 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
                 arm_b_text_sha256,
             },
         ))
-    };
+    }
 
     for pair in &evidence.thinking_on_prompts {
         let (prompt_text, arm_a, arm_b, key_entry) = build_arms(
+            &mut seen_ids,
+            &mut responses,
+            &evidence.contract_sha256,
+            config.blind_salt.as_deref(),
             &pair.prompt_id,
             "thinking-on",
             &pair.prompt_sha256,
@@ -2286,6 +2292,10 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
 
     for pair in &evidence.thinking_off_prompts {
         let (prompt_text, arm_a, arm_b, key_entry) = build_arms(
+            &mut seen_ids,
+            &mut responses,
+            &evidence.contract_sha256,
+            config.blind_salt.as_deref(),
             &pair.prompt_id,
             "thinking-off",
             &pair.prompt_sha256,
@@ -2312,6 +2322,10 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
             return Err("Multimodal imageSha256 must be lowercase 64-hex.".into());
         }
         let (prompt_text, arm_a, arm_b, mut key_entry) = build_arms(
+            &mut seen_ids,
+            &mut responses,
+            &evidence.contract_sha256,
+            config.blind_salt.as_deref(),
             &pair.prompt_id,
             "multimodal",
             &pair.prompt_sha256,

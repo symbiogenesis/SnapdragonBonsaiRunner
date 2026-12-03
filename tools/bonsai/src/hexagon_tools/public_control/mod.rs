@@ -138,9 +138,8 @@ fn directory(path: &Path) -> Result<()> {
 fn fields_equal(left: &Value, right: &Value, fields: &[&str]) -> Result<()> {
     for field in fields {
         require(
-            left.get(*field).is_some()
-                && right.get(*field).is_some()
-                && left[*field] == right[*field],
+            left.get(*field)
+                .is_some_and(|value| right.get(*field) == Some(value)),
             "Independent public capture fields differ.",
         )?;
     }

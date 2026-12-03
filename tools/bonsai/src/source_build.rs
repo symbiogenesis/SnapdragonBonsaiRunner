@@ -309,9 +309,9 @@ fn cached_build_with(
                 .or_else(|| std::env::var(name).ok())
         })?;
     environment.extend(build_environment);
-    environment
-        .entry("CARGO_BUILD_JOBS".into())
-        .or_insert_with(default_build_jobs);
+    if !environment.contains_key("CARGO_BUILD_JOBS") {
+        environment.insert("CARGO_BUILD_JOBS".into(), default_build_jobs());
+    }
     let arguments = cargo_arguments(spec);
     let log = spec
         .working_directory

@@ -796,10 +796,11 @@ pub(super) fn run_fold_patch_with_dims(
     let mut patches_by_target: BTreeMap<String, Vec<ResolvedRankOnePatch>> = BTreeMap::new();
     for (idx, entry) in config.patches.iter().enumerate() {
         let resolved = load_patch_entry(entry, idx, base_dims)?;
-        patches_by_target
-            .entry(resolved.target.clone())
-            .or_default()
-            .push(resolved);
+        if let Some(list) = patches_by_target.get_mut(&resolved.target) {
+            list.push(resolved);
+        } else {
+            patches_by_target.insert(resolved.target.clone(), vec![resolved]);
+        }
     }
 
     let out_dtype = config
