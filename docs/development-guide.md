@@ -138,11 +138,17 @@ runnable binary.
 ```powershell
 cargo check --locked --target aarch64-pc-windows-msvc -p bonsai-chat
 cargo check --locked --target aarch64-pc-windows-msvc -p bonsai-speech-asr
+cargo doc --locked --no-deps -p bonsai-chat
+cargo doc --locked --workspace --no-deps
 ```
 
 Substitute `bonsai-broker`, `bonsai-tools` or the package you changed.
 Keep the explicit target, toolchain and feature selection consistent across
-repeat builds. See [CI build timing](../tools/ci/README.md#hosted-build-timing)
+repeat builds. `cargo doc --locked --no-deps` uses parallel rustdoc and
+`--html-no-source` by default to skip writing redundant HTML source copies; set
+`RUSTDOCFLAGS="-Z threads=8"` if you need HTML source pages, while
+`bonsai-ci rust-check --phase doc` handles Defender-safe JSON validation
+matching Foundation. See [CI build timing](../tools/ci/README.md#hosted-build-timing)
 for production build comparisons.
 
 ## Native chat app

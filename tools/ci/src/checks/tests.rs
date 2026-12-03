@@ -831,3 +831,130 @@ fn test_phase_uses_test_profile_by_default_and_release_with_opt_in() -> Result<(
     );
     Ok(())
 }
+
+fn read_toml(path: &Path) -> Result<toml::Value> {
+    let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    toml::from_str(&text).map_err(|error| error.to_string())
+}
+
+#[test]
+fn cargo_config_keeps_parallel_rustdoc_and_host_flag_isolation() -> Result<()> {
+    let root = crate::command::test_workspace_root();
+    let config = read_toml(&root.join(".cargo/config.toml"))?;
+    assert_eq!(
+        config
+            .get("target-applies-to-host")
+            .and_then(toml::Value::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        config
+            .get("unstable")
+            .and_then(|value| value.get("target-applies-to-host"))
+            .and_then(toml::Value::as_bool),
+        Some(true)
+    );
+
+    let rustdocflags: Vec<&str> = config
+        .get("build")
+        .and_then(|value| value.get("rustdocflags"))
+        .and_then(toml::Value::as_array)
+        .ok_or("Missing build.rustdocflags in .cargo/config.toml.")?
+        .iter()
+        .filter_map(toml::Value::as_str)
+        .collect();
+    assert!(rustdocflags.iter().any(|flag| flag.starts_with("threads=")));
+    assert!(rustdocflags.contains(&"--html-no-source"));
+
+    let rustflags: Vec<&str> = config
+        .get("target")
+        .and_then(|value| value.get(NATIVE_TARGET))
+        .and_then(|value| value.get("rustflags"))
+        .and_then(toml::Value::as_array)
+        .ok_or("Missing native target rustflags in .cargo/config.toml.")?
+        .iter()
+        .filter_map(toml::Value::as_str)
+        .collect();
+    assert!(rustflags.contains(&"target-feature=+crt-static"));
+    assert!(rustflags.iter().any(|flag| flag.starts_with("threads=")));
+    assert!(rustflags.contains(&"linker=rust-lld"));
+    Ok(())
+}
+
+#[test]
+fn workspace_profiles_keep_dev_and_test_build_overrides_aligned() -> Result<()> {
+    let root = crate::command::test_workspace_root();
+    let manifest = read_toml(&root.join("Cargo.toml"))?;
+    let profile = manifest
+        .get("profile")
+        .ok_or("Missing [profile] in root Cargo.toml.")?;
+    for name in ["dev", "test"] {
+        let entry = profile
+            .get(name)
+            .ok_or_else(|| format!("Missing [profile.{name}] in root Cargo.toml."))?;
+        let override_table = entry
+            .get("build-override")
+            .ok_or_else(|| format!("Missing [profile.{name}.build-override]."))?;
+        assert_eq!(
+            override_table
+                .get("opt-level")
+                .and_then(toml::Value::as_integer),
+            Some(0)
+        );
+        assert_eq!(
+            override_table
+                .get("debug")
+                .and_then(toml::Value::as_integer),
+            Some(0)
+        );
+    }
+    assert_eq!(
+        profile["dev"].get("package"),
+        profile["test"].get("package")
+    );
+    Ok(())
+}
+
+#[test]
+fn library_package_binaries_disable_redundant_rustdoc() -> Result<()> {
+    let root = crate::command::test_workspace_root();
+    let canonical = root.canonicalize().map_err(|error| error.to_string())?;
+    let workspace = crate::impact::workspace::read(&canonical)?;
+    for (name, member) in &workspace.packages {
+        let manifest = read_toml(&member.path.join("Cargo.toml"))?;
+        let has_lib = manifest.get("lib").is_some() || member.path.join("src/lib.rs").is_file();
+        if let Some(lib_doc) = manifest
+            .get("lib")
+            .and_then(|value| value.get("doc"))
+            .and_then(toml::Value::as_bool)
+        {
+            assert!(lib_doc, "{name} [lib] must remain documented");
+        }
+        let bins = manifest
+            .get("bin")
+            .and_then(toml::Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        for bin in bins {
+            let bin_name = bin
+                .get("name")
+                .and_then(toml::Value::as_str)
+                .unwrap_or("<unnamed>");
+            let doc = bin.get("doc").and_then(toml::Value::as_bool);
+            if has_lib {
+                assert_eq!(
+                    doc,
+                    Some(false),
+                    "{name} binary {bin_name} duplicates [lib] rustdoc work; set doc = false"
+                );
+            } else {
+                assert_ne!(
+                    doc,
+                    Some(false),
+                    "bin-only package {name} binary {bin_name} must remain documented"
+                );
+            }
+        }
+    }
+    Ok(())
+}
