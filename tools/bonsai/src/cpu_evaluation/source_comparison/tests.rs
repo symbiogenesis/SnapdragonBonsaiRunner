@@ -461,6 +461,34 @@ fn source_comparison_rejects_duplicate_json_fields_and_changed_proof_bytes() -> 
 }
 
 #[test]
+fn source_comparison_rejects_positional_records_with_matching_digests() -> Result<()> {
+    let mut fixture = fixture()?;
+    let packet = fixture.packet.clone();
+    let profile = &packet["profile"];
+    fixture.packet["profile"] = json!([
+        profile["kv_cache"],
+        profile["context_tokens"],
+        profile["cpu_prefill_tokens"],
+        profile["cpu_prefill_scratch_bytes"],
+    ]);
+    let error = fixture
+        .evaluate()
+        .err()
+        .ok_or("Positional profile admitted.")?;
+    assert!(error.contains("profile"));
+
+    fixture.packet = packet;
+    let reference = fixture.owner["arms"][0]["supervision"].clone();
+    fixture.owner["arms"][0]["supervision"] = json!([reference["path"], reference["sha256"]]);
+    let error = fixture
+        .evaluate()
+        .err()
+        .ok_or("Positional proof admitted.")?;
+    assert!(error.contains("proof reference"));
+    Ok(())
+}
+
+#[test]
 fn source_comparison_binds_reviewed_family_to_native_observations() -> Result<()> {
     let mut x1 = fixture_on("Snapdragon(R) X Elite - X1E78100 - Qualcomm Oryon", 12, 1)?;
     let omitted = x1.evaluate();

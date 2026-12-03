@@ -98,14 +98,17 @@ impl Publication {
             if object.is_null() {
                 return Ok(());
             }
+            let sha = text(&object, "sha")?;
             let annotation = response(&transport(
                 "gh",
-                &[
-                    "api".into(),
-                    self.endpoint(&format!("git/tags/{}", text(&object, "sha")?))?,
-                ],
+                &["api".into(), self.endpoint(&format!("git/tags/{sha}"))?],
                 180,
             )?)?;
+            if annotation["sha"] != sha {
+                return Err(
+                    "Remote annotated release tag differs from its requested identity.".into(),
+                );
+            }
             object = super::tag_step(
                 &json!({"object":annotation["object"],"depth":depth,"sourceRevision":self.revision()?}),
             )?;
@@ -411,6 +414,42 @@ mod tests {
     fn matching_tag(tag: &str, revision: &str) -> String {
         json!([{"ref":format!("refs/tags/{tag}"),"object":{"type":"commit","sha":revision}}])
             .to_string()
+    }
+
+    #[test]
+    fn release_publication_binds_every_annotated_tag_reply_to_its_requested_sha() -> Result<()> {
+        let revision = "a".repeat(40);
+        let first = "b".repeat(40);
+        let second = "c".repeat(40);
+        let publication = Publication {
+            repository_root: PathBuf::new(),
+            policy: json!({"repository":"example/repo","tag":"v0.3.2","sourceRevision":revision}),
+        };
+        for identity in [json!(second), json!("d".repeat(40)), Value::Null] {
+            let result = publication.confirm_tag(&mut |command, arguments, _| {
+                assert_eq!(command, "gh");
+                let endpoint = arguments[1].as_str();
+                let response = if endpoint == "repos/example/repo/git/matching-refs/tags/v0.3.2" {
+                    json!([{"ref":"refs/tags/v0.3.2","object":{"type":"tag","sha":first}}])
+                } else if endpoint == format!("repos/example/repo/git/tags/{first}") {
+                    json!({"sha":first,"object":{"type":"tag","sha":second}})
+                } else if endpoint == format!("repos/example/repo/git/tags/{second}") {
+                    json!({"sha":identity,"object":{"type":"commit","sha":revision}})
+                } else {
+                    return Err(format!("Unexpected endpoint: {endpoint}"));
+                };
+                Ok(response.to_string())
+            });
+            if identity == second {
+                result?;
+            } else {
+                assert_eq!(
+                    result.err().as_deref(),
+                    Some("Remote annotated release tag differs from its requested identity.")
+                );
+            }
+        }
+        Ok(())
     }
 
     fn creation_source(

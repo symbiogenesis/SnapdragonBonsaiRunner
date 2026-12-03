@@ -209,9 +209,12 @@ After complete native PCM generation and validation, the speech service disarms
 and joins its cancellation watchdog before publishing the terminal zero chunk.
 A stop received during a pending socket peek takes precedence over its EOF.
 This prevents normal completion closure from terminating a warm speech worker;
-disconnects, extra data and deadlines still terminate active inference. Final
-framing keeps its bounded write timeout. Focused regressions cover a stop racing
-with EOF and consecutive PCM/WAV responses followed by immediate client closure.
+disconnects, extra data and deadlines still terminate active inference. Buffered
+WAV and JSON responses each have one five-second write deadline. The streaming
+header, each PCM frame and the terminal chunk each have a five-second write
+deadline shared across partial writes. Focused regressions cover write expiry,
+a stop racing with EOF and consecutive PCM/WAV responses followed by immediate
+client closure.
 
 Additional client/speech cancellation and parsing source controls (screening items
 **#8** and **#45**–**#48**, pending compiled CI and model checks):

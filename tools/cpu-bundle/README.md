@@ -162,11 +162,14 @@ uninterrupted stability. State/logits/adapters, uncertainty, quality, comfort,
 sustained behavior, producer authentication and promotion remain independent gates;
 no runtime pin or default changes follow from this evaluator.
 
+Command requests and retained JSON records reject duplicate fields. Preparation,
+build, owner, arm and proof-reference records use named JSON object fields.
+
 Focused hosted command: `cargo test --locked --offline --release -p bonsai-tools
 --lib source_comparison_`. It exercises file-bound replay, losing outcomes,
 legacy/profile rejection, reviewed family binding, helper/positive-control binding,
-power/resource/deadline/cleanup failures, path escape, duplicate JSON and changed
-raw proof bytes.
+power/resource/deadline/cleanup failures, path escape, duplicate JSON, positional
+records and changed raw proof bytes.
 
 ## Historical registry bundle replay
 

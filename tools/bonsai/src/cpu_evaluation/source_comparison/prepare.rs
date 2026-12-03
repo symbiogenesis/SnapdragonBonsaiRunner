@@ -18,7 +18,8 @@ use crate::{
 
 use super::{
     Build, CONTROLS, CURRENT_MODEL, FEATURES, INPUTS, PHASES, Preparation, SCHEDULE, STATE_CONTROL,
-    TARGET, build_identity, canonical_command, json_bytes, member, preparation, read, require,
+    TARGET, build_identity, canonical_command, json_bytes, member, named_build, preparation, read,
+    require,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -100,8 +101,12 @@ struct SourceInputs {
 }
 
 fn checked_build(bytes: &[u8]) -> Result<CheckedBuild> {
-    let witness: CheckedBuild =
-        serde_json::from_value(json_bytes(bytes)?).map_err(|error| error.to_string())?;
+    let value = json_bytes(bytes)?;
+    require(
+        value.is_object() && named_build(&value["build"]),
+        "Checked build witness, build and check records must be JSON objects.",
+    )?;
+    let witness: CheckedBuild = serde_json::from_value(value).map_err(|error| error.to_string())?;
     require(
         witness.schema_version == 1
             && witness.kind == "prism-cpu-source-comparison-checked-build"
@@ -370,6 +375,12 @@ fn verify_arm(input: &ArmInput, rustc: &str, cargo: &str) -> Result<Value> {
 }
 
 fn prepare(value: Value) -> Result<Value> {
+    require(
+        value["profile"].is_object()
+            && value["baseline"].is_object()
+            && value["candidate"].is_object(),
+        "The profile and both build inputs must be JSON objects.",
+    )?;
     let request: PrepareRequest =
         serde_json::from_value(value).map_err(|error| error.to_string())?;
     require(
@@ -475,10 +486,13 @@ mod tests {
             "kind": "prism-cpu-source-comparison-checked-build",
             "model_sha256": CURRENT_MODEL,
             "adapter_sha256": null,
-            "build": {}
+            "build": {"checks": [{}]}
         });
         let bytes = |value: &Value| serde_json::to_vec(value).map_err(|error| error.to_string());
         assert!(checked_build(&bytes(&witness)?).is_ok());
+        let mut positional = witness.clone();
+        positional["build"]["checks"][0] = json!(["source_analysis", [], 0, [], 0, 0, 0]);
+        assert!(checked_build(&bytes(&positional)?).is_err());
         witness["model_sha256"] = json!(super::super::MODEL);
         assert!(checked_build(&bytes(&witness)?).is_err());
         witness["model_sha256"] = json!(CURRENT_MODEL);
@@ -490,5 +504,20 @@ mod tests {
             .remove("adapter_sha256");
         assert!(checked_build(&bytes(&witness)?).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn source_comparison_preparer_rejects_positional_profiles_before_intake() {
+        let error = prepare(json!({
+            "operation": "prepare-source-comparison",
+            "profile": ["k4-v4", 8192, 1, 0],
+            "baseline": {},
+            "candidate": {}
+        }))
+        .err();
+        assert_eq!(
+            error.as_deref(),
+            Some("The profile and both build inputs must be JSON objects.")
+        );
     }
 }

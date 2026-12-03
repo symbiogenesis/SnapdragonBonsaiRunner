@@ -1952,13 +1952,18 @@ impl LaunchConfig {
                 broker_pipe,
             )?;
             validate_external_path(&specification.executable).map_err(|_| LaunchError::Path)?;
-            if Instant::now() >= readiness_deadline {
-                return Err(LaunchError::Backend);
-            }
-            drop(reservation);
             if attempt == 0 {
                 startup_timing.phase(StartupPhase::ProcessCreation);
             }
+            // Synchronous admission can complete after Stop was requested.
+            // Recheck the same signal and deadline before any process exists.
+            run_startup_with_timeout(
+                readiness_deadline,
+                shutdown.as_mut(),
+                std::future::ready(Ok(())),
+            )
+            .await?;
+            drop(reservation);
             let (process, pipe_handles) = self.start_process(
                 &specification,
                 &artifacts,

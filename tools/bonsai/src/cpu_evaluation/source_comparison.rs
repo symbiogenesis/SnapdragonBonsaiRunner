@@ -306,10 +306,14 @@ fn read(path: &Path, sha256: &str, maximum: u64) -> Result<Vec<u8>> {
 }
 
 pub(super) fn json_bytes(bytes: &[u8]) -> Result<Value> {
-    // The protocol uses typed envelopes, and checks nested collector/supervisor
-    // values for duplicate names before Value would silently discard them.
-    let unique: Unique = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-    Ok(unique.0)
+    crate::strict_json::decode(bytes).map_err(|error| crate::cli::bounded_json_error(&error))
+}
+
+fn named_build(value: &Value) -> bool {
+    value.is_object()
+        && value["checks"]
+            .as_array()
+            .is_some_and(|checks| checks.iter().all(Value::is_object))
 }
 
 fn referenced(root: &Path, reference: &Reference, seen: &mut BTreeSet<PathBuf>) -> Result<Value> {
@@ -930,8 +934,17 @@ fn load_preparation(
     evaluator: impl FnOnce() -> Result<PathBuf>,
 ) -> Result<(Preparation, PathBuf, u64)> {
     let packet_bytes = read(path, sha256, 4 * 1024 * 1024)?;
-    let packet: Preparation =
-        serde_json::from_value(json_bytes(&packet_bytes)?).map_err(|error| error.to_string())?;
+    let value = json_bytes(&packet_bytes)?;
+    require(
+        value.is_object()
+            && value["profile"].is_object()
+            && value["messages"].is_object()
+            && value["arms"]
+                .as_object()
+                .is_some_and(|arms| arms.values().all(named_build)),
+        "Preparation, profile, messages reference, build and check records must be JSON objects.",
+    )?;
+    let packet: Preparation = serde_json::from_value(value).map_err(|error| error.to_string())?;
     preparation(&packet)?;
     let _ = read(&evaluator()?, &packet.evaluator_sha256, 268_435_456)?;
     let root = path.parent().ok_or("Missing preparation directory.")?;
@@ -960,12 +973,24 @@ fn run_with_evaluator(value: Value, evaluator: impl FnOnce() -> Result<PathBuf>)
         &request.preparation_sha256,
         evaluator,
     )?;
-    let owner: Owner = serde_json::from_value(json_bytes(&read(
+    let owner = json_bytes(&read(
         &request.owner_path,
         &request.owner_sha256,
         4 * 1024 * 1024,
-    )?)?)
-    .map_err(|error| error.to_string())?;
+    )?)?;
+    require(
+        owner.is_object()
+            && owner["arms"].as_array().is_some_and(|arms| {
+                arms.iter().all(|arm| {
+                    arm.is_object()
+                        && ["receipt", "started_receipt", "supervision"]
+                            .iter()
+                            .all(|name| arm[*name].is_object())
+                })
+            }),
+        "Owner, arm and proof reference records must be JSON objects.",
+    )?;
+    let owner: Owner = serde_json::from_value(owner).map_err(|error| error.to_string())?;
     require(
         owner.preparation_sha256 == request.preparation_sha256,
         "Owner references another preparation.",
@@ -989,66 +1014,5 @@ pub(super) fn capture_source_comparison(value: Value) -> Result<Value> {
     {
         let _ = value;
         Err("Source comparison capture requires native Windows ARM64.".into())
-    }
-}
-
-struct Unique(Value);
-
-impl<'de> Deserialize<'de> for Unique {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        struct Visitor;
-        impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = Unique;
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("JSON without duplicate object fields")
-            }
-            fn visit_bool<E: serde::de::Error>(
-                self,
-                value: bool,
-            ) -> std::result::Result<Unique, E> {
-                Ok(Unique(json!(value)))
-            }
-            fn visit_i64<E: serde::de::Error>(self, value: i64) -> std::result::Result<Unique, E> {
-                Ok(Unique(json!(value)))
-            }
-            fn visit_u64<E: serde::de::Error>(self, value: u64) -> std::result::Result<Unique, E> {
-                Ok(Unique(json!(value)))
-            }
-            fn visit_f64<E: serde::de::Error>(self, value: f64) -> std::result::Result<Unique, E> {
-                if !value.is_finite() {
-                    return Err(E::custom("Nonfinite JSON number."));
-                }
-                Ok(Unique(json!(value)))
-            }
-            fn visit_str<E: serde::de::Error>(self, value: &str) -> std::result::Result<Unique, E> {
-                Ok(Unique(json!(value)))
-            }
-            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Unique, E> {
-                Ok(Unique(Value::Null))
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut access: A,
-            ) -> std::result::Result<Unique, A::Error> {
-                let mut values = Vec::new();
-                while let Some(Unique(value)) = access.next_element()? {
-                    values.push(value);
-                }
-                Ok(Unique(Value::Array(values)))
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut access: A,
-            ) -> std::result::Result<Unique, A::Error> {
-                let mut fields = serde_json::Map::new();
-                while let Some((name, Unique(value))) = access.next_entry::<String, Unique>()? {
-                    if fields.insert(name, value).is_some() {
-                        return Err(serde::de::Error::custom("Duplicate JSON field."));
-                    }
-                }
-                Ok(Unique(Value::Object(fields)))
-            }
-        }
-        deserializer.deserialize_any(Visitor)
     }
 }

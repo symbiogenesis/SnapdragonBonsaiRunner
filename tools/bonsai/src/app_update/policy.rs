@@ -207,10 +207,13 @@ fn select_distribution(
         if release["draft"].as_bool().is_none() || release["prerelease"].as_bool().is_none() {
             return Err("Invalid release visibility metadata.".into());
         }
-        if release["draft"] == true || release["published_at"].as_str().is_none_or(str::is_empty) {
+        if release["draft"] == true {
             continue;
         }
-        published = true;
+        let has_publication_time = release["published_at"]
+            .as_str()
+            .is_some_and(|timestamp| !timestamp.trim().is_empty());
+        published |= has_publication_time;
         let Some(version) = release["tag_name"]
             .as_str()
             .and_then(|tag| tag.strip_prefix('v'))
@@ -223,16 +226,22 @@ fn select_distribution(
         if parsed <= current {
             continue;
         }
-        if eligible.insert(parsed, (version, release)).is_some() {
+        if eligible
+            .insert(parsed, (version, release, has_publication_time))
+            .is_some()
+        {
             return Err("Published release versions must be unique.".into());
         }
     }
-    let Some((_, (version, release))) = eligible.pop_last() else {
+    let Some((_, (version, release, has_publication_time))) = eligible.pop_last() else {
         return Ok((published, None));
     };
     // GitHub's ordering is not a numeric-version guarantee. Select first so a
     // historical incomplete release cannot block a valid newer one depending
     // on its position, and never fall back if the newest release is invalid.
+    if !has_publication_time {
+        return Err("The newest release has no publication timestamp.".into());
+    }
     let release_url = format!("https://github.com/{REPOSITORY}/releases/tag/v{version}");
     if text(release, "html_url")? != release_url {
         return Err("Release belongs to another repository.".into());

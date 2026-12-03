@@ -107,6 +107,29 @@ fn portable_discovery_selects_newest_published_numeric_version_without_fallback(
 }
 
 #[test]
+fn portable_discovery_checks_publication_time_on_the_newest_non_draft_release() -> crate::Result<()>
+{
+    let usable = portable_release("0.1.10");
+    for malformed in [Value::Null, json!(""), json!(" \t"), json!(42)] {
+        let mut newer = portable_release("0.1.11");
+        newer["published_at"] = malformed.clone();
+        let error = selected_portable(&json!([usable, newer])).err();
+        assert_eq!(
+            error.as_deref(),
+            Some("The newest release has no publication timestamp.")
+        );
+
+        let mut historical = portable_release("0.1.2");
+        historical["published_at"] = malformed;
+        let candidate = selected_portable(&json!([usable, historical]))?
+            .1
+            .ok_or("Missing usable fixture release.")?;
+        assert_eq!(candidate.version, "0.1.10");
+    }
+    Ok(())
+}
+
+#[test]
 fn portable_discovery_accepts_both_asset_names_but_rejects_legacy_repo_and_dual_assets()
 -> crate::Result<()> {
     assert_eq!(REPOSITORY, "symbiogenesis/SnapdragonBonsaiRunner");

@@ -456,9 +456,10 @@ listener PID matches the owned process. Probes have bounded headers/body,
 strict framing and short absolute I/O deadlines. Pipe readiness and subsequent
 probes share the startup deadline. The clock starts before the first worker
 attempt, after artifact verification and credential setup. Memory recovery
-attempts use the time remaining on that clock. Readiness at expiry is rejected
-and worker output closure revokes it. Same-user/admin interference
-remains outside this development assurance.
+attempts use the time remaining on that clock. Process creation checks for
+Stop and remaining time after synchronous launch admission. Readiness at
+expiry is rejected and worker output closure revokes it. Same-user/admin
+interference remains outside this development assurance.
 
 Startup and serving monitor process exit, private bytes, working set and the
 4 GiB physical reserve; serving also checks listener ownership. Guard failure

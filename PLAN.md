@@ -91,7 +91,8 @@ commands and evidence required to close them.
   for centralized UI bounded reads, atomic settings publication and transcript
   insertion and popup shortcut ownership; speech synthesis object-only intake;
   complete-event UTF-8 validation, HTTP/MIME whitespace, rejection of final
-  speech request bytes after the intake deadline, Unicode mandatory speech
+  speech request bytes after the intake deadline and final buffered or PCM
+  response writes at expiry, Unicode mandatory speech
   breaks, pinned ASR ASCII/decode paths and lossless startup-cache identities;
   native chat's test-only console attachment and captured Unicode speech/SSE,
   editor and Find test summaries;
@@ -104,8 +105,9 @@ commands and evidence required to close them.
   reference-snapshot selection and the feature-gated native runtime-probe test
   handoff to the compiled library;
   native startup exit/descendant fixtures, transcript reflow/selection/anchors,
-  cancellable HTTPS raw reads with CONNECT tunnel passthrough and independent
-  direct `memchr` transport scans.
+  cancellable HTTPS raw reads with CONNECT tunnel passthrough, late successful
+  reads at the original per-read or aggregate expiry and independent direct
+  `memchr` transport scans.
   Verify the Hexagon inventory alias correction and pinned-linker process-tree
   regression in the compiled owning lane, including cold Cargo host/target links.
 - [ ] Qualify coordinated publication in the next scheduled release. Verify the
@@ -115,6 +117,7 @@ commands and evidence required to close them.
   partial drafts and ambiguous API responses, verify exact completed releases
   without writes and reject changed source, tag, metadata or asset identities.
   Exercise a missing or retargeted tag and an advancing `main` before asset upload.
+  Verify an annotated tag response with the wrong object SHA rejects publication.
   See the [release recovery contract](docs/releases.md#runner-publication-gates).
 - [ ] **R1 — Qualify the current Runner release with its pinned Prism bundle.**
   Verify the full-lock digest check in the next
@@ -141,7 +144,8 @@ commands and evidence required to close them.
   developer-console command access and mixed-version startup receipt fallback.
   Confirm typed model/speech startup parity, malformed-receipt rejection and
   updater Stop, queued approval and cleanup gating. Verify rejection of ambiguous
-  startup and apply handoffs and cleanup after a failed legacy receipt write.
+  startup and apply handoffs, including duplicate startup fields in both legacy
+  and portable updates, and cleanup after a failed legacy receipt write.
   Include the shared deadline through verified cache hits, hashing, recovery,
   publication and cleanup; the follow-up local check stopped before compilation.
   Qualify portable replacement's shared copy/hash/publication deadline and
@@ -165,6 +169,7 @@ commands and evidence required to close them.
   concurrent responses preserve an active server cooldown, metadata retries honor a
   peer's recorded cooldown and both cache locks share the same wait allowance.
   Cover paginated numeric/prerelease selection, incomplete/no-release/network failures,
+  rejection of a missing publication timestamp on the newest numeric release,
   changed publication with cached manifest and checksum validators, and tampered
   staging/original bytes. Verify compact Settings with
   one action per update state, background download and a nonmodal restart nudge
@@ -193,7 +198,8 @@ commands and evidence required to close them.
   fresh-owner replay. Qualify startup timeout, failed-cleanup receipt retention
   and one shared absolute deadline in their owning controls. Cover pipe readiness
   at expiry, memory retries within the original readiness deadline, duplicate
-  readiness `data` rejection and revocation after worker output closes. Verify
+  readiness `data` rejection, revocation after worker output closes, and Stop
+  received during launch admission before model process creation. Verify
   inherited owner admission against the larger UTC/monotonic elapsed cost, including
   fractional expiry and a shorter inherited allowance. Qualify UI Stop/Retry
   and the [verified DaisyRose broker case](docs/validation.md#verified-daisyrose-broker-service)
@@ -224,7 +230,8 @@ commands and evidence required to close them.
   Delete, Undo and Redo. Complete manual Narrator, IME and bidirectional review.
   Complete final-source native UI analysis and named ergonomics, appearance,
   profile, reader-size, Settings, deletion, context/Thinking and iteration controls.
-  Verify first-frame shortcut and Escape ownership in audio setup help.
+  Verify first-frame shortcut and Escape ownership in audio setup help and
+  background Find and composer input suppression when conversation dialogs open.
   Use [optional capture recipes](docs/validation.md#focused-local-checks) as needed.
 - [ ] Qualify shared error selection, full-message Copy error, details/startup
   dialogs and Retry with simultaneous setup/model/speech/audio/update failures,
@@ -313,6 +320,7 @@ commands and evidence required to close them.
   branches and explicit Reload model without automatic resend.
   Exercise exact multimodal regeneration after the visible prompt is evicted,
   including image-only and video-keyframe inputs, vision gating and Stop recovery.
+  Verify verbatim text-only regeneration and same-card Retry after eviction.
   Cover reconstructed branch prompt cards and their committed image bindings.
 - [ ] Qualify composer context estimates/rings and pending states through draft,
   reasoning, branch and recovery changes; preserve Extra effort first-pass scope,
@@ -1428,7 +1436,8 @@ backend's existing acceptance sequence govern when to run them.
   adapter-free Bonsai 2.5 PQ2 collector. Produce prebuilt checked arms and a
   source-bound Runner helper, then verify the preparation, positive and rejection
   controls, including admission of Prism 0.1.43's exact collector files and
-  rejection of mixed file sets. Verify producer provenance, native resource and
+  rejection of mixed file sets, duplicate request pins and positional replay
+  records with matching digests. Verify producer provenance, native resource and
   cleanup supervision, and aggregate/per-arm power. Capture an eligible
   short-request comparison independently on each family, then record the
   promotion or hold decision. Update README measurements only after a freshly
