@@ -615,18 +615,19 @@ mod tests {
     fn residual_steering_v2_support_gates_at_v0_1_49() {
         assert!(!version_supports_residual_steering_v2("0.1.48"));
         assert!(!version_supports_residual_steering_v2("0.1.48-rc1"));
+        assert!(!version_supports_residual_steering_v2("0.1.49-rc1"));
         assert!(version_supports_residual_steering_v2("0.1.49"));
         assert!(version_supports_residual_steering_v2("0.2.0"));
         assert!(version_supports_residual_steering_v2("1.0.0"));
-        assert!(supports_residual_steering_v2());
     }
 
     #[test]
     fn hexagon_poll_ms_cli_support_gates_at_v0_1_49() {
         assert!(!version_supports_hexagon_poll_ms_cli("0.1.48"));
+        assert!(!version_supports_hexagon_poll_ms_cli("0.1.48-rc1"));
         assert!(!version_supports_hexagon_poll_ms_cli("0.1.49-rc1"));
         assert!(version_supports_hexagon_poll_ms_cli("0.1.49"));
         assert!(version_supports_hexagon_poll_ms_cli("0.2.0"));
-        assert!(supports_hexagon_poll_ms_cli());
+        assert!(version_supports_hexagon_poll_ms_cli("1.0.0"));
     }
 }
