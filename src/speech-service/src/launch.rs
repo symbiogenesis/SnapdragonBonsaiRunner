@@ -33,6 +33,10 @@ pub struct ServiceArgs {
     pub threads: Option<usize>,
     /// Explicit pinned talker quantization; ASR always uses the default value.
     pub quantization: TtsQuantization,
+    /// Optional absolute external `bonsai-speech-lora-v1` JSON adapter path.
+    pub lora_path: Option<PathBuf>,
+    /// Optional runtime `LoRA` adapter scale override in `0.0..=2.0`.
+    pub lora_scale: Option<f32>,
 }
 
 /// Reviewed TTS talker artifact selection, independent of checkpoint identity.
@@ -72,13 +76,15 @@ pub fn require_native_host() -> io::Result<()> {
 /// Parse the exact fixed companion command line without opening model contents.
 ///
 /// `--version` must appear alone. ASR accepts `--model`, `--token-file`, optional
-/// `--port` and bounded `--threads`; TTS additionally requires `--codec` and
-/// `--voice-model`, and accepts bounded `--threads` and pinned `--quantization Q8_0|Q4_K_M`.
+/// `--port`, bounded `--threads`, optional `--lora-path` and `--lora-scale`; TTS
+/// additionally requires `--codec` and `--voice-model`, and accepts bounded `--threads`,
+/// pinned `--quantization Q8_0|Q4_K_M`, optional `--lora-path` and `--lora-scale`.
 /// Every supplied path must already name an external regular non-reparse file.
 ///
 /// # Errors
 /// Rejects missing, duplicate or unknown options; unsafe paths; unsupported codec
-/// combinations; and ports outside 1024 through 65535. Errors contain no values.
+/// combinations; out-of-range `--lora-scale` values (`0.0..=2.0`); and ports outside
+/// 1024 through 65535. Errors contain no values.
 pub fn parse(kind: Kind, arguments: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
     let mut arguments = arguments.into_iter().peekable();
     if arguments.peek().is_some_and(|arg| arg == "--version") {
@@ -91,6 +97,7 @@ pub fn parse(kind: Kind, arguments: impl IntoIterator<Item = OsString>) -> io::R
     let (mut model, mut codec, mut token_file, mut port) = (None, None, None, None);
     let mut voice_model = None;
     let (mut threads, mut quantization) = (None, None);
+    let (mut lora_path, mut lora_scale) = (None, None);
     while let Some(option) = arguments.next() {
         match option.to_str() {
             Some("--model") if model.is_none() => {
@@ -132,6 +139,14 @@ pub fn parse(kind: Kind, arguments: impl IntoIterator<Item = OsString>) -> io::R
                     },
                 );
             }
+            Some("--lora-path") if lora_path.is_none() => {
+                lora_path = Some(PathBuf::from(
+                    arguments.next().ok_or_else(invalid_arguments)?,
+                ));
+            }
+            Some("--lora-scale") if lora_scale.is_none() => {
+                lora_scale = Some(parse_lora_scale_arg(&mut arguments)?);
+            }
             _ => return Err(invalid_arguments()),
         }
     }
@@ -149,6 +164,8 @@ pub fn parse(kind: Kind, arguments: impl IntoIterator<Item = OsString>) -> io::R
         }),
         threads,
         quantization: quantization.unwrap_or_default(),
+        lora_path,
+        lora_scale,
     };
     if arguments.port < 1024 {
         return Err(invalid_arguments());
@@ -157,6 +174,7 @@ pub fn parse(kind: Kind, arguments: impl IntoIterator<Item = OsString>) -> io::R
         .into_iter()
         .chain(arguments.codec.as_ref())
         .chain(arguments.voice_model.as_ref())
+        .chain(arguments.lora_path.as_ref())
     {
         validate_file(path)?;
     }
@@ -380,6 +398,27 @@ fn parse_decimal_arg<T: std::str::FromStr>(
         return Err(invalid_arguments());
     }
     text.parse::<T>().map_err(|_| invalid_arguments())
+}
+
+fn parse_lora_scale_arg(
+    arguments: &mut (impl Iterator<Item = OsString> + ?Sized),
+) -> io::Result<f32> {
+    let value = arguments.next().ok_or_else(invalid_arguments)?;
+    let text = value.to_str().ok_or_else(invalid_arguments)?;
+    if text.is_empty()
+        || text.starts_with(['+', '-', '.'])
+        || text.ends_with('.')
+        || !text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.')
+    {
+        return Err(invalid_arguments());
+    }
+    let scale = text.parse::<f32>().map_err(|_| invalid_arguments())?;
+    if !scale.is_finite() || !(0.0_f32..=2.0_f32).contains(&scale) {
+        return Err(invalid_arguments());
+    }
+    Ok(scale)
 }
 
 fn parse_tts_pins<'a, E>(
@@ -651,6 +690,8 @@ mod tests {
             port: 8767,
             threads: None,
             quantization: super::TtsQuantization::default(),
+            lora_path: None,
+            lora_scale: None,
         };
         assert!(verify_models(Kind::QwenTts, &wrong, pin).is_err());
         Ok(())
@@ -994,6 +1035,94 @@ mod tests {
         assert_eq!(d_ok, arguments.model);
         assert!(fs::OpenOptions::new().write(true).open(&voice).is_err());
         drop(guards);
+
+        let _ = fs::remove_dir_all(&directory);
+        Ok(())
+    }
+
+    #[test]
+    fn lora_cli_accepts_absolute_path_and_bounded_scale_and_rejects_invalid() -> io::Result<()> {
+        let (directory, base_asr) = fixture()?;
+        let lora = directory.join("adapter.json");
+        fs::write(&lora, b"{}")?;
+
+        let Command::Serve(default_asr) = parse(Kind::Canary, base_asr.clone())? else {
+            return Err(io::Error::other("Expected ASR arguments."));
+        };
+        assert!(default_asr.lora_path.is_none());
+        assert!(default_asr.lora_scale.is_none());
+
+        for (scale_str, expected_scale) in [("0.0", 0.0_f32), ("1.25", 1.25_f32), ("2.0", 2.0_f32)]
+        {
+            let mut valid = base_asr.clone();
+            valid.extend([
+                OsString::from("--lora-path"),
+                lora.clone().into_os_string(),
+                OsString::from("--lora-scale"),
+                OsString::from(scale_str),
+            ]);
+            let Command::Serve(parsed) = parse(Kind::Canary, valid)? else {
+                return Err(io::Error::other("Expected ASR arguments."));
+            };
+            assert_eq!(parsed.lora_path.as_deref(), Some(lora.as_path()));
+            assert_eq!(parsed.lora_scale, Some(expected_scale));
+        }
+
+        let codec = directory.join("codec.gguf");
+        fs::write(&codec, b"abc")?;
+        let mut tts_valid = base_asr.clone();
+        tts_valid.extend([
+            OsString::from("--codec"),
+            codec.clone().into_os_string(),
+            OsString::from("--voice-model"),
+            codec.into_os_string(),
+            OsString::from("--lora-path"),
+            lora.clone().into_os_string(),
+            OsString::from("--lora-scale"),
+            OsString::from("0.75"),
+        ]);
+        let Command::Serve(parsed_tts) = parse(Kind::QwenTts, tts_valid)? else {
+            return Err(io::Error::other("Expected TTS arguments."));
+        };
+        assert_eq!(parsed_tts.lora_path.as_deref(), Some(lora.as_path()));
+        assert_eq!(parsed_tts.lora_scale, Some(0.75));
+
+        let subdir = directory.join("subdir");
+        fs::create_dir(&subdir)?;
+        let link = directory.join("lora-link.json");
+        let has_symlink = std::os::windows::fs::symlink_file(&lora, &link).is_ok();
+        let lora_str = lora.to_string_lossy().into_owned();
+        let subdir_str = subdir.to_string_lossy().into_owned();
+        let link_str = link.to_string_lossy().into_owned();
+        let missing_str = directory
+            .join("missing.json")
+            .to_string_lossy()
+            .into_owned();
+
+        let mut invalid_extras: Vec<Vec<&str>> = vec![
+            vec!["--lora-path", "relative.json"],
+            vec!["--lora-path", &missing_str],
+            vec!["--lora-path", &subdir_str],
+            vec!["--lora-path", &lora_str, "--lora-path", &lora_str],
+            vec!["--lora-path"],
+            vec!["--lora-scale", "-0.1"],
+            vec!["--lora-scale", "2.01"],
+            vec!["--lora-scale", "NaN"],
+            vec!["--lora-scale", "inf"],
+            vec!["--lora-scale", "+1.0"],
+            vec!["--lora-scale", ".5"],
+            vec!["--lora-scale", "1."],
+            vec!["--lora-scale", "1.0", "--lora-scale", "1.0"],
+            vec!["--lora-scale"],
+        ];
+        if has_symlink {
+            invalid_extras.push(vec!["--lora-path", &link_str]);
+        }
+        for invalid_extra in invalid_extras {
+            let mut invalid = base_asr.clone();
+            invalid.extend(invalid_extra.into_iter().map(OsString::from));
+            assert!(parse(Kind::Canary, invalid).is_err());
+        }
 
         let _ = fs::remove_dir_all(&directory);
         Ok(())
