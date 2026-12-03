@@ -152,39 +152,43 @@ impl LayoutBuffer {
         if text.is_empty() || self.limited {
             return;
         }
+        let source = source.filter(|range| !range.is_empty());
         let next_bytes = self.rendered_bytes.saturating_add(text.len());
         let display_start = self.text.len();
-        let merges_section = self
-            .sections
-            .last()
-            .is_some_and(|section| section.range.end == display_start && section.style == style);
-        let added_sections = usize::from(!merges_section);
-        let added_mappings = usize::from(source.as_ref().is_some_and(|range| !range.is_empty()));
-        let next_spans = self
+        let base_spans = self
             .flushed_spans
             .saturating_add(self.sections.len())
             .saturating_add(self.mappings.len())
-            .saturating_add(added_sections)
-            .saturating_add(added_mappings);
-        if next_spans > MAX_STYLE_SPANS || next_bytes > self.max_rendered_bytes {
+            .saturating_add(usize::from(source.is_some()));
+        if next_bytes > self.max_rendered_bytes {
             self.limited = true;
             return;
         }
-        self.rendered_bytes = next_bytes;
-        self.text.push_str(text);
         if let Some(last) = self
             .sections
             .last_mut()
             .filter(|section| section.range.end == display_start && section.style == style)
         {
+            if base_spans > MAX_STYLE_SPANS {
+                self.limited = true;
+                return;
+            }
+            self.rendered_bytes = next_bytes;
+            self.text.push_str(text);
             last.range.end = self.text.len();
         } else {
+            if base_spans.saturating_add(1) > MAX_STYLE_SPANS {
+                self.limited = true;
+                return;
+            }
+            self.rendered_bytes = next_bytes;
+            self.text.push_str(text);
             self.sections.push(Section {
                 range: display_start..self.text.len(),
                 style,
             });
         }
-        if let Some(source) = source.filter(|range| !range.is_empty()) {
+        if let Some(source) = source {
             self.mappings.push(Mapping {
                 verbatim: source_text.get(source.clone()) == Some(text),
                 source,

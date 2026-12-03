@@ -2091,12 +2091,13 @@ fn validate_backend_environment_name(name: &OsStr) -> io::Result<()> {
 }
 
 #[cfg(feature = "containment")]
-fn validate_sandboxed_environment_names(
-    names: impl IntoIterator<Item = OsString>,
+fn validate_sandboxed_environment_names<S: AsRef<std::ffi::OsStr>>(
+    names: impl IntoIterator<Item = S>,
 ) -> io::Result<()> {
     for name in names {
-        validate_backend_environment_name(&name)?;
-        validate_sandbox_environment_name(&name)?;
+        let name = name.as_ref();
+        validate_backend_environment_name(name)?;
+        validate_sandbox_environment_name(name)?;
     }
     Ok(())
 }
@@ -2440,7 +2441,7 @@ mod tests {
     -> io::Result<()> {
         // The minimal path passes no inherited names. Ordinary paths must still
         // reject every poisoned entry, without changing global process state.
-        validate_sandboxed_environment_names(std::iter::empty())?;
+        validate_sandboxed_environment_names(std::iter::empty::<&std::ffi::OsStr>())?;
         for name in [
             "OPENAI_API_KEY",
             "HF_TOKEN",

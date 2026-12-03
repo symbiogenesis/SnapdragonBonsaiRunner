@@ -98,11 +98,9 @@ pub(super) fn verify(file: &File, filename: &[u16]) -> io::Result<crate::Authent
         admin: &admin,
         context: 0,
     };
-    let catalog_cell = std::cell::RefCell::new(&mut catalog);
     enumerate_catalogs(
         || {
-            let mut cat = catalog_cell.borrow_mut();
-            let mut prev_context = std::mem::replace(&mut cat.context, 0);
+            let mut prev_context = std::mem::replace(&mut catalog.context, 0);
             // SAFETY: The live administrator receives the exact SHA-256 bytes and either
             // 0 (fresh search) or the prior context whose ownership transfers to
             // `CryptCATAdminEnumCatalogFromHash` (which releases it).
@@ -118,7 +116,7 @@ pub(super) fn verify(file: &File, filename: &[u16]) -> io::Result<crate::Authent
             if context == 0 {
                 None
             } else {
-                cat.context = context;
+                catalog.context = context;
                 Some(context)
             }
         },

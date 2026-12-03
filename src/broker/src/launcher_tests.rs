@@ -659,20 +659,14 @@ fn run_synthetic_pipe_server(
                 }
             }
             KIND_EOF => {
-                if active
-                    .as_ref()
-                    .is_some_and(|(active_id, _)| *active_id == stream_id)
-                {
-                    active = None;
-                }
+                let _ = active.take_if(|(active_id, _)| *active_id == stream_id);
             }
             KIND_RESET => {
                 if active
-                    .as_ref()
-                    .is_some_and(|(active_id, _)| *active_id == stream_id)
+                    .take_if(|(active_id, _)| *active_id == stream_id)
+                    .is_some()
                 {
                     saw_generation_reset = true;
-                    active = None;
                 }
             }
             _ => return Err(io::Error::other("Unexpected frame kind from parent pipe.")),

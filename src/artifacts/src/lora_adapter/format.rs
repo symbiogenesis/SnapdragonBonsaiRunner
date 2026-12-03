@@ -364,25 +364,40 @@ pub(super) fn parse_gguf_header<R: Read>(
     let mut alt_alpha: Option<f32> = None;
     let mut alignment: Option<u32> = None;
 
+    #[derive(Clone, Copy)]
+    enum KnownMetaKey {
+        GeneralType,
+        AdapterType,
+        PrimaryAlpha,
+        LegacyAlpha,
+        AltAlpha,
+        Alignment,
+    }
+
     for _ in 0..kv_count {
         let key = reader.read_string()?;
-        if key.is_empty() || key.starts_with("tokenizer.") || !seen_keys.insert(key.clone()) {
+        let known_key = match key.as_str() {
+            "general.type" => Some(KnownMetaKey::GeneralType),
+            "adapter.type" => Some(KnownMetaKey::AdapterType),
+            "adapter.lora.alpha" => Some(KnownMetaKey::PrimaryAlpha),
+            "adapter.lora_alpha" => Some(KnownMetaKey::LegacyAlpha),
+            "lora.alpha" => Some(KnownMetaKey::AltAlpha),
+            "general.alignment" => Some(KnownMetaKey::Alignment),
+            _ => None,
+        };
+        if key.is_empty() || key.starts_with("tokenizer.") || !seen_keys.insert(key) {
             return Err(ArtifactError::Identity);
         }
         let kind = reader.read_u32()?;
-        match (key.as_str(), kind) {
-            ("general.type", 8) => general_type = Some(reader.read_string()?),
-            ("adapter.type", 8) => adapter_type = Some(reader.read_string()?),
-            ("adapter.lora.alpha", 6) => primary_alpha = Some(reader.read_f32()?),
-            ("adapter.lora_alpha", 6) => legacy_alpha = Some(reader.read_f32()?),
-            ("lora.alpha", 6) => alt_alpha = Some(reader.read_f32()?),
-            ("general.alignment", 4) => alignment = Some(reader.read_u32()?),
-            (
-                "general.type" | "adapter.type" | "adapter.lora.alpha" | "adapter.lora_alpha"
-                | "lora.alpha" | "general.alignment",
-                _,
-            ) => return Err(ArtifactError::Identity),
-            _ => reader.skip_value(kind, 0)?,
+        match (known_key, kind) {
+            (Some(KnownMetaKey::GeneralType), 8) => general_type = Some(reader.read_string()?),
+            (Some(KnownMetaKey::AdapterType), 8) => adapter_type = Some(reader.read_string()?),
+            (Some(KnownMetaKey::PrimaryAlpha), 6) => primary_alpha = Some(reader.read_f32()?),
+            (Some(KnownMetaKey::LegacyAlpha), 6) => legacy_alpha = Some(reader.read_f32()?),
+            (Some(KnownMetaKey::AltAlpha), 6) => alt_alpha = Some(reader.read_f32()?),
+            (Some(KnownMetaKey::Alignment), 4) => alignment = Some(reader.read_u32()?),
+            (Some(_), _) => return Err(ArtifactError::Identity),
+            (None, _) => reader.skip_value(kind, 0)?,
         }
     }
 
@@ -408,11 +423,10 @@ pub(super) fn parse_gguf_header<R: Read>(
     }
     let align_u64 = u64::from(align_u32);
 
-    let mut seen_tensors = BTreeSet::new();
     let mut tensors = Vec::with_capacity(tensor_count);
     for _ in 0..tensor_count {
         let name = reader.read_string()?;
-        if name.is_empty() || !seen_tensors.insert(name.clone()) {
+        if name.is_empty() {
             return Err(ArtifactError::Identity);
         }
         if reader.read_u32()? != 2 {
@@ -439,6 +453,12 @@ pub(super) fn parse_gguf_header<R: Read>(
             offset,
             byte_len,
         });
+    }
+    let mut seen_tensors = BTreeSet::new();
+    for tensor in &tensors {
+        if !seen_tensors.insert(tensor.name.as_str()) {
+            return Err(ArtifactError::Identity);
+        }
     }
 
     let header_end = reader.position;

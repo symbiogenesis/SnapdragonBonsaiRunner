@@ -156,7 +156,7 @@ fn minimal_environment_from(policy: &SandboxPolicy, windows: &Path) -> io::Resul
         (OsString::from("TMP"), OsString::from(scratch)),
     ];
     // Admit the exact child names, not caller entries that will never reach it.
-    crate::validate_sandboxed_environment_names(entries.iter().map(|(name, _)| name.clone()))?;
+    crate::validate_sandboxed_environment_names(entries.iter().map(|(name, _)| name))?;
     super::environment::build(entries, &BTreeMap::new())
 }
 
@@ -208,7 +208,7 @@ fn validate_policy(spec: &ProcessSpec, policy: &SandboxPolicy) -> io::Result<Vec
         }
     }
     let os_runtime = runtime_paths_cached(&mut checked_ancestors)?;
-    let mut readonly: Vec<String> = os_runtime.iter().map(|(text, _)| text.clone()).collect();
+    let mut readonly = Vec::with_capacity(os_runtime.len() + policy.readonly_paths.len());
     let user_profile_ancestors = std::env::var_os("USERPROFILE")
         .map(|profile| encode_ancestors_utf16(Path::new(&profile)))
         .transpose()?;
@@ -247,12 +247,13 @@ fn validate_policy(spec: &ProcessSpec, policy: &SandboxPolicy) -> io::Result<Vec
             "sandbox executable requires an explicit read-only grant",
         ));
     }
-    for (_, os_dir_u16) in &os_runtime {
-        if within_encoded_ancestors(os_dir_u16, &writable_ancestors_u16)? {
+    for (text, os_dir_u16) in os_runtime {
+        if within_encoded_ancestors(&os_dir_u16, &writable_ancestors_u16)? {
             return Err(invalid(
                 "sandbox scratch cannot overlap an OS runtime grant",
             ));
         }
+        readonly.push(text);
     }
     readonly.sort_unstable();
     readonly.dedup();

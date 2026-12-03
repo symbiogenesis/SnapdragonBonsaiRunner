@@ -1160,27 +1160,25 @@ impl LaunchConfig {
             }
         };
         if let Some(explicit) = &self.residual_direction {
-            if let Some(artifact) = pinned
-                .as_ref()
-                .filter(|artifact| paths_match(explicit, &artifact.path))
-                .cloned()
-            {
-                let default_enabled = default_enabled_for(&artifact);
-                return Some(ResidualProjectionSelection::Pinned {
-                    artifact: Box::new(artifact),
-                    default_enabled,
-                    explicitly_passed: true,
-                });
-            }
-            return Some(ResidualProjectionSelection::Explicit {
-                path: explicit.clone(),
-                default_enabled: false,
-                default_scale_tenths: pinned
-                    .as_ref()
-                    .map_or(10, |artifact| artifact.default_scale_tenths),
-                default_norm_preserving: pinned
-                    .as_ref()
-                    .is_none_or(|artifact| artifact.default_norm_preserving),
+            return Some(match pinned {
+                Some(artifact) if paths_match(explicit, &artifact.path) => {
+                    let default_enabled = default_enabled_for(&artifact);
+                    ResidualProjectionSelection::Pinned {
+                        artifact: Box::new(artifact),
+                        default_enabled,
+                        explicitly_passed: true,
+                    }
+                }
+                other => ResidualProjectionSelection::Explicit {
+                    path: explicit.clone(),
+                    default_enabled: false,
+                    default_scale_tenths: other
+                        .as_ref()
+                        .map_or(10, |artifact| artifact.default_scale_tenths),
+                    default_norm_preserving: other
+                        .as_ref()
+                        .is_none_or(|artifact| artifact.default_norm_preserving),
+                },
             });
         }
         pinned.map(|artifact| {
@@ -1908,7 +1906,7 @@ impl LaunchConfig {
             if attempt == 0 {
                 frontend_reservation = reserve_frontend_port(self.frontend_port)?;
             }
-            let mut active_mmproj = mmproj_artifact.clone();
+            let mut active_mmproj = mmproj_artifact.as_ref();
             fn try_with_retry_margin<T>(
                 attempt: usize,
                 raw_available: u64,
@@ -1970,7 +1968,7 @@ impl LaunchConfig {
                 })
                 .map_err(|_| LaunchError::Policy)?;
             }
-            if let Some(artifact) = &active_mmproj {
+            if let Some(artifact) = active_mmproj {
                 plan.enable_vision_projector(artifact.clone())
                     .map_err(|_| LaunchError::Policy)?;
             }
@@ -2539,8 +2537,9 @@ fn remove_worker_directory(root: &std::path::Path) -> Result<(), LaunchError> {
         if depth >= MAX_WORKER_CLEANUP_DEPTH {
             return Err(LaunchError::Path);
         }
-        stack.push((dir.clone(), depth, true));
-        for entry in std::fs::read_dir(&dir).map_err(|_| LaunchError::Path)? {
+        let entries = std::fs::read_dir(&dir).map_err(|_| LaunchError::Path)?;
+        stack.push((dir, depth, true));
+        for entry in entries {
             let entry = entry.map_err(|_| LaunchError::Path)?;
             let child = entry.path();
             validate_external_path(&child).map_err(|_| LaunchError::Path)?;

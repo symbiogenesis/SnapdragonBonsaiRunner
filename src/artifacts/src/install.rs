@@ -134,12 +134,6 @@ fn stage_runtime_inner(
         &mut || Ok(()),
     )?;
     fs::create_dir(staging).map_err(|_| ArtifactError::Path)?;
-    let inventory = cleanup.then(|| {
-        (
-            installation.files.keys().cloned().collect::<BTreeSet<_>>(),
-            installation.directories.clone(),
-        )
-    });
     let result = (|| {
         let (files, _staging_handles) =
             extract_runtime_files(&mut zip, staging, &installation, &mut buffer)?;
@@ -153,8 +147,9 @@ fn stage_runtime_inner(
     })();
     result.map_err(|error| RuntimeStagingError {
         error,
-        cleanup: inventory
-            .and_then(|(files, directories)| cleanup_staging(staging, &files, &directories).err()),
+        cleanup: cleanup
+            .then(|| cleanup_staging(staging, &installation.files, &installation.directories).err())
+            .flatten(),
     })
 }
 
@@ -188,9 +183,9 @@ fn remove_dir_all_with_retry_sleep(
     }
 }
 
-fn cleanup_staging(
+fn cleanup_staging<T>(
     staging: &Path,
-    files: &BTreeSet<String>,
+    files: &std::collections::BTreeMap<String, T>,
     directories: &BTreeSet<String>,
 ) -> Result<(), ArtifactError> {
     let mut installed_files = BTreeSet::new();
@@ -202,7 +197,9 @@ fn cleanup_staging(
         &mut installed_directories,
         &mut || Ok(()),
     )?;
-    if !installed_files.is_subset(files) || !installed_directories.is_subset(directories) {
+    if !installed_files.iter().all(|file| files.contains_key(file))
+        || !installed_directories.is_subset(directories)
+    {
         return Err(ArtifactError::Installation);
     }
     remove_dir_all_with_retry(staging).map_err(|_| ArtifactError::Installation)

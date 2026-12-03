@@ -490,15 +490,8 @@ impl RxState {
     }
 
     fn take_if_active(&mut self, stream_id: u32) -> Option<ActiveRx> {
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|(active_id, _, _)| *active_id == stream_id)
-        {
-            self.active.take()
-        } else {
-            None
-        }
+        self.active
+            .take_if(|(active_id, _, _)| *active_id == stream_id)
     }
 }
 

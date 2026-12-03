@@ -61,18 +61,21 @@ mod policy {
         }
         let source = PathBuf::from(source_arg);
         let target = PathBuf::from(target_arg);
-        let selected = toolchain_arg.to_str().filter(|value| toolchain(value));
-        if !source.is_absolute() || !target.is_absolute() || selected.is_none() {
+        let (true, true, Some(selected)) = (
+            source.is_absolute(),
+            target.is_absolute(),
+            toolchain_arg.to_str().filter(|value| toolchain(value)),
+        ) else {
             return Err(
                 "Recovery requires absolute paths and the dated native ARM64 compiler pin.".into(),
             );
-        }
+        };
         let elapsed = elapsed_arg
             .to_str()
             .ok_or(USAGE)?
             .parse::<u64>()
             .map_err(|_| USAGE)?;
-        let toolchain = selected.ok_or(USAGE)?.to_owned();
+        let toolchain = selected.to_owned();
         Ok(Arguments {
             source,
             target,
