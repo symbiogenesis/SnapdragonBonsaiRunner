@@ -88,6 +88,7 @@ fn restricted_features_remain_separate_and_formatting_has_no_features() -> Resul
             PINNED_TOOLCHAIN,
             "Cargo.toml",
             false,
+            false,
         )?;
         assert!(arguments.contains(&"native-loader".into()));
         assert!(!arguments.contains(&"--all-features".into()));
@@ -99,6 +100,7 @@ fn restricted_features_remain_separate_and_formatting_has_no_features() -> Resul
         PINNED_TOOLCHAIN,
         "Cargo.toml",
         false,
+        false,
     )?;
     assert!(!check.contains(&"--features".into()));
     assert!(!check.contains(&"--all-features".into()));
@@ -109,6 +111,7 @@ fn restricted_features_remain_separate_and_formatting_has_no_features() -> Resul
         PINNED_TOOLCHAIN,
         "Cargo.toml",
         false,
+        false,
     )?;
     assert!(check.contains(&"--all-features".into()));
     let check = arguments(
@@ -117,6 +120,7 @@ fn restricted_features_remain_separate_and_formatting_has_no_features() -> Resul
         "Native",
         PINNED_TOOLCHAIN,
         "Cargo.toml",
+        false,
         false,
     )?;
     assert!(check.contains(&"--check".into()));
@@ -128,7 +132,8 @@ fn restricted_features_remain_separate_and_formatting_has_no_features() -> Resul
             "Compatibility",
             PINNED_TOOLCHAIN,
             "Cargo.toml",
-            false
+            false,
+            false,
         )
         .is_err()
     );
@@ -271,9 +276,13 @@ fn production_batches_preserve_explicit_package_coverage_and_release_policy() ->
                         .any(|pair| pair[0] == "--config"
                             && pair[1] == root.join(".cargo/config.toml").to_string_lossy())
                 );
-                for required in ["--locked", "--release", "--offline"] {
+                for required in ["--locked", "--offline"] {
                     assert!(check.arguments.contains(&required.into()));
                 }
+                assert_eq!(
+                    check.arguments.contains(&"--release".into()),
+                    check.phase != "test"
+                );
                 if check.phase == "clippy" {
                     assert!(check.arguments.ends_with(&[
                         "--all-targets".into(),
@@ -320,7 +329,15 @@ fn static_runtime_compile_plans_reject_nonmatching_compiler_hosts() {
     ] {
         for phase in ["clippy", "doc", "test", "build"] {
             assert_eq!(
-                arguments(&[&package], phase, "Native", toolchain, "Cargo.toml", false),
+                arguments(
+                    &[&package],
+                    phase,
+                    "Native",
+                    toolchain,
+                    "Cargo.toml",
+                    false,
+                    false
+                ),
                 Err("Native Rust checks require a Windows ARM64 compiler host.".into())
             );
         }
@@ -757,4 +774,60 @@ fn workspace_registry_rejects_missing_extra_or_mismatched_packages() -> Result<(
     })();
     let _ = fs::remove_dir_all(&scratch);
     result
+}
+
+#[test]
+fn test_phase_uses_test_profile_by_default_and_release_with_opt_in() -> Result<()> {
+    let package = fixture("application", false);
+    let mut default_options = parse(&[
+        "rust-plan".into(),
+        "--phase".into(),
+        "clippy".into(),
+        "--phase".into(),
+        "test".into(),
+    ])?;
+    default_options.root = PathBuf::from("workspace");
+    let default_checks = plan(&default_options, &[&package], PINNED_TOOLCHAIN)?;
+    assert_eq!(default_checks.len(), 2);
+    assert!(default_checks[0].arguments.contains(&"--release".into()));
+    assert!(!default_checks[1].arguments.contains(&"--release".into()));
+
+    let mut release_options = parse(&[
+        "rust-plan".into(),
+        "--phase".into(),
+        "test".into(),
+        "--release-tests".into(),
+    ])?;
+    release_options.root = PathBuf::from("workspace");
+    let release_checks = plan(&release_options, &[&package], PINNED_TOOLCHAIN)?;
+    assert_eq!(release_checks.len(), 1);
+    assert!(release_checks[0].arguments.contains(&"--release".into()));
+
+    let mut focused_default = parse(&[
+        "rust-plan".into(),
+        "--package".into(),
+        "application".into(),
+        "--test-case".into(),
+        "module::first".into(),
+    ])?;
+    focused_default.root = PathBuf::from("workspace");
+    let focused_checks = plan(&focused_default, &[&package], PINNED_TOOLCHAIN)?;
+    assert!(!focused_checks[0].arguments.contains(&"--release".into()));
+
+    let mut focused_release = parse(&[
+        "rust-plan".into(),
+        "--package".into(),
+        "application".into(),
+        "--test-case".into(),
+        "module::first".into(),
+        "--release-tests".into(),
+    ])?;
+    focused_release.root = PathBuf::from("workspace");
+    let focused_release_checks = plan(&focused_release, &[&package], PINNED_TOOLCHAIN)?;
+    assert!(
+        focused_release_checks[0]
+            .arguments
+            .contains(&"--release".into())
+    );
+    Ok(())
 }
