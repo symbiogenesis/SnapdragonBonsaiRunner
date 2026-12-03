@@ -1361,7 +1361,7 @@ fn transcript_export_preserves_roles_spacing_and_visible_unicode_only() {
     transcript.push(Role::User, String::new());
     assert_eq!(
         transcript.plain_text(),
-        "You\nFirst line\n\n界\n\nSwift Bonsai\nAnswer 🌱\n"
+        "You\nFirst line\n\n界\n\nBonsai\nAnswer 🌱\n"
     );
     transcript.clear();
     assert_eq!(transcript.plain_text(), "");

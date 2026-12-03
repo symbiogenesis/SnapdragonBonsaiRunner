@@ -26,7 +26,7 @@ impl Message {
                             .corner_radius(8),
                     )
                     .on_hover_text(
-                        "Ask Swift to continue from where this response stopped. Keeps your unsent draft.",
+                        "Ask Bonsai to continue from where this response stopped. Keeps your unsent draft.",
                     )
                     .on_disabled_hover_text(if controls.can_reload {
                         "Reload the model first, then select Continue response here."
@@ -99,7 +99,7 @@ impl Message {
                     crate::window::branding::paint_seedling_badge(ui, avatar_rect, 10.0);
                 }
                 ui.label(
-                    RichText::new("Swift Bonsai")
+                    RichText::new("Bonsai")
                         .font(appearance::semibold_font(ui.ctx(), 13.0))
                         .color(ui.visuals().weak_text_color()),
                 );
@@ -231,7 +231,7 @@ impl Message {
             item(
                 options.continue_response,
                 "Continue response",
-                "Ask Swift to continue the latest answer. Keeps your unsent draft.",
+                "Ask Bonsai to continue the latest answer. Keeps your unsent draft.",
                 MessageAction::Continue(self.id),
             );
         }
@@ -250,7 +250,7 @@ impl Message {
             && !options.branch
             && !options.continue_response
         {
-            Some("These actions require a message included in Swift's conversation context.")
+            Some("These actions require a message included in Bonsai's conversation context.")
         } else {
             None
         };

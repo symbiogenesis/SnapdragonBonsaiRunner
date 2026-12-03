@@ -197,7 +197,7 @@ impl Recovery {
         let (events, outgoing) = mpsc::channel();
         let worker_backup = backup_path.clone();
         let worker = std::thread::Builder::new()
-            .name("swift-chat-recovery".to_owned())
+            .name("bonsai-chat-recovery".to_owned())
             .spawn(move || {
                 while let Ok(command) = incoming.recv() {
                     let event = match command {

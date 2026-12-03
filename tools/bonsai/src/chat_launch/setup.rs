@@ -136,13 +136,13 @@ fn check_model_setup_disk_space(
             .saturating_add(256 * 1024 * 1024);
         let available = bonsai_windows_process::available_disk_bytes(data).map_err(|error| {
             format!(
-                "Swift could not check free storage in {}: {error}",
+                "Bonsai could not check free storage in {}: {error}",
                 data.display()
             )
         })?;
         if available < needed {
             return Err(format!(
-                "Swift needs at least {} MiB of free storage in {} for model setup; {} MiB is available. Free space, then select Retry setup.",
+                "Bonsai needs at least {} MiB of free storage in {} for model setup; {} MiB is available. Free space, then select Retry setup.",
                 needed.div_ceil(1024 * 1024),
                 data.display(),
                 available / (1024 * 1024),

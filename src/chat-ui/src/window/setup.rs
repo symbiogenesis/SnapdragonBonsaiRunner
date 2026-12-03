@@ -29,12 +29,12 @@ fn preparation_title(progress: Option<&SetupStatus>, pausing: bool) -> &'static 
         "Pausing setup"
     } else {
         match progress.map(|progress| progress.activity) {
-            Some(SetupActivity::Downloading) => "Downloading Swift",
-            Some(SetupActivity::Ready) => "Starting Swift",
+            Some(SetupActivity::Downloading) => "Downloading Bonsai",
+            Some(SetupActivity::Ready) => "Starting Bonsai",
             _ if progress.is_some_and(|progress| progress.kind == Some(SetupKind::FirstRun)) => {
-                "Setting up Swift"
+                "Setting up Bonsai"
             }
-            _ => "Preparing Swift",
+            _ => "Preparing Bonsai",
         }
     }
 }
@@ -77,22 +77,22 @@ fn byte_count(bytes: u64) -> String {
 pub(super) fn failure_message(error: &io::Error) -> &'static str {
     let message = error.to_string();
     if !cleanup_known(&message) {
-        return "Setup could not confirm that its processes stopped. Close Swift before trying again.";
+        return "Setup could not confirm that its processes stopped. Close Bonsai before trying again.";
     }
     if error.kind() == io::ErrorKind::Interrupted {
         return "Setup paused. Select Retry setup to continue. Your draft is safe.";
     }
     let text = message.to_ascii_lowercase();
     if text.contains("windows sandbox") && text.contains("restart is pending") {
-        return "Windows Update has a pending restart required for Swift's Windows sandbox. Restart Windows, then reopen Swift. Your draft is safe.";
+        return "Windows Update has a pending restart required for Bonsai's Windows sandbox. Restart Windows, then reopen Bonsai. Your draft is safe.";
     }
     if text.contains("windows sandbox")
         && (text.contains("unavailable") || text.contains("windows update"))
     {
-        return "This Windows build lacks Swift's required Windows sandbox (PSEC 1.1). Install the latest Windows updates, restart Windows, and reopen Swift. Your draft is safe.";
+        return "This Windows build lacks Bonsai's required Windows sandbox (PSEC 1.1). Install the latest Windows updates, restart Windows, and reopen Bonsai. Your draft is safe.";
     }
     if text.contains("windows sandbox") && text.contains("inherited service credentials") {
-        return "Swift's Windows sandbox rejected inherited service credentials. Close Swift and reopen it from a clean app or terminal session. Your draft is safe.";
+        return "Bonsai's Windows sandbox rejected inherited service credentials. Close Bonsai and reopen it from a clean app or terminal session. Your draft is safe.";
     }
     if error.kind() == io::ErrorKind::StorageFull
         || error.raw_os_error() == Some(ERROR_DISK_FULL.0.cast_signed())
@@ -253,7 +253,7 @@ impl State {
                 egui::CollapsingHeader::new(details)
                     .id_salt("setup-preparation-details")
                     .show(ui, |ui| {
-                    ui.label("You can keep drafting while Swift prepares.");
+                    ui.label("You can keep drafting while Bonsai prepares.");
                     match self.setup.progress.as_ref().and_then(|progress| progress.kind) {
                         Some(SetupKind::FirstRun) => {
                             ui.label("This setup started without a saved model. Completed downloads are reused, and partial downloads resume where possible.");
@@ -263,7 +263,7 @@ impl State {
                         }
                         None => {}
                     }
-                    ui.label("Pausing or closing Swift stops setup and retains partial downloads.");
+                    ui.label("Pausing or closing Bonsai stops setup and retains partial downloads.");
                 });
             })
             .response
@@ -336,29 +336,29 @@ mod tests {
                         card: egui::Rect::NOTHING,
                     },
                 );
-            assert!(harness.query_by_label("Preparing Swift").is_some());
+            assert!(harness.query_by_label("Preparing Bonsai").is_some());
             assert!(harness.query_by_label("First-time model setup").is_none());
             for (kind, activity, title, message, details, downloading) in [
                 (
                     SetupKind::FirstRun,
                     SetupActivity::Downloading,
-                    "Downloading Swift",
-                    "Downloading the Swift model…",
+                    "Downloading Bonsai",
+                    "Downloading the Bonsai model…",
                     "First-time model setup",
                     true,
                 ),
                 (
                     SetupKind::Existing,
                     SetupActivity::Verifying,
-                    "Preparing Swift",
-                    "Verifying the saved Swift model…",
+                    "Preparing Bonsai",
+                    "Verifying the saved Bonsai model…",
                     "Saved model found",
                     false,
                 ),
                 (
                     SetupKind::Existing,
                     SetupActivity::Preparing,
-                    "Preparing Swift",
+                    "Preparing Bonsai",
                     "Unpacking the saved runtime…",
                     "Saved model found",
                     false,
@@ -366,7 +366,7 @@ mod tests {
                 (
                     SetupKind::Existing,
                     SetupActivity::Ready,
-                    "Starting Swift",
+                    "Starting Bonsai",
                     "Starting your local model…",
                     "Saved model found",
                     false,
@@ -440,7 +440,7 @@ mod tests {
             failure_message(&io::Error::other(
                 "Setup process cleanup could not be confirmed. disk"
             ))
-            .contains("Close Swift")
+            .contains("Close Bonsai")
         );
         assert!(
             failure_message(&io::Error::new(io::ErrorKind::Interrupted, "paused"))
@@ -449,9 +449,9 @@ mod tests {
         assert!(failure_message(&io::Error::other("Not enough disk space")).contains("storage"));
         assert!(failure_message(&io::Error::other("Access is denied")).contains("permissions"));
         assert!(failure_message(&io::Error::other("Pinned download failed")).contains("internet"));
-        assert!(failure_message(&io::Error::other("Swift model setup failed: Artifact storage could not be opened safely. Check the internet connection, free storage and folder permissions.")).contains("permissions"));
+        assert!(failure_message(&io::Error::other("Bonsai model setup failed: Artifact storage could not be opened safely. Check the internet connection, free storage and folder permissions.")).contains("permissions"));
         assert!(failure_message(&io::Error::other("Pinned download failed (6): Could not resolve host; check free disk space and folder permissions")).contains("internet"));
-        assert!(failure_message(&io::Error::other("Required Windows sandbox (PSEC 1.1) is unavailable because a Windows Update restart is pending. Restart Windows, then reopen Swift. No model files were downloaded.")).contains("pending restart"));
+        assert!(failure_message(&io::Error::other("Required Windows sandbox (PSEC 1.1) is unavailable because a Windows Update restart is pending. Restart Windows, then reopen Bonsai. No model files were downloaded.")).contains("pending restart"));
         assert!(failure_message(&io::Error::other("Required Windows sandbox (PSEC 1.1) is unavailable on this Windows build. Open Settings > Windows Update. No model files were downloaded.")).contains("Windows updates"));
         assert!(failure_message(&io::Error::other("The required native Windows sandbox rejected inherited service credentials in the parent environment.")).contains("service credentials"));
     }

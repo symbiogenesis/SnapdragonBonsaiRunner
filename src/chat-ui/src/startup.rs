@@ -34,7 +34,7 @@ impl std::fmt::Display for UnconfirmedCleanup {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
-            "{CLEANUP_UNCONFIRMED} Close Swift before trying again. {}",
+            "{CLEANUP_UNCONFIRMED} Close Bonsai before trying again. {}",
             self.0
         )
     }
@@ -387,7 +387,7 @@ fn capture(
     let cancellation =
         || io::Error::new(io::ErrorKind::Interrupted, "Native startup was cancelled.");
     let timed_out = || io::Error::new(io::ErrorKind::TimedOut, "Native startup timed out.");
-    // Speech setup can compile native libraries while Swift verifies/loads.
+    // Speech setup can compile native libraries while Bonsai verifies/loads.
     // Lower its complete owned Job's CPU priority so compiler descendants also
     // yield to model startup and text requests on smaller Snapdragon systems.
     let child =
@@ -580,7 +580,7 @@ impl Session {
         let progress = progress::Shared::default();
         let observation = progress.clone();
         let worker = thread::Builder::new()
-            .name("swift-chat-prepare".into())
+            .name("bonsai-chat-prepare".into())
             .spawn(move || {
                 let attempt = (|| {
                     static STARTUP_SEQUENCE: std::sync::atomic::AtomicU64 =
@@ -665,7 +665,7 @@ mod tests {
             });
             assert_eq!(stops, 1);
             assert!(result.is_err_and(|error| error.to_string().contains(
-                "Setup process cleanup could not be confirmed. Close Swift before trying again."
+                "Setup process cleanup could not be confirmed. Close Bonsai before trying again."
             )));
         }
         let mut stops = 0;

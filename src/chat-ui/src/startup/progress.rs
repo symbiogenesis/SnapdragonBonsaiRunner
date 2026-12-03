@@ -94,13 +94,13 @@ fn status(report: Report, data: &Path) -> Option<Status> {
             "runtime" => (Activity::Preparing, "Preparing the runtime…"),
             "ready" => (Activity::Ready, "Starting your local model…"),
             "adapter" => (Activity::Checking, "Preparing model adapter files…"),
-            "mmproj" => (Activity::Checking, "Preparing Swift vision encoder files…"),
+            "mmproj" => (Activity::Checking, "Preparing Bonsai vision encoder files…"),
             "daisyrose-lora" => (Activity::Checking, "Preparing DaisyRose adapter files…"),
             "residual-direction" => (
                 Activity::Checking,
                 "Preparing Orca residual direction files…",
             ),
-            _ => (Activity::Checking, "Preparing Swift model files…"),
+            _ => (Activity::Checking, "Preparing Bonsai model files…"),
         };
         (activity, message.to_owned(), None)
     } else {
@@ -159,7 +159,7 @@ mod tests {
         let path = data.join("chat-setup-progress.json");
         let mut report = serde_json::json!({
             "SchemaVersion":2,"Stage":"model","Kind":"existing",
-            "Activity":"verifying","Message":"Verifying local Swift model…",
+            "Activity":"verifying","Message":"Verifying local Bonsai model…",
             "ArtifactPath":model,"ExpectedBytes":10
         });
         std::fs::write(&model, [0; 10])?;
@@ -172,10 +172,10 @@ mod tests {
         assert_eq!(local.kind, Some(Kind::Existing));
         assert_eq!(local.activity, Activity::Verifying);
         assert_eq!((local.downloaded, local.expected), (None, None));
-        assert_eq!(local.message, "Verifying local Swift model…");
+        assert_eq!(local.message, "Verifying local Bonsai model…");
 
         report["Activity"] = "downloading".into();
-        report["Message"] = "Resuming Swift model download…".into();
+        report["Message"] = "Resuming Bonsai model download…".into();
         let downloading = read(&report)?;
         assert_eq!(downloading.activity, Activity::Downloading);
         assert_eq!(
@@ -185,18 +185,18 @@ mod tests {
 
         std::fs::write(&partial, [0; 10])?;
         report["Activity"] = "verifying".into();
-        report["Message"] = "Verifying downloaded Swift model…".into();
+        report["Message"] = "Verifying downloaded Bonsai model…".into();
         let verifying = read(&report)?;
         assert_eq!(verifying.activity, Activity::Verifying);
         assert_eq!((verifying.downloaded, verifying.expected), (None, None));
-        assert_eq!(verifying.message, "Verifying downloaded Swift model…");
+        assert_eq!(verifying.message, "Verifying downloaded Bonsai model…");
 
         report["SchemaVersion"] = 1.into();
         if let Some(value) = report.as_object_mut() {
             value.remove("Activity");
             value.remove("Kind");
         }
-        report["Message"] = "Downloading Swift model…".into();
+        report["Message"] = "Downloading Bonsai model…".into();
         let legacy = read(&report)?;
         assert_eq!(legacy.kind, None);
         assert_eq!(legacy.activity, Activity::Checking);
@@ -214,7 +214,7 @@ mod tests {
         let make = || Report {
             schema_version: 2,
             stage: "model".into(),
-            message: "Checking Swift model…".into(),
+            message: "Checking Bonsai model…".into(),
             kind: Some(Kind::FirstRun),
             activity: Some(Activity::Checking),
             artifact_path: None,
@@ -223,7 +223,7 @@ mod tests {
         assert!(status(make(), &data).is_some());
         let mut mmproj = make();
         mmproj.stage = "mmproj".into();
-        mmproj.message = "Downloading Swift vision encoder…".into();
+        mmproj.message = "Downloading Bonsai vision encoder…".into();
         assert!(status(mmproj, &data).is_some());
         let mmproj_legacy = Report {
             schema_version: 1,

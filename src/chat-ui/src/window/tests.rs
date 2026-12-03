@@ -833,7 +833,7 @@ fn diagnostics_are_bounded_and_separate_from_copyable_chat() {
     assert_eq!(state.diagnostics_revision, 200);
     assert_eq!(
         state.transcript.plain_text(),
-        "You\nHello\n\nSwift Bonsai\nWelcome"
+        "You\nHello\n\nBonsai\nWelcome"
     );
 }
 
@@ -903,7 +903,7 @@ fn conversation_workspace_loading_restores_only_the_selected_history_at_readines
     assert_eq!(state.output_budget, 1);
     assert_eq!(
         state.transcript.plain_text(),
-        "Swift Bonsai\nVisible answer"
+        "Bonsai\nVisible answer"
     );
     assert_eq!(state.status, status);
     state.switch_conversation(second);

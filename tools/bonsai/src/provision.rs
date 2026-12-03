@@ -1237,7 +1237,7 @@ fn publish_repaired_runtime(
     ));
     validate_external_path(&previous).map_err(|error| error.to_string())?;
     crate::startup_cancel::checkpoint()?;
-    crate::fs_guard::rename_with_retry(destination, &previous).map_err(|error| format!("Cannot retain the previous runtime at {}: {error}. Close other apps using Swift and select Retry setup.", previous.display()))?;
+    crate::fs_guard::rename_with_retry(destination, &previous).map_err(|error| format!("Cannot retain the previous runtime at {}: {error}. Close other apps using Bonsai and select Retry setup.", previous.display()))?;
     // Do not observe cancellation between these two renames: either a verified
     // installation is published or the original directory is restored first.
     if let Err(error) = crate::fs_guard::rename_with_retry(staging, destination) {

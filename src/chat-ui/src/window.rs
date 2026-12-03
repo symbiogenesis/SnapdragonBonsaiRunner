@@ -592,7 +592,7 @@ impl State {
         state.daisyrose_sha256_prefix = None;
         state.residual_projection.readiness = client::ResidualProjectionReadiness::default();
         state.record(&format!(
-            "Swift Bonsai {}. Data directory: {}",
+            "Bonsai {}. Data directory: {}",
             env!("CARGO_PKG_VERSION"),
             request.data.display()
         ));
@@ -717,7 +717,7 @@ impl State {
         let guidance = if self.setup.speech_cleanup_known() {
             "Speech setup could not finish. Text chat is still available. Select Retry speech setup."
         } else {
-            "Speech setup could not confirm that its processes stopped. Text chat is still available. Close Swift before trying speech setup again."
+            "Speech setup could not confirm that its processes stopped. Text chat is still available. Close Bonsai before trying speech setup again."
         };
         guidance.clone_into(&mut self.speech_status);
         Self::record_into(
@@ -746,7 +746,7 @@ impl State {
     fn attach_configuration(&mut self, config: Config, speech_pending: bool) -> io::Result<()> {
         self.attach_configuration_with(config, speech_pending, |config, incoming, events| {
             std::thread::Builder::new()
-                .name("swift-chat-client".to_owned())
+                .name("bonsai-chat-client".to_owned())
                 .spawn(move || client::run(config, incoming, events))
         })
     }
@@ -843,7 +843,7 @@ impl State {
             && self.setup.broker.is_some()
             && self.setup.speech_error.is_none()
         {
-            self.setup.speech_error = Some("Swift could not finish preparing speech. Select Retry speech setup to check and repair its app-managed files. Text chat and your draft remain available.".into());
+            self.setup.speech_error = Some("Bonsai could not finish preparing speech. Select Retry speech setup to check and repair its app-managed files. Text chat and your draft remain available.".into());
             self.alerts
                 .clear_dismissed(error_ui::AlertKind::SpeechSetup);
             self.speech_notice = true;
@@ -1977,7 +1977,7 @@ impl State {
                         self.transcript.mark_token_limit(&self.committed);
                         self.finish_streaming_speech();
                         self.set_status(
-                            "Response reached the selected output cap, including thinking. You can ask Swift to continue.",
+                            "Response reached the selected output cap, including thinking. You can ask Bonsai to continue.",
                             false,
                         );
                         self.touch_conversation(self.active_or_routed_conversation());
@@ -2327,21 +2327,21 @@ impl State {
 
     const fn microphone_help(&self) -> &'static str {
         if !self.canary_configured {
-            "Speech input is disabled for this launch. Swift normally prepares speech automatically. Open Settings > Voice to review speech setup. Nothing is recording."
+            "Speech input is disabled for this launch. Bonsai normally prepares speech automatically. Open Settings > Voice to review speech setup. Nothing is recording."
         } else if self.microphone.is_none() {
             "Windows microphone access is unavailable. Review Windows microphone privacy settings. Nothing is recording."
         } else {
-            "Swift prepares speech input automatically. Wait for preparation to finish, or use Retry speech setup in Settings > Voice if a setup error is shown. Nothing is recording."
+            "Bonsai prepares speech input automatically. Wait for preparation to finish, or use Retry speech setup in Settings > Voice if a setup error is shown. Nothing is recording."
         }
     }
 
     const fn read_aloud_help(&self) -> &'static str {
         if self.tts_configured && !self.speech_checked {
-            "Swift is preparing read aloud automatically. You can keep using text chat while it prepares."
+            "Bonsai is preparing read aloud automatically. You can keep using text chat while it prepares."
         } else if self.tts_configured {
-            "Swift manages read aloud automatically. If setup needs attention, use Retry speech setup in Settings > Voice. Once setup finishes, select a response's speaker button to try again. Your Voice profile chooses how it sounds."
+            "Bonsai manages read aloud automatically. If setup needs attention, use Retry speech setup in Settings > Voice. Once setup finishes, select a response's speaker button to try again. Your Voice profile chooses how it sounds."
         } else {
-            "Read aloud is disabled for this launch. Swift normally prepares speech automatically with its default settings. Your conversations remain available."
+            "Read aloud is disabled for this launch. Bonsai normally prepares speech automatically with its default settings. Your conversations remain available."
         }
     }
 
@@ -2956,7 +2956,7 @@ impl State {
         };
         updates.controls(ui, readiness);
         if self.model == ModelLifecycle::Unavailable && !setup_stopped {
-            ui.label("If model preparation failed, close Swift before updating the application.");
+            ui.label("If model preparation failed, close Bonsai before updating the application.");
         }
     }
 

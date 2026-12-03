@@ -6,12 +6,12 @@ impl State {
     pub(in crate::window) fn thinking_button(&mut self, ui: &mut egui::Ui, compact: bool) {
         let help = match (self.enable_thinking, self.extra_effort) {
             (true, true) => {
-                "Thinking and extra effort are on. Change how Swift thinks before replying."
+                "Thinking and extra effort are on. Change how Bonsai thinks before replying."
             }
-            (true, false) => "Thinking is on. Change how Swift thinks before replying.",
-            (false, true) => "Extra effort is on. Change how Swift thinks before replying.",
+            (true, false) => "Thinking is on. Change how Bonsai thinks before replying.",
+            (false, true) => "Extra effort is on. Change how Bonsai thinks before replying.",
             (false, false) => {
-                "Choose whether Swift thinks before replying or takes extra time to review."
+                "Choose whether Bonsai thinks before replying or takes extra time to review."
             }
         };
         let active = self.enable_thinking || self.extra_effort;

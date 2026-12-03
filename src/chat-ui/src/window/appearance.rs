@@ -483,7 +483,7 @@ impl Store {
         bonsai_windows_credentials::validate_external_path(&path)?;
         let preferences = read(&path).unwrap_or_default();
         let store = CoalescingStore::spawn(
-            "swift-chat-appearance",
+            "bonsai-chat-appearance",
             "Appearance saving worker stopped.",
             Some(preferences),
             Some(Duration::from_secs(3)),
@@ -648,7 +648,7 @@ mod tests {
         let saved_worker = Arc::clone(&saved_values);
         let cooldown = Duration::from_millis(40);
         let inner = CoalescingStore::spawn(
-            "swift-chat-appearance-test",
+            "bonsai-chat-appearance-test",
             "Appearance saving worker stopped.",
             Some(Preferences::default()),
             Some(cooldown),
@@ -699,7 +699,7 @@ mod tests {
         let fail_worker = Arc::clone(&fail_first);
         let saved_worker = Arc::clone(&saved_values);
         let inner = CoalescingStore::spawn(
-            "swift-chat-appearance-flush-test",
+            "bonsai-chat-appearance-flush-test",
             "Appearance saving worker stopped.",
             Some(Preferences::default()),
             Some(Duration::from_secs(60)),

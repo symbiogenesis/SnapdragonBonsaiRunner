@@ -270,10 +270,10 @@ fn launch_failure(error: bonsai_broker::launcher::LaunchError, broker_pipe: bool
                 bonsai_windows_process::windows_reboot_pending(),
             ) {
                 (true, true) => {
-                    " Native Windows sandbox support (PSEC 1.1) is unavailable because a Windows Update restart is pending. Restart Windows, then reopen Swift. No unisolated fallback was attempted."
+                    " Native Windows sandbox support (PSEC 1.1) is unavailable because a Windows Update restart is pending. Restart Windows, then reopen Bonsai. No unisolated fallback was attempted."
                 }
                 (false, true) => {
-                    " Native Windows sandbox support with container-hosted loopback is unavailable because a Windows Update restart is pending. Restart Windows, then reopen Swift. No unisolated fallback was attempted."
+                    " Native Windows sandbox support with container-hosted loopback is unavailable because a Windows Update restart is pending. Restart Windows, then reopen Bonsai. No unisolated fallback was attempted."
                 }
                 (true, false) => {
                     " Native Windows sandbox support (PSEC 1.1) is unavailable on this Windows build. Install the latest Windows updates and restart Windows. No unisolated fallback was attempted."

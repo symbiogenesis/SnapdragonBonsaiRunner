@@ -813,7 +813,7 @@ impl Transcript {
                     if message.role == Role::User {
                         "You"
                     } else {
-                        "Swift Bonsai"
+                        "Bonsai"
                     },
                     message.body.as_str(),
                 )

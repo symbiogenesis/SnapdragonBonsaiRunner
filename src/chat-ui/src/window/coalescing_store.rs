@@ -208,7 +208,7 @@ mod tests {
         let saved_worker = Arc::clone(&saved);
 
         let mut store = CoalescingStore::spawn(
-            "swift-chat-coalescing-test",
+            "bonsai-chat-coalescing-test",
             "Coalescing store worker stopped.",
             Some("init".to_owned()),
             Some(Duration::from_secs(60)),

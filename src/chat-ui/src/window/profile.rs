@@ -27,7 +27,7 @@ impl Store {
         bonsai_windows_credentials::validate_external_path(&path)?;
         let (saved, load_failed) = read(&path).map_or((None, true), |saved| (saved, false));
         let store = CoalescingStore::spawn(
-            "swift-chat-profile",
+            "bonsai-chat-profile",
             "Profile saving worker stopped.",
             saved.clone(),
             Some(Duration::from_secs(3)),
@@ -253,7 +253,7 @@ mod tests {
         let fail_worker = std::sync::Arc::clone(&fail_first);
         let saved_worker = std::sync::Arc::clone(&saved_values);
         let inner = CoalescingStore::spawn(
-            "swift-chat-profile-flush-test",
+            "bonsai-chat-profile-flush-test",
             "Profile saving worker stopped.",
             None,
             Some(Duration::from_secs(60)),

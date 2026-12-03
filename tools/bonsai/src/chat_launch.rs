@@ -546,7 +546,7 @@ fn validate_paths(request: &Request) -> crate::Result<()> {
     repository(&request.repository_root)?;
     external(&request.data_directory)?;
     if request.data_directory.exists() && !request.data_directory.is_dir() {
-        return Err("The selected data location is not a directory. Choose a writable local folder for Swift.".into());
+        return Err("The selected data location is not a directory. Choose a writable local folder for Bonsai.".into());
     }
     if let Some(working) = &request.working_directory {
         external(working)?;
@@ -830,15 +830,15 @@ fn path_field(value: &Value, key: &str) -> crate::Result<PathBuf> {
 #[cfg(any(windows, test))]
 fn sandbox_preflight_error(error: &std::io::Error, reboot_pending: bool) -> String {
     if error.kind() == std::io::ErrorKind::InvalidInput {
-        "The required native Windows sandbox rejected inherited service credentials in the parent environment. Close Swift and reopen it from a clean app or terminal session without service credentials."
+        "The required native Windows sandbox rejected inherited service credentials in the parent environment. Close Bonsai and reopen it from a clean app or terminal session without service credentials."
             .to_owned()
     } else if reboot_pending {
         format!(
-            "Required Windows sandbox (PSEC 1.1) is unavailable because a Windows Update restart is pending. Restart Windows to finish installing updates, then reopen Swift. No model files were downloaded. ({error})"
+            "Required Windows sandbox (PSEC 1.1) is unavailable because a Windows Update restart is pending. Restart Windows to finish installing updates, then reopen Bonsai. No model files were downloaded. ({error})"
         )
     } else {
         format!(
-            "Required Windows sandbox (PSEC 1.1) is unavailable on this Windows build. Open Settings > Windows Update, install the latest Windows updates, restart Windows, and reopen Swift. No model files were downloaded. ({error})"
+            "Required Windows sandbox (PSEC 1.1) is unavailable on this Windows build. Open Settings > Windows Update, install the latest Windows updates, restart Windows, and reopen Bonsai. No model files were downloaded. ({error})"
         )
     }
 }
@@ -1383,7 +1383,7 @@ fn prepare_backend(
         return Err("Speech preparation requires the prepared broker executable.".into());
     }
     fs::create_dir_all(&request.data_directory).map_err(|error| {
-        format!("Swift cannot create its data folder {}: {error}. Choose a writable local folder and launch again.", request.data_directory.display())
+        format!("Bonsai cannot create its data folder {}: {error}. Choose a writable local folder and launch again.", request.data_directory.display())
     })?;
     external(&request.data_directory)?;
     operations.check_sandbox(&request)?;

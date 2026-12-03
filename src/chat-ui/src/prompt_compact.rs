@@ -37,7 +37,7 @@ const T_SPELLINGS: &[&str] = &[
     "<tts_text_bos_single>",
 ];
 
-/// Exact 33-token Swift control-token detector aligned with `bonsai-broker`.
+/// Exact 33-token Qwen/Bonsai control-token detector aligned with `bonsai-broker`.
 pub(crate) fn contains_control_tokens(text: &str) -> bool {
     let bytes = text.as_bytes();
     memchr::memchr_iter(b'<', bytes).any(|offset| {

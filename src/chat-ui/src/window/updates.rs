@@ -408,7 +408,7 @@ fn execute(
         tool_capture::start(&spec, background, cancelled, cancellation).map_err(|error| {
             if bonsai_windows_process::process_start_cleanup_unconfirmed(&error) {
                 scratch.can_cleanup = false;
-                unconfirmed_cleanup(format!("Close Swift before trying another update. {error}"))
+                unconfirmed_cleanup(format!("Close Bonsai before trying another update. {error}"))
             } else {
                 error
             }
@@ -439,7 +439,7 @@ fn execute(
         || Ok(()),
     );
     scratch.stop(CLEANUP_ALLOWANCE).map_err(|error| {
-        unconfirmed_cleanup(format!("Close Swift before trying another update. {error}"))
+        unconfirmed_cleanup(format!("Close Bonsai before trying another update. {error}"))
     })?;
     let code = outcome?;
     if code != 0 {
@@ -482,7 +482,7 @@ impl Task {
         let cancellation = Arc::clone(&cancelled);
         let worker_progress = Arc::clone(&progress);
         let worker = thread::Builder::new()
-            .name("swift-app-update".into())
+            .name("bonsai-app-update".into())
             .spawn(move || {
                 let result = execute(
                     &installation,
@@ -546,7 +546,7 @@ pub(super) enum InstallReadiness {
     Ready,
     /// Temporarily waiting for background setup, model loading/teardown, or active generation.
     Waiting,
-    /// Blocked until Swift is closed (for example, after an unrecoverable model or cleanup failure).
+    /// Blocked until Bonsai is closed (for example, after an unrecoverable model or cleanup failure).
     Blocked,
 }
 
@@ -744,7 +744,7 @@ impl Updates {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => Err(unconfirmed_cleanup(
-                "The update worker stopped unexpectedly. Close Swift before trying another update.",
+                "The update worker stopped unexpectedly. Close Bonsai before trying another update.",
             )),
         };
         let operation = task.operation;
@@ -771,7 +771,7 @@ impl Updates {
                 self.approval = Approval::Idle;
                 self.deferred = false;
                 self.status = if result.status == "current" {
-                    "Swift is up to date."
+                    "Bonsai is up to date."
                 } else {
                     "No published releases yet."
                 }
@@ -795,11 +795,11 @@ impl Updates {
                 }
                 self.approval = Approval::Queued;
                 self.status = if self.close_requested {
-                    "Closing Swift to replace the executable..."
+                    "Closing Bonsai to replace the executable..."
                 } else if self.installation.portable {
-                    "Closing Swift to replace the executable and reopen..."
+                    "Closing Bonsai to replace the executable and reopen..."
                 } else {
-                    "Closing Swift to open the Windows installer..."
+                    "Closing Bonsai to open the Windows installer..."
                 }
                 .into();
             }
@@ -829,7 +829,7 @@ impl Updates {
             }
         }
         self.status = if self.cleanup_unconfirmed {
-            "Update cleanup could not be confirmed. Close Swift before trying another update."
+            "Update cleanup could not be confirmed. Close Bonsai before trying another update."
         } else if offline {
             match operation {
                 Operation::Check => "No internet connection. Couldn't check for updates.",
@@ -943,7 +943,7 @@ impl Updates {
                         let title = if let Some(version) = &self.version {
                             format!("Updating to v{version}")
                         } else {
-                            "Updating Swift".to_owned()
+                            "Updating Bonsai".to_owned()
                         };
                         ui.label(super::controls::strong_text(ui, title, 14.0));
                         ui.label(egui::RichText::new(&self.status).small().weak());
@@ -971,7 +971,7 @@ impl Updates {
                         ui.label(egui::RichText::new(format!("v{version}")).small().weak());
                     }
                     let hover_text = if readiness == InstallReadiness::Blocked {
-                        "Close Swift before updating the application."
+                        "Close Bonsai before updating the application."
                     } else {
                         "Finish the response and wait for setup or shutdown before restarting."
                     };
@@ -989,7 +989,7 @@ impl Updates {
                     }
                     if add_update_button(ui, true, "Later", false, false)
                         .on_hover_text(
-                            "Install this update when you close Swift, without reopening it.",
+                            "Install this update when you close Bonsai, without reopening it.",
                         )
                         .clicked()
                     {
@@ -1022,9 +1022,9 @@ impl Updates {
             ui.heading(if self.installation.portable { "Restart to update?" } else { "Close and install update?" });
             ui.label(format!("Version {} is ready.", self.version.as_deref().unwrap_or_default()));
             ui.label(if self.installation.portable {
-                "Swift will restart to finish updating. Your data and settings will be kept. Unsaved conversations follow your saving setting."
+                "Bonsai will restart to finish updating. Your data and settings will be kept. Unsaved conversations follow your saving setting."
             } else {
-                "Swift will close and open the Windows installer. Unsaved conversations follow your saving setting. Windows may ask for administrator approval. Reopen Swift after installation."
+                "Bonsai will close and open the Windows installer. Unsaved conversations follow your saving setting. Windows may ask for administrator approval. Reopen Bonsai after installation."
             });
             match readiness {
                 InstallReadiness::Ready => {}
@@ -1032,7 +1032,7 @@ impl Updates {
                     ui.label("Finish the response and wait for setup or shutdown before updating.");
                 }
                 InstallReadiness::Blocked => {
-                    ui.label("Close Swift before updating the application.");
+                    ui.label("Close Bonsai before updating the application.");
                 }
             }
             ui.add_space(10.0);
@@ -1084,7 +1084,7 @@ impl Updates {
         } else {
             self.approval = Approval::Idle;
             self.status =
-                "The model could not stop safely. Close Swift before updating manually.".into();
+                "The model could not stop safely. Close Bonsai before updating manually.".into();
             self.error = Some(self.status.clone());
             self.error_offline = false;
         }
@@ -1181,7 +1181,7 @@ impl Updates {
                 && self.deferred
                 && let Some(version) = &self.version
             {
-                format!("Version {version} is ready — will install when you close Swift.")
+                format!("Version {version} is ready — will install when you close Bonsai.")
             } else {
                 self.status.clone()
             };
@@ -1211,7 +1211,7 @@ impl Updates {
         let enabled = !ready || readiness.can_install();
         let waiting = ready && readiness.is_waiting();
         let hover_text = if readiness == InstallReadiness::Blocked {
-            "Close Swift before updating the application."
+            "Close Bonsai before updating the application."
         } else {
             "Finish the response and wait for setup or shutdown before updating."
         };
@@ -1287,7 +1287,7 @@ fn offline_alert(ui: &mut egui::Ui, message: &str) {
 fn update_header(ui: &mut egui::Ui) {
     ui.label(super::controls::strong_text(
         ui,
-        concat!("Swift · Version ", env!("CARGO_PKG_VERSION")),
+        concat!("Bonsai · Version ", env!("CARGO_PKG_VERSION")),
         15.0,
     ));
     ui.add_space(4.0);
@@ -1320,7 +1320,7 @@ pub(super) fn manual_controls(ui: &mut egui::Ui) {
         "Open GitHub releases",
         "https://github.com/symbiogenesis/SnapdragonBonsaiRunner/releases",
     )
-    .on_hover_text("Close Swift, verify the new Windows ARM64 executable against its published SHA-256, then replace your copy. Keep the same data directory to preserve models and conversations.");
+    .on_hover_text("Close Bonsai, verify the new Windows ARM64 executable against its published SHA-256, then replace your copy. Keep the same data directory to preserve models and conversations.");
 }
 
 #[cfg(test)]
@@ -1346,7 +1346,7 @@ mod tests {
         let root = std::env::temp_dir().join("Bonsai model-free update controls");
         Ok(Updates {
             installation: Installation {
-                tool: root.join("Swift.exe"),
+                tool: root.join("Bonsai.exe"),
                 root: root.clone(),
                 handoff: root.join("chat-startup-fixture.update.json"),
                 portable: true,
@@ -1648,7 +1648,7 @@ mod tests {
         state.fail_speech_preparation(&io::Error::other(crate::startup::CLEANUP_UNCONFIRMED));
         assert_eq!(state.update_install_readiness(), InstallReadiness::Blocked);
         assert!(!state.prepare_update_on_close());
-        assert!(state.speech_status.contains("Close Swift"));
+        assert!(state.speech_status.contains("Close Bonsai"));
         state.fail_speech_preparation(&io::Error::other("Speech download failed after teardown"));
         assert_eq!(state.update_install_readiness(), InstallReadiness::Ready);
         let updates = state
@@ -2182,7 +2182,7 @@ mod tests {
     fn repeat_checks_omit_selected_version_and_portable_requests_never_select_msi() {
         let root = std::env::temp_dir().join("Bonsai portable request fixture");
         let mut installation = Installation {
-            tool: root.join("Swift.exe"),
+            tool: root.join("Bonsai.exe"),
             root: root.clone(),
             handoff: root.join("chat-startup-fixture.update.json"),
             portable: true,
@@ -2272,7 +2272,7 @@ mod tests {
     fn portable_updates_require_explicit_bundle_launch_and_accept_renamed_executables()
     -> io::Result<()> {
         let root = std::env::temp_dir().join("Bonsai portable update fixture");
-        let tool = root.join("My Swift.exe");
+        let tool = root.join("My Bonsai.exe");
         let handoff = root.join("chat-startup-fixture.update.json");
         let chat = root.join("application-bundles/digest/versions/package/bin/bonsai-chat.exe");
         assert!(Installation::for_launch(&tool, handoff.clone(), &chat, false).is_none());
@@ -2414,7 +2414,7 @@ mod tests {
                 );
             harness.run();
             assert!(harness.query_by_label("Offline").is_none());
-            assert!(harness.query_by_label("Swift is up to date.").is_some());
+            assert!(harness.query_by_label("Bonsai is up to date.").is_some());
         }
         Ok(())
     }
@@ -2538,7 +2538,7 @@ mod tests {
         assert!(
             deferred_harness
                 .query_by_label(&format!(
-                    "Version {version} is ready — will install when you close Swift."
+                    "Version {version} is ready — will install when you close Bonsai."
                 ))
                 .is_some()
         );
@@ -2675,7 +2675,7 @@ mod tests {
         assert!(
             harness
                 .query_by_label(
-                    "If model preparation failed, close Swift before updating the application."
+                    "If model preparation failed, close Bonsai before updating the application."
                 )
                 .is_some()
         );

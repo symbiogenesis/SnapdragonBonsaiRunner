@@ -88,7 +88,7 @@ impl Placement {
         bonsai_windows_credentials::validate_external_path(&path)?;
         let restored = read(&path).unwrap_or_default();
         let store = CoalescingStore::spawn(
-            "swift-chat-window",
+            "bonsai-chat-window",
             "Window saving worker stopped.",
             restored,
             None,

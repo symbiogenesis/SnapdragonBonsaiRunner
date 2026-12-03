@@ -42,7 +42,7 @@ fn sandbox_support_failure_for(kind: io::ErrorKind, reboot_pending: bool) -> Fai
         )
     } else if reboot_pending {
         Failure::Message(
-            "Windows Update has a pending restart required for the speech sandbox. Restart Windows, then reopen Swift. Text chat remains available.",
+            "Windows Update has a pending restart required for the speech sandbox. Restart Windows, then reopen Bonsai. Text chat remains available.",
         )
     } else {
         Failure::Message(
@@ -265,7 +265,7 @@ impl Service {
             .is_some()
         {
             return Err(Failure::Message(
-                "Speech could not start because another local process is using its connection. Close any other copies of Swift, then select the speaker button to try again. Text chat remains available.",
+                "Speech could not start because another local process is using its connection. Close any other copies of Bonsai, then select the speaker button to try again. Text chat remains available.",
             ));
         }
         admit_memory(available_memory_bytes().map_err(|_| Failure::Message("Could not check available memory before loading speech. Text chat remains available."))?)?;
@@ -466,7 +466,7 @@ fn monitor_resources(
 const fn admit_memory(available: u64) -> Result<(), Failure> {
     if available < START_AVAILABLE {
         return Err(Failure::Message(
-            "Speech needs 9 GiB of available memory before loading alongside Swift. Close other apps and try again; text chat and completed answers are retained.",
+            "Speech needs 9 GiB of available memory before loading alongside Bonsai. Close other apps and try again; text chat and completed answers are retained.",
         ));
     }
     Ok(())

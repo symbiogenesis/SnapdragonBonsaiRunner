@@ -70,7 +70,7 @@ const MAX_EVENT: usize = 1024 * 1024;
 const MAX_ERROR_BODY: usize = 256;
 const READ_SIZE: usize = 8192;
 const EVIDENCE_PREFIX: &str = "Protected credentials and technical evidence: ";
-const RUNNING_MEMORY_MESSAGE: &str = "Swift stopped because its running memory requirements were no longer met. Close other apps, then select Retry model. Completed conversation turns remain in memory.";
+const RUNNING_MEMORY_MESSAGE: &str = "Bonsai stopped because its running memory requirements were no longer met. Close other apps, then select Retry model. Completed conversation turns remain in memory.";
 const LOCAL_CONNECTION_CLOSED: &str = "The connection to the model on this computer closed before a complete reply was received. The cause was not reported.";
 const REQUEST_UPLOAD_TIMEOUT_MESSAGE: &str =
     "The local connection timed out while sending your message to the model.";
@@ -91,63 +91,63 @@ const TEARDOWN_FAILURE_MESSAGE: &str = "The local model's owned processes could 
 const NATIVE_IDENTITY_GUIDANCE: &[(&str, &str)] = &[
     (
         "Native identity verification failed: reason=framing.",
-        "The local Rust runtime returned an unexpected readiness response format. Close and reopen Swift (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
+        "The local Rust runtime returned an unexpected readiness response format. Close and reopen Bonsai (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
     ),
     (
         "Native identity verification failed: reason=schema.",
-        "The local Rust runtime returned an unsupported readiness schema. Close and reopen Swift (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
+        "The local Rust runtime returned an unsupported readiness schema. Close and reopen Bonsai (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
     ),
     (
         "Native identity verification failed: reason=model.",
-        "The loaded local model identity did not match Swift's compiled contract. Close and reopen Swift (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
+        "The loaded local model identity did not match Bonsai's compiled contract. Close and reopen Bonsai (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
     ),
     (
         "Native identity verification failed: reason=context-tokens.",
-        "The local Rust runtime reported a different context window than Swift selected. Close and reopen Swift (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
+        "The local Rust runtime reported a different context window than Bonsai selected. Close and reopen Bonsai (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
     ),
     (
         "Native identity verification failed: reason=row-workers.",
-        "The local Rust runtime reported a different worker count than Swift selected. Close and reopen Swift (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
+        "The local Rust runtime reported a different worker count than Bonsai selected. Close and reopen Bonsai (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
     ),
     (
         "Native identity verification failed: reason=prompt-reuse.",
-        "The local Rust runtime reported a different prompt-reuse setting than Swift selected. Close and reopen Swift (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
+        "The local Rust runtime reported a different prompt-reuse setting than Bonsai selected. Close and reopen Bonsai (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
     ),
     (
         "Native identity verification failed: reason=kv-cache-graph.",
-        "The local Rust runtime's compiled KV-cache or adapter graph identity did not match Swift's contract. Close and reopen Swift (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
+        "The local Rust runtime's compiled KV-cache or adapter graph identity did not match Bonsai's contract. Close and reopen Bonsai (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
     ),
     (
         "Native identity verification failed: reason=placement.",
-        "The local Rust runtime reported a different accelerator placement than Swift selected. Close and reopen Swift (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
+        "The local Rust runtime reported a different accelerator placement than Bonsai selected. Close and reopen Bonsai (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
     ),
     (
         "Native identity verification failed: reason=startup-projection.",
-        "The local Rust runtime did not report the expected startup projection state. Close and reopen Swift (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
+        "The local Rust runtime did not report the expected startup projection state. Close and reopen Bonsai (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
     ),
     (
         "Native identity verification failed: reason=adapter.",
-        "The local Rust runtime's loaded LoRA adapter identity did not match Swift's contract. Close and reopen Swift (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
+        "The local Rust runtime's loaded LoRA adapter identity did not match Bonsai's contract. Close and reopen Bonsai (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
     ),
     (
         "Native identity verification failed: reason=vision.",
-        "The local Rust runtime's vision projector identity did not match Swift's contract. Close and reopen Swift (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
+        "The local Rust runtime's vision projector identity did not match Bonsai's contract. Close and reopen Bonsai (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
     ),
     (
         "Native identity verification failed: reason=cpu-prefill.",
-        "The local Rust runtime's tiled CPU prefill configuration did not match Swift's contract. Close and reopen Swift (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
+        "The local Rust runtime's tiled CPU prefill configuration did not match Bonsai's contract. Close and reopen Bonsai (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
     ),
     (
         "Native identity verification failed: reason=cpu-speculation.",
-        "The local Rust runtime's speculative decoding configuration did not match Swift's contract. Close and reopen Swift (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
+        "The local Rust runtime's speculative decoding configuration did not match Bonsai's contract. Close and reopen Bonsai (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.",
     ),
 ];
-const POLICY_FAILURE_MESSAGE: &str = "The local model launch policy rejected the current environment or configuration. Restart Swift from a clean session without model or runtime environment overrides. Completed conversation turns remain in memory.";
-const PATH_OR_CREDENTIALS_FAILURE_MESSAGE: &str = "Swift could not safely access its local data or temporary credential folder without links or redirects. Check folder permissions and local storage, then close and reopen Swift. Completed conversation turns remain in memory.";
-const ARGUMENTS_FAILURE_MESSAGE: &str = "The app and local broker disagreed on launch options. Close and reopen Swift (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.";
-const SANDBOX_REBOOT_PENDING_MESSAGE: &str = "Windows Update has a pending restart required for the native Windows sandbox (PSEC 1.1). Restart Windows, then reopen Swift. Completed conversation turns remain in memory.";
-const SANDBOX_UNAVAILABLE_OFFLINE_MESSAGE: &str = "This Windows build lacks the required native Windows sandbox (PSEC 1.1). Install the latest Windows updates, restart Windows, and reopen Swift. Completed conversation turns remain in memory.";
-const SANDBOX_UNAVAILABLE_LOOPBACK_MESSAGE: &str = "The required native Windows sandbox is unavailable. Update Windows to a build with process containment and container-hosted loopback support, restart Windows, and reopen Swift. Completed conversation turns remain in memory.";
+const POLICY_FAILURE_MESSAGE: &str = "The local model launch policy rejected the current environment or configuration. Restart Bonsai from a clean session without model or runtime environment overrides. Completed conversation turns remain in memory.";
+const PATH_OR_CREDENTIALS_FAILURE_MESSAGE: &str = "Bonsai could not safely access its local data or temporary credential folder without links or redirects. Check folder permissions and local storage, then close and reopen Bonsai. Completed conversation turns remain in memory.";
+const ARGUMENTS_FAILURE_MESSAGE: &str = "The app and local broker disagreed on launch options. Close and reopen Bonsai (or rebuild matching local binaries) instead of retrying. Completed conversation turns remain in memory.";
+const SANDBOX_REBOOT_PENDING_MESSAGE: &str = "Windows Update has a pending restart required for the native Windows sandbox (PSEC 1.1). Restart Windows, then reopen Bonsai. Completed conversation turns remain in memory.";
+const SANDBOX_UNAVAILABLE_OFFLINE_MESSAGE: &str = "This Windows build lacks the required native Windows sandbox (PSEC 1.1). Install the latest Windows updates, restart Windows, and reopen Bonsai. Completed conversation turns remain in memory.";
+const SANDBOX_UNAVAILABLE_LOOPBACK_MESSAGE: &str = "The required native Windows sandbox is unavailable. Update Windows to a build with process containment and container-hosted loopback support, restart Windows, and reopen Bonsai. Completed conversation turns remain in memory.";
 const NON_RETRYABLE_STARTUP_MESSAGES: [&str; 6] = [
     POLICY_FAILURE_MESSAGE,
     PATH_OR_CREDENTIALS_FAILURE_MESSAGE,
@@ -159,7 +159,7 @@ const NON_RETRYABLE_STARTUP_MESSAGES: [&str; 6] = [
 pub(crate) const STOPPED_MESSAGE: &str = "Response stopped. Ready when you are.";
 /// System instructions prepended to every model turn to enable structured SVG image generation.
 pub(crate) const SYSTEM_PROMPT: &str = "\
-You are Swift Bonsai, a helpful assistant running locally on the user's device. \
+You are Bonsai, a helpful assistant running locally on the user's device. \
 When the user asks you to generate, draw, illustrate, create, or edit an image, artwork, diagram, or icon, \
 include a complete, self-contained `<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 WIDTH HEIGHT\">...</svg>` document \
 inside a top-level ```svg fenced code block. \
@@ -879,7 +879,7 @@ pub(crate) fn run(config: Config, commands: Receiver<Command>, events: EventSend
             }
             Err(Failure::Memory) => {
                 let guidance = attach_broker_log_evidence(
-                    "Not enough free memory. Swift needs 15.5 GiB available. Free some RAM, then select Retry model.".to_owned(),
+                    "Not enough free memory. Bonsai needs 15.5 GiB available. Free some RAM, then select Retry model.".to_owned(),
                     &attempt_config.evidence,
                 );
                 if !wait_for_retry(
@@ -970,7 +970,7 @@ fn native_runtime_guidance(data: &Path) -> String {
             .unwrap_or_default();
     let version = lock["version"].as_str().unwrap_or("pinned");
     format!(
-        "The selected Rust runtime (Prism {version}) is missing or failed verification in {}. Close and reopen Swift with the same data folder to check and repair its download automatically. If preparation cannot finish, select Retry setup or Copy diagnostics. Copy any unsaved conversations or drafts before closing.",
+        "The selected Rust runtime (Prism {version}) is missing or failed verification in {}. Close and reopen Bonsai with the same data folder to check and repair its download automatically. If preparation cannot finish, select Retry setup or Copy diagnostics. Copy any unsaved conversations or drafts before closing.",
         data.display(),
     )
 }
@@ -1439,13 +1439,13 @@ fn model_verification_message(diagnostic: &str) -> Option<&'static str> {
         };
         match failure {
             "missing, error=Path." => Some(
-                "The selected model file is missing from this app's data directory. Close and reopen Swift to download it automatically. If setup needs another attempt, select Retry setup.",
+                "The selected model file is missing from this app's data directory. Close and reopen Bonsai to download it automatically. If setup needs another attempt, select Retry setup.",
             ),
             "storage, error=Path." => Some(
-                "Swift cannot safely read the selected model file. Close any program moving or writing it, and check that the app's data directory is an accessible local folder without links or redirects. Close and reopen Swift to retry setup.",
+                "Bonsai cannot safely read the selected model file. Close any program moving or writing it, and check that the app's data directory is an accessible local folder without links or redirects. Close and reopen Bonsai to retry setup.",
             ),
             "identity, error=Identity." => Some(
-                "The selected model did not pass its size and integrity checks. Close and reopen Swift so setup can download a verified replacement. Your saved conversations are kept.",
+                "The selected model did not pass its size and integrity checks. Close and reopen Bonsai so setup can download a verified replacement. Your saved conversations are kept.",
             ),
             "configuration, error=Configuration."
             | "configuration, error=Archive."
@@ -1454,7 +1454,7 @@ fn model_verification_message(diagnostic: &str) -> Option<&'static str> {
                 "This app could not apply its selected model configuration. Reopen the complete official application download and retry setup. Your model and conversation data remain separate from the executable.",
             ),
             "cancelled, error=Cancelled." => Some(
-                "Model verification was cancelled. Close and reopen Swift when you want to continue setup.",
+                "Model verification was cancelled. Close and reopen Bonsai when you want to continue setup.",
             ),
             _ => None,
         }
@@ -1513,11 +1513,11 @@ fn startup_failure(diagnostic: &[u8]) -> Failure {
         )
     } else if text.contains("Adapter") {
         Failure::Message(
-            "The model's required adapter is missing or failed verification. Close and reopen Swift to check and repair its download automatically. If setup needs another attempt, select Retry setup.",
+            "The model's required adapter is missing or failed verification. Close and reopen Bonsai to check and repair its download automatically. If setup needs another attempt, select Retry setup.",
         )
     } else if text.contains("Artifacts") {
         Failure::Message(
-            "The selected model could not be verified. Close and reopen Swift to check its downloads and repair setup automatically. If setup fails, select Retry setup or copy its diagnostics.",
+            "The selected model could not be verified. Close and reopen Bonsai to check its downloads and repair setup automatically. If setup fails, select Retry setup or copy its diagnostics.",
         )
     } else if text
         .lines()
@@ -1535,7 +1535,7 @@ fn startup_failure(diagnostic: &[u8]) -> Failure {
     {
         Failure::Message(ARGUMENTS_FAILURE_MESSAGE)
     } else {
-        Failure::Message("Swift could not start. Check the retained broker diagnostic logs.")
+        Failure::Message("Bonsai could not start. Check the retained broker diagnostic logs.")
     }
 }
 
@@ -4120,7 +4120,7 @@ mod tests {
         let data = std::path::Path::new("C:\\Local data\\Owner's Bonsai \u{1f331}");
         let guidance = super::native_runtime_guidance(data);
         assert!(guidance.contains(&data.display().to_string()));
-        assert!(guidance.contains("Close and reopen Swift"));
+        assert!(guidance.contains("Close and reopen Bonsai"));
         assert!(guidance.contains("Retry setup"));
         assert!(guidance.contains("repair its download automatically"));
         assert!(!guidance.contains("PowerShell"));
@@ -5106,7 +5106,7 @@ mod tests {
         std::fs::create_dir_all(&keys)?;
         std::fs::write(keys.join("frontend.key"), b"00")?;
 
-        let base = "Swift could not start.".to_owned();
+        let base = "Bonsai could not start.".to_owned();
         assert_eq!(
             super::attach_broker_log_evidence(base.clone(), &attempt),
             base
