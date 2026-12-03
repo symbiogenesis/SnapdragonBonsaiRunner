@@ -1,6 +1,6 @@
 [package]
 name = "bonsai-windows-process"
-version = "0.1.10"
+version = "0.1.11"
 edition.workspace = true
 rust-version.workspace = true
 publish = ["crates-io"]
@@ -15,8 +15,9 @@ doctest = false
 
 [target.'cfg(windows)'.dependencies]
 ash = { workspace = true, optional = true }
-bonsai-neon-dot = { workspace = true, optional = true }
-bonsai-ternary = { workspace = true, optional = true }
+# Let consumers share their locked kernel versions across compatible patch releases.
+bonsai-neon-dot = { version = "0.1.20", optional = true }
+bonsai-ternary = { version = "0.1.16", optional = true }
 flatbuffers = { version = "=25.12.19", optional = true }
 hex.workspace = true
 mxc-sdk = { version = "=1.1.0", default-features = false, optional = true }
