@@ -2,13 +2,24 @@
 
 use serde_json::Value;
 
-pub(super) const COMMANDS: super::entry::ExtraCommands = super::entry::ExtraCommands {
-    names: bonsai_tools::COMMANDS,
-    startup: startup_command,
+pub(super) enum MaintenanceCommands {}
+
+impl super::entry::ExtraCommands for MaintenanceCommands {
+    const NAMES: &'static [&'static str] = bonsai_tools::COMMANDS;
+
+    fn startup(command: &str, request: &Value) -> bool {
+        startup_command(command, request)
+    }
+
     #[cfg(windows)]
-    needs_caller,
-    dispatch,
-};
+    fn needs_caller(command: &str, request: &Value) -> bool {
+        needs_caller(command, request)
+    }
+
+    fn dispatch(command: &str, request: Value) -> bonsai_tools::Result<Value> {
+        dispatch(command, request)
+    }
+}
 
 fn startup_command(command: &str, request: &Value) -> bool {
     matches!(

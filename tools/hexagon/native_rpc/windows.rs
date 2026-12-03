@@ -30,7 +30,7 @@ pub(super) fn reference_q8_projection(
     package: &Path,
     limits: crate::Q8Projection<'_>,
     progress: impl FnMut(&crate::Q8ProjectionReport),
-    work: impl FnOnce(&mut dyn crate::Q8Submitter) -> Result<(), Error>,
+    work: impl crate::Q8Work,
 ) -> Result<crate::Q8ProjectionReport, Error> {
     compute_native::q8_projection(driver, package, limits, progress, work)
 }
@@ -44,7 +44,7 @@ pub(super) fn reference_q2_projection(
     package: &Path,
     limits: crate::Q2ProjectionLimits,
     progress: impl FnMut(&crate::Q2ProjectionReport),
-    work: impl FnOnce(&mut dyn crate::GuardedQ2Submitter) -> Result<(), Error>,
+    work: impl crate::Q2Work,
 ) -> Result<crate::Q2ProjectionReport, Error> {
     compute_native::projection(driver, package, limits, progress, work)
 }

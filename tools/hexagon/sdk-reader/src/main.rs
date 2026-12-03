@@ -194,7 +194,7 @@ fn scan_entries<R: Read, F>(
     mut selected_entry: F,
 ) -> Result<Value, Box<dyn std::error::Error>>
 where
-    F: FnMut(Value, Vec<u8>) -> Result<(), Box<dyn std::error::Error>>,
+    F: FnMut(Value, &[u8]) -> Result<(), Box<dyn std::error::Error>>,
 {
     let max_entries = limit(&pin, "archiveEntries")?;
     let declared_limit = limit(&pin, "declaredUncompressedBytes")?;
@@ -215,6 +215,8 @@ where
     let mut names = HashSet::new();
     let (mut entries, mut declared, mut selected_bytes, mut selected_count, mut links) =
         (0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
+
+    let mut payload = Vec::new();
 
     for entry in contents.entries()? {
         let mut entry = entry?;
@@ -263,15 +265,17 @@ where
             return Err("selected SDK input exceeds its bound".into());
         }
         let capacity = usize::try_from(size)?;
-        let mut payload = Vec::new();
-        payload.try_reserve_exact(capacity)?;
+        payload.clear();
+        if payload.capacity() < capacity {
+            payload.try_reserve_exact(capacity)?;
+        }
         (&mut entry).take(size + 1).read_to_end(&mut payload)?;
         if payload.len() != capacity {
             return Err("selected SDK payload extent changed".into());
         }
         selected_entry(
             json!({"path":name,"category":category,"bytes":size,"sha256":hex(&Sha256::digest(&payload))}),
-            payload,
+            &payload,
         )?;
     }
     // Drain the stream to validate the final XZ checksum/footer and the total cap.
@@ -401,7 +405,7 @@ mod tests {
             Instant::now() + Duration::from_secs(5),
             |entry, payload| {
                 selected.push(entry);
-                assert_eq!(payload.as_slice(), b"typedef int remote_handle;");
+                assert_eq!(payload, b"typedef int remote_handle;");
                 Ok(())
             },
         )?;

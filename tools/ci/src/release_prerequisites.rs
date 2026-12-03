@@ -203,7 +203,7 @@ pub(super) fn main_push_route(workflow: &str, revision: &str) -> String {
 pub(super) fn read_attempt_jobs(
     run: &Run,
     revision: &str,
-    fetch: &mut impl FnMut(&str) -> Result<Value>,
+    fetch: &mut (impl FnMut(&str) -> Result<Value> + ?Sized),
 ) -> Result<Vec<Job>> {
     let mut jobs = Vec::new();
     let mut identities = BTreeSet::new();
@@ -246,7 +246,7 @@ pub(super) fn read_attempt_jobs(
 pub(super) fn check_workflow(
     workflow: &str,
     revision: &str,
-    fetch: &mut impl FnMut(&str) -> Result<Value>,
+    fetch: &mut (impl FnMut(&str) -> Result<Value> + ?Sized),
 ) -> Result<String> {
     let runs_route = main_push_route(workflow, revision);
     let run = latest_run(fetch(&runs_route)?, workflow, revision)?;
@@ -311,7 +311,7 @@ fn check_workflows_with_api(revision: &str, token: &str) -> Result<String> {
 
 fn check_workflows(
     revision: &str,
-    fetch: &mut impl FnMut(&str) -> Result<Value>,
+    fetch: &mut (impl FnMut(&str) -> Result<Value> + ?Sized),
 ) -> Result<String> {
     let [foundation, source] = WORKFLOWS;
     let foundation = check_workflow(foundation, revision, fetch)?;

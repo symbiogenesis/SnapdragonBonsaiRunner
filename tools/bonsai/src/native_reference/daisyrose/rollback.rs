@@ -34,7 +34,7 @@ fn read_snapshot(
     layout: &BTreeMap<String, u64>,
     tokens: &Value,
     claimed_greedy: Option<u64>,
-    checkpoint: &mut impl FnMut() -> crate::Result<()>,
+    checkpoint: &mut (impl FnMut() -> crate::Result<()> + ?Sized),
 ) -> crate::Result<Snapshot> {
     let files = inventory(root, false)?;
     require(

@@ -1296,7 +1296,7 @@ fn parse_http_headers(
     Ok((status, framing))
 }
 
-fn read_crlf_line<R: io::BufRead>(
+fn read_crlf_line<R: io::BufRead + ?Sized>(
     reader: &mut R,
     max_len: usize,
     deadline: Instant,
@@ -1317,7 +1317,7 @@ fn read_crlf_line<R: io::BufRead>(
     Ok(buf)
 }
 
-fn read_chunked_body<R: io::BufRead>(
+fn read_chunked_body<R: io::BufRead + ?Sized>(
     reader: &mut R,
     max_body_bytes: usize,
     deadline: Instant,

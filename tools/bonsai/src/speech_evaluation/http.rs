@@ -111,7 +111,7 @@ fn read_head<R: Read>(
     headers(&head, media, maximum)
 }
 
-fn line<'a>(reader: &mut impl Read, storage: &'a mut [u8]) -> crate::Result<&'a [u8]> {
+fn line<'a>(reader: &mut (impl Read + ?Sized), storage: &'a mut [u8]) -> crate::Result<&'a [u8]> {
     let mut length = 0;
     while !storage[..length].ends_with(b"\r\n") {
         if length == storage.len() {
@@ -126,7 +126,7 @@ fn line<'a>(reader: &mut impl Read, storage: &'a mut [u8]) -> crate::Result<&'a 
 }
 
 fn payload(
-    reader: &mut impl Read,
+    reader: &mut (impl Read + ?Sized),
     length: usize,
     bytes: &mut Vec<u8>,
     first: &mut Option<Duration>,

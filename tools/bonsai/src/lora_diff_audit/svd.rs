@@ -864,8 +864,8 @@ fn subspace_decomposition(
     n: usize,
     k: usize,
     power_iterations: usize,
-    mul_d_x: &impl Fn(&[f32], usize) -> crate::Result<Vec<f32>>,
-    mul_dt_q: &impl Fn(&[f32], usize) -> crate::Result<Vec<f64>>,
+    mul_d_x: &(impl Fn(&[f32], usize) -> crate::Result<Vec<f32>> + ?Sized),
+    mul_dt_q: &(impl Fn(&[f32], usize) -> crate::Result<Vec<f64>> + ?Sized),
 ) -> crate::Result<Option<SubspaceDecomposition>> {
     let omega = fill_gaussian_f32(name, n, k)?;
     let y = mul_d_x(&omega, k)?;

@@ -28,7 +28,7 @@ pub(super) fn q8_projection(
     package: &Path,
     limits: crate::Q8Projection<'_>,
     progress: impl FnMut(&crate::Q8ProjectionReport),
-    work: impl FnOnce(&mut dyn crate::Q8Submitter) -> Result<(), Error>,
+    work: impl crate::Q8Work,
 ) -> Result<crate::Q8ProjectionReport, Error> {
     q8_native::run(driver, package, limits, progress, work)
 }
@@ -38,7 +38,7 @@ pub(super) fn projection(
     package: &Path,
     limits: crate::Q2ProjectionLimits,
     progress: impl FnMut(&crate::Q2ProjectionReport),
-    work: impl FnOnce(&mut dyn crate::GuardedQ2Submitter) -> Result<(), Error>,
+    work: impl crate::Q2Work,
 ) -> Result<crate::Q2ProjectionReport, Error> {
     projection_native::run(driver, package, limits, progress, work)
 }
@@ -200,7 +200,7 @@ fn calls(driver: &Driver, fixture: compute::ComputeFixture) -> Result<Calls, Err
 fn entered(
     report: &mut QueueComputeReport,
     stage: &'static str,
-    progress: &mut impl FnMut(&QueueComputeReport),
+    progress: &mut (impl FnMut(&QueueComputeReport) + ?Sized),
 ) {
     report.stage = stage;
     progress(report);
@@ -240,7 +240,7 @@ type OpenedModule = (u64, i32, Calls);
 fn open_module(
     mut driver: Driver,
     package: &Path,
-    progress: &mut impl FnMut(&QueueComputeReport),
+    progress: &mut (impl FnMut(&QueueComputeReport) + ?Sized),
     fixture: compute::ComputeFixture,
 ) -> Result<(QueueComputeReport, Option<OpenedModule>), Error> {
     crate::self_check()?;
@@ -311,7 +311,7 @@ fn exercise(
     handle: u64,
     domain: i32,
     calls: &Calls,
-    progress: &mut impl FnMut(&QueueComputeReport),
+    progress: &mut (impl FnMut(&QueueComputeReport) + ?Sized),
 ) -> QueueComputeReport {
     entered(&mut report, "compute-allocation-entered", progress);
     // SAFETY: one fixed cached system-heap 16KiB allocation.
@@ -554,7 +554,7 @@ fn cleanup(
     domain: i32,
     fd: i32,
     memory: *mut c_void,
-    progress: &mut impl FnMut(&QueueComputeReport),
+    progress: &mut (impl FnMut(&QueueComputeReport) + ?Sized),
 ) -> QueueComputeReport {
     cleanup_extent(
         report, calls, handle, queue, domain, fd, memory, 16_384, progress,
@@ -574,7 +574,7 @@ fn cleanup_extent(
     fd: i32,
     memory: *mut c_void,
     allocation_bytes: usize,
-    progress: &mut impl FnMut(&QueueComputeReport),
+    progress: &mut (impl FnMut(&QueueComputeReport) + ?Sized),
 ) -> QueueComputeReport {
     entered(&mut report, "compute-queue-stop-entered", progress);
     // SAFETY: method3 has no buffers/handles and null args, as in the independent

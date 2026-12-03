@@ -590,7 +590,7 @@ mod native {
         model_path: &Path,
         evidence: &Path,
         adapter_selection: Option<(&Path, f32)>,
-        output: &mut impl io::Write,
+        output: &mut (impl io::Write + ?Sized),
     ) -> io::Result<()> {
         // Retain all CStrings until native context/model destruction: the pinned
         // loader may retain path pointers rather than making independent copies.
@@ -712,7 +712,10 @@ mod native {
         clippy::redundant_pub_crate,
         reason = "Expose the audited boundary only to this standalone executable's safe entry point."
     )]
-    pub(super) fn run(request: &super::Request, output: &mut impl io::Write) -> io::Result<()> {
+    pub(super) fn run(
+        request: &super::Request,
+        output: &mut (impl io::Write + ?Sized),
+    ) -> io::Result<()> {
         // Declaration order deliberately unloads llama, CPU, ggml, then base,
         // after capture's context/adapter/model/backend guards have finished.
         let _base = Library::load(&request.runtime.join("ggml-base.dll"))?;
@@ -907,7 +910,11 @@ mod native {
         clippy::too_many_lines,
         reason = "The complete version-bound parameter inventory is intentionally visible as one list."
     )]
-    fn append_parameters(value: &mut impl FnMut(&str, u64), defaults: &Defaults<'_>, kind: &str) {
+    fn append_parameters(
+        value: &mut (impl FnMut(&str, u64) + ?Sized),
+        defaults: &Defaults<'_>,
+        kind: &str,
+    ) {
         macro_rules! signed {
             ($prefix:literal, $instance:expr, [$($field:ident),* $(,)?]) => {$(
                 value(&format!("{}.{kind}.{}", $prefix, stringify!($field)), signed_bits($instance.$field));
@@ -1034,7 +1041,7 @@ mod native {
         clippy::too_many_lines,
         reason = "Retain the complete pinned enum/type inventory alongside its immutable independent control."
     )]
-    fn append_types(value: &mut impl FnMut(&str, u64)) {
+    fn append_types(value: &mut (impl FnMut(&str, u64) + ?Sized)) {
         macro_rules! scalar {
             ($name:literal, $kind:ty, $signed:expr) => {
                 value(
@@ -1500,7 +1507,10 @@ mod native {
             });
         }
 
-        fn mock_capture(directory: &Directory, output: &mut impl io::Write) -> io::Result<()> {
+        fn mock_capture(
+            directory: &Directory,
+            output: &mut (impl io::Write + ?Sized),
+        ) -> io::Result<()> {
             capture(
                 &mock_api(),
                 &mock_defaults(),

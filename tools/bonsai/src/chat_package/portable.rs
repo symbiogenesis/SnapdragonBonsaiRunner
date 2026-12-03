@@ -36,7 +36,7 @@ fn invalid() -> String {
 
 fn verify_dll_name(
     layout: &PeLayout,
-    source: &mut impl crate::pe_format::ByteSource,
+    source: &mut (impl crate::pe_format::ByteSource + ?Sized),
     rva: u64,
 ) -> Result<(), PortableError> {
     let mut bytes = [0_u8; MAX_DLL_NAME];

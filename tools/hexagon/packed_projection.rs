@@ -144,12 +144,12 @@ impl Plan {
     }
 }
 
-fn zeroed<T: Default + Clone>(count: usize) -> Result<Vec<T>, Error> {
+fn zeroed<T: Default>(count: usize) -> Result<Vec<T>, Error> {
     let mut output = Vec::new();
     output
         .try_reserve_exact(count)
         .map_err(|_| Error::Allocation)?;
-    output.resize(count, T::default());
+    output.resize_with(count, T::default);
     Ok(output)
 }
 

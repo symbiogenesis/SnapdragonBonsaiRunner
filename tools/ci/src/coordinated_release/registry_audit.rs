@@ -242,7 +242,7 @@ fn verify_records(request: &CrateRequest<'_>, index: &str) -> Result<()> {
 fn verify_crate(
     name: &str,
     request: &CrateRequest<'_>,
-    fetch: &impl Fn(&str, Duration) -> Result<String>,
+    fetch: &(impl Fn(&str, Duration) -> Result<String> + ?Sized),
     deadline: Instant,
 ) -> Result<()> {
     let timeout = deadline

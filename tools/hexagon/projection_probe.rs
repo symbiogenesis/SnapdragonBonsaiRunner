@@ -9,7 +9,7 @@
 #![recursion_limit = "256"]
 
 use hexagon_native_rpc::{
-    Driver, DriverLocation, GuardedQ2Submitter, Q2ProjectionLimits, Q2ProjectionReport,
+    Driver, DriverLocation, GuardedQ2Submitter, Q2ProjectionLimits, Q2ProjectionReport, Q2Work,
 };
 use packed_projection::{
     GuardedQ2Operation, GuardedQ2Plan, Plan, guarded_q2_projection, tiled_projection,
@@ -142,8 +142,7 @@ fn external(path: &Path) -> Result<()> {
                     }
                 }
                 if metadata.is_dir()
-                    && fs::exists(ancestor.join(".git"))
-                        .map_err(|_| "storage-inspection-failed")?
+                    && fs::exists(ancestor.join(".git")).map_err(|_| "storage-inspection-failed")?
                 {
                     return Err("external-storage-outside-git-required");
                 }
@@ -423,12 +422,38 @@ fn projection(request: Request, started: Instant) -> Result<Value> {
     let mut native = None;
     let mut driver_path = None;
     let mut native_error = None;
-    let mut work = |mut submitter: Option<&mut dyn GuardedQ2Submitter>| -> Result<()> {
+    enum NoSubmitter {}
+    impl GuardedQ2Submitter for NoSubmitter {
+        fn submit(
+            &mut self,
+            _: &[u8],
+            _: &[[f32; 256]; 2],
+            _: &mut [f32],
+        ) -> std::result::Result<(), hexagon_native_rpc::Error> {
+            Err(hexagon_native_rpc::Error::Contract)
+        }
+    }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep probe execution monomorphized across CPU control and optional device submitter without boxed closures."
+    )]
+    fn run_probe_work<S: GuardedQ2Submitter + ?Sized>(
+        mut submitter: Option<&mut S>,
+        plan: GuardedQ2Plan,
+        selected: &[u8],
+        transformed: &[f32],
+        oracle: &[f32],
+        expected_operations: usize,
+        deadline: Instant,
+        expected_dots: &mut [f32],
+        output: &mut Vec<f32>,
+        checked_operations: &mut usize,
+    ) -> Result<()> {
         guarded_q2_projection(
             plan,
             selected,
-            &transformed,
-            &mut output,
+            transformed,
+            output,
             |operation: &GuardedQ2Operation, dots| {
                 if let Some(device) = submitter.as_deref_mut() {
                     device
@@ -444,20 +469,66 @@ fn projection(request: Request, started: Instant) -> Result<Value> {
                 let expected = &mut expected_dots[..dots.len()];
                 operation.cpu_control_dots(expected)?;
                 exact_values(expected, dots).map_err(|_| packed_projection::Error::Protocol)?;
-                checked_operations += 1;
+                *checked_operations += 1;
                 Ok(())
             },
             || Instant::now() < deadline,
         )
         .map_err(|_| "guarded-projection-rejected")?;
-        exact_values(&oracle, &output)?;
-        if checked_operations != ledger.operation_count {
+        exact_values(oracle, output)?;
+        if *checked_operations != expected_operations {
             return Err("operation-count-rejected");
         }
         check_time(deadline)
-    };
+    }
+    struct ProbeQ2Work<'a> {
+        plan: GuardedQ2Plan,
+        selected: &'a [u8],
+        transformed: &'a [f32],
+        oracle: &'a [f32],
+        expected_operations: usize,
+        deadline: Instant,
+        expected_dots: &'a mut [f32],
+        output: &'a mut Vec<f32>,
+        checked_operations: &'a mut usize,
+        numeric_failure: &'a mut Option<&'static str>,
+    }
+    impl Q2Work for ProbeQ2Work<'_> {
+        fn run<S: GuardedQ2Submitter + ?Sized>(
+            self,
+            submitter: &mut S,
+        ) -> std::result::Result<(), hexagon_native_rpc::Error> {
+            run_probe_work(
+                Some(submitter),
+                self.plan,
+                self.selected,
+                self.transformed,
+                self.oracle,
+                self.expected_operations,
+                self.deadline,
+                self.expected_dots,
+                self.output,
+                self.checked_operations,
+            )
+            .map_err(|error| {
+                *self.numeric_failure = Some(error);
+                hexagon_native_rpc::Error::Contract
+            })
+        }
+    }
     let passed = match request.execution {
-        Execution::CpuControl => match work(None) {
+        Execution::CpuControl => match run_probe_work(
+            None::<&mut NoSubmitter>,
+            plan,
+            selected,
+            &transformed,
+            &oracle,
+            ledger.operation_count,
+            deadline,
+            &mut expected_dots,
+            &mut output,
+            &mut checked_operations,
+        ) {
             Ok(()) => true,
             Err(error) => {
                 numeric_failure = Some(error);
@@ -489,12 +560,19 @@ fn projection(request: Request, started: Instant) -> Result<Value> {
                 let _ = writeln!(stderr, "hexagon-projection:stage={}", snapshot.queue.stage);
                 let _ = stderr.flush();
             };
-            match driver.reference_q2_projection(package, limits, progress, |submitter| {
-                work(Some(submitter)).map_err(|error| {
-                    numeric_failure = Some(error);
-                    hexagon_native_rpc::Error::Contract
-                })
-            }) {
+            let work = ProbeQ2Work {
+                plan,
+                selected,
+                transformed: &transformed,
+                oracle: &oracle,
+                expected_operations: ledger.operation_count,
+                deadline,
+                expected_dots: &mut expected_dots,
+                output: &mut output,
+                checked_operations: &mut checked_operations,
+                numeric_failure: &mut numeric_failure,
+            };
+            match driver.reference_q2_projection(package, limits, progress, work) {
                 Ok(report) => {
                     let passed = report.completed_cycle();
                     native = Some(native_json(&report));

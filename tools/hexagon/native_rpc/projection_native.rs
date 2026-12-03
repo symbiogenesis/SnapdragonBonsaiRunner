@@ -6,8 +6,8 @@ use super::{
 };
 use crate::dispatch::{BufferIdentity, SubmissionTracker};
 use crate::{
-    Error, GuardedQ2Submitter, Q2ProjectionLimits, Q2ProjectionReport, SessionPreparationReport,
-    projection,
+    Error, GuardedQ2Submitter, Q2ProjectionLimits, Q2ProjectionReport, Q2Work,
+    SessionPreparationReport, projection,
 };
 use std::ffi::c_void;
 use std::path::Path;
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 fn entered(
     report: &mut Q2ProjectionReport,
     stage: &'static str,
-    progress: &mut impl FnMut(&Q2ProjectionReport),
+    progress: &mut (impl FnMut(&Q2ProjectionReport) + ?Sized),
 ) {
     report.queue.stage = stage;
     progress(report);
@@ -31,7 +31,7 @@ pub(super) fn run(
     package: &Path,
     limits: Q2ProjectionLimits,
     mut progress: impl FnMut(&Q2ProjectionReport),
-    work: impl FnOnce(&mut dyn GuardedQ2Submitter) -> Result<(), Error>,
+    work: impl Q2Work,
 ) -> Result<Q2ProjectionReport, Error> {
     let started = Instant::now();
     let deadline = started + limits.duration;
@@ -161,7 +161,7 @@ pub(super) fn run(
             failed: false,
             submissions: SubmissionTracker::new(buffer_identity(&expected)?, limits.operations),
         };
-        let result = work(&mut session);
+        let result = work.run(&mut session);
         (result.is_ok(), session.failed)
     };
     if !work_result || session_failed || report.operations_completed == 0 {
@@ -198,7 +198,7 @@ pub(super) fn run(
     Ok(report)
 }
 
-struct Session<'a, P> {
+struct Session<'a, P: ?Sized> {
     report: &'a mut Q2ProjectionReport,
     queue_write: &'a WriteCall,
     queue_read: QueueRead,
@@ -222,7 +222,7 @@ fn buffer_identity(buffer: &QueueBuffer) -> Result<BufferIdentity, Error> {
     })
 }
 
-impl<P: FnMut(&Q2ProjectionReport)> Session<'_, P> {
+impl<P: FnMut(&Q2ProjectionReport) + ?Sized> Session<'_, P> {
     fn fail(&mut self, stage: &'static str) -> Error {
         self.failed = true;
         self.submissions.poison();
@@ -301,7 +301,7 @@ impl<P: FnMut(&Q2ProjectionReport)> Session<'_, P> {
     }
 }
 
-impl<P: FnMut(&Q2ProjectionReport)> GuardedQ2Submitter for Session<'_, P> {
+impl<P: FnMut(&Q2ProjectionReport) + ?Sized> GuardedQ2Submitter for Session<'_, P> {
     fn submit(
         &mut self,
         weights: &[u8],

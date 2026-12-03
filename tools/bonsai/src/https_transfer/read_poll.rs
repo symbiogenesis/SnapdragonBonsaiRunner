@@ -77,7 +77,7 @@ fn cancelled(shutdown: &ReadShutdown) -> Result<(), Error> {
 }
 
 fn read_with_poll(
-    inner: &mut impl Transport,
+    inner: &mut (impl Transport + ?Sized),
     shutdown: &ReadShutdown,
     timeout: NextTimeout,
     mut elapsed: impl FnMut() -> Duration,

@@ -283,7 +283,7 @@ impl TileReceiver {
     fn replay(
         &mut self,
         payload: &[u8],
-        continue_work: &mut impl FnMut() -> bool,
+        continue_work: &mut (impl FnMut() -> bool + ?Sized),
     ) -> Result<(), Error> {
         if self.failed {
             return Err(Error::Protocol);

@@ -296,14 +296,14 @@ pub(crate) fn collect<R: Read>(
             .to_owned();
         if Some(name.as_str()) == pin["requiredRecipePath"].as_str() {
             check_identity(
-                &bytes,
+                bytes,
                 &pin["requiredRecipeBytes"],
                 &pin["requiredRecipeSha256"],
             )?;
         }
         if Some(name.as_str()) == pin["requiredNotice"]["path"].as_str() {
             check_identity(
-                &bytes,
+                bytes,
                 &pin["requiredNotice"]["bytes"],
                 &pin["requiredNotice"]["sha256"],
             )?;
@@ -313,22 +313,22 @@ pub(crate) fn collect<R: Read>(
             .ok_or("comparison set absent")?
         {
             if comparison["sdkPath"] == name {
-                check_identity(&bytes, &comparison["sdkBytes"], &comparison["sdkSha256"])?;
-                comparisons.insert(name.clone(), bytes.clone());
+                check_identity(bytes, &comparison["sdkBytes"], &comparison["sdkSha256"])?;
+                comparisons.insert(name.clone(), bytes.to_vec());
             }
         }
-        entry["noticeClassification"] = notice(&bytes);
+        entry["noticeClassification"] = notice(bytes);
         if ["sdk-idl-input-candidate", "sdk-rpc-header-candidate"].contains(&kind.as_str()) {
-            entry["functionalMetadata"] = functional::metadata(&bytes, pin)?;
+            entry["functionalMetadata"] = functional::metadata(bytes, pin)?;
         }
         if kind == "qaic-generator" {
-            entry["peHeader"] = pe(&bytes);
+            entry["peHeader"] = pe(bytes);
         }
-        if let Some(review) = review(&bytes, &kind, words) {
+        if let Some(review) = review(bytes, &kind, words) {
             entry["review"] = review;
         }
         if ["build-idl-recipe", "build-recipe-helper"].contains(&kind.as_str()) {
-            recipes.insert(name, bytes);
+            recipes.insert(name, bytes.to_vec());
         }
         selected.push(entry);
         Ok(())

@@ -80,12 +80,12 @@ fn open_input(path: &Path, maximum: u64) -> crate::Result<File> {
     Ok(file)
 }
 
-fn bounded_bytes(reader: &mut impl Read, maximum: u64) -> crate::Result<Vec<u8>> {
+fn bounded_bytes(reader: &mut (impl Read + ?Sized), maximum: u64) -> crate::Result<Vec<u8>> {
     crate::bounded_input::read(reader, maximum)
         .map_err(|error| error.into_message("Release review input exceeded its byte bound."))
 }
 
-fn digest(reader: &mut impl Read, expected: u64) -> crate::Result<String> {
+fn digest(reader: &mut (impl Read + ?Sized), expected: u64) -> crate::Result<String> {
     crate::identity::hash_reader_checked(reader, Some(expected), None, &mut || Ok(()))
         .map(|(_, digest)| digest)
 }
@@ -257,7 +257,7 @@ fn copy_overlap(
     Ok(())
 }
 
-fn verify_entry(reader: &mut impl Read, identity: &Identity) -> crate::Result<()> {
+fn verify_entry(reader: &mut (impl Read + ?Sized), identity: &Identity) -> crate::Result<()> {
     let executable = Path::new(&identity.name)
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));

@@ -111,7 +111,7 @@ fn model_preparation_unwind_cancels_and_joins_the_other_arm() {
 // handoff. This records the fully prepared launch without a real UI or model.
 fn execute(
     plan: Plan,
-    operations: &mut impl LaunchOperations,
+    operations: &mut (impl LaunchOperations + ?Sized),
     working: &Path,
 ) -> crate::Result<Value> {
     let chat = plan.request.chat_path.clone();

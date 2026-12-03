@@ -599,7 +599,7 @@ mod tests {
             ("GITHUB_REPOSITORY", "symbiogenesis/SnapdragonBonsaiRunner"),
             ("GITHUB_REF", "refs/heads/main"),
         ];
-        fn lookup<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
             move |key: &str| {
                 pairs
                     .iter()

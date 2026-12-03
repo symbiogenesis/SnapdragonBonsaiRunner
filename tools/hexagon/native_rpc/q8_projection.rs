@@ -100,6 +100,15 @@ pub trait Q8Submitter {
     ) -> Result<(), Error>;
 }
 
+/// Synchronously executes one caller-owned Q8 workload against any submitter.
+pub trait Q8Work {
+    /// Execute bounded Q8 operations against `submitter`.
+    ///
+    /// # Errors
+    /// Propagates any validation, cancellation, deadline, or submission failure.
+    fn run<S: Q8Submitter + ?Sized>(self, submitter: &mut S) -> Result<(), Error>;
+}
+
 /// Native queue observations, complete caller work and cleanup remain separate.
 #[derive(Clone, Copy, Debug)]
 pub struct Q8ProjectionReport {

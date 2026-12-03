@@ -16,12 +16,12 @@ const APPLICATION_COMMANDS: &[&str] = &[
     "startup-diagnostics",
 ];
 
-pub(super) struct ExtraCommands {
-    pub(super) names: &'static [&'static str],
-    pub(super) startup: fn(&str, &Value) -> bool,
+pub(super) trait ExtraCommands {
+    const NAMES: &'static [&'static str];
+    fn startup(command: &str, request: &Value) -> bool;
     #[cfg(windows)]
-    pub(super) needs_caller: fn(&str, &Value) -> bool,
-    pub(super) dispatch: fn(&str, Value) -> bonsai_tools::Result<Value>,
+    fn needs_caller(command: &str, request: &Value) -> bool;
+    fn dispatch(command: &str, request: Value) -> bonsai_tools::Result<Value>;
 }
 
 fn initialize_startup(request: &mut Value) -> bonsai_tools::Result<()> {
@@ -59,7 +59,7 @@ fn initialize_startup(request: &mut Value) -> bonsai_tools::Result<()> {
     };
     bonsai_tools::startup_cancel::initialize(parent)
 }
-fn execute(extra: Option<&ExtraCommands>) -> bonsai_tools::Result<Value> {
+fn execute<E: ExtraCommands>(include_extra: bool) -> bonsai_tools::Result<Value> {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     if arguments
         .first()
@@ -86,7 +86,11 @@ fn execute(extra: Option<&ExtraCommands>) -> bonsai_tools::Result<Value> {
             &[]
         });
     }
-    let commands = extra.map_or(APPLICATION_COMMANDS, |extra| extra.names);
+    let commands = if include_extra {
+        E::NAMES
+    } else {
+        APPLICATION_COMMANDS
+    };
     if arguments.len() == 1 && arguments[0] == "--version" {
         return Ok(bonsai_tools::version_with_commands(commands));
     }
@@ -101,7 +105,7 @@ fn execute(extra: Option<&ExtraCommands>) -> bonsai_tools::Result<Value> {
         .first()
         .and_then(|value| value.to_str())
         .ok_or("Unknown or missing maintenance command; use --help.")?;
-    if extra.is_none() && !APPLICATION_COMMANDS.contains(&command) {
+    if !include_extra && !APPLICATION_COMMANDS.contains(&command) {
         return Err("Unknown maintenance command.".into());
     }
     let mut request = if command == "installed-chat" {
@@ -121,13 +125,14 @@ fn execute(extra: Option<&ExtraCommands>) -> bonsai_tools::Result<Value> {
     let startup = matches!(command, "chat-launch" | "chat-prepare" | "chat-bundle")
         || (command == "chat-package"
             && matches!(request["operation"].as_str(), Some("launch" | "start")))
-        || extra.is_some_and(|extra| (extra.startup)(command, &request));
+        || (include_extra && E::startup(command, &request));
     if startup {
         initialize_startup(&mut request)?;
     }
     #[cfg(windows)]
     if !startup
-        && extra.is_some_and(|extra| (extra.needs_caller)(command, &request))
+        && include_extra
+        && E::needs_caller(command, &request)
         && request.get("parentProcessId").is_none()
         && request.get("parentCreationTimeFileTime").is_none()
     {
@@ -136,13 +141,13 @@ fn execute(extra: Option<&ExtraCommands>) -> bonsai_tools::Result<Value> {
         request["parentProcessId"] = id.into();
         request["parentCreationTimeFileTime"] = creation.into();
     }
-    dispatch(command, request, extra)
+    dispatch::<E>(command, request, include_extra)
 }
 
-fn dispatch(
+fn dispatch<E: ExtraCommands>(
     command: &str,
     request: Value,
-    extra: Option<&ExtraCommands>,
+    include_extra: bool,
 ) -> bonsai_tools::Result<Value> {
     match command {
         "chat-launch" => bonsai_tools::chat_launch::run(request),
@@ -151,7 +156,8 @@ fn dispatch(
         "chat-bundle" => bonsai_tools::chat_package::bundle::run(request),
         "app-update" => bonsai_tools::app_update::run(request),
         "startup-diagnostics" => bonsai_tools::startup_diagnostics::run(request),
-        _ => (extra.ok_or("Unknown maintenance command.")?.dispatch)(command, request),
+        _ if include_extra => E::dispatch(command, request),
+        _ => Err("Unknown maintenance command.".into()),
     }
 }
 /// Runs the shared protocol entry with the selected Windows presentation policy.
@@ -159,7 +165,7 @@ fn dispatch(
     clippy::redundant_pub_crate,
     reason = "Keep the shared binary entry private while satisfying unreachable_pub."
 )]
-pub(super) fn run(graphical_launcher: bool, extra: Option<&ExtraCommands>) -> ExitCode {
+pub(super) fn run<E: ExtraCommands>(graphical_launcher: bool, include_extra: bool) -> ExitCode {
     let graphical = cfg!(windows)
         && graphical_launcher
         && std::env::args_os().nth(1).is_none_or(|argument| {
@@ -172,7 +178,7 @@ pub(super) fn run(graphical_launcher: bool, extra: Option<&ExtraCommands>) -> Ex
     if graphical_launcher && !graphical {
         bonsai_windows_process::attach_parent_console();
     }
-    match execute(extra) {
+    match execute::<E>(include_extra) {
         Ok(_) if graphical => ExitCode::SUCCESS,
         Ok(value) => {
             let mut output = std::io::stdout().lock();

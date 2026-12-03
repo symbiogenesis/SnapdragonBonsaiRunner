@@ -191,7 +191,9 @@ pub(super) fn write_new_synced(path: &Path, bytes: &[u8]) -> crate::Result<()> {
         .map_err(|error| error.to_string())
 }
 
-pub(super) fn pretty_json_bytes(value: &impl serde::Serialize) -> crate::Result<Vec<u8>> {
+pub(super) fn pretty_json_bytes(
+    value: &(impl serde::Serialize + ?Sized),
+) -> crate::Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
     Ok(bytes)
@@ -199,14 +201,14 @@ pub(super) fn pretty_json_bytes(value: &impl serde::Serialize) -> crate::Result<
 
 pub(super) fn write_pretty_json_new(
     path: &Path,
-    value: &impl serde::Serialize,
+    value: &(impl serde::Serialize + ?Sized),
 ) -> crate::Result<()> {
     write_new_synced(path, &pretty_json_bytes(value)?)
 }
 
 pub(super) fn write_pretty_json_atomic(
     path: &Path,
-    value: &impl serde::Serialize,
+    value: &(impl serde::Serialize + ?Sized),
 ) -> crate::Result<()> {
     write_atomic_synced(path, &pretty_json_bytes(value)?)
 }

@@ -12,7 +12,6 @@ const MAX_WEIGHT_PATCH_REQUEST_BYTES: u64 = 48 * 1024 * 1024;
 // Legacy scoring permits 24 responses of 1 Mi UTF-16 units, including JSON escapes.
 const MAX_QUALIFICATION_REQUEST_BYTES: u64 = 160 * 1024 * 1024;
 const MAX_JSON_PARSE_ERROR_BYTES: usize = 256;
-type JsonParser = fn(&[u8]) -> Result<Value, serde_json::Error>;
 
 fn parse_json(bytes: &[u8]) -> Result<Value, serde_json::Error> {
     serde_json::from_slice(bytes)
@@ -34,7 +33,11 @@ pub(crate) fn bounded_json_error(error: &serde_json::Error) -> String {
     message
 }
 
-fn decode(reader: impl Read, maximum: u64, parse: JsonParser) -> crate::Result<Value> {
+fn decode(
+    reader: impl Read,
+    maximum: u64,
+    parse: impl FnOnce(&[u8]) -> Result<Value, serde_json::Error>,
+) -> crate::Result<Value> {
     let bytes = crate::bounded_input::read(reader, maximum).map_err(|error| {
         error.into_message(&format!("Command request exceeds {maximum} bytes."))
     })?;
@@ -45,7 +48,11 @@ fn decode(reader: impl Read, maximum: u64, parse: JsonParser) -> crate::Result<V
     Ok(request)
 }
 
-fn file_request(path: &Path, maximum: u64, parse: JsonParser) -> crate::Result<Value> {
+fn file_request(
+    path: &Path,
+    maximum: u64,
+    parse: impl FnOnce(&[u8]) -> Result<Value, serde_json::Error>,
+) -> crate::Result<Value> {
     if !path.is_absolute() {
         return Err("Request path must be expanded and absolute.".into());
     }
@@ -69,7 +76,7 @@ pub fn json_request(arguments: &[OsString], maximum: u64) -> crate::Result<Value
 fn json_request_with(
     arguments: &[OsString],
     maximum: u64,
-    parse: JsonParser,
+    parse: impl FnOnce(&[u8]) -> Result<Value, serde_json::Error>,
 ) -> crate::Result<Value> {
     match arguments {
         [option, source] if option == "--request" && source == "-" => {

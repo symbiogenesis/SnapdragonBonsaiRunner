@@ -683,7 +683,7 @@ fn suite_allowed(phases: &[String], actions: &str, reference: &str) -> Result<()
     Ok(())
 }
 
-fn github_native_windows_context(value: &impl Fn(&str) -> String) -> bool {
+fn github_native_windows_context(value: &(impl Fn(&str) -> String + ?Sized)) -> bool {
     value("GITHUB_ACTIONS") == "true"
         && value("RUNNER_ENVIRONMENT") == "github-hosted"
         && value("RUNNER_OS") == "Windows"

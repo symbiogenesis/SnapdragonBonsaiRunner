@@ -6,5 +6,5 @@ mod entry;
 mod maintenance;
 
 fn main() -> std::process::ExitCode {
-    entry::run(false, Some(&maintenance::COMMANDS))
+    entry::run::<maintenance::MaintenanceCommands>(false, true)
 }

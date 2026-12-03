@@ -30,12 +30,12 @@ pub use compute::{
 pub use dispatch::{CacheOwner, DispatchIdentity, HybridPlan, TensorPlacement};
 pub use projection::{
     GuardedQ2Submitter, Q2_PROJECTION_MAX_OPERATIONS, Q2_PROJECTION_MAX_ROWS, Q2ProjectionLimits,
-    Q2ProjectionReport,
+    Q2ProjectionReport, Q2Work,
 };
 pub use q8::{Q8_MAX_MAPPED_BYTES, Q8Matmul};
 pub use q8_dispatch::{Q8Buffer, Q8Completion, Q8Dispatcher, Q8Request};
 pub use q8_oracle::{Q8ExactOracle, Q8HvxQuantizationOracle, Q8ReferenceOracle};
-pub use q8_projection::{Q8Projection, Q8ProjectionReport, Q8Submitter};
+pub use q8_projection::{Q8Projection, Q8ProjectionReport, Q8Submitter, Q8Work};
 pub use session::{
     GET_EFFECTIVE_DOMAIN_ID, GET_URI, MAP_FD, MAP_FD_DELAYED, SessionPreparationReport,
 };
@@ -624,7 +624,7 @@ impl Driver {
         package_directory: &Path,
         limits: Q2ProjectionLimits,
         progress: impl FnMut(&Q2ProjectionReport),
-        work: impl FnOnce(&mut dyn GuardedQ2Submitter) -> Result<(), Error>,
+        work: impl Q2Work,
     ) -> Result<Q2ProjectionReport, Error> {
         #[cfg(all(windows, target_arch = "aarch64"))]
         {
@@ -663,7 +663,7 @@ impl Driver {
         package_directory: &Path,
         limits: Q8Projection<'_>,
         progress: impl FnMut(&Q8ProjectionReport),
-        work: impl FnOnce(&mut dyn Q8Submitter) -> Result<(), Error>,
+        work: impl Q8Work,
     ) -> Result<Q8ProjectionReport, Error> {
         #[cfg(all(windows, target_arch = "aarch64"))]
         {

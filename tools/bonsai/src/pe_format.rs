@@ -134,7 +134,7 @@ pub(crate) fn parse_dos_pe_offset(
 }
 
 pub(crate) fn read_pe_machine(
-    reader: &mut (impl Read + Seek),
+    reader: &mut (impl Read + Seek + ?Sized),
     length: u64,
 ) -> Result<u16, PeProbeError> {
     let mut dos = [0; 64];
@@ -154,7 +154,9 @@ pub(crate) fn read_pe_machine(
 #[cfg(test)]
 mod machine_tests;
 
-pub(crate) fn require_arm64_gui_subsystem(reader: &mut (impl Read + Seek)) -> crate::Result<()> {
+pub(crate) fn require_arm64_gui_subsystem(
+    reader: &mut (impl Read + Seek + ?Sized),
+) -> crate::Result<()> {
     reader.rewind().map_err(|error| error.to_string())?;
     let mut dos = [0; 64];
     reader
@@ -204,7 +206,7 @@ pub(crate) struct SeekSource<R> {
     length: u64,
 }
 
-impl<R: Read + Seek> SeekSource<R> {
+impl<R> SeekSource<R> {
     pub(crate) const fn new(reader: R, length: u64) -> Self {
         Self { reader, length }
     }
@@ -309,7 +311,10 @@ fn sections_overlap(a: &PeSection, b: &PeSection) -> bool {
 }
 
 impl PeLayout {
-    pub(crate) fn parse(source: &mut impl ByteSource, policy: &PePolicy) -> crate::Result<Self> {
+    pub(crate) fn parse(
+        source: &mut (impl ByteSource + ?Sized),
+        policy: &PePolicy,
+    ) -> crate::Result<Self> {
         let total = source.byte_len();
         let mut dos = [0_u8; 64];
         source.read_exact_at(0, &mut dos)?;
@@ -479,7 +484,7 @@ impl PeLayout {
 
     pub(crate) fn read_c_bytes_at<'a>(
         &self,
-        source: &mut impl ByteSource,
+        source: &mut (impl ByteSource + ?Sized),
         rva: u64,
         allow_header_rvas: bool,
         scratch: &'a mut [u8],

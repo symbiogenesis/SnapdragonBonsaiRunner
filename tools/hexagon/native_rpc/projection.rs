@@ -106,6 +106,15 @@ pub trait GuardedQ2Submitter {
     ) -> Result<(), Error>;
 }
 
+/// Synchronously executes one caller-owned guarded-Q2 workload against any submitter.
+pub trait Q2Work {
+    /// Execute bounded guarded-Q2 operations against `submitter`.
+    ///
+    /// # Errors
+    /// Propagates any validation, cancellation, deadline, or submission failure.
+    fn run<S: GuardedQ2Submitter + ?Sized>(self, submitter: &mut S) -> Result<(), Error>;
+}
+
 /// Separate observations of native lifetime and complete caller-owned work.
 #[derive(Clone, Copy, Debug)]
 pub struct Q2ProjectionReport {

@@ -223,7 +223,10 @@ fn read_log_tail(path: &Path) -> std::io::Result<(Vec<u8>, bool, Vec<u8>)> {
     Ok((highlights, offset != 0, bytes))
 }
 
-pub(super) fn write_failure_logs(output: &mut impl std::io::Write, spec: &ToolProcessSpec) {
+pub(super) fn write_failure_logs(
+    output: &mut (impl std::io::Write + ?Sized),
+    spec: &ToolProcessSpec,
+) {
     for (label, path) in [("stdout", &spec.stdout), ("stderr", &spec.stderr)] {
         let _ = writeln!(output, "{label}: {}", path.display());
         match read_log_tail(path) {

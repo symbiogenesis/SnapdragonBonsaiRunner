@@ -268,7 +268,7 @@ struct DriverRecord<'a> {
     operating_system: OperatingSystem<'a>,
 }
 
-fn canonical_json(value: &impl Serialize) -> Result<String> {
+fn canonical_json(value: &(impl Serialize + ?Sized)) -> Result<String> {
     // Newtonsoft's default JSON escaping, used by the original PowerShell
     // records, always escapes these three JavaScript line separators.
     serde_json::to_string(value)

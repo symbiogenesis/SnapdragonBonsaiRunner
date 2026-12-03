@@ -288,30 +288,35 @@ fn verified_portable_release(
     )
 }
 
-type AssetMetadata = fn(&policy::Asset, &Path) -> crate::Result<Vec<u8>>;
-type Metadata = fn(&str, &Path) -> crate::Result<Vec<u8>>;
-
 #[derive(Clone, Copy)]
 enum MetadataMode {
     Conditional { bypass_offline: bool },
     FreshResilient,
 }
 
-const fn metadata_functions(mode: MetadataMode) -> (AssetMetadata, Metadata) {
-    match mode {
-        MetadataMode::Conditional {
-            bypass_offline: false,
-        } => (transfer::cached_asset_metadata, transfer::cached_metadata),
-        MetadataMode::Conditional {
-            bypass_offline: true,
-        } => (
-            transfer::manual_cached_asset_metadata,
-            transfer::manual_cached_metadata,
-        ),
-        MetadataMode::FreshResilient => (
-            transfer::resilient_asset_metadata,
-            transfer::resilient_metadata,
-        ),
+impl MetadataMode {
+    fn asset_metadata(self, asset: &policy::Asset, working: &Path) -> crate::Result<Vec<u8>> {
+        match self {
+            Self::Conditional {
+                bypass_offline: false,
+            } => transfer::cached_asset_metadata(asset, working),
+            Self::Conditional {
+                bypass_offline: true,
+            } => transfer::manual_cached_asset_metadata(asset, working),
+            Self::FreshResilient => transfer::resilient_asset_metadata(asset, working),
+        }
+    }
+
+    fn metadata(self, url: &str, working: &Path) -> crate::Result<Vec<u8>> {
+        match self {
+            Self::Conditional {
+                bypass_offline: false,
+            } => transfer::cached_metadata(url, working),
+            Self::Conditional {
+                bypass_offline: true,
+            } => transfer::manual_cached_metadata(url, working),
+            Self::FreshResilient => transfer::resilient_metadata(url, working),
+        }
     }
 }
 
@@ -321,7 +326,6 @@ fn release_metadata(
     mode: MetadataMode,
     distribution: policy::Distribution,
 ) -> crate::Result<policy::Installer> {
-    let (asset_fn, metadata_fn) = metadata_functions(mode);
     let commit_url = format!(
         "https://api.github.com/repos/{REPOSITORY}/commits/v{}",
         candidate.version
@@ -333,7 +337,7 @@ fn release_metadata(
             .name("update-manifest".into())
             .spawn_scoped(scope, move || {
                 crate::startup_cancel::with_peer_cancellation(&manifest_cancel, || {
-                    let result = asset_fn(&candidate.manifest, working);
+                    let result = mode.asset_metadata(&candidate.manifest, working);
                     if result.is_err() {
                         manifest_cancel.store(true, Ordering::Release);
                     }
@@ -346,7 +350,7 @@ fn release_metadata(
             .name("update-checksums".into())
             .spawn_scoped(scope, move || {
                 crate::startup_cancel::with_peer_cancellation(&checksums_cancel, || {
-                    let result = asset_fn(&candidate.checksums, working);
+                    let result = mode.asset_metadata(&candidate.checksums, working);
                     if result.is_err() {
                         checksums_cancel.store(true, Ordering::Release);
                     }
@@ -355,7 +359,7 @@ fn release_metadata(
             })
             .map_err(|error| error.to_string())?;
         let commit = crate::startup_cancel::with_peer_cancellation(&peer_cancel, || {
-            let result = metadata_fn(&commit_url, working);
+            let result = mode.metadata(&commit_url, working);
             if result.is_err() {
                 peer_cancel.store(true, Ordering::Release);
             }

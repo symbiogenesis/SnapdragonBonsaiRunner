@@ -370,7 +370,7 @@ pub(super) fn hash_lora_gguf(
 }
 
 fn emit_lora_gguf(
-    output: &mut impl std::io::Write,
+    output: &mut (impl std::io::Write + ?Sized),
     dtype: ExportDtype,
     global_alpha: f32,
     metadata_extra: &[(&str, &str)],
@@ -597,7 +597,7 @@ impl StreamReader {
         &mut self,
         kind: u32,
         depth: u32,
-        checkpoint: &mut impl FnMut() -> crate::Result<()>,
+        checkpoint: &mut (impl FnMut() -> crate::Result<()> + ?Sized),
     ) -> crate::Result<()> {
         if depth > 4 {
             return Err("GGUF metadata exceeds nesting bound.".into());
@@ -683,7 +683,7 @@ fn verify_and_sum_tensor(
     abs_offset: u64,
     byte_len: u64,
     dtype: FloatDtype,
-    checkpoint: &mut impl FnMut() -> crate::Result<()>,
+    checkpoint: &mut (impl FnMut() -> crate::Result<()> + ?Sized),
 ) -> crate::Result<f64> {
     file.seek(SeekFrom::Start(abs_offset))
         .map_err(|e| e.to_string())?;
@@ -849,7 +849,7 @@ fn parse_gguf_header(
     path: &Path,
     expected_sha256: Option<&str>,
     expected_bytes: Option<u64>,
-    checkpoint: &mut impl FnMut() -> crate::Result<()>,
+    checkpoint: &mut (impl FnMut() -> crate::Result<()> + ?Sized),
 ) -> crate::Result<ParsedGgufHeader> {
     checkpoint()?;
     bonsai_artifacts::validate_external_path(path).map_err(|e| e.to_string())?;
@@ -1308,7 +1308,7 @@ pub(super) fn verify_lora_gguf(path: &Path, policy: &VerifyPolicy) -> crate::Res
 pub(super) fn verify_lora_gguf_with_checkpoint(
     path: &Path,
     policy: &VerifyPolicy,
-    checkpoint: &mut impl FnMut() -> crate::Result<()>,
+    checkpoint: &mut (impl FnMut() -> crate::Result<()> + ?Sized),
 ) -> crate::Result<Value> {
     verify_lora_gguf_inner(path, policy, &swift_base_dims_map(), None, checkpoint)
 }
@@ -1351,7 +1351,7 @@ fn verify_lora_gguf_inner(
     policy: &VerifyPolicy,
     base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
     expected_bytes: Option<u64>,
-    checkpoint: &mut impl FnMut() -> crate::Result<()>,
+    checkpoint: &mut (impl FnMut() -> crate::Result<()> + ?Sized),
 ) -> crate::Result<Value> {
     if let Some(max_r) = policy.max_allowed_rank
         && !(1..=MAX_LORA_RANK).contains(&max_r)

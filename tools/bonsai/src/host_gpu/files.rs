@@ -20,7 +20,7 @@ struct Budget {
 }
 
 fn digest(
-    reader: &mut impl Read,
+    reader: &mut (impl Read + ?Sized),
     expected_bytes: u64,
     budget: &mut Budget,
 ) -> Result<[u8; 32], &'static str> {

@@ -1357,7 +1357,7 @@ fn prepared_configuration(
 
 fn prepare_backend(
     plan: Plan,
-    operations: &mut impl LaunchOperations,
+    operations: &mut (impl LaunchOperations + ?Sized),
     working: &Path,
 ) -> crate::Result<Value> {
     let Plan {
@@ -1459,7 +1459,7 @@ fn prepare_backend(
 
 fn launch_pending(
     mut request: Request,
-    operations: &mut impl LaunchOperations,
+    operations: &mut (impl LaunchOperations + ?Sized),
     working: &Path,
     tool: &Path,
 ) -> crate::Result<Value> {

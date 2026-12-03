@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     Error, Q8Buffer, Q8Completion, Q8Dispatcher, Q8Projection, Q8ProjectionReport, Q8Submitter,
-    projection,
+    Q8Work, projection,
 };
 use std::ffi::c_void;
 use std::path::Path;
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 fn entered(
     report: &mut Q8ProjectionReport,
     stage: &'static str,
-    progress: &mut impl FnMut(&Q8ProjectionReport),
+    progress: &mut (impl FnMut(&Q8ProjectionReport) + ?Sized),
 ) {
     report.queue.stage = stage;
     progress(report);
@@ -52,7 +52,7 @@ pub(super) fn run(
     package: &Path,
     limits: Q8Projection<'_>,
     mut progress: impl FnMut(&Q8ProjectionReport),
-    work: impl FnOnce(&mut dyn Q8Submitter) -> Result<(), Error>,
+    work: impl Q8Work,
 ) -> Result<Q8ProjectionReport, Error> {
     // Revalidate the original selection/deadline before opening a native module.
     Q8Dispatcher::validate_selection(
@@ -207,7 +207,7 @@ pub(super) fn run(
             cancellation: Arc::clone(&limits.cancellation),
             progress: &mut progress,
         };
-        let result = work(&mut session);
+        let result = work.run(&mut session);
         (
             result.is_ok(),
             session.failed_or_active || session.dispatcher.is_terminal(),
@@ -248,7 +248,7 @@ pub(super) fn run(
     Ok(report)
 }
 
-struct Session<'a, 'plan, P> {
+struct Session<'a, 'plan, P: ?Sized> {
     report: &'a mut Q8ProjectionReport,
     queue_write: &'a WriteCall,
     queue_read: QueueRead,
@@ -272,7 +272,7 @@ struct Reply {
     response: [u8; compute::COMPUTE_RESPONSE_BYTES],
 }
 
-impl<P: FnMut(&Q8ProjectionReport)> Session<'_, '_, P> {
+impl<P: FnMut(&Q8ProjectionReport) + ?Sized> Session<'_, '_, P> {
     fn fail(&mut self, stage: &'static str) -> Error {
         self.dispatcher.abandon();
         self.failed_or_active = true;
@@ -371,7 +371,7 @@ impl<P: FnMut(&Q8ProjectionReport)> Session<'_, '_, P> {
     }
 }
 
-impl<P: FnMut(&Q8ProjectionReport)> Q8Submitter for Session<'_, '_, P> {
+impl<P: FnMut(&Q8ProjectionReport) + ?Sized> Q8Submitter for Session<'_, '_, P> {
     fn submit(
         &mut self,
         weights: &[u8],

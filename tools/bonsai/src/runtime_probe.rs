@@ -111,7 +111,7 @@ fn run_with(
     maximum: u64,
     label: &str,
     mut checkpoint: impl FnMut() -> Result<()>,
-    launch: fn(&ProcessSpec) -> std::io::Result<OwnedProcess>,
+    launch: impl FnOnce(&ProcessSpec) -> std::io::Result<OwnedProcess>,
 ) -> Result<Output> {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut remaining = || {

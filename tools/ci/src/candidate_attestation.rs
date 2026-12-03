@@ -122,7 +122,7 @@ fn require_main(value: &Value, base: &str) -> Result<()> {
 
 fn verified_receipt<'a>(
     request: &Request<'a>,
-    fetch: &mut impl FnMut(&str) -> Result<Value>,
+    fetch: &mut (impl FnMut(&str) -> Result<Value> + ?Sized),
 ) -> Result<Receipt<'a>> {
     require_main(&fetch("git/ref/heads/main")?, request.base)?;
     let route = format!("actions/runs/{}", request.run_id);

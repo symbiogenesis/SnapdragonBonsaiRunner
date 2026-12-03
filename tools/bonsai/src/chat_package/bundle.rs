@@ -151,7 +151,7 @@ fn verify_launcher_prefix_with(
 
 fn copy_payload(
     source: impl Read,
-    destination: &mut impl Write,
+    destination: &mut (impl Write + ?Sized),
     size: u64,
     buffer: &mut [u8],
     mut checkpoint: impl FnMut() -> crate::Result<()>,
