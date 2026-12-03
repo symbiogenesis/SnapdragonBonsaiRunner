@@ -222,12 +222,14 @@ Invoke-TestCase -Name 'Invoke-AdapterSweep.ps1 -PrintRequestOnly across all 5 mo
     $realloc = (& $sweepScript -Mode ReallocateRanks -PreserveUnmeasured -RequireSmaller -MaxRank 16 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($realloc.edit.request.operation -ceq 'reallocate-ranks') 'ReallocateRanks should target reallocate-ranks.'
 
-    $refit = (& $sweepScript -Mode RefitA -RefitMethod aligned-lp -TargetSparsity 0.5 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    $refit = (& $sweepScript -Mode RefitA -RefitMethod aligned-lp-fold -KeepNumerator 1 -KeepDenominator 2 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($refit.edit.request.operation -ceq 'refit-a') 'RefitA should target refit-a.'
+    Assert-True ($refit.edit.request.refitAConfig.sites.Count -eq 1) 'RefitA should include sites array.'
 
-    $speech = (& $sweepScript -Mode SpeechLora -Operation prune -SpeechTarget talker -KeepNumerator 1 -KeepDenominator 2 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    $speech = (& $sweepScript -Mode SpeechLora -Operation prune -SpeechTarget tts -KeepNumerator 1 -KeepDenominator 2 -SparseA -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($speech.edit.command -ceq 'speech-lora') 'SpeechLora should target speech-lora.'
     Assert-True ($speech.edit.request.operation -ceq 'prune') 'SpeechLora operation mismatch.'
+    Assert-True ($speech.edit.request.sparseA -eq $true) 'SpeechLora sparseA expected.'
 }
 
 Invoke-TestCase -Name 'Invoke-FfnOmissionPipeline.ps1 -PrintRequestOnly (v1 and v2)' -Body {
@@ -247,8 +249,11 @@ Invoke-TestCase -Name 'Invoke-ThreeArmEval.ps1 -PrintRequestOnly' -Body {
     $res = (& $evalScript -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($res.plan.command -ceq 'weight-edit-eval') 'Expected weight-edit-eval plan.'
     Assert-True ($res.plan.request.operation -ceq 'plan') 'Expected plan operation.'
+    Assert-True ($null -ne $res.plan.request.pins.baseSha256) 'Expected plan pins.baseSha256.'
+    Assert-True ($res.plan.request.orderingMode -ceq 'counterbalanced') 'Expected counterbalanced orderingMode.'
     Assert-True ($res.score.command -ceq 'weight-edit-eval') 'Expected weight-edit-eval score.'
     Assert-True ($res.score.request.operation -ceq 'score') 'Expected score operation.'
+    Assert-True ($null -ne $res.score.request.aggregatePower) 'Expected score aggregatePower.'
 }
 
 # 8. Language boundary check

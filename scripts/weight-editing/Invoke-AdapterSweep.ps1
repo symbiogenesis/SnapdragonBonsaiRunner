@@ -63,16 +63,18 @@ param(
     [double]$ThinkingOffPenaltyWeight = 1.0,
     [string]$SiteSensitivitiesPath,
 
-    [ValidateSet('activation-ridge', 'aligned-lp', 'cans')]
-    [string]$RefitMethod = 'activation-ridge',
+    [ValidateSet('activation-weighted-ridge', 'aligned-lp-fold', 'cans-neuron-scale')]
+    [string]$RefitMethod = 'activation-weighted-ridge',
     [double]$RefitRidge = 0.001,
     [double]$TargetSparsity = -1.0,
+    [double]$PreserveDistortionBudget = -1.0,
+    [string]$RefitTarget = 'blk.31.ffn_down.weight',
     [string]$RefitRowsPath,
-    [string]$CansNeuronScalesPath,
 
-    [ValidateSet('talker', 'codec', 'voice_talker', 'asr')]
-    [string]$SpeechTarget = 'talker',
-    [string]$SpeechModelPath,
+    [ValidateSet('tts', 'asr')]
+    [string]$SpeechTarget = 'tts',
+    [string]$SpeechProfileName = 'speech-lora-candidate',
+    [switch]$SparseA,
 
     [ValidateSet('f16', 'f32')]
     [string]$ExportDtype = 'f16',
@@ -302,21 +304,30 @@ switch ($Mode) {
         if ($DiagnosticPromptSha256s.Count -eq 0) {
             throw 'RefitA requires -DiagnosticPromptSha256s or -FitPrompts/-DevelopmentPrompts.'
         }
+        $siteEntry = [ordered]@{
+            target = $RefitTarget
+        }
+        if (-not [string]::IsNullOrWhiteSpace($RefitRowsPath)) {
+            $siteEntry['rowsPath'] = [System.IO.Path]::GetFullPath($RefitRowsPath)
+        } elseif ($PrintRequestOnly) {
+            $siteEntry['rowsPath'] = 'C:\External\Captures\ffn-refit-rows.json'
+        } else {
+            throw '-RefitRowsPath is required for live Mode RefitA.'
+        }
         $refitConfig = [ordered]@{
             mode                    = $RefitMethod
             ridge                   = $RefitRidge
             exportDtype             = $ExportDtype
             diagnosticPromptSha256s = @($DiagnosticPromptSha256s)
+            sites                   = @($siteEntry)
         }
         if (-not [string]::IsNullOrWhiteSpace($ExpectedInputSha256)) { $refitConfig['expectedInputSha256'] = $ExpectedInputSha256 }
-        if ($TargetSparsity -ge 0.0) { $refitConfig['targetSparsity'] = $TargetSparsity }
-        if (-not [string]::IsNullOrWhiteSpace($RefitRowsPath)) {
-            $refitConfig['rowsPath'] = [System.IO.Path]::GetFullPath($RefitRowsPath)
-        } elseif ($PrintRequestOnly) {
-            $refitConfig['rowsPath'] = 'C:\External\Captures\ffn-refit-rows.json'
+        if ($KeepNumerator -lt $KeepDenominator) {
+            $refitConfig['keepNumerator'] = $KeepNumerator
+            $refitConfig['keepDenominator'] = $KeepDenominator
         }
-        if (-not [string]::IsNullOrWhiteSpace($CansNeuronScalesPath)) {
-            $refitConfig['cansNeuronScales'] = Read-JsonPath -Path $CansNeuronScalesPath -Label 'CansNeuronScales'
+        if ($PreserveDistortionBudget -ge 0.0) {
+            $refitConfig['preserveDistortionBudget'] = $PreserveDistortionBudget
         }
 
         $sweepCommand = 'lora-diff-audit'
@@ -336,22 +347,31 @@ switch ($Mode) {
         $sweepRequest = [ordered]@{
             schemaVersion = 1
             operation     = $speechOp
-            target        = $SpeechTarget
         }
-        if (-not [string]::IsNullOrWhiteSpace($resolvedAdapterIn)) { $sweepRequest['adapterPath'] = $resolvedAdapterIn }
-        if (-not [string]::IsNullOrWhiteSpace($SpeechModelPath)) {
-            $sweepRequest['modelPath'] = [System.IO.Path]::GetFullPath($SpeechModelPath)
-        } elseif ($PrintRequestOnly -and $speechOp -eq 'build') {
-            $sweepRequest['modelPath'] = 'C:\External\Models\qwen3-tts-talker.gguf'
-        }
-        if ($speechOp -in @('build', 'prune')) {
-            if ([string]::IsNullOrWhiteSpace($resolvedOutput)) {
-                throw "-OutputPath is required for SpeechLora $speechOp."
+        if ($speechOp -in @('inspect', 'prune')) {
+            if (-not [string]::IsNullOrWhiteSpace($resolvedAdapterIn)) {
+                $sweepRequest['artifactPath'] = $resolvedAdapterIn
+            } elseif ($PrintRequestOnly) {
+                $sweepRequest['artifactPath'] = 'C:\External\Artifacts\speech-lora.json'
+            } else {
+                throw "-AdapterPath is required for SpeechLora $speechOp."
             }
-            $sweepRequest['outputPath'] = $resolvedOutput
-            $sweepRequest['exportDtype'] = $ExportDtype
-            if ($TargetMaxRank -gt 0) { $sweepRequest['targetMaxRank'] = $TargetMaxRank }
-            if ($speechOp -eq 'prune') {
+        }
+        if ($speechOp -eq 'build') {
+            $sweepRequest['target'] = $SpeechTarget
+            $sweepRequest['name'] = $SpeechProfileName
+            $sweepRequest['patches'] = @{}
+            if (-not [string]::IsNullOrWhiteSpace($resolvedOutput)) {
+                $sweepRequest['outputPath'] = $resolvedOutput
+            }
+        } elseif ($speechOp -eq 'prune') {
+            if (-not [string]::IsNullOrWhiteSpace($resolvedOutput)) {
+                $sweepRequest['outputPath'] = $resolvedOutput
+            }
+            $sweepRequest['sparseA'] = [bool]$SparseA
+            if ($TargetSparsity -ge 0.0) {
+                $sweepRequest['targetSparsity'] = $TargetSparsity
+            } else {
                 $sweepRequest['keepNumerator'] = $KeepNumerator
                 $sweepRequest['keepDenominator'] = $KeepDenominator
             }
@@ -370,8 +390,8 @@ if ($expectsPublishedGguf) {
         requireNpuFriendly  = $verifyNpuStrict
         requireNoGroupedSsm = $verifyNpuStrict
     }
-    if (-not $PrintRequestOnly -and $null -ne $editReceipt -and $editReceipt.PSObject.Properties['outputSha256']) {
-        $verifyPolicy['expectedSha256'] = $editReceipt.outputSha256
+    if (-not $PrintRequestOnly -and $null -ne $editReceipt -and $editReceipt.PSObject.Properties['sha256']) {
+        $verifyPolicy['expectedSha256'] = $editReceipt.sha256
     }
     $verifyReq = [ordered]@{
         schemaVersion = 1

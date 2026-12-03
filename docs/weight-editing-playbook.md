@@ -57,7 +57,8 @@ When an existing multi-rank adapter already owns suitable output directions `B`:
 - **Aligned LP & CANS**: aligns rank-one LP directions (`sign`, `scale`, `u`)
   directly onto existing `B` columns (`fold-patch` or `refit-a`), constrains
   **final** `A` sparsity (not only `delta_A`), and supports closed-form `CANS`
-  neuron scaling (`cansNeuronScales`) to protect capability-critical neurons.
+  neuron scaling (`cans-neuron-scale` with `preserveDistortionBudget`) to
+  protect capability-critical neurons.
 - **Manifold realignment (`realign-factors`)**: closed-form Cholesky/Jacobi
   Tikhonov ridge (`realign-b`, `realign-a`, or `alternating-ab`) with fail-closed
   development MSE gating (`allowDevelopmentRegression: false`).
@@ -142,7 +143,7 @@ pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-FfnOmissionPipeline.
 
 ```powershell
 pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-ThreeArmEval.ps1 `
-    -BaseModel bonsai-2.5-pq2 -ArmOrder counterbalanced -BudgetSeconds 300 -PrintRequestOnly
+    -ComparisonFamily w2-weight-edit -OrderingMode counterbalanced -BudgetSeconds 300 -PrintRequestOnly
 ```
 
 ### Recipe E: Verify all PowerShell scripts and language boundaries

@@ -53,8 +53,8 @@ param(
     [string]$ExportDtype = 'f16',
     [double]$PatchScale = 1.0,
     [double]$RefitRidge = 0.001,
-    [ValidateSet('activation-ridge', 'aligned-lp', 'cans')]
-    [string]$RefitMethod = 'activation-ridge',
+    [ValidateSet('activation-weighted-ridge', 'aligned-lp-fold', 'cans-neuron-scale')]
+    [string]$RefitMethod = 'activation-weighted-ridge',
     [string[]]$FitPrompts = @(),
     [string[]]$DevelopmentPrompts = @(),
     [string[]]$HeldoutPrompts = @(),
@@ -297,13 +297,23 @@ if ($PostFitAction -ne 'none') {
         if ([string]::IsNullOrWhiteSpace($resolvedAdapterIn)) {
             throw '-AdapterPath is required for PostFitAction refit-a.'
         }
+        $siteEntry = [ordered]@{
+            target = $siteObj.tensor
+        }
+        if (-not [string]::IsNullOrWhiteSpace($RowsPath)) {
+            $siteEntry['rowsPath'] = [System.IO.Path]::GetFullPath($RowsPath)
+        } else {
+            $siteEntry['rows'] = @($rowsObj)
+        }
+        if ($null -ne $directionVector -and @($directionVector).Count -gt 0) {
+            $siteEntry['direction'] = @($directionVector)
+        }
         $refitCfg = [ordered]@{
             mode                    = $RefitMethod
             ridge                   = $RefitRidge
             exportDtype             = $ExportDtype
             diagnosticPromptSha256s = @($DiagnosticPromptSha256s)
-            patchPath               = $resolvedPatchOut
-            target                  = $siteObj.tensor
+            sites                   = @($siteEntry)
         }
         if (-not [string]::IsNullOrWhiteSpace($ExpectedInputSha256)) {
             $refitCfg['expectedInputSha256'] = $ExpectedInputSha256
@@ -324,8 +334,8 @@ if ($PostFitAction -ne 'none') {
         requireNpuFriendly   = $true
         requireNoGroupedSsm  = $true
     }
-    if (-not $PrintRequestOnly -and $null -ne $postFitReceipt -and $postFitReceipt.PSObject.Properties['outputSha256']) {
-        $verifyPolicy['expectedSha256'] = $postFitReceipt.outputSha256
+    if (-not $PrintRequestOnly -and $null -ne $postFitReceipt -and $postFitReceipt.PSObject.Properties['sha256']) {
+        $verifyPolicy['expectedSha256'] = $postFitReceipt.sha256
     }
     $verifyReq = [ordered]@{
         schemaVersion = 1
@@ -345,8 +355,8 @@ if ($PostFitAction -ne 'none') {
                 exportDtype             = $ExportDtype
             }
         }
-        $candidateSha = if (-not $PrintRequestOnly -and $null -ne $postFitReceipt -and $postFitReceipt.PSObject.Properties['outputSha256']) {
-            $postFitReceipt.outputSha256
+        $candidateSha = if (-not $PrintRequestOnly -and $null -ne $postFitReceipt -and $postFitReceipt.PSObject.Properties['sha256']) {
+            $postFitReceipt.sha256
         } else {
             Get-PlaceholderDigest -Seed 'candidate-adapter'
         }
