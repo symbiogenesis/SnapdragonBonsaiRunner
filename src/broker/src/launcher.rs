@@ -317,6 +317,37 @@ impl LaunchConfig {
         family: Option<bonsai_cpu_policy::hardware::SnapdragonFamily>,
         memory: Option<bonsai_cpu_policy::Bonsai25MemorySnapshot>,
     ) -> Result<Self, LaunchError> {
+        Self::parse_for_host_with_capabilities(
+            args,
+            family,
+            memory,
+            crate::inference::supports_residual_projection_cli(),
+            crate::inference::supports_hexagon_poll_ms_cli(),
+        )
+    }
+
+    #[cfg(test)]
+    fn parse_with_capabilities(
+        args: impl IntoIterator<Item = OsString>,
+        residual_cli_supported: bool,
+        hexagon_poll_cli_supported: bool,
+    ) -> Result<Self, LaunchError> {
+        Self::parse_for_host_with_capabilities(
+            args,
+            None,
+            None,
+            residual_cli_supported,
+            hexagon_poll_cli_supported,
+        )
+    }
+
+    fn parse_for_host_with_capabilities(
+        args: impl IntoIterator<Item = OsString>,
+        family: Option<bonsai_cpu_policy::hardware::SnapdragonFamily>,
+        memory: Option<bonsai_cpu_policy::Bonsai25MemorySnapshot>,
+        residual_cli_supported: bool,
+        hexagon_poll_cli_supported: bool,
+    ) -> Result<Self, LaunchError> {
         fn set_flag(slot: &mut bool) -> Result<(), LaunchError> {
             if *slot {
                 Err(LaunchError::Arguments)
@@ -594,7 +625,8 @@ impl LaunchConfig {
                 WeightRepresentation::Bonsai25(bonsai_cpu_policy::Bonsai25Variant::Pq2)
             },
         };
-        configuration.validate_selection()?;
+        configuration
+            .validate_selection_with_flags(residual_cli_supported, hexagon_poll_cli_supported)?;
         if nariq_variant.is_none() && bonsai25_variant.is_none() && native_chat {
             let resolved = configuration.resolve_default_bonsai25_variant(memory);
             configuration.weight_representation = WeightRepresentation::Bonsai25(resolved);
@@ -643,13 +675,6 @@ impl LaunchConfig {
         } else {
             Err(crate::launch_policy::PolicyError::Configuration)
         }
-    }
-
-    fn validate_selection(&self) -> Result<(), LaunchError> {
-        self.validate_selection_with_flags(
-            crate::inference::supports_residual_projection_cli(),
-            crate::inference::supports_hexagon_poll_ms_cli(),
-        )
     }
 
     #[cfg(test)]
@@ -7163,23 +7188,46 @@ mod tests {
             vec!["--hexagon-poll-ms", "10"],
         ] {
             assert_eq!(
-                LaunchConfig::parse(args_with(&bad)).err(),
+                LaunchConfig::parse_with_capabilities(args_with(&bad), true, true).err(),
                 Some(LaunchError::Arguments)
             );
         }
 
-        // Pinned 0.1.49+ accepts `--hexagon-poll-ms` on native-chat at parse time.
-        let parsed_poll = LaunchConfig::parse(args_with(&[
-            "--profile",
-            "native-chat",
-            "--native-engine",
-            "--hexagon-poll-ms",
-            "250",
-        ]))?;
+        // Independent of live lock version: `--hexagon-poll-ms` is rejected when
+        // `supports_poll_ms = false` and accepted when `supports_poll_ms = true`.
+        assert_eq!(
+            LaunchConfig::parse_with_capabilities(
+                args_with(&[
+                    "--profile",
+                    "native-chat",
+                    "--native-engine",
+                    "--hexagon-poll-ms",
+                    "250",
+                ]),
+                true,
+                false,
+            )
+            .err(),
+            Some(LaunchError::NativeRuntime)
+        );
+        let parsed_poll = LaunchConfig::parse_with_capabilities(
+            args_with(&[
+                "--profile",
+                "native-chat",
+                "--native-engine",
+                "--hexagon-poll-ms",
+                "250",
+            ]),
+            true,
+            true,
+        )?;
         assert_eq!(parsed_poll.hexagon_poll_ms, Some(250));
 
-        let mut cfg =
-            LaunchConfig::parse(args_with(&["--profile", "native-chat", "--native-engine"]))?;
+        let mut cfg = LaunchConfig::parse_with_capabilities(
+            args_with(&["--profile", "native-chat", "--native-engine"]),
+            true,
+            false,
+        )?;
         cfg.hexagon_poll_ms = Some(250);
         assert_eq!(
             cfg.validate_selection_with_flags(true, false),
