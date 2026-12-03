@@ -399,7 +399,7 @@ impl<'a, R: Read + Seek + ?Sized> Loader<'a, R> {
     fn vector_entry(
         &mut self,
         tensor: &super::TensorEntry,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Vec<f32>> {
         self.stream_tensor_entry(tensor, 0, 4, cancel, |chunk, values| {
             for &raw in chunk.as_chunks::<4>().0 {

@@ -92,11 +92,17 @@ impl<T> Notifications<T> {
             *cleanup_failed = true;
             return Err(error);
         }
-        observed
+        observed?;
+        self.ready
+            .lock()
+            .map_err(|_| io::Error::other("power notification lock is poisoned"))?
+            .value
+            .take()
+            .ok_or_else(|| io::Error::other("power notification has no value"))
     }
 
-    fn wait_for_notification(&self, timeout: Duration) -> io::Result<T> {
-        let (mut observation, _) = self
+    fn wait_for_notification(&self, timeout: Duration) -> io::Result<()> {
+        let (observation, _) = self
             .notification
             .wait_timeout_while(
                 self.ready
@@ -106,12 +112,14 @@ impl<T> Notifications<T> {
                 |observation| observation.value.is_none(),
             )
             .map_err(|_| io::Error::other("power notification wait is poisoned"))?;
-        observation.value.take().ok_or_else(|| {
-            io::Error::new(
+        if observation.value.is_some() {
+            Ok(())
+        } else {
+            Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "initial power notification did not arrive within its bound",
-            )
-        })
+            ))
+        }
     }
 
     fn notify(&self, generation: usize, value: T) {
