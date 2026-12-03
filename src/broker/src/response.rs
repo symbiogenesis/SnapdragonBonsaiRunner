@@ -241,7 +241,7 @@ where
     }
 }
 
-async fn forward_sse_chunk<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
+async fn forward_sse_chunk<W: AsyncWrite + Unpin + ?Sized, R: AsyncRead + Unpin + ?Sized>(
     client: &mut W,
     body: &mut R,
     buffer: &mut [u8; CHUNK_PREFIX_BYTES + RESPONSE_BUFFER_BYTES + 2],
@@ -288,7 +288,7 @@ async fn forward_sse_chunk<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
     }
 }
 
-async fn write_sse_response<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
+async fn write_sse_response<W: AsyncWrite + Unpin + ?Sized, R: AsyncRead + Unpin + ?Sized>(
     client: &mut W,
     body: &mut R,
     supervisor_deadline: RequestDeadline,
@@ -339,7 +339,10 @@ fn sse_frame(
     &buffer[first..end + 2]
 }
 
-async fn write_buffered_sse_response<W: AsyncWrite + Unpin, R: AsyncBufRead + Unpin>(
+async fn write_buffered_sse_response<
+    W: AsyncWrite + Unpin + ?Sized,
+    R: AsyncBufRead + Unpin + ?Sized,
+>(
     client: &mut W,
     body: &mut R,
     deadline: RequestDeadline,
@@ -477,7 +480,7 @@ where
         .map_err(|_| ResponseError::ClientIo)
 }
 
-async fn write_vectored_group<W: AsyncWrite + Unpin>(
+async fn write_vectored_group<W: AsyncWrite + Unpin + ?Sized>(
     client: &mut W,
     slices: &mut [IoSlice<'_>],
     supervisor_deadline: RequestDeadline,
@@ -503,7 +506,7 @@ enum SseReadStatus {
 // within the existing wire buffer, with a finite poll count and no delay timer.
 // If read-ahead discovers an error, deliver the valid prefix before reporting it;
 // the caller must omit successful terminal framing and close both endpoints.
-async fn read_sse_group<R: AsyncRead + Unpin>(
+async fn read_sse_group<R: AsyncRead + Unpin + ?Sized>(
     body: &mut R,
     buffer: &mut [u8],
     deadline: RequestDeadline,
@@ -536,7 +539,7 @@ async fn read_sse_group<R: AsyncRead + Unpin>(
     Ok((count, SseReadStatus::Open))
 }
 
-async fn write_json_response<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
+async fn write_json_response<W: AsyncWrite + Unpin + ?Sized, R: AsyncRead + Unpin + ?Sized>(
     client: &mut W,
     body: &mut R,
     supervisor_deadline: RequestDeadline,
@@ -594,7 +597,7 @@ pub(crate) fn valid_content_type(content_type: &[u8], streaming: bool) -> bool {
         && (parameters.is_empty() || parameters.eq_ignore_ascii_case(b"; charset=utf-8"))
 }
 
-async fn collect_json<R: AsyncRead + Unpin>(
+async fn collect_json<R: AsyncRead + Unpin + ?Sized>(
     body: &mut R,
     deadline: RequestDeadline,
 ) -> Result<Vec<u8>, ResponseError> {
@@ -641,7 +644,7 @@ async fn collect_json<R: AsyncRead + Unpin>(
     Ok(bytes)
 }
 
-async fn read_before<R: AsyncRead + Unpin>(
+async fn read_before<R: AsyncRead + Unpin + ?Sized>(
     body: &mut R,
     buffer: &mut [u8],
     deadline: RequestDeadline,
@@ -656,7 +659,7 @@ async fn read_before<R: AsyncRead + Unpin>(
     Ok(count)
 }
 
-async fn write_group<W: AsyncWrite + Unpin>(
+async fn write_group<W: AsyncWrite + Unpin + ?Sized>(
     client: &mut W,
     pieces: &[&[u8]],
     supervisor_deadline: RequestDeadline,

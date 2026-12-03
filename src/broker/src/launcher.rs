@@ -334,7 +334,7 @@ impl LaunchConfig {
         }
         fn take_once<T>(
             slot: &mut Option<T>,
-            args: &mut impl Iterator<Item = OsString>,
+            args: &mut (impl Iterator<Item = OsString> + ?Sized),
             parse: impl FnOnce(Option<OsString>) -> Result<T, LaunchError>,
         ) -> Result<(), LaunchError> {
             if slot.is_some() {
@@ -2567,7 +2567,7 @@ fn note_startup_failure(stage: StartupStage, error: LaunchError, process: &Owned
 }
 
 fn write_startup_failure(
-    output: &mut impl io::Write,
+    output: &mut (impl io::Write + ?Sized),
     stage: StartupStage,
     error: LaunchError,
     status: &io::Result<Option<u32>>,
@@ -2592,7 +2592,7 @@ fn write_startup_failure(
 }
 
 fn write_native_identity_failure(
-    output: &mut impl io::Write,
+    output: &mut (impl io::Write + ?Sized),
     error: NativeIdentityError,
 ) -> io::Result<()> {
     writeln!(
@@ -2602,7 +2602,10 @@ fn write_native_identity_failure(
     )
 }
 
-fn write_sandbox_failure(output: &mut impl io::Write, error: &io::Error) -> io::Result<()> {
+fn write_sandbox_failure(
+    output: &mut (impl io::Write + ?Sized),
+    error: &io::Error,
+) -> io::Result<()> {
     writeln!(
         output,
         "Native sandbox launch failed (kind={:?}, os={:?}): {error}",

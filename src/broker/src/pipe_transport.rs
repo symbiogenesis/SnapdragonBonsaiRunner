@@ -992,7 +992,7 @@ enum HeaderRead {
     CleanEof,
 }
 
-fn read_header<R: Read>(reader: &mut R) -> io::Result<HeaderRead> {
+fn read_header<R: Read + ?Sized>(reader: &mut R) -> io::Result<HeaderRead> {
     let mut header = [0_u8; FRAME_HEADER_BYTES];
     let mut read = 0_usize;
     while read < FRAME_HEADER_BYTES {
@@ -1013,7 +1013,7 @@ fn read_header<R: Read>(reader: &mut R) -> io::Result<HeaderRead> {
 }
 
 fn write_raw_frame_into(
-    writer: &mut impl Write,
+    writer: &mut (impl Write + ?Sized),
     stream_id: u32,
     kind: u8,
     payload: &[u8],
@@ -1037,7 +1037,7 @@ fn write_raw_frame_into(
 }
 
 fn write_raw_frame(
-    writer: &mut impl Write,
+    writer: &mut (impl Write + ?Sized),
     stream_id: u32,
     kind: u8,
     payload: &[u8],
@@ -1048,7 +1048,7 @@ fn write_raw_frame(
 
 #[cfg(test)]
 pub(crate) fn write_test_frame(
-    writer: &mut impl Write,
+    writer: &mut (impl Write + ?Sized),
     stream_id: u32,
     kind: u8,
     payload: &[u8],
@@ -1059,7 +1059,7 @@ pub(crate) fn write_test_frame(
 
 #[cfg(test)]
 pub(crate) fn read_test_frame_opt(
-    reader: &mut impl Read,
+    reader: &mut (impl Read + ?Sized),
 ) -> io::Result<Option<(u32, u8, Vec<u8>)>> {
     let HeaderRead::Frame(header) = read_header(reader)? else {
         return Ok(None);
@@ -1289,7 +1289,10 @@ fn run_reader<R: Read>(
     }
 }
 
-fn flush_writer_scratch(writer: &mut impl Write, frame_scratch: &mut Vec<u8>) -> io::Result<()> {
+fn flush_writer_scratch(
+    writer: &mut (impl Write + ?Sized),
+    frame_scratch: &mut Vec<u8>,
+) -> io::Result<()> {
     let result = writer.write_all(frame_scratch);
     crate::scrub_bytes(frame_scratch);
     frame_scratch.clear();
@@ -1297,7 +1300,7 @@ fn flush_writer_scratch(writer: &mut impl Write, frame_scratch: &mut Vec<u8>) ->
 }
 
 fn write_outgoing(
-    writer: &mut impl Write,
+    writer: &mut (impl Write + ?Sized),
     scratch: &mut Vec<u8>,
     outgoing: &OutgoingWrite,
     next_len: Option<usize>,
@@ -1526,7 +1529,7 @@ mod tests {
     }
 
     fn write_frame(
-        writer: &mut impl Write,
+        writer: &mut (impl Write + ?Sized),
         stream_id: u32,
         kind: u8,
         payload: &[u8],
@@ -1534,7 +1537,7 @@ mod tests {
         write_test_frame(writer, stream_id, kind, payload)
     }
 
-    fn read_frame(reader: &mut impl Read) -> io::Result<(u32, u8, Vec<u8>)> {
+    fn read_frame(reader: &mut (impl Read + ?Sized)) -> io::Result<(u32, u8, Vec<u8>)> {
         read_test_frame_opt(reader)?
             .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "eof"))
     }
@@ -1546,7 +1549,10 @@ mod tests {
             .block_on(future)
     }
 
-    fn complete_handshake(p_to_c_r: &mut impl Read, c_to_p_w: &mut impl Write) -> io::Result<()> {
+    fn complete_handshake(
+        p_to_c_r: &mut (impl Read + ?Sized),
+        c_to_p_w: &mut (impl Write + ?Sized),
+    ) -> io::Result<()> {
         let mut handshake = [0_u8; 8 + KEY_HEX_BYTES];
         p_to_c_r.read_exact(&mut handshake)?;
         assert_eq!(&handshake[..8], HANDSHAKE_REQUEST_MAGIC);
@@ -1872,7 +1878,7 @@ mod tests {
     }
 
     fn assert_verified_section(
-        reader: &mut impl Read,
+        reader: &mut (impl Read + ?Sized),
         expected: &VerifiedSectionAttestation,
     ) -> io::Result<()> {
         let (stream_id, kind, payload) = read_frame(reader)?;

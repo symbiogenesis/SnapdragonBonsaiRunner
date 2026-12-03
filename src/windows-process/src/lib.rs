@@ -121,7 +121,7 @@ impl RowWorkerPool {
         alignment: usize,
         compute: &F,
     ) where
-        F: Fn(usize, &mut [f32]) + Sync,
+        F: Fn(usize, &mut [f32]) + Sync + ?Sized,
     {
         self.0.run_aligned(out, active_workers, alignment, compute);
     }
@@ -135,7 +135,7 @@ impl RowWorkerPool {
         alignment: usize,
         compute: &F,
     ) where
-        F: Fn(usize, &mut [T]) + Sync,
+        F: Fn(usize, &mut [T]) + Sync + ?Sized,
     {
         self.0
             .run_slice_aligned(out, active_workers, alignment, compute);
@@ -154,7 +154,7 @@ impl RowWorkerPool {
         compute: &F,
     ) -> io::Result<()>
     where
-        F: Fn(usize, &mut [f32]) -> io::Result<()> + Sync,
+        F: Fn(usize, &mut [f32]) -> io::Result<()> + Sync + ?Sized,
     {
         self.0
             .try_run_aligned(out, active_workers, alignment, compute)
@@ -163,7 +163,7 @@ impl RowWorkerPool {
     /// Partition `out` across up to `active_workers` with single-element granularity.
     pub fn run<F>(&self, out: &mut [f32], active_workers: usize, compute: &F)
     where
-        F: Fn(usize, &mut [f32]) + Sync,
+        F: Fn(usize, &mut [f32]) + Sync + ?Sized,
     {
         self.0.run_aligned(out, active_workers, 1, compute);
     }
@@ -2157,7 +2157,7 @@ pub fn listener_process_id(port: u16) -> io::Result<Option<u32>> {
 ///
 /// # Errors
 /// Returns the Winsock error if `SO_EXCLUSIVEADDRUSE` cannot be enabled.
-pub fn require_exclusive_address(socket: &impl AsSocket) -> io::Result<()> {
+pub fn require_exclusive_address(socket: &(impl AsSocket + ?Sized)) -> io::Result<()> {
     native::require_exclusive_address(socket)
 }
 

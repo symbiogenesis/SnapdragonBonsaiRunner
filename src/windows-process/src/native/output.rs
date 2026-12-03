@@ -275,7 +275,11 @@ impl Capture {
     }
 }
 
-fn copy_bounded(reader: &mut impl Read, writer: &mut impl Write, limit: usize) -> u8 {
+fn copy_bounded(
+    reader: &mut (impl Read + ?Sized),
+    writer: &mut (impl Write + ?Sized),
+    limit: usize,
+) -> u8 {
     let mut retained = 0;
     let mut buffer = [0_u8; 16_384];
     loop {

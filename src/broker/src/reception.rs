@@ -127,7 +127,7 @@ pub(crate) async fn receive_chat_with_budget<R: AsyncRead + Unpin>(
 
 /// Finish receiving only the already bounded, rejected body after write-half
 /// shutdown. This avoids resetting a write-before-read TCP client on close.
-pub(crate) async fn discard_rate_body<R: AsyncRead + Unpin>(
+pub(crate) async fn discard_rate_body<R: AsyncRead + Unpin + ?Sized>(
     stream: &mut R,
     mut remaining: usize,
     intake_deadline: Instant,
@@ -250,7 +250,7 @@ fn body_buffer(
     Ok(body)
 }
 
-async fn read_before<R: AsyncRead + Unpin>(
+async fn read_before<R: AsyncRead + Unpin + ?Sized>(
     stream: &mut R,
     buffer: &mut [u8],
     deadline: Instant,

@@ -93,7 +93,7 @@ pub enum ServeError {
 pub async fn serve_chat<C>(
     client: C,
     policy: &RequestPolicy,
-    backend: &impl BackendConnector,
+    backend: &(impl BackendConnector + ?Sized),
     deadline: impl Into<RequestDeadline>,
 ) -> Result<(), ServeError>
 where
@@ -105,7 +105,7 @@ where
 pub(crate) async fn serve_chat_with_budget<C>(
     client: C,
     policy: &RequestPolicy,
-    backend: &impl BackendConnector,
+    backend: &(impl BackendConnector + ?Sized),
     deadline: RequestDeadline,
     budget: &BurstBudget,
 ) -> Result<(), ServeError>
@@ -118,7 +118,7 @@ where
 async fn serve_chat_inner<C>(
     client: C,
     policy: &RequestPolicy,
-    backend: &impl BackendConnector,
+    backend: &(impl BackendConnector + ?Sized),
     deadline: RequestDeadline,
     budget: Option<&BurstBudget>,
 ) -> Result<(), ServeError>
@@ -134,7 +134,7 @@ where
 async fn serve_chat_traced<C>(
     client: C,
     policy: &RequestPolicy,
-    backend: &impl BackendConnector,
+    backend: &(impl BackendConnector + ?Sized),
     deadline: RequestDeadline,
     budget: Option<&BurstBudget>,
     trace: TraceId,
@@ -233,7 +233,7 @@ where
 }
 
 fn write_backend_failure(
-    writer: &mut impl std::io::Write,
+    writer: &mut (impl std::io::Write + ?Sized),
     stage: &str,
     error: BackendError,
     started: Instant,

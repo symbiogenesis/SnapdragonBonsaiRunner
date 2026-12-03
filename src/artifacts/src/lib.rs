@@ -437,7 +437,7 @@ fn check_locked_chunked_buffered(
     chunk_bytes_u64: u64,
     expected_whole_digest: &[u8; 32],
     expected_chunk_digests: &[[u8; 32]],
-    checkpoint: &mut impl FnMut() -> Result<(), ArtifactError>,
+    checkpoint: &mut (impl FnMut() -> Result<(), ArtifactError> + ?Sized),
 ) -> Result<(), ArtifactError> {
     let mut buffer = verification_buffer(expected_bytes);
     let mut whole_hash =
@@ -575,7 +575,7 @@ fn hold_ancestors(
     path: &Path,
     handles: &mut Vec<File>,
     held_ancestors: &mut BTreeSet<PathBuf>,
-    checkpoint: &mut impl FnMut() -> Result<(), ArtifactError>,
+    checkpoint: &mut (impl FnMut() -> Result<(), ArtifactError> + ?Sized),
 ) -> Result<(), ArtifactError> {
     checkpoint()?;
     #[cfg(windows)]
@@ -658,7 +658,7 @@ fn try_check_locked_mapped(
     file: &mut File,
     bytes: u64,
     hash: &str,
-    checkpoint: &mut impl FnMut() -> Result<(), ArtifactError>,
+    checkpoint: &mut (impl FnMut() -> Result<(), ArtifactError> + ?Sized),
 ) -> Result<bool, ArtifactError> {
     checkpoint()?;
     if file.metadata().map_err(|_| ArtifactError::Identity)?.len() != bytes {
@@ -685,7 +685,7 @@ fn check_locked_preferred(
     file: &mut File,
     bytes: u64,
     hash: &str,
-    checkpoint: &mut impl FnMut() -> Result<(), ArtifactError>,
+    checkpoint: &mut (impl FnMut() -> Result<(), ArtifactError> + ?Sized),
 ) -> Result<(), ArtifactError> {
     if try_check_locked_mapped(file, bytes, hash, checkpoint)? {
         return Ok(());
@@ -699,7 +699,7 @@ fn check_locked_buffered(
     bytes: u64,
     hash: &str,
     buffer: &mut [u8],
-    checkpoint: &mut impl FnMut() -> Result<(), ArtifactError>,
+    checkpoint: &mut (impl FnMut() -> Result<(), ArtifactError> + ?Sized),
 ) -> Result<(), ArtifactError> {
     let digest = hash_reader(file, bytes, buffer, checkpoint)?;
     finish_locked_check(file, &digest, hash)
@@ -710,7 +710,7 @@ fn check_locked(
     bytes: u64,
     hash: &str,
     buffer: &mut [u8],
-    checkpoint: &mut impl FnMut() -> Result<(), ArtifactError>,
+    checkpoint: &mut (impl FnMut() -> Result<(), ArtifactError> + ?Sized),
 ) -> Result<(), ArtifactError> {
     if try_check_locked_mapped(file, bytes, hash, checkpoint)? {
         return Ok(());
@@ -722,11 +722,11 @@ fn digest_hex(digest: [u8; 32]) -> String {
     hex::encode(digest)
 }
 fn stream_and_hash_bounded<W: Write + ?Sized>(
-    reader: &mut impl Read,
+    reader: &mut (impl Read + ?Sized),
     mut writer: Option<&mut W>,
     expected: u64,
     buffer: &mut [u8],
-    checkpoint: &mut impl FnMut() -> Result<(), ArtifactError>,
+    checkpoint: &mut (impl FnMut() -> Result<(), ArtifactError> + ?Sized),
     read_error: ArtifactError,
     write_error: ArtifactError,
 ) -> Result<String, ArtifactError> {
@@ -767,11 +767,11 @@ fn stream_and_hash_bounded<W: Write + ?Sized>(
 }
 
 pub(crate) fn copy_and_hash_bounded(
-    source: &mut impl Read,
-    output: &mut impl Write,
+    source: &mut (impl Read + ?Sized),
+    output: &mut (impl Write + ?Sized),
     expected: u64,
     buffer: &mut [u8],
-    checkpoint: &mut impl FnMut() -> Result<(), ArtifactError>,
+    checkpoint: &mut (impl FnMut() -> Result<(), ArtifactError> + ?Sized),
 ) -> Result<String, ArtifactError> {
     stream_and_hash_bounded(
         source,
@@ -796,10 +796,10 @@ pub(crate) fn copy_and_hash_bounded(
 /// Rejects an empty buffer, unavailable native hashing, read or hash failures,
 /// short or long streams, byte-count overflow, and checkpoint errors.
 pub fn hash_reader(
-    reader: &mut impl Read,
+    reader: &mut (impl Read + ?Sized),
     expected: u64,
     buffer: &mut [u8],
-    checkpoint: &mut impl FnMut() -> Result<(), ArtifactError>,
+    checkpoint: &mut (impl FnMut() -> Result<(), ArtifactError> + ?Sized),
 ) -> Result<String, ArtifactError> {
     stream_and_hash_bounded(
         reader,
@@ -826,7 +826,7 @@ struct Installation {
 fn inspect_archive<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     root: &Path,
-    checkpoint: &mut impl FnMut() -> Result<(), ArtifactError>,
+    checkpoint: &mut (impl FnMut() -> Result<(), ArtifactError> + ?Sized),
 ) -> Result<Installation, ArtifactError> {
     if archive.is_empty() || archive.len() > MAX_ENTRIES {
         return Err(ArtifactError::Archive);
@@ -910,7 +910,7 @@ fn verify_installation<R: Read + Seek>(
     handles: &mut Vec<File>,
     held_ancestors: &mut BTreeSet<PathBuf>,
     buffer: &mut [u8],
-    checkpoint: &mut impl FnMut() -> Result<(), ArtifactError>,
+    checkpoint: &mut (impl FnMut() -> Result<(), ArtifactError> + ?Sized),
 ) -> Result<(PathBuf, Vec<VerifiedRuntimeFile>), ArtifactError> {
     let installation = inspect_archive(archive, root, checkpoint)?;
     verify_installed_files(
@@ -928,7 +928,7 @@ fn verify_enumerated_tree(
     root: &Path,
     expected_files: &BTreeMap<String, Entry>,
     expected_directories: &BTreeSet<String>,
-    checkpoint: &mut impl FnMut() -> Result<(), ArtifactError>,
+    checkpoint: &mut (impl FnMut() -> Result<(), ArtifactError> + ?Sized),
 ) -> Result<(), ArtifactError> {
     let mut installed_files = BTreeSet::new();
     let mut installed_directories = BTreeSet::new();
@@ -966,7 +966,7 @@ fn verify_installed_files<R: Read + Seek>(
     handles: &mut Vec<File>,
     held_ancestors: &mut BTreeSet<PathBuf>,
     buffer: &mut [u8],
-    checkpoint: &mut impl FnMut() -> Result<(), ArtifactError>,
+    checkpoint: &mut (impl FnMut() -> Result<(), ArtifactError> + ?Sized),
 ) -> Result<(PathBuf, Vec<VerifiedRuntimeFile>), ArtifactError> {
     let Installation {
         executable: server,
@@ -1049,7 +1049,7 @@ fn enumerate_installation(
     directory: &Path,
     files: &mut BTreeSet<String>,
     directories: &mut BTreeSet<String>,
-    checkpoint: &mut impl FnMut() -> Result<(), ArtifactError>,
+    checkpoint: &mut (impl FnMut() -> Result<(), ArtifactError> + ?Sized),
 ) -> Result<(), ArtifactError> {
     checkpoint()?;
     validate_external_path(directory).map_err(|_| ArtifactError::Path)?;
@@ -1087,7 +1087,7 @@ fn enumerate_installation(
     Ok(())
 }
 
-fn check_arm64(file: &mut (impl Read + Seek)) -> Result<(), ArtifactError> {
+fn check_arm64(file: &mut (impl Read + Seek + ?Sized)) -> Result<(), ArtifactError> {
     let length = file
         .seek(SeekFrom::End(0))
         .map_err(|_| ArtifactError::Architecture)?;

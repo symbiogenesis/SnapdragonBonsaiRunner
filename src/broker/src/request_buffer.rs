@@ -73,12 +73,12 @@ impl Write for Buffer {
 }
 
 #[cfg(test)]
-pub(super) fn serialize(value: &impl serde::Serialize) -> Result<Vec<u8>, Rejection> {
+pub(super) fn serialize(value: &(impl serde::Serialize + ?Sized)) -> Result<Vec<u8>, Rejection> {
     serialize_with_hint_and_limit(value, 0, MAX_BODY_BYTES)
 }
 
 pub(super) fn serialize_with_hint_and_limit(
-    value: &impl serde::Serialize,
+    value: &(impl serde::Serialize + ?Sized),
     hint: usize,
     limit: usize,
 ) -> Result<Vec<u8>, Rejection> {

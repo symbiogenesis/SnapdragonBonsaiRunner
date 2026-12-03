@@ -139,7 +139,7 @@ fn prefetch_window(window: &[u8]) {
 
 fn hash_mapped_windows<'a, E>(
     bytes: &'a [u8],
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
+    checkpoint: &mut (impl FnMut() -> Result<(), E> + ?Sized),
     mut map_io_error: impl FnMut(io::Error) -> E,
     mut prefetch_next: impl FnMut(&'a [u8]),
 ) -> Result<[u8; 32], E> {
@@ -164,7 +164,7 @@ fn hash_mapped_windows<'a, E>(
 
 fn hash_mapped_windows_pipelined<E>(
     bytes: &[u8],
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
+    checkpoint: &mut (impl FnMut() -> Result<(), E> + ?Sized),
     map_io_error: impl FnMut(io::Error) -> E,
     mut prefetch_next_window: impl FnMut(&[u8]) + Send,
 ) -> Result<[u8; 32], E> {
@@ -203,7 +203,7 @@ fn hash_mapped_windows_pipelined<E>(
 /// `map_io_error`.
 pub fn hash_mapped_bytes<E>(
     bytes: &[u8],
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
+    checkpoint: &mut (impl FnMut() -> Result<(), E> + ?Sized),
     map_io_error: impl FnMut(io::Error) -> E,
 ) -> Result<[u8; 32], E> {
     hash_mapped_windows(bytes, checkpoint, map_io_error, prefetch_window)
@@ -227,7 +227,7 @@ pub fn hash_mapped_bytes<E>(
 pub fn try_hash_locked_file_mapped<E>(
     file: &File,
     expected_bytes: u64,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
+    checkpoint: &mut (impl FnMut() -> Result<(), E> + ?Sized),
     map_io_error: impl FnMut(io::Error) -> E,
 ) -> Result<Option<[u8; 32]>, E> {
     checkpoint()?;
@@ -271,7 +271,7 @@ fn cancelled_error() -> io::Error {
 
 fn hash_mapped_chunk(
     chunk: &[u8],
-    should_cancel: &(impl Fn() -> bool + Sync),
+    should_cancel: &(impl Fn() -> bool + ?Sized),
     peer_error: &AtomicBool,
     already_prefetched: bool,
 ) -> Result<[u8; 32], WorkerError> {
@@ -312,7 +312,7 @@ pub fn compute_mapped_chunk_digests_with(
     expected_bytes: u64,
     chunk_bytes: usize,
     workers: usize,
-    should_cancel: &(impl Fn() -> bool + Sync),
+    should_cancel: &(impl Fn() -> bool + Sync + ?Sized),
 ) -> io::Result<Option<Vec<[u8; 32]>>> {
     if should_cancel() {
         return Err(cancelled_error());
@@ -512,7 +512,7 @@ pub fn try_verify_locked_file_chunk_digests_mapped_with(
     chunk_bytes: usize,
     expected_digests: &[[u8; 32]],
     workers: usize,
-    should_cancel: &(impl Fn() -> bool + Sync),
+    should_cancel: &(impl Fn() -> bool + Sync + ?Sized),
 ) -> io::Result<Option<bool>> {
     if should_cancel() {
         return Err(cancelled_error());

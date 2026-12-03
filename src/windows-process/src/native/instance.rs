@@ -606,7 +606,7 @@ impl SurvivorOps<OwnedHandle, OwnedHandle> for NativeSurvivorOps {
 
 fn terminate_survivors_with<H, T>(
     survivors: Vec<(u32, u64, H)>,
-    ops: &mut impl SurvivorOps<H, T>,
+    ops: &mut (impl SurvivorOps<H, T> + ?Sized),
 ) -> io::Result<()> {
     let mut first_error: Option<io::Error> = None;
     for (pid, expected_creation, sync_handle) in survivors {

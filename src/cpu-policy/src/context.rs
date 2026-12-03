@@ -1426,7 +1426,7 @@ fn admit_context_tokens(
 fn with_optional_vision<T>(
     available_bytes: u64,
     request_vision: bool,
-    plan_for: impl Fn(u64) -> Result<(SwiftContextPlan, T), String>,
+    mut plan_for: impl FnMut(u64) -> Result<(SwiftContextPlan, T), String>,
     add_mmproj_to_extra: impl FnOnce(&mut T) -> Result<(), String>,
 ) -> Result<(SwiftContextPlan, bool, T), String> {
     if request_vision

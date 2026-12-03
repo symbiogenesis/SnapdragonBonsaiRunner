@@ -711,13 +711,16 @@ impl AcceptedChat<'_> {
 async fn race_gate_close<T, E>(
     gate: &RequestGate,
     op: impl Future<Output = Result<T, E>>,
-    closed_err: fn() -> E,
+    closed_err: impl FnOnce() -> E,
 ) -> Result<T, E> {
     let mut shutdown = pin!(gate.closed());
     let mut op = pin!(op);
+    let mut closed_err = Some(closed_err);
     poll_fn(|cx| {
-        if shutdown.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(Err(closed_err()));
+        if shutdown.as_mut().poll(cx).is_ready()
+            && let Some(make_err) = closed_err.take()
+        {
+            return Poll::Ready(Err(make_err()));
         }
         op.as_mut().poll(cx)
     })

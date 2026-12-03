@@ -81,7 +81,7 @@ fn model_failure_reason(path: &Path, error: ArtifactError) -> &'static str {
 }
 
 fn write_model_failure(
-    output: &mut impl std::io::Write,
+    output: &mut (impl std::io::Write + ?Sized),
     path: &Path,
     error: ArtifactError,
 ) -> std::io::Result<()> {

@@ -2185,7 +2185,7 @@ fn gemm_q8_0_8x_panels_i8mm_pass(
     total_tokens: usize,
     blocks: usize,
     target: &mut ScatterTarget<'_, '_>,
-    unpack_tile: &mut impl FnMut(usize, &mut [core::mem::MaybeUninit<UnpackedQ8WeightBlock>]),
+    unpack_tile: &mut (impl FnMut(usize, &mut [core::mem::MaybeUninit<UnpackedQ8WeightBlock>]) + ?Sized),
 ) -> bool {
     for slot in acc_buf.iter_mut() {
         slot.write([[[0.0_f32; 4]; 4]; 4]);
@@ -5938,7 +5938,9 @@ fn gemm_q6_k_8x_panels_i8mm_pass(
     total_tokens: usize,
     blocks: usize,
     target: &mut ScatterTarget<'_, '_>,
-    unpack_tile: &mut impl FnMut(usize, &mut [core::mem::MaybeUninit<UnpackedQ6KWeightBlock>]),
+    unpack_tile: &mut (
+             impl FnMut(usize, &mut [core::mem::MaybeUninit<UnpackedQ6KWeightBlock>]) + ?Sized
+         ),
 ) -> bool {
     for slot in acc_buf.iter_mut() {
         slot.write([[[0.0_f64; 2]; 4]; 8]);

@@ -319,7 +319,7 @@ impl NativeRowWorkerPool {
         alignment: usize,
         compute: &F,
     ) where
-        F: Fn(usize, &mut [f32]) + Sync,
+        F: Fn(usize, &mut [f32]) + Sync + ?Sized,
     {
         self.run_slice_aligned(out, active_workers, alignment, compute);
     }
@@ -331,7 +331,7 @@ impl NativeRowWorkerPool {
         alignment: usize,
         compute: &F,
     ) where
-        F: Fn(usize, &mut [T]) + Sync,
+        F: Fn(usize, &mut [T]) + Sync + ?Sized,
     {
         if out.is_empty() {
             return;
@@ -389,8 +389,8 @@ impl NativeRowWorkerPool {
         });
 
         let task = TaskPtr {
-            call: call_closure::<T, F>,
-            env: (&raw const *compute).cast::<()>(),
+            call: call_closure::<T, &F>,
+            env: (&raw const compute).cast::<()>(),
         };
         // SAFETY: Previous generation completed across all workers.
         unsafe { *self.shared.task.get() = task };
@@ -425,7 +425,7 @@ impl NativeRowWorkerPool {
         compute: &F,
     ) -> io::Result<()>
     where
-        F: Fn(usize, &mut [f32]) -> io::Result<()> + Sync,
+        F: Fn(usize, &mut [f32]) -> io::Result<()> + Sync + ?Sized,
     {
         let failure: Mutex<Option<(usize, io::Error)>> = Mutex::new(None);
         self.run_aligned(out, active_workers, alignment, &|offset, slice| {

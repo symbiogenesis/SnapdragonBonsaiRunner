@@ -43,7 +43,7 @@ struct Observation<T> {
     value: Option<T>,
 }
 
-impl<T: Copy> Notifications<T> {
+impl<T> Notifications<T> {
     const fn new() -> Self {
         Self {
             cleanup_failed: Mutex::new(false),
@@ -96,7 +96,7 @@ impl<T: Copy> Notifications<T> {
     }
 
     fn wait_for_notification(&self, timeout: Duration) -> io::Result<T> {
-        let (observation, _) = self
+        let (mut observation, _) = self
             .notification
             .wait_timeout_while(
                 self.ready
@@ -106,7 +106,7 @@ impl<T: Copy> Notifications<T> {
                 |observation| observation.value.is_none(),
             )
             .map_err(|_| io::Error::other("power notification wait is poisoned"))?;
-        observation.value.ok_or_else(|| {
+        observation.value.take().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::TimedOut,
                 "initial power notification did not arrive within its bound",

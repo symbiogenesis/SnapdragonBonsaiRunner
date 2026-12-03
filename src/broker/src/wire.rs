@@ -98,7 +98,7 @@ pub(super) fn singleton_slice<'a>(
     Ok(first)
 }
 
-pub(super) async fn write_vectored_all<W: AsyncWrite + Unpin>(
+pub(super) async fn write_vectored_all<W: AsyncWrite + Unpin + ?Sized>(
     writer: &mut W,
     mut remaining: &mut [IoSlice<'_>],
 ) -> io::Result<()> {

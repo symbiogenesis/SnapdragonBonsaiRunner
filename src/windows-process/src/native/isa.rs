@@ -34,6 +34,24 @@ fn observe_scalable(mut present: impl FnMut(u32) -> bool) -> Arm64ScalableIsa {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+fn is_feature_present(feature: u32) -> bool {
+    use windows_sys::Win32::System::Threading::IsProcessorFeaturePresent;
+
+    // SAFETY: The API takes a documented numeric feature ID, has no
+    // pointer/handle arguments and retains nothing. It reports OS
+    // availability without executing any optional instruction.
+    unsafe { IsProcessorFeaturePresent(feature) != 0 }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn unsupported_arch() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "native ARM64 ISA observations require an ARM64 process",
+    )
+}
+
 #[cfg_attr(
     target_arch = "aarch64",
     expect(
@@ -41,34 +59,33 @@ fn observe_scalable(mut present: impl FnMut(u32) -> bool) -> Arm64ScalableIsa {
         reason = "Other Windows process architectures must return Unsupported rather than native ARM64 ISA evidence."
     )
 )]
-fn query_features<T>(observe_features: impl FnOnce(fn(u32) -> bool) -> T) -> io::Result<T> {
+pub(crate) fn query() -> io::Result<Arm64Isa> {
     #[cfg(target_arch = "aarch64")]
     {
-        use windows_sys::Win32::System::Threading::IsProcessorFeaturePresent;
-
-        Ok(observe_features(|feature| {
-            // SAFETY: The API takes a documented numeric feature ID, has no
-            // pointer/handle arguments and retains nothing. It reports OS
-            // availability without executing any optional instruction.
-            unsafe { IsProcessorFeaturePresent(feature) != 0 }
-        }))
+        Ok(observe(is_feature_present))
     }
     #[cfg(not(target_arch = "aarch64"))]
     {
-        let _ = observe_features;
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "native ARM64 ISA observations require an ARM64 process",
-        ))
+        Err(unsupported_arch())
     }
 }
 
-pub(crate) fn query() -> io::Result<Arm64Isa> {
-    query_features(observe)
-}
-
+#[cfg_attr(
+    target_arch = "aarch64",
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "Other Windows process architectures must return Unsupported rather than native ARM64 ISA evidence."
+    )
+)]
 pub(crate) fn query_scalable() -> io::Result<Arm64ScalableIsa> {
-    query_features(observe_scalable)
+    #[cfg(target_arch = "aarch64")]
+    {
+        Ok(observe_scalable(is_feature_present))
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        Err(unsupported_arch())
+    }
 }
 
 #[cfg(test)]

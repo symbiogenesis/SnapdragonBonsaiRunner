@@ -131,7 +131,7 @@ fn main() -> io::Result<()> {
     Ok(())
 }
 
-fn flood_output(output: &mut impl io::Write) -> io::Result<()> {
+fn flood_output(output: &mut (impl io::Write + ?Sized)) -> io::Result<()> {
     // This exceeds the production 16 MiB limit without growing fixture memory.
     for _ in 0..1025 {
         output.write_all(&[b'x'; 16_384])?;

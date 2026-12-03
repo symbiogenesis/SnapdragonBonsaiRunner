@@ -1619,7 +1619,7 @@ fn last_wsa_error() -> io::Error {
     io::Error::from_raw_os_error(unsafe { WSAGetLastError() })
 }
 
-pub(super) fn require_exclusive_address(socket: &impl AsSocket) -> io::Result<()> {
+pub(super) fn require_exclusive_address(socket: &(impl AsSocket + ?Sized)) -> io::Result<()> {
     let socket = socket.as_socket();
     let handle = usize::try_from(socket.as_raw_socket())
         .map_err(|_| io::Error::other("socket handle overflow"))?;
@@ -2193,7 +2193,7 @@ mod tests {
         Ok(())
     }
 
-    fn exclusive_option(socket: &impl AsSocket) -> io::Result<i32> {
+    fn exclusive_option(socket: &(impl AsSocket + ?Sized)) -> io::Result<i32> {
         let socket = socket.as_socket();
         let handle = usize::try_from(socket.as_raw_socket())
             .map_err(|_| io::Error::other("socket handle overflow"))?;
