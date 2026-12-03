@@ -103,7 +103,7 @@ Hosted ARM64 CI owns full controls:
 
 ```powershell
 pwsh -NoProfile -File tools/hexagon/verify_packed_fixture.ps1
-rustc --edition=2024 --test -D warnings -O tools/hexagon/packed_projection.rs -o ABSOLUTE_EXTERNAL_BUILD/packed-projection-tests.exe
+rustup run nightly-2026-11-29-aarch64-pc-windows-msvc rustc --edition=2024 --test -D warnings -O tools/hexagon/packed_projection.rs -o ABSOLUTE_EXTERNAL_BUILD/packed-projection-tests.exe
 & ABSOLUTE_EXTERNAL_BUILD/packed-projection-tests.exe
 ```
 

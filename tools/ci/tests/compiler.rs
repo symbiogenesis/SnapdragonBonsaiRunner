@@ -147,7 +147,7 @@ fn polonius_lends_guarded_option_cache_with_fallback_insert() {
 // Next-gen trait solver: normalize the recursive opaque return inside its
 // defining function. Debug and PartialEq expose the result to assertions.
 // https://blog.rust-lang.org/2026/08/21/enabling-next-solver-on-nightly/
-fn recursive_opaque(recursive: bool) -> impl Sized + Debug + PartialEq<u8> {
+fn recursive_opaque(recursive: bool) -> impl Debug + PartialEq<u8> {
     if recursive {
         recursive_opaque(false) + 1_u8
     } else {
@@ -200,7 +200,7 @@ impl<B: LendingBackend> SupportsView for (B, for<'a> fn(B::View<'a>) -> usize) {
     }
 }
 
-fn consume_lending<B: LendingBackend>(
+fn consume_lending<B: LendingBackend + ?Sized>(
     backend: &mut B,
     mut visit: impl for<'a> FnMut(B::View<'a>) -> usize,
 ) -> usize {
@@ -232,4 +232,26 @@ fn next_solver_normalizes_higher_ranked_lending_views() {
         cursor: 0,
     };
     assert_eq!(consume_lending(&mut backend, <[u8]>::len), 7);
+}
+
+// Next-gen trait solver: normalize higher-ranked GAT equality constraints
+// `for<'a> B: LendingBackend<View<'a> = &'a [u8]>` without wrapper traits.
+fn sum_byte_views<B>(backend: &mut B) -> usize
+where
+    B: ?Sized + for<'a> LendingBackend<View<'a> = &'a [u8]>,
+{
+    let mut total = 0;
+    while let Some(view) = backend.lend() {
+        total += view.len();
+    }
+    total
+}
+
+#[test]
+fn next_solver_normalizes_higher_ranked_gat_equality_bounds() {
+    let mut backend = SliceBackend {
+        chunks: [b"alpha", b"beta"],
+        cursor: 0,
+    };
+    assert_eq!(sum_byte_views(&mut backend), 9);
 }

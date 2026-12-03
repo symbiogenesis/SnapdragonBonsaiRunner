@@ -211,6 +211,31 @@ fn effective_rustflags(
         return Err("Application builds cannot disable the portable static CRT.".into());
     }
     let arguments: Vec<_> = flags.split('\u{1f}').collect();
+    let z_flags = arguments.iter().enumerate().filter_map(|(index, &arg)| {
+        arg.strip_prefix("-Z")
+            .filter(|rest| !rest.is_empty())
+            .or_else(|| {
+                (arg == "-Z")
+                    .then(|| arguments.get(index + 1).copied())
+                    .flatten()
+            })
+    });
+    for flag in z_flags {
+        if flag
+            .strip_prefix("next-solver=")
+            .is_some_and(|mode| mode != "globally")
+        {
+            return Err(
+                "Application builds require the default next-generation trait solver.".into(),
+            );
+        }
+        if flag
+            .strip_prefix("polonius=")
+            .is_some_and(|mode| mode != "next")
+        {
+            return Err("Application builds require the default Polonius borrow analysis.".into());
+        }
+    }
     let has_static_crt = arguments.contains(&"-Ctarget-feature=+crt-static")
         || arguments
             .array_windows::<2>()
@@ -484,9 +509,28 @@ mod tests {
             "-C\u{1f}opt-level=1\u{1f}-C\u{1f}target-feature=+crt-static"
         );
         assert!(
-            effective_rustflags(defaults, |name| (name == "RUSTFLAGS")
+            effective_rustflags(defaults.clone(), |name| (name == "RUSTFLAGS")
                 .then(|| "-C target-feature=-crt-static".into()))
             .is_err()
+        );
+        for disabled in [
+            "-Znext-solver=no",
+            "-Znext-solver=coherence",
+            "-Z next-solver=coherence",
+            "-Zpolonius=off",
+            "-Z polonius=off",
+        ] {
+            assert!(
+                effective_rustflags(defaults.clone(), |name| (name == "RUSTFLAGS")
+                    .then(|| disabled.into()))
+                .is_err(),
+                "{disabled}"
+            );
+        }
+        assert_eq!(
+            effective_rustflags(defaults, |name| (name == "RUSTFLAGS")
+                .then(|| "-Znext-solver=globally -Z polonius=next".into()))?,
+            "-Znext-solver=globally\u{1f}-Z\u{1f}polonius=next\u{1f}-C\u{1f}target-feature=+crt-static"
         );
         Ok(())
     }

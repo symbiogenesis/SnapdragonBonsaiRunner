@@ -395,13 +395,14 @@ pub(super) fn produce(request: &Value) -> crate::Result<Value> {
         {
             report[key] = value.clone();
         }
+        let channel = crate::source_build::channel(&repository)?;
         let compiler = crate::startup_process::resolve(std::ffi::OsStr::new("rustc.exe"))?;
         let rust_log = work.join("rust-version.txt");
         let result = crate::startup_process::run(
             compiler.as_os_str(),
             &["--version".into(), "--verbose".into()],
             &work,
-            &BTreeMap::new(),
+            &BTreeMap::from([("RUSTUP_TOOLCHAIN".into(), channel)]),
             remaining(until)?,
             &rust_log,
         )?;
