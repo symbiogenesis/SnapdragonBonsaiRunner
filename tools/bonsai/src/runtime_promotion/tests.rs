@@ -493,6 +493,8 @@ fn whitespace_only_reports_cannot_support_completed_gates() -> crate::Result<()>
 }
 
 fn assert_service_rejections(input: &Value, policy: &Value, directory: &Path) -> crate::Result<()> {
+    let harness = &input["gates"][0]["harness"];
+    let package = &harness["package"];
     for (pointer, value) in [
         ("/schemaVersion", json!(1)),
         ("/gates/0/testedRuntime", Value::Null),
@@ -509,11 +511,24 @@ fn assert_service_rejections(input: &Value, policy: &Value, directory: &Path) ->
         ("/gates/0/testedRuntime/version", json!("0.0.0")),
         ("/gates/0/harness", Value::Null),
         (
+            "/gates/0/harness",
+            json!([
+                harness["workflowPath"],
+                harness["artifactId"],
+                harness["artifactName"],
+                package
+            ]),
+        ),
+        (
             "/gates/0/harness/workflowPath",
             json!(".github/workflows/work.yml"),
         ),
         ("/gates/0/harness/artifactId", json!("0")),
         ("/gates/0/harness/artifactName", json!("unbound-harness")),
+        (
+            "/gates/0/harness/package",
+            json!([package["file"], package["sha256"]]),
+        ),
         ("/gates/0/harness/package/file", json!("../harness.zip")),
         ("/gates/0/harness/package/sha256", json!("c".repeat(64))),
         (

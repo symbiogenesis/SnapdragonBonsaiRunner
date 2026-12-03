@@ -645,9 +645,13 @@ fn score(value: Value, policy: &Value, directory: &Path) -> crate::Result<Value>
                         && gate
                             .get("execution")
                             .is_none_or(|execution| execution.is_null() || execution.is_object())
+                        && gate.get("harness").is_none_or(|harness| {
+                            harness.is_null()
+                                || (harness.is_object() && harness["package"].is_object())
+                        })
                 })
             }),
-        "Promotion evidence and gate records must be JSON objects.",
+        "Promotion evidence, gate records and provenance records must be JSON objects.",
     )?;
     let evidence: Evidence = serde_json::from_value(value).map_err(|error| error.to_string())?;
     require(
