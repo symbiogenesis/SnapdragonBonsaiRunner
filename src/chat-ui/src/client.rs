@@ -271,6 +271,7 @@ impl Default for ResidualProjectionRequest {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ResidualProjectionReadiness {
     pub(crate) available: bool,
+    pub(crate) is_v2: bool,
     pub(crate) default_enabled: bool,
     pub(crate) default_scale_tenths: u8,
     pub(crate) default_norm_preserving: bool,
@@ -282,6 +283,7 @@ impl Default for ResidualProjectionReadiness {
     fn default() -> Self {
         Self {
             available: false,
+            is_v2: false,
             default_enabled: false,
             default_scale_tenths: 10,
             default_norm_preserving: DEFAULT_RESIDUAL_PROJECTION_NORM_PRESERVING,
@@ -1728,10 +1730,20 @@ fn residual_projection_status(output: &[u8]) -> Result<Option<ResidualProjection
             else {
                 return Err(ERR);
             };
+            let mut is_v2 = None;
             let mut threshold_supported = None;
             let mut sha256_prefix = None;
             for part in parts {
-                if let Some(supported) = part.strip_prefix("threshold ").and_then(parse_on_off)
+                if let Some(format_str) = part.strip_prefix("format ")
+                    && is_v2.is_none()
+                {
+                    is_v2 = Some(match format_str {
+                        "v1" => false,
+                        "v2" => true,
+                        _ => return Err(ERR),
+                    });
+                } else if let Some(supported) =
+                    part.strip_prefix("threshold ").and_then(parse_on_off)
                     && threshold_supported.is_none()
                 {
                     threshold_supported = Some(supported);
@@ -1747,6 +1759,7 @@ fn residual_projection_status(output: &[u8]) -> Result<Option<ResidualProjection
             }
             Ok(ResidualProjectionReadiness {
                 available: true,
+                is_v2: is_v2.unwrap_or(false),
                 default_enabled,
                 default_scale_tenths: tenths,
                 default_norm_preserving,
@@ -3216,6 +3229,27 @@ mod tests {
                 .is_none()
         );
 
+        let zero_tau_req_body = super::serialize_request_with_options(
+            &history,
+            &super::ResponseOptions {
+                max_completion_tokens: 4096,
+                residual_projection: Some(super::ResidualProjectionRequest {
+                    scale: 1.0,
+                    norm_preserving: true,
+                    layer_min: None,
+                    layer_max: None,
+                    threshold: Some(0.0),
+                }),
+                ..super::ResponseOptions::default()
+            },
+        )?;
+        let zero_tau_req: serde_json::Value = serde_json::from_slice(&zero_tau_req_body)
+            .map_err(|_| Failure::Message("invalid zero-threshold residual JSON"))?;
+        assert_eq!(
+            zero_tau_req["residual_projection"]["threshold"],
+            serde_json::json!(0.0)
+        );
+
         let v2_req_body = super::serialize_request_with_options(
             &history,
             &super::ResponseOptions {
@@ -4564,6 +4598,7 @@ mod tests {
             residual_projection_status(line.as_bytes()),
             Ok(Some(ResidualProjectionReadiness {
                 available: true,
+                is_v2: false,
                 default_enabled: false,
                 default_scale_tenths: 10,
                 default_norm_preserving: true,
@@ -4577,6 +4612,7 @@ mod tests {
             ),
             Ok(Some(ResidualProjectionReadiness {
                 available: true,
+                is_v2: false,
                 default_enabled: true,
                 default_scale_tenths: 13,
                 default_norm_preserving: false,
@@ -4587,12 +4623,13 @@ mod tests {
         assert_eq!(
             residual_projection_status(
                 format!(
-                    "Orca residual projection: available, default off, default scale 1.0, norm preserving on, threshold on, sha256 {full_sha}\n"
+                    "Orca residual projection: available, default off, default scale 1.0, norm preserving on, format v1, threshold on, sha256 {full_sha}\n"
                 )
                 .as_bytes()
             ),
             Ok(Some(ResidualProjectionReadiness {
                 available: true,
+                is_v2: false,
                 default_enabled: false,
                 default_scale_tenths: 10,
                 default_norm_preserving: true,
@@ -4602,10 +4639,28 @@ mod tests {
         );
         assert_eq!(
             residual_projection_status(
+                format!(
+                    "Orca residual projection: available, default off, default scale 1.0, norm preserving on, format v2, threshold off, sha256 {full_sha}\n"
+                )
+                .as_bytes()
+            ),
+            Ok(Some(ResidualProjectionReadiness {
+                available: true,
+                is_v2: true,
+                default_enabled: false,
+                default_scale_tenths: 10,
+                default_norm_preserving: true,
+                threshold_supported: false,
+                sha256_prefix: Some("9f3201aa4b1c".to_owned()),
+            }))
+        );
+        assert_eq!(
+            residual_projection_status(
                 b"Orca residual projection: available, default off, default scale 1.0, norm preserving on, threshold off\n"
             ),
             Ok(Some(ResidualProjectionReadiness {
                 available: true,
+                is_v2: false,
                 default_enabled: false,
                 default_scale_tenths: 10,
                 default_norm_preserving: true,
@@ -4623,6 +4678,8 @@ mod tests {
             "available, default maybe, default scale 1.0, norm preserving on",
             "available, default off, default scale 2.1, norm preserving on",
             "available, default off, default scale 1.0, norm preserving yes",
+            "available, default off, default scale 1.0, norm preserving on, format v3",
+            "available, default off, default scale 1.0, norm preserving on, format v1, format v2",
             "available, default off, default scale 1.0, norm preserving on, bogus 1",
             "available, default off, default scale 1.0, norm preserving on, sha256 short",
             "unavailable ",

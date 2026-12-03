@@ -465,6 +465,15 @@ impl LocalChatService {
         Ok(())
     }
 
+    #[cfg(windows)]
+    pub(crate) const fn residual_projection_threshold_supported_for(
+        runtime_v2_supported: bool,
+        is_v2: bool,
+        is_vulkan: bool,
+    ) -> bool {
+        runtime_v2_supported && !is_v2 && !is_vulkan
+    }
+
     /// Only the owned launcher can enable the already verified Orca residual projection direction.
     ///
     /// # Errors
@@ -476,6 +485,7 @@ impl LocalChatService {
         default_scale_tenths: u8,
         default_norm_preserving: bool,
         is_v2: bool,
+        is_vulkan: bool,
     ) -> Result<(), ServiceError> {
         if default_scale_tenths > 20 {
             return Err(ServiceError::Configuration);
@@ -485,7 +495,11 @@ impl LocalChatService {
             default_enabled,
             default_scale_tenths,
             default_norm_preserving,
-            threshold_supported: crate::inference::supports_residual_steering_v2(),
+            threshold_supported: Self::residual_projection_threshold_supported_for(
+                crate::inference::supports_residual_steering_v2(),
+                is_v2,
+                is_vulkan,
+            ),
         });
         Ok(())
     }
@@ -1164,6 +1178,46 @@ mod tests {
             let client = TcpStream::connect((Ipv4Addr::LOCALHOST, reserved_port)).await?;
             drop(client);
             drop(service);
+            Ok::<(), io::Error>(())
+        })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn residual_projection_threshold_supported_gates_v2_and_vulkan() -> io::Result<()> {
+        // Pure gating truth table: only runtime>=v0.1.49 AND !is_v2 AND !is_vulkan admits global threshold.
+        assert!(LocalChatService::residual_projection_threshold_supported_for(true, false, false));
+        assert!(
+            !LocalChatService::residual_projection_threshold_supported_for(false, false, false)
+        );
+        assert!(!LocalChatService::residual_projection_threshold_supported_for(true, true, false));
+        assert!(!LocalChatService::residual_projection_threshold_supported_for(true, false, true));
+        assert!(!LocalChatService::residual_projection_threshold_supported_for(true, true, true));
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let backend_listener = bound_loopback_socket(0)?.listen(4)?;
+            let backend_port = backend_listener.local_addr()?.port();
+            let mut service = LocalChatService::bind(0, FRONTEND_KEY, backend_port, BACKEND_KEY, 1)
+                .await
+                .map_err(|error| io::Error::other(format!("bind failed: {error:?}")))?;
+            assert!(!service.residual_projection_is_v2());
+            assert!(!service.residual_projection_threshold_supported());
+
+            service
+                .enable_residual_projection(false, 10, true, true, false)
+                .map_err(|error| io::Error::other(format!("enable failed: {error:?}")))?;
+            assert!(service.residual_projection_enabled());
+            assert!(service.residual_projection_is_v2());
+            assert!(!service.residual_projection_threshold_supported());
+
+            service
+                .enable_residual_projection(true, 10, false, false, true)
+                .map_err(|error| io::Error::other(format!("enable failed: {error:?}")))?;
+            assert!(!service.residual_projection_is_v2());
+            assert!(!service.residual_projection_threshold_supported());
             Ok::<(), io::Error>(())
         })
     }

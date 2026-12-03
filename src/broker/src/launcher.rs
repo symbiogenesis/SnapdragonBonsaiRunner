@@ -2317,6 +2317,7 @@ impl LaunchConfig {
                         default_scale_tenths,
                         default_norm_preserving,
                         is_v2,
+                        self.placement == crate::inference::Placement::Vulkan,
                     )
                     .is_err()
             {

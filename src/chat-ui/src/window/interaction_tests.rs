@@ -719,6 +719,7 @@ fn orca_residual_projection_settings_default_off_and_reach_next_turn() {
         .model_event(Event::ResidualProjectionAvailable(
             client::ResidualProjectionReadiness {
                 available: true,
+                is_v2: false,
                 default_enabled: false,
                 default_scale_tenths: 10,
                 default_norm_preserving: true,
@@ -751,6 +752,10 @@ fn orca_residual_projection_settings_default_off_and_reach_next_turn() {
     chat.get_by_role_and_label(egui::Role::CheckBox, "Enable residual steering")
         .scroll_to_me();
     chat.run();
+    assert!(
+        chat.query_by_label("Artifact format: v1 (single vector)")
+            .is_some()
+    );
     chat.get_by_role_and_label(egui::Role::CheckBox, "Enable residual steering")
         .click();
     chat.run();
@@ -870,6 +875,60 @@ fn orca_residual_projection_settings_default_off_and_reach_next_turn() {
         chat.query_by_label("Half-space threshold requires Prism v0.1.49+")
             .is_none()
     );
+
+    // Explicit Half-space rectification checkbox cleanly toggles between None (unrectified) and Some(0.0).
+    chat.state_mut().app.residual_projection.threshold = None;
+    chat.run();
+    assert_eq!(
+        chat.state().app.effective_residual_projection().threshold,
+        None
+    );
+    chat.get_by_role_and_label(egui::Role::CheckBox, "Half-space rectification")
+        .scroll_to_me();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::CheckBox, "Half-space rectification")
+        .click();
+    chat.run();
+    assert_eq!(chat.state().app.residual_projection.threshold, Some(0.0));
+    assert_eq!(
+        chat.state().app.effective_residual_projection().threshold,
+        Some(0.0)
+    );
+    chat.get_by_role_and_label(egui::Role::CheckBox, "Half-space rectification")
+        .click();
+    chat.run();
+    assert_eq!(chat.state().app.residual_projection.threshold, None);
+    assert_eq!(
+        chat.state().app.effective_residual_projection().threshold,
+        None
+    );
+
+    // v2 SB2STR02 bundles show the v2 badge and disable global threshold controls.
+    chat.state_mut().app.residual_projection.readiness.is_v2 = true;
+    chat.state_mut()
+        .app
+        .residual_projection
+        .readiness
+        .threshold_supported = false;
+    chat.run();
+    assert!(
+        chat.query_by_label("Artifact format: v2 (SB2STR02)")
+            .is_some()
+    );
+    assert!(
+        chat.query_by_label(
+            "Global threshold disabled for v2 SB2STR02 bundles (uses per-layer embedded thresholds)."
+        )
+        .is_some()
+    );
+    assert!(
+        chat.query_by_label("Half-space threshold requires Prism v0.1.49+")
+            .is_none()
+    );
+    chat.get_by_role_and_label(egui::Role::CheckBox, "Half-space rectification")
+        .click();
+    chat.run();
+    assert_eq!(chat.state().app.residual_projection.threshold, None);
 }
 
 #[test]

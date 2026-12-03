@@ -369,6 +369,16 @@ fn residual_projection_preferences(
     );
     ui.add_space(8.0);
     let available = state.readiness.available;
+    let is_v2 = state.readiness.is_v2;
+    if available {
+        let format_badge = if is_v2 {
+            "Artifact format: v2 (SB2STR02)"
+        } else {
+            "Artifact format: v1 (single vector)"
+        };
+        ui.label(RichText::new(format_badge).small().weak());
+        ui.add_space(4.0);
+    }
     let controls_enabled = editable && available && state.enabled;
     let mut changed = ui
         .add_enabled_ui(editable && available, |ui| {
@@ -482,9 +492,28 @@ fn residual_projection_preferences(
         .inner;
 
     let threshold_supported = state.readiness.threshold_supported;
+    let threshold_controls_enabled = controls_enabled && threshold_supported && !is_v2;
+    let mut rectified = state.threshold.is_some();
+    let rectified_changed = ui
+        .add_enabled_ui(threshold_controls_enabled, |ui| {
+            ui.checkbox(&mut rectified, "Half-space rectification")
+                .changed()
+        })
+        .inner;
+    if rectified_changed {
+        if rectified {
+            if state.threshold.is_none() {
+                state.threshold = Some(0.0);
+            }
+        } else {
+            state.threshold = None;
+        }
+        changed = true;
+    }
+
     let mut threshold_value = state.threshold.unwrap_or(0.0);
     let threshold_changed = ui
-        .add_enabled_ui(controls_enabled && threshold_supported, |ui| {
+        .add_enabled_ui(threshold_controls_enabled && rectified, |ui| {
             ui.horizontal(|ui| {
                 let label = ui.label("Activation threshold");
                 let resp = ui
@@ -496,7 +525,7 @@ fn residual_projection_preferences(
                     )
                     .labelled_by(label.id);
                 ui.label(
-                    RichText::new("0.0 = always-on / >0 = half-space surgical")
+                    RichText::new("0.0 = positive half-space / >0 = margin")
                         .small()
                         .weak(),
                 );
@@ -506,10 +535,23 @@ fn residual_projection_preferences(
         })
         .inner;
     if threshold_changed {
-        state.threshold = (threshold_value > 0.0).then_some(threshold_value);
+        let normalized = if threshold_value == 0.0 {
+            0.0
+        } else {
+            threshold_value
+        };
+        state.threshold = Some(normalized);
         changed = true;
     }
-    if !threshold_supported {
+    if is_v2 {
+        ui.label(
+            RichText::new(
+                "Global threshold disabled for v2 SB2STR02 bundles (uses per-layer embedded thresholds).",
+            )
+            .small()
+            .weak(),
+        );
+    } else if !threshold_supported {
         ui.label(
             RichText::new("Half-space threshold requires Prism v0.1.49+")
                 .small()
