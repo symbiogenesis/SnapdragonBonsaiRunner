@@ -617,48 +617,89 @@ impl Talker {
         Ok(result)
     }
 
+    #[cfg(test)]
+    pub(crate) const fn has_lora(&self) -> bool {
+        self.lora.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tts_pad_snapshot(&self) -> &[f32] {
+        &self.tts_pad
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_text_fc1_name(&mut self, name: &str) {
+        self.text_fc1.name = name.into();
+    }
+
     pub(crate) fn set_lora(&mut self, lora: Option<TalkerLoraAdapter>) -> io::Result<()> {
         if let Some(adapter) = &lora {
             adapter.validate()?;
         }
+        let has_text_patch = |adapter: &TalkerLoraAdapter| {
+            adapter.patches.contains_key(&self.text_fc1.name)
+                || adapter.patches.contains_key(&self.text_fc2.name)
+        };
+        let had_text_proj = self.lora.as_ref().is_some_and(has_text_patch);
+        let has_text_proj = lora.as_ref().is_some_and(has_text_patch);
+        let recomputed_text = if had_text_proj || has_text_proj {
+            let tts_pad = self.project_text_with(self.specials.text_pad, lora.as_ref())?;
+            let tts_bos = self.project_text_with(self.specials.text_bos, lora.as_ref())?;
+            let tts_eos = self.project_text_with(self.specials.text_eos, lora.as_ref())?;
+            let reference_text_rows = if self.base {
+                Some(self.project_reference_text_rows_with(lora.as_ref(), &mut || Ok(()))?)
+            } else {
+                None
+            };
+            Some((tts_pad, tts_bos, tts_eos, reference_text_rows))
+        } else {
+            None
+        };
+        if let Some((tts_pad, tts_bos, tts_eos, reference_text_rows)) = recomputed_text {
+            self.tts_pad = tts_pad;
+            self.tts_bos = tts_bos;
+            self.tts_eos = tts_eos;
+            if let Some(rows) = reference_text_rows {
+                self.reference_text_rows = rows;
+            }
+        }
         self.lora = lora;
         self.prefill_cache = None;
         self.reference_cache = None;
-        if self.lora.as_ref().is_some_and(|adapter| {
-            adapter.patches.contains_key(&self.text_fc1.name)
-                || adapter.patches.contains_key(&self.text_fc2.name)
-        }) {
-            self.tts_pad = self.project_text(self.specials.text_pad)?;
-            self.tts_bos = self.project_text(self.specials.text_bos)?;
-            self.tts_eos = self.project_text(self.specials.text_eos)?;
-            if self.base {
-                self.reference_text_rows = self
-                    .project_reference_text_rows(&mut || Ok(()))
-                    .unwrap_or_default();
-            }
-        }
         Ok(())
     }
 
     fn lora_patch(&self, site: &str) -> Option<&LoraProjectionPatch> {
-        self.lora
-            .as_ref()
-            .and_then(|adapter| adapter.patches.get(site))
+        Self::lora_patch_for(self.lora.as_ref(), site)
+    }
+
+    fn lora_patch_for<'a>(
+        lora: Option<&'a TalkerLoraAdapter>,
+        site: &str,
+    ) -> Option<&'a LoraProjectionPatch> {
+        lora.and_then(|adapter| adapter.patches.get(site))
     }
 
     fn project_text(&self, id: i32) -> io::Result<Vec<f32>> {
+        self.project_text_with(id, self.lora.as_ref())
+    }
+
+    fn project_text_with(&self, id: i32, lora: Option<&TalkerLoraAdapter>) -> io::Result<Vec<f32>> {
         let id = usize::try_from(id).map_err(|_| invalid("Negative speech text token."))?;
         let row = self.text_embedding.row(id)?;
         let mut h = self.text_fc1.forward_vec_parallel(
             &row,
-            self.lora_patch(&self.text_fc1.name),
+            Self::lora_patch_for(lora, &self.text_fc1.name),
             self.threads,
         )?;
         for value in &mut h {
             *value /= 1.0 + (-*value).exp();
         }
-        self.text_fc2
-            .forward_vec_parallel(&h, self.lora_patch(&self.text_fc2.name), self.threads)
+        self.text_fc2.forward_vec_parallel(
+            &h,
+            Self::lora_patch_for(lora, &self.text_fc2.name),
+            self.threads,
+        )
     }
 
     fn project_text_batch(
@@ -666,12 +707,21 @@ impl Talker {
         ids: &[i32],
         cancel: &mut (impl FnMut() -> io::Result<()> + ?Sized),
     ) -> io::Result<Vec<Vec<f32>>> {
+        self.project_text_batch_with(ids, self.lora.as_ref(), cancel)
+    }
+
+    fn project_text_batch_with(
+        &self,
+        ids: &[i32],
+        lora: Option<&TalkerLoraAdapter>,
+        cancel: &mut (impl FnMut() -> io::Result<()> + ?Sized),
+    ) -> io::Result<Vec<Vec<f32>>> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
         if ids.len() == 1 {
             cancel()?;
-            return Ok(vec![self.project_text(ids[0])?]);
+            return Ok(vec![self.project_text_with(ids[0], lora)?]);
         }
         let seq_len = ids.len();
         let in_dim = self.text_fc1.in_dim;
@@ -687,7 +737,7 @@ impl Talker {
         self.text_fc1.forward_batch_into(
             &emb,
             seq_len,
-            self.lora_patch(&self.text_fc1.name),
+            Self::lora_patch_for(lora, &self.text_fc1.name),
             self.threads,
             &mut h,
         )?;
@@ -698,7 +748,7 @@ impl Talker {
         self.text_fc2.forward_batch_into(
             &h,
             seq_len,
-            self.lora_patch(&self.text_fc2.name),
+            Self::lora_patch_for(lora, &self.text_fc2.name),
             self.threads,
             &mut projected,
         )?;
@@ -766,9 +816,17 @@ impl Talker {
         &self,
         cancel: &mut (impl FnMut() -> io::Result<()> + ?Sized),
     ) -> io::Result<Vec<Vec<f32>>> {
+        self.project_reference_text_rows_with(self.lora.as_ref(), cancel)
+    }
+
+    fn project_reference_text_rows_with(
+        &self,
+        lora: Option<&TalkerLoraAdapter>,
+        cancel: &mut (impl FnMut() -> io::Result<()> + ?Sized),
+    ) -> io::Result<Vec<Vec<f32>>> {
         let reference_ids = self.framed_ids(REFERENCE_TEXT)?;
         let reference_body = &reference_ids[3..reference_ids.len() - 5];
-        self.project_text_batch(reference_body, cancel)
+        self.project_text_batch_with(reference_body, lora, cancel)
     }
 
     fn compute_reference_codec_rows(
@@ -3060,6 +3118,126 @@ pub(crate) mod tests {
         assert_eq!(dense_step, sparse_step);
         assert_ne!(dense_batch, base_batch);
         assert_ne!(dense_step, base_step);
+        Ok(())
+    }
+
+    #[test]
+    fn talker_set_lora_recomputes_text_projections_on_toggle_and_is_atomic_on_error()
+    -> std::io::Result<()> {
+        use crate::engine::{LoraProjectionPatch, TalkerLoraAdapter};
+        use std::collections::HashMap;
+
+        let mut talker = prompt_fixture(true)?;
+        talker.text_fc1.name = "talker.text_proj.fc1.weight".into();
+        talker.text_fc2.name = "talker.text_proj.fc2.weight".into();
+        talker.specials.text_pad = 1;
+        talker.specials.text_bos = 2;
+        talker.specials.text_eos = 3;
+        let base_pad = talker.project_text(talker.specials.text_pad)?;
+        let base_bos = talker.project_text(talker.specials.text_bos)?;
+        let base_eos = talker.project_text(talker.specials.text_eos)?;
+        let base_ref = talker.project_reference_text_rows(&mut || Ok(()))?;
+        talker.tts_pad.clone_from(&base_pad);
+        talker.tts_bos.clone_from(&base_bos);
+        talker.tts_eos.clone_from(&base_eos);
+        talker.reference_text_rows.clone_from(&base_ref);
+
+        let make_fc1 = |id: &str,
+                        in_dim: usize,
+                        delta: f32|
+         -> std::io::Result<TalkerLoraAdapter> {
+            let patch =
+                LoraProjectionPatch::dense(in_dim, 1, 1, 1.0, 1.0, vec![delta; in_dim], vec![0.5])?;
+            let mut patches = HashMap::new();
+            patches.insert("talker.text_proj.fc1.weight".into(), patch);
+            TalkerLoraAdapter::new(id, patches)
+        };
+
+        talker.set_lora(Some(make_fc1("fc1-active", 1, 0.75)?))?;
+        let patched_pad = talker.tts_pad.clone();
+        let patched_bos = talker.tts_bos.clone();
+        let patched_eos = talker.tts_eos.clone();
+        let patched_ref = talker.reference_text_rows.clone();
+        assert_ne!(patched_pad, base_pad);
+        assert_ne!(patched_bos, base_bos);
+        assert_ne!(patched_eos, base_eos);
+        assert_ne!(patched_ref, base_ref);
+
+        // Populate prefill_cache to verify a failed set_lora leaves caches and state untouched.
+        let prompt = Prompt {
+            rows: vec![vec![0.25]],
+            trailing: Vec::new(),
+            cacheable_rows: 1,
+        };
+        let mut ws = super::DecoderWorkspace::default();
+        let mut cache_slot = None;
+        let _ = talker.prefill(&prompt, &mut cache_slot, &mut || Ok(()), &mut ws)?;
+        assert!(cache_slot.is_some());
+        talker.prefill_cache = cache_slot;
+
+        // Shape-mismatched fc1 patch fails before mutating existing LoRA, projections, or caches.
+        let bad = make_fc1("fc1-bad", 2, 0.25)?;
+        assert!(talker.set_lora(Some(bad)).is_err());
+        assert_eq!(
+            talker.lora.as_ref().map(|adapter| adapter.name.as_str()),
+            Some("fc1-active")
+        );
+        assert!(talker.prefill_cache.is_some());
+        assert_eq!(
+            talker
+                .tts_pad
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            patched_pad.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        );
+        assert_eq!(
+            talker
+                .tts_bos
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            patched_bos.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        );
+        assert_eq!(
+            talker
+                .tts_eos
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            patched_eos.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        );
+        assert_eq!(talker.reference_text_rows, patched_ref);
+
+        // Clearing LoRA back to None restores bit-exact baseline projections.
+        talker.set_lora(None)?;
+        assert!(talker.lora.is_none());
+        assert!(talker.prefill_cache.is_none());
+        assert_eq!(
+            talker
+                .tts_pad
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            base_pad.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        );
+        assert_eq!(
+            talker
+                .tts_bos
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            base_bos.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        );
+        assert_eq!(
+            talker
+                .tts_eos
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            base_eos.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        );
+        assert_eq!(talker.reference_text_rows, base_ref);
         Ok(())
     }
 }

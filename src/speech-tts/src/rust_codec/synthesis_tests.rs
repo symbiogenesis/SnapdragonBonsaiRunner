@@ -351,3 +351,48 @@ fn synthesis_stream_cancellable_stops_before_priming_and_retains_warm_reuse() ->
     assert_stream_reset(&synthesizer.codec);
     Ok(())
 }
+
+#[test]
+fn synthesizer_set_lora_leaves_voice_design_unpatched_and_invalidates_cached_base() -> io::Result<()>
+{
+    use crate::engine::{LoraProjectionPatch, TalkerLoraAdapter};
+    use std::collections::HashMap;
+
+    let mut synthesizer = warm_synthesizer()?;
+    let mut design = prompt_fixture(false)?;
+    design.set_text_fc1_name("talker.text_proj.fc1.weight");
+    let initial_design_pad = design.tts_pad_snapshot().to_vec();
+    synthesizer.design = Some(design);
+
+    let patch = LoraProjectionPatch::dense(1, 1, 1, 1.0, 1.0, vec![0.5], vec![0.5])?;
+    let mut patches = HashMap::new();
+    patches.insert("talker.text_proj.fc1.weight".into(), patch);
+    let adapter = TalkerLoraAdapter::new("base-only-lora", patches)?;
+
+    synthesizer.set_lora(Some(adapter))?;
+    assert_eq!(
+        synthesizer.lora().map(|item| item.name.as_str()),
+        Some("base-only-lora")
+    );
+    assert!(synthesizer.voices.selected.is_none());
+    assert!(synthesizer.voices.references.is_empty());
+    let design_talker = synthesizer
+        .design
+        .as_ref()
+        .ok_or_else(|| io::Error::other("missing design talker"))?;
+    assert!(!design_talker.has_lora());
+    assert_eq!(
+        design_talker.tts_pad_snapshot(),
+        initial_design_pad.as_slice()
+    );
+
+    synthesizer.set_lora(None)?;
+    assert!(synthesizer.lora().is_none());
+    assert!(
+        synthesizer
+            .design
+            .as_ref()
+            .is_some_and(|item| !item.has_lora())
+    );
+    Ok(())
+}

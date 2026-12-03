@@ -494,9 +494,6 @@ impl Synthesizer {
         if let Some(adapter) = &lora {
             adapter.validate()?;
         }
-        if let Some(design_talker) = self.design.as_mut() {
-            design_talker.set_lora(lora.clone())?;
-        }
         self.voices.selected = None;
         self.voices.references.clear();
         self.lora = lora;
@@ -597,18 +594,10 @@ impl Synthesizer {
                     .map_err(|error| SynthesisStage::DesignModel.failure(error))?;
                 let mut talker = match design.take() {
                     Some(talker) => talker,
-                    None => {
-                        let mut loaded = engine::with_explicit_threads(explicit_threads, || {
-                            load_talker(model_path, "voice_design", threads)
-                        })
-                        .map_err(|error| SynthesisStage::DesignModel.failure(error))?;
-                        if lora.is_some() {
-                            loaded
-                                .set_lora(lora.clone())
-                                .map_err(|error| SynthesisStage::DesignModel.failure(error))?;
-                        }
-                        loaded
-                    }
+                    None => engine::with_explicit_threads(explicit_threads, || {
+                        load_talker(model_path, "voice_design", threads)
+                    })
+                    .map_err(|error| SynthesisStage::DesignModel.failure(error))?,
                 };
                 let mut codes = Vec::new();
                 engine::with_explicit_threads(explicit_threads, || {
