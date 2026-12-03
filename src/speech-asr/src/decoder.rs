@@ -1110,6 +1110,48 @@ pub struct Model {
 }
 
 impl Model {
+    fn projection_dims_for_site(&self, site: &str) -> Option<(usize, usize)> {
+        if site == "dec.token_embd.weight" {
+            return Some((self.embedding.input, self.embedding.output));
+        }
+        let rest = site.strip_prefix("dec.blocks.")?;
+        let (layer_str, _) = rest.split_once('.')?;
+        let layer_idx = layer_str.parse::<usize>().ok()?;
+        let block = self.blocks.get(layer_idx)?;
+        let sites = self.layer_lora_sites.get(layer_idx)?;
+        let proj = if site == sites.q {
+            &block.query
+        } else if site == sites.k {
+            &block.key
+        } else if site == sites.v {
+            &block.value
+        } else if site == sites.o {
+            &block.attention_out
+        } else if site == sites.gate {
+            &block.gate
+        } else if site == sites.up {
+            &block.up
+        } else if site == sites.down {
+            &block.down
+        } else {
+            return None;
+        };
+        Some((proj.input, proj.output))
+    }
+
+    pub(crate) fn validate_lora_adapter(&self, adapter: &AsrLoraAdapter) -> io::Result<()> {
+        for (site, patch) in &adapter.patches {
+            let (in_dim, out_dim) = self.projection_dims_for_site(site).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Unknown ASR LoRA projection site.",
+                )
+            })?;
+            patch.validate_shape(in_dim, out_dim)?;
+        }
+        Ok(())
+    }
+
     /// Return the immutable residual width, vocabulary and bounded context.
     #[must_use]
     pub const fn dimensions(&self) -> (usize, usize, usize) {
@@ -1660,6 +1702,10 @@ pub struct Session {
 }
 
 impl Session {
+    pub(crate) fn validate_lora_adapter(&self, adapter: &AsrLoraAdapter) -> io::Result<()> {
+        self.model.validate_lora_adapter(adapter)
+    }
+
     /// Number of immutable decoder layers whose complete K/V must be observed.
     #[must_use]
     pub const fn layer_count(&self) -> usize {

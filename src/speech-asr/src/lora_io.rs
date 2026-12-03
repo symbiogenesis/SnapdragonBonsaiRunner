@@ -195,6 +195,11 @@ fn parse_patch(site: &str, value: &Value) -> io::Result<AsrLoraProjectionPatch> 
         "alphaOverRank",
     )?;
     let scale = value_f32(require_field(obj, "scale", "LoRA patch")?, "scale")?;
+    if !(0.0_f32..=2.0_f32).contains(&scale) {
+        return Err(invalid_input(
+            "ASR LoRA scale must be finite and in 0.0..=2.0.",
+        ));
+    }
     let lora_a = parse_lora_a(require_field(obj, "loraA", "LoRA patch")?, in_dim, rank)?;
     let lora_b = parse_f32_vec(require_field(obj, "loraB", "LoRA patch")?, "loraB")?;
     let patch = AsrLoraProjectionPatch {
@@ -561,6 +566,11 @@ mod tests {
             from_json_str(&dense_json(1.0).replace("bonsai-speech-lora-v1", "bad-kind")).is_err()
         );
         assert!(from_json_str(&dense_json(1.0).replace("0.5", "1e40")).is_err());
+        assert!(from_json_str(&dense_json(-0.1)).is_err());
+        assert!(from_json_str(&dense_json(2.01)).is_err());
+        assert!(from_json_str(&sparse_json(-0.5)).is_err());
+        assert!(from_json_str(&sparse_json(2.5)).is_err());
+        assert!(from_json_str(&dense_json(2.0)).is_ok());
         let unsorted = sparse_json(1.0).replace("[0,1]", "[1,0]");
         assert_ne!(unsorted, sparse_json(1.0));
         assert!(from_json_str(&unsorted).is_err());

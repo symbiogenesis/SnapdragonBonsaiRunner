@@ -153,6 +153,9 @@ pub fn parse(kind: Kind, arguments: impl IntoIterator<Item = OsString>) -> io::R
     if kind == Kind::QwenTts && (codec.is_none() || voice_model.is_none()) {
         return Err(invalid_arguments());
     }
+    if lora_scale.is_some() && lora_path.is_none() {
+        return Err(invalid_arguments());
+    }
     let arguments = ServiceArgs {
         model: model.ok_or_else(invalid_arguments)?,
         codec,
@@ -1113,6 +1116,7 @@ mod tests {
             vec!["--lora-scale", ".5"],
             vec!["--lora-scale", "1."],
             vec!["--lora-scale", "1.0", "--lora-scale", "1.0"],
+            vec!["--lora-scale", "1.0"],
             vec!["--lora-scale"],
         ];
         if has_symlink {
@@ -1123,6 +1127,17 @@ mod tests {
             invalid.extend(invalid_extra.into_iter().map(OsString::from));
             assert!(parse(Kind::Canary, invalid).is_err());
         }
+
+        let mut tts_scale_without_path = base_asr;
+        tts_scale_without_path.extend([
+            OsString::from("--codec"),
+            directory.join("codec.gguf").into_os_string(),
+            OsString::from("--voice-model"),
+            directory.join("codec.gguf").into_os_string(),
+            OsString::from("--lora-scale"),
+            OsString::from("1.0"),
+        ]);
+        assert!(parse(Kind::QwenTts, tts_scale_without_path).is_err());
 
         let _ = fs::remove_dir_all(&directory);
         Ok(())

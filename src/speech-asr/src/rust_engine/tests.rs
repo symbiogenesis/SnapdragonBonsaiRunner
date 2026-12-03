@@ -643,5 +643,41 @@ fn rust_recognizer_wires_opt_in_lora_to_transcribe_and_observed_paths() -> io::R
     let fast_text = rec.transcribe(&[0.0; 201])?;
     assert_eq!(fast_text, observed_text);
     assert!(!observed_logits.is_empty());
+
+    // Unknown site name must fail closed without clearing the existing adapter.
+    let unknown_patch =
+        AsrLoraProjectionPatch::dense(2, 2, 1, 1.0, 1.0, vec![0.1, 0.2], vec![0.3, 0.4])?;
+    let mut unknown_patches = HashMap::new();
+    unknown_patches.insert("dec.blocks.0.attn.typo.weight".into(), unknown_patch);
+    let unknown_adapter = AsrLoraAdapter::new("unknown-site", unknown_patches)?;
+    assert!(rec.set_lora(Some(unknown_adapter)).is_err());
+    assert_eq!(
+        rec.lora().map(|item| item.name.as_str()),
+        Some("active-test")
+    );
+
+    // Out-of-bounds layer index must fail closed too.
+    let oob_patch =
+        AsrLoraProjectionPatch::dense(2, 2, 1, 1.0, 1.0, vec![0.1, 0.2], vec![0.3, 0.4])?;
+    let mut oob_patches = HashMap::new();
+    oob_patches.insert("dec.blocks.99.attn.q.weight".into(), oob_patch);
+    let oob_adapter = AsrLoraAdapter::new("oob-layer", oob_patches)?;
+    assert!(rec.set_lora(Some(oob_adapter)).is_err());
+    assert_eq!(
+        rec.lora().map(|item| item.name.as_str()),
+        Some("active-test")
+    );
+
+    // Mismatched (in_dim, out_dim) for a valid site must fail closed without mutating state.
+    let bad_shape_patch =
+        AsrLoraProjectionPatch::dense(3, 2, 1, 1.0, 1.0, vec![0.1, 0.2, 0.3], vec![0.3, 0.4])?;
+    let mut bad_shape_patches = HashMap::new();
+    bad_shape_patches.insert("dec.blocks.0.attn.o.weight".into(), bad_shape_patch);
+    let bad_shape_adapter = AsrLoraAdapter::new("bad-shape", bad_shape_patches)?;
+    assert!(rec.set_lora(Some(bad_shape_adapter)).is_err());
+    assert_eq!(
+        rec.lora().map(|item| item.name.as_str()),
+        Some("active-test")
+    );
     Ok(())
 }

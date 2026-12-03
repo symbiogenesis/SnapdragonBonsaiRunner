@@ -214,6 +214,11 @@ impl AsrLoraProjectionPatch {
                 "LoRA patch scale and alpha_over_rank must be finite.",
             ));
         }
+        if !(0.0_f32..=2.0_f32).contains(&self.scale) {
+            return Err(invalid_input(
+                "ASR LoRA scale must be finite and in 0.0..=2.0.",
+            ));
+        }
         let expected_b = self
             .out_dim
             .checked_mul(self.rank)

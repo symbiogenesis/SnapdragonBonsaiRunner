@@ -204,6 +204,7 @@ impl RustRecognizer {
     pub fn set_lora(&mut self, lora: Option<AsrLoraAdapter>) -> io::Result<()> {
         if let Some(adapter) = &lora {
             adapter.validate()?;
+            self.decoder.validate_lora_adapter(adapter)?;
         }
         self.lora = lora;
         Ok(())

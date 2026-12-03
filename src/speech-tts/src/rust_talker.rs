@@ -632,9 +632,46 @@ impl Talker {
         self.text_fc1.name = name.into();
     }
 
+    fn projection_for_site(&self, site: &str) -> Option<&LinearProjection> {
+        if site == self.text_fc1.name {
+            return Some(&self.text_fc1);
+        }
+        if site == self.text_fc2.name {
+            return Some(&self.text_fc2);
+        }
+        if site == self.head.name {
+            return Some(&self.head);
+        }
+        for layer in &self.layers {
+            for proj in [
+                &layer.q_proj,
+                &layer.k_proj,
+                &layer.v_proj,
+                &layer.o_proj,
+                &layer.gate_proj,
+                &layer.up_proj,
+                &layer.down_proj,
+            ] {
+                if site == proj.name {
+                    return Some(proj);
+                }
+            }
+        }
+        None
+    }
+
     pub(crate) fn set_lora(&mut self, lora: Option<TalkerLoraAdapter>) -> io::Result<()> {
         if let Some(adapter) = &lora {
             adapter.validate()?;
+            for (site, patch) in &adapter.patches {
+                let proj = self.projection_for_site(site).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Unknown Talker LoRA projection site.",
+                    )
+                })?;
+                patch.validate_shape(proj.in_dim, proj.out_dim)?;
+            }
         }
         let has_text_patch = |adapter: &TalkerLoraAdapter| {
             adapter.patches.contains_key(&self.text_fc1.name)
@@ -3238,6 +3275,47 @@ pub(crate) mod tests {
             base_eos.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
         );
         assert_eq!(talker.reference_text_rows, base_ref);
+        Ok(())
+    }
+
+    #[test]
+    fn talker_set_lora_rejects_unknown_site_and_mismatched_dimensions_without_mutation()
+    -> std::io::Result<()> {
+        use crate::engine::{LoraProjectionPatch, TalkerLoraAdapter};
+        use std::collections::HashMap;
+
+        let mut talker = prompt_fixture(true)?;
+        let mut layer = tiny_layer()?;
+        layer.o_proj.name = "talker.blk.0.attn_output.weight".into();
+        talker.layers = vec![layer];
+
+        let valid_patch =
+            LoraProjectionPatch::dense(2, 1, 1, 1.0, 1.0, vec![0.4, -0.3], vec![0.8])?;
+        let mut valid_patches = HashMap::new();
+        valid_patches.insert("talker.blk.0.attn_output.weight".into(), valid_patch);
+        talker.set_lora(Some(TalkerLoraAdapter::new("valid-site", valid_patches)?))?;
+
+        let unknown_patch =
+            LoraProjectionPatch::dense(2, 1, 1, 1.0, 1.0, vec![0.1, 0.2], vec![0.3])?;
+        let mut unknown_patches = HashMap::new();
+        unknown_patches.insert("talker.blk.0.attn_typo.weight".into(), unknown_patch);
+        let unknown_adapter = TalkerLoraAdapter::new("unknown-site", unknown_patches)?;
+        assert!(talker.set_lora(Some(unknown_adapter)).is_err());
+        assert_eq!(
+            talker.lora.as_ref().map(|adapter| adapter.name.as_str()),
+            Some("valid-site")
+        );
+
+        let mismatched_patch =
+            LoraProjectionPatch::dense(3, 1, 1, 1.0, 1.0, vec![0.1, 0.2, 0.3], vec![0.3])?;
+        let mut mismatched_patches = HashMap::new();
+        mismatched_patches.insert("talker.blk.0.attn_output.weight".into(), mismatched_patch);
+        let mismatched_adapter = TalkerLoraAdapter::new("mismatched-dims", mismatched_patches)?;
+        assert!(talker.set_lora(Some(mismatched_adapter)).is_err());
+        assert_eq!(
+            talker.lora.as_ref().map(|adapter| adapter.name.as_str()),
+            Some("valid-site")
+        );
         Ok(())
     }
 }
