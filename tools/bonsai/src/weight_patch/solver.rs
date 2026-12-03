@@ -145,7 +145,8 @@ fn certificate_with_offsets(
             controls.target_penalty * (push + target_offset + dot_error).max(0.0)
         } else {
             let center = custom_offset.unwrap_or(0.0);
-            controls.preserve_penalty * ((push - center).abs() + dot_error - controls.epsilon).max(0.0)
+            controls.preserve_penalty
+                * ((push - center).abs() + dot_error - controls.epsilon).max(0.0)
         };
     }
     let terms = u32::try_from(rows.len()).map_err(|error| error.to_string())?;
@@ -330,10 +331,7 @@ pub(crate) fn project_preserve_null_space(
     }
     cholesky_in_place(&mut gram, m_p)?;
 
-    let mut coeffs: Vec<f64> = active_preserve
-        .iter()
-        .map(|row| dot(row, values))
-        .collect();
+    let mut coeffs: Vec<f64> = active_preserve.iter().map(|row| dot(row, values)).collect();
     solve_cholesky(&gram, &mut coeffs, m_p);
 
     for (row, &weight) in active_preserve.iter().zip(&coeffs) {
@@ -408,7 +406,8 @@ fn solve_1d_coordinate(
     let mut left_opt = kinks[0].0;
     let mut found_left = false;
     let mut right_opt = kinks[kinks.len() - 1].0;
-    let slope_tol = 1e-13 * (controls.lambda + controls.target_penalty + controls.preserve_penalty).max(1.0);
+    let slope_tol =
+        1e-13 * (controls.lambda + controls.target_penalty + controls.preserve_penalty).max(1.0);
 
     let mut idx = 0;
     while idx < kinks.len() {
@@ -491,15 +490,8 @@ fn polish_active_set(
         let mut max_delta = 0.0_f64;
         for &coord in &active {
             let old_x = candidate[coord];
-            let new_x = solve_1d_coordinate(
-                rows,
-                offsets,
-                &row_dots,
-                coord,
-                old_x,
-                controls,
-                &mut kinks,
-            );
+            let new_x =
+                solve_1d_coordinate(rows, offsets, &row_dots, coord, old_x, controls, &mut kinks);
             let new_x = if new_x.abs() <= 1e-15 { 0.0 } else { new_x };
             let delta = new_x - old_x;
             if delta.abs() > 1e-15 && new_x.is_finite() {
@@ -808,11 +800,7 @@ fn solve_pdlp_preconditioned(
                 let avg_better = avg_cert.relative_gap < cur_cert.relative_gap
                     || (avg_cert.relative_gap == cur_cert.relative_gap
                         && avg_cert.primal < cur_cert.primal);
-                if avg_better {
-                    Some(avg_cert)
-                } else {
-                    None
-                }
+                if avg_better { Some(avg_cert) } else { None }
             } else {
                 None
             };
@@ -843,7 +831,8 @@ fn solve_pdlp_preconditioned(
                 let ref_gap = *last_restart_gap.get_or_insert(cand_gap);
                 let sufficient = cand_gap <= 0.25 * ref_gap;
                 let oscillating = epoch_iters >= 2 * CHECK_INTERVAL
-                    && prev_check_gap.is_some_and(|prev| cand_gap > prev && cand_gap <= 0.9 * ref_gap);
+                    && prev_check_gap
+                        .is_some_and(|prev| cand_gap > prev && cand_gap <= 0.9 * ref_gap);
                 let periodic = epoch_iters >= 100;
 
                 if sufficient || oscillating || periodic {

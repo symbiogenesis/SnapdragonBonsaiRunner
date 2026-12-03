@@ -392,7 +392,9 @@ fn residual_projection_preferences(
 
             let max_layer = RESIDUAL_LAYER_COUNT - 1;
             let custom_band_id = ui.make_persistent_id("residual-layer-band-custom");
-            let custom_active = ui.data(|d| d.get_temp::<bool>(custom_band_id)).unwrap_or(false);
+            let custom_active = ui
+                .data(|d| d.get_temp::<bool>(custom_band_id))
+                .unwrap_or(false);
             let mut preset = if custom_active {
                 LayerBandPreset::Custom
             } else {

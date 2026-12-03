@@ -337,7 +337,15 @@ fn residual_projection_policy_validates_defaults_overrides_bands_and_coexists_wi
         );
     }
 
-    for bad_threshold in ["-0.0", "-0.1", "1000.01", "null", r#""0.25""#, "NaN", "Infinity"] {
+    for bad_threshold in [
+        "-0.0",
+        "-0.1",
+        "1000.01",
+        "null",
+        r#""0.25""#,
+        "NaN",
+        "Infinity",
+    ] {
         let body = format!(
             r#"{{"messages":[{{"role":"user","content":"hi"}}],"residual_projection":{{"scale":1.0,"threshold":{bad_threshold}}}}}"#
         );

@@ -359,7 +359,9 @@ fn require_sha256(value: &str, label: &str) -> Result<()> {
     if is_lower_hex(value, 64) {
         Ok(())
     } else {
-        Err(format!("{label} must be a 64-character lowercase SHA-256 hex digest."))
+        Err(format!(
+            "{label} must be a 64-character lowercase SHA-256 hex digest."
+        ))
     }
 }
 
@@ -372,13 +374,17 @@ fn require_nonempty_token(value: &str, label: &str) -> Result<()> {
 
 fn validate_split_list(digests: &[String], label: &str) -> Result<BTreeSet<String>> {
     if digests.is_empty() {
-        return Err(format!("Prompt split '{label}' must contain at least one digest."));
+        return Err(format!(
+            "Prompt split '{label}' must contain at least one digest."
+        ));
     }
     let mut unique = BTreeSet::new();
     for digest in digests {
         require_sha256(digest, label)?;
         if !unique.insert(digest.clone()) {
-            return Err(format!("Prompt split '{label}' contains duplicate digest {digest}."));
+            return Err(format!(
+                "Prompt split '{label}' contains duplicate digest {digest}."
+            ));
         }
     }
     Ok(unique)
@@ -399,7 +405,10 @@ fn validate_arms(
     let mut seen = BTreeSet::new();
     for arm in arms {
         if !seen.insert(*arm) {
-            return Err(format!("Duplicate control arm '{}' in schedule.", arm.as_str()));
+            return Err(format!(
+                "Duplicate control arm '{}' in schedule.",
+                arm.as_str()
+            ));
         }
     }
     let inferred = arms[0].family();
@@ -673,7 +682,10 @@ fn validate_score_request(request: &ScoreRequest) -> Result<ComparisonFamily> {
     let mut seen_arms = BTreeSet::new();
     for arm in &request.arms {
         if !seen_arms.insert(arm.arm) {
-            return Err(format!("Duplicate arm observation for '{}'.", arm.arm.as_str()));
+            return Err(format!(
+                "Duplicate arm observation for '{}'.",
+                arm.arm.as_str()
+            ));
         }
         validate_power_snapshot(&arm.power_before, "arm.powerBefore")?;
         validate_power_snapshot(&arm.power_after, "arm.powerAfter")?;
@@ -777,7 +789,10 @@ fn validate_numerical_check_fields(check: &NumericalCheck) -> Result<()> {
     }
     for (val, label) in [
         (check.min_correction_cosine, "minCorrectionCosine"),
-        (check.min_correction_cosine_floor, "minCorrectionCosineFloor"),
+        (
+            check.min_correction_cosine_floor,
+            "minCorrectionCosineFloor",
+        ),
         (check.min_logit_cosine, "minLogitCosine"),
         (check.min_logit_cosine_floor, "minLogitCosineFloor"),
     ] {
@@ -910,12 +925,16 @@ fn check_eligibility(
                 pair.pair_id
             ));
         }
-        let base_priv = pair
-            .baseline_peak_private_bytes
-            .or_else(|| arm_map.get(&pair.baseline_arm).and_then(|a| a.peak_private_bytes));
-        let cand_priv = pair
-            .candidate_peak_private_bytes
-            .or_else(|| arm_map.get(&pair.candidate_arm).and_then(|a| a.peak_private_bytes));
+        let base_priv = pair.baseline_peak_private_bytes.or_else(|| {
+            arm_map
+                .get(&pair.baseline_arm)
+                .and_then(|a| a.peak_private_bytes)
+        });
+        let cand_priv = pair.candidate_peak_private_bytes.or_else(|| {
+            arm_map
+                .get(&pair.candidate_arm)
+                .and_then(|a| a.peak_private_bytes)
+        });
         if base_priv.is_none() || cand_priv.is_none() {
             reasons.push(format!(
                 "Pair '{}' is missing required sampled peak private-byte observation.",
@@ -925,10 +944,7 @@ fn check_eligibility(
     }
 }
 
-fn check_power(
-    request: &ScoreRequest,
-    reasons: &mut Vec<String>,
-) -> (bool, Option<AcStatus>) {
+fn check_power(request: &ScoreRequest, reasons: &mut Vec<String>) -> (bool, Option<AcStatus>) {
     let mut snapshots: Vec<(&str, PowerSnapshot)> = Vec::new();
     snapshots.push(("aggregate.before", request.aggregate_power.before));
     snapshots.push(("aggregate.after", request.aggregate_power.after));
@@ -944,8 +960,10 @@ fn check_power(
                 arm.power_after.ac_status.as_str()
             ));
         }
-        if let (Some(b), Some(a)) = (arm.power_before.battery_saver, arm.power_after.battery_saver)
-            && b != a
+        if let (Some(b), Some(a)) = (
+            arm.power_before.battery_saver,
+            arm.power_after.battery_saver,
+        ) && b != a
         {
             reasons.push(format!(
                 "Arm '{}' battery-saver state changed during execution.",
@@ -1202,12 +1220,16 @@ fn collect_metrics(
             (Some(base), Some(cand)) if base > 0.0 => Some(cand / base),
             _ => None,
         };
-        let base_priv = pair
-            .baseline_peak_private_bytes
-            .or_else(|| arm_map.get(&pair.baseline_arm).and_then(|a| a.peak_private_bytes));
-        let cand_priv = pair
-            .candidate_peak_private_bytes
-            .or_else(|| arm_map.get(&pair.candidate_arm).and_then(|a| a.peak_private_bytes));
+        let base_priv = pair.baseline_peak_private_bytes.or_else(|| {
+            arm_map
+                .get(&pair.baseline_arm)
+                .and_then(|a| a.peak_private_bytes)
+        });
+        let cand_priv = pair.candidate_peak_private_bytes.or_else(|| {
+            arm_map
+                .get(&pair.candidate_arm)
+                .and_then(|a| a.peak_private_bytes)
+        });
         let savings = match (base_priv, cand_priv) {
             (Some(b), Some(c)) => Some(i128::from(b) - i128::from(c)),
             _ => None,
@@ -1325,17 +1347,13 @@ fn run_score(request: ScoreRequest) -> Result<Value> {
     let mut capacity_order_reversal = false;
     if metrics.by_ordering.len() >= 2 {
         for (ordering, (ratios, savings, _)) in &metrics.by_ordering {
-            if latency_path_raw
-                && median_f64(ratios).is_some_and(|r| r > 1.0)
-            {
+            if latency_path_raw && median_f64(ratios).is_some_and(|r| r > 1.0) {
                 latency_order_reversal = true;
                 benefit_reasons.push(format!(
                     "Ordering '{ordering}' reverses latency improvement (median ratio > 1.0)."
                 ));
             }
-            if capacity_path_raw
-                && median_i128(savings).is_some_and(|s| s < 0.0)
-            {
+            if capacity_path_raw && median_i128(savings).is_some_and(|s| s < 0.0) {
                 capacity_order_reversal = true;
                 benefit_reasons.push(format!(
                     "Ordering '{ordering}' reverses private-byte savings (median savings < 0)."

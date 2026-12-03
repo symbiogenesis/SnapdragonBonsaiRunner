@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub(crate) use self::activation_edit::{cholesky_f64, solve_cholesky_in_place_f64};
 use self::gguf_adapter::{
     ExportDtype, ExportTensorPair, VerifyPolicy, build_balanced_factors, swift_base_dims_map,
     verify_lora_gguf, verify_lora_gguf_with_dims, write_lora_gguf,
@@ -29,12 +30,11 @@ use self::safetensors::{
     FloatDtype, SafetensorsIndex, ShardSource, TensorCategory, TensorDescriptor, TensorSpec,
     coalesce_small_spans, decode_scalar_f32, swift_tensor_inventory,
 };
+pub(crate) use self::svd::jacobi_eigendecomp_f64;
 use self::svd::{
     CumulativeEnergy, ShrinkageMode, StreamingTwoSidedSketch, SvdSpectrum,
     randomized_subspace_denoised_factors_with_mode, randomized_subspace_svd,
 };
-pub(crate) use self::activation_edit::{cholesky_f64, solve_cholesky_in_place_f64};
-pub(crate) use self::svd::jacobi_eigendecomp_f64;
 
 pub(crate) const DAISYROSE_REPO: &str = "RadixArk/DaisyRose-27B";
 pub(crate) const DAISYROSE_REVISION: &str = "64a4ec665091bb0c1931babce4e97e686eef3c5c";

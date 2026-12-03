@@ -3116,7 +3116,11 @@ mod tests {
             residual_req["residual_projection"]["layer_max"],
             serde_json::json!(47)
         );
-        assert!(residual_req["residual_projection"].get("threshold").is_none());
+        assert!(
+            residual_req["residual_projection"]
+                .get("threshold")
+                .is_none()
+        );
 
         let v2_req_body = super::serialize_request_with_options(
             &history,

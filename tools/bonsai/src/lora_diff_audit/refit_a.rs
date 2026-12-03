@@ -202,7 +202,11 @@ struct RefitInputHashView<'a> {
     sites: Vec<RefitSiteHashView<'a>>,
 }
 
-fn validate_unit_direction(direction: &[f32], out_features: usize, target: &str) -> crate::Result<()> {
+fn validate_unit_direction(
+    direction: &[f32],
+    out_features: usize,
+    target: &str,
+) -> crate::Result<()> {
     if direction.len() != out_features || direction.iter().any(|v| !v.is_finite()) {
         return Err(format!(
             "Site '{target}' direction length {} must match out_features {out_features} with finite values.",
@@ -324,8 +328,10 @@ fn validate_refit_rows(
             }
             RefitSplit::Development => dev_count += 1,
         }
-        if matches!(mode, RefitAMode::AlignedLpFold | RefitAMode::CansNeuronScale)
-            && row.label.is_none()
+        if matches!(
+            mode,
+            RefitAMode::AlignedLpFold | RefitAMode::CansNeuronScale
+        ) && row.label.is_none()
         {
             return Err(format!(
                 "Site '{target}' requires explicit row label (target/preserve) for {}.",
@@ -338,8 +344,10 @@ fn validate_refit_rows(
             "Site '{target}' requires at least 2 fit rows and 1 development row (got fit={fit_count}, development={dev_count})."
         ));
     }
-    if matches!(mode, RefitAMode::AlignedLpFold | RefitAMode::CansNeuronScale)
-        && (fit_target == 0 || fit_preserve == 0)
+    if matches!(
+        mode,
+        RefitAMode::AlignedLpFold | RefitAMode::CansNeuronScale
+    ) && (fit_target == 0 || fit_preserve == 0)
     {
         return Err(format!(
             "Site '{target}' requires at least 1 target fit row and 1 preserve fit row for {}.",
@@ -429,7 +437,9 @@ pub(super) fn validate_refit_a_config(config: &RefitAConfig) -> crate::Result<()
                 || !min_cos.is_finite()
                 || !(0.0..=1.0).contains(&min_cos)
             {
-                return Err("refitAConfig LP controls exceed finite numerical or iteration bounds.".into());
+                return Err(
+                    "refitAConfig LP controls exceed finite numerical or iteration bounds.".into(),
+                );
             }
             if let Some(k) = config.max_nonzero_per_rank
                 && k == 0
@@ -672,10 +682,7 @@ fn solve_activation_weighted_ridge_site(
 
     let a_old: Vec<f64> = pair.lora_a_f32.iter().copied().map(f64::from).collect();
     let b_raw: Vec<f64> = pair.lora_b_f32.iter().copied().map(f64::from).collect();
-    let fit_rows: Vec<&RefitRow> = rows
-        .iter()
-        .filter(|r| r.split == RefitSplit::Fit)
-        .collect();
+    let fit_rows: Vec<&RefitRow> = rows.iter().filter(|r| r.split == RefitSplit::Fit).collect();
     let n_fit = fit_rows.len();
 
     // 1. Compute rms(h_j) strictly on fit activations.
@@ -721,7 +728,8 @@ fn solve_activation_weighted_ridge_site(
     }
 
     // Baseline outputs: dense A_old reference and pruned-without-refit baseline.
-    let ref_outputs = compute_effective_delta_outputs(&a_old, &b_raw, rank, in_f, out_f, alpha, rows);
+    let ref_outputs =
+        compute_effective_delta_outputs(&a_old, &b_raw, rank, in_f, out_f, alpha, rows);
     let pruned_outputs =
         compute_effective_delta_outputs(&a_pruned, &b_raw, rank, in_f, out_f, alpha, rows);
     let (before_fit_mse, before_dev_mse) = split_mse_against(&pruned_outputs, &ref_outputs, rows)?;
@@ -837,7 +845,8 @@ fn solve_activation_weighted_ridge_site(
                     for i2 in i1..n_fit {
                         let mut dot = 0.0_f64;
                         for &j in cols {
-                            dot += f64::from(fit_rows[i1].input[j]) * f64::from(fit_rows[i2].input[j]);
+                            dot +=
+                                f64::from(fit_rows[i1].input[j]) * f64::from(fit_rows[i2].input[j]);
                         }
                         k_ranks[r][i1 * n_fit + i2] = dot;
                         k_ranks[r][i2 * n_fit + i1] = dot;
@@ -1038,10 +1047,7 @@ fn solve_aligned_lp_fold_site(
     let target_penalty = config.lp_target_penalty.unwrap_or(10.0);
     let preserve_penalty = config.lp_preserve_penalty.unwrap_or(10.0);
 
-    let fit_rows: Vec<&RefitRow> = rows
-        .iter()
-        .filter(|r| r.split == RefitSplit::Fit)
-        .collect();
+    let fit_rows: Vec<&RefitRow> = rows.iter().filter(|r| r.split == RefitSplit::Fit).collect();
     let mut lp_acts: Vec<Vec<f32>> = Vec::with_capacity(fit_rows.len());
     let mut lp_offsets: Vec<f64> = Vec::with_capacity(fit_rows.len());
     let mut lp_is_target: Vec<bool> = Vec::with_capacity(fit_rows.len());
@@ -1112,7 +1118,9 @@ fn solve_aligned_lp_fold_site(
                 .time_budget_milliseconds
                 .unwrap_or(DEFAULT_TIME_BUDGET_MS),
         ),
-        solver_mode: config.lp_solver_mode.unwrap_or(SolverMode::PdlpPreconditioned),
+        solver_mode: config
+            .lp_solver_mode
+            .unwrap_or(SolverMode::PdlpPreconditioned),
         null_space_preserve_ridge: None,
     };
 
@@ -1542,8 +1550,7 @@ fn solve_cans_neuron_scale_site(
     let (before_dev_align, _, dev_t_count, dev_p_count) =
         eval_split_cans(&a_old, RefitSplit::Development);
     let (after_fit_align, after_fit_dist, _, _) = eval_split_cans(&a_eval, RefitSplit::Fit);
-    let (after_dev_align, after_dev_dist, _, _) =
-        eval_split_cans(&a_eval, RefitSplit::Development);
+    let (after_dev_align, after_dev_dist, _, _) = eval_split_cans(&a_eval, RefitSplit::Development);
 
     let regressed = (dev_p_count > 0 && after_dev_dist > dist_budget * (1.0 + 1e-6) + 1e-12)
         || (dev_t_count > 0 && after_dev_align + 1e-12 < before_dev_align);

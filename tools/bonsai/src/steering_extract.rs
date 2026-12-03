@@ -332,7 +332,11 @@ fn validate_output_file_path(path: &Path, label: &str) -> crate::Result<()> {
 fn read_validated_binary(path: &Path, max_bytes: u64, label: &str) -> crate::Result<Vec<u8>> {
     validate_expanded_external_path(path, label)?;
     let file = crate::bounded_input::open_regular_file(path)?;
-    crate::bounded_input::read_open_file(file, max_bytes, &format!("{label} exceeds {max_bytes} bytes."))
+    crate::bounded_input::read_open_file(
+        file,
+        max_bytes,
+        &format!("{label} exceeds {max_bytes} bytes."),
+    )
 }
 
 fn read_u32_le(bytes: &[u8], offset: usize) -> crate::Result<u32> {
@@ -393,7 +397,9 @@ fn parse_sb2cap01(bytes: &[u8]) -> crate::Result<CaptureData> {
     }
     let version = read_u32_le(bytes, 8)?;
     if version != SB2CAP01_VERSION {
-        return Err(format!("Unsupported SB2CAP01 version {version}; expected 1."));
+        return Err(format!(
+            "Unsupported SB2CAP01 version {version}; expected 1."
+        ));
     }
     let dim = read_u32_le(bytes, 12)?;
     let num_layers = read_u32_le(bytes, 16)?;
@@ -516,8 +522,8 @@ fn validate_steering_bundle(bundle: &SteeringBundle) -> crate::Result<InspectMet
         return Err("SB2STR02 requires dim > 0 and num_layers > 0.".into());
     }
     let dim_usize = usize::try_from(bundle.dim).map_err(|_| "SB2STR02 dim exceeds usize.")?;
-    let entry_count = u32::try_from(bundle.entries.len())
-        .map_err(|_| "SB2STR02 entry_count exceeds u32.")?;
+    let entry_count =
+        u32::try_from(bundle.entries.len()).map_err(|_| "SB2STR02 entry_count exceeds u32.")?;
     if entry_count == 0 || entry_count > bundle.num_layers {
         return Err("SB2STR02 entry_count must be in 1..=num_layers.".into());
     }
@@ -558,7 +564,9 @@ fn validate_steering_bundle(bundle: &SteeringBundle) -> crate::Result<InspectMet
         }
         for &alpha in &entry.alphas {
             if !alpha.is_finite() || !(0.0..=2.0).contains(&alpha) {
-                return Err(format!("SB2STR02 alpha {alpha} must be finite in 0.0..=2.0."));
+                return Err(format!(
+                    "SB2STR02 alpha {alpha} must be finite in 0.0..=2.0."
+                ));
             }
         }
         for &threshold in &entry.thresholds {
@@ -668,8 +676,8 @@ fn validate_steering_bundle(bundle: &SteeringBundle) -> crate::Result<InspectMet
 
 fn encode_sb2str02(bundle: &SteeringBundle) -> crate::Result<Vec<u8>> {
     validate_steering_bundle(bundle)?;
-    let entry_count = u32::try_from(bundle.entries.len())
-        .map_err(|_| "SB2STR02 entry_count exceeds u32.")?;
+    let entry_count =
+        u32::try_from(bundle.entries.len()).map_err(|_| "SB2STR02 entry_count exceeds u32.")?;
     let mut flags = u32::from(bundle.default_norm_preserving);
     if bundle.withdrawal_tokens > 0 {
         flags |= 0b10;
@@ -720,7 +728,9 @@ fn decode_sb2str02(bytes: &[u8]) -> crate::Result<(SteeringBundle, InspectMetric
     }
     let version = read_u32_le(bytes, 8)?;
     if version != SB2STR02_VERSION {
-        return Err(format!("Unsupported SB2STR02 version {version}; expected 2."));
+        return Err(format!(
+            "Unsupported SB2STR02 version {version}; expected 2."
+        ));
     }
     let dim = read_u32_le(bytes, 12)?;
     let num_layers = read_u32_le(bytes, 16)?;
@@ -735,7 +745,9 @@ fn decode_sb2str02(bytes: &[u8]) -> crate::Result<(SteeringBundle, InspectMetric
         return Err("SB2STR02 entry_count must be in 1..=num_layers.".into());
     }
     if (flags & !0b11) != 0 {
-        return Err(format!("SB2STR02 reserved header flags bits set: {flags:#x}."));
+        return Err(format!(
+            "SB2STR02 reserved header flags bits set: {flags:#x}."
+        ));
     }
     let default_norm_preserving = (flags & 0b01) != 0;
     let has_withdrawal_window = (flags & 0b10) != 0;
@@ -767,7 +779,11 @@ fn decode_sb2str02(bytes: &[u8]) -> crate::Result<(SteeringBundle, InspectMetric
         let has_cast_gate = match has_cast_gate_byte {
             0 => false,
             1 => true,
-            other => return Err(format!("SB2STR02 invalid has_cast_gate={other}; expected 0 or 1.")),
+            other => {
+                return Err(format!(
+                    "SB2STR02 invalid has_cast_gate={other}; expected 0 or 1."
+                ));
+            }
         };
         if (mode_flags & !0b1) != 0 {
             return Err(format!(
@@ -785,7 +801,12 @@ fn decode_sb2str02(bytes: &[u8]) -> crate::Result<(SteeringBundle, InspectMetric
         let thresholds = read_f32_vec_le(bytes, &mut offset, rank_usize, "SB2STR02 thresholds")?;
         let mut basis = Vec::with_capacity(rank_usize);
         for _ in 0..rank_usize {
-            basis.push(read_f32_vec_le(bytes, &mut offset, dim_usize, "SB2STR02 basis")?);
+            basis.push(read_f32_vec_le(
+                bytes,
+                &mut offset,
+                dim_usize,
+                "SB2STR02 basis",
+            )?);
         }
         let cast_detector = if has_cast_gate {
             Some(read_f32_vec_le(
@@ -1284,7 +1305,9 @@ fn load_capture_group(
         let cap = parse_sb2cap01(&bytes)?;
         match (dim_opt, num_layers_opt, &layer_indices_opt) {
             (Some(exp_dim), Some(exp_nl), Some(exp_layers)) => {
-                if cap.dim != exp_dim || cap.num_layers != exp_nl || cap.layer_indices != *exp_layers
+                if cap.dim != exp_dim
+                    || cap.num_layers != exp_nl
+                    || cap.layer_indices != *exp_layers
                 {
                     return Err(format!(
                         "{label} capture header/layer_indices do not match other captures."
@@ -1367,7 +1390,9 @@ fn load_extract_inputs(req: &ExtractRequest) -> crate::Result<LoadedInputs> {
                 }
                 if let Some(expected) = dim_opt {
                     if vec.len() != expected {
-                        return Err("All inlineLayers capture vectors must share the same dim.".into());
+                        return Err(
+                            "All inlineLayers capture vectors must share the same dim.".into()
+                        );
                     }
                 } else {
                     dim_opt = Some(vec.len());
@@ -1380,7 +1405,9 @@ fn load_extract_inputs(req: &ExtractRequest) -> crate::Result<LoadedInputs> {
 
         let has_any_preserve = ordered.iter().any(|l| l.preserve_vectors.is_some());
         if has_any_preserve && ordered.iter().any(|l| l.preserve_vectors.is_none()) {
-            return Err("Either provide preserveVectors for all inlineLayers or omit for all.".into());
+            return Err(
+                "Either provide preserveVectors for all inlineLayers or omit for all.".into(),
+            );
         }
 
         let dim_usize = dim_opt.ok_or("Missing inlineLayers dimension.")?;
@@ -1431,7 +1458,8 @@ fn load_extract_inputs(req: &ExtractRequest) -> crate::Result<LoadedInputs> {
         .negative_capture_paths
         .as_deref()
         .ok_or("Missing negativeCapturePaths.")?;
-    let (dim, num_layers, layer_indices, positive) = load_capture_group(pos_paths, "positiveCapturePaths", None)?;
+    let (dim, num_layers, layer_indices, positive) =
+        load_capture_group(pos_paths, "positiveCapturePaths", None)?;
     if let Some(req_nl) = req.num_layers
         && req_nl != num_layers
     {
@@ -1592,10 +1620,8 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
         let (cast_threshold, cast_detector) = if req.cast_gate {
             let mut cast_vec = delta_raw;
             biproject_in_place(&mut cast_vec, mu_neg_hat.as_deref());
-            let detector = quantize_unit_f32(
-                &cast_vec,
-                &format!("layer {layer_idx} cast_detector"),
-            )?;
+            let detector =
+                quantize_unit_f32(&cast_vec, &format!("layer {layer_idx} cast_detector"))?;
             let mut neg_dots = Vec::with_capacity(layer_vecs.negative.len());
             for vec in layer_vecs.negative {
                 neg_dots.push(dot_f32(vec, &detector));
@@ -2036,9 +2062,7 @@ mod tests {
         let after = layer["harmlessCosineAfter"]
             .as_f64()
             .ok_or("missing after")?;
-        let margin = layer["separationMargin"]
-            .as_f64()
-            .ok_or("missing margin")?;
+        let margin = layer["separationMargin"].as_f64().ok_or("missing margin")?;
         assert!((before - 0.6).abs() < 1e-6);
         assert!(after.abs() < 1e-6);
         assert!((margin - 4.0).abs() < 1e-6);
@@ -2096,11 +2120,15 @@ mod tests {
             .ok_or("missing retention")?;
         assert!(retention > 0.0 && retention < 1.0);
 
-        let (b_unproj, _) = decode_sb2str02(&std::fs::read(&out_unproj).map_err(|e| e.to_string())?)?;
+        let (b_unproj, _) =
+            decode_sb2str02(&std::fs::read(&out_unproj).map_err(|e| e.to_string())?)?;
         let (b_proj, _) = decode_sb2str02(&std::fs::read(&out_proj).map_err(|e| e.to_string())?)?;
         let e_before = preserve_energy(&preserve, &b_unproj.entries[0].basis[0]);
         let e_after = preserve_energy(&preserve, &b_proj.entries[0].basis[0]);
-        assert!(e_after < e_before * 0.01, "expected sharp preserve energy drop: {e_before} -> {e_after}");
+        assert!(
+            e_after < e_before * 0.01,
+            "expected sharp preserve energy drop: {e_before} -> {e_after}"
+        );
         Ok(())
     }
 
@@ -2226,14 +2254,23 @@ mod tests {
             .iter()
             .filter(|v| dot_f32(v, dir) <= f64::from(entry.thresholds[0]) + 1e-6)
             .count();
-        assert!(covered >= 19, "expected >=95% negative coverage, got {covered}/20");
+        assert!(
+            covered >= 19,
+            "expected >=95% negative coverage, got {covered}/20"
+        );
 
-        let det = entry.cast_detector.as_ref().ok_or("missing cast detector")?;
+        let det = entry
+            .cast_detector
+            .as_ref()
+            .ok_or("missing cast detector")?;
         let cast_covered = neg
             .iter()
             .filter(|v| dot_f32(v, det) <= f64::from(entry.cast_threshold) + 1e-6)
             .count();
-        assert!(cast_covered >= 18, "expected >=90% CAST coverage, got {cast_covered}/20");
+        assert!(
+            cast_covered >= 18,
+            "expected >=90% CAST coverage, got {cast_covered}/20"
+        );
         Ok(())
     }
 

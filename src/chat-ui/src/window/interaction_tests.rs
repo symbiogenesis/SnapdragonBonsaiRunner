@@ -730,7 +730,14 @@ fn orca_residual_projection_settings_default_off_and_reach_next_turn() {
     chat.run();
 
     assert!(chat.state().app.residual_projection.readiness.available);
-    assert!(!chat.state().app.residual_projection.readiness.threshold_supported);
+    assert!(
+        !chat
+            .state()
+            .app
+            .residual_projection
+            .readiness
+            .threshold_supported
+    );
     assert!(!chat.state().app.residual_projection.enabled);
 
     chat.state_mut().app.show_settings = true;
@@ -775,7 +782,8 @@ fn orca_residual_projection_settings_default_off_and_reach_next_turn() {
     chat.get_by_role_and_label(egui::Role::ComboBox, "Layer band")
         .click();
     chat.run();
-    chat.get_by_label("Mid-late surgical (24\u{2013}47)").click();
+    chat.get_by_label("Mid-late surgical (24\u{2013}47)")
+        .click();
     chat.run();
     assert_eq!(chat.state().app.residual_projection.layer_min, Some(24));
     assert_eq!(chat.state().app.residual_projection.layer_max, Some(47));

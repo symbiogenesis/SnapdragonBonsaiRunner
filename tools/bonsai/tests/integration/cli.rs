@@ -1037,10 +1037,8 @@ fn lora_diff_audit_merge_and_edit_dispatch_cleanly_without_network()
 fn steering_extract_cli_roundtrips_and_rejects_duplicate_json_keys()
 -> Result<(), Box<dyn std::error::Error>> {
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let scratch = std::env::temp_dir().join(format!(
-        "Bonsai-SteeringCli-{}-{nonce}",
-        std::process::id()
-    ));
+    let scratch =
+        std::env::temp_dir().join(format!("Bonsai-SteeringCli-{}-{nonce}", std::process::id()));
     fs::create_dir(&scratch)?;
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         let out_v2 = scratch.join("cli-bundle.sb2str02");

@@ -202,7 +202,8 @@ fn pdlp_recovers_ultra_wide_sparse_basic_solution() -> Result<(), String> {
             let phase = (i * 37 + j * 13) % 29;
             if phase < 5 {
                 let sign = if (i + j) % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
-                *val = sign * (0.25 + 0.1 * f32::from(u8::try_from(phase).map_err(|e| e.to_string())?));
+                *val = sign
+                    * (0.25 + 0.1 * f32::from(u8::try_from(phase).map_err(|e| e.to_string())?));
             }
         }
         // Give each target row a clean dominant sparse signal coordinate and preserve rows orthogonal protection.
@@ -284,7 +285,11 @@ fn alpha_edit_null_space_projection_zeros_preserve_rows() -> Result<(), String> 
     );
     let target_push = dot(
         rows[0].activation,
-        &sol.factors.iter().copied().map(f64::from).collect::<Vec<_>>(),
+        &sol.factors
+            .iter()
+            .copied()
+            .map(f64::from)
+            .collect::<Vec<_>>(),
     );
     assert!(
         target_push < -0.5,
@@ -293,7 +298,11 @@ fn alpha_edit_null_space_projection_zeros_preserve_rows() -> Result<(), String> 
     for preserve_row in &rows[1..] {
         let p_dot = dot(
             preserve_row.activation,
-            &sol.factors.iter().copied().map(f64::from).collect::<Vec<_>>(),
+            &sol.factors
+                .iter()
+                .copied()
+                .map(f64::from)
+                .collect::<Vec<_>>(),
         );
         assert!(p_dot.abs() < 1e-6, "Exported F32 preserve dot {p_dot}");
     }

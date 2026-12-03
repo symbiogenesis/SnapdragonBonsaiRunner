@@ -621,13 +621,7 @@ fn patch_storage_bytes(patch: &SpeechLoraPatch) -> (usize, usize, usize, usize, 
     };
     let b_bytes = patch.lora_b.len() * 4;
     let dense_bytes = (total_a + patch.lora_b.len()) * 4;
-    (
-        total_a,
-        stored_a,
-        nonzero_a,
-        a_bytes + b_bytes,
-        dense_bytes,
-    )
+    (total_a, stored_a, nonzero_a, a_bytes + b_bytes, dense_bytes)
 }
 
 fn inspect_artifact_summary(artifact: &SpeechLoraArtifact) -> Result<(Value, Value)> {
@@ -815,7 +809,10 @@ fn f64_to_usize_checked(value: f64) -> Result<usize> {
 }
 
 enum KeepRule {
-    Fraction { numerator: usize, denominator: usize },
+    Fraction {
+        numerator: usize,
+        denominator: usize,
+    },
     TargetSparsity(f64),
 }
 

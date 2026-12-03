@@ -259,9 +259,7 @@ impl AsrLoraProjectionPatch {
     pub fn storage_bytes(&self) -> usize {
         let a_bytes = match &self.lora_a {
             AsrLoraDownStorage::Dense(values) => values.len().saturating_mul(4),
-            AsrLoraDownStorage::Sparse(rows) => {
-                rows.iter().map(SparseLoraRow::storage_bytes).sum()
-            }
+            AsrLoraDownStorage::Sparse(rows) => rows.iter().map(SparseLoraRow::storage_bytes).sum(),
         };
         let b_bytes = self.lora_b.len().saturating_mul(4);
         a_bytes.saturating_add(b_bytes)
@@ -324,7 +322,10 @@ impl AsrLoraProjectionPatch {
                 }
             }
         }
-        ensure_finite(&mid, "LoRA intermediate projection produced nonfinite value.")?;
+        ensure_finite(
+            &mid,
+            "LoRA intermediate projection produced nonfinite value.",
+        )?;
 
         let mut next_output = Vec::with_capacity(self.out_dim);
         for (o, &base) in output.iter().enumerate() {
@@ -554,20 +555,52 @@ mod tests {
     #[test]
     fn validates_sparse_index_ordering_and_bounds() {
         assert!(
-            AsrLoraProjectionPatch::sparse_rank1(4, 2, 1.0, 1.0, vec![2, 1], vec![1.0, 2.0], vec![1.0, 1.0])
-                .is_err()
+            AsrLoraProjectionPatch::sparse_rank1(
+                4,
+                2,
+                1.0,
+                1.0,
+                vec![2, 1],
+                vec![1.0, 2.0],
+                vec![1.0, 1.0]
+            )
+            .is_err()
         );
         assert!(
-            AsrLoraProjectionPatch::sparse_rank1(4, 2, 1.0, 1.0, vec![1, 1], vec![1.0, 2.0], vec![1.0, 1.0])
-                .is_err()
+            AsrLoraProjectionPatch::sparse_rank1(
+                4,
+                2,
+                1.0,
+                1.0,
+                vec![1, 1],
+                vec![1.0, 2.0],
+                vec![1.0, 1.0]
+            )
+            .is_err()
         );
         assert!(
-            AsrLoraProjectionPatch::sparse_rank1(4, 2, 1.0, 1.0, vec![4], vec![1.0], vec![1.0, 1.0])
-                .is_err()
+            AsrLoraProjectionPatch::sparse_rank1(
+                4,
+                2,
+                1.0,
+                1.0,
+                vec![4],
+                vec![1.0],
+                vec![1.0, 1.0]
+            )
+            .is_err()
         );
         assert!(
-            AsrLoraProjectionPatch::sparse_rank1(4, 2, 1.0, 1.0, vec![0], vec![f32::NAN], vec![1.0, 1.0])
-                .is_err()
+            AsrLoraProjectionPatch::sparse_rank1(
+                4,
+                2,
+                1.0,
+                1.0,
+                vec![0],
+                vec![f32::NAN],
+                vec![1.0, 1.0]
+            )
+            .is_err()
         );
     }
 }

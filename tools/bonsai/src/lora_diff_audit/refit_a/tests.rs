@@ -130,8 +130,22 @@ fn activation_weighted_ridge_refits_sparse_a_and_keeps_b_alpha_untouched() -> cr
         make_row("fit-3", "fg-3", 0, "fit", None, make_x(0.4, 0.9, 1.3)),
         make_row("fit-4", "fg-4", 0, "fit", None, make_x(-1.1, -0.7, 0.9)),
         make_row("fit-5", "fg-5", 0, "fit", None, make_x(0.6, -1.2, -0.5)),
-        make_row("dev-1", "dg-1", 0, "development", None, make_x(0.9, 0.3, -0.8)),
-        make_row("dev-2", "dg-2", 0, "development", None, make_x(-0.5, 0.7, 1.0)),
+        make_row(
+            "dev-1",
+            "dg-1",
+            0,
+            "development",
+            None,
+            make_x(0.9, 0.3, -0.8),
+        ),
+        make_row(
+            "dev-2",
+            "dg-2",
+            0,
+            "development",
+            None,
+            make_x(-0.5, 0.7, 1.0),
+        ),
     ];
 
     // 1. Test primal Cholesky regime (maxNonzeroPerRank = 3 -> total_support = 6 <= dual_dim = 10)
@@ -209,7 +223,14 @@ fn activation_weighted_ridge_refits_sparse_a_and_keeps_b_alpha_untouched() -> cr
         make_row("fit-1", "fg-1", 0, "fit", None, make_x(1.2, -0.4, 0.7)),
         make_row("fit-2", "fg-2", 0, "fit", None, make_x(-0.8, 1.1, -0.3)),
         make_row("fit-3", "fg-3", 0, "fit", None, make_x(0.4, 0.9, 1.3)),
-        make_row("dev-1", "dg-1", 0, "development", None, make_x(0.9, 0.3, -0.8)),
+        make_row(
+            "dev-1",
+            "dg-1",
+            0,
+            "development",
+            None,
+            make_x(0.9, 0.3, -0.8),
+        ),
     ];
     let req_dual: Request = serde_json::from_value(json!({
         "schemaVersion": 1,
@@ -295,8 +316,22 @@ fn aligned_lp_fold_solves_final_a_checks_b_alignment_and_certifies_sparsity() ->
     let rows = vec![
         make_row("ft-1", "fg-t", 0, "fit", Some("target"), x_target),
         make_row("fp-1", "fg-p", 0, "fit", Some("preserve"), x_preserve),
-        make_row("dt-1", "dg-t", 0, "development", Some("target"), x_dev_target),
-        make_row("dp-1", "dg-p", 0, "development", Some("preserve"), x_dev_preserve),
+        make_row(
+            "dt-1",
+            "dg-t",
+            0,
+            "development",
+            Some("target"),
+            x_dev_target,
+        ),
+        make_row(
+            "dp-1",
+            "dg-p",
+            0,
+            "development",
+            Some("preserve"),
+            x_dev_preserve,
+        ),
     ];
 
     // 1. Misaligned direction rejected unless allowMisalignedDirection = true.
@@ -380,7 +415,10 @@ fn aligned_lp_fold_solves_final_a_checks_b_alignment_and_certifies_sparsity() ->
     assert_eq!(reloaded.pairs[1].lora_b_f32, b_old);
     assert!((reloaded.pairs[1].lora_a_f32[0] + 1.0).abs() < 1e-4);
     for &val in &reloaded.pairs[1].lora_a_f32[1..] {
-        assert!(val.abs() < 1e-5, "Expected sparse zero outside active coordinate 0, got {val}");
+        assert!(
+            val.abs() < 1e-5,
+            "Expected sparse zero outside active coordinate 0, got {val}"
+        );
     }
 
     // 3. LP exhaustion (lpMaxIterations = 1) must refuse publication and emit path-free receipt.
@@ -500,7 +538,10 @@ fn cans_neuron_scale_maximizes_target_alignment_within_preserve_budget() -> crat
     let fit_dist = diag["fitPreserveL2Distortion"]
         .as_f64()
         .ok_or("missing fitPreserveL2Distortion")?;
-    assert!(fit_after > fit_before + 0.1, "before={fit_before} after={fit_after}");
+    assert!(
+        fit_after > fit_before + 0.1,
+        "before={fit_before} after={fit_after}"
+    );
     assert!(
         fit_dist <= budget + 1e-6,
         "Preserve L2 distortion {fit_dist} exceeded budget {budget}"
@@ -542,9 +583,15 @@ fn refit_a_rejects_split_leakage_and_refuses_development_regression() -> crate::
     )?;
 
     // 1. Split leakage checks: shared sampleId, shared groupId, identical input bytes
-    let x1 = vec![1.0_f32, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    let x2 = vec![0.0_f32, 1.0, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    let x3 = vec![0.2_f32, 0.4, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let x1 = vec![
+        1.0_f32, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    ];
+    let x2 = vec![
+        0.0_f32, 1.0, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    ];
+    let x3 = vec![
+        0.2_f32, 0.4, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    ];
 
     let mut shared_sample_req: Request = serde_json::from_value(json!({
         "schemaVersion": 1,

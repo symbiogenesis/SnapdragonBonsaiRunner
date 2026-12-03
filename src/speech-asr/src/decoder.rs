@@ -3140,7 +3140,11 @@ fn ffn_single_row_into(
         cancel,
     )?;
     if let Some(lora) = adapter {
-        lora.apply(&format!("dec.blocks.{layer_idx}.ffn.gate.weight"), norm, gate)?;
+        lora.apply(
+            &format!("dec.blocks.{layer_idx}.ffn.gate.weight"),
+            norm,
+            gate,
+        )?;
         lora.apply(&format!("dec.blocks.{layer_idx}.ffn.up.weight"), norm, up)?;
     }
     if !packed::swiglu_in_place(gate, up) {
@@ -3148,7 +3152,11 @@ fn ffn_single_row_into(
     }
     block.down.multiply_into(gate, workers, proj, cancel)?;
     if let Some(lora) = adapter {
-        lora.apply(&format!("dec.blocks.{layer_idx}.ffn.down.weight"), gate, proj)?;
+        lora.apply(
+            &format!("dec.blocks.{layer_idx}.ffn.down.weight"),
+            gate,
+            proj,
+        )?;
     }
     for (out, &value) in row.iter_mut().zip(proj.iter()) {
         *out += value;
