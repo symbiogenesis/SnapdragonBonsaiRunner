@@ -1,33 +1,33 @@
 {
   "Source": {
-    "Bytes": 6700871,
-    "Commit": "1c9a975c0dc55a42a75d53b0d0dfae408e5dae0f",
+    "Bytes": 6815063,
+    "Commit": "1a294b88969dc120e4a5402588a4319140e12198",
     "Repository": "https://github.com/symbiogenesis/prism-inference",
-    "Sha256": "d99a77de4ad6a009485b50a26406ba84ec5f15d46b0dd386d4106b87e14efa24",
-    "Url": "https://github.com/symbiogenesis/prism-inference/archive/1c9a975c0dc55a42a75d53b0d0dfae408e5dae0f.zip"
+    "Sha256": "e2be9e1f5f2a0f80b96d244345106cd15e46b10f5429032f5ff45504cf9639a1",
+    "Url": "https://github.com/symbiogenesis/prism-inference/archive/1a294b88969dc120e4a5402588a4319140e12198.zip"
   },
   "asset": {
-    "bytes": 11413250,
-    "filename": "prism-inference-0.1.48-aarch64-pc-windows-msvc.zip",
-    "sha256": "3a1c870ba671c7ab0297489b339044e5ef5bc05e067e0ffa7ffdfb305ebf1a5f",
-    "url": "https://github.com/symbiogenesis/prism-inference/releases/download/v0.1.48/prism-inference-0.1.48-aarch64-pc-windows-msvc.zip"
+    "bytes": 13218707,
+    "filename": "prism-inference-0.1.49-aarch64-pc-windows-msvc.zip",
+    "sha256": "a895bb738862e76ff9fc07ce77dd054436c0844ee6aa7ab2f443efdac2d5fa94",
+    "url": "https://github.com/symbiogenesis/prism-inference/releases/download/v0.1.49/prism-inference-0.1.49-aarch64-pc-windows-msvc.zip"
   },
-  "commit": "1c9a975c0dc55a42a75d53b0d0dfae408e5dae0f",
+  "commit": "1a294b88969dc120e4a5402588a4319140e12198",
   "files": [
     {
       "bytes": 621568,
       "name": "bonsai-gguf.exe",
-      "sha256": "058a1ea8061becd94debd525b142eee3f0101a12b570de3eaf14e8a51699c735"
+      "sha256": "51027dfafb494fbb4c7b93f06963c7e125e80793403da370bc4d823b56f305cc"
     },
     {
-      "bytes": 5876736,
+      "bytes": 7294976,
       "name": "bonsai-swift-worker.exe",
-      "sha256": "a42a839f5df702f1e477be0130a089a3391d76cc1cee63e954e7b20617982cf4"
+      "sha256": "ef6a47a68506e3d6fa6ecd297e22b9fab95ae13a960decc061e57ecc9a809830"
     },
     {
-      "bytes": 748032,
+      "bytes": 747520,
       "name": "bonsai-token-worker.exe",
-      "sha256": "b2cc52fc9108fa6bf5b00a27bf97e7c3d7ac9b1993573d7c6765a0446450a592"
+      "sha256": "45416c01f354ec6a85f0e053f78d0448d3bb2f9ec1f31d155d5d52428f387791"
     },
     {
       "bytes": 1087,
@@ -45,14 +45,14 @@
       "sha256": "e3b6278bbba57b0bb62cb830facd20c2ca347fdbd655be87b83a78b2a4d42a6b"
     },
     {
-      "bytes": 9234432,
+      "bytes": 10812928,
       "name": "prism-inference-server.exe",
-      "sha256": "951a844710fb9bcd23cbdea1a41507b8646826ffb0879cb33c1df61a864a4fc2"
+      "sha256": "ea66f7df0a9c09eb1ba31301098b1242c3f019ed51a361724517aa2d07e76ed6"
     },
     {
-      "bytes": 4841984,
+      "bytes": 5376512,
       "name": "prism-inference.exe",
-      "sha256": "3a167549584dbbad8366215b45ae9748796499f41119318134aebd42027d206c"
+      "sha256": "38aa3c7bf82293eff77435f8558475c5ec0faf11c19da3980ad19c8613660dd0"
     },
     {
       "bytes": 1099,
@@ -61,9 +61,9 @@
     }
   ],
   "package": "prism-inference",
-  "release": "v0.1.48",
+  "release": "v0.1.49",
   "repository": "https://github.com/symbiogenesis/prism-inference",
   "schemaVersion": 1,
   "target": "aarch64-pc-windows-msvc",
-  "version": "0.1.48"
+  "version": "0.1.49"
 }
