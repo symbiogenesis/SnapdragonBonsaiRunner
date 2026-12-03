@@ -215,11 +215,17 @@ fn residual_projection_policy_validates_defaults_overrides_bands_and_coexists_wi
         default_enabled: false,
         default_scale_tenths: 10,
         default_norm_preserving: true,
+        threshold_supported: false,
     });
     let defaulted_off = prepare_rp(CHAT, true, rp_off_default)?;
     assert_eq!(
         defaulted_off["residual_projection"],
         json!({ "scale": 0.0, "norm_preserving": true })
+    );
+    assert!(
+        defaulted_off["residual_projection"]
+            .get("threshold")
+            .is_none()
     );
     assert_eq!(defaulted_off["lora"], json!([{ "id": 0, "scale": 1.0 }]));
 
@@ -228,6 +234,7 @@ fn residual_projection_policy_validates_defaults_overrides_bands_and_coexists_wi
         overridden["residual_projection"],
         json!({ "scale": 1.0, "norm_preserving": true, "layer_min": 46, "layer_max": 63 })
     );
+    assert!(overridden["residual_projection"].get("threshold").is_none());
     assert_eq!(overridden["lora"], json!([{ "id": 0, "scale": 1.0 }]));
 
     // Configured with default_enabled = true emits 1.0 when omitted, while explicit -0.0 normalizes to 0.0.
@@ -235,6 +242,7 @@ fn residual_projection_policy_validates_defaults_overrides_bands_and_coexists_wi
         default_enabled: true,
         default_scale_tenths: 10,
         default_norm_preserving: true,
+        threshold_supported: false,
     });
     assert_eq!(
         prepare_rp(CHAT, false, rp_on_default)?["residual_projection"],
@@ -246,7 +254,35 @@ fn residual_projection_policy_validates_defaults_overrides_bands_and_coexists_wi
         json!({ "scale": 0.0, "norm_preserving": false })
     );
 
-    // Invalid scales, unknown keys, nulls, out-of-range layer bounds, and inverted bands reject.
+    // Valid single-sided and named layer bands are forwarded without threshold.
+    for (request, expected) in [
+        (
+            br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0,"norm_preserving":true,"layer_min":24,"layer_max":47}}"#.as_slice(),
+            json!({ "scale": 1.0, "norm_preserving": true, "layer_min": 24, "layer_max": 47 }),
+        ),
+        (
+            br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0,"layer_min":40,"layer_max":63}}"#,
+            json!({ "scale": 1.0, "norm_preserving": false, "layer_min": 40, "layer_max": 63 }),
+        ),
+        (
+            br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0,"layer_min":0,"layer_max":0}}"#,
+            json!({ "scale": 1.0, "norm_preserving": false, "layer_min": 0, "layer_max": 0 }),
+        ),
+        (
+            br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0,"layer_min":10}}"#,
+            json!({ "scale": 1.0, "norm_preserving": false, "layer_min": 10 }),
+        ),
+        (
+            br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0,"layer_max":50}}"#,
+            json!({ "scale": 1.0, "norm_preserving": false, "layer_max": 50 }),
+        ),
+    ] {
+        let out = prepare_rp(request, false, rp_off_default)?;
+        assert_eq!(out["residual_projection"], expected);
+        assert!(out["residual_projection"].get("threshold").is_none());
+    }
+
+    // Invalid scales, unknown keys, nulls, out-of-range layer bounds, inverted bands, and gated threshold reject.
     for bad in [
         br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":null}"#.as_slice(),
         br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":[]}"#,
@@ -256,10 +292,60 @@ fn residual_projection_policy_validates_defaults_overrides_bands_and_coexists_wi
         br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0,"layer_min":64}}"#,
         br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0,"layer_max":64}}"#,
         br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0,"layer_min":30,"layer_max":20}}"#,
+        br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0,"layer_min":null}}"#,
+        br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0,"layer_max":-1}}"#,
+        br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0,"threshold":0.0}}"#,
+        br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0,"threshold":0.25}}"#,
+        br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0,"threshold":null}}"#,
         br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0,"unknown":1}}"#,
         br#"{"messages":[{"role":"user","content":"hi"}],"abliteration_scale":1.0}"#,
     ] {
         assert_eq!(prepare_rp(bad, false, rp_on_default).err(), Some(Rejection::ChatSchema));
+    }
+
+    // When v2 threshold gating is supported, valid thresholds forward while omitted threshold stays absent.
+    let rp_v2 = Some(crate::ResidualProjectionPolicy {
+        default_enabled: false,
+        default_scale_tenths: 10,
+        default_norm_preserving: true,
+        threshold_supported: true,
+    });
+    let omitted_threshold = prepare_rp(explicit_rp, false, rp_v2)?;
+    assert!(
+        omitted_threshold["residual_projection"]
+            .get("threshold")
+            .is_none()
+    );
+    let default_v2 = prepare_rp(CHAT, false, rp_v2)?;
+    assert!(default_v2["residual_projection"].get("threshold").is_none());
+
+    for (raw_threshold, expected) in [("0.0", 0.0_f64), ("0.25", 0.25_f64), ("1000.0", 1000.0_f64)]
+    {
+        let body = format!(
+            r#"{{"messages":[{{"role":"user","content":"hi"}}],"residual_projection":{{"scale":1.0,"norm_preserving":true,"layer_min":24,"layer_max":47,"threshold":{raw_threshold}}}}}"#
+        );
+        let out = prepare_rp(body.as_bytes(), false, rp_v2)?;
+        assert_eq!(
+            out["residual_projection"],
+            json!({
+                "scale": 1.0,
+                "norm_preserving": true,
+                "layer_min": 24,
+                "layer_max": 47,
+                "threshold": expected,
+            })
+        );
+    }
+
+    for bad_threshold in ["-0.0", "-0.1", "1000.01", "null", r#""0.25""#, "NaN", "Infinity"] {
+        let body = format!(
+            r#"{{"messages":[{{"role":"user","content":"hi"}}],"residual_projection":{{"scale":1.0,"threshold":{bad_threshold}}}}}"#
+        );
+        assert_eq!(
+            prepare_rp(body.as_bytes(), false, rp_v2).err(),
+            Some(Rejection::ChatSchema),
+            "expected ChatSchema rejection for threshold {bad_threshold}"
+        );
     }
     Ok(())
 }

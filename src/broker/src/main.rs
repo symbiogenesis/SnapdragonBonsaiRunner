@@ -182,12 +182,17 @@ fn launched(args: Vec<OsString>) -> ExitCode {
             } else {
                 "off"
             };
+            let threshold_label = if owner.residual_projection_threshold_supported() {
+                "on"
+            } else {
+                "off"
+            };
             let sha_part = owner
                 .residual_projection_sha256()
                 .map(|sha| format!(", sha256 {sha}"))
                 .unwrap_or_default();
             format!(
-                "available, default {enabled_label}, default scale {}.{tx}, norm preserving {np_label}{sha_part}",
+                "available, default {enabled_label}, default scale {}.{tx}, norm preserving {np_label}, threshold {threshold_label}{sha_part}",
                 tenths / 10,
                 tx = tenths % 10
             )

@@ -383,6 +383,15 @@ impl LocalChatService {
         }
     }
 
+    /// Whether the active runtime supports v2 residual steering `threshold` (`>= v0.1.49`).
+    #[must_use]
+    pub const fn residual_projection_threshold_supported(&self) -> bool {
+        match self.policy.residual_projection {
+            Some(policy) => policy.threshold_supported,
+            None => false,
+        }
+    }
+
     /// Enable bounded multimodal image parts on this service's frontend policy.
     pub const fn enable_vision(&mut self) {
         self.policy.vision = true;
@@ -453,7 +462,7 @@ impl LocalChatService {
     /// # Errors
     /// Rejects default scales outside `0..=20` tenths (`0.0..=2.0`).
     #[cfg(windows)]
-    pub(crate) const fn enable_residual_projection(
+    pub(crate) fn enable_residual_projection(
         &mut self,
         default_enabled: bool,
         default_scale_tenths: u8,
@@ -466,6 +475,7 @@ impl LocalChatService {
             default_enabled,
             default_scale_tenths,
             default_norm_preserving,
+            threshold_supported: crate::inference::supports_residual_steering_v2(),
         });
         Ok(())
     }

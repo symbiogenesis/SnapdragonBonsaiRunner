@@ -2697,6 +2697,11 @@ impl LaunchedService {
         self.service.residual_projection_default_norm_preserving()
     }
 
+    /// Whether the active runtime supports v2 residual steering `threshold` (`>= v0.1.49`).
+    pub const fn residual_projection_threshold_supported(&self) -> bool {
+        self.service.residual_projection_threshold_supported()
+    }
+
     /// Verified lowercase 64-hex `SHA-256` digest of the active Orca residual direction, if loaded.
     #[must_use]
     pub fn residual_projection_sha256(&self) -> Option<&str> {

@@ -236,6 +236,7 @@ pub(crate) struct ResidualProjectionPolicy {
     pub(crate) default_enabled: bool,
     pub(crate) default_scale_tenths: u8,
     pub(crate) default_norm_preserving: bool,
+    pub(crate) threshold_supported: bool,
 }
 
 /// No Debug/Serialize implementation: credentials must not enter diagnostics.
@@ -857,9 +858,11 @@ struct ClientResidualProjection {
     #[serde(default, deserialize_with = "deserialize_present")]
     norm_preserving: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_present")]
-    layer_min: Option<usize>,
+    layer_min: Option<u8>,
     #[serde(default, deserialize_with = "deserialize_present")]
-    layer_max: Option<usize>,
+    layer_max: Option<u8>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    threshold: Option<f32>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -889,16 +892,21 @@ fn validate_client_residual_projection(
             norm_preserving: Some(policy.default_norm_preserving),
             layer_min: None,
             layer_max: None,
+            threshold: None,
         }));
     };
     if !spec.scale.is_finite() || !(0.0..=2.0).contains(&spec.scale) {
         return Err(Rejection::ChatSchema);
     }
-    if spec.layer_min.is_some_and(|lo| lo >= 64) || spec.layer_max.is_some_and(|hi| hi >= 64) {
+    if !bonsai_cpu_policy::residual_projection::valid_residual_layer_band(
+        spec.layer_min,
+        spec.layer_max,
+    ) {
         return Err(Rejection::ChatSchema);
     }
-    if let (Some(lo), Some(hi)) = (spec.layer_min, spec.layer_max)
-        && lo > hi
+    if let Some(threshold) = spec.threshold
+        && (!policy.threshold_supported
+            || !bonsai_cpu_policy::residual_projection::valid_residual_threshold(threshold))
     {
         return Err(Rejection::ChatSchema);
     }
@@ -907,6 +915,7 @@ fn validate_client_residual_projection(
         norm_preserving: Some(spec.norm_preserving.unwrap_or(false)),
         layer_min: spec.layer_min,
         layer_max: spec.layer_max,
+        threshold: spec.threshold,
     }))
 }
 
@@ -1465,9 +1474,11 @@ struct PinnedResidualProjection {
     #[serde(skip_serializing_if = "Option::is_none")]
     norm_preserving: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    layer_min: Option<usize>,
+    layer_min: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    layer_max: Option<usize>,
+    layer_max: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    threshold: Option<f32>,
 }
 
 #[derive(Serialize)]

@@ -194,7 +194,7 @@ fn pinned_release() -> Result<&'static ReleasePin, LaunchError> {
     PINNED_RELEASE.as_ref().map_err(|_| LaunchError::Artifacts)
 }
 
-pub(super) fn version_supports_residual_projection_cli(version: &str) -> bool {
+fn version_at_least(version: &str, min: (u32, u32, u32)) -> bool {
     let mut parts = version.split('.');
     let Some(major) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
         return false;
@@ -205,7 +205,11 @@ pub(super) fn version_supports_residual_projection_cli(version: &str) -> bool {
     let Some(patch) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
         return false;
     };
-    parts.next().is_none() && (major, minor, patch) >= (0, 1, 42)
+    parts.next().is_none() && (major, minor, patch) >= min
+}
+
+pub(super) fn version_supports_residual_projection_cli(version: &str) -> bool {
+    version_at_least(version, (0, 1, 42))
 }
 
 /// Reports whether the compiled pinned `prism-inference` runtime (`>= 0.1.42`) accepts
@@ -214,6 +218,18 @@ pub(super) fn supports_residual_projection_cli() -> bool {
     pinned_release()
         .ok()
         .is_some_and(|release| version_supports_residual_projection_cli(&release.version))
+}
+
+pub(super) fn version_supports_residual_steering_v2(version: &str) -> bool {
+    version_at_least(version, (0, 1, 49))
+}
+
+/// Reports whether the compiled pinned `prism-inference` runtime (`>= 0.1.49`) supports
+/// v2 residual steering fields (`threshold`).
+pub(super) fn supports_residual_steering_v2() -> bool {
+    pinned_release()
+        .ok()
+        .is_some_and(|release| version_supports_residual_steering_v2(&release.version))
 }
 
 pub(super) fn parse_cpu_prefill_tokens(value: Option<&std::ffi::OsStr>) -> Result<u8, LaunchError> {
@@ -581,5 +597,15 @@ mod tests {
         assert!(version_supports_residual_projection_cli("0.1.42"));
         assert!(version_supports_residual_projection_cli("0.2.0"));
         assert!(version_supports_residual_projection_cli("1.0.0"));
+    }
+
+    #[test]
+    fn residual_steering_v2_support_gates_at_v0_1_49() {
+        assert!(!version_supports_residual_steering_v2("0.1.48"));
+        assert!(!version_supports_residual_steering_v2("0.1.48-rc1"));
+        assert!(version_supports_residual_steering_v2("0.1.49"));
+        assert!(version_supports_residual_steering_v2("0.2.0"));
+        assert!(version_supports_residual_steering_v2("1.0.0"));
+        assert!(!supports_residual_steering_v2());
     }
 }
