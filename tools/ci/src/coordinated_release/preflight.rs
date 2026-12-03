@@ -146,7 +146,6 @@ fn resolve_cargo_executable() -> Result<PathBuf> {
         .ok_or_else(|| "Preflight requires cargo.exe on PATH or under CARGO_HOME/bin.".into())
 }
 
-#[cfg(windows)]
 fn read_tail(path: &Path) -> Option<String> {
     use std::io::{Read as _, Seek as _, SeekFrom};
 
@@ -175,8 +174,9 @@ fn run_bounded_command(root: &Path, command: &PreflightCommand, deadline: Instan
     let executable = resolve_cargo_executable()?;
     let working_directory = super::canonical_path(root.to_path_buf())?;
     let scratch = crate::impact::workspace::ScratchDir::new("Bonsai-ReleasePreflight")?;
-    let stdout = super::canonical_path(scratch.path().join("stdout.log"))?;
-    let stderr = super::canonical_path(scratch.path().join("stderr.log"))?;
+    let scratch_dir = super::canonical_path(scratch.path().to_path_buf())?;
+    let stdout = scratch_dir.join("stdout.log");
+    let stderr = scratch_dir.join("stderr.log");
     let child = OwnedProcess::start_tool(&ToolProcessSpec {
         executable,
         arguments: command.args.iter().map(OsString::from).collect(),
@@ -248,12 +248,17 @@ fn run_bounded_command(root: &Path, command: &PreflightCommand, deadline: Instan
             command.args.join(" ")
         ));
     }
+    let scratch = crate::impact::workspace::ScratchDir::new("Bonsai-ReleasePreflight")?;
+    let stdout_path = scratch.path().join("stdout.log");
+    let stderr_path = scratch.path().join("stderr.log");
+    let stdout_file = std::fs::File::create(&stdout_path).map_err(|error| error.to_string())?;
+    let stderr_file = std::fs::File::create(&stderr_path).map_err(|error| error.to_string())?;
     let mut child = Command::new(command.program)
         .current_dir(root)
         .args(&command.args)
         .envs(&command.environment)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file))
         .spawn()
         .map_err(|error| {
             format!(
@@ -262,31 +267,41 @@ fn run_bounded_command(root: &Path, command: &PreflightCommand, deadline: Instan
                 command.args.join(" ")
             )
         })?;
+    const POLL_INTERVAL: Duration = Duration::from_millis(50);
     loop {
         if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-            let output = child
-                .wait_with_output()
-                .map_err(|error| error.to_string())?;
             if status.success() {
                 return Ok(());
             }
+            let mut detail = String::new();
+            if let Some(tail) = read_tail(&stderr_path) {
+                detail.push_str("\n[stderr tail]\n");
+                detail.push_str(&tail);
+            }
+            if let Some(tail) = read_tail(&stdout_path) {
+                detail.push_str("\n[stdout tail]\n");
+                detail.push_str(&tail);
+            }
             return Err(format!(
-                "Preflight command {} {} failed ({status}): {}",
-                command.program,
-                command.args.join(" "),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!(
-                "Preflight timed out after {PREFLIGHT_BUDGET:?} running {} {}.",
+                "Preflight command {} {} failed ({status}).{detail}",
                 command.program,
                 command.args.join(" ")
             ));
         }
-        std::thread::sleep(Duration::from_millis(50));
+        let now = Instant::now();
+        if now >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let tail = read_tail(&stderr_path)
+                .or_else(|| read_tail(&stdout_path))
+                .unwrap_or_default();
+            return Err(format!(
+                "Preflight timed out after {PREFLIGHT_BUDGET:?} running {} {}.\n{tail}",
+                command.program,
+                command.args.join(" ")
+            ));
+        }
+        std::thread::sleep(deadline.saturating_duration_since(now).min(POLL_INTERVAL));
     }
 }
 
@@ -419,5 +434,24 @@ mod tests {
         assert!(snapshot.contains("AC="));
         assert!(snapshot.contains("charge="));
         assert!(snapshot.contains("Energy Saver="));
+    }
+
+    #[test]
+    fn run_bounded_command_executes_cargo_version_and_checks_budget() -> Result<()> {
+        let temp = crate::impact::workspace::ScratchDir::new("Bonsai-PreflightCmdTest")?;
+        let command = PreflightCommand {
+            program: "cargo",
+            args: vec!["--version".into()],
+            environment: BTreeMap::new(),
+        };
+        run_bounded_command(
+            temp.path(),
+            &command,
+            Instant::now() + Duration::from_secs(30),
+        )?;
+
+        let expired = run_bounded_command(temp.path(), &command, Instant::now());
+        assert!(expired.is_err());
+        Ok(())
     }
 }

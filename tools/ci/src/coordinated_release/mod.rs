@@ -611,6 +611,10 @@ fn audit_runner_locks(root: &Path, prism: &Path) -> Result<()> {
     ])
 }
 
+fn should_run_runner_crates_stage(plan: &ReleasePlan) -> bool {
+    plan.reuse_prism_from.is_none() && !plan.runner_crates.is_empty()
+}
+
 fn deploy(
     prism: &ReleaseSource<'_>,
     runner: &ReleaseSource<'_>,
@@ -643,7 +647,7 @@ fn deploy(
     if run_preflight {
         preflight::run(prism.root, runner.root, plan.reuse_prism_from.is_none())?;
     }
-    let post_crates_base = if !plan.runner_crates.is_empty() {
+    let post_crates_base = if should_run_runner_crates_stage(plan) {
         runner_crates::run_stage(
             runner.root,
             &plan.runner_base_commit,
@@ -752,16 +756,16 @@ fn deploy(
         },
         |root| {
             audit_runner_locks(root, prism.root)?;
-            if plan.include_prism_runtime {
-                preflight::run_broker_capability_tests(root, Some(&runner.root.join("target")))?;
-            }
-            if candidate_app.is_some() {
-                // The staging ref also passes the offline immutable-tip push guard.
+            if plan.include_prism_runtime || candidate_app.is_some() {
+                // Populate the offline cache for newly pinned crates before offline tests and staging checks.
                 run(
                     root,
                     "cargo",
                     &["fetch", "--locked", "--target", "aarch64-pc-windows-msvc"],
                 )?;
+            }
+            if plan.include_prism_runtime {
+                preflight::run_broker_capability_tests(root, Some(&runner.root.join("target")))?;
             }
             Ok(())
         },
@@ -1243,5 +1247,47 @@ mod tests {
         ])
         .err();
         assert!(reuse_crates.is_some());
+    }
+
+    #[test]
+    fn reuse_prism_from_skips_runner_crates_stage_and_preserves_original_plan_check() -> Result<()>
+    {
+        let scratch = crate::impact::workspace::ScratchDir::new("Bonsai-ReuseRunnerCrates")?;
+        let original = ReleasePlan {
+            prism_base_commit: "a".repeat(40),
+            runner_base_commit: "b".repeat(40),
+            prism_version: "0.1.50".into(),
+            runner_version: "0.3.20".into(),
+            crates: vec![],
+            runner_crates: vec![RunnerCrateChange {
+                name: "bonsai-windows-credentials".into(),
+                manifest_path: "src/windows-credentials/Cargo.toml".into(),
+                current_version: "0.1.13".into(),
+                next_version: "0.1.14".into(),
+                publish: true,
+            }],
+            runner_sha2: None,
+            requires_prism_runtime: true,
+            include_prism_runtime: true,
+            reuse_prism_from: None,
+        };
+        assert!(should_run_runner_crates_stage(&original));
+        write_state(
+            &scratch.path().join("plan.json"),
+            serde_json::to_string_pretty(&original)
+                .map_err(|error| error.to_string())?
+                .as_bytes(),
+        )?;
+
+        let mut reused = serde_json::from_str::<ReleasePlan>(
+            &serde_json::to_string(&original).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        reused.reuse_prism_from = Some("original".into());
+        reused.runner_base_commit = "c".repeat(40);
+        reused.runner_version = "0.3.21".into();
+        verify_original_prism_plan(scratch.path(), &reused)?;
+        assert!(!should_run_runner_crates_stage(&reused));
+        Ok(())
     }
 }

@@ -193,6 +193,36 @@ fn verify_file_digest(path: &Path, expected_bytes: u64, expected_sha256: &str) -
     Ok(())
 }
 
+struct InferenceLockScratchPaths {
+    source_archive: std::path::PathBuf,
+    candidate_output: std::path::PathBuf,
+    request_path: std::path::PathBuf,
+}
+
+fn inference_lock_scratch_paths(scratch_root: &Path) -> Result<InferenceLockScratchPaths> {
+    let scratch_dir = canonical_path(scratch_root.to_path_buf())?;
+    Ok(InferenceLockScratchPaths {
+        source_archive: scratch_dir.join("source.zip"),
+        candidate_output: scratch_dir.join("runtime-lock.json"),
+        request_path: scratch_dir.join("request.json"),
+    })
+}
+
+fn verify_inference_lock_report(stdout: &str) -> Result<()> {
+    let report: Value = serde_json::from_str(stdout.trim())
+        .map_err(|error| format!("Malformed inference-lock report: {error}"))?;
+    if let Some(dir) = report["VerificationDirectory"]
+        .as_str()
+        .filter(|dir| !dir.is_empty())
+    {
+        let _ = fs::remove_dir_all(dir);
+    }
+    if report["Verified"] != true {
+        return Err("bonsai-tools inference-lock did not report Verified: true.".into());
+    }
+    Ok(())
+}
+
 fn generate_runtime_lock(
     runner_root: &Path,
     state: &Path,
@@ -208,14 +238,16 @@ fn generate_runtime_lock(
         return verify_lock_bytes(existing.as_bytes(), version, revision);
     }
     let scratch = ScratchDir::new("Bonsai-InferenceLock")?;
-    let source_archive = canonical_path(scratch.path().join("source.zip"))?;
+    let InferenceLockScratchPaths {
+        source_archive,
+        candidate_output,
+        request_path,
+    } = inference_lock_scratch_paths(scratch.path())?;
     note(&format!(
         "Downloading Prism source archive for {revision}..."
     ))?;
     download_source_archive(revision, &source_archive)?;
 
-    let candidate_output = canonical_path(scratch.path().join("runtime-lock.json"))?;
-    let request_path = canonical_path(scratch.path().join("request.json"))?;
     let request = serde_json::json!({
         "receiptPath": canonical_path(receipt_path.to_path_buf())?,
         "archivePath": canonical_path(archive_path.to_path_buf())?,
@@ -252,14 +284,7 @@ fn generate_runtime_lock(
             request_str,
         ],
     )?;
-    if let Ok(report) = serde_json::from_str::<Value>(&stdout) {
-        if report["Verified"] != true {
-            return Err("bonsai-tools inference-lock did not report Verified: true.".into());
-        }
-        if let Some(dir) = report["VerificationDirectory"].as_str() {
-            let _ = fs::remove_dir_all(dir);
-        }
-    }
+    verify_inference_lock_report(&stdout)?;
     let candidate_bytes = read_bounded(
         &candidate_output,
         MAX_LOCK_BYTES,
@@ -769,6 +794,56 @@ mod tests {
         .map_err(|e| e.to_string())?;
         assert_eq!(pins["rustSource"]["commit"], commit);
         assert_eq!(pins["rustSource"]["bytes"], 8192);
+        Ok(())
+    }
+
+    #[test]
+    fn inference_lock_scratch_paths_handles_non_existent_leaf_files() -> Result<()> {
+        let scratch = ScratchDir::new("Bonsai-InferenceLockPaths")?;
+        let paths = inference_lock_scratch_paths(scratch.path())?;
+        assert!(!paths.source_archive.exists());
+        assert!(!paths.candidate_output.exists());
+        assert!(!paths.request_path.exists());
+        assert_eq!(
+            paths.source_archive.file_name().and_then(|n| n.to_str()),
+            Some("source.zip")
+        );
+        assert_eq!(
+            paths.candidate_output.file_name().and_then(|n| n.to_str()),
+            Some("runtime-lock.json")
+        );
+        assert_eq!(
+            paths.request_path.file_name().and_then(|n| n.to_str()),
+            Some("request.json")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn verify_inference_lock_report_rejects_malformed_and_cleans_unverified_dir() -> Result<()> {
+        assert!(verify_inference_lock_report("not-json").is_err());
+        assert!(verify_inference_lock_report("").is_err());
+
+        let scratch = ScratchDir::new("Bonsai-VerifyReportCleanup")?;
+        let unverified_dir = scratch.path().join("verify-unverified");
+        fs::create_dir_all(&unverified_dir).map_err(|e| e.to_string())?;
+        let unverified_payload = serde_json::json!({
+            "Verified": false,
+            "VerificationDirectory": unverified_dir.to_string_lossy(),
+        })
+        .to_string();
+        assert!(verify_inference_lock_report(&unverified_payload).is_err());
+        assert!(!unverified_dir.exists());
+
+        let verified_dir = scratch.path().join("verify-ok");
+        fs::create_dir_all(&verified_dir).map_err(|e| e.to_string())?;
+        let verified_payload = serde_json::json!({
+            "Verified": true,
+            "VerificationDirectory": verified_dir.to_string_lossy(),
+        })
+        .to_string();
+        verify_inference_lock_report(&verified_payload)?;
+        assert!(!verified_dir.exists());
         Ok(())
     }
 }
