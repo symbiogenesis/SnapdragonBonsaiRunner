@@ -336,7 +336,10 @@ fn read_with_deadline<R: Read>(
         set_timeout(reader, remaining).map_err(|_| Error::bad("read_failed"))?;
         match reader.read(buffer) {
             Ok(0) => return Err(Error::bad("incomplete_request")),
-            Ok(count) => return Ok(count),
+            Ok(count) if Instant::now() < until => return Ok(count),
+            // The final socket read can return bytes after its absolute deadline.
+            // Reject them here before a complete request can reach inference.
+            Ok(_) => return Err(Error::new(408, "intake_timeout")),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error)
                 if matches!(
@@ -1057,6 +1060,25 @@ mod pcm_tests {
             .err()
             .ok_or_else(|| io::Error::other("expected incomplete_request"))?;
         assert_eq!((eof_err.status, eof_err.code), (400, "incomplete_request"));
+
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let mut late_io = ScriptedIo {
+            read_result: Some(Ok(1)),
+            write_result: None,
+        };
+        let late_err = super::read_with_deadline(
+            &mut late_io,
+            &mut |_, remaining| {
+                std::thread::sleep(remaining);
+                Ok(())
+            },
+            &mut buf,
+            deadline,
+        )
+        .err()
+        .ok_or_else(|| io::Error::other("accepted bytes after the intake deadline"))?;
+        assert!(late_io.read_result.is_none());
+        assert_eq!((late_err.status, late_err.code), (408, "intake_timeout"));
 
         for kind in [io::ErrorKind::TimedOut, io::ErrorKind::WouldBlock] {
             let mut to_io = ScriptedIo {
