@@ -319,6 +319,20 @@ impl AsrLoraProjectionPatch {
         self.apply_with_buffers(input, output, &mut scratch.mid, &mut scratch.staged_row)
     }
 
+    pub(crate) fn apply_prevalidated_with_scratch(
+        &self,
+        input: &[f32],
+        output: &mut [f32],
+        scratch: &mut AsrLoraScratch,
+    ) -> io::Result<()> {
+        self.apply_prevalidated_with_buffers(
+            input,
+            output,
+            &mut scratch.mid,
+            &mut scratch.staged_row,
+        )
+    }
+
     fn apply_with_buffers(
         &self,
         input: &[f32],
@@ -326,7 +340,22 @@ impl AsrLoraProjectionPatch {
         mid_buf: &mut Vec<f32>,
         staged_row_buf: &mut Vec<f32>,
     ) -> io::Result<()> {
-        self.validate_shape(input.len(), output.len())?;
+        self.validate()?;
+        self.apply_prevalidated_with_buffers(input, output, mid_buf, staged_row_buf)
+    }
+
+    pub(crate) fn apply_prevalidated_with_buffers(
+        &self,
+        input: &[f32],
+        output: &mut [f32],
+        mid_buf: &mut Vec<f32>,
+        staged_row_buf: &mut Vec<f32>,
+    ) -> io::Result<()> {
+        if input.len() != self.in_dim || output.len() != self.out_dim {
+            return Err(invalid_input(
+                "LoRA patch dimensions do not match projection site.",
+            ));
+        }
         if self.scale == 0.0_f32 {
             return Ok(());
         }
@@ -531,7 +560,12 @@ impl AsrLoraAdapter {
             .chunks_exact(patch.in_dim)
             .zip(staged_rows.chunks_exact_mut(patch.out_dim))
         {
-            patch.apply_with_buffers(in_row, out_row, &mut scratch.mid, &mut scratch.staged_row)?;
+            patch.apply_prevalidated_with_buffers(
+                in_row,
+                out_row,
+                &mut scratch.mid,
+                &mut scratch.staged_row,
+            )?;
         }
         outputs.copy_from_slice(&scratch.staged_batch[..expected_out]);
         Ok(())

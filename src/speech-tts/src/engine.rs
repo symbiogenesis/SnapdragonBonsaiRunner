@@ -914,7 +914,22 @@ impl LoraProjectionPatch {
         output: &mut [f32],
         scratch: &mut LoraScratch,
     ) -> io::Result<()> {
-        self.validate_shape(input.len(), output.len())?;
+        self.validate()?;
+        self.apply_prevalidated_with_scratch(input, output, scratch)
+    }
+
+    pub(crate) fn apply_prevalidated_with_scratch(
+        &self,
+        input: &[f32],
+        output: &mut [f32],
+        scratch: &mut LoraScratch,
+    ) -> io::Result<()> {
+        if input.len() != self.in_dim || output.len() != self.out_dim {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid LoRA projection patch dimensions.",
+            ));
+        }
         if self.scale == 0.0_f32 {
             return Ok(());
         }
@@ -1670,7 +1685,7 @@ impl LinearProjection {
             for (proj, lora, out) in targets.iter_mut() {
                 if let Some(patch) = *lora {
                     for t in 0..seq_len {
-                        patch.apply_with_scratch(
+                        patch.apply_prevalidated_with_scratch(
                             &inputs[t * proj.in_dim..(t + 1) * proj.in_dim],
                             &mut out[t * proj.out_dim..(t + 1) * proj.out_dim],
                             &mut scratch,
@@ -1739,7 +1754,7 @@ impl LinearProjection {
             if let Some(patch) = lora {
                 let mut scratch = LoraScratch::default();
                 for t in 0..seq_len {
-                    patch.apply_with_scratch(
+                    patch.apply_prevalidated_with_scratch(
                         &inputs[t * self.in_dim..(t + 1) * self.in_dim],
                         &mut out[t * self.out_dim..(t + 1) * self.out_dim],
                         &mut scratch,

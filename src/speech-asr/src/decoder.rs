@@ -1073,11 +1073,36 @@ impl Block {
     }
 }
 
+struct LayerLoraSites {
+    q: String,
+    k: String,
+    v: String,
+    o: String,
+    gate: String,
+    up: String,
+    down: String,
+}
+
+impl LayerLoraSites {
+    fn new(layer_idx: usize) -> Self {
+        Self {
+            q: format!("dec.blocks.{layer_idx}.attn.q.weight"),
+            k: format!("dec.blocks.{layer_idx}.attn.k.weight"),
+            v: format!("dec.blocks.{layer_idx}.attn.v.weight"),
+            o: format!("dec.blocks.{layer_idx}.attn.o.weight"),
+            gate: format!("dec.blocks.{layer_idx}.ffn.gate.weight"),
+            up: format!("dec.blocks.{layer_idx}.ffn.up.weight"),
+            down: format!("dec.blocks.{layer_idx}.ffn.down.weight"),
+        }
+    }
+}
+
 /// Immutable admitted decoder weights, sharing the embedding and output head.
 pub struct Model {
     config: Config,
     embedding: Projection,
     blocks: Vec<Block>,
+    layer_lora_sites: Vec<LayerLoraSites>,
     output_norm: Vec<f32>,
     inv_freq: Vec<f32>,
     decode_threads: usize,
@@ -1182,10 +1207,12 @@ impl Model {
             *freq = c.rope_theta.powf(-scalar(2 * index) / scalar(c.head_dim));
         }
         finite(&inv_freq)?;
+        let layer_lora_sites = (0..blocks.len()).map(LayerLoraSites::new).collect();
         Ok(Self {
             config,
             embedding,
             blocks,
+            layer_lora_sites,
             output_norm,
             inv_freq,
             decode_threads: 1,
@@ -1824,9 +1851,6 @@ impl Session {
         adapter: Option<&AsrLoraAdapter>,
         cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
-        if let Some(lora) = adapter {
-            lora.validate()?;
-        }
         let model = &self.model;
         let c = model.config;
         check_cancellation(cancel)?;
@@ -1865,11 +1889,17 @@ impl Session {
             &mut rope_cos[..half_dim],
         );
 
-        for (layer_idx, (block, state)) in model.blocks.iter().zip(&self.layers).enumerate() {
+        for (layer_idx, ((block, sites), state)) in model
+            .blocks
+            .iter()
+            .zip(&model.layer_lora_sites)
+            .zip(&self.layers)
+            .enumerate()
+        {
             check_cancellation(cancel)?;
             forward_into(
-                layer_idx,
                 block,
+                sites,
                 state,
                 model,
                 self.position,
@@ -2265,7 +2295,7 @@ fn lm_head_argmax(
             model
                 .embedding
                 .multiply_into(norm, workers, argmax_logits, cancel)?;
-            patch.apply_with_scratch(norm, argmax_logits, lora_scratch)?;
+            patch.apply_prevalidated_with_scratch(norm, argmax_logits, lora_scratch)?;
             let best = packed::argmax_finite_f32(argmax_logits).ok_or_else(invalid)?;
             return u32::try_from(best).map_err(|_| invalid());
         }
@@ -2394,7 +2424,13 @@ fn prefill_rows_inner(
         &mut ws.rope_sin,
         &mut ws.rope_cos,
     );
-    for (layer_idx, (block, state)) in model.blocks.iter().zip(layers.iter_mut()).enumerate() {
+    for (layer_idx, ((block, sites), state)) in model
+        .blocks
+        .iter()
+        .zip(&model.layer_lora_sites)
+        .zip(layers.iter_mut())
+        .enumerate()
+    {
         check_cancellation(cancel)?;
         rms_batch(
             &ws.batch_a,
@@ -2419,21 +2455,21 @@ fn prefill_rows_inner(
         )?;
         if let Some(lora) = adapter {
             lora.apply_batch_with_scratch(
-                &format!("dec.blocks.{layer_idx}.attn.q.weight"),
+                &sites.q,
                 &ws.batch_norm,
                 &mut ws.batch_q,
                 total,
                 &mut ws.lora_scratch,
             )?;
             lora.apply_batch_with_scratch(
-                &format!("dec.blocks.{layer_idx}.attn.k.weight"),
+                &sites.k,
                 &ws.batch_norm,
                 &mut ws.batch_k,
                 total,
                 &mut ws.lora_scratch,
             )?;
             lora.apply_batch_with_scratch(
-                &format!("dec.blocks.{layer_idx}.attn.v.weight"),
+                &sites.v,
                 &ws.batch_norm,
                 &mut ws.batch_v,
                 total,
@@ -2502,7 +2538,7 @@ fn prefill_rows_inner(
             )?;
         if let Some(lora) = adapter {
             lora.apply_batch_with_scratch(
-                &format!("dec.blocks.{layer_idx}.attn.o.weight"),
+                &sites.o,
                 &ws.batch_attn,
                 &mut ws.batch_proj,
                 total,
@@ -2523,7 +2559,7 @@ fn prefill_rows_inner(
             ensure_len(&mut ws.single_up, c.intermediate)?;
             ensure_len(&mut ws.single_proj, hidden)?;
             ffn_single_row_into(
-                layer_idx,
+                sites,
                 block,
                 &mut ws.batch_a[last_offset..last_offset + hidden],
                 &mut ws.single_norm,
@@ -2560,14 +2596,14 @@ fn prefill_rows_inner(
             )?;
             if let Some(lora) = adapter {
                 lora.apply_batch_with_scratch(
-                    &format!("dec.blocks.{layer_idx}.ffn.gate.weight"),
+                    &sites.gate,
                     &ws.batch_norm,
                     &mut ws.batch_gate,
                     total,
                     &mut ws.lora_scratch,
                 )?;
                 lora.apply_batch_with_scratch(
-                    &format!("dec.blocks.{layer_idx}.ffn.up.weight"),
+                    &sites.up,
                     &ws.batch_norm,
                     &mut ws.batch_up,
                     total,
@@ -2601,7 +2637,7 @@ fn prefill_rows_inner(
                 )?;
             if let Some(lora) = adapter {
                 lora.apply_batch_with_scratch(
-                    &format!("dec.blocks.{layer_idx}.ffn.down.weight"),
+                    &sites.down,
                     &ws.batch_gate,
                     &mut ws.batch_proj,
                     total,
@@ -3177,7 +3213,7 @@ fn normalize_and_rope_batch(
     reason = "Shares single-row SwiGLU FFN across decode steps and prefill tails with caller scratch."
 )]
 fn ffn_single_row_into(
-    layer_idx: usize,
+    sites: &LayerLoraSites,
     block: &Block,
     row: &mut [f32],
     norm: &mut [f32],
@@ -3200,30 +3236,15 @@ fn ffn_single_row_into(
         cancel,
     )?;
     if let Some(lora) = adapter {
-        lora.apply_with_scratch(
-            &format!("dec.blocks.{layer_idx}.ffn.gate.weight"),
-            norm,
-            gate,
-            lora_scratch,
-        )?;
-        lora.apply_with_scratch(
-            &format!("dec.blocks.{layer_idx}.ffn.up.weight"),
-            norm,
-            up,
-            lora_scratch,
-        )?;
+        lora.apply_with_scratch(&sites.gate, norm, gate, lora_scratch)?;
+        lora.apply_with_scratch(&sites.up, norm, up, lora_scratch)?;
     }
     if !packed::swiglu_in_place(gate, up) {
         return Err(invalid());
     }
     block.down.multiply_into(gate, workers, proj, cancel)?;
     if let Some(lora) = adapter {
-        lora.apply_with_scratch(
-            &format!("dec.blocks.{layer_idx}.ffn.down.weight"),
-            gate,
-            proj,
-            lora_scratch,
-        )?;
+        lora.apply_with_scratch(&sites.down, gate, proj, lora_scratch)?;
     }
     for (out, &value) in row.iter_mut().zip(proj.iter()) {
         *out += value;
@@ -3236,8 +3257,8 @@ fn ffn_single_row_into(
     reason = "Single-position decoder step shares workspace and precomputed RoPE tables across layers."
 )]
 fn forward_into(
-    layer_idx: usize,
     block: &Block,
+    sites: &LayerLoraSites,
     state: &LayerState,
     model: &Model,
     position: usize,
@@ -3268,19 +3289,19 @@ fn forward_into(
     )?;
     if let Some(lora) = adapter {
         lora.apply_with_scratch(
-            &format!("dec.blocks.{layer_idx}.attn.q.weight"),
+            &sites.q,
             &ws.single_norm,
             &mut ws.single_q,
             &mut ws.lora_scratch,
         )?;
         lora.apply_with_scratch(
-            &format!("dec.blocks.{layer_idx}.attn.k.weight"),
+            &sites.k,
             &ws.single_norm,
             &mut ws.single_k,
             &mut ws.lora_scratch,
         )?;
         lora.apply_with_scratch(
-            &format!("dec.blocks.{layer_idx}.attn.v.weight"),
+            &sites.v,
             &ws.single_norm,
             &mut ws.single_v,
             &mut ws.lora_scratch,
@@ -3317,7 +3338,7 @@ fn forward_into(
         .multiply_into(&ws.single_attn, workers, &mut ws.single_proj, cancel)?;
     if let Some(lora) = adapter {
         lora.apply_with_scratch(
-            &format!("dec.blocks.{layer_idx}.attn.o.weight"),
+            &sites.o,
             &ws.single_attn,
             &mut ws.single_proj,
             &mut ws.lora_scratch,
@@ -3328,7 +3349,7 @@ fn forward_into(
     }
     finite(&ws.single_hidden)?;
     ffn_single_row_into(
-        layer_idx,
+        sites,
         block,
         &mut ws.single_hidden,
         &mut ws.single_norm,
