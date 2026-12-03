@@ -39,7 +39,7 @@ fn invalid() -> io::Error {
     )
 }
 
-fn cancelled(check: &mut impl FnMut() -> bool) -> io::Result<()> {
+fn cancelled(check: &mut (impl FnMut() -> bool + ?Sized)) -> io::Result<()> {
     if check() {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
@@ -831,7 +831,7 @@ fn normalize_apply_simd<S: Simd>(simd: S, values: &mut [f32], floor: f64) {
 }
 
 #[cfg(test)]
-fn normalize(values: &mut [f32], check: &mut impl FnMut() -> bool) -> io::Result<()> {
+fn normalize(values: &mut [f32], check: &mut (impl FnMut() -> bool + ?Sized)) -> io::Result<()> {
     let mut maximum = f64::NEG_INFINITY;
     for chunk in values.chunks(4096) {
         cancelled(check)?;

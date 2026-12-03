@@ -59,7 +59,7 @@ fn invalid() -> io::Error {
         "Invalid or incomplete Rust Qwen3-ASR recognition.",
     )
 }
-fn check_cancellation(cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
+fn check_cancellation(cancel: &mut (impl FnMut() -> bool + ?Sized)) -> io::Result<()> {
     if cancel() {
         Err(io::Error::from(io::ErrorKind::Interrupted))
     } else {
@@ -99,7 +99,10 @@ impl RustRecognizer {
     ///
     /// # Errors
     /// Returns [`Self::load`] errors or `Interrupted` on cancellation.
-    pub fn load_cancellable(path: &Path, cancel: &mut impl FnMut() -> bool) -> io::Result<Self> {
+    pub fn load_cancellable(
+        path: &Path,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
+    ) -> io::Result<Self> {
         Self::load_with_threads_cancellable(path, None, cancel)
     }
 
@@ -121,7 +124,7 @@ impl RustRecognizer {
     pub fn load_with_threads_cancellable(
         path: &Path,
         threads: Option<usize>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Self> {
         check_cancellation(cancel)?;
         if !path.is_absolute() {
@@ -212,7 +215,7 @@ impl RustRecognizer {
     pub fn transcribe_cancellable(
         &mut self,
         pcm: &[f32],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<String> {
         self.decoder.reset();
         let guard = ClearSession(&mut self.decoder);
@@ -252,8 +255,8 @@ impl RustRecognizer {
     pub fn transcribe_observed(
         &mut self,
         pcm: &[f32],
-        cancel: &mut impl FnMut() -> bool,
-        observe: &mut impl FnMut(Observation<'_>) -> io::Result<()>,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
+        observe: &mut (impl FnMut(Observation<'_>) -> io::Result<()> + ?Sized),
     ) -> io::Result<String> {
         self.decoder.reset();
         let guard = ClearSession(&mut self.decoder);
@@ -292,7 +295,7 @@ impl RustRecognizer {
         &mut self,
         pcm: &[f32],
         options: &TranscribeOptions<'_>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<String> {
         self.decoder.reset();
         let guard = ClearSession(&mut self.decoder);
@@ -342,7 +345,7 @@ impl RustRecognizer {
     /// Rejects cancellation or failure while prefilling the 9-token prompt prefix.
     pub fn begin_live_capture(
         &mut self,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<LiveCapture<'_>> {
         self.decoder.reset();
         let prefix = self.prompt_tokens.prefix_ids();
@@ -378,7 +381,7 @@ impl LiveCapture<'_> {
     pub fn push_pcm(
         &mut self,
         samples: &[f32],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<usize> {
         if self.failed {
             return Err(invalid());
@@ -440,7 +443,7 @@ impl LiveCapture<'_> {
     ///
     /// # Errors
     /// Rejects clips under `201` tail samples, decoding faults, repetition, or cancellation.
-    pub fn finish(self, cancel: &mut impl FnMut() -> bool) -> io::Result<String> {
+    pub fn finish(self, cancel: &mut (impl FnMut() -> bool + ?Sized)) -> io::Result<String> {
         if self.failed {
             return Err(invalid());
         }
@@ -507,8 +510,8 @@ fn decode_audio(
     context: usize,
     audio: &Encoded,
     logits: &mut Vec<f32>,
-    cancel: &mut impl FnMut() -> bool,
-    observe: &mut impl FnMut(Observation<'_>) -> io::Result<()>,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
+    observe: &mut (impl FnMut(Observation<'_>) -> io::Result<()> + ?Sized),
 ) -> io::Result<String> {
     let prompt = tokens.automatic_prompt(audio.rows(), context)?;
     let budget = decode_budget(audio.rows(), prompt.ids().len(), context)?;
@@ -528,7 +531,7 @@ fn finish_stop(
     generated: &[u32],
     stop: DecodeStop,
     trim_on_stop: bool,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<String> {
     let raw = tokenizer.decode(generated)?;
     let transcript = if trim_on_stop {
@@ -545,7 +548,7 @@ fn accept_token(
     generated: &mut Vec<u32>,
     token: u32,
     trim_on_stop: bool,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<StepAction> {
     if token == tokenizer.eos() {
         return finish_stop(
@@ -574,7 +577,7 @@ fn decode_greedy_argmax(
     mut token: u32,
     budget: usize,
     trim_on_stop: bool,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<String> {
     session.reserve_decode(budget)?;
     let mut generated = Vec::new();
@@ -605,8 +608,8 @@ fn decode_from_logits(
     logits: &mut Vec<f32>,
     budget: usize,
     trim_on_stop: bool,
-    cancel: &mut impl FnMut() -> bool,
-    observe: &mut impl FnMut(Observation<'_>) -> io::Result<()>,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
+    observe: &mut (impl FnMut(Observation<'_>) -> io::Result<()> + ?Sized),
 ) -> io::Result<String> {
     session.reserve_decode(budget)?;
     let mut generated = Vec::new();

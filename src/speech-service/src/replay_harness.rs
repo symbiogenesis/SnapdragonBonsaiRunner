@@ -224,7 +224,7 @@ impl ClockSpec<'_> {
 }
 
 /// Callbacks and report metadata supplied by each model-specific replay binary.
-pub struct ReplayRunConfig<'a> {
+pub struct ReplayRunConfig<'a, H, P, C> {
     /// JSON `provider` identifier (for example `"bonsai-asr-replay"`).
     pub provider: &'a str,
     /// Human-readable `powerScope` notice included in the JSON report.
@@ -232,11 +232,11 @@ pub struct ReplayRunConfig<'a> {
     /// Human-readable `cleanup` notice included in the JSON report.
     pub cleanup: &'a str,
     /// Computes a raw 32-byte SHA-256 digest over request bytes.
-    pub sha256: fn(&[u8]) -> io::Result<[u8; 32]>,
+    pub sha256: H,
     /// Queries an endpoint power snapshot JSON value.
-    pub power: fn() -> Value,
+    pub power: P,
     /// Compares `powerBefore` and `powerAfter` endpoint JSON values.
-    pub compare_power: fn(&Value, &Value) -> Value,
+    pub compare_power: C,
 }
 
 /// Returns the canonical `InvalidData` error for malformed replay requests.
@@ -416,10 +416,15 @@ pub fn power_snapshot(
 ///
 /// # Errors
 /// Returns an [`io::Error`] if writing the final JSON report to `stdout` fails.
-pub fn run_replay<R: DeserializeOwned>(
-    config: &ReplayRunConfig<'_>,
+pub fn run_replay<R: DeserializeOwned, H, P, C>(
+    config: &ReplayRunConfig<'_, H, P, C>,
     execute: impl FnOnce(&R, &mut Value) -> io::Result<()>,
-) -> io::Result<bool> {
+) -> io::Result<bool>
+where
+    H: Fn(&[u8]) -> io::Result<[u8; 32]>,
+    P: Fn() -> Value,
+    C: Fn(&Value, &Value) -> Value,
+{
     let mut report = json!({
         "schemaVersion": 1,
         "provider": config.provider,

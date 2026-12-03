@@ -212,7 +212,7 @@ fn flush_pcm_chunk<C, O, S>(
     sink: &mut S,
 ) -> io::Result<()>
 where
-    C: FnMut() -> io::Result<()>,
+    C: FnMut() -> io::Result<()> + ?Sized,
     O: FnMut(observation::Observation<'_>) -> io::Result<()> + ?Sized,
     S: FnMut(&[f32]) -> io::Result<()> + ?Sized,
 {
@@ -235,7 +235,7 @@ where
 fn talker_observer<'a, O>(
     observe: Option<&'a std::cell::RefCell<&mut O>>,
     phase: observation::Phase,
-) -> Option<impl FnMut(observation::TalkerObservation<'_>) -> io::Result<()> + 'a>
+) -> Option<impl FnMut(observation::TalkerObservation<'_>) -> io::Result<()>>
 where
     O: FnMut(observation::Observation<'_>) -> io::Result<()> + ?Sized,
 {
@@ -498,7 +498,7 @@ impl Synthesizer {
     fn load_talker_from_base_weights(
         weights: &weights::Weights,
         threads: usize,
-        cancel: &mut impl FnMut() -> io::Result<()>,
+        cancel: &mut (impl FnMut() -> io::Result<()> + ?Sized),
     ) -> io::Result<rust_talker::Talker> {
         cancel().map_err(|error| SynthesisStage::BaseTokenizer.failure(error))?;
         let tokenizer = tokenizer::Tokenizer::from_weights(weights)
@@ -515,7 +515,7 @@ impl Synthesizer {
         observe: Option<&std::cell::RefCell<&mut O>>,
     ) -> io::Result<(&mut Voice, &mut rust_codec::Codec)>
     where
-        C: FnMut() -> io::Result<()>,
+        C: FnMut() -> io::Result<()> + ?Sized,
         O: FnMut(observation::Observation<'_>) -> io::Result<()> + ?Sized,
     {
         let Self {
@@ -653,7 +653,7 @@ impl Synthesizer {
         &mut self,
         text: &str,
         voice: &str,
-        cancel: &mut (impl FnMut() -> io::Result<()> + Send + ?Sized),
+        cancel: &mut (impl FnMut() -> io::Result<()> + ?Sized),
     ) -> io::Result<Waveform> {
         let mut samples = Vec::new();
         self.synthesize_stream_cancellable(
@@ -684,7 +684,7 @@ impl Synthesizer {
         &mut self,
         text: &str,
         voice: &str,
-        sink: &mut (impl FnMut(&[f32]) -> io::Result<()> + Send + ?Sized),
+        sink: &mut (impl FnMut(&[f32]) -> io::Result<()> + ?Sized),
     ) -> io::Result<()> {
         self.synthesize_stream_cancellable(text, voice, sink, &mut || Ok(()))
     }
@@ -701,8 +701,8 @@ impl Synthesizer {
         &mut self,
         text: &str,
         voice: &str,
-        sink: &mut (impl FnMut(&[f32]) -> io::Result<()> + Send + ?Sized),
-        cancel: &mut (impl FnMut() -> io::Result<()> + Send + ?Sized),
+        sink: &mut (impl FnMut(&[f32]) -> io::Result<()> + ?Sized),
+        cancel: &mut (impl FnMut() -> io::Result<()> + ?Sized),
     ) -> io::Result<()> {
         self.synthesize_stream_inner(
             text,
@@ -731,7 +731,7 @@ impl Synthesizer {
         &mut self,
         text: &str,
         voice: &str,
-        sink: &mut (impl FnMut(&[f32]) -> io::Result<()> + Send + ?Sized),
+        sink: &mut (impl FnMut(&[f32]) -> io::Result<()> + ?Sized),
         observe: &mut (impl FnMut(observation::Observation<'_>) -> io::Result<()> + ?Sized),
     ) -> io::Result<()> {
         self.synthesize_stream_observed_cancellable(text, voice, sink, &mut || Ok(()), observe)
@@ -747,8 +747,8 @@ impl Synthesizer {
         &mut self,
         text: &str,
         voice: &str,
-        sink: &mut (impl FnMut(&[f32]) -> io::Result<()> + Send + ?Sized),
-        cancel: &mut (impl FnMut() -> io::Result<()> + Send + ?Sized),
+        sink: &mut (impl FnMut(&[f32]) -> io::Result<()> + ?Sized),
+        cancel: &mut (impl FnMut() -> io::Result<()> + ?Sized),
         observe: &mut (impl FnMut(observation::Observation<'_>) -> io::Result<()> + ?Sized),
     ) -> io::Result<()> {
         self.synthesize_stream_inner(text, voice, sink, cancel, Some(observe))
@@ -758,8 +758,8 @@ impl Synthesizer {
         &mut self,
         text: &str,
         voice: &str,
-        sink: &mut (impl FnMut(&[f32]) -> io::Result<()> + Send + ?Sized),
-        cancel: &mut (impl FnMut() -> io::Result<()> + Send + ?Sized),
+        sink: &mut (impl FnMut(&[f32]) -> io::Result<()> + ?Sized),
+        cancel: &mut (impl FnMut() -> io::Result<()> + ?Sized),
         observe: Option<&mut (impl FnMut(observation::Observation<'_>) -> io::Result<()> + ?Sized)>,
     ) -> io::Result<()> {
         let text = bounded_input(text, MAX_TEXT)?;

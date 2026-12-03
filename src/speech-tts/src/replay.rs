@@ -160,7 +160,7 @@ fn invalid() -> io::Error {
     )
 }
 
-fn check_cancellation(cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
+fn check_cancellation(cancel: &mut (impl FnMut() -> bool + ?Sized)) -> io::Result<()> {
     if cancel() {
         return Err(io::ErrorKind::Interrupted.into());
     }
@@ -242,7 +242,7 @@ trait WireSink {
     fn reference_codes(
         &mut self,
         frames: &[[i32; TOTAL_CODE_GROUPS]],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         self.bytes(&[9])?;
         self.number(frames.len())?;
@@ -257,7 +257,7 @@ trait WireSink {
         &mut self,
         values: &[f32],
         tolerance: Tolerance,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         self.number(values.len())?;
         for chunk in values.chunks(4096) {
@@ -273,7 +273,7 @@ trait WireSink {
         &mut self,
         values: &[u16],
         tolerance: Tolerance,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         self.number(values.len())?;
         let mut widened = [0.0_f32; 256];
@@ -353,7 +353,7 @@ impl<R: Read> Replay<R> {
         synthesizer: &mut Synthesizer,
         text: &str,
         voice: &str,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         let _ = crate::bounded_input(text, crate::MAX_TEXT)?;
         let profile = crate::bounded_input(voice, crate::MAX_VOICE)?;
@@ -383,7 +383,11 @@ impl<R: Read> Replay<R> {
         Ok(())
     }
 
-    fn rows(&mut self, actual: &[Vec<f32>], cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
+    fn rows(
+        &mut self,
+        actual: &[Vec<f32>],
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
+    ) -> io::Result<()> {
         self.number(actual.len())?;
         for row in actual {
             check_cancellation(cancel)?;
@@ -395,7 +399,7 @@ impl<R: Read> Replay<R> {
     fn cache(
         &mut self,
         actual: &[LayerKvCache],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         self.number(actual.len())?;
         for (index, layer) in actual.iter().enumerate() {
@@ -411,7 +415,7 @@ impl<R: Read> Replay<R> {
     fn observe(
         &mut self,
         event: Observation<'_>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         if self.failed || self.complete {
             return Err(invalid());
@@ -428,7 +432,7 @@ impl<R: Read> Replay<R> {
     fn event(
         &mut self,
         event: Observation<'_>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         match event {
             Observation::Talker { phase, observation } => {
@@ -471,7 +475,7 @@ impl<R: Read> Replay<R> {
         &mut self,
         phase: Phase,
         event: TalkerObservation<'_>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         match event {
             TalkerObservation::Prompt {
@@ -519,7 +523,7 @@ impl<R: Read> Replay<R> {
         phase: Phase,
         frame: usize,
         event: PredictorObservation<'_>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         match event {
             PredictorObservation::Prefill { cache } => {

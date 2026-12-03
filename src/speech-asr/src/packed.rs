@@ -248,7 +248,7 @@ impl PreparedBatch {
         batch: usize,
         input: usize,
         workers: usize,
-        fill_panels16: &(impl Fn(usize, &mut [[f32; 16]]) + Sync),
+        fill_panels16: &(impl Fn(usize, &mut [[f32; 16]]) + Sync + ?Sized),
     ) {
         self.prepare_meta(batch, input);
         if self.num_panels16 == 0 || self.input == 0 {
@@ -2495,7 +2495,7 @@ fn quantize_batch_activations_flags(
     clippy::too_many_arguments,
     reason = "Shared panel-8 activation packing helper for both Q8_0 and Q8_K batch GEMM paths."
 )]
-fn pack_act_panels8<B: Sync, P: Default + Clone + Send>(
+fn pack_act_panels8<B: Sync, P: Default + Send>(
     acts: &[B],
     blocks: usize,
     batch: usize,
@@ -2511,7 +2511,7 @@ fn pack_act_panels8<B: Sync, P: Default + Clone + Send>(
         return 0;
     }
     let needed = panel_count * blocks;
-    panels_buf.resize(needed, P::default());
+    panels_buf.resize_with(needed, P::default);
     let panels = &mut panels_buf[..needed];
     let active_workers = workers
         .clamp(1, crate::threads::MAX_WORKERS)
@@ -3403,9 +3403,9 @@ fn write_8row_tail_tokens<A>(
     band: &mut RowMajorBand<'_>,
     local_col: usize,
     b_slice: Option<&[f32]>,
-    gemm8x4: &impl Fn([&[u8]; 8], [&[A]; 4]) -> [[f32; 4]; 8],
-    gemm8x2: &impl Fn([&[u8]; 8], [&[A]; 2]) -> [[f32; 2]; 8],
-    dot8: &impl Fn([&[u8]; 8], &[A]) -> [f32; 8],
+    gemm8x4: &(impl Fn([&[u8]; 8], [&[A]; 4]) -> [[f32; 4]; 8] + ?Sized),
+    gemm8x2: &(impl Fn([&[u8]; 8], [&[A]; 2]) -> [[f32; 2]; 8] + ?Sized),
+    dot8: &(impl Fn([&[u8]; 8], &[A]) -> [f32; 8] + ?Sized),
 ) -> bool {
     let mut all_finite = true;
     if t + 4 <= batch {
@@ -3587,9 +3587,9 @@ fn write_repacked_tail_tokens<A>(
     lane: usize,
     take: usize,
     b_slice: Option<&[f32]>,
-    gemm_8x4: &impl Fn(&[u8], [&[A]; 4]) -> [[f32; 4]; 8],
-    gemm_8x2: &impl Fn(&[u8], [&[A]; 2]) -> [[f32; 2]; 8],
-    dot_strip: &impl Fn(&[u8], &[A]) -> [f32; 8],
+    gemm_8x4: &(impl Fn(&[u8], [&[A]; 4]) -> [[f32; 4]; 8] + ?Sized),
+    gemm_8x2: &(impl Fn(&[u8], [&[A]; 2]) -> [[f32; 2]; 8] + ?Sized),
+    dot_strip: &(impl Fn(&[u8], &[A]) -> [f32; 8] + ?Sized),
 ) -> bool {
     let mut all_finite = true;
     if t + 4 <= batch {
@@ -4628,7 +4628,7 @@ fn ensure_finite_simd<S: Simd>(simd: S, values: &[f32]) -> bool {
 /// Verify every slice element is finite, mapping failures with `invalid`.
 pub(super) fn ensure_finite(
     values: &[f32],
-    invalid: fn() -> std::io::Error,
+    invalid: impl Fn() -> std::io::Error,
 ) -> std::io::Result<()> {
     let level = simd_level();
     if dispatch!(level, simd => ensure_finite_simd(simd, values)) {
@@ -4666,7 +4666,7 @@ pub(super) fn add_residual_batch(
     add: &[f32],
     workers: usize,
     width: usize,
-    invalid: fn() -> std::io::Error,
+    invalid: impl Fn() -> std::io::Error + Sync,
 ) -> std::io::Result<()> {
     if add.len() < dst.len() {
         return Err(invalid());
@@ -4689,26 +4689,28 @@ trait KvSource: Copy {
         head_dim: usize,
         q_len: usize,
         out_len: usize,
-        invalid: fn() -> std::io::Error,
+        invalid: &(impl Fn() -> std::io::Error + ?Sized),
     ) -> std::io::Result<()>;
-    fn with_quad_rows(
+    fn quad_rows<'a>(
         self,
         base_row: usize,
         row_width: usize,
         offset: usize,
         head_dim: usize,
-        buf: &mut Self::Scratch,
-        f: impl FnOnce([&[f32]; 4]),
-    );
-    fn with_row(
+        buf: &'a mut Self::Scratch,
+    ) -> [&'a [f32]; 4]
+    where
+        Self: 'a;
+    fn row<'a>(
         self,
         row: usize,
         row_width: usize,
         offset: usize,
         head_dim: usize,
-        buf: &mut Self::Scratch,
-        f: impl FnOnce(&[f32]),
-    );
+        buf: &'a mut Self::Scratch,
+    ) -> &'a [f32]
+    where
+        Self: 'a;
 }
 
 impl KvSource for &[f32] {
@@ -4720,38 +4722,42 @@ impl KvSource for &[f32] {
         _head_dim: usize,
         _q_len: usize,
         _out_len: usize,
-        _invalid: fn() -> std::io::Error,
+        _invalid: &(impl Fn() -> std::io::Error + ?Sized),
     ) -> std::io::Result<()> {
         Ok(())
     }
 
-    fn with_quad_rows(
+    fn quad_rows<'a>(
         self,
         base_row: usize,
         row_width: usize,
         offset: usize,
         head_dim: usize,
-        (): &mut Self::Scratch,
-        f: impl FnOnce([&[f32]; 4]),
-    ) {
+        (): &'a mut Self::Scratch,
+    ) -> [&'a [f32]; 4]
+    where
+        Self: 'a,
+    {
         let row = |r: usize| {
             let start = (base_row + r) * row_width + offset;
             &self[start..start + head_dim]
         };
-        f([row(0), row(1), row(2), row(3)]);
+        [row(0), row(1), row(2), row(3)]
     }
 
-    fn with_row(
+    fn row<'a>(
         self,
         row: usize,
         row_width: usize,
         offset: usize,
         head_dim: usize,
-        (): &mut Self::Scratch,
-        f: impl FnOnce(&[f32]),
-    ) {
+        (): &'a mut Self::Scratch,
+    ) -> &'a [f32]
+    where
+        Self: 'a,
+    {
         let start = row * row_width + offset;
-        f(&self[start..start + head_dim]);
+        &self[start..start + head_dim]
     }
 }
 
@@ -4766,7 +4772,7 @@ impl KvSource for &[u16] {
         head_dim: usize,
         q_len: usize,
         out_len: usize,
-        invalid: fn() -> std::io::Error,
+        invalid: &(impl Fn() -> std::io::Error + ?Sized),
     ) -> std::io::Result<()> {
         if head_dim > 256 || q_len != head_dim || out_len != head_dim {
             return Err(invalid());
@@ -4774,39 +4780,44 @@ impl KvSource for &[u16] {
         Ok(())
     }
 
-    fn with_quad_rows(
+    fn quad_rows<'a>(
         self,
         base_row: usize,
         row_width: usize,
         offset: usize,
         head_dim: usize,
-        buf: &mut Self::Scratch,
-        f: impl FnOnce([&[f32]; 4]),
-    ) {
+        buf: &'a mut Self::Scratch,
+    ) -> [&'a [f32]; 4]
+    where
+        Self: 'a,
+    {
         for (row_off, dst) in buf.iter_mut().enumerate() {
             let start = (base_row + row_off) * row_width + offset;
             widen_f16_slice(&self[start..start + head_dim], &mut dst[..head_dim]);
         }
-        f([
-            &buf[0][..head_dim],
-            &buf[1][..head_dim],
-            &buf[2][..head_dim],
-            &buf[3][..head_dim],
-        ]);
+        let [b0, b1, b2, b3] = buf;
+        [
+            &b0[..head_dim],
+            &b1[..head_dim],
+            &b2[..head_dim],
+            &b3[..head_dim],
+        ]
     }
 
-    fn with_row(
+    fn row<'a>(
         self,
         row: usize,
         row_width: usize,
         offset: usize,
         head_dim: usize,
-        buf: &mut Self::Scratch,
-        f: impl FnOnce(&[f32]),
-    ) {
+        buf: &'a mut Self::Scratch,
+    ) -> &'a [f32]
+    where
+        Self: 'a,
+    {
         let start = row * row_width + offset;
         widen_f16_slice(&self[start..start + head_dim], &mut buf[0][..head_dim]);
-        f(&buf[0][..head_dim]);
+        &buf[0][..head_dim]
     }
 }
 
@@ -4924,7 +4935,7 @@ fn softmax_scores_simd<S: Simd>(
     simd: S,
     scores: &mut [f32],
     max: f32,
-    invalid: fn() -> std::io::Error,
+    invalid: &(impl Fn() -> std::io::Error + ?Sized),
 ) -> std::io::Result<()> {
     let max_v = f32x4::splat(simd, max);
     let mut sum_v = f32x4::splat(simd, 0.0_f32);
@@ -4959,12 +4970,12 @@ fn softmax_scores_simd<S: Simd>(
 #[cfg(test)]
 pub(super) fn softmax_scores_test_ref(
     scores: &mut [f32],
-    invalid: fn() -> std::io::Error,
+    invalid: impl Fn() -> std::io::Error,
 ) -> std::io::Result<()> {
     let level = simd_level();
     dispatch!(level, simd => {
         let max = max_finite_simd(simd, scores);
-        softmax_scores_simd(simd, scores, max, invalid)
+        softmax_scores_simd(simd, scores, max, &invalid)
     })
 }
 
@@ -4986,16 +4997,15 @@ fn attend_head_impl_simd<S: Simd, T: KvSource>(
     current_kv: Option<(&[f32], &[f32])>,
     scores: &mut [f32],
     out_head: &mut [f32],
-    invalid: fn() -> std::io::Error,
+    invalid: &(impl Fn() -> std::io::Error + ?Sized),
 ) -> std::io::Result<()> {
     T::validate(head_dim, q_head.len(), out_head.len(), invalid)?;
     let mut buf = T::new_scratch();
     let full_quads = history_rows / 4;
     for quad in 0..full_quads {
         let r = quad * 4;
-        keys.with_quad_rows(r, row_width, offset, head_dim, &mut buf, |k_refs| {
-            scores[r..r + 4].copy_from_slice(&dot_4keys_seq_simd(simd, q_head, k_refs, divisor));
-        });
+        let k_refs = keys.quad_rows(r, row_width, offset, head_dim, &mut buf);
+        scores[r..r + 4].copy_from_slice(&dot_4keys_seq_simd(simd, q_head, k_refs, divisor));
     }
     for (row, score) in scores
         .iter_mut()
@@ -5003,9 +5013,8 @@ fn attend_head_impl_simd<S: Simd, T: KvSource>(
         .take(history_rows)
         .skip(full_quads * 4)
     {
-        keys.with_row(row, row_width, offset, head_dim, &mut buf, |k| {
-            *score = dot_row_simd(simd, q_head, k, divisor);
-        });
+        let k = keys.row(row, row_width, offset, head_dim, &mut buf);
+        *score = dot_row_simd(simd, q_head, k, divisor);
     }
     if let Some((k, _)) = current_kv {
         scores[history_rows] = dot_row_simd(simd, q_head, k, divisor);
@@ -5019,9 +5028,8 @@ fn attend_head_impl_simd<S: Simd, T: KvSource>(
     for quad in 0..full_quads {
         let r = quad * 4;
         let weights = [scores[r], scores[r + 1], scores[r + 2], scores[r + 3]];
-        values.with_quad_rows(r, row_width, offset, head_dim, &mut buf, |v_refs| {
-            weighted_value_accum_4_simd(simd, out_head, v_refs, weights);
-        });
+        let v_refs = values.quad_rows(r, row_width, offset, head_dim, &mut buf);
+        weighted_value_accum_4_simd(simd, out_head, v_refs, weights);
     }
     for (row, &weight) in scores
         .iter()
@@ -5029,9 +5037,8 @@ fn attend_head_impl_simd<S: Simd, T: KvSource>(
         .take(history_rows)
         .skip(full_quads * 4)
     {
-        values.with_row(row, row_width, offset, head_dim, &mut buf, |v| {
-            weighted_value_accum_simd(simd, out_head, v, weight);
-        });
+        let v = values.row(row, row_width, offset, head_dim, &mut buf);
+        weighted_value_accum_simd(simd, out_head, v, weight);
     }
     if let Some((_, v)) = current_kv {
         weighted_value_accum_simd(simd, out_head, v, scores[history_rows]);
@@ -5055,7 +5062,7 @@ fn attend_head_impl<T: KvSource>(
     current_kv: Option<(&[f32], &[f32])>,
     scores: &mut [f32],
     out_head: &mut [f32],
-    invalid: fn() -> std::io::Error,
+    invalid: &(impl Fn() -> std::io::Error + ?Sized),
 ) -> std::io::Result<()> {
     let level = simd_level();
     dispatch!(
@@ -5098,7 +5105,7 @@ pub(super) fn attend_head(
     current_kv: Option<(&[f32], &[f32])>,
     scores: &mut [f32],
     out_head: &mut [f32],
-    invalid: fn() -> std::io::Error,
+    invalid: impl Fn() -> std::io::Error,
 ) -> std::io::Result<()> {
     attend_head_impl(
         q_head,
@@ -5112,7 +5119,7 @@ pub(super) fn attend_head(
         current_kv,
         scores,
         out_head,
-        invalid,
+        &invalid,
     )
 }
 
@@ -5154,7 +5161,7 @@ pub(super) fn attend_head_f16(
     current_kv: Option<(&[f32], &[f32])>,
     scores: &mut [f32],
     out_head: &mut [f32],
-    invalid: fn() -> std::io::Error,
+    invalid: impl Fn() -> std::io::Error,
 ) -> std::io::Result<()> {
     attend_head_impl(
         q_head,
@@ -5168,7 +5175,7 @@ pub(super) fn attend_head_f16(
         current_kv,
         scores,
         out_head,
-        invalid,
+        &invalid,
     )
 }
 
@@ -5293,7 +5300,7 @@ fn attend_q_tile_head_simd<S: Simd, const N: usize>(
     divisor: f32,
     scores: &mut [f32],
     mut out_tile: [&mut [f32]; N],
-    invalid: fn() -> std::io::Error,
+    invalid: &(impl Fn() -> std::io::Error + ?Sized),
 ) -> std::io::Result<()> {
     let full_quads = win_len / 4;
     for quad in 0..full_quads {
@@ -5375,7 +5382,7 @@ fn attend_q_rows_bidirectional_inner_f32(
     head_major_kv: bool,
     scores: &mut [f32],
     out_rows: &mut [f32],
-    invalid: fn() -> std::io::Error,
+    invalid: &(impl Fn() -> std::io::Error + ?Sized),
 ) -> std::io::Result<()> {
     let tile_rows = q_rows.len() / hidden;
     if !(1..=4).contains(&tile_rows)
@@ -5517,11 +5524,11 @@ pub(super) fn attend_q_rows_bidirectional_f32(
     divisor: f32,
     scores: &mut [f32],
     out_rows: &mut [f32],
-    invalid: fn() -> std::io::Error,
+    invalid: impl Fn() -> std::io::Error,
 ) -> std::io::Result<()> {
     attend_q_rows_bidirectional_inner_f32(
         q_rows, keys, values, win_len, hidden, heads, head_dim, divisor, false, scores, out_rows,
-        invalid,
+        &invalid,
     )
 }
 
@@ -5540,11 +5547,11 @@ pub(super) fn attend_q_rows_bidirectional_head_major_f32(
     divisor: f32,
     scores: &mut [f32],
     out_rows: &mut [f32],
-    invalid: fn() -> std::io::Error,
+    invalid: impl Fn() -> std::io::Error,
 ) -> std::io::Result<()> {
     attend_q_rows_bidirectional_inner_f32(
         q_rows, keys_hm, values_hm, win_len, hidden, heads, head_dim, divisor, true, scores,
-        out_rows, invalid,
+        out_rows, &invalid,
     )
 }
 
@@ -5691,7 +5698,7 @@ fn attend_kv_group_impl<T: KvSource>(
     current_kv: Option<(&[f32], &[f32])>,
     scores: &mut [f32],
     out_group: &mut [f32],
-    invalid: fn() -> std::io::Error,
+    invalid: &(impl Fn() -> std::io::Error + ?Sized),
 ) -> std::io::Result<()> {
     let total_rows = history_rows
         .checked_add(usize::from(current_kv.is_some()))
@@ -5730,27 +5737,25 @@ fn attend_kv_group_impl<T: KvSource>(
     dispatch!(level, simd => {
         for quad in 0..full_quads {
             let r = quad * 4;
-            keys.with_quad_rows(r, row_width, offset, head_dim, &mut buf, |k_refs| {
-                dot_4keys_group_simd(
-                    simd,
-                    q_group,
-                    k_refs,
-                    head_dim,
-                    gqa_group,
-                    total_rows,
-                    r,
-                    divisor,
-                    scores,
-                );
-            });
+            let k_refs = keys.quad_rows(r, row_width, offset, head_dim, &mut buf);
+            dot_4keys_group_simd(
+                simd,
+                q_group,
+                k_refs,
+                head_dim,
+                gqa_group,
+                total_rows,
+                r,
+                divisor,
+                scores,
+            );
         }
         for row in (full_quads * 4)..history_rows {
-            keys.with_row(row, row_width, offset, head_dim, &mut buf, |k| {
-                for g in 0..gqa_group {
-                    let q_head = &q_group[g * head_dim..(g + 1) * head_dim];
-                    scores[g * total_rows + row] = dot_row_simd(simd, q_head, k, divisor);
-                }
-            });
+            let k = keys.row(row, row_width, offset, head_dim, &mut buf);
+            for g in 0..gqa_group {
+                let q_head = &q_group[g * head_dim..(g + 1) * head_dim];
+                scores[g * total_rows + row] = dot_row_simd(simd, q_head, k, divisor);
+            }
         }
         if let Some((k, _)) = current_kv {
             for g in 0..gqa_group {
@@ -5771,27 +5776,25 @@ fn attend_kv_group_impl<T: KvSource>(
         out_group.fill(0.0);
         for quad in 0..full_quads {
             let r = quad * 4;
-            values.with_quad_rows(r, row_width, offset, head_dim, &mut buf, |v_refs| {
-                weighted_value_accum_4_group_simd(
-                    simd,
-                    out_group,
-                    v_refs,
-                    scores,
-                    head_dim,
-                    gqa_group,
-                    total_rows,
-                    r,
-                );
-            });
+            let v_refs = values.quad_rows(r, row_width, offset, head_dim, &mut buf);
+            weighted_value_accum_4_group_simd(
+                simd,
+                out_group,
+                v_refs,
+                scores,
+                head_dim,
+                gqa_group,
+                total_rows,
+                r,
+            );
         }
         for row in (full_quads * 4)..history_rows {
-            values.with_row(row, row_width, offset, head_dim, &mut buf, |v| {
-                for g in 0..gqa_group {
-                    let w = scores[g * total_rows + row];
-                    let out_head = &mut out_group[g * head_dim..(g + 1) * head_dim];
-                    weighted_value_accum_simd(simd, out_head, v, w);
-                }
-            });
+            let v = values.row(row, row_width, offset, head_dim, &mut buf);
+            for g in 0..gqa_group {
+                let w = scores[g * total_rows + row];
+                let out_head = &mut out_group[g * head_dim..(g + 1) * head_dim];
+                weighted_value_accum_simd(simd, out_head, v, w);
+            }
         }
         if let Some((_, v)) = current_kv {
             for g in 0..gqa_group {
@@ -5823,7 +5826,7 @@ pub(super) fn attend_kv_group_f32(
     current_kv: Option<(&[f32], &[f32])>,
     scores: &mut [f32],
     out_group: &mut [f32],
-    invalid: fn() -> std::io::Error,
+    invalid: impl Fn() -> std::io::Error,
 ) -> std::io::Result<()> {
     attend_kv_group_impl(
         q_group,
@@ -5838,7 +5841,7 @@ pub(super) fn attend_kv_group_f32(
         current_kv,
         scores,
         out_group,
-        invalid,
+        &invalid,
     )
 }
 
@@ -5861,14 +5864,14 @@ pub(super) fn attend_kv_group_f16(
     current_kv: Option<(&[f32], &[f32])>,
     scores: &mut [f32],
     out_group: &mut [f32],
-    invalid: fn() -> std::io::Error,
+    invalid: impl Fn() -> std::io::Error,
 ) -> std::io::Result<()> {
     if gqa_group >= 2 && gqa_group.is_multiple_of(2) {
         let total_rows = history_rows
             .checked_add(usize::from(current_kv.is_some()))
-            .ok_or_else(invalid)?;
-        let group_elems = gqa_group.checked_mul(head_dim).ok_or_else(invalid)?;
-        let scores_elems = gqa_group.checked_mul(total_rows).ok_or_else(invalid)?;
+            .ok_or_else(&invalid)?;
+        let group_elems = gqa_group.checked_mul(head_dim).ok_or_else(&invalid)?;
+        let scores_elems = gqa_group.checked_mul(total_rows).ok_or_else(&invalid)?;
         if head_dim == 0
             || head_dim > 256
             || q_group.len() != group_elems
@@ -5918,7 +5921,7 @@ pub(super) fn attend_kv_group_f16(
             for g in 0..gqa_group {
                 let head_scores = &mut scores[g * total_rows..(g + 1) * total_rows];
                 let max = max_finite_simd(simd, head_scores);
-                softmax_scores_simd(simd, head_scores, max, invalid)?;
+                softmax_scores_simd(simd, head_scores, max, &invalid)?;
             }
             out_group.fill(0.0);
             if history_rows > 0 {
@@ -5966,7 +5969,7 @@ pub(super) fn attend_kv_group_f16(
             current_kv,
             scores,
             out_group,
-            invalid,
+            &invalid,
         )
     }
 }
@@ -5991,7 +5994,7 @@ fn attend_kv_group_2pos_f32_simd<S: Simd>(
     scores_b: &mut [f32],
     out_group_a: &mut [f32],
     out_group_b: &mut [f32],
-    invalid: fn() -> std::io::Error,
+    invalid: &(impl Fn() -> std::io::Error + ?Sized),
 ) -> std::io::Result<()> {
     let shared_quads = len_a / 4;
     for quad in 0..shared_quads {
@@ -6120,12 +6123,12 @@ pub(super) fn attend_kv_group_2pos_f32(
     scores_b: &mut [f32],
     out_group_a: &mut [f32],
     out_group_b: &mut [f32],
-    invalid: fn() -> std::io::Error,
+    invalid: impl Fn() -> std::io::Error,
 ) -> std::io::Result<()> {
-    let group_elems = gqa_group.checked_mul(head_dim).ok_or_else(invalid)?;
-    let sa_elems = gqa_group.checked_mul(len_a).ok_or_else(invalid)?;
-    let sb_elems = gqa_group.checked_mul(len_b).ok_or_else(invalid)?;
-    let kv_elems = len_b.checked_mul(head_dim).ok_or_else(invalid)?;
+    let group_elems = gqa_group.checked_mul(head_dim).ok_or_else(&invalid)?;
+    let sa_elems = gqa_group.checked_mul(len_a).ok_or_else(&invalid)?;
+    let sb_elems = gqa_group.checked_mul(len_b).ok_or_else(&invalid)?;
+    let kv_elems = len_b.checked_mul(head_dim).ok_or_else(&invalid)?;
     if gqa_group == 0
         || head_dim == 0
         || len_a == 0
@@ -6159,7 +6162,7 @@ pub(super) fn attend_kv_group_2pos_f32(
             scores_b,
             out_group_a,
             out_group_b,
-            invalid,
+            &invalid,
         )
     )
 }
@@ -6257,7 +6260,7 @@ impl ArgmaxSlot {
 fn eval_argmax_range(
     start_row: usize,
     end_row: usize,
-    eval_chunk: &impl Fn(usize, &mut [f32]),
+    eval_chunk: &(impl Fn(usize, &mut [f32]) + ?Sized),
 ) -> ArgmaxSlot {
     const CHUNK_ROWS: usize = 512;
     let mut slot = ArgmaxSlot::EMPTY;
@@ -6280,7 +6283,7 @@ fn reduce_argmax_parallel(
     output: usize,
     row_align: usize,
     workers: usize,
-    eval_chunk: &(impl Fn(usize, &mut [f32]) + Sync),
+    eval_chunk: &(impl Fn(usize, &mut [f32]) + Sync + ?Sized),
 ) -> Option<usize> {
     if output == 0 {
         return None;

@@ -33,7 +33,7 @@ fn invalid() -> io::Error {
     )
 }
 
-fn check_cancellation(cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
+fn check_cancellation(cancel: &mut (impl FnMut() -> bool + ?Sized)) -> io::Result<()> {
     if cancel() {
         Err(io::Error::new(
             io::ErrorKind::Interrupted,
@@ -230,8 +230,8 @@ impl Projection {
         output: usize,
         data: WeightBytes,
         block_elems: usize,
-        check: fn(&[u8; BLOCK_BYTES]) -> bool,
-        wrap: fn(WeightBytes) -> Storage,
+        check: impl Fn(&[u8; BLOCK_BYTES]) -> bool + Sync,
+        wrap: impl FnOnce(WeightBytes) -> Storage,
     ) -> io::Result<Self> {
         let count = extent(input, output)?;
         let bytes = data.as_slice();
@@ -568,7 +568,7 @@ impl Projection {
         input: &[f32],
         workers: usize,
         out: &mut [f32],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         if input.len() != self.input || out.len() != self.output {
             return Err(invalid());
@@ -592,7 +592,7 @@ impl Projection {
         &self,
         input: &[f32],
         workers: usize,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<u32> {
         if input.len() != self.input || self.output == 0 {
             return Err(invalid());
@@ -616,7 +616,7 @@ impl Projection {
         &self,
         input: &[f32],
         workers: usize,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Vec<f32>> {
         let mut output = zeros(self.output)?;
         self.multiply_into(input, workers, &mut output, cancel)?;
@@ -637,7 +637,7 @@ impl Projection {
         workers: usize,
         scratch: &mut Vec<f32>,
         out: &mut [f32],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         self.multiply_batch_prepared_biased_checked_into(
             prepared, raw_input, bias, false, workers, scratch, out, cancel,
@@ -657,7 +657,7 @@ impl Projection {
         workers: usize,
         scratch: &mut Vec<f32>,
         out: &mut [f32],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         let batch = prepared.batch();
         if prepared.input() != self.input
@@ -699,7 +699,7 @@ impl Projection {
         workers: usize,
         scratch: &mut Vec<f32>,
         out: &mut [f32],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         let batch = prepared.batch();
         if !self.is_float()
@@ -730,7 +730,7 @@ impl Projection {
         workers: usize,
         scratch: &mut Vec<f32>,
         out: &mut [f32],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         let batch = prepared.batch();
         if prepared.input() != self.input
@@ -759,7 +759,7 @@ impl Projection {
         input: &[f32],
         workers: usize,
         scratch: &mut Vec<f32>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         let mut checks = 0_usize;
         for (p, out) in &pairs {
@@ -786,7 +786,7 @@ impl Projection {
         raw_input: &[f32],
         workers: usize,
         scratch: &mut Vec<f32>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         let batch = prepared.batch();
         if raw_input.len() != batch.checked_mul(prepared.input()).ok_or_else(invalid)? {
@@ -836,7 +836,7 @@ impl Projection {
         out0: &mut [f32],
         out1: &mut [f32],
         out2: &mut [f32],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         Self::multiply_batch_group_prevalidated_into(
             [
@@ -859,7 +859,7 @@ impl Projection {
     pub fn multiply(
         &self,
         input: &[f32],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Vec<f32>> {
         self.multiply_with_threads(input, 1, cancel)
     }
@@ -924,7 +924,7 @@ const fn f16_bits_finite(lo: u8, hi: u8) -> bool {
 
 fn validate_quant_blocks<const BLOCK_BYTES: usize>(
     bytes: &[u8],
-    check: fn(&[u8; BLOCK_BYTES]) -> bool,
+    check: impl Fn(&[u8; BLOCK_BYTES]) -> bool + Sync,
 ) -> io::Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -934,7 +934,7 @@ fn validate_quant_blocks<const BLOCK_BYTES: usize>(
         .clamp(1, threads::MAX_WORKERS);
     let total_blocks = bytes.len() / BLOCK_BYTES;
     if bytes.len() < PARALLEL_THRESHOLD_BYTES || workers <= 1 || total_blocks < 2 {
-        let valid = bytes.as_chunks::<BLOCK_BYTES>().0.iter().all(check);
+        let valid = bytes.as_chunks::<BLOCK_BYTES>().0.iter().all(&check);
         return if valid { Ok(()) } else { Err(invalid()) };
     }
     let blocks_per_worker = total_blocks.div_ceil(workers);
@@ -950,12 +950,12 @@ fn validate_quant_blocks<const BLOCK_BYTES: usize>(
                 if !valid.load(Ordering::Acquire) {
                     return;
                 }
-                if !chunk.as_chunks::<BLOCK_BYTES>().0.iter().all(check) {
+                if !chunk.as_chunks::<BLOCK_BYTES>().0.iter().all(&check) {
                     valid.store(false, Ordering::Release);
                 }
             });
         }
-        if valid.load(Ordering::Acquire) && !first.as_chunks::<BLOCK_BYTES>().0.iter().all(check) {
+        if valid.load(Ordering::Acquire) && !first.as_chunks::<BLOCK_BYTES>().0.iter().all(&check) {
             valid.store(false, Ordering::Release);
         }
     });
@@ -1115,10 +1115,10 @@ impl Model {
     /// Rejects malformed/unsupported tensors, scalar geometry, nonfinite weights,
     /// cancellation and I/O/allocation failures.
     pub fn load(
-        source: &mut (impl Read + Seek),
+        source: &mut (impl Read + Seek + ?Sized),
         length: u64,
         precision: CachePrecision,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Self> {
         crate::intake::decoder(source, length, precision, cancel)
     }
@@ -1213,7 +1213,7 @@ struct KvPair<T> {
     values: Vec<T>,
 }
 
-impl<T: Default + Clone> KvPair<T> {
+impl<T> KvPair<T> {
     const fn new() -> Self {
         Self {
             keys: Vec::new(),
@@ -1235,14 +1235,17 @@ impl<T: Default + Clone> KvPair<T> {
         Ok(())
     }
 
-    fn prepare_append(&mut self, start_kv: usize, total: usize) -> io::Result<()> {
+    fn prepare_append(&mut self, start_kv: usize, total: usize) -> io::Result<()>
+    where
+        T: Default,
+    {
         for buf in [&mut self.keys, &mut self.values] {
             buf.truncate(start_kv);
             if buf.capacity() < total {
                 buf.try_reserve_exact(total - buf.len())
                     .map_err(io::Error::other)?;
             }
-            buf.resize(total, T::default());
+            buf.resize_with(total, T::default);
         }
         Ok(())
     }
@@ -1605,13 +1608,13 @@ impl DecoderWorkspace {
     }
 }
 
-fn ensure_len_t<T: Default + Clone>(buffer: &mut Vec<T>, len: usize) -> io::Result<()> {
+fn ensure_len_t<T: Default>(buffer: &mut Vec<T>, len: usize) -> io::Result<()> {
     if buffer.capacity() < len {
         buffer
             .try_reserve(len - buffer.len())
             .map_err(io::Error::other)?;
     }
-    buffer.resize(len, T::default());
+    buffer.resize_with(len, T::default);
     Ok(())
 }
 
@@ -1702,7 +1705,7 @@ impl Session {
         &mut self,
         id: u32,
         adapter: Option<&AsrLoraAdapter>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Vec<f32>> {
         let mut logits = Vec::new();
         self.step_token_into(id, LogitsTarget::Buffer(&mut logits), adapter, cancel)?;
@@ -1717,7 +1720,7 @@ impl Session {
         &mut self,
         id: u32,
         logits: &mut Vec<f32>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         self.step_token_into(id, LogitsTarget::Buffer(logits), None, cancel)
     }
@@ -1729,7 +1732,7 @@ impl Session {
     pub(crate) fn step_argmax(
         &mut self,
         id: u32,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<u32> {
         let mut token = 0_u32;
         self.step_token_into(id, LogitsTarget::Argmax(&mut token), None, cancel)?;
@@ -1741,7 +1744,7 @@ impl Session {
         id: u32,
         logits: LogitsTarget<'_>,
         adapter: Option<&AsrLoraAdapter>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         check_cancellation(cancel)?;
         let c = self.model.config;
@@ -1768,7 +1771,7 @@ impl Session {
     pub fn step_audio(
         &mut self,
         row: &[f32],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Vec<f32>> {
         self.step_audio_with_lora(row, None, cancel)
     }
@@ -1784,7 +1787,7 @@ impl Session {
         &mut self,
         row: &[f32],
         adapter: Option<&AsrLoraAdapter>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Vec<f32>> {
         let mut logits = Vec::new();
         self.advance_into(row, LogitsTarget::Buffer(&mut logits), adapter, cancel)?;
@@ -1796,7 +1799,7 @@ impl Session {
         row: &[f32],
         logits: LogitsTarget<'_>,
         adapter: Option<&AsrLoraAdapter>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         let c = self.model.config;
         if self.position >= c.context || row.len() != c.hidden {
@@ -1812,7 +1815,7 @@ impl Session {
         &mut self,
         logits_out: LogitsTarget<'_>,
         adapter: Option<&AsrLoraAdapter>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         if let Some(lora) = adapter {
             lora.validate()?;
@@ -1940,7 +1943,7 @@ impl Session {
         &mut self,
         prompt: &Prompt,
         audio: &[f32],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Vec<f32>> {
         self.prefill_with_lora(prompt, audio, None, cancel)
     }
@@ -1955,7 +1958,7 @@ impl Session {
         prompt: &Prompt,
         audio: &[f32],
         adapter: Option<&AsrLoraAdapter>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Vec<f32>> {
         let mut logits = Vec::new();
         self.prefill_into_with_lora(prompt, audio, &mut logits, adapter, cancel)?;
@@ -1971,7 +1974,7 @@ impl Session {
         prompt: &Prompt,
         audio: &[f32],
         logits: &mut Vec<f32>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         self.prefill_into_with_lora(prompt, audio, logits, None, cancel)
     }
@@ -1982,7 +1985,7 @@ impl Session {
         audio: &[f32],
         logits: &mut Vec<f32>,
         adapter: Option<&AsrLoraAdapter>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         self.reset();
         let mut guard = ResetGuard {
@@ -2028,7 +2031,7 @@ impl Session {
         &mut self,
         prompt: &Prompt,
         audio: &[f32],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<u32> {
         self.reset();
         let mut guard = ResetGuard {
@@ -2075,7 +2078,7 @@ impl Session {
         &mut self,
         ids: &[u32],
         need_logits: bool,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Option<Vec<f32>>> {
         self.prefill_tokens_with_lora(ids, need_logits, None, cancel)
     }
@@ -2093,7 +2096,7 @@ impl Session {
         ids: &[u32],
         need_logits: bool,
         adapter: Option<&AsrLoraAdapter>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Option<Vec<f32>>> {
         if need_logits {
             let mut logits = Vec::new();
@@ -2112,7 +2115,7 @@ impl Session {
     pub(crate) fn prefill_tokens_argmax(
         &mut self,
         ids: &[u32],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<u32> {
         let mut best_token = 0_u32;
         self.prefill_tokens_target(ids, LogitsTarget::Argmax(&mut best_token), None, cancel)?;
@@ -2124,7 +2127,7 @@ impl Session {
         ids: &[u32],
         logits: LogitsTarget<'_>,
         adapter: Option<&AsrLoraAdapter>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         check_cancellation(cancel)?;
         let saved_pos = self.position;
@@ -2169,7 +2172,7 @@ impl Session {
         &mut self,
         audio: &[f32],
         rows: usize,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         self.prefill_audio_chunk_with_lora(audio, rows, None, cancel)
     }
@@ -2186,7 +2189,7 @@ impl Session {
         audio: &[f32],
         rows: usize,
         adapter: Option<&AsrLoraAdapter>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         check_cancellation(cancel)?;
         let saved_pos = self.position;
@@ -2275,7 +2278,7 @@ fn prefill_rows_inner(
     source: PrefillSource<'_>,
     logits_out: LogitsTarget<'_>,
     adapter: Option<&AsrLoraAdapter>,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<()> {
     if let Some(lora) = adapter {
         lora.validate()?;
@@ -3129,7 +3132,7 @@ fn ffn_single_row_into(
     c: Config,
     workers: usize,
     adapter: Option<&AsrLoraAdapter>,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<()> {
     rms_into(row, &block.ffn_norm, c.epsilon, norm)?;
     Projection::multiply_group_into(
@@ -3178,7 +3181,7 @@ fn forward_into(
     rope_cos: &[f32],
     adapter: Option<&AsrLoraAdapter>,
     ws: &mut DecoderWorkspace,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<()> {
     let c = model.config;
     let workers = model.decode_threads;
@@ -3388,7 +3391,7 @@ fn attend_into(
     workers: usize,
     scores: &mut [f32],
     output: &mut [f32],
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<()> {
     let width = c.kv_heads * c.head_dim;
     let divisor = scalar(c.head_dim).sqrt();
@@ -3468,7 +3471,7 @@ fn attend(
     state: &LayerState,
     c: Config,
     position: usize,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<Vec<f32>> {
     attend_with_workers(query, keys, values, state, c, position, 1, cancel)
 }
@@ -3486,7 +3489,7 @@ fn attend_with_workers(
     c: Config,
     position: usize,
     workers: usize,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<Vec<f32>> {
     let gqa_group = c.heads / c.kv_heads;
     let mut output = zeros(c.heads * c.head_dim)?;

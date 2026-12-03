@@ -139,7 +139,7 @@ fn invalid() -> io::Error {
     )
 }
 
-fn check_cancellation(cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
+fn check_cancellation(cancel: &mut (impl FnMut() -> bool + ?Sized)) -> io::Result<()> {
     if cancel() {
         return Err(io::ErrorKind::Interrupted.into());
     }
@@ -225,7 +225,7 @@ trait WireSink {
         &mut self,
         values: &[f32],
         tolerance: Tolerance,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         self.number(values.len())?;
         for (chunk_index, chunk) in values.chunks(4096).enumerate() {
@@ -300,7 +300,7 @@ impl<R: Read> Replay<R> {
         mut self,
         recognizer: &mut RustRecognizer,
         pcm: &[f32],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<String> {
         if pcm.len() > crate::SAMPLE_RATE * crate::MAX_CLIP_SECONDS {
             return Err(invalid());
@@ -335,7 +335,7 @@ impl<R: Read> Replay<R> {
         &mut self,
         actual: CacheValues<'_>,
         tolerance: Tolerance,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         match actual {
             CacheValues::F32(values) => self.floats(values, tolerance, cancel),
@@ -356,7 +356,7 @@ impl<R: Read> Replay<R> {
     fn observe(
         &mut self,
         event: Observation<'_>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         let stage = self.stage;
         let result = self.event(event, cancel);
@@ -375,7 +375,7 @@ impl<R: Read> Replay<R> {
     fn event(
         &mut self,
         event: Observation<'_>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         if cancel() {
             return Err(io::ErrorKind::Interrupted.into());
@@ -447,7 +447,11 @@ impl<R: Read> Replay<R> {
         Ok(())
     }
 
-    fn finish(mut self, transcript: &str, cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
+    fn finish(
+        mut self,
+        transcript: &str,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
+    ) -> io::Result<()> {
         check_cancellation(cancel)?;
         if self.stage != Stage::Decoder || self.generation == 0 || transcript.len() > MAX_TEXT {
             return Err(invalid());

@@ -129,7 +129,7 @@ pub(super) fn run_slice_aligned<T: Send, F>(
     alignment: usize,
     compute_slice: &F,
 ) where
-    F: Fn(usize, &mut [T]) + Sync,
+    F: Fn(usize, &mut [T]) + Sync + ?Sized,
 {
     #[cfg(windows)]
     {
@@ -182,7 +182,7 @@ pub(super) fn run_aligned<F>(
     alignment: usize,
     compute_slice: &F,
 ) where
-    F: Fn(usize, &mut [f32]) + Sync,
+    F: Fn(usize, &mut [f32]) + Sync + ?Sized,
 {
     run_slice_aligned(out, worker_count, alignment, compute_slice);
 }
@@ -196,7 +196,7 @@ pub(super) fn try_run_aligned<F>(
     compute_slice: &F,
 ) -> io::Result<()>
 where
-    F: Fn(usize, &mut [f32]) -> io::Result<()> + Sync,
+    F: Fn(usize, &mut [f32]) -> io::Result<()> + Sync + ?Sized,
 {
     #[cfg(windows)]
     {

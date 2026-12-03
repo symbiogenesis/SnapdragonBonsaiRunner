@@ -201,7 +201,7 @@ impl ReplayFixture {
 
 fn graph_events_with_fixture(
     fixture: &ReplayFixture,
-    observer: &mut impl FnMut(Observation<'_>) -> io::Result<()>,
+    observer: &mut (impl FnMut(Observation<'_>) -> io::Result<()> + ?Sized),
     phase: Phase,
 ) -> io::Result<()> {
     let mut observe =
@@ -273,7 +273,7 @@ fn graph_events_with_fixture(
 }
 
 fn graph_events(
-    observer: &mut impl FnMut(Observation<'_>) -> io::Result<()>,
+    observer: &mut (impl FnMut(Observation<'_>) -> io::Result<()> + ?Sized),
     phase: Phase,
 ) -> io::Result<()> {
     let fixture = ReplayFixture::new();
@@ -282,7 +282,7 @@ fn graph_events(
 
 fn drive_events_with_fixture(
     fixture: &ReplayFixture,
-    observer: &mut impl FnMut(Observation<'_>) -> io::Result<()>,
+    observer: &mut (impl FnMut(Observation<'_>) -> io::Result<()> + ?Sized),
 ) -> io::Result<()> {
     graph_events_with_fixture(fixture, observer, Phase::Design)?;
     observer(Observation::Pcm {
@@ -298,7 +298,9 @@ fn drive_events_with_fixture(
     })
 }
 
-fn drive_events(observer: &mut impl FnMut(Observation<'_>) -> io::Result<()>) -> io::Result<()> {
+fn drive_events(
+    observer: &mut (impl FnMut(Observation<'_>) -> io::Result<()> + ?Sized),
+) -> io::Result<()> {
     let fixture = ReplayFixture::new();
     drive_events_with_fixture(&fixture, observer)
 }
@@ -306,12 +308,15 @@ fn drive_events(observer: &mut impl FnMut(Observation<'_>) -> io::Result<()>) ->
 fn drive_with_fixture<R: io::Read>(
     fixture: &ReplayFixture,
     replay: &mut Replay<R>,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<()> {
     drive_events_with_fixture(fixture, &mut |event| replay.observe(event, cancel))
 }
 
-fn drive<R: io::Read>(replay: &mut Replay<R>, cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
+fn drive<R: io::Read>(
+    replay: &mut Replay<R>,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
+) -> io::Result<()> {
     let fixture = ReplayFixture::new();
     drive_with_fixture(&fixture, replay, cancel)
 }

@@ -112,7 +112,7 @@ pub(super) fn handle(
     peer: &mut TcpStream,
     port: u16,
     key: &[u8; 64],
-    engine: &mut impl Engine,
+    engine: &mut (impl Engine + ?Sized),
     scratch: &mut Scratch,
 ) {
     let _ = peer.set_nodelay(true);
@@ -134,7 +134,7 @@ pub(super) fn handle(
 }
 
 fn respond(
-    engine: &mut impl Engine,
+    engine: &mut (impl Engine + ?Sized),
     prepared: &Prepared<'_>,
     peer: &mut TcpStream,
 ) -> Result<(), Error> {
@@ -206,7 +206,7 @@ fn complete_wave<S: AsRef<[f32]>>(
 }
 
 fn stream(
-    engine: &mut impl Engine,
+    engine: &mut (impl Engine + ?Sized),
     request: crate::Request<'_>,
     peer: &mut TcpStream,
 ) -> Result<(), Error> {
@@ -325,9 +325,9 @@ fn body_buffer(wire: &mut Vec<u8>, end: usize, length: usize) -> Result<(), Erro
     Ok(())
 }
 
-fn read_with_deadline<R: Read>(
+fn read_with_deadline<R: Read + ?Sized>(
     reader: &mut R,
-    set_timeout: &mut impl FnMut(&mut R, Duration) -> io::Result<()>,
+    set_timeout: &mut (impl FnMut(&mut R, Duration) -> io::Result<()> + ?Sized),
     buffer: &mut [u8],
     until: Instant,
 ) -> Result<usize, Error> {
@@ -558,9 +558,9 @@ fn send(peer: &mut TcpStream, status: u16, media: &str, bytes: &[u8]) -> io::Res
     write_before(peer, bytes, until)
 }
 
-fn write_before_with_deadline<W: Write>(
+fn write_before_with_deadline<W: Write + ?Sized>(
     writer: &mut W,
-    set_timeout: &mut impl FnMut(&mut W, Duration) -> io::Result<()>,
+    set_timeout: &mut (impl FnMut(&mut W, Duration) -> io::Result<()> + ?Sized),
     mut remaining: &[u8],
     until: Instant,
 ) -> io::Result<()> {

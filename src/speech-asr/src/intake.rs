@@ -148,26 +148,26 @@ fn map_index_value(entry: bonsai_gguf::IndexValue) -> AsrMetadataValue {
 }
 
 #[cfg(test)]
-pub(super) fn validate(source: &mut (impl Read + Seek), length: u64) -> io::Result<()> {
+pub(super) fn validate(source: &mut (impl Read + Seek + ?Sized), length: u64) -> io::Result<()> {
     model::validate(&read_index(source, length, &mut || false)?)
 }
 
 fn read_index(
-    source: &mut (impl Read + Seek),
+    source: &mut (impl Read + Seek + ?Sized),
     length: u64,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<AsrGgufIndex> {
     read_index_with_budget(source, length, MAX_METADATA, cancel)
 }
 
 fn read_index_with_budget(
-    source: &mut (impl Read + Seek),
+    mut source: &mut (impl Read + Seek + ?Sized),
     length: u64,
     budget: usize,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<AsrGgufIndex> {
     let parsed =
-        bonsai_gguf::read_index_cancellable(source, length, &asr_index_policy(budget), cancel)
+        bonsai_gguf::read_index_cancellable(&mut source, length, &asr_index_policy(budget), cancel)
             .map_err(|err| {
                 if err.kind() == io::ErrorKind::InvalidData {
                     invalid()
@@ -199,10 +199,10 @@ fn read_index_with_budget(
 }
 
 pub(super) fn decoder(
-    source: &mut (impl Read + Seek),
+    source: &mut (impl Read + Seek + ?Sized),
     length: u64,
     precision: crate::decoder::CachePrecision,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<crate::decoder::Model> {
     let index = read_index(source, length, cancel)?;
     model::validate(&index)?;
@@ -211,9 +211,9 @@ pub(super) fn decoder(
 }
 
 pub(super) fn encoder(
-    source: &mut (impl Read + Seek),
+    source: &mut (impl Read + Seek + ?Sized),
     length: u64,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<(crate::encoder::Encoder, crate::frontend::Frontend)> {
     let index = read_index(source, length, cancel)?;
     model::validate(&index)?;
@@ -222,9 +222,9 @@ pub(super) fn encoder(
 }
 
 pub(super) fn tokenizer(
-    source: &mut (impl Read + Seek),
+    source: &mut (impl Read + Seek + ?Sized),
     length: u64,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<(crate::tokenizer::Tokenizer, crate::protocol::PromptTokens)> {
     let mut index = read_index(source, length, cancel)?;
     model::validate(&index)?;
@@ -234,10 +234,10 @@ pub(super) fn tokenizer(
 
 #[cfg(not(all(windows, feature = "rust-service")))]
 pub(super) fn load_artifacts(
-    source: &mut (impl Read + Seek),
+    source: &mut (impl Read + Seek + ?Sized),
     length: u64,
     precision: crate::decoder::CachePrecision,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<(
     crate::tokenizer::Tokenizer,
     crate::protocol::PromptTokens,
@@ -260,7 +260,7 @@ pub(super) fn load_artifacts(
 pub(super) fn load_artifacts_mapped(
     mapping: &std::sync::Arc<bonsai_windows_process::MappedFile>,
     precision: crate::decoder::CachePrecision,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<(
     crate::tokenizer::Tokenizer,
     crate::protocol::PromptTokens,
@@ -330,7 +330,7 @@ fn take_tokenizer_inputs(index: &mut AsrGgufIndex) -> io::Result<(Vec<String>, V
 
 fn load_tokenizer(
     index: &mut AsrGgufIndex,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<(crate::tokenizer::Tokenizer, crate::protocol::PromptTokens)> {
     let (tokens, merges, eos) = take_tokenizer_inputs(index)?;
     let tokenizer = crate::tokenizer::Tokenizer::from_tables(tokens, merges, eos)?;

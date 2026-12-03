@@ -9,18 +9,20 @@ pub(super) trait BlockLoader {
     fn projection(&mut self, name: &str) -> io::Result<Projection>;
 }
 
-pub(super) struct CancellableLoader<'a, 'b, R, C> {
+pub(super) struct CancellableLoader<'a, 'b, R: ?Sized, C: ?Sized> {
     loader: &'a mut Loader<'b, R>,
     cancel: &'a mut C,
 }
 
-impl<'a, 'b, R: Read + Seek, C: FnMut() -> bool> CancellableLoader<'a, 'b, R, C> {
+impl<'a, 'b, R: ?Sized, C: ?Sized> CancellableLoader<'a, 'b, R, C> {
     pub(super) const fn new(loader: &'a mut Loader<'b, R>, cancel: &'a mut C) -> Self {
         Self { loader, cancel }
     }
 }
 
-impl<R: Read + Seek, C: FnMut() -> bool> BlockLoader for CancellableLoader<'_, '_, R, C> {
+impl<R: Read + Seek + ?Sized, C: FnMut() -> bool + ?Sized> BlockLoader
+    for CancellableLoader<'_, '_, R, C>
+{
     fn vector(&mut self, name: &str) -> io::Result<Vec<f32>> {
         self.loader.vector(name, self.cancel)
     }
@@ -76,7 +78,7 @@ fn mapped_tensor_range(
 }
 
 #[cfg(all(windows, feature = "rust-service"))]
-pub(super) fn load_mapped_blocks<T: Send, Cancel: FnMut() -> bool>(
+pub(super) fn load_mapped_blocks<T: Send, Cancel: FnMut() -> bool + ?Sized>(
     count: usize,
     cancel: &mut Cancel,
     load_layer: impl Fn(usize) -> io::Result<T> + Sync,
@@ -94,7 +96,7 @@ fn run_block_worker<T>(work: impl FnOnce() -> T) -> io::Result<T> {
 }
 
 #[cfg(all(windows, feature = "rust-service"))]
-fn load_mapped_blocks_with_workers<T: Send, Cancel: FnMut() -> bool>(
+fn load_mapped_blocks_with_workers<T: Send, Cancel: FnMut() -> bool + ?Sized>(
     count: usize,
     workers: usize,
     cancel: &mut Cancel,
@@ -237,7 +239,7 @@ fn load_mapped_blocks_with_workers<T: Send, Cancel: FnMut() -> bool>(
     Ok(blocks)
 }
 
-pub(super) struct Loader<'a, R> {
+pub(super) struct Loader<'a, R: ?Sized> {
     pub(super) index: &'a AsrGgufIndex,
     pub(super) source: &'a mut R,
     pub(super) remaining: u64,
@@ -245,7 +247,7 @@ pub(super) struct Loader<'a, R> {
     pub(super) mapping: Option<&'a std::sync::Arc<bonsai_windows_process::MappedFile>>,
 }
 
-impl<'a, R: Read + Seek> Loader<'a, R> {
+impl<'a, R: ?Sized> Loader<'a, R> {
     pub(super) const fn new(index: &'a AsrGgufIndex, source: &'a mut R) -> Self {
         Self::with_limit(index, source, 8 * 1024 * 1024 * 1024)
     }
@@ -273,11 +275,13 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
             mapping: Some(mapping),
         }
     }
+}
 
+impl<'a, R: Read + Seek + ?Sized> Loader<'a, R> {
     pub(super) fn optional_vector(
         &mut self,
         name: &str,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Option<Vec<f32>>> {
         let Some(tensor) = self.index.tensors.get(name) else {
             return Ok(None);
@@ -296,7 +300,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
     fn bytes_entry(
         &mut self,
         tensor: &super::TensorEntry,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<(u32, Vec<u8>)> {
         self.remaining = self
             .remaining
@@ -321,7 +325,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
     fn projection_bytes_entry(
         &mut self,
         tensor: &super::TensorEntry,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<(u32, WeightBytes)> {
         #[cfg(all(windows, feature = "rust-service"))]
         if let Some(mapping) = self.mapping {
@@ -351,7 +355,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         tensor: &super::TensorEntry,
         expected_kind: u32,
         elem_bytes: usize,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
         mut decode_chunk: impl FnMut(&[u8], &mut Vec<f32>) -> io::Result<()>,
     ) -> io::Result<Vec<f32>> {
         let elem_bytes_u64 = u64::try_from(elem_bytes).map_err(|_| invalid())?;
@@ -386,7 +390,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
     pub(super) fn vector(
         &mut self,
         name: &str,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Vec<f32>> {
         let tensor = self.index.tensors.get(name).ok_or_else(invalid)?;
         self.vector_entry(tensor, cancel)
@@ -408,7 +412,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
     fn f16_vector_entry(
         &mut self,
         tensor: &super::TensorEntry,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Vec<f32>> {
         self.stream_tensor_entry(tensor, 1, 2, cancel, decode_f16_bytes_into)
     }
@@ -416,7 +420,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
     pub(super) fn projection(
         &mut self,
         name: &str,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Projection> {
         let tensor = self.index.tensors.get(name).ok_or_else(invalid)?;
         let (input, output, kind) = projection_dims_entry(tensor)?;
@@ -445,7 +449,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
     pub(super) fn convolution(
         &mut self,
         name: &str,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Projection> {
         let tensor = self.index.tensors.get(name).ok_or_else(invalid)?;
         let (input, output, kind) = convolution_dims_entry(tensor)?;
@@ -617,7 +621,7 @@ impl BlockLoader for &MappedSliceLoader<'_> {
     }
 }
 
-fn load_decoder_block(loader: &mut impl BlockLoader, layer: usize) -> io::Result<Block> {
+fn load_decoder_block(loader: &mut (impl BlockLoader + ?Sized), layer: usize) -> io::Result<Block> {
     let prefix = format!("dec.blocks.{layer}.");
     let mut block = Block {
         attention_norm: loader.vector(&(prefix.clone() + "norm_attn.weight"))?,
@@ -637,11 +641,11 @@ fn load_decoder_block(loader: &mut impl BlockLoader, layer: usize) -> io::Result
     Ok(block)
 }
 
-pub(super) fn load<R: Read + Seek>(
+pub(super) fn load<R: Read + Seek + ?Sized>(
     index: &AsrGgufIndex,
     source: &mut R,
     precision: CachePrecision,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<Model> {
     let mut loader = Loader::new(index, source);
     let (config, count) = validate_decoder_geometry(&loader, precision)?;
@@ -661,7 +665,7 @@ pub(super) fn load_mapped(
     index: &AsrGgufIndex,
     mapping: &std::sync::Arc<bonsai_windows_process::MappedFile>,
     precision: CachePrecision,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<Model> {
     let mut cursor = io::Cursor::new(mapping.as_slice());
     let loader = Loader::new_mapped(index, &mut cursor, mapping);
@@ -722,7 +726,7 @@ pub(super) fn load_mapped(
     Model::new(config, embedding, blocks, output_norm)
 }
 
-fn validate_decoder_geometry<R: Read + Seek>(
+fn validate_decoder_geometry<R: Read + Seek + ?Sized>(
     loader: &Loader<'_, R>,
     precision: CachePrecision,
 ) -> io::Result<(Config, usize)> {

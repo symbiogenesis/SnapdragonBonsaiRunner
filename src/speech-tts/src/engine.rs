@@ -1429,7 +1429,7 @@ mod quant_dispatch {
         static GROUP_COMBINED: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
     }
 
-    fn with_tls_vec<T: Default + Clone, R>(
+    fn with_tls_vec<T: Default, R>(
         cell: &'static std::thread::LocalKey<RefCell<Vec<T>>>,
         len: usize,
         f: impl FnOnce(&mut [T]) -> R,
@@ -1442,11 +1442,11 @@ mod quant_dispatch {
             let mut guard = c.try_borrow_mut().ok();
             let slice = match guard.as_deref_mut() {
                 Some(buf) => {
-                    buf.resize(len, T::default());
+                    buf.resize_with(len, T::default);
                     &mut buf[..len]
                 }
                 None => {
-                    fallback.resize(len, T::default());
+                    fallback.resize_with(len, T::default);
                     &mut fallback[..len]
                 }
             };
@@ -2243,9 +2243,9 @@ mod quant_dispatch {
         band: &mut RowMajorBand<'_>,
         local_col: usize,
         b_slice: Option<&[f32]>,
-        gemm_8x4: &impl Fn([&[u8]; 8], [&[Act]; 4]) -> [[f32; 4]; 8],
-        gemm_8x2: &impl Fn([&[u8]; 8], [&[Act]; 2]) -> [[f32; 2]; 8],
-        dot_8rows: &impl Fn([&[u8]; 8], &[Act]) -> [f32; 8],
+        gemm_8x4: &(impl Fn([&[u8]; 8], [&[Act]; 4]) -> [[f32; 4]; 8] + ?Sized),
+        gemm_8x2: &(impl Fn([&[u8]; 8], [&[Act]; 2]) -> [[f32; 2]; 8] + ?Sized),
+        dot_8rows: &(impl Fn([&[u8]; 8], &[Act]) -> [f32; 8] + ?Sized),
     ) -> bool {
         let mut all_finite = true;
         if t + 4 <= seq_len {
@@ -2401,9 +2401,9 @@ mod quant_dispatch {
         lane: usize,
         take: usize,
         b_slice: Option<&[f32]>,
-        gemm_8x4: &impl Fn(&[u8], [&[Act]; 4]) -> [[f32; 4]; 8],
-        gemm_8x2: &impl Fn(&[u8], [&[Act]; 2]) -> [[f32; 2]; 8],
-        dot_8rows: &impl Fn(&[u8], &[Act]) -> [f32; 8],
+        gemm_8x4: &(impl Fn(&[u8], [&[Act]; 4]) -> [[f32; 4]; 8] + ?Sized),
+        gemm_8x2: &(impl Fn(&[u8], [&[Act]; 2]) -> [[f32; 2]; 8] + ?Sized),
+        dot_8rows: &(impl Fn(&[u8], &[Act]) -> [f32; 8] + ?Sized),
     ) -> bool {
         let mut all_finite = true;
         if t + 4 <= seq_len {
@@ -7016,7 +7016,7 @@ mod tests {
             sequence: i64,
             embeddings: &LinearProjection,
             workspace: &mut super::predictor_workspace::PredictorWorkspace,
-            cancel: &mut impl FnMut() -> std::io::Result<()>,
+            cancel: &mut (impl FnMut() -> std::io::Result<()> + ?Sized),
         ) -> std::io::Result<[i32; super::TOTAL_CODE_GROUPS]> {
             model.predict_frame_reusing(
                 hidden,

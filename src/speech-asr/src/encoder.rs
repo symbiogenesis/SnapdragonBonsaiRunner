@@ -39,7 +39,7 @@ fn invalid() -> io::Error {
 fn finite(values: &[f32]) -> io::Result<()> {
     packed::ensure_finite(values, invalid)
 }
-fn check_cancellation(cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
+fn check_cancellation(cancel: &mut (impl FnMut() -> bool + ?Sized)) -> io::Result<()> {
     if cancel() {
         Err(io::Error::from(io::ErrorKind::Interrupted))
     } else {
@@ -89,7 +89,7 @@ impl Linear {
         workers: usize,
         scratch: &mut Vec<f32>,
         output: &mut [f32],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         self.weights
             .multiply_batch_prepared_biased_prevalidated_into(
@@ -391,9 +391,9 @@ impl Encoder {
     /// Rejects bad/unsupported metadata, tensor storage, nonfinite values,
     /// cancellation or I/O/allocation failures.
     pub fn load(
-        source: &mut (impl Read + Seek),
+        source: &mut (impl Read + Seek + ?Sized),
         length: u64,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<(Self, Frontend)> {
         crate::intake::encoder(source, length, cancel)
     }
@@ -477,7 +477,7 @@ impl Encoder {
     pub fn encode(
         &self,
         mel: &MelSpectrogram,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Encoded> {
         if self.config.mel_bins != crate::frontend::MEL_BINS {
             return Err(invalid());
@@ -496,7 +496,7 @@ impl Encoder {
         &self,
         mel: &[f32],
         frames: usize,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Encoded> {
         let c = self.config;
         let workers = self.threads;
@@ -1348,7 +1348,7 @@ fn convolve_batch_into_with_threads(
     prepared: &mut PreparedBatch,
     scratch: &mut Vec<f32>,
     output: &mut Vec<f32>,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<()> {
     let (out_width, out_height) = (width.div_ceil(2), height.div_ceil(2));
     let out_channels = linear.bias.len();
@@ -1574,7 +1574,7 @@ fn convolve(
     width: usize,
     height: usize,
     channels: usize,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<Vec<f32>> {
     convolve_with_threads(linear, input, width, height, channels, 1, cancel)
 }
@@ -1587,7 +1587,7 @@ fn convolve_with_threads(
     height: usize,
     channels: usize,
     workers: usize,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<Vec<f32>> {
     let mut prepared = PreparedBatch::default();
     let mut input = input.to_vec();
@@ -1737,7 +1737,7 @@ fn transform_block(
     window_rows: usize,
     c: Config,
     workers: usize,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<()> {
     check_cancellation(cancel)?;
     block
@@ -1912,7 +1912,7 @@ fn attention(
     keys: &[Vec<f32>],
     values: &[Vec<f32>],
     heads: usize,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<Vec<f32>> {
     let row_width = query.len();
     let head_dim = row_width / heads;

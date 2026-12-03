@@ -149,7 +149,7 @@ fn msvc_insertion_sort<T: Copy, F: Fn(T, T) -> bool>(slice: &mut [T], pred: F) {
     }
 }
 
-fn msvc_med3<T: Copy, F: Fn(T, T) -> bool>(
+fn msvc_med3<T: Copy, F: Fn(T, T) -> bool + ?Sized>(
     slice: &mut [T],
     first: usize,
     mid: usize,
@@ -167,7 +167,7 @@ fn msvc_med3<T: Copy, F: Fn(T, T) -> bool>(
     }
 }
 
-fn msvc_guess_median<T: Copy, F: Fn(T, T) -> bool>(
+fn msvc_guess_median<T: Copy, F: Fn(T, T) -> bool + ?Sized>(
     slice: &mut [T],
     first: usize,
     mid: usize,
@@ -187,7 +187,7 @@ fn msvc_guess_median<T: Copy, F: Fn(T, T) -> bool>(
     }
 }
 
-fn msvc_partition_by_median_guess<T: Copy, F: Fn(T, T) -> bool>(
+fn msvc_partition_by_median_guess<T: Copy, F: Fn(T, T) -> bool + ?Sized>(
     slice: &mut [T],
     pred: &F,
 ) -> (usize, usize) {
@@ -262,7 +262,7 @@ fn msvc_partition_by_median_guess<T: Copy, F: Fn(T, T) -> bool>(
     }
 }
 
-fn msvc_sift_down<T: Copy, F: Fn(T, T) -> bool>(
+fn msvc_sift_down<T: Copy, F: Fn(T, T) -> bool + ?Sized>(
     slice: &mut [T],
     mut hole: usize,
     bottom: usize,
@@ -298,7 +298,7 @@ fn msvc_sift_down<T: Copy, F: Fn(T, T) -> bool>(
     slice[hole] = val;
 }
 
-fn msvc_heap_sort<T: Copy, F: Fn(T, T) -> bool>(slice: &mut [T], pred: &F) {
+fn msvc_heap_sort<T: Copy, F: Fn(T, T) -> bool + ?Sized>(slice: &mut [T], pred: &F) {
     let len = slice.len();
     for hole in (0..(len >> 1)).rev() {
         msvc_sift_down(slice, hole, len, pred);
@@ -309,7 +309,11 @@ fn msvc_heap_sort<T: Copy, F: Fn(T, T) -> bool>(slice: &mut [T], pred: &F) {
     }
 }
 
-fn msvc_sort_impl<T: Copy, F: Fn(T, T) -> bool>(mut slice: &mut [T], mut ideal: usize, pred: &F) {
+fn msvc_sort_impl<T: Copy, F: Fn(T, T) -> bool + ?Sized>(
+    mut slice: &mut [T],
+    mut ideal: usize,
+    pred: &F,
+) {
     while slice.len() > ISORT_MAX {
         if ideal == 0 {
             msvc_heap_sort(slice, pred);

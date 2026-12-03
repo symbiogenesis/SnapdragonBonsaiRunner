@@ -160,7 +160,7 @@ impl<W: Write> CaptureWriter<W> {
         &mut self,
         frames: usize,
         values: &[f32],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         self.record(Stage::Frontend, |capture| {
             check_cancellation(cancel)?;
@@ -183,7 +183,7 @@ impl<W: Write> CaptureWriter<W> {
         &mut self,
         rows: usize,
         values: &[f32],
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         self.record(Stage::Encoder, |capture| {
             check_cancellation(cancel)?;
@@ -209,7 +209,7 @@ impl<W: Write> CaptureWriter<W> {
         &mut self,
         ids: &[u32],
         audio: Range<usize>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         self.record(Stage::Prompt, |capture| {
             check_cancellation(cancel)?;
@@ -248,7 +248,7 @@ impl<W: Write> CaptureWriter<W> {
     pub fn decoder(
         &mut self,
         snapshot: &DecoderSnapshot<'_>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         self.record(Stage::Decoder, |capture| {
             check_cancellation(cancel)?;
@@ -313,7 +313,7 @@ impl<W: Write> CaptureWriter<W> {
     pub fn finish(
         mut self,
         result: io::Result<&str>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<W> {
         let transcript = result?;
         self.record(Stage::Decoder, |capture| {
@@ -362,7 +362,7 @@ impl<W: Write> CaptureWriter<W> {
     fn cache_values(
         &mut self,
         values: CacheValues<'_>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         match values {
             CacheValues::F32(values) => self.floats(values, Tolerance::Bits, cancel),

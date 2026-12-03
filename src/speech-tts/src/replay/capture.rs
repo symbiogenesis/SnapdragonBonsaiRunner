@@ -413,7 +413,7 @@ impl<W: Write> CaptureWriter<W> {
     pub fn observe(
         &mut self,
         event: CaptureEvent<'_>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         if matches!(self.stage, Stage::Failed | Stage::Terminal) {
             self.stage = Stage::Failed;
@@ -441,7 +441,7 @@ impl<W: Write> CaptureWriter<W> {
     pub fn finish(
         mut self,
         result: io::Result<()>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<W> {
         result?;
         if self.stage != Stage::Terminal {
@@ -477,7 +477,7 @@ impl<W: Write> CaptureWriter<W> {
         &mut self,
         stage: Stage,
         event: CaptureEvent<'_>,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Stage> {
         let graph = self.graph();
         match event {
@@ -692,7 +692,7 @@ impl<W: Write> CaptureWriter<W> {
         cache: Cache<'_>,
         layout: DecoderLayout,
         positions: usize,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         if cache.len() != layout.layers {
             return Err(invalid());
@@ -733,7 +733,11 @@ impl<W: Write> CaptureWriter<W> {
         Ok(())
     }
 
-    fn floats(&mut self, values: &[f32], cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
+    fn floats(
+        &mut self,
+        values: &[f32],
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
+    ) -> io::Result<()> {
         WireSink::floats(self, values, Tolerance::Bits, cancel)
     }
 
@@ -741,7 +745,7 @@ impl<W: Write> CaptureWriter<W> {
         &mut self,
         rows: Rows<'_>,
         width: usize,
-        cancel: &mut impl FnMut() -> bool,
+        cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
         self.number(rows.count(width)?)?;
         match rows {

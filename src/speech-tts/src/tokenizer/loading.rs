@@ -89,7 +89,7 @@ const fn reject_stage(_: u8) -> io::Result<()> {
     Ok(())
 }
 
-fn tables(metadata: &impl Metadata) -> io::Result<Tokenizer> {
+fn tables(metadata: &(impl Metadata + ?Sized)) -> io::Result<Tokenizer> {
     let token_key = metadata.find(TOKENS).ok_or_else(invalid)?;
     let merge_key = metadata.find(MERGES).ok_or_else(invalid)?;
     let tokens = metadata.string_count(token_key)?;
@@ -142,7 +142,7 @@ fn tables(metadata: &impl Metadata) -> io::Result<Tokenizer> {
     Ok(owner)
 }
 
-fn candidate(metadata: &impl Metadata) -> io::Result<Tokenizer> {
+fn candidate(metadata: &(impl Metadata + ?Sized)) -> io::Result<Tokenizer> {
     let mut owner = tables(metadata)?;
     for name in SPECIAL_KEYS {
         let key = metadata.find(name).ok_or_else(invalid)?;

@@ -61,21 +61,21 @@ fn frontend_metadata(index: &AsrGgufIndex) -> io::Result<()> {
     Ok(())
 }
 
-fn linear(loader: &mut impl BlockLoader, prefix: &str) -> io::Result<Linear> {
+fn linear(loader: &mut (impl BlockLoader + ?Sized), prefix: &str) -> io::Result<Linear> {
     Ok(Linear {
         weights: loader.projection(&format!("{prefix}.weight"))?,
         bias: loader.vector(&format!("{prefix}.bias"))?,
     })
 }
 
-fn norm(loader: &mut impl BlockLoader, prefix: &str) -> io::Result<Norm> {
+fn norm(loader: &mut (impl BlockLoader + ?Sized), prefix: &str) -> io::Result<Norm> {
     Ok(Norm {
         weight: loader.vector(&format!("{prefix}.weight"))?,
         bias: loader.vector(&format!("{prefix}.bias"))?,
     })
 }
 
-fn load_encoder_block(loader: &mut impl BlockLoader, layer: usize) -> io::Result<Block> {
+fn load_encoder_block(loader: &mut (impl BlockLoader + ?Sized), layer: usize) -> io::Result<Block> {
     let prefix = format!("enc.blocks.{layer}.");
     let mut block = Block {
         attention_norm: norm(loader, &(prefix.clone() + "norm_attn"))?,
@@ -92,10 +92,10 @@ fn load_encoder_block(loader: &mut impl BlockLoader, layer: usize) -> io::Result
     Ok(block)
 }
 
-pub(super) fn load<R: Read + Seek>(
+pub(super) fn load<R: Read + Seek + ?Sized>(
     index: &AsrGgufIndex,
     source: &mut R,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<(Encoder, Frontend)> {
     let mut loader = Loader::new(index, source);
     let (c, layers, frontend, convolutions) = load_encoder_prefix(index, &mut loader, cancel)?;
@@ -121,7 +121,7 @@ pub(super) fn load<R: Read + Seek>(
 pub(super) fn load_mapped(
     index: &AsrGgufIndex,
     mapping: &std::sync::Arc<bonsai_windows_process::MappedFile>,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<(Encoder, Frontend)> {
     use super::decoder::{MappedSliceLoader, load_mapped_blocks};
     use crate::decoder::Projection;
@@ -307,10 +307,10 @@ fn validate_encoder_geometry(index: &AsrGgufIndex) -> io::Result<(Config, usize)
     Ok((c, layers))
 }
 
-fn load_encoder_prefix<R: Read + Seek>(
+fn load_encoder_prefix<R: Read + Seek + ?Sized>(
     index: &AsrGgufIndex,
     loader: &mut Loader<'_, R>,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<(Config, usize, Frontend, [Linear; 3])> {
     let (c, layers) = validate_encoder_geometry(index)?;
     let window = loader.optional_vector("frontend.window", cancel)?;

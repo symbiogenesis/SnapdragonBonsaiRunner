@@ -372,7 +372,7 @@ where
 }
 
 fn parse_decimal_arg<T: std::str::FromStr>(
-    arguments: &mut impl Iterator<Item = OsString>,
+    arguments: &mut (impl Iterator<Item = OsString> + ?Sized),
 ) -> io::Result<T> {
     let value = arguments.next().ok_or_else(invalid_arguments)?;
     let text = value.to_str().ok_or_else(invalid_arguments)?;

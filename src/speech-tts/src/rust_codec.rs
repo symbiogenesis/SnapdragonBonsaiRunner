@@ -4061,7 +4061,7 @@ mod tests {
 
     fn repack_test_layer(
         layer: &mut super::TransformerLayer,
-        repack: fn(&mut super::LinearProjection),
+        mut repack: impl FnMut(&mut super::LinearProjection),
     ) {
         for projection in [
             &mut layer.q,

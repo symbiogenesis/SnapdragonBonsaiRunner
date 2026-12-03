@@ -74,7 +74,7 @@ impl OwnedTeam {
 
 pub(super) fn run<F>(out: &mut [f32], worker_count: usize, compute_slice: &F)
 where
-    F: Fn(usize, &mut [f32]) + Sync,
+    F: Fn(usize, &mut [f32]) + Sync + ?Sized,
 {
     run_aligned(out, worker_count, 1, compute_slice);
 }
@@ -91,7 +91,7 @@ pub(crate) fn run_aligned<F>(
     alignment: usize,
     compute_slice: &F,
 ) where
-    F: Fn(usize, &mut [f32]) + Sync,
+    F: Fn(usize, &mut [f32]) + Sync + ?Sized,
 {
     if out.len() < 4 {
         compute_slice(0, out);
@@ -110,7 +110,7 @@ pub(crate) fn run_slice_aligned<T: Send, F>(
     alignment: usize,
     compute_slice: &F,
 ) where
-    F: Fn(usize, &mut [T]) + Sync,
+    F: Fn(usize, &mut [T]) + Sync + ?Sized,
 {
     let requested = worker_count.clamp(1, 18);
     if requested <= 1 || out.len() < 2 || IN_WORKER.with(std::cell::Cell::get) {

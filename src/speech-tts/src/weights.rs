@@ -286,13 +286,13 @@ struct ParsedWeightsIndex {
 }
 
 fn parse_index(
-    source: &mut (impl Read + Seek),
+    mut source: &mut (impl Read + Seek + ?Sized),
     length: u64,
     allow_zero_tensors: bool,
     budget: usize,
 ) -> io::Result<ParsedWeightsIndex> {
     let parsed = bonsai_gguf::read_index(
-        source,
+        &mut source,
         length,
         &tts_index_policy(allow_zero_tensors, budget),
     )
@@ -781,7 +781,7 @@ fn run_packed_parallel(
     output: &mut [f32],
     threshold_bytes: usize,
     threads: usize,
-    work: fn(u32, &[u8], &mut [f32]) -> io::Result<()>,
+    work: impl Fn(u32, &[u8], &mut [f32]) -> io::Result<()> + Sync,
 ) -> io::Result<()> {
     let (block, size) = packed_layout(kind)?;
     if !bytes.len().is_multiple_of(size) {
@@ -802,6 +802,7 @@ fn run_packed_parallel(
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers - 1);
         let mut rest_in = bytes;
+        let work_ref = &work;
         let mut rest_out = output;
         while rest_in.len() > in_chunk {
             let (src, next_in) = rest_in.split_at(in_chunk);
@@ -813,7 +814,7 @@ fn run_packed_parallel(
                 rest_out = next_out;
                 d
             };
-            handles.push(scope.spawn(move || work(kind, src, dst)));
+            handles.push(scope.spawn(move || work_ref(kind, src, dst)));
         }
         let mut result = work(kind, rest_in, rest_out);
         for handle in handles {
