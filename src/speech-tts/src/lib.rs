@@ -23,6 +23,7 @@ pub mod codec;
 #[cfg(test)]
 mod decode_graph;
 pub mod engine;
+pub mod lora_io;
 mod numerics;
 pub mod observation;
 mod philox;
@@ -35,6 +36,11 @@ pub mod replay_consumer;
 mod sampling;
 pub mod speaker_encoder;
 mod tokenizer;
+
+pub use engine::{
+    LoraDownStorage, LoraProjectionPatch, LoraScratch, SparseLoraRow, TalkerLoraAdapter,
+};
+pub use lora_io::{from_json_str as load_talker_lora_from_json_str, load_talker_lora_from_file};
 
 /// Immutable source provenance of the Qwen implementation ported into Rust.
 pub const ENGINE_REVISION: &str = "5916bf7c79dbb4e66fc059cdc507a79a23a28bb4";
@@ -165,6 +171,7 @@ pub struct Synthesizer {
     voice_model_path: PathBuf,
     codec: rust_codec::Codec,
     threads: usize,
+    lora: Option<engine::TalkerLoraAdapter>,
 }
 
 const EXPLICIT_THREADS_BIT: usize = 1 << 16;
@@ -472,7 +479,43 @@ impl Synthesizer {
             voice_model_path: voice_model.to_owned(),
             codec: codec.codec,
             threads: encode_synthesizer_threads(threads, explicit_threads),
+            lora: None,
         })
+    }
+
+    /// Attach or clear an optional `TalkerLoraAdapter` overlay for subsequent synthesis.
+    ///
+    /// Invalidates any cached voice references and prefill snapshots so future calls
+    /// evaluate deterministically with the updated adapter.
+    ///
+    /// # Errors
+    /// Rejects invalid or nonfinite `LoRA` adapter definitions.
+    pub fn set_lora(&mut self, lora: Option<engine::TalkerLoraAdapter>) -> io::Result<()> {
+        if let Some(adapter) = &lora {
+            adapter.validate()?;
+        }
+        if let Some(design_talker) = self.design.as_mut() {
+            design_talker.set_lora(lora.clone())?;
+        }
+        self.voices.selected = None;
+        self.voices.references.clear();
+        self.lora = lora;
+        Ok(())
+    }
+
+    /// Builder-style variant of [`Self::set_lora`].
+    ///
+    /// # Errors
+    /// Rejects invalid or nonfinite `LoRA` adapter definitions.
+    pub fn with_lora(mut self, lora: Option<engine::TalkerLoraAdapter>) -> io::Result<Self> {
+        self.set_lora(lora)?;
+        Ok(self)
+    }
+
+    /// Currently attached optional `Talker` `LoRA` adapter.
+    #[must_use]
+    pub const fn lora(&self) -> Option<&engine::TalkerLoraAdapter> {
+        self.lora.as_ref()
     }
 
     /// Active mono PCM output sampling rate (24 kHz for the pinned codec).
@@ -525,6 +568,7 @@ impl Synthesizer {
             voice_model_path,
             codec,
             threads: encoded_threads,
+            lora,
         } = self;
         let (threads, explicit_threads) = decode_synthesizer_threads(*encoded_threads);
         let voice = voices.get_or_acquire(
@@ -536,21 +580,35 @@ impl Synthesizer {
                 let weights = weights::Weights::open(voice_model_path)
                     .map_err(|error| SynthesisStage::BaseWeights.failure(error))?;
                 Self::validate_base_weights(&weights)?;
-                engine::with_explicit_threads(explicit_threads, || {
+                let mut talker = engine::with_explicit_threads(explicit_threads, || {
                     Self::load_talker_from_base_weights(&weights, threads, &mut || {
                         (cancel.borrow_mut())()
                     })
-                })
+                })?;
+                if lora.is_some() {
+                    talker
+                        .set_lora(lora.clone())
+                        .map_err(|error| SynthesisStage::BaseModel.failure(error))?;
+                }
+                Ok(talker)
             },
             |design| {
                 (cancel.borrow_mut())()
                     .map_err(|error| SynthesisStage::DesignModel.failure(error))?;
                 let mut talker = match design.take() {
                     Some(talker) => talker,
-                    None => engine::with_explicit_threads(explicit_threads, || {
-                        load_talker(model_path, "voice_design", threads)
-                    })
-                    .map_err(|error| SynthesisStage::DesignModel.failure(error))?,
+                    None => {
+                        let mut loaded = engine::with_explicit_threads(explicit_threads, || {
+                            load_talker(model_path, "voice_design", threads)
+                        })
+                        .map_err(|error| SynthesisStage::DesignModel.failure(error))?;
+                        if lora.is_some() {
+                            loaded
+                                .set_lora(lora.clone())
+                                .map_err(|error| SynthesisStage::DesignModel.failure(error))?;
+                        }
+                        loaded
+                    }
                 };
                 let mut codes = Vec::new();
                 engine::with_explicit_threads(explicit_threads, || {
@@ -615,11 +673,16 @@ impl Synthesizer {
                         let reference_codes = codec
                             .encode_reference_cancellable(ref_24k, &mut || (cancel.borrow_mut())())
                             .map_err(|error| SynthesisStage::ReferenceEncoding.failure(error))?;
-                        let talker = engine::with_explicit_threads(explicit_threads, || {
+                        let mut talker = engine::with_explicit_threads(explicit_threads, || {
                             Self::load_talker_from_base_weights(weights, threads, &mut || {
                                 (cancel.borrow_mut())()
                             })
                         })?;
+                        if lora.is_some() {
+                            talker
+                                .set_lora(lora.clone())
+                                .map_err(|error| SynthesisStage::BaseModel.failure(error))?;
+                        }
                         let reference = rust_talker::Reference {
                             speaker,
                             codes: reference_codes,

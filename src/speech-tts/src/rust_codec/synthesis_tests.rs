@@ -126,6 +126,7 @@ fn warm_synthesizer() -> io::Result<Synthesizer> {
         voice_model_path: PathBuf::new(),
         codec,
         threads: 1,
+        lora: None,
     })
 }
 

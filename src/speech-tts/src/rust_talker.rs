@@ -13,8 +13,9 @@ use std::io;
 use crate::{
     engine::{
         CodePredictorModel, DecoupledSamplingParams, LayerKvCache, LinearProjection,
-        QwenDecoderLayer, TOTAL_CODE_GROUPS, decoder_workspace::DecoderWorkspace,
-        predictor_workspace::PredictorWorkspace, rms_norm_into,
+        LoraProjectionPatch, QwenDecoderLayer, TOTAL_CODE_GROUPS, TalkerLoraAdapter,
+        decoder_workspace::DecoderWorkspace, predictor_workspace::PredictorWorkspace,
+        rms_norm_into,
     },
     observation::{PredictorObservation, TalkerObservation},
     sampling::{self, SampleTopKPParams},
@@ -198,6 +199,7 @@ pub(crate) struct Talker {
     prefill_cache: Option<PrefillCache>,
     reference_cache: Option<ReferencePromptCache>,
     workspace: Option<PredictorWorkspace>,
+    lora: Option<TalkerLoraAdapter>,
 }
 
 struct ReferencePromptCache {
@@ -602,6 +604,7 @@ impl Talker {
             prefill_cache: None,
             reference_cache: None,
             workspace: None,
+            lora: None,
         };
         result.tts_pad = result.project_text(result.specials.text_pad)?;
         result.tts_bos = result.project_text(result.specials.text_bos)?;
@@ -614,16 +617,48 @@ impl Talker {
         Ok(result)
     }
 
+    pub(crate) fn set_lora(&mut self, lora: Option<TalkerLoraAdapter>) -> io::Result<()> {
+        if let Some(adapter) = &lora {
+            adapter.validate()?;
+        }
+        self.lora = lora;
+        self.prefill_cache = None;
+        self.reference_cache = None;
+        if self.lora.as_ref().is_some_and(|adapter| {
+            adapter.patches.contains_key(&self.text_fc1.name)
+                || adapter.patches.contains_key(&self.text_fc2.name)
+        }) {
+            self.tts_pad = self.project_text(self.specials.text_pad)?;
+            self.tts_bos = self.project_text(self.specials.text_bos)?;
+            self.tts_eos = self.project_text(self.specials.text_eos)?;
+            if self.base {
+                self.reference_text_rows = self
+                    .project_reference_text_rows(&mut || Ok(()))
+                    .unwrap_or_default();
+            }
+        }
+        Ok(())
+    }
+
+    fn lora_patch(&self, site: &str) -> Option<&LoraProjectionPatch> {
+        self.lora
+            .as_ref()
+            .and_then(|adapter| adapter.patches.get(site))
+    }
+
     fn project_text(&self, id: i32) -> io::Result<Vec<f32>> {
         let id = usize::try_from(id).map_err(|_| invalid("Negative speech text token."))?;
         let row = self.text_embedding.row(id)?;
-        let mut h = self
-            .text_fc1
-            .forward_vec_parallel(&row, None, self.threads)?;
+        let mut h = self.text_fc1.forward_vec_parallel(
+            &row,
+            self.lora_patch(&self.text_fc1.name),
+            self.threads,
+        )?;
         for value in &mut h {
             *value /= 1.0 + (-*value).exp();
         }
-        self.text_fc2.forward_vec_parallel(&h, None, self.threads)
+        self.text_fc2
+            .forward_vec_parallel(&h, self.lora_patch(&self.text_fc2.name), self.threads)
     }
 
     fn project_text_batch(
@@ -649,14 +684,24 @@ impl Talker {
                 .row_into(id, &mut emb[t * in_dim..(t + 1) * in_dim])?;
         }
         let mut h = Vec::new();
-        self.text_fc1
-            .forward_batch_into(&emb, seq_len, None, self.threads, &mut h)?;
+        self.text_fc1.forward_batch_into(
+            &emb,
+            seq_len,
+            self.lora_patch(&self.text_fc1.name),
+            self.threads,
+            &mut h,
+        )?;
         for value in &mut h {
             *value /= 1.0 + (-*value).exp();
         }
         let mut projected = Vec::new();
-        self.text_fc2
-            .forward_batch_into(&h, seq_len, None, self.threads, &mut projected)?;
+        self.text_fc2.forward_batch_into(
+            &h,
+            seq_len,
+            self.lora_patch(&self.text_fc2.name),
+            self.threads,
+            &mut projected,
+        )?;
         Ok(projected
             .chunks_exact(out_dim)
             .map(<[f32]>::to_vec)
@@ -982,7 +1027,7 @@ impl Talker {
                 self.geometry.rope_theta,
                 self.geometry.norm_eps,
                 cache,
-                None,
+                self.lora.as_ref(),
                 self.threads,
                 workspace,
                 h_b,
@@ -1089,7 +1134,7 @@ impl Talker {
                 self.geometry.rope_theta,
                 self.geometry.norm_eps,
                 cache,
-                None,
+                self.lora.as_ref(),
                 self.threads,
                 slice_ffn,
                 workspace,
@@ -1224,8 +1269,13 @@ impl Talker {
         let mut h_b = Vec::with_capacity(self.geometry.hidden);
         for step in 0..MAX_NEW_TOKENS {
             cancel()?;
-            self.head
-                .forward_vec_into(&hidden, None, None, self.threads, &mut logits)?;
+            self.head.forward_vec_into(
+                &hidden,
+                None,
+                self.lora_patch(&self.head.name),
+                self.threads,
+                &mut logits,
+            )?;
             if let Some(observe) = observe.as_deref_mut() {
                 observe(TalkerObservation::Logits {
                     frame: step,
@@ -1480,6 +1530,7 @@ pub(crate) mod tests {
             prefill_cache: None,
             reference_cache: None,
             workspace: None,
+            lora: None,
         })
     }
 
@@ -2913,6 +2964,102 @@ pub(crate) mod tests {
             talker.prefill(&extended, &mut partial_snap, &mut || Ok(()), &mut workspace)?;
         assert_eq!(reused_hidden, hidden_first);
         assert_eq!(reused_caches.len(), caches_first.len());
+        Ok(())
+    }
+
+    #[test]
+    fn talker_wires_lora_into_step_and_batch_prefill_with_zero_scale_bypass() -> std::io::Result<()>
+    {
+        use crate::engine::{LoraProjectionPatch, TalkerLoraAdapter};
+        use std::collections::HashMap;
+
+        let mut talker = prompt_fixture(true)?;
+        let mut layer = tiny_layer()?;
+        layer.q_proj.name = "talker.blk.0.attn_q.weight".into();
+        layer.o_proj.name = "talker.blk.0.attn_output.weight".into();
+        talker.layers = vec![layer];
+
+        let make_adapter = |scale: f32, sparse: bool| -> std::io::Result<TalkerLoraAdapter> {
+            let patch = if sparse {
+                LoraProjectionPatch::sparse_rank1(
+                    2,
+                    1,
+                    1.0,
+                    scale,
+                    vec![0, 1],
+                    vec![0.4, -0.3],
+                    vec![0.8],
+                )?
+            } else {
+                LoraProjectionPatch::dense(2, 1, 1, 1.0, scale, vec![0.4, -0.3], vec![0.8])?
+            };
+            let mut patches = HashMap::new();
+            patches.insert("talker.blk.0.attn_output.weight".into(), patch);
+            TalkerLoraAdapter::new("talker-test", patches)
+        };
+
+        let prompt = Prompt {
+            rows: vec![vec![0.25], vec![-0.5]],
+            trailing: Vec::new(),
+            cacheable_rows: 0,
+        };
+        let mut ws = super::DecoderWorkspace::default();
+        let (_, base_batch) = talker.prefill(&prompt, &mut None, &mut || Ok(()), &mut ws)?;
+
+        let mut step_caches = vec![crate::engine::LayerKvCache::default(); 1];
+        let mut h_a = vec![0.25];
+        let mut h_b = Vec::new();
+        let mut base_step = Vec::new();
+        talker.forward_into_buffers(
+            &mut h_a,
+            &mut h_b,
+            &mut step_caches,
+            &mut || Ok(()),
+            &mut ws,
+            &mut base_step,
+        )?;
+
+        // Zero scale is bit-exact bypass.
+        talker.set_lora(Some(make_adapter(0.0, true)?))?;
+        let (_, zero_batch) = talker.prefill(&prompt, &mut None, &mut || Ok(()), &mut ws)?;
+        assert_eq!(
+            base_batch.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            zero_batch.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        );
+
+        // Active dense vs sparse parity on batch prefill and single step.
+        talker.set_lora(Some(make_adapter(1.0, false)?))?;
+        let (_, dense_batch) = talker.prefill(&prompt, &mut None, &mut || Ok(()), &mut ws)?;
+        let mut dense_caches = vec![crate::engine::LayerKvCache::default(); 1];
+        h_a = vec![0.25];
+        let mut dense_step = Vec::new();
+        talker.forward_into_buffers(
+            &mut h_a,
+            &mut h_b,
+            &mut dense_caches,
+            &mut || Ok(()),
+            &mut ws,
+            &mut dense_step,
+        )?;
+
+        talker.set_lora(Some(make_adapter(1.0, true)?))?;
+        let (_, sparse_batch) = talker.prefill(&prompt, &mut None, &mut || Ok(()), &mut ws)?;
+        let mut sparse_caches = vec![crate::engine::LayerKvCache::default(); 1];
+        h_a = vec![0.25];
+        let mut sparse_step = Vec::new();
+        talker.forward_into_buffers(
+            &mut h_a,
+            &mut h_b,
+            &mut sparse_caches,
+            &mut || Ok(()),
+            &mut ws,
+            &mut sparse_step,
+        )?;
+
+        assert_eq!(dense_batch, sparse_batch);
+        assert_eq!(dense_step, sparse_step);
+        assert_ne!(dense_batch, base_batch);
+        assert_ne!(dense_step, base_step);
         Ok(())
     }
 }

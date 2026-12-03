@@ -606,8 +606,137 @@ pub fn apply_hadamard_sign_fold(
     Ok(folded)
 }
 
+fn ensure_f32_finite(values: &[f32], message: &str) -> io::Result<()> {
+    if values.iter().any(|value| !value.is_finite()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+    }
+    Ok(())
+}
+
+/// One row of a coefficient-sparse down-projection matrix `A` (`[in_dim]`).
+///
+/// Column `indices` must be strictly ascending and strictly less than `in_dim`,
+/// matching `values` element-for-element with finite `f32` coefficients.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SparseLoraRow {
+    /// Strictly ascending `u16` input-feature column indices.
+    pub indices: Vec<u16>,
+    /// Finite `f32` coefficients corresponding 1-to-1 with `indices`.
+    pub values: Vec<f32>,
+}
+
+impl SparseLoraRow {
+    /// Validate row indices, value finiteness, and column bounds against `in_dim`.
+    ///
+    /// # Errors
+    /// Rejects length mismatches, out-of-range or unsorted/duplicate indices,
+    /// `in_dim > 65_536`, and nonfinite values.
+    pub fn validate(&self, in_dim: usize) -> io::Result<()> {
+        if in_dim > usize::from(u16::MAX) + 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Sparse LoRA row in_dim exceeds u16 index capacity (65536).",
+            ));
+        }
+        if self.indices.len() != self.values.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Sparse LoRA row indices and values lengths must match.",
+            ));
+        }
+        let mut prev: Option<u16> = None;
+        for (&index, &value) in self.indices.iter().zip(&self.values) {
+            if usize::from(index) >= in_dim {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Sparse LoRA column index exceeds in_dim.",
+                ));
+            }
+            if let Some(last) = prev
+                && index <= last
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Sparse LoRA column indices must be strictly ascending.",
+                ));
+            }
+            prev = Some(index);
+            if !value.is_finite() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Sparse LoRA row contains nonfinite value.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Raw sparse payload byte size (`indices` `u16` + `values` `f32`, 6 bytes per entry).
+    #[must_use]
+    pub const fn storage_bytes(&self) -> usize {
+        self.indices.len().saturating_mul(6)
+    }
+
+    fn dot(&self, input: &[f32]) -> f32 {
+        let mut sum = 0.0_f32;
+        for (&index, &value) in self.indices.iter().zip(&self.values) {
+            sum += value * input[usize::from(index)];
+        }
+        sum
+    }
+}
+
+/// Storage layout for the down-projection matrix `A` (`[rank, in_dim]`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum LoraDownStorage {
+    /// Dense row-major `F32` coefficients `[rank * in_dim]`.
+    Dense(Vec<f32>),
+    /// Coefficient-sparse rows (`rank` rows of ascending `u16` indices and `f32` values).
+    Sparse(Vec<SparseLoraRow>),
+}
+
+/// Reusable workspace avoiding per-call heap allocations when applying `LoraProjectionPatch`.
+#[derive(Clone, Debug, Default)]
+pub struct LoraScratch {
+    mid: Vec<f32>,
+    staged_out: Vec<f32>,
+}
+
+const MAX_TLS_LORA_SCRATCH_CAP: usize = 65_536;
+
+thread_local! {
+    static TTS_LORA_SCRATCH: std::cell::RefCell<LoraScratch> = const {
+        std::cell::RefCell::new(LoraScratch {
+            mid: Vec::new(),
+            staged_out: Vec::new(),
+        })
+    };
+}
+
+fn with_tts_lora_scratch<R>(
+    action: impl FnOnce(&mut LoraScratch) -> io::Result<R>,
+) -> io::Result<R> {
+    TTS_LORA_SCRATCH.with(|cell| {
+        if let Ok(mut scratch) = cell.try_borrow_mut() {
+            let res = action(&mut scratch);
+            if scratch.mid.capacity() > MAX_TLS_LORA_SCRATCH_CAP {
+                scratch.mid.clear();
+                scratch.mid.shrink_to(MAX_TLS_LORA_SCRATCH_CAP);
+            }
+            if scratch.staged_out.capacity() > MAX_TLS_LORA_SCRATCH_CAP {
+                scratch.staged_out.clear();
+                scratch.staged_out.shrink_to(MAX_TLS_LORA_SCRATCH_CAP);
+            }
+            res
+        } else {
+            let mut local = LoraScratch::default();
+            action(&mut local)
+        }
+    })
+}
+
 /// Optional rank-one or low-rank `LoRA` adapter patch for a single linear projection.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LoraProjectionPatch {
     /// Input feature dimension.
     pub in_dim: usize,
@@ -619,19 +748,137 @@ pub struct LoraProjectionPatch {
     pub alpha_over_rank: f32,
     /// Runtime adapter strength (`0.0` guarantees bit-exact base identity).
     pub scale: f32,
-    /// Down-projection `[rank * in_dim]`.
-    pub lora_a: Vec<f32>,
+    /// Down-projection `A` (`[rank, in_dim]`), either dense `F32` or coefficient-sparse.
+    pub lora_a: LoraDownStorage,
     /// Up-projection `[out_dim * rank]`.
     pub lora_b: Vec<f32>,
 }
 
 impl LoraProjectionPatch {
-    pub(crate) fn validate(&self, in_dim: usize, out_dim: usize) -> io::Result<()> {
-        if in_dim != self.in_dim
-            || out_dim != self.out_dim
-            || self.lora_a.len() != self.rank * self.in_dim
-            || self.lora_b.len() != self.out_dim * self.rank
-        {
+    /// Construct and validate a dense `F32` `LoRA` projection patch.
+    pub fn dense(
+        in_dim: usize,
+        out_dim: usize,
+        rank: usize,
+        alpha_over_rank: f32,
+        scale: f32,
+        lora_a: Vec<f32>,
+        lora_b: Vec<f32>,
+    ) -> io::Result<Self> {
+        let patch = Self {
+            in_dim,
+            out_dim,
+            rank,
+            alpha_over_rank,
+            scale,
+            lora_a: LoraDownStorage::Dense(lora_a),
+            lora_b,
+        };
+        patch.validate()?;
+        Ok(patch)
+    }
+
+    /// Construct and validate a coefficient-sparse `LoRA` projection patch.
+    pub fn sparse(
+        in_dim: usize,
+        out_dim: usize,
+        rank: usize,
+        alpha_over_rank: f32,
+        scale: f32,
+        rows: Vec<SparseLoraRow>,
+        lora_b: Vec<f32>,
+    ) -> io::Result<Self> {
+        let patch = Self {
+            in_dim,
+            out_dim,
+            rank,
+            alpha_over_rank,
+            scale,
+            lora_a: LoraDownStorage::Sparse(rows),
+            lora_b,
+        };
+        patch.validate()?;
+        Ok(patch)
+    }
+
+    /// Construct and validate a rank-one coefficient-sparse `LoRA` patch.
+    pub fn sparse_rank1(
+        in_dim: usize,
+        out_dim: usize,
+        alpha_over_rank: f32,
+        scale: f32,
+        indices: Vec<u16>,
+        values: Vec<f32>,
+        lora_b: Vec<f32>,
+    ) -> io::Result<Self> {
+        Self::sparse(
+            in_dim,
+            out_dim,
+            1,
+            alpha_over_rank,
+            scale,
+            vec![SparseLoraRow { indices, values }],
+            lora_b,
+        )
+    }
+
+    /// Validate internal patch dimensions, finiteness, and sparse-index invariants.
+    pub fn validate(&self) -> io::Result<()> {
+        if self.in_dim == 0 || self.out_dim == 0 || self.rank == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "LoRA patch dimensions and rank must be positive.",
+            ));
+        }
+        if !self.alpha_over_rank.is_finite() || !self.scale.is_finite() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "LoRA patch scale and alpha_over_rank must be finite.",
+            ));
+        }
+        let expected_b = self.out_dim.checked_mul(self.rank).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "LoRA B dimensions overflowed.")
+        })?;
+        if self.lora_b.len() != expected_b {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid LoRA B projection dimensions.",
+            ));
+        }
+        ensure_f32_finite(&self.lora_b, "LoRA B weights contain nonfinite value.")?;
+
+        match &self.lora_a {
+            LoraDownStorage::Dense(values) => {
+                let expected_a = self.rank.checked_mul(self.in_dim).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "LoRA A dimensions overflowed.")
+                })?;
+                if values.len() != expected_a {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Invalid dense LoRA A dimensions.",
+                    ));
+                }
+                ensure_f32_finite(values, "Dense LoRA A weights contain nonfinite value.")?;
+            }
+            LoraDownStorage::Sparse(rows) => {
+                if rows.len() != self.rank {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Sparse LoRA A row count must equal patch rank.",
+                    ));
+                }
+                for row in rows {
+                    row.validate(self.in_dim)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate patch invariants against an expected `(in_dim, out_dim)` projection site.
+    pub fn validate_shape(&self, in_dim: usize, out_dim: usize) -> io::Result<()> {
+        self.validate()?;
+        if in_dim != self.in_dim || out_dim != self.out_dim {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Invalid LoRA projection patch dimensions.",
@@ -640,38 +887,162 @@ impl LoraProjectionPatch {
         Ok(())
     }
 
+    /// Total factor payload bytes (`lora_a` dense `F32` or `u16+f32` sparse + dense `lora_b`).
+    #[must_use]
+    pub fn storage_bytes(&self) -> usize {
+        let a_bytes = match &self.lora_a {
+            LoraDownStorage::Dense(values) => values.len().saturating_mul(4),
+            LoraDownStorage::Sparse(rows) => rows.iter().map(SparseLoraRow::storage_bytes).sum(),
+        };
+        let b_bytes = self.lora_b.len().saturating_mul(4);
+        a_bytes.saturating_add(b_bytes)
+    }
+
     /// Add `scale * alpha_over_rank * (lora_b @ (lora_a @ x))` onto `output` (`[out_dim]`).
-    /// When `scale == 0.0`, returns immediately without touching `output` (0-ULP identity).
+    /// When `scale == 0.0`, validates and returns immediately without touching `output` (0-ULP identity).
+    /// Rejects nonfinite inputs, intermediate values, or outputs without partially mutating `output`.
     pub fn apply(&self, input: &[f32], output: &mut [f32]) -> io::Result<()> {
-        self.validate(input.len(), output.len())?;
+        with_tts_lora_scratch(|scratch| self.apply_with_scratch(input, output, scratch))
+    }
+
+    /// Add `scale * alpha_over_rank * (lora_b @ (lora_a @ x))` onto `output` reusing `scratch`.
+    /// When `scale == 0.0`, validates and returns immediately without touching `output` (0-ULP identity).
+    /// Rejects nonfinite inputs, intermediate values, or outputs without partially mutating `output`.
+    pub fn apply_with_scratch(
+        &self,
+        input: &[f32],
+        output: &mut [f32],
+        scratch: &mut LoraScratch,
+    ) -> io::Result<()> {
+        self.validate_shape(input.len(), output.len())?;
         if self.scale == 0.0_f32 {
             return Ok(());
         }
+        ensure_f32_finite(input, "LoRA input activation contains nonfinite value.")?;
+        ensure_f32_finite(output, "LoRA base output contains nonfinite value.")?;
+
         let eff_scale = self.scale * self.alpha_over_rank;
-        let mut mid = vec![0.0_f32; self.rank];
+        if !eff_scale.is_finite() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Effective LoRA scale overflowed f32.",
+            ));
+        }
+
+        scratch.mid.resize(self.rank, 0.0_f32);
+        let mid = &mut scratch.mid[..self.rank];
         let level = Level::new();
-        dispatch!(level, simd => {
-            for (r, mid_slot) in mid.iter_mut().enumerate() {
-                let a_row = &self.lora_a[r * self.in_dim..(r + 1) * self.in_dim];
-                *mid_slot = f32_dot_simd(simd, a_row, input) * eff_scale;
+        match &self.lora_a {
+            LoraDownStorage::Dense(values) => {
+                dispatch!(level, simd => {
+                    for (r, mid_slot) in mid.iter_mut().enumerate() {
+                        let a_row = &values[r * self.in_dim..(r + 1) * self.in_dim];
+                        *mid_slot = f32_dot_simd(simd, a_row, input) * eff_scale;
+                    }
+                });
             }
-            for (o, out_slot) in output.iter_mut().enumerate() {
+            LoraDownStorage::Sparse(rows) => {
+                for (r, mid_slot) in mid.iter_mut().enumerate() {
+                    *mid_slot = rows[r].dot(input) * eff_scale;
+                }
+            }
+        }
+        ensure_f32_finite(
+            mid,
+            "LoRA intermediate projection produced nonfinite value.",
+        )?;
+
+        scratch.staged_out.resize(self.out_dim, 0.0_f32);
+        let staged = &mut scratch.staged_out[..self.out_dim];
+        let mut overflow = false;
+        dispatch!(level, simd => {
+            for (o, (&base, dst)) in output.iter().zip(staged.iter_mut()).enumerate() {
                 let b_row = &self.lora_b[o * self.rank..(o + 1) * self.rank];
-                *out_slot += f32_dot_simd(simd, b_row, &mid);
+                let combined = base + f32_dot_simd(simd, b_row, mid);
+                if !combined.is_finite() {
+                    overflow = true;
+                    break;
+                }
+                *dst = combined;
             }
         });
+        if overflow {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "LoRA patch output produced nonfinite value.",
+            ));
+        }
+        output.copy_from_slice(staged);
         Ok(())
     }
 }
 
 /// Named collection of `LoRA` projection overlays attached to a shared `Base` `Talker`
 /// (e.g., regional-accent or language adapters such as `aguken-ai/qwen3-tts-indic-finetuned`).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TalkerLoraAdapter {
     /// Adapter profile identifier.
     pub name: String,
     /// Map from GGUF tensor name (e.g. `"talker.blk.0.attn_q.weight"`) to its `LoRA` patch.
     pub patches: HashMap<String, LoraProjectionPatch>,
+}
+
+impl TalkerLoraAdapter {
+    /// Construct and validate a named `Talker` `LoRA` adapter.
+    pub fn new(
+        name: impl Into<String>,
+        patches: HashMap<String, LoraProjectionPatch>,
+    ) -> io::Result<Self> {
+        let adapter = Self {
+            name: name.into(),
+            patches,
+        };
+        adapter.validate()?;
+        Ok(adapter)
+    }
+
+    /// Validate the adapter name, site keys, and every contained projection patch.
+    pub fn validate(&self) -> io::Result<()> {
+        if self.name.trim().is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Talker LoRA adapter name must not be empty.",
+            ));
+        }
+        for (site, patch) in &self.patches {
+            if site.trim().is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Talker LoRA patch site key must not be empty.",
+                ));
+            }
+            patch.validate()?;
+        }
+        Ok(())
+    }
+
+    /// Total factor payload bytes across all patches in this adapter.
+    #[must_use]
+    pub fn storage_bytes(&self) -> usize {
+        self.patches
+            .values()
+            .map(LoraProjectionPatch::storage_bytes)
+            .sum()
+    }
+
+    /// Override runtime `scale` across all contained patches (`0.0..=2.0`).
+    pub fn apply_scale(&mut self, scale: f32) -> io::Result<()> {
+        if !scale.is_finite() || !(0.0_f32..=2.0_f32).contains(&scale) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Talker LoRA scale must be finite and in 0.0..=2.0.",
+            ));
+        }
+        for patch in self.patches.values_mut() {
+            patch.scale = scale;
+        }
+        Ok(())
+    }
 }
 
 /// Matrix-vector / matrix-matrix linear projection supporting `F32`, `Q8_0`, `PQ2_0`, `PTQ1_0`,
@@ -1279,7 +1650,7 @@ impl LinearProjection {
                 ));
             }
             if let Some(patch) = *lora {
-                patch.validate(proj.in_dim, proj.out_dim)?;
+                patch.validate_shape(proj.in_dim, proj.out_dim)?;
             }
         }
         if seq_len == 0 {
@@ -1295,12 +1666,14 @@ impl LinearProjection {
             out.resize(seq_len * proj.out_dim, 0.0);
         }
         if quant_dispatch::dispatch_batch_group_quant_kernels(targets, inputs, seq_len, threads) {
+            let mut scratch = LoraScratch::default();
             for (proj, lora, out) in targets.iter_mut() {
                 if let Some(patch) = *lora {
                     for t in 0..seq_len {
-                        patch.apply(
+                        patch.apply_with_scratch(
                             &inputs[t * proj.in_dim..(t + 1) * proj.in_dim],
                             &mut out[t * proj.out_dim..(t + 1) * proj.out_dim],
+                            &mut scratch,
                         )?;
                     }
                 }
@@ -1358,16 +1731,18 @@ impl LinearProjection {
             ));
         }
         if let Some(patch) = lora {
-            patch.validate(self.in_dim, self.out_dim)?;
+            patch.validate_shape(self.in_dim, self.out_dim)?;
         }
         out.resize(expected_out, 0.0);
 
         if dispatch_batch_quant_kernels(self, inputs, seq_len, threads, out)? {
             if let Some(patch) = lora {
+                let mut scratch = LoraScratch::default();
                 for t in 0..seq_len {
-                    patch.apply(
+                    patch.apply_with_scratch(
                         &inputs[t * self.in_dim..(t + 1) * self.in_dim],
                         &mut out[t * self.out_dim..(t + 1) * self.out_dim],
+                        &mut scratch,
                     )?;
                 }
             }
@@ -3368,7 +3743,7 @@ fn forward_group_into(
             ));
         }
         if let Some(patch) = *lora {
-            patch.validate(proj.in_dim, proj.out_dim)?;
+            patch.validate_shape(proj.in_dim, proj.out_dim)?;
         }
         out.resize(proj.out_dim, 0.0);
         total_out = total_out.saturating_add(proj.out_dim);
@@ -6566,15 +6941,15 @@ mod tests {
         let x = [1.0_f32, -0.5, 0.25, 0.75];
         let base_out = proj.forward_vec(&x, None)?;
 
-        let mut patch = LoraProjectionPatch {
-            in_dim: 4,
-            out_dim: 2,
-            rank: 2,
-            alpha_over_rank: 2.0,
-            scale: 0.0,
-            lora_a: vec![0.3, -0.2, 0.4, 0.1, -0.5, 0.2, 0.1, 0.3],
-            lora_b: vec![0.2, -0.4, 0.5, 0.1],
-        };
+        let mut patch = LoraProjectionPatch::dense(
+            4,
+            2,
+            2,
+            2.0,
+            0.0,
+            vec![0.3, -0.2, 0.4, 0.1, -0.5, 0.2, 0.1, 0.3],
+            vec![0.2, -0.4, 0.5, 0.1],
+        )?;
         let zero_out = proj.forward_vec(&x, Some(&patch))?;
         assert_eq!(
             base_out, zero_out,
@@ -6584,6 +6959,49 @@ mod tests {
         patch.scale = 1.0;
         let active_out = proj.forward_vec(&x, Some(&patch))?;
         assert_ne!(base_out, active_out);
+
+        let sparse = LoraProjectionPatch::sparse(
+            4,
+            2,
+            2,
+            2.0,
+            1.0,
+            vec![
+                super::SparseLoraRow {
+                    indices: vec![0, 1, 2, 3],
+                    values: vec![0.3, -0.2, 0.4, 0.1],
+                },
+                super::SparseLoraRow {
+                    indices: vec![0, 1, 2, 3],
+                    values: vec![-0.5, 0.2, 0.1, 0.3],
+                },
+            ],
+            vec![0.2, -0.4, 0.5, 0.1],
+        )?;
+        let sparse_out = proj.forward_vec(&x, Some(&sparse))?;
+        for (d, s) in active_out.iter().zip(&sparse_out) {
+            assert!((d - s).abs() < 1e-6, "dense={d} sparse={s}");
+        }
+
+        // Nonfinite overflow rejects without partial mutation of output.
+        let overflow = LoraProjectionPatch::dense(
+            4,
+            2,
+            1,
+            1.0,
+            1.0,
+            vec![1.0, 1.0, 1.0, 1.0],
+            vec![1.0, f32::MAX],
+        )?;
+        let mut staged_out = [1.0_f32, f32::MAX];
+        let snapshot = staged_out;
+        let mut scratch = super::LoraScratch::default();
+        assert!(
+            overflow
+                .apply_with_scratch(&x, &mut staged_out, &mut scratch)
+                .is_err()
+        );
+        assert_eq!(staged_out, snapshot);
         Ok(())
     }
 
@@ -7721,28 +8139,28 @@ mod tests {
             Some(vec![0.1; 6]),
         )?;
 
-        let lora_zero = LoraProjectionPatch {
+        let lora_zero = LoraProjectionPatch::dense(
             in_dim,
-            out_dim: 16,
-            rank: 2,
-            alpha_over_rank: 1.5,
-            scale: 0.0,
-            lora_a: vec![0.1; 2 * in_dim],
-            lora_b: vec![0.2; 16 * 2],
-        };
-        let lora_active = LoraProjectionPatch {
+            16,
+            2,
+            1.5,
+            0.0,
+            vec![0.1; 2 * in_dim],
+            vec![0.2; 16 * 2],
+        )?;
+        let lora_active = LoraProjectionPatch::dense(
             in_dim,
-            out_dim: 8,
-            rank: 2,
-            alpha_over_rank: 1.5,
-            scale: 0.5,
-            lora_a: (0..2 * in_dim)
+            8,
+            2,
+            1.5,
+            0.5,
+            (0..2 * in_dim)
                 .map(|i| f32::from(i16::try_from(i % 19).unwrap_or(0) - 9) * 0.01)
                 .collect(),
-            lora_b: (0..8 * 2)
+            (0..8 * 2)
                 .map(|i| f32::from(i16::try_from(i % 17).unwrap_or(0) - 8) * 0.02)
                 .collect(),
-        };
+        )?;
 
         for seq_len in [0_usize, 1, 2, 3, 5, 9] {
             let inputs: Vec<f32> = (0..seq_len * in_dim)
