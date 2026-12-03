@@ -1493,7 +1493,9 @@ impl LaunchConfig {
             plan.native_child_memory_limit_bytes(),
         );
         push_arg(&mut arguments, "--admission-policy", "calibrated-cow");
-        if self.native_row_workers > 1 {
+        // A child with an explicit CPU family uses its family default unless
+        // the broker supplies a row worker count, including a serial override.
+        if self.native_row_workers > 1 || self.cpu_family.is_some() {
             push_num(&mut arguments, "--row-workers", self.native_row_workers);
         }
         if let Some(workers) = self.prefill_row_workers {
@@ -3654,17 +3656,17 @@ mod tests {
         }
         let data = std::env::temp_dir().join("Bonsai-row-routing");
         let key = data.join("backend.key");
+        let plan = super::LaunchPlan::for_bonsai25(
+            &data,
+            8081,
+            &key,
+            bonsai_cpu_policy::Bonsai25Variant::Pq2,
+        )
+        .map_err(|_| LaunchError::Policy)?;
         for workers in ["1", "4", "8", "12"] {
             let mut args = native.clone();
             args.extend(["--native-row-workers", workers].map(OsString::from));
             let config = LaunchConfig::parse(args)?;
-            let plan = super::LaunchPlan::for_bonsai25(
-                &data,
-                8081,
-                &key,
-                bonsai_cpu_policy::Bonsai25Variant::Pq2,
-            )
-            .map_err(|_| LaunchError::Policy)?;
             let child = config.native_arguments(&plan, Some(&key));
             let expected_flag = workers != "1";
             assert_eq!(
@@ -3680,6 +3682,18 @@ mod tests {
             }
             assert!(!child.iter().any(|arg| arg == "--abliterate-lora"));
             assert!(!child.iter().any(|arg| arg == "--use-repacked-ptq1"));
+        }
+        for family in ["x1", "x2"] {
+            let mut args = native.clone();
+            args.extend(["--native-row-workers", "1", "--cpu-family", family].map(OsString::from));
+            let child = LaunchConfig::parse(args)?.native_arguments(&plan, None);
+            for [name, value] in [["--row-workers", "1"], ["--cpu-family", family]] {
+                assert!(
+                    child
+                        .array_windows()
+                        .any(|[flag, argument]| flag == name && argument == value)
+                );
+            }
         }
         Ok(())
     }
