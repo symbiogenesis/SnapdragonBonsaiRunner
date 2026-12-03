@@ -268,6 +268,13 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
     serde_json::to_string_pretty(&verify(root, &manifest)?).map_err(|error| error.to_string())
 }
 
+fn is_release_edge_path(path: &str) -> bool {
+    matches!(
+        path,
+        "Cargo.lock" | "tools/native-reference/pins.json" | "config/prism-inference.lock.json"
+    ) || path.rsplit('/').next() == Some("Cargo.toml")
+}
+
 pub(super) fn refresh_runner_cargo_edges(
     root: &Path,
     source_revision: &str,
@@ -284,16 +291,16 @@ pub(super) fn refresh_runner_cargo_edges(
     manifest.source_revision = source_revision.to_owned();
     let updated: BTreeSet<_> = paths.iter().map(String::as_str).collect();
     if updated.len() != paths.len()
-        || !updated.iter().all(|path| {
-            ordinary_path(path)
-                && (*path == "Cargo.lock" || path.rsplit('/').next() == Some("Cargo.toml"))
-        })
+        || !updated
+            .iter()
+            .all(|path| ordinary_path(path) && is_release_edge_path(path))
         || !CARGO_EDGES.into_iter().all(|path| {
             updated.contains(path) && manifest.edges.iter().any(|edge| edge.path == path)
         })
     {
         return Err(
-            "Runner inventory refresh requires the root Cargo edges and staged Cargo paths.".into(),
+            "Runner inventory refresh requires the root Cargo edges and staged release paths."
+                .into(),
         );
     }
     for edge in &mut manifest.edges {

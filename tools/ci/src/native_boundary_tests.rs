@@ -191,8 +191,15 @@ fn verify_in_tree_reads_runner_manifest_and_rejects_tamper() -> TestResult {
 fn native_boundary_refresh_updates_only_cargo_identities() -> TestResult {
     let scratch = Scratch::new()?;
     let mut manifest = scratch.fixture()?;
-    let cargo_paths = ["Cargo.lock", "Cargo.toml", "member/Cargo.toml"].map(str::to_owned);
+    let mut cargo_paths = vec![
+        "Cargo.lock".to_owned(),
+        "Cargo.toml".to_owned(),
+        "member/Cargo.toml".to_owned(),
+        "tools/native-reference/pins.json".to_owned(),
+    ];
     fs::create_dir(scratch.0.join("member"))?;
+    fs::create_dir_all(scratch.0.join("tools/native-reference"))?;
+    cargo_paths.sort();
     for path in &cargo_paths {
         let mut edge = Entry {
             path: path.into(),

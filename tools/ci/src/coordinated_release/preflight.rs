@@ -328,10 +328,6 @@ pub(super) fn run(prism_root: &Path, runner_root: &Path, include_prism: bool) ->
     })
 }
 
-#[expect(
-    dead_code,
-    reason = "Consumed by -IncludePrismRuntime Runner preparation."
-)]
 pub(super) fn run_broker_capability_tests(
     root: &Path,
     fallback_target_dir: Option<&Path>,
