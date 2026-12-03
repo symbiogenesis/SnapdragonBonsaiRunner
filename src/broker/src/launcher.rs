@@ -2142,7 +2142,10 @@ impl LaunchConfig {
         vision_enabled: bool,
         cognitive_controls: bool,
     ) -> Result<LocalChatService, LaunchError> {
-        let mut bound = Some(if let Some(pipe_backend) = pipe_backend {
+        let pipe_teardown = pipe_backend
+            .as_ref()
+            .map(crate::pipe_transport::PipeBackend::retain_teardown);
+        let bound = if let Some(pipe_backend) = pipe_backend {
             LocalChatService::bind_pipe_with_socket(
                 self.frontend_port,
                 reserved_socket,
@@ -2160,14 +2163,9 @@ impl LaunchConfig {
                 credentials.backend_key(),
                 self.max_waiting,
             )
-        });
-        let mut configure = || -> Result<LocalChatService, LaunchError> {
-            let Ok(mut service) = bound
-                .take()
-                .unwrap_or(Err(crate::service::ServiceError::Io))
-            else {
-                return Err(LaunchError::Service);
-            };
+        };
+        let configure = || -> Result<LocalChatService, LaunchError> {
+            let mut service = bound.map_err(|_| LaunchError::Service)?;
             if service.select_context_tokens(context_tokens).is_err() {
                 return Err(LaunchError::Service);
             }
@@ -2200,12 +2198,7 @@ impl LaunchConfig {
             }
             Ok(service)
         };
-        match configure() {
-            Ok(service) => Ok(service),
-            Err(error) => {
-                finalize_bind_frontend_error(|| process.stop(STOP_TIMEOUT), &mut bound, error)
-            }
-        }
+        finish_frontend_setup(configure(), || process.stop(STOP_TIMEOUT), pipe_teardown)
     }
 
     #[expect(
@@ -2285,16 +2278,17 @@ fn reserve_frontend_port(port: u16) -> Result<Option<tokio::net::TcpSocket>, Lau
     }
 }
 
-fn finalize_bind_frontend_error<S>(
+fn finish_frontend_setup<T, G>(
+    result: Result<T, LaunchError>,
     stop_op: impl FnOnce() -> io::Result<()>,
-    bound: &mut Option<S>,
-    error: LaunchError,
-) -> Result<LocalChatService, LaunchError> {
-    // Stop the backend before dropping any PipeBackend/LocalChatService.
-    let stop_res = stop_op();
-    drop(bound.take());
-    stop_res.map_err(|_| LaunchError::Stop)?;
-    Err(error)
+    _pipe_teardown: Option<G>,
+) -> Result<T, LaunchError> {
+    // A failed bind or configuration can already have dropped the service.
+    // Keep its pipe threads owned until the attempt to stop the worker returns.
+    if result.is_err() {
+        stop_op().map_err(|_| LaunchError::Stop)?;
+    }
+    result
 }
 
 #[cfg(test)]
@@ -6516,39 +6510,54 @@ mod tests {
     }
 
     #[test]
-    fn bind_frontend_error_stops_process_before_dropping_service() {
+    fn failed_frontend_setup_stops_process_before_pipe_teardown() {
         use std::cell::RefCell;
         use std::rc::Rc;
 
         struct RecordDrop(Rc<RefCell<Vec<&'static str>>>);
         impl Drop for RecordDrop {
             fn drop(&mut self) {
-                self.0.borrow_mut().push("drop-service");
+                self.0.borrow_mut().push("drop-pipe");
             }
         }
 
         let events = Rc::new(RefCell::new(Vec::new()));
-        let mut bound = Some(RecordDrop(Rc::clone(&events)));
-        let err = super::finalize_bind_frontend_error(
+        let err = super::finish_frontend_setup(
+            Err::<(), _>(LaunchError::Service),
             || {
                 events.borrow_mut().push("stop");
                 Ok(())
             },
-            &mut bound,
-            LaunchError::Service,
+            Some(RecordDrop(Rc::clone(&events))),
         )
         .err();
         assert_eq!(err, Some(LaunchError::Service));
-        assert_eq!(*events.borrow(), vec!["stop", "drop-service"]);
+        assert_eq!(*events.borrow(), vec!["stop", "drop-pipe"]);
 
-        let mut bound_fail = Some(RecordDrop(Rc::clone(&events)));
-        let stop_err = super::finalize_bind_frontend_error(
-            || Err(std::io::Error::other("stop failed")),
-            &mut bound_fail,
-            LaunchError::Service,
+        events.borrow_mut().clear();
+        let stop_err = super::finish_frontend_setup(
+            Err::<(), _>(LaunchError::Service),
+            || {
+                events.borrow_mut().push("stop");
+                Err(std::io::Error::other("stop failed"))
+            },
+            Some(RecordDrop(Rc::clone(&events))),
         )
         .err();
         assert_eq!(stop_err, Some(LaunchError::Stop));
+        assert_eq!(*events.borrow(), vec!["stop", "drop-pipe"]);
+
+        events.borrow_mut().clear();
+        let success = super::finish_frontend_setup(
+            Ok(42),
+            || {
+                events.borrow_mut().push("stop");
+                Ok(())
+            },
+            Some(RecordDrop(Rc::clone(&events))),
+        );
+        assert_eq!(success, Ok(42));
+        assert_eq!(*events.borrow(), vec!["drop-pipe"]);
     }
 
     #[test]
