@@ -8,6 +8,37 @@ use crate::{hex, require, unexpanded_variable};
 
 /// Locked byte length for a 5,120-dimensional `F32` residual direction vector.
 pub const RESIDUAL_DIRECTION_BYTES: u64 = 20_480;
+/// Total transformer/SSM layer count (`0..64`) for the pinned Bonsai/Qwen3.5 architecture.
+pub const RESIDUAL_LAYER_COUNT: u8 = 64;
+/// Inclusive lower layer index for the mid-late surgical steering band (`24..=47`).
+pub const SURGICAL_LAYER_MIN: u8 = 24;
+/// Inclusive upper layer index for the mid-late surgical steering band (`24..=47`).
+pub const SURGICAL_LAYER_MAX: u8 = 47;
+/// Inclusive lower layer index for the late peak steering band (`40..=63`).
+pub const LATE_PEAK_LAYER_MIN: u8 = 40;
+/// Inclusive upper layer index for the late peak steering band (`40..=63`).
+pub const LATE_PEAK_LAYER_MAX: u8 = 63;
+/// Maximum admitted half-space activation threshold (`0.0..=1000.0`).
+pub const MAX_RESIDUAL_THRESHOLD: f32 = 1000.0;
+
+/// Validate optional inclusive `[layer_min, layer_max]` bounds against `0..RESIDUAL_LAYER_COUNT`.
+#[must_use]
+pub const fn valid_residual_layer_band(layer_min: Option<u8>, layer_max: Option<u8>) -> bool {
+    match (layer_min, layer_max) {
+        (Some(lo), Some(hi)) => lo < RESIDUAL_LAYER_COUNT && hi < RESIDUAL_LAYER_COUNT && lo <= hi,
+        (Some(lo), None) => lo < RESIDUAL_LAYER_COUNT,
+        (None, Some(hi)) => hi < RESIDUAL_LAYER_COUNT,
+        (None, None) => true,
+    }
+}
+
+/// Validate an optional half-space steering activation threshold (`0.0..=1000.0`), rejecting `-0.0` and non-finite values.
+#[must_use]
+pub fn valid_residual_threshold(threshold: f32) -> bool {
+    threshold.is_finite()
+        && (0.0..=MAX_RESIDUAL_THRESHOLD).contains(&threshold)
+        && !(threshold == 0.0 && threshold.is_sign_negative())
+}
 
 const PINNED_DIRECTION_LOCK: &str = include_str!("../../../config/swift-lora.direction.json");
 
@@ -336,6 +367,61 @@ mod tests {
             assert!(
                 parse_residual_projection_lock(&candidate).is_err(),
                 "expected lock drift failure for: {candidate}"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_residual_layer_bands_and_thresholds() {
+        assert_eq!(RESIDUAL_LAYER_COUNT, 64);
+        assert_eq!((SURGICAL_LAYER_MIN, SURGICAL_LAYER_MAX), (24, 47));
+        assert_eq!((LATE_PEAK_LAYER_MIN, LATE_PEAK_LAYER_MAX), (40, 63));
+        assert!((MAX_RESIDUAL_THRESHOLD - 1000.0).abs() < f32::EPSILON);
+
+        for (min, max) in [
+            (None, None),
+            (Some(0), Some(63)),
+            (Some(SURGICAL_LAYER_MIN), Some(SURGICAL_LAYER_MAX)),
+            (Some(LATE_PEAK_LAYER_MIN), Some(LATE_PEAK_LAYER_MAX)),
+            (Some(32), Some(32)),
+            (Some(0), None),
+            (None, Some(63)),
+        ] {
+            assert!(
+                valid_residual_layer_band(min, max),
+                "expected valid band ({min:?}, {max:?})"
+            );
+        }
+        for (min, max) in [
+            (Some(64), None),
+            (None, Some(64)),
+            (Some(24), Some(64)),
+            (Some(48), Some(47)),
+            (Some(63), Some(0)),
+        ] {
+            assert!(
+                !valid_residual_layer_band(min, max),
+                "expected invalid band ({min:?}, {max:?})"
+            );
+        }
+
+        for threshold in [0.0_f32, 0.05, 1.0, 1000.0] {
+            assert!(
+                valid_residual_threshold(threshold),
+                "expected valid threshold {threshold}"
+            );
+        }
+        for threshold in [
+            -0.0_f32,
+            -0.001,
+            1000.001,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            assert!(
+                !valid_residual_threshold(threshold),
+                "expected invalid threshold {threshold}"
             );
         }
     }

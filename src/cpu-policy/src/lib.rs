@@ -30,11 +30,14 @@ pub use daisyrose::{
     DaisyRoseLoraArtifact, DaisyRoseLoraLock, DaisyRoseLoraSource,
     daisyrose_lora_artifact_from_lock, parse_daisyrose_lora_lock, pinned_daisyrose_lora_artifact,
 };
-mod residual_projection;
+/// Residual-stream output-projection direction lock, bounds, and validation helpers.
+pub mod residual_projection;
 pub use residual_projection::{
-    RESIDUAL_DIRECTION_BYTES, ResidualProjectionArtifact, ResidualProjectionComparison,
+    LATE_PEAK_LAYER_MAX, LATE_PEAK_LAYER_MIN, MAX_RESIDUAL_THRESHOLD, RESIDUAL_DIRECTION_BYTES,
+    RESIDUAL_LAYER_COUNT, ResidualProjectionArtifact, ResidualProjectionComparison,
     ResidualProjectionDirection, ResidualProjectionLock, ResidualProjectionRuntimePolicy,
-    parse_residual_projection_lock, pinned_residual_projection_artifact,
+    SURGICAL_LAYER_MAX, SURGICAL_LAYER_MIN, parse_residual_projection_lock,
+    pinned_residual_projection_artifact, valid_residual_layer_band, valid_residual_threshold,
 };
 mod nariq;
 pub use nariq::{
