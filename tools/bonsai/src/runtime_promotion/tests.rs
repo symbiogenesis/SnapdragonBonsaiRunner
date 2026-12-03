@@ -460,7 +460,12 @@ fn whitespace_only_reports_cannot_support_completed_gates() -> crate::Result<()>
     std::fs::create_dir(&directory).map_err(|error| error.to_string())?;
     let path = directory.join("report.json");
     let result = (|| {
-        for bytes in [b" \r\n\t".as_slice(), "\u{a0}\u{2003}".as_bytes()] {
+        for bytes in [
+            b" \r\n\t".as_slice(),
+            "\u{a0}\u{2003}".as_bytes(),
+            "\u{feff}".as_bytes(),
+            "\u{feff}\r\n\t\u{a0}\u{2003}".as_bytes(),
+        ] {
             std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
             let report = Report {
                 file: "report.json".into(),
@@ -470,6 +475,16 @@ fn whitespace_only_reports_cannot_support_completed_gates() -> crate::Result<()>
             // Binary harness packages retain byte integrity without a text-content gate.
             validate_report(&report, &directory, RetainedKind::Harness)?;
         }
+        let bytes = b"\xef\xbb\xbf{\"passed\":false}";
+        std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+        validate_report(
+            &Report {
+                file: "report.json".into(),
+                sha256: sha256(bytes),
+            },
+            &directory,
+            RetainedKind::Report,
+        )?;
         Ok(())
     })();
     std::fs::remove_file(path).map_err(|error| error.to_string())?;
@@ -478,6 +493,8 @@ fn whitespace_only_reports_cannot_support_completed_gates() -> crate::Result<()>
 }
 
 fn assert_service_rejections(input: &Value, policy: &Value, directory: &Path) -> crate::Result<()> {
+    let harness = &input["gates"][0]["harness"];
+    let package = &harness["package"];
     for (pointer, value) in [
         ("/schemaVersion", json!(1)),
         ("/gates/0/testedRuntime", Value::Null),
@@ -494,11 +511,24 @@ fn assert_service_rejections(input: &Value, policy: &Value, directory: &Path) ->
         ("/gates/0/testedRuntime/version", json!("0.0.0")),
         ("/gates/0/harness", Value::Null),
         (
+            "/gates/0/harness",
+            json!([
+                harness["workflowPath"],
+                harness["artifactId"],
+                harness["artifactName"],
+                package
+            ]),
+        ),
+        (
             "/gates/0/harness/workflowPath",
             json!(".github/workflows/work.yml"),
         ),
         ("/gates/0/harness/artifactId", json!("0")),
         ("/gates/0/harness/artifactName", json!("unbound-harness")),
+        (
+            "/gates/0/harness/package",
+            json!([package["file"], package["sha256"]]),
+        ),
         ("/gates/0/harness/package/file", json!("../harness.zip")),
         ("/gates/0/harness/package/sha256", json!("c".repeat(64))),
         (

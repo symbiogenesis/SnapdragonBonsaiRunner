@@ -113,8 +113,7 @@ impl Arm {
 /// # Errors
 /// Rejects invalid schedules, terminal receipts, token feedback and changed full-vocabulary logits.
 pub fn compare(request: Value) -> Result<Value> {
-    let request: Request = serde_json::from_value(request)
-        .map_err(|_| "Invalid greedy trajectory comparison request.")?;
+    let request = Request::parse(request)?;
     request.validate_identities()?;
     let steps = request
         .greedy_steps

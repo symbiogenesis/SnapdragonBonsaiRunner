@@ -47,6 +47,7 @@ impl Search {
         std::mem::take(&mut self.reset_scroll)
     }
 
+    /// Refresh the sidebar rows and report a change to the trimmed Find query.
     pub(super) fn update(
         &mut self,
         conversations: &mut [Conversation],
@@ -54,18 +55,22 @@ impl Search {
         transcript: &Transcript,
     ) -> bool {
         let changed = self.previous != self.text;
+        let mut find_query_changed = false;
         if changed {
+            let trimmed = self.text.trim();
+            find_query_changed = self.previous.trim() != trimmed;
             self.text.clone_into(&mut self.previous);
-            // Case or surrounding whitespace can change Find's displayed query
-            // without changing which conversations match. Keep the shared query
-            // identity so each conversation can reuse its cached body scan.
-            if !self
-                .query
-                .text
-                .chars()
-                .eq(self.text.trim().chars().flat_map(char::to_lowercase))
+            // A case edit can change Find's displayed query without changing
+            // which conversations match. Keep the shared identity so each
+            // conversation can reuse its cached body scan.
+            if find_query_changed
+                && !self
+                    .query
+                    .text
+                    .chars()
+                    .eq(trimmed.chars().flat_map(char::to_lowercase))
             {
-                self.query = Arc::new(Query::new(lowercase(self.text.trim())));
+                self.query = Arc::new(Query::new(lowercase(trimmed)));
             }
             self.reset_scroll = true;
         }
@@ -76,7 +81,7 @@ impl Search {
             self.rows.clear();
             self.rows.extend(0..conversations.len());
             self.unfiltered_count = Some(conversations.len());
-            return changed;
+            return find_query_changed;
         }
         self.unfiltered_count = None;
         self.rows.clear();
@@ -93,7 +98,7 @@ impl Search {
                 self.rows.push(index);
             }
         }
-        changed
+        find_query_changed
     }
 }
 

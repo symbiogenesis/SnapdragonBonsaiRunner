@@ -357,9 +357,11 @@ impl Search {
                 ui.spacing_mut().interact_size.y = 32.0;
                 ui.horizontal_wrapped(|ui| {
                     let field_id = ui.make_persistent_id("find-query");
-                    if accepts_input {
-                        self.navigate_on_enter(ui.ctx(), field_id);
-                    }
+                    let enter_navigation = if accepts_input {
+                        self.take_enter_navigation(ui.ctx(), field_id)
+                    } else {
+                        None
+                    };
                     let input = ui
                         .add(
                             egui::TextEdit::singleline(&mut self.query)
@@ -378,6 +380,9 @@ impl Search {
                         self.query_changed(messages);
                     }
                     self.refresh(messages);
+                    if let Some(backwards) = enter_navigation {
+                        self.navigate(backwards);
+                    }
                     let count = self.matches.len();
                     let (label, label_color): (Cow<'static, str>, egui::Color32) = if count == 0 {
                         if self.query.is_empty() {

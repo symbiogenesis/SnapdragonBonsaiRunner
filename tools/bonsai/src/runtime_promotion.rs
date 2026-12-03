@@ -567,7 +567,10 @@ fn validate_report(report: &Report, directory: &Path, kind: RetainedKind) -> cra
     )?;
     require(
         !require_nonblank
-            || !matches!(std::str::from_utf8(&bytes), Ok(text) if text.trim().is_empty()),
+            || !matches!(
+                std::str::from_utf8(crate::bounded_input::strip_utf8_bom(&bytes)),
+                Ok(text) if text.trim().is_empty()
+            ),
         "A whitespace-only report cannot support a completed promotion gate.",
     )?;
     Ok(())
@@ -642,9 +645,13 @@ fn score(value: Value, policy: &Value, directory: &Path) -> crate::Result<Value>
                         && gate
                             .get("execution")
                             .is_none_or(|execution| execution.is_null() || execution.is_object())
+                        && gate.get("harness").is_none_or(|harness| {
+                            harness.is_null()
+                                || (harness.is_object() && harness["package"].is_object())
+                        })
                 })
             }),
-        "Promotion evidence and gate records must be JSON objects.",
+        "Promotion evidence, gate records and provenance records must be JSON objects.",
     )?;
     let evidence: Evidence = serde_json::from_value(value).map_err(|error| error.to_string())?;
     require(

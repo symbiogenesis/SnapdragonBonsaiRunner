@@ -611,7 +611,7 @@ producer and stdout identities. This command reviews the resulting files offline
 | `sampleId`, `category` | Stable case ID of 1–128 ASCII letters, digits, `.`, `_` or `-`, and `dialogue`, `creative-prose` or `instructions` |
 | `renderedInputSha256`, `tokenizerMetadataSha256`, `templateSha256` | Independently reviewed render, tokenizer and template identities. Use `calibration-manifest identify` for the render digest |
 | `tokenIds` | The same fixed 2–16 Bonsai 2.5 token IDs fed to both arms, in exact order |
-| `reference`, `candidate` | Each supplies `variant` (`pq2` or `ptq1`), `directory`, independently retained `stdoutSha256`, `checkerSha256` and `prismSourceCommit` |
+| `reference`, `candidate` | Each is an object with `variant` (`pq2` or `ptq1`), `directory`, independently retained `stdoutSha256`, `checkerSha256` and `prismSourceCommit` |
 
 Each ordinary absolute directory supplies `stdout.txt` and one
 `logits-<position>.f32le` file per token. The stdout must contain one locked
