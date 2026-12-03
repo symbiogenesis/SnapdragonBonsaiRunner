@@ -19,9 +19,12 @@ use crate::Result;
 
 #[path = "runtime_pin.rs"]
 mod runtime_pin;
-pub(super) use runtime_pin::{runtime_source_revision, verify_prism_runtime};
+pub(super) use runtime_pin::{
+    LOCK as RUNTIME_LOCK, VerifiedRuntimePin, runtime_source_revision, verify_lock_bytes,
+    verify_prism_runtime,
+};
 
-const PRISM_REPOSITORY: &str = "symbiogenesis/prism-inference";
+pub(super) const PRISM_REPOSITORY: &str = "symbiogenesis/prism-inference";
 const EVENT: &str = "workflow_dispatch";
 const READBACK_ATTEMPTS: usize = 12;
 const VISIBILITY_INTERVAL: Duration = Duration::from_secs(5);
@@ -29,13 +32,14 @@ const RUN_INTERVAL: Duration = Duration::from_secs(20);
 const MANIFEST: &str = "release-manifest.json";
 const CHECKSUMS: &str = "SHA256SUMS.txt";
 
-struct Workflow<'a> {
-    root: &'a Path,
-    revision: &'a str,
-    state: &'a Path,
-    repository: &'static str,
-    file: &'static str,
-    title: String,
+pub(super) struct Workflow<'a> {
+    pub(super) root: &'a Path,
+    pub(super) revision: &'a str,
+    pub(super) state: &'a Path,
+    pub(super) repository: &'static str,
+    pub(super) file: &'static str,
+    pub(super) title: String,
+    pub(super) record_name: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -70,7 +74,7 @@ impl Workflow<'_> {
         api(self.root, self.repository, route)
     }
 
-    fn require_main(&self) -> Result<()> {
+    pub(super) fn require_main(&self) -> Result<()> {
         let main: Value = self.api("git/ref/heads/main")?;
         if main["ref"] != "refs/heads/main"
             || main["object"]["type"] != "commit"
@@ -117,7 +121,8 @@ impl Workflow<'_> {
     }
 
     fn record_path(&self) -> PathBuf {
-        self.state.join(format!("{}.dispatch.json", self.file))
+        let name = self.record_name.as_deref().unwrap_or(self.file);
+        self.state.join(format!("{name}.dispatch.json"))
     }
 
     fn record_dispatch(&self, run_id: Option<u64>) -> Result<()> {
@@ -141,7 +146,7 @@ impl Workflow<'_> {
         Ok(Some(record))
     }
 
-    fn prior_run(&self) -> Result<Option<Run>> {
+    pub(super) fn prior_run(&self) -> Result<Option<Run>> {
         if let Some(record) = self.dispatch_record()? {
             self.resolve_pending_dispatch(record.run_id).map(Some)
         } else {
@@ -185,7 +190,7 @@ impl Workflow<'_> {
         Ok(run)
     }
 
-    fn dispatch(&self, inputs: &[&str]) -> Result<Run> {
+    pub(super) fn dispatch(&self, inputs: &[&str]) -> Result<Run> {
         let route = format!(
             "repos/{}/actions/workflows/{}/dispatches",
             self.repository, self.file
@@ -230,7 +235,7 @@ impl Workflow<'_> {
         }
     }
 
-    fn wait(&self, mut run: Run) -> Result<()> {
+    pub(super) fn wait(&self, mut run: Run) -> Result<Run> {
         let id = run.id;
         let repo = self.repository;
         note(&format!(
@@ -239,7 +244,7 @@ impl Workflow<'_> {
         ))?;
         loop {
             match run.succeeded() {
-                Ok(true) => return Ok(()),
+                Ok(true) => return Ok(run),
                 Ok(false) => thread::sleep(RUN_INTERVAL),
                 Err(error) => {
                     return Err(format!(
@@ -253,7 +258,7 @@ impl Workflow<'_> {
     }
 }
 
-fn api<T: DeserializeOwned>(root: &Path, repository: &str, route: &str) -> Result<T> {
+pub(super) fn api<T: DeserializeOwned>(root: &Path, repository: &str, route: &str) -> Result<T> {
     let endpoint = format!("repos/{repository}/{route}");
     let output = capture(root, "gh", &["api", "--hostname", "github.com", &endpoint])?;
     serde_json::from_str(&output).map_err(|error| format!("GitHub {route}: {error}"))
@@ -577,7 +582,12 @@ impl Release<'_> {
     }
 }
 
-fn require_release_tag(root: &Path, repository: &str, tag: &str, revision: &str) -> Result<()> {
+pub(super) fn require_release_tag(
+    root: &Path,
+    repository: &str,
+    tag: &str,
+    revision: &str,
+) -> Result<()> {
     let mut reference: Value = api(root, repository, &format!("git/ref/tags/{tag}"))?;
     if reference["ref"] != format!("refs/tags/{tag}") {
         return Err(format!("GitHub returned a different {repository} tag."));
@@ -605,11 +615,11 @@ fn is_lower_hex(text: &str, length: usize) -> bool {
     crate::impact::workspace::is_lower_hex(text, length)
 }
 
-fn note(message: &str) -> Result<()> {
+pub(super) fn note(message: &str) -> Result<()> {
     writeln!(std::io::stdout().lock(), "{message}").map_err(|error| error.to_string())
 }
 
-fn verify_source_identity(revision: &str, version: &str) -> Result<()> {
+pub(super) fn verify_source_identity(revision: &str, version: &str) -> Result<()> {
     let parts: Vec<_> = version.split('.').collect();
     if !is_lower_hex(revision, 40)
         || parts.len() != 3
@@ -640,6 +650,7 @@ fn runner_release<'a>(
             repository: REPOSITORY,
             file: "release.yml",
             title: format!("Windows ARM64 release {tag}"),
+            record_name: None,
         },
         version,
         tag,
@@ -747,6 +758,7 @@ fn prism_workflow<'a>(
         repository: PRISM_REPOSITORY,
         file: "publish-crates.yml",
         title: format!("Publish Prism crates {version}"),
+        record_name: None,
     })
 }
 
@@ -810,6 +822,7 @@ mod tests {
             repository: PRISM_REPOSITORY,
             file: "publish-crates.yml",
             title: "Publish Prism crates 0.1.42".into(),
+            record_name: None,
         };
         let mut response = json!({
             "id": 504, "run_attempt": 1, "head_sha": revision, "head_branch": "main",
@@ -879,6 +892,7 @@ mod tests {
                 repository: REPOSITORY,
                 file: "release.yml",
                 title: "Windows ARM64 release v0.3.14".into(),
+                record_name: None,
             },
             version,
             tag: "v0.3.14".into(),

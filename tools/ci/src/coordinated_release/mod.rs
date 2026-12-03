@@ -2,8 +2,11 @@
 
 mod github;
 pub(in crate::command) mod manifests;
+mod preflight;
+mod prism_runtime;
 pub(super) mod promotion;
 mod registry_audit;
+mod runner_crates;
 mod runner_source;
 
 use std::ffi::OsString;
@@ -25,7 +28,8 @@ const PRISM: &str = "symbiogenesis/prism-inference";
 const RUNNER: &str = "symbiogenesis/SnapdragonBonsaiRunner";
 const USAGE: &str = "Usage: bonsai-ci coordinated-release --runner PATH --prism PATH \
                     --operation NAME [--publish | --publish-prism-only | --refresh-runner-source | \
-                    --reuse-prism-from OLD_OPERATION | --abandon-reservation]";
+                    --reuse-prism-from OLD_OPERATION | --abandon-reservation] [--preflight] \
+                    [--include-prism-runtime] [--publish-runner-crates]";
 
 #[derive(Deserialize, Serialize)]
 struct ReleasePlan {
@@ -36,12 +40,29 @@ struct ReleasePlan {
     prism_version: String,
     runner_version: String,
     crates: Vec<CrateVersionChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    runner_crates: Vec<RunnerCrateChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     runner_sha2: Option<RunnerSha2Change>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     requires_prism_runtime: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    include_prism_runtime: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reuse_prism_from: Option<String>,
+}
+
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
+pub(super) struct RunnerCrateChange {
+    pub(super) name: String,
+    #[serde(rename = "manifest")]
+    pub(super) manifest_path: String,
+    #[serde(rename = "old")]
+    pub(super) current_version: String,
+    #[serde(rename = "new")]
+    pub(super) next_version: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) publish: bool,
 }
 
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
@@ -537,8 +558,10 @@ fn verify_original_prism_plan(state: &Path, plan: &ReleasePlan) -> Result<()> {
         || original.prism_base_commit != plan.prism_base_commit
         || original.prism_version != plan.prism_version
         || original.crates != plan.crates
+        || original.runner_crates != plan.runner_crates
         || original.runner_sha2 != plan.runner_sha2
         || original.requires_prism_runtime != plan.requires_prism_runtime
+        || original.include_prism_runtime != plan.include_prism_runtime
     {
         return Err("Inherited Prism identities differ from the original release plan.".into());
     }
@@ -593,6 +616,7 @@ fn deploy(
     runner: &ReleaseSource<'_>,
     plan: &ReleasePlan,
     prism_only: bool,
+    run_preflight: bool,
 ) -> Result<String> {
     thread::scope(|scope| {
         let prism_preflight = scope.spawn(|| {
@@ -616,6 +640,30 @@ fn deploy(
             .map_err(|_| "Runner release preflight failed unexpectedly.")??;
         auth
     })?;
+    if run_preflight {
+        preflight::run(prism.root, runner.root, plan.reuse_prism_from.is_none())?;
+    }
+    let post_crates_base = if !plan.runner_crates.is_empty() {
+        runner_crates::run_stage(
+            runner.root,
+            &plan.runner_base_commit,
+            runner.operation,
+            runner.state_dir,
+            &plan.runner_crates,
+        )?
+    } else {
+        None
+    };
+    let effective_runner_base = post_crates_base.as_deref().unwrap_or(runner.base_commit);
+    let runner_release_source = ReleaseSource {
+        root: runner.root,
+        state_dir: runner.state_dir,
+        base_commit: effective_runner_base,
+        operation: runner.operation,
+        tag: runner.tag.clone(),
+        kind: runner.kind,
+    };
+    let runner = &runner_release_source;
     if plan.reuse_prism_from.is_none() {
         let commit = prism.prepare(
             |root| manifests::edit_prism(root, plan),
@@ -634,7 +682,18 @@ fn deploy(
             },
         )?;
         prism.push(&commit, None)?;
-        github::publish_prism(prism.root, &commit, &plan.prism_version, prism.state_dir)?;
+        if plan.include_prism_runtime {
+            prism_runtime::publish_and_stage(
+                prism.root,
+                runner.root,
+                &commit,
+                &plan.prism_version,
+                prism.operation,
+                prism.state_dir,
+            )?;
+        } else {
+            github::publish_prism(prism.root, &commit, &plan.prism_version, prism.state_dir)?;
+        }
     }
     if prism_only {
         return Ok(format!(
@@ -642,30 +701,60 @@ fn deploy(
             plan.prism_version
         ));
     }
+    let prism_revision = if plan.requires_prism_runtime {
+        Some(
+            prism
+                .recorded_commit()?
+                .ok_or("Missing prepared Prism source.")?,
+        )
+    } else {
+        None
+    };
     if runner.recorded_commit()?.is_none() {
         let current = validate_checkout(runner.root, RUNNER)?;
         if current != runner.base_commit {
             return Err("Runner main advanced while publishing Prism. Review the new source with -RefreshRunnerSource before preparing Runner.".into());
         }
-        if plan.requires_prism_runtime {
-            let revision = prism
-                .recorded_commit()?
-                .ok_or("Missing prepared Prism source.")?;
-            github::verify_prism_runtime(
-                prism.root,
-                runner.root,
-                runner.base_commit,
-                &plan.prism_version,
-                &revision,
-            )?;
+        if let Some(revision) = prism_revision.as_deref() {
+            if plan.include_prism_runtime {
+                prism_runtime::verify_staged_runtime_lock(
+                    prism.state_dir,
+                    &plan.prism_version,
+                    revision,
+                )?;
+            } else {
+                github::verify_prism_runtime(
+                    prism.root,
+                    runner.root,
+                    runner.base_commit,
+                    &plan.prism_version,
+                    revision,
+                )?;
+            }
         }
     }
     // The Runner lockfile resolves the exact new versions from crates.io.
     let candidate_app = promotion::configured_app(runner.root)?;
     let commit = runner.prepare(
-        |root| manifests::edit_runner(root, plan),
+        |root| {
+            let mut files = manifests::edit_runner(root, plan)?;
+            if let Some(revision) = prism_revision.as_deref()
+                && plan.include_prism_runtime
+            {
+                files.extend(prism_runtime::apply_runner_updates(
+                    root,
+                    prism.state_dir,
+                    &plan.prism_version,
+                    revision,
+                )?);
+            }
+            Ok(files)
+        },
         |root| {
             audit_runner_locks(root, prism.root)?;
+            if plan.include_prism_runtime {
+                preflight::run_broker_capability_tests(root, Some(&runner.root.join("target")))?;
+            }
             if candidate_app.is_some() {
                 // The staging ref also passes the offline immutable-tip push guard.
                 run(
@@ -677,6 +766,17 @@ fn deploy(
             Ok(())
         },
     )?;
+    if let Some(revision) = prism_revision.as_deref()
+        && plan.include_prism_runtime
+    {
+        github::verify_prism_runtime(
+            prism.root,
+            runner.root,
+            &commit,
+            &plan.prism_version,
+            revision,
+        )?;
+    }
     let promotion_state = common_dir(runner.root)?.join("coordinated-releases");
     let reservation = promotion::Reservation {
         operation: runner.operation.into(),
@@ -740,6 +840,9 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     let name = cursor.expect_value("--operation")?.to_ascii_lowercase();
     let mut action: Option<&str> = None;
     let mut reuse: Option<String> = None;
+    let mut run_preflight = false;
+    let mut include_prism_runtime = false;
+    let mut publish_runner_crates = false;
     while let Some(flag) = cursor.next_flag()? {
         match flag {
             "--publish"
@@ -763,10 +866,57 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
                 }
                 reuse = Some(cursor.next_str()?.to_ascii_lowercase());
             }
+            "--preflight" => {
+                if run_preflight {
+                    return Err(USAGE.into());
+                }
+                run_preflight = true;
+            }
+            "--include-prism-runtime" => {
+                if include_prism_runtime {
+                    return Err(USAGE.into());
+                }
+                include_prism_runtime = true;
+            }
+            "--publish-runner-crates" => {
+                if publish_runner_crates {
+                    return Err(USAGE.into());
+                }
+                publish_runner_crates = true;
+            }
             _ => return Err(USAGE.into()),
         }
     }
     cursor.finish()?;
+    if run_preflight
+        && matches!(
+            action,
+            Some("--abandon-reservation" | "--refresh-runner-source")
+        )
+    {
+        return Err("Use -Preflight only on preview, -Publish, or -PublishPrismOnly.".into());
+    }
+    if include_prism_runtime
+        && matches!(
+            action,
+            Some("--abandon-reservation" | "--refresh-runner-source")
+        )
+    {
+        return Err(
+            "Use -IncludePrismRuntime only on preview, -Publish, or -PublishPrismOnly.".into(),
+        );
+    }
+    if publish_runner_crates
+        && (reuse.is_some()
+            || matches!(
+                action,
+                Some("--abandon-reservation" | "--refresh-runner-source")
+            ))
+    {
+        return Err(
+            "Use -PublishRunnerCrates only on preview, -Publish, or -PublishPrismOnly.".into(),
+        );
+    }
     if !is_valid_operation_name(&name)
         || reuse
             .as_ref()
@@ -812,7 +962,13 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         (Some(_), Some(_)) => return Err("ReusePrismFrom requires a new operation name.".into()),
         (Some(plan), None) => plan,
         (None, Some(old)) => inherit_prism_plan(&state_root, old, &runner, runner_head.clone())?,
-        (None, None) => manifests::plan(&prism, &runner, prism_head.clone(), runner_head.clone())?,
+        (None, None) => manifests::plan(
+            &prism,
+            &runner,
+            prism_head.clone(),
+            runner_head.clone(),
+            publish_runner_crates,
+        )?,
     };
     if prism_only && plan.reuse_prism_from.is_some() {
         return Err("PublishPrismOnly requires an operation with new Prism crates.".into());
@@ -834,10 +990,15 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         tag: format!("v{}", plan.prism_version),
         kind: "prism",
     };
+    let runner_crates_commit =
+        runner_crates::recorded_commit(&runner, &name, &plan.runner_base_commit)?;
+    let effective_runner_base = runner_crates_commit
+        .clone()
+        .unwrap_or_else(|| plan.runner_base_commit.clone());
     let runner = ReleaseSource {
         root: &runner,
         state_dir: &state,
-        base_commit: &plan.runner_base_commit,
+        base_commit: &effective_runner_base,
         operation: &name,
         tag: format!("v{}", plan.runner_version),
         kind: "runner",
@@ -878,6 +1039,7 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     if action == Some("--refresh-runner-source") {
         if !existing
             || runner.recorded_commit()?.is_some()
+            || runner_crates_commit.is_some()
             || !is_ancestor(runner.root, runner.base_commit, &runner_head)?
         {
             return Err(
@@ -893,22 +1055,48 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         write_state(&plan_file, summary.as_bytes())?;
         return Ok(summary);
     }
-    runner.check_main(&runner_head)?;
+    if runner_crates_commit.is_none() || runner_head != plan.runner_base_commit {
+        runner.check_main(&runner_head)?;
+    }
     // A prepared operation already passed the Prism stage.
     let runner_prepared = runner.recorded_commit()?;
     if prism_only && runner_prepared.is_some() {
         return Err("PublishPrismOnly requires an operation before Runner preparation.".into());
     }
     if runner_prepared.is_none() {
-        runner_source::verify_inventory(runner.root, runner.base_commit, &name)?;
+        let inventory_commit = if runner_head == effective_runner_base {
+            &effective_runner_base
+        } else {
+            &plan.runner_base_commit
+        };
+        runner_source::verify_inventory(runner.root, inventory_commit, &name)?;
     }
-    let record_runtime_stage = prism_only && !plan.requires_prism_runtime;
-    plan.requires_prism_runtime |= prism_only;
+    if include_prism_runtime && plan.reuse_prism_from.is_some() && !plan.include_prism_runtime {
+        return Err("Use -IncludePrismRuntime when planning the original Prism operation.".into());
+    }
+    let mut plan_updated = false;
+    if existing
+        && publish_runner_crates
+        && plan.runner_crates.is_empty()
+        && runner_crates_commit.is_none()
+        && prism.recorded_commit()?.is_none()
+    {
+        plan.runner_crates = runner_crates::plan(runner.root, prism.root)?;
+        plan_updated |= !plan.runner_crates.is_empty();
+    }
+    let record_runtime_stage = ((prism_only || include_prism_runtime)
+        && !plan.requires_prism_runtime)
+        || (include_prism_runtime && !plan.include_prism_runtime);
+    plan.requires_prism_runtime |= prism_only || include_prism_runtime;
+    plan.include_prism_runtime |= include_prism_runtime;
     let summary = serde_json::to_string_pretty(&plan).map_err(|error| error.to_string())?;
-    if !existing || record_runtime_stage {
+    if !existing || record_runtime_stage || plan_updated {
         write_state(&plan_file, summary.as_bytes())?;
     }
     if action.is_none() {
+        if run_preflight {
+            preflight::run(prism.root, runner.root, plan.reuse_prism_from.is_none())?;
+        }
         return Ok(summary);
     }
     log(&summary)?;
@@ -941,7 +1129,7 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
             runner.tag
         ));
     }
-    deploy(&prism, &runner, &plan, prism_only).map_err(|error| {
+    deploy(&prism, &runner, &plan, prism_only, run_preflight).map_err(|error| {
         let action = if prism_only { "-PublishPrismOnly" } else { "-Publish" };
         format!(
             "{error}\nResume with {action} and the same operation name ({name}) after resolving the failure."
@@ -972,12 +1160,27 @@ mod tests {
         );
         plan.reuse_prism_from = Some("original".into());
         plan.requires_prism_runtime = true;
+        plan.include_prism_runtime = true;
+        plan.runner_crates = vec![RunnerCrateChange {
+            name: "bonsai-windows-credentials".into(),
+            manifest_path: "src/windows-credentials/Cargo.toml".into(),
+            current_version: "0.1.13".into(),
+            next_version: "0.1.14".into(),
+            publish: true,
+        }];
         plan.runner_version = "0.3.15".into();
         let renewed = serde_json::to_value(&plan).map_err(|error| error.to_string())?;
         assert_eq!(renewed["prism_version"], original["prism_version"]);
         assert_eq!(renewed["prism_base"], original["prism_base"]);
         assert_eq!(renewed["reuse_prism_from"], "original");
         assert_eq!(renewed["requires_prism_runtime"], true);
+        assert_eq!(renewed["include_prism_runtime"], true);
+        assert_eq!(
+            renewed["runner_crates"][0]["name"],
+            "bonsai-windows-credentials"
+        );
+        assert_eq!(renewed["runner_crates"][0]["new"], "0.1.14");
+        assert_eq!(renewed["runner_crates"][0]["publish"], true);
         assert_eq!(renewed["runner_version"], "0.3.15");
         Ok(())
     }
@@ -1003,5 +1206,42 @@ mod tests {
         assert!(RemoteRefs::parse(&format!("{main_line}\n{main_line}"), tag, peeled).is_err());
         assert!(RemoteRefs::parse(&tag_line, tag, peeled).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn coordinated_release_rejects_conflicting_option_combinations() {
+        for flag in [
+            "--preflight",
+            "--include-prism-runtime",
+            "--publish-runner-crates",
+        ] {
+            let err = execute(&[
+                "coordinated-release".into(),
+                "--runner".into(),
+                ".".into(),
+                "--prism".into(),
+                ".".into(),
+                "--operation".into(),
+                "test-op".into(),
+                "--abandon-reservation".into(),
+                flag.into(),
+            ])
+            .err();
+            assert!(err.is_some(), "expected conflict for {flag}");
+        }
+        let reuse_crates = execute(&[
+            "coordinated-release".into(),
+            "--runner".into(),
+            ".".into(),
+            "--prism".into(),
+            ".".into(),
+            "--operation".into(),
+            "test-op".into(),
+            "--reuse-prism-from".into(),
+            "prior-op".into(),
+            "--publish-runner-crates".into(),
+        ])
+        .err();
+        assert!(reuse_crates.is_some());
     }
 }
