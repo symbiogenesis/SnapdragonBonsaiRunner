@@ -128,7 +128,7 @@ jobs:
           if ($env:RELEASE_LANE -ceq 'maintenance') {
             # Keep the actual maintenance CLI separate from the shipped launcher.
             # Packaging/publication consume this source-bound same-run build.
-            $package = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-CheckedTools'
+            $package = Join-Path $env:RUNNER_TEMP 'Bonsai-CheckedTools'
             $source = Join-Path $env:CARGO_TARGET_DIR 'aarch64-pc-windows-msvc/release'
             . (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/maintenance_tools_package.ps1')
             Write-MaintenanceToolsPackage $source $package @{
@@ -149,7 +149,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bonsai-tools-windows-arm64-${{ github.sha }}
-          path: ${{ runner.temp }}/SwiftBonsai-CheckedTools
+          path: ${{ runner.temp }}/Bonsai-CheckedTools
           if-no-files-found: error
           compression-level: 1
           retention-days: 30

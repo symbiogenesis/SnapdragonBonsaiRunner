@@ -21,11 +21,11 @@ runs:
         if ($env:TOOLS_SOURCE_ID -cnotmatch '^[a-f0-9]{64}$') { throw 'An exact source identity is required.' }
         if ($env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and (-not $env:ImageOS -or -not $env:ImageVersion)) { throw 'Hosted executable caching requires the runner image identity.' }
         & (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/resolve_cache_host.ps1') -Prefix BONSAI_TOOLS -SourceId $env:TOOLS_SOURCE_ID
-        "BONSAI_TOOLS_TARGET=$(Join-Path $env:RUNNER_TEMP 'SwiftBonsai-PackagedTools')" >> $env:GITHUB_ENV
-        "BONSAI_TOOLS_PACKAGE=$(Join-Path $env:RUNNER_TEMP 'SwiftBonsai-PackagedToolsBin')" >> $env:GITHUB_ENV
+        "BONSAI_TOOLS_TARGET=$(Join-Path $env:RUNNER_TEMP 'Bonsai-PackagedTools')" >> $env:GITHUB_ENV
+        "BONSAI_TOOLS_PACKAGE=$(Join-Path $env:RUNNER_TEMP 'Bonsai-PackagedToolsBin')" >> $env:GITHUB_ENV
         $buildId = [guid]::NewGuid().ToString('N')
         "BONSAI_TOOLS_BUILD_ID=$buildId" >> $env:GITHUB_ENV
-        "BONSAI_TOOLS_BUILD_EVIDENCE=$(Join-Path $env:RUNNER_TEMP ('SwiftBonsai-ToolsBuild-' + $buildId))" >> $env:GITHUB_ENV
+        "BONSAI_TOOLS_BUILD_EVIDENCE=$(Join-Path $env:RUNNER_TEMP ('Bonsai-ToolsBuild-' + $buildId))" >> $env:GITHUB_ENV
     - name: Reuse only the exact packaged CLI and its digest receipt
       id: executable-cache
       if: runner.environment == 'github-hosted'

@@ -523,7 +523,7 @@ fn check_hexagon_workflow(workflow: &str) -> Result<()> {
     // 5. Native builds and artifacts stay fresh
     for fragment in [
         "operation = 'build-dispatch'",
-        "BONSAI_TOOLS_TARGET=$(Join-Path $env:RUNNER_TEMP 'SwiftBonsai-PackagedTools')",
+        "BONSAI_TOOLS_TARGET=$(Join-Path $env:RUNNER_TEMP 'Bonsai-PackagedTools')",
     ] {
         require_contains(controls, fragment, "controls build")?;
     }
@@ -532,8 +532,8 @@ fn check_hexagon_workflow(workflow: &str) -> Result<()> {
         .ok_or("missing artifact-binder")?;
     for fragment in [
         "operation = 'build-packed-artifact'",
-        "buildTargetDirectory = (Join-Path $env:RUNNER_TEMP 'SwiftBonsai-Hexagon-Artifact-Target')",
-        "outputDirectory = (Join-Path $env:RUNNER_TEMP 'SwiftBonsai-Hexagon-Artifact')",
+        "buildTargetDirectory = (Join-Path $env:RUNNER_TEMP 'Bonsai-Hexagon-Artifact-Target')",
+        "outputDirectory = (Join-Path $env:RUNNER_TEMP 'Bonsai-Hexagon-Artifact')",
     ] {
         require_contains(binder, fragment, "artifact-binder")?;
     }
@@ -1557,11 +1557,11 @@ pub(in crate::command) fn verify_foundation_handoff(
     )?;
     for fragment in [
         "runs-on: windows-11-arm",
-        "SwiftBonsai-CheckedTools/bonsai-reference-numerics.exe",
+        "Bonsai-CheckedTools/bonsai-reference-numerics.exe",
         "& $numeric self-check",
         "native-reference --json",
         "pe-closure --json",
-        "SwiftBonsai-CheckedTools/bonsai-tools.exe",
+        "Bonsai-CheckedTools/bonsai-tools.exe",
     ] {
         require_contains(ref_block, fragment, "tools-references")?;
     }
@@ -1668,7 +1668,7 @@ pub(in crate::command) fn verify_foundation_handoff(
     )?;
     for fragment in [
         "inputs.build-timings != 'cold'",
-        "SwiftBonsai-Broker-Cold-",
+        "Bonsai-Broker-Cold-",
         "steps.cargo-cache.outputs.cache-matched-key",
         "'--build-timings'",
     ] {

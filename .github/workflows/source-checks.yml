@@ -170,7 +170,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            ${{ runner.temp }}/SwiftBonsai-Premerge
+            ${{ runner.temp }}/Bonsai-Premerge
           key: portable-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', '.cargo/**') }}-${{ github.sha }}-content-v1
           restore-keys: |
             portable-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', '.cargo/**') }}-
@@ -178,13 +178,13 @@ jobs:
       - name: Check workspace Rust formatting
         working-directory: ${{ runner.temp }}
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/SwiftBonsai-Premerge
+          CARGO_TARGET_DIR: ${{ runner.temp }}/Bonsai-Premerge
         run: cargo +nightly-2026-11-29 fmt --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --all -- --check
       - name: Compile portable policy, broker and CI targets
         id: compile
         working-directory: ${{ runner.temp }}
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/SwiftBonsai-Premerge
+          CARGO_TARGET_DIR: ${{ runner.temp }}/Bonsai-Premerge
         run: >-
           cargo +nightly-2026-11-29 check --locked --release
           --manifest-path "$GITHUB_WORKSPACE/Cargo.toml"
@@ -193,7 +193,7 @@ jobs:
       - name: Run selected model-free routing and policy regressions
         working-directory: ${{ runner.temp }}
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/SwiftBonsai-Premerge
+          CARGO_TARGET_DIR: ${{ runner.temp }}/Bonsai-Premerge
         run: |
           set -euo pipefail
           cargo +nightly-2026-11-29 build --locked --release --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --package bonsai-ci --bin bonsai-ci
@@ -214,7 +214,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            ${{ runner.temp }}/SwiftBonsai-Premerge
+            ${{ runner.temp }}/Bonsai-Premerge
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
   markdown:
     needs: actions-lock

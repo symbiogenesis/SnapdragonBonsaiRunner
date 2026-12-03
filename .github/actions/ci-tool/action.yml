@@ -21,7 +21,7 @@ runs:
         if (-not $env:ImageOS -or -not $env:ImageVersion) { throw 'Hosted CI executable caching requires the runner image identity.' }
         if ($env:CI_SOURCE_ID -cnotmatch '^[a-f0-9]{64}$') { throw 'An exact CI source identity is required.' }
         & (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/resolve_cache_host.ps1') -Prefix BONSAI_CI -SourceId $env:CI_SOURCE_ID
-        "BONSAI_CI_PACKAGE=$(Join-Path $env:RUNNER_TEMP 'SwiftBonsai-CiCommandPackage')" >> $env:GITHUB_ENV
+        "BONSAI_CI_PACKAGE=$(Join-Path $env:RUNNER_TEMP 'Bonsai-CiCommandPackage')" >> $env:GITHUB_ENV
     - name: Reuse only the exact CI executable and build receipt
       if: env.BONSAI_CI_PATH == ''
       id: executable-cache
@@ -38,7 +38,7 @@ runs:
       if: env.BONSAI_CI_PATH == '' && steps.executable-cache.outputs.cache-hit != 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ runner.temp }}/SwiftBonsai-CiBootstrap
+        path: ${{ runner.temp }}/Bonsai-CiBootstrap
         key: native-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.BONSAI_CI_CACHE_HOST }}-nightly-2026-11-29-${{ env.BONSAI_CI_SOURCE_ID }}
         restore-keys: |
           native-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.BONSAI_CI_CACHE_HOST }}-nightly-2026-11-29-
@@ -58,11 +58,11 @@ runs:
         Set-StrictMode -Version Latest
         $ErrorActionPreference = 'Stop'
         $PSNativeCommandUseErrorActionPreference = $true
-        $target = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-CiBootstrap'
+        $target = Join-Path $env:RUNNER_TEMP 'Bonsai-CiBootstrap'
         cargo +nightly-2026-11-29-aarch64-pc-windows-msvc build --locked --release --manifest-path (Join-Path $env:GITHUB_WORKSPACE 'Cargo.toml') --package bonsai-ci --bin bonsai-ci --target-dir $target
         [void][IO.Directory]::CreateDirectory($env:BONSAI_CI_PACKAGE)
         Copy-Item -LiteralPath (Join-Path $target 'release/bonsai-ci.exe') -Destination (Join-Path $env:BONSAI_CI_PACKAGE 'bonsai-ci.exe')
-        $compiler = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-CiBootstrap-Compiler.txt'
+        $compiler = Join-Path $env:RUNNER_TEMP 'Bonsai-CiBootstrap-Compiler.txt'
         rustup run nightly-2026-11-29-aarch64-pc-windows-msvc rustc -vV | Set-Content -LiteralPath $compiler -Encoding utf8NoBOM
         & (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/native_ci_cache.ps1') create -PackageDirectory $env:BONSAI_CI_PACKAGE -SourceId $env:BONSAI_CI_SOURCE_ID -HostId $env:BONSAI_CI_CACHE_HOST -Compiler $compiler
     - name: Verify cached CI bytes before selecting a separate executable image
@@ -77,7 +77,7 @@ runs:
         $PSNativeCommandUseErrorActionPreference = $true
         & (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/native_ci_cache.ps1') verify -PackageDirectory $env:BONSAI_CI_PACKAGE -SourceId $env:BONSAI_CI_SOURCE_ID -HostId $env:BONSAI_CI_CACHE_HOST
         # A separate running image permits the checks to rebuild bonsai-ci itself.
-        $directory = Join-Path $env:RUNNER_TEMP ('SwiftBonsai-CiCommand-' + [guid]::NewGuid().ToString('N'))
+        $directory = Join-Path $env:RUNNER_TEMP ('Bonsai-CiCommand-' + [guid]::NewGuid().ToString('N'))
         [void][IO.Directory]::CreateDirectory($directory)
         $tool = Join-Path $directory 'bonsai-ci.exe'
         Copy-Item -LiteralPath (Join-Path $env:BONSAI_CI_PACKAGE 'bonsai-ci.exe') -Destination $tool

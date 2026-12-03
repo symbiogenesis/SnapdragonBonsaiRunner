@@ -58,7 +58,7 @@ runs:
         $ErrorActionPreference = 'Stop'
         $PSNativeCommandUseErrorActionPreference = $true
         $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
-        $targetName = if ($env:BUILD_TIMINGS -ceq 'cold') { 'SwiftBonsai-Broker-Cold-' + [guid]::NewGuid().ToString('N') } else { 'SwiftBonsai-Broker' }
+        $targetName = if ($env:BUILD_TIMINGS -ceq 'cold') { 'Bonsai-Broker-Cold-' + [guid]::NewGuid().ToString('N') } else { 'Bonsai-Broker' }
         $target = Join-Path $env:RUNNER_TEMP $targetName
         foreach ($path in @($cargoHome, $target)) {
           if (-not [IO.Path]::IsPathFullyQualified($path) -or $path -match '%[^%]+%') { throw 'Expected expanded absolute Cargo paths.' }
@@ -110,7 +110,7 @@ runs:
         $env:CARGO_INCREMENTAL = '0'
         $env:CARGO_PROFILE_RELEASE_INCREMENTAL = 'false'
         Remove-Item Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS -ErrorAction SilentlyContinue
-        $evidence = Join-Path $env:RUNNER_TEMP ('SwiftBonsai-BrokerChecks-' + [guid]::NewGuid().ToString('N'))
+        $evidence = Join-Path $env:RUNNER_TEMP ('Bonsai-BrokerChecks-' + [guid]::NewGuid().ToString('N'))
         "BROKER_CHECK_EVIDENCE=$evidence" >> $env:GITHUB_ENV
         $deadlineArguments = @(if ($env:GITHUB_RELEASE_BUILD -ceq 'true') { '--github-release' } else { '--timeout-seconds', '1800' })
         if ($env:CHECKS_ONLY -ceq 'true') {

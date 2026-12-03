@@ -76,7 +76,7 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-            ${{ runner.temp }}/SwiftBonsai-Public-ABI-Tools
+            ${{ runner.temp }}/Bonsai-Public-ABI-Tools
           key: hexagon-public-abi-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.image-identity }}-${{ steps.rust.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**', 'tools/bonsai/**', 'tools/native-reference/**', 'tools/hexagon/**', 'tools/qwen-tts/**', 'src/audio/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/chat-ui/assets/**', 'src/speech-asr/model.lock.json', 'src/speech-tts/model.lock.json', 'src/windows-*/**', 'LICENSE', 'NOTICE') }}
           restore-keys: |
             hexagon-public-abi-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.image-identity }}-${{ steps.rust.outputs.compiler-identity }}-
@@ -90,16 +90,16 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           # Build this lane's own native supervisor; the ABI control stays independent.
-          $target = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-Public-ABI-Tools'
+          $target = Join-Path $env:RUNNER_TEMP 'Bonsai-Public-ABI-Tools'
           cargo +nightly-2026-11-29-aarch64-pc-windows-msvc build --locked --release --manifest-path (Join-Path $env:GITHUB_WORKSPACE 'Cargo.toml') --package bonsai-tools --bin bonsai-tools --target-dir $target
           $env:BONSAI_TOOLS_PATH = Join-Path $target 'release/bonsai-tools.exe'
-          & (Join-Path $env:GITHUB_WORKSPACE 'tools/hexagon/windows_queue_abi.ps1') -Output (Join-Path $env:RUNNER_TEMP 'SwiftBonsai-Hexagon-Windows-ABI') -Rustc (Join-Path '${{ steps.rust.outputs.toolchain-path }}' 'bin/rustc.exe')
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/hexagon/windows_queue_abi.ps1') -Output (Join-Path $env:RUNNER_TEMP 'Bonsai-Hexagon-Windows-ABI') -Rustc (Join-Path '${{ steps.rust.outputs.toolchain-path }}' 'bin/rustc.exe')
       - name: Retain independent compiler, source, ABI, wire and losing-control evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hexagon-windows-abi-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/SwiftBonsai-Hexagon-Windows-ABI/review
+          path: ${{ runner.temp }}/Bonsai-Hexagon-Windows-ABI/review
           if-no-files-found: warn
           retention-days: 90
   checked-policy:
@@ -154,7 +154,7 @@ jobs:
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
-          $package = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-HexagonPolicy'
+          $package = Join-Path $env:RUNNER_TEMP 'Bonsai-HexagonPolicy'
           . (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/maintenance_tools_package.ps1')
           Write-MaintenanceToolsPackage $env:BONSAI_TOOLS_PACKAGE $package @{
             SchemaVersion = 3
@@ -164,7 +164,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bonsai-tools-windows-arm64-${{ github.sha }}
-          path: ${{ runner.temp }}/SwiftBonsai-HexagonPolicy
+          path: ${{ runner.temp }}/Bonsai-HexagonPolicy
           if-no-files-found: error
           retention-days: 90
   layout-controls:
@@ -226,7 +226,7 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-            ${{ runner.temp }}/SwiftBonsai-Hexagon-Control-Target
+            ${{ runner.temp }}/Bonsai-Hexagon-Control-Target
           key: hexagon-ranking-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.image-identity }}-${{ steps.rust.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'src/cpu-policy/**', 'config/**', '.cargo/**', 'rust-toolchain.toml') }}
           restore-keys: |
             hexagon-ranking-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.image-identity }}-${{ steps.rust.outputs.compiler-identity }}-
@@ -238,7 +238,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $manifest = Join-Path $env:GITHUB_WORKSPACE 'Cargo.toml'
-          $target = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-Hexagon-Control-Target'
+          $target = Join-Path $env:RUNNER_TEMP 'Bonsai-Hexagon-Control-Target'
           cargo +nightly-2026-11-29-aarch64-pc-windows-msvc test --manifest-path $manifest --target-dir $target --locked --release -p bonsai-cpu-policy hardware::ranking::tests
           cargo +nightly-2026-11-29-aarch64-pc-windows-msvc clippy --manifest-path $manifest --target-dir $target --locked --release -p bonsai-cpu-policy --all-targets -- -D warnings
           cargo +nightly-2026-11-29-aarch64-pc-windows-msvc fmt --manifest-path $manifest -p bonsai-cpu-policy -- --check
@@ -261,7 +261,7 @@ jobs:
         shell: pwsh
         working-directory: ${{ runner.temp }}
         run: |
-          "BONSAI_TOOLS_TARGET=$(Join-Path $env:RUNNER_TEMP 'SwiftBonsai-PackagedTools')" >> $env:GITHUB_ENV
+          "BONSAI_TOOLS_TARGET=$(Join-Path $env:RUNNER_TEMP 'Bonsai-PackagedTools')" >> $env:GITHUB_ENV
       - name: Reuse projection dependencies or this run's checked policy outputs
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -281,13 +281,13 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $output = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-Hexagon-Prepared'
+          $output = Join-Path $env:RUNNER_TEMP 'Bonsai-Hexagon-Prepared'
           @{ operation = 'build-dispatch'; repositoryDirectory = $env:GITHUB_WORKSPACE; outputDirectory = $output } | ConvertTo-Json -Compress | & $env:BONSAI_TOOLS_PATH hexagon-tools --request -
       - name: Retain this run's exact two-file access fixture bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hexagon-dispatch-fixture-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/SwiftBonsai-Hexagon-Prepared/bundle
+          path: ${{ runner.temp }}/Bonsai-Hexagon-Prepared/bundle
           if-no-files-found: error
           retention-days: 90
       - name: Retain hosted compile and model-free direct Rust controls
@@ -296,25 +296,25 @@ jobs:
         with:
           name: hexagon-hosted-controls-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/SwiftBonsai-Hexagon-Prepared/dispatch-build.txt
-            ${{ runner.temp }}/SwiftBonsai-Hexagon-Prepared/dispatch-self-test.json
-            ${{ runner.temp }}/SwiftBonsai-Hexagon-Prepared/native-rpc
-            ${{ runner.temp }}/SwiftBonsai-Hexagon-Prepared/packed-projection
-            ${{ runner.temp }}/SwiftBonsai-Hexagon-Prepared/projection-probe
+            ${{ runner.temp }}/Bonsai-Hexagon-Prepared/dispatch-build.txt
+            ${{ runner.temp }}/Bonsai-Hexagon-Prepared/dispatch-self-test.json
+            ${{ runner.temp }}/Bonsai-Hexagon-Prepared/native-rpc
+            ${{ runner.temp }}/Bonsai-Hexagon-Prepared/packed-projection
+            ${{ runner.temp }}/Bonsai-Hexagon-Prepared/projection-probe
           if-no-files-found: warn
           retention-days: 90
       - name: Retain the source-bound native session probe bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hexagon-native-probe-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/SwiftBonsai-Hexagon-Prepared/native-rpc-bundle
+          path: ${{ runner.temp }}/Bonsai-Hexagon-Prepared/native-rpc-bundle
           if-no-files-found: error
           retention-days: 90
       - name: Retain the source-bound original-artifact projection probe
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hexagon-projection-probe-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/SwiftBonsai-Hexagon-Prepared/projection-probe-bundle
+          path: ${{ runner.temp }}/Bonsai-Hexagon-Prepared/projection-probe-bundle
           if-no-files-found: error
           retention-days: 90
   artifact-binder:
@@ -344,7 +344,7 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-            ${{ runner.temp }}/SwiftBonsai-Hexagon-Artifact-Target
+            ${{ runner.temp }}/Bonsai-Hexagon-Artifact-Target
           key: hexagon-binder-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.image-identity }}-${{ steps.rust.outputs.compiler-identity }}-7aca2251f09acb345d4afb53d5ce411f81017745-${{ hashFiles('.hexagon-gguf-source/Cargo.lock', 'tools/hexagon/packed_artifact.rs', 'tools/hexagon/diagnostic.manifest', 'tools/bonsai/src/hexagon_tools.rs', '.github/workflows/hexagon-qualification.yml') }}
           restore-keys: |
             hexagon-binder-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.image-identity }}-${{ steps.rust.outputs.compiler-identity }}-7aca2251f09acb345d4afb53d5ce411f81017745-
@@ -357,12 +357,12 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          @{ operation = 'build-packed-artifact'; repositoryDirectory = $env:GITHUB_WORKSPACE; ggufSourceDirectory = (Join-Path $env:GITHUB_WORKSPACE '.hexagon-gguf-source'); outputDirectory = (Join-Path $env:RUNNER_TEMP 'SwiftBonsai-Hexagon-Artifact'); buildTargetDirectory = (Join-Path $env:RUNNER_TEMP 'SwiftBonsai-Hexagon-Artifact-Target') } | ConvertTo-Json -Compress | & $env:BONSAI_TOOLS_PATH hexagon-tools --request -
+          @{ operation = 'build-packed-artifact'; repositoryDirectory = $env:GITHUB_WORKSPACE; ggufSourceDirectory = (Join-Path $env:GITHUB_WORKSPACE '.hexagon-gguf-source'); outputDirectory = (Join-Path $env:RUNNER_TEMP 'Bonsai-Hexagon-Artifact'); buildTargetDirectory = (Join-Path $env:RUNNER_TEMP 'Bonsai-Hexagon-Artifact-Target') } | ConvertTo-Json -Compress | & $env:BONSAI_TOOLS_PATH hexagon-tools --request -
       - name: Retain the source-bound artifact binder bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hexagon-packed-artifact-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/SwiftBonsai-Hexagon-Artifact/bundle
+          path: ${{ runner.temp }}/Bonsai-Hexagon-Artifact/bundle
           if-no-files-found: error
           retention-days: 90
       - name: Retain hosted artifact-binder controls
@@ -371,9 +371,9 @@ jobs:
         with:
           name: hexagon-packed-artifact-controls-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/SwiftBonsai-Hexagon-Artifact/*-build.txt
-            ${{ runner.temp }}/SwiftBonsai-Hexagon-Artifact/self-test.txt
-            ${{ runner.temp }}/SwiftBonsai-Hexagon-Artifact/contract-tests.txt
+            ${{ runner.temp }}/Bonsai-Hexagon-Artifact/*-build.txt
+            ${{ runner.temp }}/Bonsai-Hexagon-Artifact/self-test.txt
+            ${{ runner.temp }}/Bonsai-Hexagon-Artifact/contract-tests.txt
           if-no-files-found: warn
           retention-days: 90
   session-probe:
@@ -396,7 +396,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: hexagon-native-probe-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/SwiftBonsai-Hexagon-Native-Bundle
+          path: ${{ runner.temp }}/Bonsai-Hexagon-Native-Bundle
       - name: Verify same-run native probe and test the signed established-session FD path
         shell: pwsh
         working-directory: ${{ runner.temp }}
@@ -409,8 +409,8 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $bundle = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-Hexagon-Native-Bundle'
-          $evidence = Join-Path $env:RUNNER_TEMP ('SwiftBonsai-Hexagon-Session-' + [guid]::NewGuid().ToString('N'))
+          $bundle = Join-Path $env:RUNNER_TEMP 'Bonsai-Hexagon-Native-Bundle'
+          $evidence = Join-Path $env:RUNNER_TEMP ('Bonsai-Hexagon-Session-' + [guid]::NewGuid().ToString('N'))
           "BONSAI_HEXAGON_SESSION_EVIDENCE=$evidence" >> $env:GITHUB_ENV
           @{ operation = 'owner-operation'; request = @{
             kind = 'session'; repositoryDirectory = $env:GITHUB_WORKSPACE; fixtureDirectory = $bundle
@@ -458,7 +458,7 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $evidence = Join-Path $env:RUNNER_TEMP ('SwiftBonsai-Hexagon-' + [guid]::NewGuid().ToString('N'))
+          $evidence = Join-Path $env:RUNNER_TEMP ('Bonsai-Hexagon-' + [guid]::NewGuid().ToString('N'))
           "BONSAI_HEXAGON_EVIDENCE=$evidence" >> $env:GITHUB_ENV
           @{ operation = 'owner-operation'; request = @{
             kind = 'inventory'; repositoryDirectory = $env:GITHUB_WORKSPACE; outputDirectory = $evidence
@@ -498,7 +498,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: hexagon-dispatch-fixture-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/SwiftBonsai-Hexagon-Dispatch-Bundle
+          path: ${{ runner.temp }}/Bonsai-Hexagon-Dispatch-Bundle
       - name: Verify same-run intake and execute the fixed signed access control
         shell: pwsh
         working-directory: ${{ runner.temp }}
@@ -510,8 +510,8 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $bundle = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-Hexagon-Dispatch-Bundle'
-          $evidence = Join-Path $env:RUNNER_TEMP ('SwiftBonsai-Hexagon-Dispatch-' + [guid]::NewGuid().ToString('N'))
+          $bundle = Join-Path $env:RUNNER_TEMP 'Bonsai-Hexagon-Dispatch-Bundle'
+          $evidence = Join-Path $env:RUNNER_TEMP ('Bonsai-Hexagon-Dispatch-' + [guid]::NewGuid().ToString('N'))
           "BONSAI_HEXAGON_DISPATCH_EVIDENCE=$evidence" >> $env:GITHUB_ENV
           @{ operation = 'owner-operation'; request = @{
             kind = 'dispatch'; repositoryDirectory = $env:GITHUB_WORKSPACE; fixtureDirectory = $bundle

@@ -398,7 +398,7 @@ jobs:
           fetch-depth: 0
       - name: Select the external Linux CI build path
         working-directory: ${{ runner.temp }}
-        run: echo "CARGO_TARGET_DIR=$RUNNER_TEMP/SwiftBonsai-CI" >> "$GITHUB_ENV"
+        run: echo "CARGO_TARGET_DIR=$RUNNER_TEMP/Bonsai-CI" >> "$GITHUB_ENV"
       - uses: $/.github/actions/rust-toolchain
         id: compiler
         with:
@@ -454,7 +454,7 @@ jobs:
           persist-credentials: false
       - name: Select the external Linux CI build path
         working-directory: ${{ runner.temp }}
-        run: echo "CARGO_TARGET_DIR=$RUNNER_TEMP/SwiftBonsai-CI" >> "$GITHUB_ENV"
+        run: echo "CARGO_TARGET_DIR=$RUNNER_TEMP/Bonsai-CI" >> "$GITHUB_ENV"
       - uses: $/.github/actions/rust-toolchain
         id: compiler
         with:
@@ -572,7 +572,7 @@ jobs:
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
-          $package = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-CheckedTools'
+          $package = Join-Path $env:RUNNER_TEMP 'Bonsai-CheckedTools'
           $source = if ($env:BONSAI_TOOLS_PATH) { Split-Path -Parent $env:BONSAI_TOOLS_PATH } else { Join-Path $env:CARGO_TARGET_DIR 'aarch64-pc-windows-msvc/release' }
           . (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/maintenance_tools_package.ps1')
           Write-MaintenanceToolsPackage $source $package @{
@@ -584,7 +584,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bonsai-tools-windows-arm64-${{ github.sha }}
-          path: ${{ runner.temp }}/SwiftBonsai-CheckedTools
+          path: ${{ runner.temp }}/Bonsai-CheckedTools
           if-no-files-found: error
           compression-level: 1
   checked-tools:
@@ -621,8 +621,8 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $numeric = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-CheckedTools/bonsai-reference-numerics.exe'
-          $toolsExe = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-CheckedTools/bonsai-tools.exe'
+          $numeric = Join-Path $env:RUNNER_TEMP 'Bonsai-CheckedTools/bonsai-reference-numerics.exe'
+          $toolsExe = Join-Path $env:RUNNER_TEMP 'Bonsai-CheckedTools/bonsai-tools.exe'
           & $numeric self-check
           & $toolsExe native-reference --json '{"operation":"self-check"}'
           & $toolsExe pe-closure --json '{"operation":"self-check"}'
@@ -680,14 +680,14 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: bonsai-ci-linux-arm64-${{ github.sha }}
-          path: ${{ runner.temp }}/SwiftBonsai-CI-Gate
+          path: ${{ runner.temp }}/Bonsai-CI-Gate
       - name: Require every selected Foundation test group
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
         working-directory: ${{ runner.temp }}
         run: |
-          chmod +x "$RUNNER_TEMP/SwiftBonsai-CI-Gate/bonsai-ci"
-          "$RUNNER_TEMP/SwiftBonsai-CI-Gate/bonsai-ci" gate --workflow foundation
+          chmod +x "$RUNNER_TEMP/Bonsai-CI-Gate/bonsai-ci"
+          "$RUNNER_TEMP/Bonsai-CI-Gate/bonsai-ci" gate --workflow foundation
   foundation-tests:
     name: Native integration
     if: needs.changes.outputs.integration == 'true'
@@ -724,10 +724,10 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $data = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-Inference'
+          $data = Join-Path $env:RUNNER_TEMP 'Bonsai-Inference'
           $inference = & $env:BONSAI_TOOLS_PATH provision --json (@{ operation = 'inference'; dataDirectory = $data; includeCapabilities = $true } | ConvertTo-Json -Compress) | ConvertFrom-Json
           @{ operation = 'runtime-capabilities'; report = $inference } | ConvertTo-Json -Depth 64 -Compress | & $env:BONSAI_TOOLS_PATH ci-report --request - | Out-Null
-          $evidence = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-GgufChecks'
+          $evidence = Join-Path $env:RUNNER_TEMP 'Bonsai-GgufChecks'
           "BONSAI_GGUF_EVIDENCE=$evidence" >> $env:GITHUB_ENV
           $request = Join-Path $env:RUNNER_TEMP 'gguf-check-request.json'
           @{ operation = 'check'; ggufToolPath = $inference.Gguf; evidenceDirectory = $evidence; case = 'all' } |
@@ -748,7 +748,7 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $result = & $env:BONSAI_TOOLS_PATH cpu-check --json (@{ dataDirectory = (Join-Path $env:RUNNER_TEMP 'SwiftBonsai-Runtime'); checkOnly = $true } | ConvertTo-Json -Compress) | ConvertFrom-Json
+          $result = & $env:BONSAI_TOOLS_PATH cpu-check --json (@{ dataDirectory = (Join-Path $env:RUNNER_TEMP 'Bonsai-Runtime'); checkOnly = $true } | ConvertTo-Json -Compress) | ConvertFrom-Json
           @{ operation = 'admission-only'; report = $result } | ConvertTo-Json -Depth 64 -Compress | & $env:BONSAI_TOOLS_PATH ci-report --request - | Out-Null
           $result | ConvertTo-Json
   release-integration:
@@ -775,7 +775,7 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $data = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-Runtime'
+          $data = Join-Path $env:RUNNER_TEMP 'Bonsai-Runtime'
           & $env:BONSAI_TOOLS_PATH provision --json (@{ operation = 'engine'; dataDirectory = $data } | ConvertTo-Json -Compress)
           $plan = & $env:BONSAI_TOOLS_PATH server-plan --json (@{ dataDirectory = $data; verification = 'runtime' } | ConvertTo-Json -Compress) | ConvertFrom-Json
           @{ operation = 'runtime-server-plan'; report = $plan } | ConvertTo-Json -Depth 64 -Compress | & $env:BONSAI_TOOLS_PATH ci-report --request - | Out-Null
