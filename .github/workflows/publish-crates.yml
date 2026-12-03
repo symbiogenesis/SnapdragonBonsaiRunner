@@ -1,0 +1,98 @@
+name: Publish Runner crates
+run-name: Publish ${{ inputs.package }} ${{ inputs.version || 'manifest version' }}
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Publishable Runner workspace crate
+        type: choice
+        required: true
+        options:
+          - bonsai-windows-credentials
+          - bonsai-windows-process
+      expected_revision:
+        description: Optional exact reviewed Runner main commit
+        type: string
+        required: false
+        default: ''
+      version:
+        description: Optional expected crate version; leave blank to use Cargo.toml
+        type: string
+        required: false
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: runner-crates-${{ inputs.package }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  publish:
+    if: github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && github.ref == 'refs/heads/main'
+    runs-on: windows-11-arm
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PACKAGE_NAME: ${{ inputs.package }}
+      EXPECTED_REVISION: ${{ inputs.expected_revision }}
+      EXPECTED_VERSION: ${{ inputs.version }}
+      RUSTUP_TOOLCHAIN: nightly-2026-11-29-aarch64-pc-windows-msvc
+    steps:
+      - name: Bind the operation to the reviewed main commit
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          if ($env:EXPECTED_REVISION -and ($env:EXPECTED_REVISION -cnotmatch '^[a-f0-9]{40}$' -or $env:GITHUB_SHA -cne $env:EXPECTED_REVISION)) {
+            throw 'Dispatched source differs from the reviewed release commit.'
+          }
+          "CARGO_HOME=$(Join-Path $env:RUNNER_TEMP 'runner-crates-cargo')" >> $env:GITHUB_ENV
+          "CARGO_TARGET_DIR=$(Join-Path $env:RUNNER_TEMP 'runner-crates-target')" >> $env:GITHUB_ENV
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/rust-toolchain
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+      - name: Verify package metadata and dry-run build
+        id: verify
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Remove-Item Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN, Env:ACTIONS_ID_TOKEN_REQUEST_URL, Env:CARGO_REGISTRY_TOKEN, Env:CARGO_REGISTRIES_CRATES_IO_TOKEN -ErrorAction SilentlyContinue
+          if ($env:PACKAGE_NAME -cnotin @('bonsai-windows-credentials', 'bonsai-windows-process')) {
+            throw "Unsupported Runner crates.io package: $($env:PACKAGE_NAME)"
+          }
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $pkg = @($metadata.packages | Where-Object { $_.name -ceq $env:PACKAGE_NAME })
+          if ($pkg.Count -ne 1) { throw "Expected exactly one workspace package named $($env:PACKAGE_NAME)." }
+          $pkg = $pkg[0]
+          if (-not ($pkg.publish -contains 'crates-io')) {
+            throw "Package $($env:PACKAGE_NAME) is not configured for crates-io publication."
+          }
+          $version = [string]$pkg.version
+          if ($version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+            throw "Package $($env:PACKAGE_NAME) version is not a stable semver release: $version"
+          }
+          if ($env:EXPECTED_VERSION -and $version -cne $env:EXPECTED_VERSION) {
+            throw "Manifest version $version differs from requested version $($env:EXPECTED_VERSION)."
+          }
+          Write-Host "Verified $($env:PACKAGE_NAME) $version at $($env:GITHUB_SHA)."
+          cargo publish --dry-run --locked -p $env:PACKAGE_NAME
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Authenticate to crates.io using Trusted Publishing
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish the verified crate to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Remove-Item Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN, Env:ACTIONS_ID_TOKEN_REQUEST_URL -ErrorAction SilentlyContinue
+          cargo publish --locked -p $env:PACKAGE_NAME
