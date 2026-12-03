@@ -1,9 +1,14 @@
-//! Native W2/W3/W5/W8 three-arm weight-edit evaluator (`plan` and `score`).
+//! Native W2/W3/W5/W8 three-arm weight-edit evaluator (`plan`, `score`, and `execute`).
 //!
 //! Enforces the frozen W1 quality, resource, power and counterbalanced-pair gates
 //! without raw local paths in emitted JSON receipts.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -22,12 +27,20 @@ const MAX_PAIRED_LOSS_CAP: i32 = 1;
 const RUBRIC_FLOOR: u8 = 3;
 const RUBRIC_CEILING: u8 = 4;
 const MAX_CATEGORY_MEAN_PAIRED_LOSS: f64 = 0.25;
+const SWIFT_VOCAB_SIZE: u32 = 248_320;
+const MAX_PROMPTS: usize = 64;
+const MAX_FORWARD_TOKENS: usize = 16;
+const DEFAULT_MEMORY_LIMIT_BYTES: usize = 12 * 1024 * 1024 * 1024;
+const MAX_STDOUT_BYTES: u64 = 16 * 1024 * 1024;
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 enum Request {
     Plan(Box<PlanRequest>),
     Score(Box<ScoreRequest>),
+    Execute(Box<ExecuteRequest>),
 }
 
 /// Supported three-arm comparison families.
@@ -332,6 +345,93 @@ struct ScoreRequest {
     numerical_tolerances: Option<NumericalTolerances>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum SwiftBackend {
+    #[default]
+    Scalar,
+    Auto,
+    Neon,
+}
+
+impl SwiftBackend {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Scalar => "scalar",
+            Self::Auto => "auto",
+            Self::Neon => "neon",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExecutePrompt {
+    prompt_id: String,
+    category: String,
+    group_id: String,
+    token_ids: Vec<u32>,
+    #[serde(default)]
+    mandatory_checks_passed: Option<bool>,
+    #[serde(default)]
+    objective_baseline_passed: Option<bool>,
+    #[serde(default)]
+    objective_candidate_passed: Option<bool>,
+    #[serde(default)]
+    rubric_ratings: Vec<RubricRating>,
+    #[serde(default)]
+    rollback_parity: Option<bool>,
+    #[serde(default)]
+    numerical_tolerance_passed: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExecuteRequest {
+    schema_version: u32,
+    #[serde(default)]
+    comparison_family: Option<ComparisonFamily>,
+    pins: PinnedArtifacts,
+    arms: Vec<ArmKind>,
+    ordering_mode: OrderingMode,
+    pair_orderings: Vec<String>,
+    #[serde(default)]
+    aggregate_deadline_seconds: Option<u64>,
+    #[serde(default)]
+    deadline_reason: Option<String>,
+    splits: PromptSplits,
+    #[serde(default)]
+    graph_identities: BTreeMap<String, String>,
+    #[serde(default)]
+    numerical_tolerances: Option<NumericalTolerances>,
+    swift_model_check_path: PathBuf,
+    model_path: PathBuf,
+    #[serde(default)]
+    weight_representation: Option<String>,
+    #[serde(default)]
+    backend: SwiftBackend,
+    #[serde(default)]
+    row_workers: Option<usize>,
+    evidence_directory: PathBuf,
+    #[serde(default)]
+    parent_adapter_path: Option<PathBuf>,
+    #[serde(default)]
+    candidate_adapter_path: Option<PathBuf>,
+    #[serde(default)]
+    adapter_scale: Option<f32>,
+    #[serde(default)]
+    compacted_ffn_plan_path: Option<PathBuf>,
+    #[serde(default)]
+    ffn_compensation_path: Option<PathBuf>,
+    #[serde(default)]
+    memory_limit_bytes: Option<usize>,
+    prompts: Vec<ExecutePrompt>,
+    #[serde(default)]
+    arm_rollback_parity: BTreeMap<ArmKind, bool>,
+    #[serde(default)]
+    arm_numerical_checks: BTreeMap<ArmKind, NumericalCheck>,
+}
+
 /// Final W1/W2 evaluation verdict.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -515,24 +615,54 @@ fn validate_tolerances(tolerances: &NumericalTolerances) -> Result<()> {
     Ok(())
 }
 
-fn run_plan(request: PlanRequest) -> Result<Value> {
-    if request.schema_version != SCHEMA_VERSION {
-        return Err("weight-edit-eval plan requires schemaVersion 1.".into());
+struct ValidatedPlan {
+    family: ComparisonFamily,
+    deadline_seconds: u64,
+    fit_sha256: String,
+    development_sha256: String,
+    heldout_sha256: String,
+    plan_sha256: String,
+    fit_count: usize,
+    development_count: usize,
+    heldout_count: usize,
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Validates shared plan fields identically across plan and execute operations."
+)]
+fn validate_plan_core(
+    schema_version: u32,
+    comparison_family: Option<ComparisonFamily>,
+    pins: &PinnedArtifacts,
+    arms: &[ArmKind],
+    ordering_mode: OrderingMode,
+    pair_orderings: &[String],
+    aggregate_deadline_seconds: Option<u64>,
+    deadline_reason: Option<&str>,
+    splits: &PromptSplits,
+    graph_identities: &BTreeMap<String, String>,
+    numerical_tolerances: Option<&NumericalTolerances>,
+    op_label: &str,
+) -> Result<ValidatedPlan> {
+    if schema_version != SCHEMA_VERSION {
+        return Err(format!(
+            "weight-edit-eval {op_label} requires schemaVersion 1."
+        ));
     }
-    require_sha256(&request.pins.base_sha256, "pins.baseSha256")?;
-    require_sha256(&request.pins.parent_sha256, "pins.parentSha256")?;
-    require_sha256(&request.pins.candidate_sha256, "pins.candidateSha256")?;
-    if let Some(runtime) = &request.pins.runtime_sha256 {
+    require_sha256(&pins.base_sha256, "pins.baseSha256")?;
+    require_sha256(&pins.parent_sha256, "pins.parentSha256")?;
+    require_sha256(&pins.candidate_sha256, "pins.candidateSha256")?;
+    if let Some(runtime) = &pins.runtime_sha256 {
         require_sha256(runtime, "pins.runtimeSha256")?;
     }
-    let family = validate_arms(&request.arms, request.comparison_family)?;
-    validate_pair_orderings(request.ordering_mode, &request.pair_orderings)?;
+    let family = validate_arms(arms, comparison_family)?;
+    validate_pair_orderings(ordering_mode, pair_orderings)?;
 
-    if !request.graph_identities.is_empty() {
+    if !graph_identities.is_empty() {
         let mut distinct_ids = BTreeSet::new();
-        for arm in &request.arms {
-            let id = request
-                .graph_identities
+        for arm in arms {
+            let id = graph_identities
                 .get(arm.as_str())
                 .ok_or_else(|| format!("Missing graphIdentities entry for '{}'.", arm.as_str()))?;
             require_nonempty_token(id, "graphIdentities value")?;
@@ -542,31 +672,27 @@ fn run_plan(request: PlanRequest) -> Result<Value> {
         }
     }
 
-    let deadline = request
-        .aggregate_deadline_seconds
-        .unwrap_or(DEFAULT_AGGREGATE_DEADLINE_SECONDS);
-    if deadline == 0 || deadline > CEILING_AGGREGATE_DEADLINE_SECONDS {
+    let deadline_seconds = aggregate_deadline_seconds.unwrap_or(DEFAULT_AGGREGATE_DEADLINE_SECONDS);
+    if deadline_seconds == 0 || deadline_seconds > CEILING_AGGREGATE_DEADLINE_SECONDS {
         return Err(format!(
             "aggregateDeadlineSeconds must be in 1..={CEILING_AGGREGATE_DEADLINE_SECONDS}."
         ));
     }
-    if deadline > DEFAULT_AGGREGATE_DEADLINE_SECONDS {
-        let reason = request
-            .deadline_reason
-            .as_deref()
+    if deadline_seconds > DEFAULT_AGGREGATE_DEADLINE_SECONDS {
+        let reason = deadline_reason
             .ok_or("deadlineReason is required when aggregateDeadlineSeconds exceeds 300.")?;
         require_nonempty_token(reason, "deadlineReason")?;
-    } else if let Some(reason) = &request.deadline_reason {
+    } else if let Some(reason) = deadline_reason {
         require_nonempty_token(reason, "deadlineReason")?;
     }
 
-    if let Some(tolerances) = &request.numerical_tolerances {
+    if let Some(tolerances) = numerical_tolerances {
         validate_tolerances(tolerances)?;
     }
 
-    let fit = validate_split_list(&request.splits.fit, "fit")?;
-    let dev = validate_split_list(&request.splits.development, "development")?;
-    let heldout = validate_split_list(&request.splits.heldout, "heldout")?;
+    let fit = validate_split_list(&splits.fit, "fit")?;
+    let dev = validate_split_list(&splits.development, "development")?;
+    let heldout = validate_split_list(&splits.heldout, "heldout")?;
 
     for (left_name, left, right_name, right) in [
         ("fit", &fit, "development", &dev),
@@ -587,22 +713,51 @@ fn run_plan(request: PlanRequest) -> Result<Value> {
     let canonical_body = serde_json::to_vec(&json!({
         "schemaVersion": SCHEMA_VERSION,
         "comparisonFamily": family,
-        "pins": request.pins,
-        "arms": request.arms,
-        "orderingMode": request.ordering_mode,
-        "pairOrderings": request.pair_orderings,
-        "aggregateDeadlineSeconds": deadline,
-        "deadlineReason": request.deadline_reason,
+        "pins": pins,
+        "arms": arms,
+        "orderingMode": ordering_mode,
+        "pairOrderings": pair_orderings,
+        "aggregateDeadlineSeconds": deadline_seconds,
+        "deadlineReason": deadline_reason,
         "fitSha256": fit_sha256,
         "developmentSha256": development_sha256,
         "heldoutSha256": heldout_sha256,
-        "graphIdentities": request.graph_identities,
-        "numericalTolerances": request.numerical_tolerances,
+        "graphIdentities": graph_identities,
+        "numericalTolerances": numerical_tolerances,
     }))
     .map_err(|err| err.to_string())?;
     let plan_sha256 = hash_domain_bytes(b"bonsai-weight-edit-eval-plan-v1\0", &canonical_body)?;
 
-    let comparison_pairs = match family {
+    Ok(ValidatedPlan {
+        family,
+        deadline_seconds,
+        fit_sha256,
+        development_sha256,
+        heldout_sha256,
+        plan_sha256,
+        fit_count: fit.len(),
+        development_count: dev.len(),
+        heldout_count: heldout.len(),
+    })
+}
+
+fn run_plan(request: PlanRequest) -> Result<Value> {
+    let validated = validate_plan_core(
+        request.schema_version,
+        request.comparison_family,
+        &request.pins,
+        &request.arms,
+        request.ordering_mode,
+        &request.pair_orderings,
+        request.aggregate_deadline_seconds,
+        request.deadline_reason.as_deref(),
+        &request.splits,
+        &request.graph_identities,
+        request.numerical_tolerances.as_ref(),
+        "plan",
+    )?;
+
+    let comparison_pairs = match validated.family {
         ComparisonFamily::W2WeightEdit => json!([
             {"id": "weight-effect", "baseline": "original-dense", "candidate": "edited-dense"},
             {"id": "execution-effect", "baseline": "edited-dense", "candidate": "edited-sparse"},
@@ -618,23 +773,23 @@ fn run_plan(request: PlanRequest) -> Result<Value> {
     Ok(json!({
         "schemaVersion": SCHEMA_VERSION,
         "kind": "bonsai-weight-edit-eval-plan",
-        "planSha256": plan_sha256,
-        "comparisonFamily": family,
+        "planSha256": validated.plan_sha256,
+        "comparisonFamily": validated.family,
         "pins": request.pins,
         "arms": request.arms,
         "orderingMode": request.ordering_mode,
         "pairOrderings": request.pair_orderings,
-        "aggregateDeadlineSeconds": deadline,
+        "aggregateDeadlineSeconds": validated.deadline_seconds,
         "defaultDeadlineSeconds": DEFAULT_AGGREGATE_DEADLINE_SECONDS,
         "ceilingDeadlineSeconds": CEILING_AGGREGATE_DEADLINE_SECONDS,
         "deadlineReason": request.deadline_reason,
         "splits": {
-            "fitCount": fit.len(),
-            "developmentCount": dev.len(),
-            "heldoutCount": heldout.len(),
-            "fitSha256": fit_sha256,
-            "developmentSha256": development_sha256,
-            "heldoutSha256": heldout_sha256,
+            "fitCount": validated.fit_count,
+            "developmentCount": validated.development_count,
+            "heldoutCount": validated.heldout_count,
+            "fitSha256": validated.fit_sha256,
+            "developmentSha256": validated.development_sha256,
+            "heldoutSha256": validated.heldout_sha256,
             "pairwiseDisjoint": true,
         },
         "graphIdentities": request.graph_identities,
@@ -1447,17 +1602,929 @@ fn run_score(request: ScoreRequest) -> Result<Value> {
     }))
 }
 
-/// Plans or scores a bounded three-arm W2/W3/W5/W8 weight-edit comparison.
+/// Plans, executes, or scores a bounded three-arm W2/W3/W5/W8 weight-edit comparison.
 ///
 /// # Errors
 /// Rejects malformed requests, non-SHA256 digests, overlapping prompt splits,
-/// invalid deadline bounds, out-of-range rubric scores, and nonfinite metrics.
+/// invalid deadline bounds, missing prebuilt `swift_model_check` or model/adapter paths,
+/// out-of-range rubric scores, and nonfinite metrics.
 pub fn run(request: Value) -> Result<Value> {
     let parsed: Request = serde_json::from_value(request).map_err(|err| err.to_string())?;
     match parsed {
         Request::Plan(plan) => run_plan(*plan),
         Request::Score(score) => run_score(*score),
+        Request::Execute(exec) => run_execute(*exec),
     }
+}
+
+fn validate_existing_file(path: &Path, label: &str) -> Result<()> {
+    bonsai_artifacts::validate_external_path(path).map_err(|err| format!("{label}: {err}"))?;
+    if !path.is_absolute() || !path.is_file() {
+        return Err(format!(
+            "{label} must be an existing absolute regular file."
+        ));
+    }
+    Ok(())
+}
+
+fn validate_existing_dir(path: &Path, label: &str) -> Result<()> {
+    bonsai_artifacts::validate_external_path(path).map_err(|err| format!("{label}: {err}"))?;
+    if !path.is_absolute() || !path.is_dir() {
+        return Err(format!("{label} must be an existing absolute directory."));
+    }
+    Ok(())
+}
+
+fn representation_prefix_args(repr: Option<&str>) -> Result<[&'static str; 2]> {
+    match repr.unwrap_or("pq2") {
+        "pq2" | "PQ2_0" | "Bonsai-2.5-PQ2_0" => Ok(["--bonsai-2-5", "pq2"]),
+        "ptq1" | "current-repacked-PTQ1_0" | "Bonsai-2.5-PTQ1_0" => Ok(["--bonsai-2-5", "ptq1"]),
+        "2.5bpw" => Ok(["--nariq", "2.5bpw"]),
+        "3.0bpw" => Ok(["--nariq", "3.0bpw"]),
+        "2.0bpw" => Ok(["--nariq", "2.0bpw"]),
+        other => Err(format!("Unsupported weightRepresentation '{other}'.")),
+    }
+}
+
+fn parse_host_power_value(value: &Value) -> PowerSnapshot {
+    if value["status"] != "observed" || value["source"] != "GetSystemPowerStatus" {
+        return PowerSnapshot {
+            ac_status: AcStatus::Unknown,
+            battery_saver: None,
+            charge_percent: None,
+        };
+    }
+    let ac_status = match value["ac_online"].as_bool() {
+        Some(true) => AcStatus::Connected,
+        Some(false) => AcStatus::Disconnected,
+        None => AcStatus::Unknown,
+    };
+    let battery_saver = value["battery_saver"].as_bool();
+    let charge_percent = value["battery_percent"]
+        .as_u64()
+        .and_then(|pct| u8::try_from(pct).ok())
+        .filter(|&pct| pct <= 100);
+    PowerSnapshot {
+        ac_status,
+        battery_saver,
+        charge_percent,
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ArmRunOutput {
+    latency_ms: f64,
+    evaluation_ms: Option<f64>,
+    peak_private_bytes: Option<u64>,
+    working_set_bytes: Option<u64>,
+    factor_payload_bytes: Option<u64>,
+    graph_identity: Option<String>,
+    logit_digests: Vec<String>,
+    complete: bool,
+    rollback_state_parity: Option<bool>,
+}
+
+struct ArmInvocation<'a> {
+    executable: &'a Path,
+    arguments: &'a [String],
+    working_directory: &'a Path,
+    stdout_path: &'a Path,
+    stderr_path: &'a Path,
+    memory_limit_bytes: usize,
+    arm: ArmKind,
+    prompt_id: &'a str,
+    ordering: &'a str,
+    expected_tokens: usize,
+}
+
+trait ExecutionRunner {
+    fn power_snapshot(&mut self) -> PowerSnapshot;
+    fn run_arm(
+        &mut self,
+        invocation: &ArmInvocation<'_>,
+        remaining_budget: Duration,
+    ) -> Result<ArmRunOutput>;
+}
+
+struct HostExecutionRunner;
+
+impl ExecutionRunner for HostExecutionRunner {
+    fn power_snapshot(&mut self) -> PowerSnapshot {
+        parse_host_power_value(&crate::host_cpu::power_snapshot())
+    }
+
+    fn run_arm(
+        &mut self,
+        invocation: &ArmInvocation<'_>,
+        remaining_budget: Duration,
+    ) -> Result<ArmRunOutput> {
+        run_swift_process(invocation, remaining_budget)
+    }
+}
+
+#[cfg_attr(
+    not(windows),
+    expect(
+        dead_code,
+        reason = "Bounded stdout file reader is used on Windows where OwnedProcess writes stdout to a file."
+    )
+)]
+fn read_bounded_utf8(path: &Path, limit: u64, label: &str) -> Result<String> {
+    let file = File::open(path).map_err(|err| format!("{label}: {err}"))?;
+    let meta = file.metadata().map_err(|err| format!("{label}: {err}"))?;
+    if meta.len() > limit {
+        return Err(format!("{label} exceeded {limit} bytes."));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("{label}: {err}"))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
+        return Err(format!("{label} exceeded {limit} bytes."));
+    }
+    String::from_utf8(bytes).map_err(|err| format!("{label} is not valid UTF-8: {err}"))
+}
+
+fn parse_forward_stdout(
+    stdout: &str,
+    expected_tokens: usize,
+    wall_ms: f64,
+) -> Result<ArmRunOutput> {
+    let mut logit_digests = Vec::new();
+    let mut graph_identity: Option<String> = None;
+    let mut factor_payload_bytes: Option<u64> = None;
+    let mut eval_ms_sum = 0.0_f64;
+    let mut eval_ms_count = 0_usize;
+    let mut rollback_state_parity: Option<bool> = None;
+
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if record["event"] == "forward-step" {
+            if let Some(id) = record["identity"].as_str() {
+                graph_identity = Some(id.to_owned());
+            }
+            if let Some(bytes) = record["multiRankAdapterStorageBytes"].as_u64() {
+                factor_payload_bytes = Some(bytes);
+            }
+            if let Some(ms) = record["evaluation_milliseconds"].as_f64()
+                && ms.is_finite()
+                && ms >= 0.0
+            {
+                eval_ms_sum += ms;
+                eval_ms_count += 1;
+            }
+            if let Some(digest) = record["logits"]["sha256"]
+                .as_str()
+                .or_else(|| record["logits_sha256"].as_str())
+            {
+                require_sha256(digest, "forward-step logits.sha256")?;
+                logit_digests.push(digest.to_owned());
+            }
+            if let Some(parity) = record["rollback_state_parity"].as_bool() {
+                rollback_state_parity = Some(parity);
+            }
+        }
+    }
+
+    let complete = logit_digests.len() == expected_tokens;
+    let evaluation_ms =
+        (eval_ms_count == expected_tokens && eval_ms_count > 0).then_some(eval_ms_sum);
+
+    Ok(ArmRunOutput {
+        latency_ms: wall_ms,
+        evaluation_ms,
+        peak_private_bytes: None,
+        working_set_bytes: None,
+        factor_payload_bytes,
+        graph_identity,
+        logit_digests,
+        complete,
+        rollback_state_parity,
+    })
+}
+
+#[cfg(windows)]
+fn run_swift_process(
+    invocation: &ArmInvocation<'_>,
+    remaining_budget: Duration,
+) -> Result<ArmRunOutput> {
+    use bonsai_windows_process::{OwnedProcess, ProcessSpec};
+
+    if remaining_budget.is_zero() {
+        return Err("Aggregate weight-edit evaluation budget exhausted before arm launch.".into());
+    }
+    let spec = ProcessSpec {
+        executable: invocation.executable.to_path_buf(),
+        arguments: invocation.arguments.iter().map(OsString::from).collect(),
+        working_directory: invocation.working_directory.to_path_buf(),
+        stdout: invocation.stdout_path.to_path_buf(),
+        stderr: invocation.stderr_path.to_path_buf(),
+        memory_limit_bytes: invocation.memory_limit_bytes,
+        active_process_limit: 1,
+    };
+    let started = Instant::now();
+    let process = OwnedProcess::start(&spec)
+        .map_err(|err| format!("Failed to start arm '{}': {err}", invocation.arm.as_str()))?;
+    let mut peak_private_bytes: Option<u64> = None;
+    let mut peak_working_set_bytes: Option<u64> = None;
+
+    let wait_result: Result<u32> = (|| loop {
+        let elapsed = started.elapsed();
+        if elapsed >= remaining_budget {
+            return Err(format!(
+                "Arm '{}' exceeded remaining aggregate budget ({:.2}s).",
+                invocation.arm.as_str(),
+                remaining_budget.as_secs_f64()
+            ));
+        }
+        let step = remaining_budget.saturating_sub(elapsed).min(POLL_INTERVAL);
+        if let Some(code) = process
+            .wait_for_exit(step)
+            .map_err(|err| format!("Waiting for arm '{}': {err}", invocation.arm.as_str()))?
+        {
+            if let Ok(mem) = process.memory_usage() {
+                let priv_u64 = u64::try_from(mem.private_bytes).unwrap_or(u64::MAX);
+                let ws_u64 = u64::try_from(mem.working_set_bytes).unwrap_or(u64::MAX);
+                peak_private_bytes = Some(peak_private_bytes.unwrap_or(0).max(priv_u64));
+                peak_working_set_bytes = Some(peak_working_set_bytes.unwrap_or(0).max(ws_u64));
+            }
+            return Ok(code);
+        }
+        if let Ok(mem) = process.memory_usage() {
+            let priv_u64 = u64::try_from(mem.private_bytes).unwrap_or(u64::MAX);
+            let ws_u64 = u64::try_from(mem.working_set_bytes).unwrap_or(u64::MAX);
+            peak_private_bytes = Some(peak_private_bytes.unwrap_or(0).max(priv_u64));
+            peak_working_set_bytes = Some(peak_working_set_bytes.unwrap_or(0).max(ws_u64));
+        }
+    })();
+
+    let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
+    if peak_private_bytes.is_none()
+        && let Ok(job_peak) = process.peak_job_memory_bytes()
+    {
+        peak_private_bytes = Some(u64::try_from(job_peak).unwrap_or(u64::MAX));
+    }
+    let stop_result = process
+        .stop(STOP_TIMEOUT)
+        .map_err(|err| format!("Stopping arm '{}' Job: {err}", invocation.arm.as_str()));
+
+    let exit_code = match (wait_result, stop_result) {
+        (Err(e), Err(s)) => return Err(format!("{e}; {s}")),
+        (Err(e), Ok(())) | (Ok(_), Err(e)) => return Err(e),
+        (Ok(code), Ok(())) => code,
+    };
+
+    if exit_code != 0 {
+        return Err(format!(
+            "Arm '{}' exited with non-zero code {exit_code}.",
+            invocation.arm.as_str()
+        ));
+    }
+    let stdout = read_bounded_utf8(invocation.stdout_path, MAX_STDOUT_BYTES, "arm stdout")?;
+    let mut parsed = parse_forward_stdout(&stdout, invocation.expected_tokens, wall_ms)?;
+    parsed.peak_private_bytes = peak_private_bytes;
+    parsed.working_set_bytes = peak_working_set_bytes;
+    Ok(parsed)
+}
+
+#[cfg(not(windows))]
+fn run_swift_process(
+    invocation: &ArmInvocation<'_>,
+    remaining_budget: Duration,
+) -> Result<ArmRunOutput> {
+    if remaining_budget.is_zero() {
+        return Err("Aggregate weight-edit evaluation budget exhausted before arm launch.".into());
+    }
+    let started = Instant::now();
+    let output = std::process::Command::new(invocation.executable)
+        .args(invocation.arguments)
+        .current_dir(invocation.working_directory)
+        .output()
+        .map_err(|err| format!("Failed to start arm '{}': {err}", invocation.arm.as_str()))?;
+    let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
+    if started.elapsed() >= remaining_budget {
+        return Err(format!(
+            "Arm '{}' exceeded remaining aggregate budget.",
+            invocation.arm.as_str()
+        ));
+    }
+    if !output.status.success() {
+        return Err(format!(
+            "Arm '{}' failed with exit status {}.",
+            invocation.arm.as_str(),
+            output.status
+        ));
+    }
+    let stdout = String::from_utf8(output.stdout)
+        .map_err(|err| format!("arm stdout is not valid UTF-8: {err}"))?;
+    parse_forward_stdout(&stdout, invocation.expected_tokens, wall_ms)
+}
+
+fn validate_execute_paths_and_prompts(
+    request: &ExecuteRequest,
+    family: ComparisonFamily,
+) -> Result<([&'static str; 2], f32, usize)> {
+    let repr_flags = representation_prefix_args(request.weight_representation.as_deref())?;
+    if let Some(workers) = request.row_workers
+        && !(1..=18).contains(&workers)
+    {
+        return Err("rowWorkers must be in 1..=18.".into());
+    }
+    let scale = request.adapter_scale.unwrap_or(1.0_f32);
+    if !scale.is_finite() || !(0.0..=2.0).contains(&scale) {
+        return Err("adapterScale must be finite and in 0.0..=2.0.".into());
+    }
+    let memory_limit = request
+        .memory_limit_bytes
+        .unwrap_or(DEFAULT_MEMORY_LIMIT_BYTES);
+    if memory_limit == 0 {
+        return Err("memoryLimitBytes must be positive.".into());
+    }
+
+    // Zero compilation inside budget: require prebuilt swift_model_check executable.
+    validate_existing_file(&request.swift_model_check_path, "swiftModelCheckPath")?;
+    validate_existing_file(&request.model_path, "modelPath")?;
+    validate_existing_dir(&request.evidence_directory, "evidenceDirectory")?;
+
+    if let Some(parent) = &request.parent_adapter_path {
+        validate_existing_file(parent, "parentAdapterPath")?;
+    }
+    if let Some(candidate) = &request.candidate_adapter_path {
+        validate_existing_file(candidate, "candidateAdapterPath")?;
+    }
+    if let Some(plan) = &request.compacted_ffn_plan_path {
+        validate_existing_file(plan, "compactedFfnPlanPath")?;
+    }
+    if let Some(comp) = &request.ffn_compensation_path {
+        validate_existing_file(comp, "ffnCompensationPath")?;
+    }
+
+    match family {
+        ComparisonFamily::W2WeightEdit => {
+            if request.candidate_adapter_path.is_none() {
+                return Err(
+                    "W2 weight-edit execution requires candidateAdapterPath for edited-dense and edited-sparse arms.".into(),
+                );
+            }
+            if request.compacted_ffn_plan_path.is_some() || request.ffn_compensation_path.is_some()
+            {
+                return Err(
+                    "W2 weight-edit execution does not accept compactedFfnPlanPath or ffnCompensationPath.".into(),
+                );
+            }
+        }
+        ComparisonFamily::W8OmittedFfn => {
+            if request.compacted_ffn_plan_path.is_none() {
+                return Err(
+                    "W8 omitted-FFN execution requires compactedFfnPlanPath for omitted and compensated arms.".into(),
+                );
+            }
+            if request.ffn_compensation_path.is_none() {
+                return Err(
+                    "W8 omitted-FFN execution requires ffnCompensationPath for compensated arm."
+                        .into(),
+                );
+            }
+            if request.candidate_adapter_path.is_some() {
+                return Err(
+                    "W8 omitted-FFN execution does not accept candidateAdapterPath.".into(),
+                );
+            }
+        }
+    }
+
+    if request.prompts.is_empty() || request.prompts.len() > MAX_PROMPTS {
+        return Err(format!("prompts must contain 1..={MAX_PROMPTS} entries."));
+    }
+    let mut seen_prompt_ids = BTreeSet::new();
+    for prompt in &request.prompts {
+        require_nonempty_token(&prompt.prompt_id, "prompt.promptId")?;
+        if !seen_prompt_ids.insert(prompt.prompt_id.as_str()) {
+            return Err(format!("Duplicate promptId '{}'.", prompt.prompt_id));
+        }
+        require_nonempty_token(&prompt.category, "prompt.category")?;
+        require_nonempty_token(&prompt.group_id, "prompt.groupId")?;
+        if prompt.token_ids.is_empty() || prompt.token_ids.len() > MAX_FORWARD_TOKENS {
+            return Err(format!(
+                "Prompt '{}' tokenIds must contain 1..={MAX_FORWARD_TOKENS} token IDs.",
+                prompt.prompt_id
+            ));
+        }
+        if prompt.token_ids.iter().any(|&tok| tok >= SWIFT_VOCAB_SIZE) {
+            return Err(format!(
+                "Prompt '{}' contains out-of-range token ID (>= {SWIFT_VOCAB_SIZE}).",
+                prompt.prompt_id
+            ));
+        }
+        for rating in &prompt.rubric_ratings {
+            require_nonempty_token(&rating.dimension, "rubric.dimension")?;
+            if rating.baseline_score > RUBRIC_CEILING || rating.candidate_score > RUBRIC_CEILING {
+                return Err("Rubric scores must be in 0..=4.".into());
+            }
+        }
+    }
+
+    Ok((repr_flags, scale, memory_limit))
+}
+
+fn build_arm_arguments(
+    request: &ExecuteRequest,
+    arm: ArmKind,
+    repr_flags: [&'static str; 2],
+    scale: f32,
+    arm_evidence_dir: &Path,
+    token_ids: &[u32],
+) -> Result<(Vec<String>, Vec<&'static str>)> {
+    let mut args = vec![repr_flags[0].to_owned(), repr_flags[1].to_owned()];
+    let mut flag_names: Vec<&'static str> = Vec::new();
+    if let Some(workers) = request.row_workers {
+        args.push("--row-workers".into());
+        args.push(workers.to_string());
+    }
+
+    let push_adapter = |args: &mut Vec<String>, flag_names: &mut Vec<&'static str>, path: &Path| {
+        args.push("--multi-rank-adapter".into());
+        args.push(format!("{}:{scale}", path.display()));
+        flag_names.push("--multi-rank-adapter");
+    };
+
+    match arm {
+        ArmKind::OriginalDense | ArmKind::Original => {
+            if let Some(parent) = &request.parent_adapter_path {
+                push_adapter(&mut args, &mut flag_names, parent);
+            }
+        }
+        ArmKind::EditedDense => {
+            let candidate = request
+                .candidate_adapter_path
+                .as_ref()
+                .ok_or("Missing candidateAdapterPath for edited-dense.")?;
+            push_adapter(&mut args, &mut flag_names, candidate);
+        }
+        ArmKind::EditedSparse => {
+            let candidate = request
+                .candidate_adapter_path
+                .as_ref()
+                .ok_or("Missing candidateAdapterPath for edited-sparse.")?;
+            push_adapter(&mut args, &mut flag_names, candidate);
+            args.push("--multi-rank-adapter-sparse-a".into());
+            flag_names.push("--multi-rank-adapter-sparse-a");
+        }
+        ArmKind::Omitted => {
+            if let Some(parent) = &request.parent_adapter_path {
+                push_adapter(&mut args, &mut flag_names, parent);
+            }
+            let plan = request
+                .compacted_ffn_plan_path
+                .as_ref()
+                .ok_or("Missing compactedFfnPlanPath for omitted arm.")?;
+            args.push("--compacted-ffn-plan".into());
+            args.push(plan.display().to_string());
+            flag_names.push("--compacted-ffn-plan");
+        }
+        ArmKind::Compensated => {
+            if let Some(parent) = &request.parent_adapter_path {
+                push_adapter(&mut args, &mut flag_names, parent);
+            }
+            let plan = request
+                .compacted_ffn_plan_path
+                .as_ref()
+                .ok_or("Missing compactedFfnPlanPath for compensated arm.")?;
+            let comp = request
+                .ffn_compensation_path
+                .as_ref()
+                .ok_or("Missing ffnCompensationPath for compensated arm.")?;
+            args.push("--compacted-ffn-plan".into());
+            args.push(plan.display().to_string());
+            flag_names.push("--compacted-ffn-plan");
+            args.push("--ffn-compensation".into());
+            args.push(comp.display().to_string());
+            flag_names.push("--ffn-compensation");
+        }
+    }
+
+    let tokens_csv = token_ids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    args.push("forward".into());
+    args.push(request.model_path.display().to_string());
+    args.push(arm_evidence_dir.display().to_string());
+    args.push(request.backend.as_str().into());
+    args.push(tokens_csv);
+
+    Ok((args, flag_names))
+}
+
+fn schedule_for_ordering(arms: &[ArmKind], ordering: &str) -> Result<Vec<ArmKind>> {
+    match ordering {
+        "AB" => Ok(vec![arms[0], arms[1], arms[2]]),
+        "BA" => Ok(vec![arms[2], arms[1], arms[0]]),
+        other if other.len() == 3 => {
+            let mut out = Vec::with_capacity(3);
+            for ch in other.bytes() {
+                let arm = match ch {
+                    b'A' => arms[0],
+                    b'B' => arms[1],
+                    b'C' => arms[2],
+                    _ => return Err(format!("Unsupported ordering symbol in '{ordering}'.")),
+                };
+                out.push(arm);
+            }
+            Ok(out)
+        }
+        _ => Err(format!("Unsupported ordering token '{ordering}'.")),
+    }
+}
+
+struct ArmRunRecord {
+    prompt_idx: usize,
+    ordering_idx: usize,
+    arm: ArmKind,
+    power_before: PowerSnapshot,
+    power_after: PowerSnapshot,
+    output: ArmRunOutput,
+    cli_flags: Vec<&'static str>,
+    combined_logit_digest: String,
+}
+
+fn aggregate_arm_power(runs: &[&ArmRunRecord]) -> (PowerSnapshot, PowerSnapshot) {
+    let first = runs[0].power_before;
+    let last = runs[runs.len() - 1].power_after;
+    for run in runs {
+        for snap in [run.power_before, run.power_after] {
+            if snap.ac_status == AcStatus::Unknown {
+                return (
+                    PowerSnapshot {
+                        ac_status: AcStatus::Unknown,
+                        battery_saver: snap.battery_saver,
+                        charge_percent: snap.charge_percent,
+                    },
+                    last,
+                );
+            }
+            if snap.ac_status != first.ac_status || snap.battery_saver != first.battery_saver {
+                return (first, snap);
+            }
+        }
+    }
+    (first, last)
+}
+
+fn aggregate_arms(
+    request: &ExecuteRequest,
+    records: &[ArmRunRecord],
+) -> Result<(Vec<ArmObservation>, Vec<Value>)> {
+    let mut observations = Vec::with_capacity(request.arms.len());
+    let mut exec_summaries = Vec::with_capacity(request.arms.len());
+
+    for &arm in &request.arms {
+        let arm_runs: Vec<&ArmRunRecord> = records.iter().filter(|r| r.arm == arm).collect();
+        if arm_runs.is_empty() {
+            return Err(format!(
+                "Scheduled execution produced zero runs for arm '{}'.",
+                arm.as_str()
+            ));
+        }
+
+        let mut graph_identity: Option<String> = None;
+        for run in &arm_runs {
+            if let Some(id) = &run.output.graph_identity {
+                if let Some(prev) = &graph_identity
+                    && prev != id
+                {
+                    return Err(format!(
+                        "Arm '{}' reported inconsistent graphIdentity across repeated runs.",
+                        arm.as_str()
+                    ));
+                }
+                graph_identity = Some(id.clone());
+            }
+        }
+        if graph_identity.is_none() {
+            graph_identity = request.graph_identities.get(arm.as_str()).cloned();
+        }
+
+        let (power_before, power_after) = aggregate_arm_power(&arm_runs);
+        let latencies: Vec<f64> = arm_runs.iter().map(|r| r.output.latency_ms).collect();
+        let evaluation_latencies: Vec<f64> = arm_runs
+            .iter()
+            .filter_map(|r| r.output.evaluation_ms)
+            .collect();
+        let warm_request_ms = median_f64(&latencies);
+        let peak_private_bytes = arm_runs
+            .iter()
+            .filter_map(|r| r.output.peak_private_bytes)
+            .max();
+        let working_set_bytes = arm_runs
+            .iter()
+            .filter_map(|r| r.output.working_set_bytes)
+            .max();
+        let factor_payload_bytes = arm_runs
+            .iter()
+            .filter_map(|r| r.output.factor_payload_bytes)
+            .next();
+
+        let rollback_state_parity = if let Some(explicit) = request.arm_rollback_parity.get(&arm) {
+            Some(*explicit)
+        } else {
+            let parities: Vec<bool> = arm_runs
+                .iter()
+                .filter_map(|r| r.output.rollback_state_parity)
+                .collect();
+            if parities.len() == arm_runs.len() {
+                Some(parities.iter().all(|&p| p))
+            } else {
+                None
+            }
+        };
+
+        let numerical_check = request.arm_numerical_checks.get(&arm).copied();
+
+        observations.push(ArmObservation {
+            arm,
+            graph_identity: graph_identity.clone(),
+            power_before,
+            power_after,
+            cold_startup_ms: None,
+            warm_request_ms,
+            peak_private_bytes,
+            working_set_bytes,
+            factor_payload_bytes,
+            gguf_bytes: None,
+            rollback_state_parity,
+            numerical_check,
+        });
+
+        let step_digests: Vec<&str> = arm_runs
+            .iter()
+            .flat_map(|r| r.output.logit_digests.iter().map(String::as_str))
+            .collect();
+        let run_digests: Vec<&str> = arm_runs
+            .iter()
+            .map(|r| r.combined_logit_digest.as_str())
+            .collect();
+        exec_summaries.push(json!({
+            "arm": arm,
+            "runCount": arm_runs.len(),
+            "latenciesMs": latencies,
+            "evaluationLatenciesMs": evaluation_latencies,
+            "medianLatencyMs": warm_request_ms,
+            "peakPrivateBytes": peak_private_bytes,
+            "workingSetBytes": working_set_bytes,
+            "factorPayloadBytes": factor_payload_bytes,
+            "graphIdentity": graph_identity,
+            "cliFlags": arm_runs[0].cli_flags,
+            "runLogitDigests": run_digests,
+            "stepLogitDigestCount": step_digests.len(),
+        }));
+    }
+
+    Ok((observations, exec_summaries))
+}
+
+fn run_execute(request: ExecuteRequest) -> Result<Value> {
+    let mut runner = HostExecutionRunner;
+    run_execute_with_runner(request, &mut runner)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Orchestrates preflight validation, bounded scheduled arm execution, deduplication, and scoring in one auditable flow."
+)]
+fn run_execute_with_runner(
+    request: ExecuteRequest,
+    runner: &mut dyn ExecutionRunner,
+) -> Result<Value> {
+    let validated = validate_plan_core(
+        request.schema_version,
+        request.comparison_family,
+        &request.pins,
+        &request.arms,
+        request.ordering_mode,
+        &request.pair_orderings,
+        request.aggregate_deadline_seconds,
+        request.deadline_reason.as_deref(),
+        &request.splits,
+        &request.graph_identities,
+        request.numerical_tolerances.as_ref(),
+        "execute",
+    )?;
+    let (repr_flags, scale, memory_limit) =
+        validate_execute_paths_and_prompts(&request, validated.family)?;
+
+    let started = Instant::now();
+    let total_budget = Duration::from_secs(validated.deadline_seconds);
+    let aggregate_before = runner.power_snapshot();
+
+    let mut records: Vec<ArmRunRecord> = Vec::new();
+    for (prompt_idx, prompt) in request.prompts.iter().enumerate() {
+        for (ordering_idx, ordering) in request.pair_orderings.iter().enumerate() {
+            let sequence = schedule_for_ordering(&request.arms, ordering)?;
+            for (step_idx, arm) in sequence.into_iter().enumerate() {
+                let elapsed = started.elapsed();
+                if elapsed >= total_budget {
+                    return Err(format!(
+                        "Weight-edit evaluation aggregate budget ({}s) exhausted before prompt '{}' arm '{}'.",
+                        validated.deadline_seconds,
+                        prompt.prompt_id,
+                        arm.as_str()
+                    ));
+                }
+                let remaining = total_budget.saturating_sub(elapsed);
+                let arm_dir = request.evidence_directory.join(format!(
+                    "p{prompt_idx:02}-o{ordering_idx:02}-s{step_idx}-{}",
+                    arm.as_str()
+                ));
+                fs::create_dir(&arm_dir).map_err(|err| {
+                    format!(
+                        "Cannot create fresh per-arm evidence directory for '{}': {err}",
+                        arm.as_str()
+                    )
+                })?;
+                let (args, cli_flags) = build_arm_arguments(
+                    &request,
+                    arm,
+                    repr_flags,
+                    scale,
+                    &arm_dir,
+                    &prompt.token_ids,
+                )?;
+                let stdout_path = arm_dir.join("stdout.txt");
+                let stderr_path = arm_dir.join("stderr.txt");
+                let invocation = ArmInvocation {
+                    executable: &request.swift_model_check_path,
+                    arguments: &args,
+                    working_directory: &arm_dir,
+                    stdout_path: &stdout_path,
+                    stderr_path: &stderr_path,
+                    memory_limit_bytes: memory_limit,
+                    arm,
+                    prompt_id: &prompt.prompt_id,
+                    ordering,
+                    expected_tokens: prompt.token_ids.len(),
+                };
+                let power_before = runner.power_snapshot();
+                let output = runner.run_arm(&invocation, remaining)?;
+                let power_after = runner.power_snapshot();
+                let joined_digests = output.logit_digests.join("\n");
+                let combined_logit_digest = hash_domain_bytes(
+                    b"bonsai-weight-edit-forward-logits-v1\0",
+                    joined_digests.as_bytes(),
+                )?;
+                records.push(ArmRunRecord {
+                    prompt_idx,
+                    ordering_idx,
+                    arm,
+                    power_before,
+                    power_after,
+                    output,
+                    cli_flags,
+                    combined_logit_digest,
+                });
+            }
+        }
+    }
+
+    let aggregate_after = runner.power_snapshot();
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+    let (arm_observations, arm_exec_summaries) = aggregate_arms(&request, &records)?;
+
+    let baseline_arm = request.arms[0];
+    let middle_arm = request.arms[1];
+    let candidate_arm = request.arms[2];
+    let mut pairs = Vec::with_capacity(request.prompts.len() * request.pair_orderings.len());
+    let mut intermediate_pair_diagnostics = Vec::new();
+    let mut middle_vs_candidate_digest_matches = 0_usize;
+    let mut middle_vs_candidate_digest_total = 0_usize;
+
+    let find_run = |p_idx: usize, o_idx: usize, target_arm: ArmKind| -> Result<&ArmRunRecord> {
+        records
+            .iter()
+            .find(|r| r.prompt_idx == p_idx && r.ordering_idx == o_idx && r.arm == target_arm)
+            .ok_or_else(|| {
+                format!(
+                    "Missing recorded run for prompt index {p_idx}, ordering index {o_idx}, arm '{}'.",
+                    target_arm.as_str()
+                )
+            })
+    };
+
+    for (prompt_idx, prompt) in request.prompts.iter().enumerate() {
+        for (ordering_idx, ordering) in request.pair_orderings.iter().enumerate() {
+            let base = find_run(prompt_idx, ordering_idx, baseline_arm)?;
+            let mid = find_run(prompt_idx, ordering_idx, middle_arm)?;
+            let cand = find_run(prompt_idx, ordering_idx, candidate_arm)?;
+            let pair_id = format!(
+                "{}-{}-r{}",
+                prompt.prompt_id,
+                ordering.to_ascii_lowercase(),
+                ordering_idx + 1
+            );
+
+            if !mid.output.logit_digests.is_empty() && !cand.output.logit_digests.is_empty() {
+                middle_vs_candidate_digest_total += 1;
+                if mid.combined_logit_digest == cand.combined_logit_digest {
+                    middle_vs_candidate_digest_matches += 1;
+                }
+            }
+
+            let pair_rollback = prompt.rollback_parity.or_else(|| {
+                match (
+                    base.output.rollback_state_parity,
+                    cand.output.rollback_state_parity,
+                ) {
+                    (Some(b), Some(c)) => Some(b && c),
+                    _ => None,
+                }
+            });
+
+            pairs.push(PairedObservation {
+                pair_id: pair_id.clone(),
+                ordering: ordering.clone(),
+                category: prompt.category.clone(),
+                group_id: prompt.group_id.clone(),
+                baseline_arm,
+                candidate_arm,
+                baseline_power_before: Some(base.power_before),
+                baseline_power_after: Some(base.power_after),
+                candidate_power_before: Some(cand.power_before),
+                candidate_power_after: Some(cand.power_after),
+                baseline_latency_ms: Some(base.output.latency_ms),
+                candidate_latency_ms: Some(cand.output.latency_ms),
+                baseline_peak_private_bytes: base.output.peak_private_bytes,
+                candidate_peak_private_bytes: cand.output.peak_private_bytes,
+                baseline_working_set_bytes: base.output.working_set_bytes,
+                candidate_working_set_bytes: cand.output.working_set_bytes,
+                baseline_complete: base.output.complete,
+                candidate_complete: cand.output.complete,
+                mandatory_checks_passed: prompt.mandatory_checks_passed,
+                objective_baseline_passed: prompt.objective_baseline_passed,
+                objective_candidate_passed: prompt.objective_candidate_passed,
+                rubric_ratings: prompt.rubric_ratings.clone(),
+                rollback_parity: pair_rollback,
+                numerical_tolerance_passed: prompt.numerical_tolerance_passed,
+            });
+
+            intermediate_pair_diagnostics.push(json!({
+                "pairId": pair_id,
+                "ordering": ordering,
+                "baselineVsMiddle": {
+                    "baselineArm": baseline_arm,
+                    "candidateArm": middle_arm,
+                    "latencyRatio": (base.output.latency_ms > 0.0).then_some(mid.output.latency_ms / base.output.latency_ms),
+                    "logitDigestMatched": base.combined_logit_digest == mid.combined_logit_digest,
+                },
+                "middleVsCandidate": {
+                    "baselineArm": middle_arm,
+                    "candidateArm": candidate_arm,
+                    "latencyRatio": (mid.output.latency_ms > 0.0).then_some(cand.output.latency_ms / mid.output.latency_ms),
+                    "logitDigestMatched": mid.combined_logit_digest == cand.combined_logit_digest,
+                },
+            }));
+        }
+    }
+
+    let score_request = ScoreRequest {
+        schema_version: SCHEMA_VERSION,
+        plan_sha256: Some(validated.plan_sha256),
+        comparison_family: Some(validated.family),
+        infrastructure_valid: Some(true),
+        aggregate_power: AggregatePower {
+            before: aggregate_before,
+            after: aggregate_after,
+        },
+        arms: arm_observations,
+        pairs,
+        numerical_tolerances: request.numerical_tolerances,
+    };
+
+    let mut receipt = run_score(score_request)?;
+    receipt["execution"] = json!({
+        "backend": request.backend,
+        "rowWorkers": request.row_workers.unwrap_or(1),
+        "weightRepresentation": request.weight_representation.as_deref().unwrap_or("pq2"),
+        "orderingMode": request.ordering_mode,
+        "pairOrderings": request.pair_orderings,
+        "aggregateDeadlineSeconds": validated.deadline_seconds,
+        "elapsedMs": elapsed_ms,
+        "scheduledInvocations": records.len(),
+        "promptCount": request.prompts.len(),
+        "arms": arm_exec_summaries,
+        "intermediatePairDiagnostics": intermediate_pair_diagnostics,
+        "middleVsCandidateLogitDigestMatches": middle_vs_candidate_digest_matches,
+        "middleVsCandidateLogitDigestTotal": middle_vs_candidate_digest_total,
+        "pathFree": true,
+    });
+    Ok(receipt)
 }
 
 #[cfg(test)]
@@ -1767,6 +2834,357 @@ mod tests {
             ]
         });
         assert_eq!(run(ineligible_req)?["decision"], "ineligible");
+        Ok(())
+    }
+
+    struct StubRunner {
+        power_sequence: Vec<PowerSnapshot>,
+        power_cursor: usize,
+        recorded_invocations: Vec<(ArmKind, String, String, Vec<String>)>,
+        sleep_or_fail_on_call: Option<usize>,
+        metrics_by_arm: BTreeMap<ArmKind, (f64, u64, String)>,
+    }
+
+    impl StubRunner {
+        fn new(
+            power_sequence: Vec<PowerSnapshot>,
+            metrics_by_arm: BTreeMap<ArmKind, (f64, u64, String)>,
+        ) -> Self {
+            Self {
+                power_sequence,
+                power_cursor: 0,
+                recorded_invocations: Vec::new(),
+                sleep_or_fail_on_call: None,
+                metrics_by_arm,
+            }
+        }
+    }
+
+    impl ExecutionRunner for StubRunner {
+        fn power_snapshot(&mut self) -> PowerSnapshot {
+            let idx = self
+                .power_cursor
+                .min(self.power_sequence.len().saturating_sub(1));
+            self.power_cursor += 1;
+            self.power_sequence[idx]
+        }
+
+        fn run_arm(
+            &mut self,
+            invocation: &ArmInvocation<'_>,
+            remaining_budget: Duration,
+        ) -> Result<ArmRunOutput> {
+            let call_idx = self.recorded_invocations.len();
+            self.recorded_invocations.push((
+                invocation.arm,
+                invocation.prompt_id.to_owned(),
+                invocation.ordering.to_owned(),
+                invocation.arguments.to_vec(),
+            ));
+            if self.sleep_or_fail_on_call == Some(call_idx) || remaining_budget.is_zero() {
+                return Err(format!(
+                    "Arm '{}' exceeded remaining aggregate budget.",
+                    invocation.arm.as_str()
+                ));
+            }
+            let (latency_ms, peak_private_bytes, digest_char) = self
+                .metrics_by_arm
+                .get(&invocation.arm)
+                .cloned()
+                .ok_or_else(|| format!("Missing stub metrics for {}", invocation.arm.as_str()))?;
+            let step_digest = std::iter::repeat_n(digest_char, 64).collect::<String>();
+            let stdout_line = json!({
+                "event": "forward-step",
+                "position": 0,
+                "input_token": 100,
+                "greedy_token": 200,
+                "logits": {
+                    "role": "logits-snapshot",
+                    "name": "logits-0.f32le",
+                    "bytes": 993_280,
+                    "sha256": step_digest,
+                },
+                "identity": format!("stub-graph-{}", invocation.arm.as_str()),
+                "evaluation_milliseconds": latency_ms * 0.9,
+                "multiRankAdapterStorageBytes": 4_096_000_u64,
+                "rollback_state_parity": true,
+            });
+            let mut stdout = String::new();
+            for _ in 0..invocation.expected_tokens {
+                stdout.push_str(&stdout_line.to_string());
+                stdout.push('\n');
+            }
+            let mut parsed = parse_forward_stdout(&stdout, invocation.expected_tokens, latency_ms)?;
+            parsed.peak_private_bytes = Some(peak_private_bytes);
+            parsed.working_set_bytes = Some(peak_private_bytes - 50_000_000);
+            Ok(parsed)
+        }
+    }
+
+    fn connected_power() -> PowerSnapshot {
+        PowerSnapshot {
+            ac_status: AcStatus::Connected,
+            battery_saver: Some(false),
+            charge_percent: Some(100),
+        }
+    }
+
+    fn create_execute_fixture(
+        scratch: &crate::bounded_input::ScratchDir,
+        w8: bool,
+    ) -> Result<Value> {
+        let checker = scratch.join("swift_model_check.exe");
+        let model = scratch.join("model.gguf");
+        let parent_adapter = scratch.join("parent.gguf");
+        let cand_adapter = scratch.join("cand.gguf");
+        let ffn_plan = scratch.join("ffn_plan.json");
+        let ffn_comp = scratch.join("ffn_comp.json");
+        let evidence = scratch.join("evidence");
+        fs::create_dir(&evidence).map_err(|e| e.to_string())?;
+        for file in [
+            &checker,
+            &model,
+            &parent_adapter,
+            &cand_adapter,
+            &ffn_plan,
+            &ffn_comp,
+        ] {
+            fs::write(file, b"fixture").map_err(|e| e.to_string())?;
+        }
+
+        let mut req = json!({
+            "operation": "execute",
+            "schemaVersion": 1,
+            "pins": {
+                "baseSha256": hex_fill('a'),
+                "parentSha256": hex_fill('b'),
+                "candidateSha256": hex_fill('c'),
+                "runtimeSha256": hex_fill('d'),
+            },
+            "arms": if w8 {
+                json!(["original", "omitted", "compensated"])
+            } else {
+                json!(["original-dense", "edited-dense", "edited-sparse"])
+            },
+            "orderingMode": "counterbalanced",
+            "pairOrderings": if w8 { json!(["ABC", "CBA"]) } else { json!(["AB", "BA"]) },
+            "aggregateDeadlineSeconds": 300,
+            "splits": {
+                "fit": [hex_fill('1')],
+                "development": [hex_fill('2')],
+                "heldout": [hex_fill('3')],
+            },
+            "swiftModelCheckPath": checker,
+            "modelPath": model,
+            "weightRepresentation": "Bonsai-2.5-PQ2_0",
+            "backend": "scalar",
+            "rowWorkers": 4,
+            "evidenceDirectory": evidence,
+            "parentAdapterPath": parent_adapter,
+            "adapterScale": 1.0,
+            "prompts": [
+                {
+                    "promptId": "p1",
+                    "category": "facts",
+                    "groupId": "g1",
+                    "tokenIds": [1, 2, 3],
+                    "mandatoryChecksPassed": true,
+                    "objectiveBaselinePassed": true,
+                    "objectiveCandidatePassed": true,
+                    "rubricRatings": [{"dimension": "adherence", "baselineScore": 4, "candidateScore": 4}],
+                    "rollbackParity": true,
+                    "numericalTolerancePassed": true
+                },
+                {
+                    "promptId": "p2",
+                    "category": "reasoning",
+                    "groupId": "g2",
+                    "tokenIds": [4, 5],
+                    "mandatoryChecksPassed": true,
+                    "objectiveBaselinePassed": true,
+                    "objectiveCandidatePassed": true,
+                    "rubricRatings": [{"dimension": "adherence", "baselineScore": 4, "candidateScore": 4}],
+                    "rollbackParity": true,
+                    "numericalTolerancePassed": true
+                }
+            ]
+        });
+        if w8 {
+            req["comparisonFamily"] = json!("w8-omitted-ffn");
+            req["compactedFfnPlanPath"] = json!(ffn_plan);
+            req["ffnCompensationPath"] = json!(ffn_comp);
+        } else {
+            req["comparisonFamily"] = json!("w2-weight-edit");
+            req["candidateAdapterPath"] = json!(cand_adapter);
+        }
+        Ok(req)
+    }
+
+    fn parse_execute(raw: Value) -> Result<ExecuteRequest> {
+        match serde_json::from_value::<Request>(raw).map_err(|e| e.to_string())? {
+            Request::Execute(exec) => Ok(*exec),
+            _ => Err("Expected execute request.".into()),
+        }
+    }
+
+    #[test]
+    fn execute_w2_counterbalanced_schedule_aggregates_arms_and_emits_pathfree_verdict() -> Result<()>
+    {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-WeightEditExecW2")?;
+        let raw = create_execute_fixture(&scratch, false)?;
+        let req = parse_execute(raw)?;
+
+        let metrics = BTreeMap::from([
+            (ArmKind::OriginalDense, (1000.0, 2_000_000_000, "1".into())),
+            (ArmKind::EditedDense, (980.0, 2_000_000_000, "2".into())),
+            (ArmKind::EditedSparse, (850.0, 1_900_000_000, "2".into())),
+        ]);
+        let mut runner = StubRunner::new(vec![connected_power()], metrics);
+        let receipt = run_execute_with_runner(req, &mut runner)?;
+
+        assert_eq!(receipt["decision"], "advance-latency");
+        assert_eq!(receipt["pathFree"], true);
+        assert_eq!(receipt["execution"]["pathFree"], true);
+        assert_eq!(receipt["execution"]["scheduledInvocations"], 12);
+        assert_eq!(
+            receipt["execution"]["middleVsCandidateLogitDigestMatches"],
+            4
+        );
+        assert_eq!(receipt["execution"]["middleVsCandidateLogitDigestTotal"], 4);
+        assert_eq!(receipt["arms"].as_array().map(Vec::len), Some(3));
+        assert_eq!(receipt["pairs"].as_array().map(Vec::len), Some(4));
+        assert!(receipt["benefit"]["byOrdering"]["AB"].is_object());
+        assert!(receipt["benefit"]["byOrdering"]["BA"].is_object());
+
+        // Counterbalanced schedule order: p1 AB then p1 BA, then p2 AB then p2 BA.
+        let order: Vec<ArmKind> = runner
+            .recorded_invocations
+            .iter()
+            .take(6)
+            .map(|(arm, _, _, _)| *arm)
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                ArmKind::OriginalDense,
+                ArmKind::EditedDense,
+                ArmKind::EditedSparse,
+                ArmKind::EditedSparse,
+                ArmKind::EditedDense,
+                ArmKind::OriginalDense,
+            ]
+        );
+
+        // Verify exact CLI flags passed for edited-dense vs edited-sparse.
+        let edited_dense_args = &runner.recorded_invocations[1].3;
+        assert!(edited_dense_args.contains(&"--bonsai-2-5".to_owned()));
+        assert!(edited_dense_args.contains(&"pq2".to_owned()));
+        assert!(edited_dense_args.contains(&"--row-workers".to_owned()));
+        assert!(edited_dense_args.contains(&"--multi-rank-adapter".to_owned()));
+        assert!(!edited_dense_args.contains(&"--multi-rank-adapter-sparse-a".to_owned()));
+
+        let edited_sparse_args = &runner.recorded_invocations[2].3;
+        assert!(edited_sparse_args.contains(&"--multi-rank-adapter".to_owned()));
+        assert!(edited_sparse_args.contains(&"--multi-rank-adapter-sparse-a".to_owned()));
+
+        // Receipt must remain completely path-free.
+        let serialized = receipt.to_string();
+        assert!(!serialized.contains(&scratch.path().display().to_string()));
+        assert!(!serialized.contains("swift_model_check.exe"));
+        assert!(!serialized.contains("cand.gguf"));
+        Ok(())
+    }
+
+    #[test]
+    fn execute_w8_counterbalanced_abc_cfa_passes_compacted_plan_and_compensation_flags()
+    -> Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-WeightEditExecW8")?;
+        let raw = create_execute_fixture(&scratch, true)?;
+        let req = parse_execute(raw)?;
+
+        let cap_savings = 150_u64 * 1024 * 1024;
+        let metrics = BTreeMap::from([
+            (ArmKind::Original, (1000.0, 2_000_000_000, "a".into())),
+            (
+                ArmKind::Omitted,
+                (1010.0, 2_000_000_000 - cap_savings, "b".into()),
+            ),
+            (
+                ArmKind::Compensated,
+                (1030.0, 2_000_000_000 - cap_savings, "c".into()),
+            ),
+        ]);
+        let mut runner = StubRunner::new(vec![connected_power()], metrics);
+        let receipt = run_execute_with_runner(req, &mut runner)?;
+
+        assert_eq!(receipt["decision"], "advance-capacity");
+        assert_eq!(receipt["comparisonFamily"], "w8-omitted-ffn");
+        assert_eq!(receipt["arms"].as_array().map(Vec::len), Some(3));
+        assert_eq!(receipt["pairs"].as_array().map(Vec::len), Some(4));
+
+        let omitted_args = &runner.recorded_invocations[1].3;
+        assert!(omitted_args.contains(&"--compacted-ffn-plan".to_owned()));
+        assert!(!omitted_args.contains(&"--ffn-compensation".to_owned()));
+
+        let compensated_args = &runner.recorded_invocations[2].3;
+        assert!(compensated_args.contains(&"--compacted-ffn-plan".to_owned()));
+        assert!(compensated_args.contains(&"--ffn-compensation".to_owned()));
+        assert!(!receipt.to_string().contains("ffn_plan.json"));
+        Ok(())
+    }
+
+    #[test]
+    fn execute_enforces_budget_prebuilt_checker_and_power_ineligibility() -> Result<()> {
+        let scratch1 = crate::bounded_input::ScratchDir::new("Bonsai-WeightEditGuards1")?;
+        // 1. Missing prebuilt swiftModelCheckPath fails closed (zero compilation).
+        let mut missing_checker = create_execute_fixture(&scratch1, false)?;
+        missing_checker["swiftModelCheckPath"] = json!(scratch1.join("missing.exe"));
+        assert!(run(missing_checker).is_err());
+
+        // 2. Budget > 900s rejected; > 300s without reason rejected.
+        let scratch_ceil = crate::bounded_input::ScratchDir::new("Bonsai-WeightEditCeil")?;
+        let mut over_ceiling = create_execute_fixture(&scratch_ceil, false)?;
+        over_ceiling["aggregateDeadlineSeconds"] = json!(901);
+        assert!(run(over_ceiling).is_err());
+
+        let scratch_reason = crate::bounded_input::ScratchDir::new("Bonsai-WeightEditReason")?;
+        let mut no_reason = create_execute_fixture(&scratch_reason, false)?;
+        no_reason["aggregateDeadlineSeconds"] = json!(600);
+        assert!(run(no_reason).is_err());
+
+        // 3. Budget exhaustion mid-schedule aborts cleanly.
+        let scratch_budget = crate::bounded_input::ScratchDir::new("Bonsai-WeightEditBudget")?;
+        let raw_budget = create_execute_fixture(&scratch_budget, false)?;
+        let req_budget = parse_execute(raw_budget)?;
+        let metrics = BTreeMap::from([
+            (ArmKind::OriginalDense, (1000.0, 2_000_000_000, "1".into())),
+            (ArmKind::EditedDense, (980.0, 2_000_000_000, "2".into())),
+            (ArmKind::EditedSparse, (850.0, 1_900_000_000, "2".into())),
+        ]);
+        let mut budget_runner = StubRunner::new(vec![connected_power()], metrics.clone());
+        budget_runner.sleep_or_fail_on_call = Some(2);
+        assert!(run_execute_with_runner(req_budget, &mut budget_runner).is_err());
+
+        // 4. Power transition mid-trial (AC -> Disconnected) yields pending-power.
+        let scratch2 = crate::bounded_input::ScratchDir::new("Bonsai-WeightEditPower")?;
+        let raw_power = create_execute_fixture(&scratch2, false)?;
+        let req_power = parse_execute(raw_power)?;
+        let disconnected = PowerSnapshot {
+            ac_status: AcStatus::Disconnected,
+            battery_saver: Some(false),
+            charge_percent: Some(95),
+        };
+        let mut seq = vec![connected_power(); 8];
+        seq.push(disconnected);
+        seq.extend(std::iter::repeat_n(connected_power(), 30));
+        let mut power_runner = StubRunner::new(seq, metrics);
+        let power_receipt = run_execute_with_runner(req_power, &mut power_runner)?;
+        assert_eq!(power_receipt["decision"], "pending-power");
+        assert_eq!(power_receipt["power"]["matched"], false);
+
+        // 5. Unknown host power status helper preserves explicit unknown.
+        let unknown = parse_host_power_value(&json!({"status":"unknown"}));
+        assert_eq!(unknown.ac_status, AcStatus::Unknown);
         Ok(())
     }
 }
