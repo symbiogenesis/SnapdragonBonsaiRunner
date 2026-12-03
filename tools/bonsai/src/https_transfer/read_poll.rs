@@ -104,6 +104,10 @@ fn read_with_poll(
         cancelled(shutdown)?;
         match result {
             Err(Error::Timeout(reason)) if reason == timeout.reason => {}
+            Ok(_) if matches!(timeout.after, TransportDuration::Exact(limit) if elapsed() >= limit) =>
+            {
+                return Err(Error::Timeout(timeout.reason));
+            }
             result => return result,
         }
     }
@@ -152,15 +156,16 @@ mod tests {
     use super::*;
 
     #[derive(Debug)]
-    struct StalledTransport {
+    struct ReadFixture {
         buffers: LazyBuffers,
         elapsed: Arc<AtomicU64>,
         slices: Vec<Duration>,
         last_timeout: Option<NextTimeout>,
         stop: Option<Arc<ReadShutdown>>,
+        ready_after_ms: Option<u64>,
     }
 
-    impl StalledTransport {
+    impl ReadFixture {
         fn new() -> Self {
             Self {
                 buffers: LazyBuffers::new(8, 8),
@@ -168,11 +173,12 @@ mod tests {
                 slices: Vec::new(),
                 last_timeout: None,
                 stop: None,
+                ready_after_ms: None,
             }
         }
     }
 
-    impl Transport for StalledTransport {
+    impl Transport for ReadFixture {
         fn buffers(&mut self) -> &mut dyn Buffers {
             &mut self.buffers
         }
@@ -187,6 +193,10 @@ mod tests {
                 return Err(io::Error::other("Read slice must be finite.").into());
             };
             self.slices.push(slice);
+            if let Some(millis) = self.ready_after_ms {
+                self.elapsed.fetch_add(millis, Ordering::AcqRel);
+                return Ok(true);
+            }
             let millis = u64::try_from(slice.as_millis()).map_err(io::Error::other)?;
             self.elapsed.fetch_add(millis, Ordering::AcqRel);
             if let Some(stop) = &self.stop {
@@ -203,7 +213,7 @@ mod tests {
     #[test]
     fn read_poll_stops_without_socket_shutdown_or_waiting_for_request_deadline() {
         let shutdown = Arc::new(ReadShutdown::default());
-        let mut inner = StalledTransport::new();
+        let mut inner = ReadFixture::new();
         inner.stop = Some(Arc::clone(&shutdown));
         let clock = Arc::clone(&inner.elapsed);
         let result = read_with_poll(
@@ -228,7 +238,7 @@ mod tests {
             (5_000, Some(120), Timeout::PerRead),
             (120, Some(5_000), Timeout::Global),
         ] {
-            let mut inner = StalledTransport::new();
+            let mut inner = ReadFixture::new();
             let clock = Arc::clone(&inner.elapsed);
             let result = read_with_poll(
                 &mut inner,
@@ -243,6 +253,36 @@ mod tests {
             assert!(matches!(result, Err(Error::Timeout(actual)) if actual == reason));
             assert_eq!(inner.slices, [50, 50, 20].map(Duration::from_millis));
             assert_eq!(clock.load(Ordering::Acquire), 120);
+        }
+    }
+
+    #[test]
+    fn read_poll_rejects_successful_reads_at_or_after_the_original_deadline() {
+        for (global, per_read, reason) in [
+            (20, None, Timeout::Global),
+            (5_000, Some(20), Timeout::PerRead),
+        ] {
+            for millis in [19, 20, 21] {
+                let mut inner = ReadFixture::new();
+                inner.ready_after_ms = Some(millis);
+                let clock = Arc::clone(&inner.elapsed);
+                let result = read_with_poll(
+                    &mut inner,
+                    &ReadShutdown::default(),
+                    NextTimeout {
+                        after: Duration::from_millis(global).into(),
+                        per_read: per_read.map(|limit| Duration::from_millis(limit).into()),
+                        ..NextTimeout::default()
+                    },
+                    || Duration::from_millis(clock.load(Ordering::Acquire)),
+                );
+                if millis < 20 {
+                    assert!(matches!(result, Ok(true)));
+                } else {
+                    assert!(matches!(result, Err(Error::Timeout(actual)) if actual == reason));
+                }
+                assert_eq!(inner.slices, [Duration::from_millis(20)]);
+            }
         }
     }
 
@@ -272,7 +312,7 @@ mod tests {
         // This models an existing tunnel whose is_tls() is false for the
         // endpoint, even though its underlying HTTPS-proxy connection is TLS.
         let Some(Either::A(mut tunnel)) = ReadPollConnector
-            .connect(&details, Some(StalledTransport::new()))
+            .connect(&details, Some(ReadFixture::new()))
             .map_err(|error| error.to_string())?
         else {
             return Err("Existing proxy tunnel was replaced or wrapped.".into());
