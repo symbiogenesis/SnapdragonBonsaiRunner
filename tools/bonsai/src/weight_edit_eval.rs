@@ -1692,7 +1692,21 @@ struct ArmInvocation<'a> {
     stderr_path: &'a Path,
     memory_limit_bytes: usize,
     arm: ArmKind,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Recorded by unit-test ExecutionRunner stub to verify per-prompt scheduling."
+        )
+    )]
     prompt_id: &'a str,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Recorded by unit-test ExecutionRunner stub to verify counterbalanced ordering."
+        )
+    )]
     ordering: &'a str,
     expected_tokens: usize,
 }
