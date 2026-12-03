@@ -21,7 +21,7 @@ pub(super) fn regressions(arguments: &[OsString]) -> Result<String> {
 
 mod lane_cache;
 
-const USAGE: &str = "bonsai-ci rust-select [--root PATH] [--cache-inputs] [--lane-scope affected|complete|release]\n       bonsai-ci rust-plan|rust-check [--root PATH] [--package NAME] [--packages-json JSON] [--group All|Broker] [--profile Foundation|Compatibility|Native] [--phase fmt|clippy|doc|test|build] [--toolchain NAME] [--offline] [--full-tests] [--build] [--test-case NAME --test-kind lib|bin|test --test-target NAME] [--target PATH --evidence PATH --timeout-seconds N] [--build-timings] [--github-release]";
+const USAGE: &str = "bonsai-ci rust-select [--root PATH] [--cache-inputs] [--lane-scope affected|complete|release]\n       bonsai-ci rust-plan|rust-check [--root PATH] [--package NAME] [--packages-json JSON] [--group All|Broker] [--profile Foundation|Compatibility|Native] [--phase fmt|clippy|doc|test|build] [--toolchain NAME] [--offline] [--full-tests] [--release-tests] [--build] [--test-case NAME --test-kind lib|bin|test --test-target NAME] [--target PATH --evidence PATH --timeout-seconds N] [--build-timings] [--github-release]";
 const PHASES: &[&str] = &["fmt", "clippy", "doc", "test", "build"];
 const NATIVE_TARGET: &str = "aarch64-pc-windows-msvc";
 const TEST_SUFFIX: &[&str] = &[
@@ -96,6 +96,7 @@ struct Options {
     phases: Vec<String>,
     toolchain: Option<String>,
     offline: bool,
+    release_tests: bool,
     target: Option<PathBuf>,
     evidence: Option<PathBuf>,
     timeout_seconds: u64,
@@ -130,6 +131,7 @@ fn parse(arguments: &[OsString]) -> Result<Options> {
         phases: Vec::new(),
         toolchain: None,
         offline: false,
+        release_tests: false,
         target: None,
         evidence: None,
         timeout_seconds: 900,
@@ -149,6 +151,7 @@ fn parse(arguments: &[OsString]) -> Result<Options> {
         }
         match option {
             "--offline" => options.offline = true,
+            "--release-tests" => options.release_tests = true,
             "--full-tests" => {
                 full_tests = true;
                 extra_phases.push("test".into());
@@ -444,6 +447,7 @@ fn arguments(
     toolchain: &str,
     manifest: &str,
     offline: bool,
+    release_tests: bool,
 ) -> Result<Vec<String>> {
     let first = packages
         .first()
@@ -475,7 +479,10 @@ fn arguments(
         .parent()
         .ok_or("Missing manifest parent.")?;
     arguments.extend(native_target_arguments(root));
-    arguments.extend(["--locked".into(), "--release".into()]);
+    arguments.push("--locked".into());
+    if matches!(phase, "clippy" | "doc" | "build") || (phase == "test" && release_tests) {
+        arguments.push("--release".into());
+    }
     if offline {
         arguments.push("--offline".into());
     }
@@ -534,6 +541,7 @@ fn plan(options: &Options, packages: &[&Package], toolchain: &str) -> Result<Vec
                 toolchain,
                 manifest,
                 options.offline,
+                options.release_tests,
             )?;
             if options.build_timings {
                 arguments.push("--timings".into());
@@ -579,6 +587,7 @@ fn focused_plan(
                 toolchain,
                 manifest,
                 options.offline,
+                options.release_tests,
             )?;
             arguments.truncate(arguments.len() - TEST_SUFFIX.len());
             match options.focused.kind.as_deref().unwrap_or("lib") {

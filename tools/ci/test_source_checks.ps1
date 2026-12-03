@@ -128,12 +128,13 @@ $cases = [ordered]@{
         Assert-SourceSelection (Invoke-SourceSelection pull_request refs/pull/1/merge docs) $false $true $false
         Assert-SourceSelection (Invoke-SourceSelection pull_request refs/pull/1/merge source) $true $false $false
         Assert-SourceSelection (Invoke-SourceSelection pull_request refs/pull/1/merge workflow) $true $true $false
-        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main root_lock) $false $false $true
-        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main manifest_and_docs) $false $true $true
-        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main toolchain) $false $false $true
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main docs) $false $true $false
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main root_lock) $true $false $true
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main manifest_and_docs) $true $true $true
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main toolchain) $true $false $true
     }
     full_tree_markdown_covers_removed_link_targets_and_policy = {
-        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main deleted_asset) $false $true $false
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main deleted_asset) $true $true $false
         Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main markdown_policy) $false $true $false
     }
     candidate_runs_fresh_audit_and_optional_markdown = {
@@ -148,17 +149,17 @@ $cases = [ordered]@{
         Assert-SourceSelection (Invoke-SourceSelection pull_request refs/pull/1/merge) $false $false $false
     }
     nested_lockfile_selects_independent_audit = {
-        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main sdk_lock) $false $false $true
-        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main prism_lock) $false $false $true
-        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main nested_lock) $false $false $true
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main sdk_lock) $true $false $true
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main prism_lock) $true $false $true
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main nested_lock) $true $false $true
         Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main lock_named_doc) $false $true $false
     }
     main_push_always_records_source_verdict = {
-        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main source) $false $false $false
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main source) $true $false $false
     }
     unknown_ranges_fail_closed = {
         foreach ($range in @('invalid', 'missing')) {
-            Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main -Range $range) $false $true $true
+            Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main -Range $range) $true $true $true
             Assert-SourceSelection (Invoke-SourceSelection pull_request refs/pull/1/merge -Range $range) $true $true $false
         }
     }

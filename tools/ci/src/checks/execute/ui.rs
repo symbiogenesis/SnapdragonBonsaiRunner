@@ -50,10 +50,7 @@ impl Execution<'_> {
         ]);
         #[cfg(target_arch = "aarch64")]
         if capture_deadline.is_some() {
-            compile.extend([
-                "--config".into(),
-                r#"profile.release.package.bonsai-chat.debug="line-tables-only""#.into(),
-            ]);
+            compile.extend(["--config".into(), debug_line_tables_config(&compile).into()]);
         }
         let mut test_arguments = check.arguments[boundary + 1..].to_vec();
         test_arguments.push("--format=json".into());
@@ -321,5 +318,29 @@ mod tests {
         let mut record = receipt();
         record_test_events(&stdout, 0, &mut record);
         assert_eq!(record["Passed"], true);
+    }
+
+    #[test]
+    fn ui_debug_line_tables_config_tracks_release_flag() {
+        assert_eq!(
+            debug_line_tables_config(&["test".into(), "--locked".into()]),
+            r#"profile.test.package.bonsai-chat.debug="line-tables-only""#
+        );
+        assert_eq!(
+            debug_line_tables_config(&["test".into(), "--locked".into(), "--release".into()]),
+            r#"profile.release.package.bonsai-chat.debug="line-tables-only""#
+        );
+    }
+}
+
+#[cfg(any(target_arch = "aarch64", test))]
+fn debug_line_tables_config(compile_arguments: &[String]) -> &'static str {
+    if compile_arguments
+        .iter()
+        .any(|argument| argument == "--release")
+    {
+        r#"profile.release.package.bonsai-chat.debug="line-tables-only""#
+    } else {
+        r#"profile.test.package.bonsai-chat.debug="line-tables-only""#
     }
 }

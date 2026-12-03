@@ -1411,9 +1411,10 @@ pub(in crate::command) fn verify_foundation_handoff(
         .get("build")
         .ok_or("release missing build job")?;
     for fragment in [
+        "lane: maintenance\n            check_lane: tools",
         "lane: asr",
         "executable: bonsai-speech-asr.exe",
-        "lane: ${{ matrix.lane }}",
+        "lane: ${{ matrix.check_lane }}",
         "profile: ${{ matrix.lane == 'asr' && 'Native' || 'Foundation' }}",
         "github-release: 'true'",
         "build-only: 'true'",

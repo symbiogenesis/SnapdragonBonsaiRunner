@@ -227,6 +227,25 @@ fn select_checks(paths: &[String]) -> Selection {
     }
 }
 
+#[cfg(any(windows, test))]
+fn is_version_only_release_path(path: &str) -> bool {
+    matches!(
+        path,
+        "Cargo.toml"
+            | "Cargo.lock"
+            | "config/prism-inference.lock.json"
+            | "tools/native-reference/pins.json"
+            | "tools/ci/native-boundary.runner.json"
+    ) || path.ends_with("/Cargo.toml")
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn is_version_only_release_commit(subject: &str, paths: &[String]) -> bool {
+    subject.starts_with("Prepare runner v")
+        && !paths.is_empty()
+        && paths.iter().all(|path| is_version_only_release_path(path))
+}
+
 fn extension(path: &str, expected: &str) -> bool {
     Path::new(path)
         .extension()
@@ -450,6 +469,60 @@ mod tests {
         }
         for path in ["docs/settings.toml", "docs/rustfmt.toml.example"] {
             assert!(!select_checks(&[path.into()]).rust, "{path}");
+        }
+    }
+
+    #[test]
+    fn push_sanity_detects_version_only_release_commits_strictly() {
+        let allowed = [
+            "Cargo.toml",
+            "Cargo.lock",
+            "src/broker/Cargo.toml",
+            "tools/bonsai/Cargo.toml",
+            "tools/ci/Cargo.toml",
+            "config/prism-inference.lock.json",
+            "tools/native-reference/pins.json",
+            "tools/ci/native-boundary.runner.json",
+        ]
+        .map(String::from);
+        assert!(is_version_only_release_commit(
+            "Prepare runner v0.3.30",
+            &allowed
+        ));
+        assert!(is_version_only_release_commit(
+            "Prepare runner v1.0.0-rc.1",
+            &["Cargo.toml".into()]
+        ));
+        assert!(!is_version_only_release_commit(
+            "Prepare runner v0.3.30",
+            &[]
+        ));
+        for non_release_subject in [
+            "Prepare prism v0.3.30",
+            "Fix Prepare runner v0.3.30",
+            "Revert \"Prepare runner v0.3.30\"",
+            "",
+        ] {
+            assert!(
+                !is_version_only_release_commit(non_release_subject, &allowed),
+                "{non_release_subject}"
+            );
+        }
+        for extra_path in [
+            "src/broker/src/lib.rs",
+            "tools/bonsai/src/release_package.rs",
+            "scripts/release/Invoke-CoordinatedRelease.ps1",
+            "Cargo.toml.bak",
+            "fooCargo.toml",
+            "docs/README.md",
+            "Cargo.lock.md",
+        ] {
+            let mut mixed = allowed.to_vec();
+            mixed.push(extra_path.into());
+            assert!(
+                !is_version_only_release_commit("Prepare runner v0.3.30", &mixed),
+                "{extra_path}"
+            );
         }
     }
 }
