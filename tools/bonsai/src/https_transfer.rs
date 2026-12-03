@@ -803,7 +803,7 @@ fn response_offset(
     }
     let start = match status {
         200 if !headers.contains_key("content-range") => 0,
-        206 => {
+        206 if offset != 0 => {
             let expected = format!("bytes {offset}-{}/{bytes}", bytes - 1);
             if headers.get("content-range") != Some(&expected) {
                 return Err("Pinned download Content-Range differs from its requested offset and locked length.".into());
@@ -1339,26 +1339,29 @@ mod tests {
     }
 
     #[test]
-    fn fresh_reference_download_rejects_partial_status_before_writing() -> crate::Result<()> {
-        for (response,success) in [
-            (b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata".as_slice(),true),
-            (b"HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\nContent-Range: bytes 0-3/4\r\nConnection: close\r\n\r\ndata".as_slice(),false),
-        ] {
-            let mut partial=Partial::new(b"")?;
-            let (result, _) = fixture(response, |agent, uri| {
-                Ok(download_with_mode(
-                    &agent,
-                    uri,
-                    &mut partial.file,
-                    (0, true),
-                    4,
-                    Instant::now() + Duration::from_secs(5),
-                    &AtomicBool::new(false),
-                    |_, _| {},
-                ))
-            })?;
-            assert_eq!(result.is_ok(),success);
-            assert_eq!(partial.bytes()?,if success{b"data".as_slice()}else{b"".as_slice()});
+    fn fresh_downloads_reject_partial_status_before_writing() -> crate::Result<()> {
+        for fresh_reference in [false, true] {
+            for (response, expected) in [
+                (b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata".as_slice(), b"data".as_slice()),
+                (b"HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\nContent-Range: bytes 0-3/4\r\nConnection: close\r\n\r\ndata".as_slice(), b"".as_slice()),
+            ] {
+                let mut partial = Partial::new(b"")?;
+                let (result, request) = fixture(response, |agent, uri| {
+                    Ok(download_with_mode(
+                        &agent,
+                        uri,
+                        &mut partial.file,
+                        (0, fresh_reference),
+                        4,
+                        Instant::now() + Duration::from_secs(5),
+                        &AtomicBool::new(false),
+                        |_, _| {},
+                    ))
+                })?;
+                assert!(!request.to_ascii_lowercase().contains("\r\nrange:"));
+                assert_eq!(result.is_ok(), !expected.is_empty());
+                assert_eq!(partial.bytes()?, expected);
+            }
         }
         Ok(())
     }
