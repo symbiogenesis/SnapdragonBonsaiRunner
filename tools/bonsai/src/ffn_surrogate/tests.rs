@@ -228,3 +228,51 @@ fn fit_input_hash_and_receipt_omit_output_path_and_report_calibration_metrics() 
     assert_eq!(baseline["artifactSha256"], published["artifactSha256"]);
     Ok(())
 }
+
+#[test]
+fn accepts_raw_ffn_probe_vector_stats_and_rejects_unknown_fields() -> crate::Result<()> {
+    let lock: Value = serde_json::from_str(BONSAI_25_MODEL_LOCK).map_err(|e| e.to_string())?;
+    let pq2_sha = lock["variants"]["pq2"]["sha256"]
+        .as_str()
+        .ok_or("Missing pq2 sha256 in lock")?;
+
+    let mut probe = fixture();
+    probe["source"]["modelSha256"] = json!(pq2_sha);
+    probe["source"]["weightRepresentation"] = json!("Bonsai-2.5-PQ2_0");
+    let row_stats = json!({
+        "input": {"l2Norm": 1.0, "energyEntropy": 0.0, "coordinateCoverage": 1.0 / 5120.0},
+        "target": {"l2Norm": 2.0, "energyEntropy": 0.0, "coordinateCoverage": 1.0 / 5120.0},
+        "inputTargetCosine": 1.0
+    });
+    for idx in 0..3 {
+        probe["rows"][idx]["vectorStats"] = if idx == 2 {
+            json!({
+                "input": {"l2Norm": 1.414, "energyEntropy": 0.693, "coordinateCoverage": 2.0 / 5120.0},
+                "target": {"l2Norm": 3.605, "energyEntropy": 0.673, "coordinateCoverage": 2.0 / 5120.0},
+                "inputTargetCosine": null
+            })
+        } else {
+            row_stats.clone()
+        };
+    }
+    probe["vectorStats"] = json!({
+        "input": {"count": 3, "meanL2Norm": 1.138, "meanEnergyEntropy": 0.231, "meanCoordinateCoverage": 0.00026},
+        "target": {"count": 3, "meanL2Norm": 2.868, "meanEnergyEntropy": 0.224, "meanCoordinateCoverage": 0.00026},
+        "cosineSampleCount": 2,
+        "meanInputTargetCosine": 1.0
+    });
+
+    let result = run(probe.clone())?;
+    assert_eq!(result["status"], "fitted-unqualified");
+    assert_eq!(result["effectiveRank"], 2);
+
+    // Truly unknown fields on top-level request or row must still fail closed.
+    let mut bad_req = probe.clone();
+    bad_req["unexpectedTopField"] = json!(1);
+    assert!(run(bad_req).is_err());
+
+    let mut bad_row = probe;
+    bad_row["rows"][0]["unexpectedRowField"] = json!("bad");
+    assert!(run(bad_row).is_err());
+    Ok(())
+}

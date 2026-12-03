@@ -15,9 +15,9 @@ const TARGET_BYTES: u64 = 512 * 1_024 * 1_024;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub(super) enum Representation {
-    #[serde(rename = "PQ2_0")]
+    #[serde(rename = "PQ2_0", alias = "Bonsai-2.5-PQ2_0")]
     Pq2,
-    #[serde(rename = "current-repacked-PTQ1_0")]
+    #[serde(rename = "current-repacked-PTQ1_0", alias = "Bonsai-2.5-PTQ1_0")]
     CurrentRepackedPtq1,
 }
 

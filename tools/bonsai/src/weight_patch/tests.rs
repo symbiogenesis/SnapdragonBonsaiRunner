@@ -327,3 +327,55 @@ fn solver_telemetry_and_null_space_controls_preserve_schema_compatibility() -> c
     assert!(run(bad_ridge).is_err());
     Ok(())
 }
+
+#[test]
+fn accepts_raw_ffn_probe_shape_and_representations_while_denying_unknown_fields()
+-> crate::Result<()> {
+    for repr in ["Bonsai-2.5-PQ2_0", "Bonsai-2.5-PTQ1_0"] {
+        let mut probe_fit = fixture();
+        probe_fit["source"]["weightRepresentation"] = json!(repr);
+        probe_fit["observationGraphIdentity"] = json!("qwen35:ffn-probe:layer=15");
+        probe_fit["qualification"] = json!(
+            "teacher-forced observations only; labels are supplied, not independently diagnosed; no behavioral or performance acceptance"
+        );
+        probe_fit["vectorStats"] = json!({
+            "activation": {"count": 3, "meanL2Norm": 1.0, "meanEnergyEntropy": 0.0, "meanCoordinateCoverage": 0.0001},
+            "residual": {"count": 3, "meanL2Norm": 1.0, "meanEnergyEntropy": 0.0, "meanCoordinateCoverage": 0.0002}
+        });
+        for idx in 0..3 {
+            probe_fit["rows"][idx]["vectorStats"] = json!({
+                "activation": {"l2Norm": 1.0, "energyEntropy": 0.0, "coordinateCoverage": 0.0001},
+                "residual": {"l2Norm": 1.0, "energyEntropy": 0.0, "coordinateCoverage": 0.0002}
+            });
+        }
+
+        let fit_res = run(probe_fit.clone())?;
+        assert_eq!(fit_res["status"], "converged");
+        assert_eq!(fit_res["artifact"]["source"]["weightRepresentation"], repr);
+
+        // Same raw ffn_probe shape also succeeds for direction estimation.
+        let mut probe_dir = probe_fit.clone();
+        probe_dir["operation"] = json!("direction");
+        let obj = probe_dir
+            .as_object_mut()
+            .ok_or("Probe fixture must be an object.")?;
+        obj.remove("direction");
+        obj.remove("directionSourceSha256");
+        let dir_res = run(probe_dir)?;
+        assert_eq!(dir_res["status"], "direction-estimated");
+
+        // Truly unknown fields on request or row must still fail closed.
+        let mut bad_req = probe_fit.clone();
+        bad_req["unexpectedTopField"] = json!(true);
+        assert!(run(bad_req).is_err());
+
+        let mut bad_row = probe_fit;
+        bad_row["rows"][0]["unexpectedRowField"] = json!(42);
+        assert!(run(bad_row).is_err());
+    }
+
+    let mut bad_repr = fixture();
+    bad_repr["source"]["weightRepresentation"] = json!("Bonsai-2.5-UNKNOWN");
+    assert!(run(bad_repr).is_err());
+    Ok(())
+}

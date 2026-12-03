@@ -64,6 +64,8 @@ struct Row {
     split: Split,
     input: Vec<f32>,
     target: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vector_stats: Option<Value>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -94,6 +96,8 @@ struct Request {
     #[serde(default)]
     controls: Controls,
     output_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vector_stats: Option<Value>,
 }
 
 #[derive(Serialize)]

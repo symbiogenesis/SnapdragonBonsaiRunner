@@ -71,6 +71,8 @@ struct Row {
     activation: Vec<f32>,
     #[serde(default)]
     residual: Option<Vec<f32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vector_stats: Option<Value>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -128,6 +130,12 @@ struct Request {
     controls: Controls,
     #[serde(default)]
     output_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vector_stats: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observation_graph_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    qualification: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -173,7 +181,7 @@ impl Source {
             || (self.adapter_sha256.is_none() && self.adapter_scale_bits != "00000000")
             || !matches!(
                 self.weight_representation.as_str(),
-                "PQ2_0" | "current-repacked-PTQ1_0"
+                "PQ2_0" | "current-repacked-PTQ1_0" | "Bonsai-2.5-PQ2_0" | "Bonsai-2.5-PTQ1_0"
             )
             || self.execution_profile != EXECUTION_PROFILE
             || !identifier(&self.graph_identity)

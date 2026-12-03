@@ -341,3 +341,53 @@ fn u2_sensitivity_screen_enforces_splits_separates_roles_and_beats_baselines() -
 
     Ok(())
 }
+
+#[test]
+fn accepts_bonsai_25_representation_aliases_and_rejects_unknown_fields() -> crate::Result<()> {
+    let mut pq2_alias = request(repeated_sites(&[0, 8, 16], 16));
+    pq2_alias["weightRepresentation"] = json!("Bonsai-2.5-PQ2_0");
+    let pq2_plan = run(pq2_alias)?;
+    assert_eq!(pq2_plan["geometry"]["packedBlockBytes"], 34);
+    assert_eq!(
+        pq2_plan["aggregate"]["netPackedMinusFactorPayloadBytes"],
+        760_217_600
+    );
+
+    let mut ptq1_alias = request(repeated_sites(&[0, 8, 16], 16));
+    ptq1_alias["weightRepresentation"] = json!("Bonsai-2.5-PTQ1_0");
+    let ptq1_plan = run(ptq1_alias)?;
+    assert_eq!(ptq1_plan["geometry"]["packedBlockBytes"], 28);
+    assert_eq!(
+        ptq1_plan["aggregate"]["netPackedMinusFactorPayloadBytes"],
+        618_659_840
+    );
+
+    let v2_alias = run(json!({
+        "schemaVersion": 2,
+        "weightRepresentation": "Bonsai-2.5-PTQ1_0",
+        "maxRecoveryFactorBytes": 81_920_u64,
+        "fitPromptSha256s": ["11".repeat(32)],
+        "devPromptSha256s": ["22".repeat(32)],
+        "heldoutPromptSha256s": ["33".repeat(32)],
+        "sites": [{
+            "layer": 0,
+            "role": "ffn",
+            "magnitudeScore": 1.0,
+            "branchMagnitude": 1.0,
+            "logitDeltaL2": 0.1,
+            "residualDrift": 0.1,
+            "candidates": [{ "omittedGroups": [0], "recoveryRank": 2, "expectedKlLoss": 0.1 }]
+        }]
+    }))?;
+    assert_eq!(v2_alias["schemaVersion"], 2);
+
+    let mut bad_field = request(json!([{"layer":0,"omittedGroups":[0],"recoveryRank":1}]));
+    bad_field["weightRepresentation"] = json!("Bonsai-2.5-PQ2_0");
+    bad_field["unexpected"] = json!(true);
+    assert!(run(bad_field).is_err());
+
+    let mut bad_repr = request(json!([{"layer":0,"omittedGroups":[0],"recoveryRank":1}]));
+    bad_repr["weightRepresentation"] = json!("Bonsai-2.5-UNKNOWN");
+    assert!(run(bad_repr).is_err());
+    Ok(())
+}
