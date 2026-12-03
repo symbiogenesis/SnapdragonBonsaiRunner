@@ -39,6 +39,8 @@ param(
     [int[]]$Tokens = @(1, 2, 3, 4),
     [string]$EvidenceDir,
     [double]$AdapterScale = 1.0,
+    [string]$WeightRepresentation = 'pq2',
+    [string]$PromptsPath,
 
     [hashtable]$ArmCommands,
     [string]$PlanRequestPath,
@@ -377,24 +379,60 @@ if ($UseNativeExecute) {
             }
             $executeRequest['deadlineReason'] = $DeadlineReason
         }
-        if (-not [string]::IsNullOrWhiteSpace($BaseModelPath)) {
-            $executeRequest['modelPath'] = Resolve-ExistingFilePath -Path $BaseModelPath -Label 'BaseModelPath' `
-                -TemplateDefault 'C:\External\Models\Ternary-Bonsai-2.5-27B-PQ2_0.gguf' -AllowPlaceholder:$PrintRequestOnly
+        $executeRequest['modelPath'] = Resolve-ExistingFilePath -Path $BaseModelPath -Label 'BaseModelPath' `
+            -TemplateDefault 'C:\External\Models\Ternary-Bonsai-2.5-27B-PQ2_0.gguf' -AllowPlaceholder:$PrintRequestOnly
+        $executeRequest['weightRepresentation'] = $WeightRepresentation
+        $executeRequest['backend'] = $Backend
+        if ($RowWorkers -gt 0) {
+            $executeRequest['rowWorkers'] = $RowWorkers
         }
+        $resolvedEvidenceDir = if (-not [string]::IsNullOrWhiteSpace($EvidenceDir)) {
+            $evFull = [System.IO.Path]::GetFullPath($EvidenceDir)
+            if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $evFull -PathType Container)) {
+                throw "EvidenceDir directory does not exist: '$evFull'."
+            }
+            $evFull
+        } elseif ($PrintRequestOnly) {
+            'C:\External\Evidence\weight-edit-eval'
+        } else {
+            throw '-EvidenceDir is required for live weight-edit-eval execute.'
+        }
+        $executeRequest['evidenceDirectory'] = $resolvedEvidenceDir
         if (-not [string]::IsNullOrWhiteSpace($OriginalAdapterPath)) {
-            $executeRequest['originalAdapterPath'] = Resolve-ExistingFilePath -Path $OriginalAdapterPath -Label 'OriginalAdapterPath' `
+            $executeRequest['parentAdapterPath'] = Resolve-ExistingFilePath -Path $OriginalAdapterPath -Label 'OriginalAdapterPath' `
                 -TemplateDefault 'C:\External\Artifacts\original-adapter.gguf' -AllowPlaceholder:$PrintRequestOnly
         }
-        if (-not [string]::IsNullOrWhiteSpace($EditedAdapterPath)) {
-            $executeRequest['editedAdapterPath'] = Resolve-ExistingFilePath -Path $EditedAdapterPath -Label 'EditedAdapterPath' `
+        if ($ComparisonFamily -eq 'w2-weight-edit') {
+            $executeRequest['candidateAdapterPath'] = Resolve-ExistingFilePath -Path $EditedAdapterPath -Label 'EditedAdapterPath' `
                 -TemplateDefault 'C:\External\Artifacts\edited-adapter.gguf' -AllowPlaceholder:$PrintRequestOnly
+            $executeRequest['adapterScale'] = $AdapterScale
+        } elseif (-not [string]::IsNullOrWhiteSpace($EditedAdapterPath)) {
+            throw '-EditedAdapterPath cannot be specified when ComparisonFamily is w8-omitted-ffn.'
         }
-        if ($null -ne $resolvedCompactedPlan) {
-            $executeRequest['compactedFfnPlanPath'] = $resolvedCompactedPlan
+        if ($ComparisonFamily -eq 'w8-omitted-ffn') {
+            $executeRequest['compactedFfnPlanPath'] = Resolve-ExistingFilePath -Path $CompactedFfnPlanPath -Label 'CompactedFfnPlanPath' `
+                -TemplateDefault 'C:\External\Artifacts\compacted-ffn.json' -AllowPlaceholder:$PrintRequestOnly
+            $executeRequest['ffnCompensationPath'] = Resolve-ExistingFilePath -Path $FfnCompensationPath -Label 'FfnCompensationPath' `
+                -TemplateDefault 'C:\External\Artifacts\ffn-comp.json' -AllowPlaceholder:$PrintRequestOnly
+        } else {
+            if ($null -ne $resolvedCompactedPlan) { $executeRequest['compactedFfnPlanPath'] = $resolvedCompactedPlan }
+            if ($null -ne $resolvedFfnComp) { $executeRequest['ffnCompensationPath'] = $resolvedFfnComp }
         }
-        if ($null -ne $resolvedFfnComp) {
-            $executeRequest['ffnCompensationPath'] = $resolvedFfnComp
+        $execPrompts = if (-not [string]::IsNullOrWhiteSpace($PromptsPath)) {
+            @(Read-OptionalJson -Path $PromptsPath -Label 'PromptsPath')
+        } elseif ($PrintRequestOnly) {
+            @(
+                [ordered]@{
+                    promptId  = 'template-prompt-0'
+                    category  = 'reasoning'
+                    groupId   = 'template-group-0'
+                    tokenIds  = @($Tokens)
+                }
+            )
+        } else {
+            throw '-PromptsPath is required for live weight-edit-eval execute.'
         }
+        $executeRequest['prompts'] = $execPrompts
     } else {
         if ($null -ne $resolvedSmc) {
             $executeRequest | Add-Member -NotePropertyName 'swiftModelCheckPath' -NotePropertyValue $resolvedSmc -Force

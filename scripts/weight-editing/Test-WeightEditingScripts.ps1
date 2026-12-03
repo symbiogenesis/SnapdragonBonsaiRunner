@@ -262,6 +262,8 @@ Invoke-TestCase -Name 'Invoke-AdapterSweep.ps1 -PrintRequestOnly across all 5 mo
     Assert-True ($realloc.edit.request.operation -ceq 'reallocate-ranks') 'ReallocateRanks should target reallocate-ranks.'
     Assert-True ($realloc.siteSensitivity.status -ceq 'dry-run') 'Expected siteSensitivity dry-run.'
     Assert-True ($realloc.siteSensitivity.arguments -contains 'site-sensitivity') 'Expected site-sensitivity subcommand.'
+    $ssIdx = [Array]::IndexOf($realloc.siteSensitivity.arguments, 'site-sensitivity')
+    Assert-True ($realloc.siteSensitivity.arguments[$ssIdx + 2] -ceq 'auto') 'Expected backend before output path in site-sensitivity.'
     Assert-True ($realloc.siteSensitivity.arguments -contains '--multi-rank-adapter-exclude-site') 'Expected exclude-site prefix.'
     Assert-True ($realloc.edit.request.reallocateConfig.preserveUnmeasured -eq $true) 'Expected preserveUnmeasured=true.'
     Assert-True ($realloc.edit.request.reallocateConfig.requireSmaller -eq $true) 'Expected requireSmaller=true.'
@@ -311,16 +313,17 @@ Invoke-TestCase -Name 'Invoke-AdapterSweep.ps1 -PrintRequestOnly across all 5 mo
 
     $speechInspectGguf = (& $sweepScript -Mode SpeechLora -Operation inspect-gguf -SpeechTarget asr -AdapterPath 'C:\External\Artifacts\asr.gguf' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($speechInspectGguf.edit.request.operation -ceq 'inspect-gguf') 'Expected speech-lora inspect-gguf.'
-    Assert-True ($speechInspectGguf.edit.request.target -ceq 'asr') 'Expected asr target.'
+    Assert-True ($null -eq $speechInspectGguf.edit.request.PSObject.Properties['target']) 'inspect-gguf must not include target.'
     Assert-True ($speechInspectGguf.edit.request.ggufPath -like '*asr.gguf') 'Expected ggufPath.'
 
     $speechDiff = (& $sweepScript -Mode SpeechLora -Operation diff-extract -SpeechTarget tts -Rank 8 `
         -SiteFilter @('talker.blk.0.attn_q.weight') -KeepNumerator 1 -KeepDenominator 2 -SparseA -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($speechDiff.edit.request.operation -ceq 'diff-extract') 'Expected speech-lora diff-extract.'
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$speechDiff.edit.request.name)) 'Expected diff-extract name.'
     Assert-True ($speechDiff.edit.request.rank -eq 8) 'Expected diff-extract rank=8.'
     Assert-True ($speechDiff.edit.request.keepNumerator -eq 1 -and $speechDiff.edit.request.keepDenominator -eq 2) 'Expected keep 1/2.'
     Assert-True ($speechDiff.edit.request.sparseA -eq $true) 'Expected sparseA=true.'
-    Assert-True ($speechDiff.edit.request.siteFilter[0] -ceq 'talker.blk.0.attn_q.weight') 'Expected siteFilter.'
+    Assert-True ($speechDiff.edit.request.sites[0] -ceq 'talker.blk.0.attn_q.weight') 'Expected sites array.'
 
     Assert-Throws -Message 'SpeechLora live build requires -PatchesPath' -ExpectedPattern '-PatchesPath is required' -Action {
         [void](& $sweepScript -Mode SpeechLora -Operation build -SpeechTarget tts)
@@ -405,6 +408,13 @@ Invoke-TestCase -Name 'Merge-ArmObservations and Invoke-ThreeArmEval.ps1 (zero d
     Assert-True ($execW8.execute.request.swiftModelCheckPath -like '*swift_model_check.exe') 'Expected swiftModelCheckPath.'
     Assert-True ($execW8.execute.request.compactedFfnPlanPath -like '*compacted-ffn.json') 'Expected compactedFfnPlanPath.'
     Assert-True ($execW8.execute.request.ffnCompensationPath -like '*ffn-comp.json') 'Expected ffnCompensationPath.'
+    Assert-True ($execW8.execute.request.evidenceDirectory -like '*weight-edit-eval*') 'Expected evidenceDirectory.'
+    Assert-True ($execW8.execute.request.prompts.Count -eq 1) 'Expected prompts array.'
+
+    $execW2 = (& $evalScript -UseNativeExecute -ComparisonFamily w2-weight-edit `
+        -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($execW2.execute.request.candidateAdapterPath -like '*edited-adapter.gguf') 'Expected candidateAdapterPath for W2 execute.'
+    Assert-True ($null -eq $execW2.execute.request.PSObject.Properties['editedAdapterPath']) 'Must not emit legacy editedAdapterPath.'
 }
 
 Invoke-TestCase -Name 'Invoke-SteeringPipeline.ps1 -PrintRequestOnly across Capture, Extract, Inspect, Plan, Compare, and invalid inputs' -Body {

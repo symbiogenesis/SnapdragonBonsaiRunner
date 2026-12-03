@@ -337,8 +337,8 @@ switch ($Mode) {
                 }
                 $argList.Add('site-sensitivity')
                 $argList.Add($resolvedModel)
-                $argList.Add($sensitivityOut)
                 $argList.Add($Backend)
+                $argList.Add($sensitivityOut)
                 if (-not [string]::IsNullOrWhiteSpace($TokensPath)) {
                     $argList.Add((Resolve-ExistingLeafPath -Path $TokensPath -Label 'TokensPath' -TemplateDefault 'C:\External\Inputs\tokens.json' -AllowPlaceholder:$PrintRequestOnly))
                 } else {
@@ -596,7 +596,6 @@ switch ($Mode) {
             $resolvedGguf = Resolve-ExistingLeafPath -Path $ggufSrc -Label 'AdapterPath or BaseGgufPath' `
                 -TemplateDefault 'C:\External\Artifacts\speech-adapter.gguf' -AllowPlaceholder:$PrintRequestOnly
             $sweepRequest['ggufPath'] = $resolvedGguf
-            $sweepRequest['target'] = $SpeechTarget
         } elseif ($speechOp -eq 'diff-extract') {
             $resolvedBaseGguf = Resolve-ExistingLeafPath -Path $BaseGgufPath -Label 'BaseGgufPath' `
                 -TemplateDefault 'C:\External\Models\speech-base.gguf' -AllowPlaceholder:$PrintRequestOnly
@@ -606,12 +605,13 @@ switch ($Mode) {
                 throw '-OutputPath is required for SpeechLora diff-extract.'
             }
             $sweepRequest['target'] = $SpeechTarget
+            $sweepRequest['name'] = $SpeechProfileName
             $sweepRequest['baseGgufPath'] = $resolvedBaseGguf
             $sweepRequest['tunedGgufPath'] = $resolvedTunedGguf
             $sweepRequest['outputPath'] = $resolvedOutput
             $sweepRequest['rank'] = $Rank
             if ($SiteFilter.Count -gt 0) {
-                $sweepRequest['siteFilter'] = @($SiteFilter)
+                $sweepRequest['sites'] = @($SiteFilter)
             }
             if ($KeepNumerator -lt $KeepDenominator) {
                 $sweepRequest['keepNumerator'] = $KeepNumerator
