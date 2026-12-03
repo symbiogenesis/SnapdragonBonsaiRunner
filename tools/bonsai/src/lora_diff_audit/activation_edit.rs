@@ -1340,7 +1340,7 @@ pub(super) fn validate_realign_config(config: &RealignFactorsConfig) -> crate::R
     Ok(())
 }
 
-pub(super) fn cholesky_f64(mat: &mut [f64], n: usize) -> crate::Result<()> {
+pub(crate) fn cholesky_f64(mat: &mut [f64], n: usize) -> crate::Result<()> {
     for i in 0..n {
         for j in 0..=i {
             let mut sum = mat[i * n + j];
@@ -1363,7 +1363,7 @@ pub(super) fn cholesky_f64(mat: &mut [f64], n: usize) -> crate::Result<()> {
     Ok(())
 }
 
-pub(super) fn solve_cholesky_in_place_f64(chol: &[f64], rhs: &mut [f64], n: usize) {
+pub(crate) fn solve_cholesky_in_place_f64(chol: &[f64], rhs: &mut [f64], n: usize) {
     for i in 0..n {
         let mut sum = rhs[i];
         for k in 0..i {

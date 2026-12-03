@@ -33,6 +33,8 @@ use self::svd::{
     CumulativeEnergy, ShrinkageMode, StreamingTwoSidedSketch, SvdSpectrum,
     randomized_subspace_denoised_factors_with_mode, randomized_subspace_svd,
 };
+pub(crate) use self::activation_edit::{cholesky_f64, solve_cholesky_in_place_f64};
+pub(crate) use self::svd::jacobi_eigendecomp_f64;
 
 pub(crate) const DAISYROSE_REPO: &str = "RadixArk/DaisyRose-27B";
 pub(crate) const DAISYROSE_REVISION: &str = "64a4ec665091bb0c1931babce4e97e686eef3c5c";

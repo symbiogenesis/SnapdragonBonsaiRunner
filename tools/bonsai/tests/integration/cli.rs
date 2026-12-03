@@ -499,6 +499,7 @@ fn version_advertises_policy_commands_and_compiled_inference_without_request_fil
         "ffn-surrogate",
         "adapter-edit",
         "lora-diff-audit",
+        "steering-extract",
         "weight-edit-eval",
         "speech-models",
         "inference-lock",
@@ -1029,5 +1030,75 @@ fn lora_diff_audit_merge_and_edit_dispatch_cleanly_without_network()
     fs::remove_file(merged)?;
     fs::remove_file(edited)?;
     fs::remove_dir(scratch)?;
+    Ok(())
+}
+
+#[test]
+fn steering_extract_cli_roundtrips_and_rejects_duplicate_json_keys()
+-> Result<(), Box<dyn std::error::Error>> {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let scratch = std::env::temp_dir().join(format!(
+        "Bonsai-SteeringCli-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&scratch)?;
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let out_v2 = scratch.join("cli-bundle.sb2str02");
+        let extract_req = json!({
+            "operation": "extract",
+            "rank": 2,
+            "biproject": true,
+            "inlineLayers": [{
+                "layerIndex": 24,
+                "positiveVectors": [
+                    [1.0, 4.0, 2.0, 0.0],
+                    [1.0, 4.0, -2.0, 0.0],
+                    [1.0, 5.0, 1.0, 0.0]
+                ],
+                "negativeVectors": [
+                    [2.0, 0.0, 0.0, 0.0],
+                    [2.0, 0.0, 0.0, 0.0]
+                ]
+            }],
+            "outputPath": &out_v2
+        });
+        let extract_out = Command::new(env!("CARGO_BIN_EXE_bonsai-tools"))
+            .args(["steering-extract", "--json", &extract_req.to_string()])
+            .output()?;
+        assert!(
+            extract_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&extract_out.stderr)
+        );
+        assert!(extract_out.stderr.is_empty());
+        let receipt: Value = serde_json::from_slice(&extract_out.stdout)?;
+        assert_eq!(receipt["format"], "SB2STR02");
+        assert_eq!(receipt["rank"], 2);
+
+        let inspect_req = json!({
+            "operation": "inspect",
+            "path": &out_v2,
+            "expectedSha256": receipt["sha256"]
+        });
+        let inspect_out = Command::new(env!("CARGO_BIN_EXE_bonsai-tools"))
+            .args(["steering-extract", "--json", &inspect_req.to_string()])
+            .output()?;
+        assert!(inspect_out.status.success());
+        let summary: Value = serde_json::from_slice(&inspect_out.stdout)?;
+        assert_eq!(summary["format"], "SB2STR02");
+        assert_eq!(summary["entryCount"], 1);
+
+        let dup = r#"{"operation":"plan","budgetSeconds":240,"budget\u0053econds":240,"freeMemoryGiB":24.0,"powerBefore":{"acStatus":"connected"},"powerAfter":{"acStatus":"connected"}}"#;
+        let dup_out = Command::new(env!("CARGO_BIN_EXE_bonsai-tools"))
+            .args(["steering-extract", "--json", dup])
+            .output()?;
+        assert!(!dup_out.status.success());
+        assert!(dup_out.stdout.is_empty());
+        assert!(String::from_utf8(dup_out.stderr)?.contains("Invalid JSON command request"));
+        Ok(())
+    })();
+    let cleanup = fs::remove_dir_all(&scratch);
+    result?;
+    cleanup?;
     Ok(())
 }

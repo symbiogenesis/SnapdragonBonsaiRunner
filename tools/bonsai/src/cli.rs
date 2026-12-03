@@ -109,6 +109,7 @@ pub fn request(command: &str, arguments: &[OsString]) -> crate::Result<Value> {
             | "native-reference"
             | "runtime-promotion"
             | "speech-lora"
+            | "steering-extract"
             | "weight-edit-eval"
     ) {
         return json_request_with(arguments, MAX_REQUEST_BYTES, crate::strict_json::decode);
