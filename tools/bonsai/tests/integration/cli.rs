@@ -627,10 +627,8 @@ fn large_legacy_in_memory_evidence_remains_accepted()
     }))?;
     assert!(bytes.len() > 16 * 1024 * 1024);
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let scratch = std::env::temp_dir().join(format!(
-        "Bonsai-LargeScore-{}-{nonce}",
-        std::process::id()
-    ));
+    let scratch =
+        std::env::temp_dir().join(format!("Bonsai-LargeScore-{}-{nonce}", std::process::id()));
     fs::create_dir(&scratch)?;
     let request = scratch.join("request.json");
     fs::write(&request, bytes)?;

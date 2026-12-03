@@ -695,7 +695,8 @@ fn multi_branch_checkpoint_slots_enforce_zero_to_eight_bounds_and_monotonicity()
         }
         prev_recurrent = recurrent;
 
-        let (plan, _) = context::BonsaiContextPlan::for_execution_shape(18 * gib, profile, &shaped)?;
+        let (plan, _) =
+            context::BonsaiContextPlan::for_execution_shape(18 * gib, profile, &shaped)?;
         assert!(plan.context_tokens <= prev_tokens);
         prev_tokens = plan.context_tokens;
     }
@@ -824,9 +825,9 @@ fn cow_kv_admission_saves_over_four_gib_at_262144_k4v4_and_preserves_reserves_an
 fn calibrated_cow_execution_matches_prism_accounting_across_packings_reuse_and_speculation()
 -> Result<(), String> {
     use context::{
-        CONTEXT_PAGE_TOKENS, FIXED_RUNTIME_BYTES, HOST_RESERVE_BYTES, RECURRENT_BYTES,
-        STARTUP_RESERVE_BYTES, STATE_MEMORY_FLOOR_BYTES, BonsaiCalibratedOptions,
-        BonsaiCalibratedReuse, BonsaiContextPlan, BonsaiContextProfile, BonsaiWeightPacking,
+        BonsaiCalibratedOptions, BonsaiCalibratedReuse, BonsaiContextPlan, BonsaiContextProfile,
+        BonsaiWeightPacking, CONTEXT_PAGE_TOKENS, FIXED_RUNTIME_BYTES, HOST_RESERVE_BYTES,
+        RECURRENT_BYTES, STARTUP_RESERVE_BYTES, STATE_MEMORY_FLOOR_BYTES,
         bonsai_selected_state_budget_bytes, bonsai_tiled_prefill_scratch_bytes,
         bonsai_tiled_verification_scratch_bytes,
     };

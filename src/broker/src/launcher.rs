@@ -5210,7 +5210,7 @@ mod tests {
         use crate::inference::KvCache;
         use bonsai_cpu_policy::{
             MMPROJ_RESERVE_BYTES,
-            context::{HOST_RESERVE_BYTES, STARTUP_RESERVE_BYTES, BonsaiContextPlan},
+            context::{BonsaiContextPlan, HOST_RESERVE_BYTES, STARTUP_RESERVE_BYTES},
         };
 
         let mut args = arguments();
@@ -5487,7 +5487,7 @@ mod tests {
     fn cpu_prefill_tokens_require_native_chat_and_emit_paired_scratch_bytes()
     -> Result<(), LaunchError> {
         use bonsai_cpu_policy::context::{
-            FIXED_RUNTIME_BYTES, BonsaiContextPlan, BonsaiContextProfile,
+            BonsaiContextPlan, BonsaiContextProfile, FIXED_RUNTIME_BYTES,
             bonsai_tiled_prefill_scratch_bytes,
         };
 

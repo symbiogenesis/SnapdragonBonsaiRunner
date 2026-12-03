@@ -107,7 +107,11 @@ fn tile_scratch_fixed_and_per_ctx(
         | BonsaiKvCacheFormat::Rotated4FittedValues
         | BonsaiKvCacheFormat::Rotated4FittedKv => 1_u64,
     };
-    let row_bytes = t.checked_mul(u64::try_from(BONSAI_MAX_LAYER_WIDTH).ok()?.checked_mul(80)?)?;
+    let row_bytes = t.checked_mul(
+        u64::try_from(BONSAI_MAX_LAYER_WIDTH)
+            .ok()?
+            .checked_mul(80)?,
+    )?;
     let meta_bytes = t.checked_mul(2_048)?;
     let fixed = row_bytes
         .checked_add(meta_bytes)?
@@ -728,7 +732,10 @@ impl BonsaiContextPlan {
     ///
     /// # Errors
     /// Rejects insufficient memory or an unrepresentable complete allocation.
-    pub fn for_profile(available_bytes: u64, profile: BonsaiContextProfile) -> Result<Self, String> {
+    pub fn for_profile(
+        available_bytes: u64,
+        profile: BonsaiContextProfile,
+    ) -> Result<Self, String> {
         let process_bytes = profile.context_bytes_per_token();
         let context_tokens = admit_context_tokens(
             available_bytes,
@@ -925,8 +932,9 @@ impl BonsaiContextPlan {
             total_per_token,
             MODEL_CONTEXT_TOKENS,
         )?;
-        let scratch_u64 = bonsai_tiled_prefill_scratch_bytes(tile_tokens, context_tokens, kv_format)
-            .ok_or_else(insufficient)?;
+        let scratch_u64 =
+            bonsai_tiled_prefill_scratch_bytes(tile_tokens, context_tokens, kv_format)
+                .ok_or_else(insufficient)?;
         let context_bytes = u64::try_from(context_tokens)
             .ok()
             .and_then(|count| count.checked_mul(profile.context_bytes_per_token()))
@@ -1523,7 +1531,10 @@ mod tests {
         assert_eq!(NativeRsq4.state_bytes_per_token(), 17_120);
         let publisher = BonsaiContextPlan::for_profile(20 * gib, PublisherF16)?;
         assert_eq!(publisher.context_tokens, 37_120);
-        assert_eq!(publisher, BonsaiContextPlan::for_available_memory(20 * gib)?);
+        assert_eq!(
+            publisher,
+            BonsaiContextPlan::for_available_memory(20 * gib)?
+        );
         for (available, expected) in [(18 * gib, 86_784), (20 * gib, 149_760), (24 * gib, 241_664)]
         {
             let plan = BonsaiContextPlan::for_profile(available, NativeRsq4)?;
@@ -1981,9 +1992,18 @@ mod tests {
     fn nariq_weight_packing_calibration_accounts_for_artifact_sizes_and_headroom()
     -> Result<(), Box<dyn Error>> {
         for (variant, expected_packing) in [
-            (crate::NariqVariant::Bpw2_5, BonsaiWeightPacking::NariQ2_5Bpw),
-            (crate::NariqVariant::Bpw3_0, BonsaiWeightPacking::NariQ3_0Bpw),
-            (crate::NariqVariant::Bpw2_0, BonsaiWeightPacking::NariQ2_0Bpw),
+            (
+                crate::NariqVariant::Bpw2_5,
+                BonsaiWeightPacking::NariQ2_5Bpw,
+            ),
+            (
+                crate::NariqVariant::Bpw3_0,
+                BonsaiWeightPacking::NariQ3_0Bpw,
+            ),
+            (
+                crate::NariqVariant::Bpw2_0,
+                BonsaiWeightPacking::NariQ2_0Bpw,
+            ),
         ] {
             let packing = BonsaiWeightPacking::from_nariq(variant);
             assert_eq!(packing, expected_packing);
@@ -2003,7 +2023,10 @@ mod tests {
     fn bonsai25_weight_packing_calibration_tracks_exact_artifact_sizes_without_trellis_headroom()
     -> Result<(), Box<dyn Error>> {
         for (variant, expected_packing) in [
-            (crate::Bonsai25Variant::Pq2, BonsaiWeightPacking::Bonsai25Pq2),
+            (
+                crate::Bonsai25Variant::Pq2,
+                BonsaiWeightPacking::Bonsai25Pq2,
+            ),
             (
                 crate::Bonsai25Variant::Ptq1,
                 BonsaiWeightPacking::Bonsai25Ptq1,

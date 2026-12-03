@@ -870,10 +870,8 @@ pub(super) fn run(
         .duration_since(UNIX_EPOCH)
         .map_err(|error| error.to_string())?
         .as_nanos();
-    let work = std::env::temp_dir().join(format!(
-        "Bonsai-RustCheck-{}-{nonce}",
-        std::process::id()
-    ));
+    let work =
+        std::env::temp_dir().join(format!("Bonsai-RustCheck-{}-{nonce}", std::process::id()));
     validate_external_output_path(&work)?;
     let workspace_hash = file_sha256(&options.root.join("Cargo.toml"))?;
     let lock_hash = file_sha256(&options.root.join("Cargo.lock"))?;
@@ -1142,10 +1140,8 @@ mod tests {
         let no_name = Path::new("C:\\");
         assert!(write_receipt(no_name, &json!({"Success": false})).is_err());
 
-        let err_dir = std::env::temp_dir().join(format!(
-            "Bonsai-ReceiptErr-{}-{nonce}",
-            std::process::id()
-        ));
+        let err_dir =
+            std::env::temp_dir().join(format!("Bonsai-ReceiptErr-{}-{nonce}", std::process::id()));
         let dest_dir = err_dir.join("occupied");
         let dest_partial = err_dir.join("occupied.partial");
         {

@@ -201,10 +201,8 @@ impl KeyFiles {
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "Bonsai-RunnerKeys-{}-{nonce}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("Bonsai-RunnerKeys-{}-{nonce}", std::process::id()));
         assert!(path.is_absolute());
         fs::create_dir(&path).unwrap();
         fs::write(path.join("frontend.key"), FRONT_KEY).unwrap();

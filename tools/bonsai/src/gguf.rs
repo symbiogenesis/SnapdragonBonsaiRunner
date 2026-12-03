@@ -287,10 +287,8 @@ fn execute(
         return Err("GGUF process timeout must be between 1 and 3600 seconds.".into());
     }
     let tool = resolve(tool, data)?;
-    let work = std::env::temp_dir().join(format!(
-        "Bonsai-Gguf-{}",
-        crate::startup_process::unique()
-    ));
+    let work =
+        std::env::temp_dir().join(format!("Bonsai-Gguf-{}", crate::startup_process::unique()));
     external(&work)?;
     fs::create_dir(&work).map_err(|error| error.to_string())?;
     let _work_guard = crate::fs_guard::TempDirGuard::new(work.clone());

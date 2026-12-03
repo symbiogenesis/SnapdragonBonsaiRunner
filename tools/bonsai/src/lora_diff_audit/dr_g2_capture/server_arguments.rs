@@ -10,7 +10,8 @@ pub(super) fn calibrated_server_memory_bytes(
     config: &DrG2CaptureConfig,
 ) -> crate::Result<(u64, Option<u64>)> {
     use bonsai_cpu_policy::context::{
-        KV_COW_PAGE_TOKENS, RECURRENT_BYTES, BonsaiWeightPacking, bonsai_tiled_prefill_scratch_bytes,
+        BonsaiWeightPacking, KV_COW_PAGE_TOKENS, RECURRENT_BYTES,
+        bonsai_tiled_prefill_scratch_bytes,
     };
 
     let profile = config.base_model.unwrap_or_default();

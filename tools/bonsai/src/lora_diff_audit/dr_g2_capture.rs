@@ -796,9 +796,7 @@ struct ResolvedCaptureContract {
     contract_sha256: String,
 }
 
-fn capture_projector_artifact(
-    path: &Path,
-) -> crate::Result<bonsai_cpu_policy::MmprojArtifact> {
+fn capture_projector_artifact(path: &Path) -> crate::Result<bonsai_cpu_policy::MmprojArtifact> {
     let parent = path
         .parent()
         .ok_or("Capture projector path has no parent.")?;

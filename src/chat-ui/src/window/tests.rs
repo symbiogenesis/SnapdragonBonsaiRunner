@@ -901,10 +901,7 @@ fn conversation_workspace_loading_restores_only_the_selected_history_at_readines
     assert_eq!(state.input, "First unsent draft");
     assert!(state.enable_thinking);
     assert_eq!(state.output_budget, 1);
-    assert_eq!(
-        state.transcript.plain_text(),
-        "Bonsai\nVisible answer"
-    );
+    assert_eq!(state.transcript.plain_text(), "Bonsai\nVisible answer");
     assert_eq!(state.status, status);
     state.switch_conversation(second);
     assert_eq!(state.input, "Second unsent draft");

@@ -311,7 +311,8 @@ impl Request {
         bonsai_cpu_policy::context::BonsaiCalibratedOptions,
     ) {
         use bonsai_cpu_policy::context::{
-            BonsaiCalibratedOptions, BonsaiCalibratedReuse, BonsaiContextProfile, BonsaiWeightPacking,
+            BonsaiCalibratedOptions, BonsaiCalibratedReuse, BonsaiContextProfile,
+            BonsaiWeightPacking,
         };
 
         let profile = match self.kv_cache {

@@ -636,8 +636,8 @@ mod tests {
     #[test]
     fn automatic_selection_respects_memory_and_cached_variants() -> Result<(), String> {
         use crate::context::{
-            BonsaiCalibratedOptions, BonsaiCalibratedReuse, BonsaiContextPlan, BonsaiContextProfile,
-            BonsaiWeightPacking,
+            BonsaiCalibratedOptions, BonsaiCalibratedReuse, BonsaiContextPlan,
+            BonsaiContextProfile, BonsaiWeightPacking,
         };
 
         const GIB: u64 = 1024 * 1024 * 1024;

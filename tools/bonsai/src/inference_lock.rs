@@ -406,10 +406,8 @@ pub fn run(value: Value) -> crate::Result<Value> {
         .duration_since(UNIX_EPOCH)
         .map_err(|error| error.to_string())?
         .as_nanos();
-    let lane = std::env::temp_dir().join(format!(
-        "Bonsai-LockReview-{}-{stamp}",
-        std::process::id()
-    ));
+    let lane =
+        std::env::temp_dir().join(format!("Bonsai-LockReview-{}-{stamp}", std::process::id()));
     validate_external_path(&lane).map_err(|error| error.to_string())?;
     fs::create_dir(&lane).map_err(|error| error.to_string())?;
     write_new(&lane.join("candidate.lock.json"), &candidate)?;

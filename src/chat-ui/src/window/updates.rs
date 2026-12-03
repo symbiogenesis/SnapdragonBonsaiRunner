@@ -408,7 +408,9 @@ fn execute(
         tool_capture::start(&spec, background, cancelled, cancellation).map_err(|error| {
             if bonsai_windows_process::process_start_cleanup_unconfirmed(&error) {
                 scratch.can_cleanup = false;
-                unconfirmed_cleanup(format!("Close Bonsai before trying another update. {error}"))
+                unconfirmed_cleanup(format!(
+                    "Close Bonsai before trying another update. {error}"
+                ))
             } else {
                 error
             }
@@ -439,7 +441,9 @@ fn execute(
         || Ok(()),
     );
     scratch.stop(CLEANUP_ALLOWANCE).map_err(|error| {
-        unconfirmed_cleanup(format!("Close Bonsai before trying another update. {error}"))
+        unconfirmed_cleanup(format!(
+            "Close Bonsai before trying another update. {error}"
+        ))
     })?;
     let code = outcome?;
     if code != 0 {
