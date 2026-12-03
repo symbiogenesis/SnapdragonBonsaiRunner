@@ -492,7 +492,8 @@ fn read_json(path: &Path, expected_sha256: Option<&str>) -> Result<(Value, Value
         "bytes": bytes.len(), "sha256": digest, "pinVerified": expected_sha256.is_some()
     });
     let text = decode_text(bytes)?;
-    let value: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    let value = crate::strict_json::decode(text.as_bytes())
+        .map_err(|error| crate::cli::bounded_json_error(&error))?;
     bounded_depth(&value, 32)?;
     Ok((value, identity))
 }

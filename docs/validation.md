@@ -828,6 +828,7 @@ and independent replay under the [CPU comparison contract](cpu-kernels.md#curren
 
 The current paired and prefix `qualification` file scorers report the length and
 SHA-256 of the exact input bytes before decoding, including any original BOM.
+Duplicate JSON fields reject in both evidence and human review files.
 When independent capture or review digests exist, supply `evidenceSha256` and,
 for paired review, `reviewSha256` to reject altered files before scoring. The
 retained evaluator still follows its own recorded invocation and contract.
