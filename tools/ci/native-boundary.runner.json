@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "74873fec2cffd31b3c91a36f0e9046e3654e178d",
+  "sourceRevision": "ebfe494ea6d90e66a76250d937d3cf7b1f52f065",
   "exclusions": [
     {
       "path": ".git",
@@ -183,8 +183,8 @@
     },
     {
       "path": "tools/bonsai/src/hexagon_tools/public_control/mod.rs",
-      "bytes": 17233,
-      "sha256": "b44ab178b68f7483e50d59627a09fd60f873a32c20a899c2c7f7750e1ae9a45d",
+      "bytes": 17198,
+      "sha256": "8795a38f5224e08f8175ff2613b956ce17df42c284cd5ae9bc85f91554aaf64a",
       "family": "hexagon-qaic"
     },
     {
@@ -207,8 +207,8 @@
     },
     {
       "path": "tools/bonsai/src/native_link.rs",
-      "bytes": 26319,
-      "sha256": "6f1eb4dbe190769d3647e6b44800ecb289fd5648eabb0f61e1a4a508c1eec5f7",
+      "bytes": 26258,
+      "sha256": "162eafdb03342526a12ae1e59159f932e0f28943f68b7ed2f364fec98d5698db",
       "family": "msvc-unwind"
     },
     {
@@ -249,8 +249,8 @@
     },
     {
       "path": "tools/hexagon/native_rpc/compute_native.rs",
-      "bytes": 32281,
-      "sha256": "0ceccc64c1a97ee8e15fa06fdc551f7b5f5b038582fb29f7347a0542e26e002b",
+      "bytes": 32243,
+      "sha256": "21eac133aa4024383c60b60eac9b8de86d4f026c1ae61439d9c71c8c70fc04ee",
       "family": "hexagon-windows-abi"
     },
     {
