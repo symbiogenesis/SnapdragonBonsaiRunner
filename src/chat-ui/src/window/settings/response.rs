@@ -115,6 +115,12 @@ impl State {
                     );
                     self.daisyrose_customized |= daisyrose_changed;
                     self.recovery_dirty |= daisyrose_changed;
+                    self.recovery_dirty |= extra_lora_preferences(
+                        ui,
+                        &self.extra_adapters,
+                        &mut self.extra_lora_states,
+                        !self.model.is_generating(),
+                    );
                     let residual_changed = residual_projection_preferences(
                         ui,
                         &mut self.residual_projection,
@@ -131,6 +137,14 @@ impl State {
                         self.enable_thinking,
                         !self.model.is_generating(),
                     );
+                    if self.compacted_ffn_active {
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new("Compacted FFN pruning: active")
+                                .small()
+                                .weak(),
+                        );
+                    }
                 });
         });
     }
@@ -307,6 +321,66 @@ fn daisyrose_preferences(
     ui.label(RichText::new(help.as_ref()).small().weak());
     if available && let Some(summary) = loaded_daisyrose_summary(max_rank, sha256_prefix) {
         ui.label(RichText::new(summary).small().weak());
+    }
+    changed
+}
+
+fn extra_lora_preferences(
+    ui: &mut egui::Ui,
+    adapters: &[crate::client::ExtraAdapterReadiness],
+    states: &mut Vec<crate::client::ExtraLoraSlotState>,
+    editable: bool,
+) -> bool {
+    if adapters.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    ui.add_space(12.0);
+    ui.separator();
+    ui.add_space(8.0);
+    ui.label(controls::strong_text(ui, "Stacked extra LoRAs", 15.0));
+    for adapter in adapters {
+        let slot_state = if let Some(index) = states
+            .iter()
+            .position(|entry| entry.slot_id == adapter.slot_id)
+        {
+            &mut states[index]
+        } else {
+            states.push(crate::client::ExtraLoraSlotState {
+                slot_id: adapter.slot_id,
+                enabled: false,
+                scale: crate::client::DEFAULT_DAISYROSE_SCALE,
+            });
+            let index = states.len() - 1;
+            &mut states[index]
+        };
+        let mut header = format!("Slot {} (rank {})", adapter.slot_id, adapter.max_rank);
+        if let Some(prefix) = adapter.sha256_prefix.as_deref() {
+            header.push_str(" · ");
+            header.push_str(prefix);
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new(header).small().weak());
+        changed |= ui
+            .add_enabled_ui(editable, |ui| {
+                ui.checkbox(
+                    &mut slot_state.enabled,
+                    format!("Enable extra LoRA slot {}", adapter.slot_id),
+                )
+                .changed()
+            })
+            .inner;
+        changed |= ui
+            .add_enabled_ui(editable && slot_state.enabled, |ui| {
+                ui.add(
+                    egui::Slider::new(&mut slot_state.scale, 0.0..=2.0)
+                        .step_by(0.1)
+                        .fixed_decimals(1)
+                        .text(format!("Slot {} scale", adapter.slot_id)),
+                )
+                .changed()
+            })
+            .inner;
     }
     changed
 }
@@ -750,6 +824,7 @@ fn cognitive_preferences(
                             SamplingPreset::Canonical,
                             SamplingPreset::Precise,
                             SamplingPreset::BalancedDry,
+                            SamplingPreset::TempQuantDry,
                             SamplingPreset::Creative,
                         ] {
                             ui.selectable_value(

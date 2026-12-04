@@ -44,6 +44,8 @@ pub(super) struct ConversationSnapshot {
     pub(super) daisyrose_enabled: bool,
     #[serde(default = "client::default_daisyrose_scale")]
     pub(super) daisyrose_scale: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) extra_lora_states: Vec<client::ExtraLoraSlotState>,
     #[serde(default)]
     pub(super) residual_projection_enabled: bool,
     #[serde(default = "client::default_residual_projection_scale")]
@@ -129,6 +131,21 @@ impl State {
         } else {
             client::DEFAULT_DAISYROSE_SCALE
         }
+    }
+
+    pub(super) fn effective_extra_loras(&self) -> Vec<client::WireLoraEntry> {
+        self.extra_adapters
+            .iter()
+            .filter_map(|adapter| {
+                self.extra_lora_states
+                    .iter()
+                    .find(|state| state.slot_id == adapter.slot_id && state.enabled)
+                    .map(|state| client::WireLoraEntry {
+                        id: adapter.slot_id,
+                        scale: state.scale,
+                    })
+            })
+            .collect()
     }
 
     pub(super) const fn residual_projection_default_enabled(&self) -> bool {
@@ -244,6 +261,7 @@ impl State {
             _legacy_abliteration_scale: None,
             daisyrose_enabled: self.daisyrose_enabled,
             daisyrose_scale: self.daisyrose_scale,
+            extra_lora_states: self.extra_lora_states.clone(),
             residual_projection_enabled: self.residual_projection.enabled,
             residual_projection_scale: self.residual_projection.scale,
             residual_projection_norm_preserving: self.residual_projection.norm_preserving,
@@ -301,6 +319,15 @@ impl State {
         self.daisyrose_enabled = self.daisyrose_default_enabled();
         self.daisyrose_scale = self.daisyrose_default_scale();
         self.daisyrose_customized = false;
+        self.extra_lora_states = self
+            .extra_adapters
+            .iter()
+            .map(|adapter| client::ExtraLoraSlotState {
+                slot_id: adapter.slot_id,
+                enabled: false,
+                scale: client::DEFAULT_DAISYROSE_SCALE,
+            })
+            .collect();
         self.residual_projection.enabled = self.residual_projection_default_enabled();
         self.residual_projection.scale = self.residual_projection_default_scale();
         self.residual_projection.norm_preserving =
@@ -334,6 +361,20 @@ impl State {
         self.daisyrose_enabled = snapshot.daisyrose_enabled;
         self.daisyrose_scale = snapshot.daisyrose_scale;
         self.daisyrose_customized = true;
+        self.extra_lora_states = snapshot.extra_lora_states;
+        for adapter in &self.extra_adapters {
+            if !self
+                .extra_lora_states
+                .iter()
+                .any(|entry| entry.slot_id == adapter.slot_id)
+            {
+                self.extra_lora_states.push(client::ExtraLoraSlotState {
+                    slot_id: adapter.slot_id,
+                    enabled: false,
+                    scale: client::DEFAULT_DAISYROSE_SCALE,
+                });
+            }
+        }
         self.residual_projection.enabled = snapshot.residual_projection_enabled;
         self.residual_projection.scale = snapshot.residual_projection_scale;
         self.residual_projection.norm_preserving = snapshot.residual_projection_norm_preserving;

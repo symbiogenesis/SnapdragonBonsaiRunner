@@ -228,6 +228,30 @@ pub(crate) struct DaisyRoseReadiness {
     pub(crate) sha256_prefix: Option<String>,
 }
 
+/// Broker-reported readiness metadata for one extra stacked `MultiRankLora` slot (`id >= 1`).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ExtraAdapterReadiness {
+    pub(crate) slot_id: u8,
+    pub(crate) max_rank: u16,
+    pub(crate) sha256_prefix: Option<String>,
+}
+
+/// Per-slot user preference state for an active extra stacked `LoRA` adapter (`id >= 1`).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExtraLoraSlotState {
+    pub(crate) slot_id: u8,
+    pub(crate) enabled: bool,
+    pub(crate) scale: f32,
+}
+
+/// Canonical `lora` slot weight sent in chat completion requests when multi-slot `LoRA`s are active.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(crate) struct WireLoraEntry {
+    pub(crate) id: u8,
+    pub(crate) scale: f32,
+}
+
 impl DaisyRoseReadiness {
     pub(crate) const fn default_enabled(&self) -> bool {
         self.available && self.default_scale_tenths > 0
@@ -371,6 +395,9 @@ pub(crate) struct Config {
     pub(crate) require_broker_pipe: bool,
     pub(crate) daisyrose_lora: Option<PathBuf>,
     pub(crate) no_daisyrose_lora: bool,
+    pub(crate) extra_loras: Vec<PathBuf>,
+    pub(crate) compacted_ffn_plan: Option<PathBuf>,
+    pub(crate) ffn_compensation: Option<PathBuf>,
     pub(crate) residual_direction: Option<PathBuf>,
     pub(crate) no_residual_direction: bool,
     pub(crate) no_mmproj: bool,
@@ -474,6 +501,7 @@ pub(crate) enum SamplingPreset {
     Canonical,
     Precise,
     BalancedDry,
+    TempQuantDry,
     Creative,
 }
 
@@ -483,6 +511,7 @@ impl SamplingPreset {
             Self::Canonical => "Canonical default",
             Self::Precise => "Precise (T=0.6)",
             Self::BalancedDry => "Balanced + DRY",
+            Self::TempQuantDry => "Ternary-Calibrated (TempQuant + DRY)",
             Self::Creative => "Creative + DRY",
         }
     }
@@ -530,6 +559,7 @@ pub(crate) enum Command {
         auto_continue: bool,
         enable_thinking: bool,
         daisyrose_scale: f32,
+        extra_loras: Vec<WireLoraEntry>,
         residual_projection: ResidualProjectionRequest,
         cognitive: CognitiveOptions,
         system_appendix: Option<Arc<str>>,
@@ -552,6 +582,8 @@ pub(crate) enum Event {
     ContextCapacity(usize),
     VisionAvailable(bool),
     DaisyRoseAvailable(DaisyRoseReadiness),
+    ExtraAdaptersAvailable(Vec<ExtraAdapterReadiness>),
+    CompactedFfnActive(bool),
     ResidualProjectionAvailable(ResidualProjectionReadiness),
     CognitiveControlsAvailable(bool),
     Ready,
@@ -795,6 +827,8 @@ struct ChatRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     daisyrose_scale: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    lora: Option<Vec<WireLoraEntry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     residual_projection: Option<ResidualProjectionRequest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<&'static str>,
@@ -833,6 +867,7 @@ struct ResponseOptions {
     max_completion_tokens: u32,
     enable_thinking: bool,
     daisyrose_scale: Option<f32>,
+    extra_loras: Vec<WireLoraEntry>,
     residual_projection: Option<ResidualProjectionRequest>,
     cognitive: CognitiveOptions,
     cognitive_controls: bool,
@@ -1021,6 +1056,23 @@ fn runtime_arguments(config: &Config) -> Vec<String> {
     if let Some(path) = config.daisyrose_lora.as_deref().and_then(|p| p.to_str()) {
         arguments.extend(["--daisyrose-lora".into(), path.to_owned()]);
     }
+    for path in config.extra_loras.iter().filter_map(|p| p.to_str()) {
+        arguments.extend(["--extra-lora".into(), path.to_owned()]);
+    }
+    if let Some(path) = config
+        .compacted_ffn_plan
+        .as_deref()
+        .and_then(|p| p.to_str())
+    {
+        arguments.extend(["--compacted-ffn-plan".into(), path.to_owned()]);
+    }
+    if let Some(path) = config
+        .ffn_compensation
+        .as_deref()
+        .and_then(|p| p.to_str())
+    {
+        arguments.extend(["--ffn-compensation".into(), path.to_owned()]);
+    }
     if config.no_residual_direction {
         arguments.push("--no-residual-direction".into());
     }
@@ -1183,12 +1235,17 @@ fn serve_broker(
     let context_tokens = ready.context_tokens;
     let vision_available = ready.vision_available;
     let daisyrose = ready.daisyrose;
+    let extra_adapters = ready.extra_adapters;
+    let compacted_ffn_active = ready.compacted_ffn_active;
     let residual = ready.residual;
     let cognitive_controls = ready.cognitive_controls;
     notify(events, Event::ContextCapacity(context_tokens))?;
     notify(events, Event::VisionAvailable(vision_available))?;
     let daisyrose_available = daisyrose.available;
+    let extra_adapters_empty = extra_adapters.is_empty();
     notify(events, Event::DaisyRoseAvailable(daisyrose))?;
+    notify(events, Event::ExtraAdaptersAvailable(extra_adapters))?;
+    notify(events, Event::CompactedFfnActive(compacted_ffn_active))?;
     let residual_available = residual.available;
     notify(events, Event::ResidualProjectionAvailable(residual))?;
     notify(
@@ -1221,6 +1278,7 @@ fn serve_broker(
                 auto_continue,
                 enable_thinking,
                 daisyrose_scale,
+                extra_loras,
                 residual_projection,
                 cognitive,
                 system_appendix,
@@ -1243,11 +1301,17 @@ fn serve_broker(
                     images,
                 });
                 let daisyrose_scale = daisyrose_available.then_some(daisyrose_scale);
+                let extra_loras = if extra_adapters_empty {
+                    Vec::new()
+                } else {
+                    extra_loras
+                };
                 let residual_projection = residual_available.then_some(residual_projection);
                 let mut options = ResponseOptions {
                     max_completion_tokens,
                     enable_thinking,
                     daisyrose_scale,
+                    extra_loras,
                     residual_projection,
                     cognitive,
                     cognitive_controls,
@@ -1318,6 +1382,8 @@ struct ReadyMetadata {
     context_tokens: usize,
     vision_available: bool,
     daisyrose: DaisyRoseReadiness,
+    extra_adapters: Vec<ExtraAdapterReadiness>,
+    compacted_ffn_active: bool,
     residual: ResidualProjectionReadiness,
     cognitive_controls: bool,
 }
@@ -1344,6 +1410,8 @@ fn wait_ready(
                 available: config.daisyrose_lora.is_some(),
                 ..DaisyRoseReadiness::default()
             });
+            let extra_adapters = extra_lora_adapters_status(&output)?.unwrap_or_default();
+            let compacted_ffn_active = compacted_ffn_declaration(&output)?.unwrap_or(false);
             let residual = residual_projection_status(&output)?.unwrap_or_else(|| {
                 ResidualProjectionReadiness {
                     available: config.residual_direction.is_some(),
@@ -1357,6 +1425,8 @@ fn wait_ready(
                 context_tokens,
                 vision_available,
                 daisyrose,
+                extra_adapters,
+                compacted_ffn_active,
                 residual,
                 cognitive_controls,
             });
@@ -1794,6 +1864,89 @@ fn cognitive_controls_declaration(output: &[u8]) -> Result<Option<bool>> {
     )
 }
 
+fn extra_lora_adapters_status(output: &[u8]) -> Result<Option<Vec<ExtraAdapterReadiness>>> {
+    const ERR: Failure =
+        Failure::Message("The broker reported an unsupported extra LoRA adapter status.");
+    parse_unique_complete_line(
+        output,
+        "Extra LoRA adapters: ",
+        "The broker reported extra LoRA adapter status more than once.",
+        |value| {
+            if value == "unavailable" {
+                return Ok(Vec::new());
+            }
+            let mut adapters = Vec::new();
+            for item in value.split(", ") {
+                let Some(rest) = item.strip_prefix("slot ") else {
+                    return Err(ERR);
+                };
+                let mut tokens = rest.split_ascii_whitespace();
+                let Some(slot_str) = tokens.next() else {
+                    return Err(ERR);
+                };
+                let Ok(slot_id) = slot_str.parse::<u8>() else {
+                    return Err(ERR);
+                };
+                if slot_id == 0
+                    || usize::from(slot_id) > bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS
+                    || adapters
+                        .iter()
+                        .any(|entry: &ExtraAdapterReadiness| entry.slot_id == slot_id)
+                {
+                    return Err(ERR);
+                }
+                if tokens.next() != Some("rank") {
+                    return Err(ERR);
+                }
+                let Some(rank_str) = tokens.next() else {
+                    return Err(ERR);
+                };
+                let Ok(max_rank) = rank_str.parse::<u16>() else {
+                    return Err(ERR);
+                };
+                if !(1..=64).contains(&max_rank) {
+                    return Err(ERR);
+                }
+                if tokens.next() != Some("sha256") {
+                    return Err(ERR);
+                }
+                let Some(sha_str) = tokens.next() else {
+                    return Err(ERR);
+                };
+                let Some(sha256_prefix) =
+                    (sha_str.len() <= 64).then(|| valid_daisyrose_sha256_prefix(sha_str)).flatten()
+                else {
+                    return Err(ERR);
+                };
+                if tokens.next().is_some() {
+                    return Err(ERR);
+                }
+                adapters.push(ExtraAdapterReadiness {
+                    slot_id,
+                    max_rank,
+                    sha256_prefix: Some(sha256_prefix),
+                });
+            }
+            Ok(adapters)
+        },
+    )
+}
+
+fn compacted_ffn_declaration(output: &[u8]) -> Result<Option<bool>> {
+    parse_unique_complete_line(
+        output,
+        "Compacted FFN: ",
+        "The broker reported compacted FFN status more than once.",
+        |value| match value {
+            "active" => Ok(true),
+            "inactive" => Ok(false),
+            _ => Err(Failure::Message(
+                "The broker reported an unsupported compacted FFN status.",
+            )),
+        },
+    )
+}
+
 fn evidence_directory(output: &[u8]) -> Result<Option<PathBuf>> {
     let Some(text) = complete_startup_lines(output)? else {
         return Ok(None);
@@ -1997,6 +2150,16 @@ impl WireCognitiveFields {
                 fields.dry_penalty_last_n = Some(1024);
                 Some(0.85)
             }
+            SamplingPreset::TempQuantDry => {
+                fields.top_p = Some(0.92);
+                fields.top_k = Some(20);
+                fields.min_p = Some(0.05);
+                fields.dry_multiplier = Some(0.4);
+                fields.dry_base = Some(1.75);
+                fields.dry_allowed_length = Some(3);
+                fields.dry_penalty_last_n = Some(1024);
+                Some(0.85)
+            }
             SamplingPreset::Creative => {
                 fields.top_p = Some(0.95);
                 fields.top_k = Some(64);
@@ -2034,6 +2197,16 @@ fn serialize_request_with_options(
         return Err(Failure::Rejected(
             "Choose a DaisyRose scale between 0 and 2.",
         ));
+    }
+    for entry in &options.extra_loras {
+        if entry.id == 0
+            || usize::from(entry.id) > bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS
+            || !valid_adapter_scale(entry.scale)
+        {
+            return Err(Failure::Rejected(
+                "Choose a stacked LoRA scale between 0 and 2.",
+            ));
+        }
     }
     if let Some(rp) = options.residual_projection {
         if !valid_residual_projection_scale(rp.scale) {
@@ -2105,6 +2278,20 @@ fn serialize_request_with_options(
         0
     };
     let cognitive = WireCognitiveFields::from_options(options);
+    let (daisyrose_scale, lora) = if options.extra_loras.is_empty() {
+        (options.daisyrose_scale, None)
+    } else {
+        let mut entries = Vec::with_capacity(options.extra_loras.len() + 1);
+        if let Some(primary) = options.daisyrose_scale {
+            entries.push(WireLoraEntry {
+                id: 0,
+                scale: primary,
+            });
+        }
+        entries.extend(options.extra_loras.iter().copied());
+        entries.sort_by_key(|entry| entry.id);
+        (None, Some(entries))
+    };
     crate::bounded_json::to_vec_with_capacity(
         &ChatRequest {
             messages: RequestMessages {
@@ -2115,7 +2302,8 @@ fn serialize_request_with_options(
             max_completion_tokens: options.max_completion_tokens,
             stream: true,
             enable_thinking: options.enable_thinking,
-            daisyrose_scale: options.daisyrose_scale,
+            daisyrose_scale,
+            lora,
             residual_projection: options.residual_projection,
             reasoning_effort: cognitive.reasoning_effort,
             reasoning_budget: cognitive.reasoning_budget,
@@ -2800,6 +2988,9 @@ mod tests {
             require_broker_pipe: false,
             daisyrose_lora: None,
             no_daisyrose_lora: false,
+            extra_loras: Vec::new(),
+            compacted_ffn_plan: None,
+            ffn_compensation: None,
             residual_direction: None,
             no_residual_direction: false,
             no_mmproj: false,
@@ -2988,6 +3179,9 @@ mod tests {
             require_broker_pipe: true,
             daisyrose_lora: None,
             no_daisyrose_lora: false,
+            extra_loras: Vec::new(),
+            compacted_ffn_plan: None,
+            ffn_compensation: None,
             residual_direction: None,
             no_residual_direction: false,
             no_mmproj: false,
@@ -4185,6 +4379,7 @@ mod tests {
                     auto_continue: false,
                     enable_thinking: false,
                     daisyrose_scale: super::DEFAULT_DAISYROSE_SCALE,
+                    extra_loras: Vec::new(),
                     residual_projection: super::ResidualProjectionRequest::default(),
                     cognitive: super::CognitiveOptions::default(),
                     system_appendix: None,
@@ -5480,5 +5675,82 @@ mod tests {
 
         let _ = broker.stop(std::time::Duration::from_secs(1));
         std::fs::remove_dir_all(dir)
+    }
+
+    #[test]
+    fn temp_quant_dry_and_multi_slot_lora_serialization_and_readiness_parsers() -> super::Result<()>
+    {
+        use super::{
+            CognitiveOptions, ExtraAdapterReadiness, ResponseOptions, SamplingPreset,
+            WireLoraEntry, compacted_ffn_declaration, extra_lora_adapters_status,
+            serialize_request, serialize_request_with_options,
+        };
+
+        let history = [Message {
+            role: "user",
+            content: "Explain ternary quantization".into(),
+            reasoning_content: None,
+            images: super::Arc::default(),
+        }];
+        let payload = serialize_request_with_options(
+            &history,
+            &ResponseOptions {
+                max_completion_tokens: 1024,
+                enable_thinking: false,
+                daisyrose_scale: Some(0.5),
+                extra_loras: vec![WireLoraEntry { id: 1, scale: 1.2 }],
+                cognitive_controls: true,
+                cognitive: CognitiveOptions {
+                    sampling_preset: SamplingPreset::TempQuantDry,
+                    ..CognitiveOptions::default()
+                },
+                ..ResponseOptions::default()
+            },
+        )?;
+        let parsed: serde_json::Value = serde_json::from_slice(&payload)
+            .map_err(|_| Failure::Message("invalid multi-slot request JSON"))?;
+        assert!(parsed.get("daisyrose_scale").is_none());
+        assert_eq!(
+            parsed["lora"],
+            serde_json::json!([{"id": 0, "scale": 0.5}, {"id": 1, "scale": 1.2}])
+        );
+        assert_eq!(parsed["temperature"], serde_json::json!(0.85));
+        assert_eq!(parsed["top_p"], serde_json::json!(0.92));
+        assert_eq!(parsed["top_k"], 20);
+        assert_eq!(parsed["min_p"], serde_json::json!(0.05));
+        assert_eq!(parsed["dry_multiplier"], serde_json::json!(0.4));
+        assert_eq!(parsed["dry_base"], serde_json::json!(1.75));
+        assert_eq!(parsed["dry_allowed_length"], 3);
+        assert_eq!(parsed["dry_penalty_last_n"], 1024);
+
+        let single_slot = serialize_request(&history, 1024, false, Some(0.5))?;
+        let single_parsed: serde_json::Value = serde_json::from_slice(&single_slot)
+            .map_err(|_| Failure::Message("invalid single-slot request JSON"))?;
+        assert_eq!(single_parsed["daisyrose_scale"], serde_json::json!(0.5));
+        assert!(single_parsed.get("lora").is_none());
+
+        assert_eq!(
+            extra_lora_adapters_status(b"Extra LoRA adapters: unavailable\n")?,
+            Some(Vec::new())
+        );
+        let sha = "a".repeat(64);
+        let line = format!("Extra LoRA adapters: slot 1 rank 16 sha256 {sha}\n");
+        assert_eq!(
+            extra_lora_adapters_status(line.as_bytes())?,
+            Some(vec![ExtraAdapterReadiness {
+                slot_id: 1,
+                max_rank: 16,
+                sha256_prefix: Some("aaaaaaaaaaaa".to_owned()),
+            }])
+        );
+        assert_eq!(
+            compacted_ffn_declaration(b"Compacted FFN: active\n")?,
+            Some(true)
+        );
+        assert_eq!(
+            compacted_ffn_declaration(b"Compacted FFN: inactive\n")?,
+            Some(false)
+        );
+        Ok(())
     }
 }

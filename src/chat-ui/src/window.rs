@@ -305,6 +305,9 @@ struct State {
     daisyrose_max_rank: Option<u16>,
     daisyrose_sha256_prefix: Option<String>,
     daisyrose_customized: bool,
+    extra_adapters: Vec<client::ExtraAdapterReadiness>,
+    extra_lora_states: Vec<client::ExtraLoraSlotState>,
+    compacted_ffn_active: bool,
     residual_projection: ResidualProjectionState,
     cognitive: client::CognitiveOptions,
     cognitive_controls_available: bool,
@@ -500,6 +503,9 @@ impl State {
             daisyrose_max_rank: None,
             daisyrose_sha256_prefix: None,
             daisyrose_customized: false,
+            extra_adapters: Vec::new(),
+            extra_lora_states: Vec::new(),
+            compacted_ffn_active: false,
             residual_projection: ResidualProjectionState::default(),
             cognitive: client::CognitiveOptions::default(),
             cognitive_controls_available: false,
@@ -798,6 +804,8 @@ impl State {
         self.daisyrose_available = config.daisyrose_lora.is_some();
         self.daisyrose_max_rank = None;
         self.daisyrose_sha256_prefix = None;
+        self.extra_adapters.clear();
+        self.compacted_ffn_active = false;
         self.residual_projection.readiness = client::ResidualProjectionReadiness {
             available: config.residual_direction.is_some(),
             ..client::ResidualProjectionReadiness::default()
@@ -1062,6 +1070,7 @@ impl State {
                 auto_continue: self.auto_continue,
                 enable_thinking: self.enable_thinking,
                 daisyrose_scale: self.effective_daisyrose_scale(),
+                extra_loras: self.effective_extra_loras(),
                 residual_projection: self.effective_residual_projection(),
                 cognitive: self.cognitive,
                 system_appendix,
@@ -1862,6 +1871,25 @@ impl State {
                     self.daisyrose_enabled = true;
                     self.daisyrose_scale = readiness.default_scale();
                 }
+            }
+            Event::ExtraAdaptersAvailable(adapters) => {
+                self.extra_adapters = adapters;
+                for adapter in &self.extra_adapters {
+                    if !self
+                        .extra_lora_states
+                        .iter()
+                        .any(|entry| entry.slot_id == adapter.slot_id)
+                    {
+                        self.extra_lora_states.push(client::ExtraLoraSlotState {
+                            slot_id: adapter.slot_id,
+                            enabled: false,
+                            scale: client::DEFAULT_DAISYROSE_SCALE,
+                        });
+                    }
+                }
+            }
+            Event::CompactedFfnActive(active) => {
+                self.compacted_ffn_active = active;
             }
             Event::ResidualProjectionAvailable(readiness) => {
                 let normalized_sha = if readiness.available {
@@ -4234,6 +4262,9 @@ mod startup_tests {
             require_broker_pipe: false,
             daisyrose_lora: None,
             no_daisyrose_lora: false,
+            extra_loras: Vec::new(),
+            compacted_ffn_plan: None,
+            ffn_compensation: None,
             residual_direction: None,
             no_residual_direction: false,
             no_mmproj: false,
@@ -4367,6 +4398,9 @@ mod startup_tests {
                 require_broker_pipe: false,
                 daisyrose_lora: None,
                 no_daisyrose_lora: false,
+                extra_loras: Vec::new(),
+                compacted_ffn_plan: None,
+                ffn_compensation: None,
                 residual_direction: None,
                 no_residual_direction: false,
                 no_mmproj: false,

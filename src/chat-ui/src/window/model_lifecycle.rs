@@ -72,6 +72,8 @@ impl ModelLifecycle {
             Event::ContextCapacity(_)
             | Event::VisionAvailable(_)
             | Event::DaisyRoseAvailable(_)
+            | Event::ExtraAdaptersAvailable(_)
+            | Event::CompactedFfnActive(_)
             | Event::ResidualProjectionAvailable(_)
             | Event::CognitiveControlsAvailable(_)
             | Event::Ready => {

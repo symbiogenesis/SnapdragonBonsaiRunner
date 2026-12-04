@@ -471,13 +471,26 @@ impl State {
                 .small()
                 .weak(),
             );
-            let daisyrose_adapter_bytes = if self.daisyrose_available {
+            let mut daisyrose_adapter_bytes = if self.daisyrose_available {
                 self.daisyrose_max_rank
                     .and_then(npu_friendly_daisyrose_adapter_bytes)
                     .unwrap_or(0)
             } else {
                 0
             };
+            for extra in &self.extra_adapters {
+                if let Some(bytes) = npu_friendly_daisyrose_adapter_bytes(extra.max_rank) {
+                    daisyrose_adapter_bytes = daisyrose_adapter_bytes.saturating_add(bytes);
+                }
+            }
+            if self.compacted_ffn_active {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Compacted FFN pruning: active")
+                        .small()
+                        .weak(),
+                );
+            }
             if let Some(capacity) = estimate.capacity
                 && let Some(footprint) = estimate_runtime_footprint(
                     capacity,

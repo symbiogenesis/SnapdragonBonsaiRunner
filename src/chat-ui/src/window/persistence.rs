@@ -126,6 +126,8 @@ struct OwnedSnapshot {
     output_budget: usize,
     daisyrose_enabled: bool,
     daisyrose_scale: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    extra_lora_states: Vec<client::ExtraLoraSlotState>,
     residual_projection_enabled: bool,
     residual_projection_scale: f32,
     residual_projection_norm_preserving: bool,
@@ -157,6 +159,7 @@ impl OwnedSnapshot {
             output_budget: saved.output_budget,
             daisyrose_enabled: saved.daisyrose_enabled,
             daisyrose_scale: saved.daisyrose_scale,
+            extra_lora_states: saved.extra_lora_states.clone(),
             residual_projection_enabled: saved.residual_projection_enabled,
             residual_projection_scale: saved.residual_projection_scale,
             residual_projection_norm_preserving: saved.residual_projection_norm_preserving,
@@ -464,6 +467,7 @@ impl State {
                 output_budget: self.output_budget,
                 daisyrose_enabled: self.daisyrose_enabled,
                 daisyrose_scale: self.daisyrose_scale,
+                extra_lora_states: self.extra_lora_states.clone(),
                 residual_projection_enabled: self.residual_projection.enabled,
                 residual_projection_scale: self.residual_projection.scale,
                 residual_projection_norm_preserving: self.residual_projection.norm_preserving,
@@ -847,7 +851,18 @@ impl SavedWorkspace {
 }
 
 fn valid_snapshot(saved: &ConversationSnapshot) -> bool {
+    let valid_extra_loras = saved.extra_lora_states.len()
+        <= bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS
+        && saved.extra_lora_states.iter().enumerate().all(|(idx, entry)| {
+            entry.slot_id >= 1
+                && usize::from(entry.slot_id) <= bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS
+                && client::valid_adapter_scale(entry.scale)
+                && saved.extra_lora_states[..idx]
+                    .iter()
+                    .all(|prior| prior.slot_id != entry.slot_id)
+        });
     client::valid_daisyrose_scale(saved.daisyrose_scale)
+        && valid_extra_loras
         && client::valid_residual_projection_scale(saved.residual_projection_scale)
         && client::valid_residual_projection_layer_band(
             saved.residual_projection_layer_min,
@@ -1219,6 +1234,32 @@ fn salvage_snapshot(
         .and_then(|scale| serde_json::from_value::<f32>(scale.clone()).ok())
         .filter(|scale| client::valid_daisyrose_scale(*scale))
         .unwrap_or(default_daisyrose_scale);
+    let mut extra_lora_states: Vec<client::ExtraLoraSlotState> = object
+        .get("extra_lora_states")
+        .and_then(|value| serde_json::from_value::<Vec<client::ExtraLoraSlotState>>(value.clone()).ok())
+        .map(|entries| {
+            entries
+                .into_iter()
+                .filter(|entry| {
+                    entry.slot_id >= 1
+                        && usize::from(entry.slot_id)
+                            <= bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS
+                        && client::valid_adapter_scale(entry.scale)
+                })
+                .take(bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut seen_extra_slots = [false; bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS];
+    extra_lora_states.retain(|entry| {
+        let index = usize::from(entry.slot_id - 1);
+        if seen_extra_slots[index] {
+            false
+        } else {
+            seen_extra_slots[index] = true;
+            true
+        }
+    });
     let residual_projection_enabled = object
         .get("residual_projection_enabled")
         .and_then(serde_json::Value::as_bool)
@@ -1285,6 +1326,7 @@ fn salvage_snapshot(
         _legacy_abliteration_scale: None,
         daisyrose_enabled,
         daisyrose_scale,
+        extra_lora_states,
         residual_projection_enabled,
         residual_projection_scale,
         residual_projection_norm_preserving,

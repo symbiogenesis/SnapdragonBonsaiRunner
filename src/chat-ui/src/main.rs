@@ -68,7 +68,10 @@ mod window;
 
 #[cfg(windows)]
 use bonsai_cpu_policy::{
-    chat_startup::{CpuFamily, PrefillOptionError, validate_prefill_options},
+    chat_startup::{
+        CpuFamily, MAX_EXTRA_LORAS, PrefillOptionError, pinned_prism_version_supports_v0_1_50,
+        validate_prefill_options_with_coexistence,
+    },
     hardware::SnapdragonFamily,
 };
 
@@ -177,6 +180,9 @@ fn configuration_for_family(
     let mut require_broker_pipe = false;
     let mut daisyrose_lora = None;
     let mut no_daisyrose_lora = false;
+    let mut extra_loras = Vec::new();
+    let mut compacted_ffn_plan = None;
+    let mut ffn_compensation = None;
     let mut residual_direction = None;
     let mut no_residual_direction = false;
     let mut no_mmproj = false;
@@ -205,6 +211,27 @@ fn configuration_for_family(
                 )?);
             }
             Some("--no-daisyrose-lora") if !no_daisyrose_lora => no_daisyrose_lora = true,
+            Some("--extra-lora") => {
+                if extra_loras.len() >= MAX_EXTRA_LORAS {
+                    return Err("At most 3 --extra-lora paths are supported.");
+                }
+                extra_loras.push(next_path(
+                    &mut args,
+                    "An extra stacked MultiRankLora GGUF path is required.",
+                )?);
+            }
+            Some("--compacted-ffn-plan") if compacted_ffn_plan.is_none() => {
+                compacted_ffn_plan = Some(next_path(
+                    &mut args,
+                    "A compacted FFN plan JSON path is required.",
+                )?);
+            }
+            Some("--ffn-compensation") if ffn_compensation.is_none() => {
+                ffn_compensation = Some(next_path(
+                    &mut args,
+                    "A compacted FFN compensation JSON path is required.",
+                )?);
+            }
             Some("--residual-direction") if residual_direction.is_none() => {
                 residual_direction = Some(next_path(
                     &mut args,
@@ -487,6 +514,9 @@ fn configuration_for_family(
         require_broker_pipe,
         daisyrose_lora,
         no_daisyrose_lora,
+        extra_loras,
+        compacted_ffn_plan,
+        ffn_compensation,
         residual_direction,
         no_residual_direction,
         no_mmproj,
@@ -570,11 +600,13 @@ fn finalize_configuration(
     }
     // `wy-f32` supports default `rsq4` (`kv_cache == None`) as well as explicit
     // `f16`, `rsq4`, `rsq4kvf`, and `rsq4k3v`; broker admission validates the pinned release.
-    validate_prefill_options(
+    let v0_1_50_supported = pinned_prism_version_supports_v0_1_50();
+    validate_prefill_options_with_coexistence(
         config.cpu_prefill_tokens,
         config.cpu_prefill_gdn,
         config.spec_type,
         config.draft_max,
+        v0_1_50_supported,
     )
     .map_err(|error| match error {
         PrefillOptionError::GdnRequiresPrefill => {
@@ -588,6 +620,21 @@ fn finalize_configuration(
             "CPU prefill GDN wy-f32 cannot be combined with suffix speculation."
         }
     })?;
+    if config.extra_loras.len() > MAX_EXTRA_LORAS {
+        return Err("At most 3 --extra-lora paths are supported.");
+    }
+    if config.ffn_compensation.is_some() && config.compacted_ffn_plan.is_none() {
+        return Err("--ffn-compensation requires --compacted-ffn-plan.");
+    }
+    if (!config.extra_loras.is_empty()
+        || config.compacted_ffn_plan.is_some()
+        || config.ffn_compensation.is_some())
+        && !v0_1_50_supported
+    {
+        return Err(
+            "--extra-lora, --compacted-ffn-plan, and --ffn-compensation require prism-inference >= 0.1.50.",
+        );
+    }
     if config.no_daisyrose_lora && config.daisyrose_lora.is_some() {
         return Err("--no-daisyrose-lora cannot be combined with --daisyrose-lora.");
     }
@@ -661,6 +708,23 @@ fn validate_configuration(
             .map_err(|_| "Use an existing expanded absolute DaisyRose LoRA GGUF path.")?;
         if daisyrose_path.to_str().is_none() || !daisyrose_path.is_file() {
             return Err("The DaisyRose multi-rank LoRA GGUF must be an existing Unicode file.");
+        }
+    }
+    for extra_path in &config.extra_loras {
+        bonsai_windows_credentials::validate_external_path(extra_path)
+            .map_err(|_| "Use existing expanded absolute extra LoRA GGUF paths.")?;
+        if extra_path.to_str().is_none() || !extra_path.is_file() {
+            return Err("Each extra stacked MultiRankLora GGUF must be an existing Unicode file.");
+        }
+    }
+    for ffn_path in [&config.compacted_ffn_plan, &config.ffn_compensation]
+        .into_iter()
+        .flatten()
+    {
+        bonsai_windows_credentials::validate_external_path(ffn_path)
+            .map_err(|_| "Use existing expanded absolute compacted FFN JSON paths.")?;
+        if ffn_path.to_str().is_none() || !ffn_path.is_file() {
+            return Err("Each compacted FFN JSON path must be an existing Unicode file.");
         }
     }
     if let Some(residual_path) = &config.residual_direction {
