@@ -194,7 +194,7 @@ pub(super) fn extract_test_executable(
     let pkg_hash = format!("#{package}@");
     let pkg_hash_suffix = format!("#{package}");
     let pkg_prefix = format!("{package} ");
-    let mut executables = BTreeSet::new();
+    let mut selected = None;
     for line in stdout.lines() {
         if line.trim().is_empty() {
             continue;
@@ -226,20 +226,17 @@ pub(super) fn extract_test_executable(
         if !kind_matches {
             continue;
         }
-        if let Some(executable) = value["executable"].as_str().filter(|path| !path.is_empty()) {
-            executables.insert(PathBuf::from(executable));
+        if let Some(executable) = value["executable"].as_str().filter(|path| !path.is_empty())
+            && selected.replace(PathBuf::from(executable)).is_some()
+        {
+            return Err(format!(
+                "Ambiguous compiler artifacts for {package} ({target_kind} {expected_name})."
+            ));
         }
     }
-    if executables.len() != 1 {
-        return Err(format!(
-            "Expected one compiled test executable for {package} ({target_kind} {expected_name}), found {}.",
-            executables.len()
-        ));
-    }
-    executables
-        .into_iter()
-        .next()
-        .ok_or_else(|| String::from("Missing compiled test executable."))
+    selected.ok_or_else(|| {
+        format!("Missing compiled test executable for {package} ({target_kind} {expected_name}).")
+    })
 }
 
 #[cfg(windows)]
@@ -764,6 +761,9 @@ mod tests {
             })
         );
         assert!(extract_test_executable(&ambiguous, "bonsai-tools", "lib", "").is_err());
+
+        let repeated = format!("{artifacts}\n{artifacts}");
+        assert!(extract_test_executable(&repeated, "bonsai-tools", "lib", "").is_err());
         Ok(())
     }
 }

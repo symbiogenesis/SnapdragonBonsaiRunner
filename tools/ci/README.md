@@ -702,6 +702,8 @@ inventory before the first Cargo invocation and uses
 `native-acceptance-guard`'s output policy in-process. The Windows runner
 contains each process tree and passes the checkout's Cargo configuration and
 explicit Windows ARM64 target when compiling from scratch.
+The runner and the native UI test launcher require a single matching Cargo
+test-executable record. Repeated records fail even when their paths are equal.
 Exact selections verify the case name printed by libtest. Groups require their
 declared positive count or a nonempty result. Missing, failed, ignored,
 duplicate or malformed results stop the selection. Passing work retains no
