@@ -657,7 +657,6 @@ dependencies = [
  "bonsai-ternary",
  "bonsai-windows-process",
  "fearless_simd",
- "libm",
  "serde",
  "serde_json",
  "sha2",

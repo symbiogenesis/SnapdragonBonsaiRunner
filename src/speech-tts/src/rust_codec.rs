@@ -1356,27 +1356,28 @@ fn apply_rope_batch(
     Ok(())
 }
 
+// Abramowitz & Stegun 7.1.26 constants for erfc(|x| / sqrt(2)).
+const GELU_ERF_P: f32 = 0.327_591_1;
+const GELU_ERF_A1: f32 = 0.254_829_592;
+const GELU_ERF_A2: f32 = -0.284_496_736;
+const GELU_ERF_A3: f32 = 1.421_413_741;
+const GELU_ERF_A4: f32 = -1.453_152_027;
+const GELU_ERF_A5: f32 = 1.061_405_429;
+
 #[inline(always)]
 fn gelu_erf_slice_simd<S: Simd>(simd: S, values: &mut [f32]) {
     // Abramowitz & Stegun 7.1.26 erfc(|x| / sqrt(2)) paired with exp_f32x4(-z^2),
     // keeping exp_f32x4 strictly in its non-positive input domain.
-    const P: f32 = 0.327_591_1;
-    const A1: f32 = 0.254_829_592;
-    const A2: f32 = -0.284_496_736;
-    const A3: f32 = 1.421_413_741;
-    const A4: f32 = -1.453_152_027;
-    const A5: f32 = 1.061_405_429;
-
     let zero = f32x4::splat(simd, 0.0_f32);
     let half = f32x4::splat(simd, 0.5_f32);
     let one = f32x4::splat(simd, 1.0_f32);
     let inv_sqrt2 = f32x4::splat(simd, std::f32::consts::FRAC_1_SQRT_2);
-    let pv = f32x4::splat(simd, P);
-    let a1 = f32x4::splat(simd, A1);
-    let a2 = f32x4::splat(simd, A2);
-    let a3 = f32x4::splat(simd, A3);
-    let a4 = f32x4::splat(simd, A4);
-    let a5 = f32x4::splat(simd, A5);
+    let pv = f32x4::splat(simd, GELU_ERF_P);
+    let a1 = f32x4::splat(simd, GELU_ERF_A1);
+    let a2 = f32x4::splat(simd, GELU_ERF_A2);
+    let a3 = f32x4::splat(simd, GELU_ERF_A3);
+    let a4 = f32x4::splat(simd, GELU_ERF_A4);
+    let a5 = f32x4::splat(simd, GELU_ERF_A5);
 
     let (chunks, tail) = values.as_chunks_mut::<4>();
     for chunk in chunks {
@@ -2161,9 +2162,25 @@ fn append_batch_attention_into(
 }
 
 // Mimi uses erf GELU; the DAC's ConvNeXt uses the separate tanh GELU.
-// libm executes this operation in Rust without a system math DLL boundary.
+// Abramowitz & Stegun 7.1.26 erfc(|x| / sqrt(2)) matches `gelu_erf_slice_simd`
+// in pure Rust without `libm`.
 fn gelu_erf(value: f32) -> f32 {
-    0.5 * value * (1.0 + libm::erff(value * std::f32::consts::FRAC_1_SQRT_2))
+    let z = value * std::f32::consts::FRAC_1_SQRT_2;
+    let az = z.abs();
+    let t = 1.0_f32 / GELU_ERF_P.mul_add(az, 1.0_f32);
+    let poly = GELU_ERF_A5
+        .mul_add(t, GELU_ERF_A4)
+        .mul_add(t, GELU_ERF_A3)
+        .mul_add(t, GELU_ERF_A2)
+        .mul_add(t, GELU_ERF_A1)
+        * t;
+    let erfc_abs = poly * (-(z * z)).exp();
+    let half_cdf = if value < 0.0_f32 {
+        0.5_f32 * erfc_abs
+    } else {
+        1.0_f32 - 0.5_f32 * erfc_abs
+    };
+    value * half_cdf
 }
 
 struct Upsample {
@@ -4530,7 +4547,7 @@ mod tests {
         for (&x, (&got, &worker)) in samples.iter().zip(serial.iter().zip(&parallel)) {
             assert_eq!(got.to_bits(), worker.to_bits(), "ELU x={x}");
             if x < 0.0 {
-                let want = libm::expm1(f64::from(x)) as f32;
+                let want = f64::from(x).exp_m1() as f32;
                 assert!(got.is_sign_negative(), "ELU x={x} got={got}");
                 let ulp = got.to_bits().abs_diff(want.to_bits());
                 assert!(ulp <= 2, "ELU x={x} got={got} want={want} ulp={ulp}");
