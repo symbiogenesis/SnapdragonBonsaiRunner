@@ -245,7 +245,7 @@ fn upstream<'a>(
     mut github: impl FnMut(&Value) -> Result<Value>,
 ) -> Result<&'a str> {
     let identity = crate::release_tool::run(
-        &json!({"operation":"notice-provenance","directory":section["directory"],"repository":section["repository"],"packageName":section["packageName"],"packageVersion":section["packageVersion"]}),
+        &json!({"operation":"notice-provenance","directory":section["directory"],"repository":section["repository"],"source":section["source"],"packageName":section["packageName"],"packageVersion":section["packageVersion"]}),
     )?;
     let upstream = identity["upstream"]
         .as_str()

@@ -83,6 +83,28 @@ fn decoded(bytes: &[u8]) -> Result<String> {
     }
 }
 
+fn git_source_revision<'a>(source: &'a str, upstream: &str) -> Result<Option<&'a str>> {
+    let Some(rest) = source.strip_prefix("git+https://github.com/") else {
+        return Ok(None);
+    };
+    let Some((repo_part, commit)) = rest.split_once('#') else {
+        return Err("Missing commit hash in Git source provenance.".into());
+    };
+    let repo_path = repo_part
+        .split('?')
+        .next()
+        .unwrap_or(repo_part)
+        .trim_end_matches('/');
+    let normalized = repo_path.strip_suffix(".git").unwrap_or(repo_path);
+    if !normalized.eq_ignore_ascii_case(upstream) {
+        return Err("Git source repository does not match declared repository provenance.".into());
+    }
+    if !crate::identity::is_lower_hex(commit, 40) {
+        return Err("Missing notices require exact 40-hex Git source commit.".into());
+    }
+    Ok(Some(commit))
+}
+
 pub(super) fn provenance(value: &Value) -> Result<Value> {
     let repository = text(value, "repository")?;
     let rest = repository
@@ -111,8 +133,20 @@ pub(super) fn provenance(value: &Value) -> Result<Value> {
         parts[0],
         parts[1].strip_suffix(".git").unwrap_or(parts[1])
     );
-    let record = read_json(&path(value, "directory")?.join(".cargo_vcs_info.json"))?;
-    let recorded = text(&record["git"], "sha1")?;
+    let vcs_path = path(value, "directory")?.join(".cargo_vcs_info.json");
+    let vcs_commit;
+    let recorded = if vcs_path.is_file() {
+        let record = read_json(&vcs_path)?;
+        vcs_commit = text(&record["git"], "sha1")?.to_owned();
+        vcs_commit.as_str()
+    } else if let Some(source) = value["source"].as_str() {
+        git_source_revision(source, &upstream)?
+            .ok_or("Missing .cargo_vcs_info.json provenance for non-Git dependency.")?
+    } else {
+        let record = read_json(&vcs_path)?;
+        vcs_commit = text(&record["git"], "sha1")?.to_owned();
+        vcs_commit.as_str()
+    };
     if !crate::identity::is_lower_hex(recorded, 40) {
         return Err("Missing notices require exact source commit.".into());
     }
@@ -285,7 +319,7 @@ fn source(package: &Value) -> Result<Value> {
         .map_err(|error| error.to_string())?;
     }
     Ok(
-        json!({"label":format!("{} {} [{}] source={}",text(package,"name")?,text(package,"version")?,package["license"].as_str().unwrap_or(""),text(package,"source")?),"text":content,"upstreamRequired":files.is_empty(),"directory":root,"repository":package["repository"],"packageName":package["name"],"packageVersion":package["version"]}),
+        json!({"label":format!("{} {} [{}] source={}",text(package,"name")?,text(package,"version")?,package["license"].as_str().unwrap_or(""),text(package,"source")?),"text":content,"upstreamRequired":files.is_empty(),"directory":root,"repository":package["repository"],"source":package["source"],"packageName":package["name"],"packageVersion":package["version"]}),
     )
 }
 
@@ -394,6 +428,46 @@ mod tests {
         assert_eq!(tree(&json!({"response":{"tree":[file]}}))?, json!([file]));
         assert!(tree(&json!({"response":{"tree":[file],"truncated":true}})).is_err());
         assert!(blob(&json!({"file":file,"response":{"sha":"a".repeat(40),"encoding":"base64","size":3,"content":"YQ=="}})).is_err());
+        Ok(())
+    }
+    #[test]
+    fn release_notice_provenance_accepts_git_source_without_vcs_json() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "release-notice-git-prov-{}",
+            crate::startup_process::unique()
+        ));
+        fs::create_dir(&dir).map_err(|e| e.to_string())?;
+        let commit = "de1940a4aa953d426232f9d59d4409bcf24df702";
+        let resolved = provenance(&json!({
+            "directory": dir,
+            "repository": "https://github.com/symbiogenesis/prism-inference",
+            "source": format!("git+https://github.com/symbiogenesis/prism-inference?rev={commit}#{commit}"),
+            "packageName": "bonsai-ternary",
+            "packageVersion": "0.1.18"
+        }))?;
+        assert_eq!(resolved["upstream"], "symbiogenesis/prism-inference");
+        assert_eq!(resolved["revision"], commit);
+        assert!(
+            provenance(&json!({
+                "directory": dir,
+                "repository": "https://github.com/symbiogenesis/prism-inference",
+                "source": format!("git+https://github.com/other/repo?rev={commit}#{commit}"),
+                "packageName": "bonsai-ternary",
+                "packageVersion": "0.1.18"
+            }))
+            .is_err()
+        );
+        assert!(
+            provenance(&json!({
+                "directory": dir,
+                "repository": "https://github.com/symbiogenesis/prism-inference",
+                "source": "registry+https://github.com/rust-lang/crates.io-index",
+                "packageName": "bonsai-ternary",
+                "packageVersion": "0.1.18"
+            }))
+            .is_err()
+        );
+        fs::remove_dir(dir).map_err(|e| e.to_string())?;
         Ok(())
     }
 }

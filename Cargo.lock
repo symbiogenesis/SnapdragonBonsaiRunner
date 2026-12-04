@@ -577,8 +577,7 @@ dependencies = [
 [[package]]
 name = "bonsai-gguf"
 version = "0.1.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d976b25481f2be481d9f026e9ee4fcdaf0a4a9f4e811f0c3923d3fff733fa4"
+source = "git+https://github.com/symbiogenesis/prism-inference?rev=de1940a4aa953d426232f9d59d4409bcf24df702#de1940a4aa953d426232f9d59d4409bcf24df702"
 dependencies = [
  "bonsai-native-hash",
  "hex",
@@ -596,8 +595,7 @@ dependencies = [
 [[package]]
 name = "bonsai-native-hash"
 version = "0.1.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a81c5312e102ddf78e07679ba162acf48d7b5a89a5cedab2b2a8446fe7cc492a"
+source = "git+https://github.com/symbiogenesis/prism-inference?rev=de1940a4aa953d426232f9d59d4409bcf24df702#de1940a4aa953d426232f9d59d4409bcf24df702"
 dependencies = [
  "sha2",
  "windows-sys 0.61.2",
@@ -606,8 +604,7 @@ dependencies = [
 [[package]]
 name = "bonsai-neon-dot"
 version = "0.1.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1e43a3b4952c70a7ce3ad8ab54cbf5a7c7ed0b06eaeef7cd351ca4bd6fec841"
+source = "git+https://github.com/symbiogenesis/prism-inference?rev=de1940a4aa953d426232f9d59d4409bcf24df702#de1940a4aa953d426232f9d59d4409bcf24df702"
 dependencies = [
  "bonsai-ternary",
 ]
@@ -669,8 +666,7 @@ dependencies = [
 [[package]]
 name = "bonsai-ternary"
 version = "0.1.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "912373e8c3b003cd34cda8eb11d764ef566753c5b43d501b3aea78e7d975b94c"
+source = "git+https://github.com/symbiogenesis/prism-inference?rev=de1940a4aa953d426232f9d59d4409bcf24df702#de1940a4aa953d426232f9d59d4409bcf24df702"
 
 [[package]]
 name = "bonsai-tools"

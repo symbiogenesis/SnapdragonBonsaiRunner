@@ -39,9 +39,10 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/Bonsai-CiBootstrap
-        key: native-ci-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.BONSAI_CI_CACHE_HOST }}-nightly-2026-11-29-${{ env.BONSAI_CI_SOURCE_ID }}
+        key: native-ci-v4-${{ runner.os }}-${{ runner.arch }}-nightly-2026-11-29-${{ env.BONSAI_CI_SOURCE_ID }}-${{ env.BONSAI_CI_CACHE_HOST }}
         restore-keys: |
-          native-ci-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.BONSAI_CI_CACHE_HOST }}-nightly-2026-11-29-
+          native-ci-v4-${{ runner.os }}-${{ runner.arch }}-nightly-2026-11-29-${{ env.BONSAI_CI_SOURCE_ID }}-
+          native-ci-v4-${{ runner.os }}-${{ runner.arch }}-nightly-2026-11-29-
     - name: Build the CI executable only after its inputs change
       if: env.BONSAI_CI_PATH == '' && steps.executable-cache.outputs.cache-hit != 'true'
       shell: pwsh
