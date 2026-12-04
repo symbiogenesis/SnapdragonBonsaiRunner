@@ -143,6 +143,50 @@ fn header_fast_path_and_fragmented_fallback_preserve_coalesced_payload() -> io::
 }
 
 #[test]
+fn bounded_control_response_borrows_complete_lengths_and_collects_fragments() -> io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()?;
+    runtime.block_on(async {
+        for (wire, framing, capacity, borrowed) in [
+            (b"abcdsurplus".as_slice(), Framing::Length(4), 64, true),
+            (b"abcdsurplus".as_slice(), Framing::Length(4), 3, false),
+            (
+                b"2\r\nab\r\n2\r\ncd\r\n0\r\n\r\nsurplus".as_slice(),
+                Framing::Size {
+                    value: 0,
+                    digits: 0,
+                    cr: false,
+                },
+                64,
+                false,
+            ),
+        ] {
+            let reader = BufReader::with_capacity(capacity, io::Cursor::new(wire));
+            let storage = reader.buffer().as_ptr();
+            let mut body = BackendBody {
+                reader: Some(reader),
+                framing,
+                streaming: false,
+                remaining_budget: MAX_RESPONSE_BYTES,
+                metadata_bytes: 0,
+                deadline: RequestDeadline::NONE,
+                timer: None,
+            };
+            let bytes = read_bounded_body(&mut body, 4, 5, BackendError::CountSchema)
+                .await
+                .map_err(|_| io::Error::other("Fixture control response was rejected."))?;
+            assert_eq!(bytes.as_ref(), b"abcd");
+            assert_eq!(matches!(&bytes, Cow::Borrowed(_)), borrowed);
+            if borrowed {
+                assert_eq!(bytes.as_ptr(), storage);
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn borrowed_payloads_exclude_framing_and_interoperate_with_direct_reads() -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
