@@ -1,0 +1,21 @@
+name: Bald ARM64 preparation
+
+on:
+  push:
+    branches: [codex/bald-preparation]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bald-preparation:
+    if: github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && ((github.event_name == 'push' && github.ref == 'refs/heads/codex/bald-preparation') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rebuild the pinned linker twice and run matched ARM64 smoke cases
+        shell: pwsh
+        run: ./tools/linker/Test-BaldHosted.ps1
