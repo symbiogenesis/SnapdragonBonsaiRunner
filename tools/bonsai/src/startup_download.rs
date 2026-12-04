@@ -385,6 +385,7 @@ fn transfer_repair_until_with_progress(
                 bytes,
                 until,
                 &mut checkpoint,
+                || require_download_disk(partial, bytes, 0).map_err(Into::into),
                 &mut on_progress,
             )
         },
@@ -542,15 +543,15 @@ fn partial_offset(path: &Path, bytes: u64, policy: PartialPolicy) -> crate::Resu
     }
 }
 
-fn repair_disk_required(bytes: u64, offset: u64) -> crate::Result<u64> {
+fn download_disk_required(bytes: u64, offset: u64) -> crate::Result<u64> {
     bytes
         .checked_sub(offset)
         .and_then(|remaining| remaining.checked_add(16 * 1024 * 1024))
         .ok_or_else(|| "Invalid partial download or disk-space requirement.".into())
 }
 
-fn require_repair_disk(partial: &Path, bytes: u64, offset: u64) -> crate::Result<()> {
-    let required = repair_disk_required(bytes, offset)?;
+fn require_download_disk(partial: &Path, bytes: u64, offset: u64) -> crate::Result<()> {
+    let required = download_disk_required(bytes, offset)?;
     #[cfg(windows)]
     {
         let parent = partial
@@ -592,10 +593,8 @@ fn verified_partial(
     loop {
         repair_checkpoint()?;
         if offset < bytes {
-            if policy == PartialPolicy::Repair {
-                // Publication renames this file, so no full-size copy is needed.
-                require_repair_disk(partial, bytes, offset)?;
-            }
+            // Both publication paths reuse the completed partial's storage.
+            require_download_disk(partial, bytes, offset)?;
             observe(RepairActivity::Downloading { offset })?;
             transfer(offset)?;
         }
@@ -859,6 +858,35 @@ mod tests {
         fs::write(&partial, b"wrong").map_err(|error| error.to_string())?;
         let hash = crate::identity::hex(&Sha256::digest(b"right"));
         Ok((working, path, partial, hash))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn immutable_download_admits_remaining_space_before_transferring() -> crate::Result<()> {
+        let (working, path, partial, hash) = recovery_fixture()?;
+        fs::write(&partial, b"ri").map_err(|error| error.to_string())?;
+        let result = receive_with(
+            "https://example.invalid/artifact",
+            &path,
+            i64::MAX.unsigned_abs(),
+            &hash,
+            &working,
+            |_, _, _, _, _| Err("Transfer should only start after space admission.".into()),
+        );
+        let Err(error) = result else {
+            return Err("Immutable acquisition unexpectedly accepted the disk requirement.".into());
+        };
+        assert!(
+            error.starts_with("Not enough free disk space to finish setup."),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read(&partial).map_err(|error| error.to_string())?,
+            b"ri"
+        );
+        assert!(!path.exists());
+        assert!(quarantine_files(&working)?.is_empty());
+        fs::remove_dir_all(working).map_err(|error| error.to_string())
     }
 
     #[test]
@@ -1365,8 +1393,8 @@ mod tests {
             assert!(!partial.exists());
             assert_eq!(quarantine_files(&working)?, Vec::<PathBuf>::new());
         }
-        assert_eq!(repair_disk_required(11, 7)?, 16 * 1024 * 1024 + 4);
-        assert!(repair_disk_required(5, 6).is_err());
+        assert_eq!(download_disk_required(11, 7)?, 16 * 1024 * 1024 + 4);
+        assert!(download_disk_required(5, 6).is_err());
         Ok(())
     }
 

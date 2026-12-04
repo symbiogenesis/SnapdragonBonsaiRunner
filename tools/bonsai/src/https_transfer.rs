@@ -835,6 +835,7 @@ fn download_with_mode(
     bytes: u64,
     until: Instant,
     cancelled: &AtomicBool,
+    require_restart_space: impl FnOnce() -> TransportResult<()>,
     mut on_progress: impl FnMut(u64, u64),
 ) -> TransportResult<()> {
     let (offset, fresh) = mode;
@@ -872,6 +873,8 @@ fn download_with_mode(
     let start = response_offset(response.status().as_u16(), &headers, offset, bytes)?;
     // Validate status, range, encoding and length before altering the partial.
     if start != offset {
+        require_restart_space()?;
+        active(until, cancelled)?;
         file.set_len(0).map_err(|e| e.to_string())?;
     }
     file.seek(SeekFrom::Start(start))
@@ -924,6 +927,10 @@ fn download_with_mode(
     active(until, cancelled)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Resumable transfer owns its deadline, restart admission and progress callbacks."
+)]
 pub(crate) fn download(
     uri: &str,
     file: &mut File,
@@ -931,6 +938,7 @@ pub(crate) fn download(
     bytes: u64,
     until: Instant,
     checkpoint: &mut (impl FnMut() -> crate::Result<()> + ?Sized),
+    require_restart_space: impl FnOnce() -> TransportResult<()> + Send,
     on_progress: impl FnMut(u64, u64) + Send,
 ) -> TransportResult<()> {
     validate_uri(uri)?;
@@ -943,6 +951,7 @@ pub(crate) fn download(
             bytes,
             until,
             cancelled,
+            require_restart_space,
             on_progress,
         )
     })
@@ -966,6 +975,7 @@ pub(crate) fn download_fresh(
             bytes,
             until,
             cancelled,
+            || Ok(()),
             |_, _| {},
         )
     })
@@ -1328,6 +1338,7 @@ mod tests {
         ] {
             let mut partial = Partial::new(b"hello")?;
             let mut progress = Vec::new();
+            let mut restart_checks = 0;
             let (result, request) = fixture(response, |agent, uri| {
                 Ok(download_with_mode(
                     &agent,
@@ -1337,18 +1348,53 @@ mod tests {
                     10,
                     Instant::now() + Duration::from_secs(5),
                     &AtomicBool::new(false),
+                    || {
+                        restart_checks += 1;
+                        Ok(())
+                    },
                     |written, total| progress.push((written, total)),
                 ))
             })?;
             assert_eq!(result.as_ref().err().map(|error| error.kind), failure, "{result:?}");
             assert!(request.to_ascii_lowercase().contains("range: bytes=5-"));
             assert_eq!(partial.bytes()?, expected);
+            assert_eq!(restart_checks, usize::from(progress_start == Some(0)));
             assert_eq!(progress.first().copied(), progress_start.map(|start| (start, 10)));
             assert!(progress.windows(2).all(|pair| pair[0].0 < pair[1].0));
             if result.is_ok() {
                 assert_eq!(progress.last(), Some(&(10, 10)));
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn native_https_ignored_range_keeps_partial_if_full_restart_lacks_space() -> crate::Result<()> {
+        let mut partial = Partial::new(b"hello")?;
+        let mut progress = Vec::new();
+        let (result, request) = fixture(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789",
+            |agent, uri| {
+                Ok(download_with_mode(
+                    &agent,
+                    uri,
+                    &mut partial.file,
+                    (5, false),
+                    10,
+                    Instant::now() + Duration::from_secs(5),
+                    &AtomicBool::new(false),
+                    || Err("Insufficient destination space for the complete artifact.".into()),
+                    |written, total| progress.push((written, total)),
+                ))
+            },
+        )?;
+        assert!(request.to_ascii_lowercase().contains("range: bytes=5-"));
+        assert_eq!(
+            result,
+            Err("Insufficient destination space for the complete artifact.".into())
+        );
+        assert_eq!(partial.bytes()?, b"hello");
+        assert!(progress.is_empty());
         Ok(())
     }
 
@@ -1369,6 +1415,7 @@ mod tests {
                         4,
                         Instant::now() + Duration::from_secs(5),
                         &AtomicBool::new(false),
+                        || Err("A fresh download cannot be restarting.".into()),
                         |_, _| {},
                     ))
                 })?;
@@ -1403,6 +1450,7 @@ mod tests {
                     LOCKED_BYTES,
                     Instant::now() + Duration::from_secs(5),
                     &AtomicBool::new(false),
+                    || Err("A fresh download cannot be restarting.".into()),
                     |_, _| {},
                 ))
             })?;
@@ -1510,6 +1558,7 @@ mod tests {
                     10,
                     Instant::now() + Duration::from_secs(5),
                     &AtomicBool::new(false),
+                    || Err("Invalid response cannot restart the download.".into()),
                     |_, _| {},
                 ))
             })?;
