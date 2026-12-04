@@ -20,8 +20,22 @@ use bonsai_artifacts::validate_external_path;
 use serde_json::{Value, json};
 
 const TARGET: &str = "aarch64-pc-windows-msvc";
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(
+        dead_code,
+        reason = "Startup nonces are consumed by Windows execution and tests."
+    )
+)]
 static NEXT_NONCE: AtomicU64 = AtomicU64::new(0);
 
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(
+        dead_code,
+        reason = "Startup nonces are consumed by Windows execution and tests."
+    )
+)]
 pub(crate) fn nonce() -> crate::Result<String> {
     Ok(format!(
         "{}-{}-{}",

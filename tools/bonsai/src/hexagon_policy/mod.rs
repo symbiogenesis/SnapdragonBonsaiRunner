@@ -499,6 +499,7 @@ pub(super) fn data_json(text: &str) -> Result<Value> {
     json::parse_bounded(text, 1_048_576, 64)
 }
 
+#[cfg(any(windows, test))]
 pub(super) fn data_json_with_limit(text: &str, maximum: usize) -> Result<Value> {
     json::parse_bounded(text, maximum, 64)
 }

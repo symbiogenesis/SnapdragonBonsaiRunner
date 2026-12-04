@@ -1,4 +1,11 @@
 //! Pure-Rust sleep-inhibited `dr-g2-capture` runner against local `prism-inference-server` instances.
+#![cfg_attr(
+    not(any(windows, test)),
+    expect(
+        dead_code,
+        reason = "Capture runtime helpers are consumed by Windows execution and platform-independent tests."
+    )
+)]
 
 #[cfg(any(windows, test))]
 use std::cell::Cell;

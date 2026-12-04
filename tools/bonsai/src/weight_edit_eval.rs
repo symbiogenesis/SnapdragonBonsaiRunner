@@ -1690,21 +1690,7 @@ struct ArmInvocation<'a> {
     executable: &'a Path,
     arguments: &'a [String],
     working_directory: &'a Path,
-    #[cfg_attr(
-        not(windows),
-        expect(
-            dead_code,
-            reason = "Consumed by the Windows-only supervised process runner."
-        )
-    )]
     stdout_path: &'a Path,
-    #[cfg_attr(
-        not(windows),
-        expect(
-            dead_code,
-            reason = "Consumed by the Windows-only supervised process runner."
-        )
-    )]
     stderr_path: &'a Path,
     #[cfg_attr(
         not(windows),

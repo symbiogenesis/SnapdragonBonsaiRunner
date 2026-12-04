@@ -1,4 +1,11 @@
 //! Per-user launcher admission retained until the owned app tree has exited.
+#![cfg_attr(
+    not(any(windows, test)),
+    expect(
+        dead_code,
+        reason = "Instance inspection helpers are consumed by Windows execution and tests."
+    )
+)]
 
 #[cfg(windows)]
 use std::time::{Duration, Instant};
