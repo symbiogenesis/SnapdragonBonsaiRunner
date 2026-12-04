@@ -566,7 +566,7 @@ mod tests {
         assert!(bonsai25_model_artifact(Path::new("relative-data"), Bonsai25Variant::Pq2).is_err());
         assert!(
             bonsai25_model_artifact(
-                Path::new(r"%LOCALAPPDATA%\SwiftBonsai2"),
+                Path::new(r"%LOCALAPPDATA%\SnapdragonBonsai"),
                 Bonsai25Variant::Ptq1
             )
             .is_err()

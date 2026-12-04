@@ -150,7 +150,7 @@ fn evidence_archive_roundtrips_through_packaged_cli() -> Result<(), Box<dyn std:
         evidence["gates"] = json!([{
             "id": "runner-foundation", "status": "rejected", "note": "Synthetic no-go control.",
             "report": {"file": report_path, "sha256": report_digest},
-            "execution": {"repository": "symbiogenesis/SwiftBonsai2Runner", "revision": revision,
+            "execution": {"repository": "symbiogenesis/SnapdragonBonsaiRunner", "revision": revision,
                 "gitRef": "refs/heads/main", "runId": "1", "runAttempt": 1, "architecture": "ARM64",
                 "deviceModel": "synthetic", "selfHosted": false}
         }]);

@@ -672,7 +672,7 @@ pub(super) fn replay(request: &Value) -> crate::Result<Value> {
         "retained recipe/input identity differs",
     )?;
     require(
-        report["repository"] == "symbiogenesis/SwiftBonsai2Runner"
+        report["repository"] == "symbiogenesis/SnapdragonBonsaiRunner"
             && report["workflowPath"] == ".github/workflows/ptq1-public-authoring-reference.yml"
             && report["sourceRevision"] == revision
             && report["runId"] == run

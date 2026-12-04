@@ -22,9 +22,7 @@ mod tests {
     #[test]
     fn default_subpath_joins_relative_segment_when_localappdata_present() {
         if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
-            let expected = PathBuf::from(local)
-                .join(DEFAULT_DIR_NAME)
-                .join("updates");
+            let expected = PathBuf::from(local).join(DEFAULT_DIR_NAME).join("updates");
             assert_eq!(default_subpath("updates").ok(), Some(expected));
         }
     }

@@ -221,7 +221,7 @@ below are a command reference, not a single admitted laptop workload:
 
 ```powershell
 $maintenanceExecutable = 'C:\BonsaiTools\bonsai-tools.exe'
-$data = Join-Path $env:LOCALAPPDATA 'SwiftBonsai2'
+$data = Join-Path $env:LOCALAPPDATA 'SnapdragonBonsai'
 $lockPath = Join-Path $PWD 'config/swift-assessment.lock.json'
 $lock = Get-Content -Raw -LiteralPath $lockPath | ConvertFrom-Json -DateKind String
 & $maintenanceExecutable provision --json (@{ operation = 'model'; dataDirectory = $data; lockPath = $lockPath } | ConvertTo-Json -Compress)

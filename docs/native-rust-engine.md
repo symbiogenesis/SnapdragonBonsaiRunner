@@ -395,7 +395,7 @@ shape:
       "note": "Reviewed required jobs, exact revision and retained final verdict.",
       "report": { "file": "runner/foundation.json", "sha256": "<report SHA-256>" },
       "execution": {
-        "repository": "symbiogenesis/SwiftBonsai2Runner",
+        "repository": "symbiogenesis/SnapdragonBonsaiRunner",
         "revision": "<exact selected Runner main revision>",
         "gitRef": "refs/heads/main",
         "runId": "123456789",
@@ -444,7 +444,7 @@ main revision, run and device. For example (placeholders must be replaced):
 The existing Prism pair requires `execution.repository` equal to
 `symbiogenesis/prism-inference` with the workflow and artifact naming above.
 Runner's owning harness requires `execution.repository` equal to
-`symbiogenesis/SwiftBonsai2Runner`, `workflowPath` equal to
+`symbiogenesis/SnapdragonBonsaiRunner`, `workflowPath` equal to
 `.github/workflows/native-runtime-acceptance.yml`, and `artifactName` equal to
 `native-acceptance-bin-<run ID>-<attempt>`. Both require the exact selected
 `serviceHarnessRevision`, full tested-runtime identities and retained package

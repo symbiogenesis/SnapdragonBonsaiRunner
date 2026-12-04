@@ -19,7 +19,7 @@ production profile, inference speedup or broader adapter qualification.
 {
   "operation": "model-device",
   "request": {
-    "repositoryDirectory": "C:\\source\\SwiftBonsai2Runner",
+    "repositoryDirectory": "C:\\source\\SnapdragonBonsaiRunner",
     "prismRepositoryDirectory": "C:\\source\\prism-inference",
     "expectedPrismRevision": "EXACT_LOWERCASE_40_HEX_REVISION",
     "executablePath": "C:\\external\\prism-hexagon-model-probe.exe",

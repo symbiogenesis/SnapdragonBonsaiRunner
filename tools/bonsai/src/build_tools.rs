@@ -414,12 +414,12 @@ mod tests {
             changed.insert(key.clone(), "wrong".into());
             assert!(hosted_context(true, &changed).is_err(), "{key}");
         }
-        let mut previous_repository = environment;
-        previous_repository.insert(
+        let mut other_repository = environment;
+        other_repository.insert(
             "GITHUB_REPOSITORY".into(),
-            "symbiogenesis/SwiftBonsai2Runner".into(),
+            "symbiogenesis/other-repo".into(),
         );
-        assert!(hosted_context(true, &previous_repository).is_err());
+        assert!(hosted_context(true, &other_repository).is_err());
         Ok(())
     }
 

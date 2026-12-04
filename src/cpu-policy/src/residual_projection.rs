@@ -626,9 +626,9 @@ mod tests {
     #[test]
     fn resolves_pinned_residual_projection_artifact_and_nariq_opt_in() -> Result<(), String> {
         let data = if cfg!(windows) {
-            Path::new(r"C:\SwiftBonsai2")
+            Path::new(r"C:\SnapdragonBonsai")
         } else {
-            Path::new("/tmp/SwiftBonsai2")
+            Path::new("/tmp/SnapdragonBonsai")
         };
         let artifact = pinned_residual_projection_artifact(data)?;
         assert_eq!(artifact.bytes, 20_480);
@@ -658,7 +658,8 @@ mod tests {
     fn rejects_relative_unexpanded_data_dirs_and_lock_drift() {
         assert!(pinned_residual_projection_artifact(Path::new("relative-data")).is_err());
         assert!(
-            pinned_residual_projection_artifact(Path::new(r"%LOCALAPPDATA%\SwiftBonsai2")).is_err()
+            pinned_residual_projection_artifact(Path::new(r"%LOCALAPPDATA%\SnapdragonBonsai"))
+                .is_err()
         );
 
         let sha = "06ab5afef2529d9302748507c85913d55dff53b7b739ccc98d8db7716ebd36b2";

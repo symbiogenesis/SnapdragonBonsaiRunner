@@ -44,7 +44,9 @@ fn execution(value: &Value) -> Result<()> {
     let run = value["runUrl"]
         .as_str()
         .and_then(|url| {
-            url.strip_prefix("https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/")
+            url.strip_prefix(
+                "https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/",
+            )
         })
         .unwrap_or_default();
     let source = value["sourceRevision"].as_str().unwrap_or_default();

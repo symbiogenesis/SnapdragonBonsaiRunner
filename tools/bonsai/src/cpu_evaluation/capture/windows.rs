@@ -35,7 +35,7 @@ fn ci_guard() -> crate::Result<()> {
     for (name, expected) in [
         ("GITHUB_ACTIONS", "true"),
         ("GITHUB_REF", "refs/heads/main"),
-        ("GITHUB_REPOSITORY", "symbiogenesis/SwiftBonsai2Runner"),
+        ("GITHUB_REPOSITORY", "symbiogenesis/SnapdragonBonsaiRunner"),
         ("RUNNER_ARCH", "ARM64"),
         ("RUNNER_ENVIRONMENT", "self-hosted"),
     ] {
@@ -335,7 +335,7 @@ fn process_isa() -> Value {
 fn report(request: &Request, native: &Value, plan: &Value) -> Value {
     json!({"SchemaVersion":1,"Status":"preparing","Phase":"maintenance-intake",
         "Revision":std::env::var("GITHUB_SHA").unwrap_or_default(),
-        "RunUrl":format!("https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/{}",std::env::var("GITHUB_RUN_ID").unwrap_or_default()),
+        "RunUrl":format!("https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/{}",std::env::var("GITHUB_RUN_ID").unwrap_or_default()),
         "RunAttempt":std::env::var("GITHUB_RUN_ATTEMPT").ok(),"Runner":std::env::var("RUNNER_NAME").unwrap_or_default(),
         "ProcessorName":plan["ProcessorName"],"DeviceModel":plan["DeviceModel"],
         "OperatingSystem":native["host_identity"]["windows_version"],"OsArchitecture":"Arm64","ProcessArchitecture":"Arm64",

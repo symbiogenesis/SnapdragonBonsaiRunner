@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::identity::{is_lower_hex, sha256};
 
-const RUNNER: &str = "symbiogenesis/SwiftBonsai2Runner";
+const RUNNER: &str = "symbiogenesis/SnapdragonBonsaiRunner";
 const PRISM: &str = "symbiogenesis/prism-inference";
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
 const REPORT_LIMIT: u64 = 16 * 1024 * 1024;

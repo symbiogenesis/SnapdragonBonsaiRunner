@@ -213,7 +213,7 @@ mod tests {
             ("GITHUB_ACTIONS", "false"),
             ("GITHUB_REF", "refs/heads/work/test"),
             ("GITHUB_REPOSITORY", "someone/fork"),
-            ("GITHUB_REPOSITORY", "symbiogenesis/SwiftBonsai2Runner"),
+            ("GITHUB_REPOSITORY", "symbiogenesis/other-repo"),
             ("GITHUB_RUN_ID", ""),
             ("RUNNER_NAME", " "),
             ("RUNNER_ENVIRONMENT", "self-hosted"),

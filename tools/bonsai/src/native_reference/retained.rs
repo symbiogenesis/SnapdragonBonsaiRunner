@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const REPOSITORY: &str = "symbiogenesis/SwiftBonsai2Runner";
+pub(super) const REPOSITORY: &str = "symbiogenesis/SnapdragonBonsaiRunner";
 pub(super) const REVISION: &str = "469f57b233898fd10b97d5ebc10aaef78b940e30";
 pub(super) const RUNTIME: &str = "cae16fa6998dac58a947eba9ae4398ed6a9fb863";
 pub(super) const RUN: u64 = 41_568_281_287;

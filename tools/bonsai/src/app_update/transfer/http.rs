@@ -576,13 +576,9 @@ mod tests {
         }
         assert!(slot(&format!("{api}releases?per_page=100&page=4")).is_err());
         assert!(
-            slot("https://api.github.com/repos/other/repo/releases?per_page=100&page=1")
-                .is_err()
+            slot("https://api.github.com/repos/other/repo/releases?per_page=100&page=1").is_err()
         );
-        assert!(
-            slot("https://api.github.com/repos/other/repo/commits/v0.3.6")
-                .is_err()
-        );
+        assert!(slot("https://api.github.com/repos/other/repo/commits/v0.3.6").is_err());
         assert!(
             slot("https://github.com/other/repo/releases/download/v0.3.6/release-manifest.json")
                 .is_err()

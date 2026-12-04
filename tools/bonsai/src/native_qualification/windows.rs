@@ -60,15 +60,10 @@ fn ci_guard(request: &Request) -> crate::Result<()> {
         return Err("Numerical qualification requires native ARM64 Windows.".into());
     }
     let timing = request.capture_mode == CaptureMode::RequestTiming;
-    let repository = if timing {
-        "symbiogenesis/SnapdragonBonsaiRunner"
-    } else {
-        "symbiogenesis/SwiftBonsai2Runner"
-    };
     for (name, expected) in [
         ("GITHUB_ACTIONS", "true"),
         ("GITHUB_REF", "refs/heads/main"),
-        ("GITHUB_REPOSITORY", repository),
+        ("GITHUB_REPOSITORY", "symbiogenesis/SnapdragonBonsaiRunner"),
         ("RUNNER_ARCH", "ARM64"),
     ] {
         if std::env::var(name).as_deref() != Ok(expected) {

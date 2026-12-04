@@ -40,7 +40,7 @@ pub(super) fn hosted() -> crate::Result<()> {
         ("RUNNER_ENVIRONMENT", "github-hosted"),
         ("RUNNER_OS", "Windows"),
         ("RUNNER_ARCH", "ARM64"),
-        ("GITHUB_REPOSITORY", "symbiogenesis/SwiftBonsai2Runner"),
+        ("GITHUB_REPOSITORY", "symbiogenesis/SnapdragonBonsaiRunner"),
         ("GITHUB_REF", "refs/heads/main"),
         ("GITHUB_EVENT_NAME", "workflow_dispatch"),
     ] {

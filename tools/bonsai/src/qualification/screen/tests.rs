@@ -76,7 +76,7 @@ fn evidence() -> Result<Value> {
         .collect();
     Ok(
         json!({"schemaVersion": 2, "runId": "synthetic-screen", "contractSha256": screen["ContractSha256"],
-        "execution": {"githubActions": true, "runUrl": "https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/1",
+        "execution": {"githubActions": true, "runUrl": "https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/1",
             "runnerArchitecture": "Arm64", "deviceModel": "Snapdragon X Elite", "runnerName": "synthetic-runner",
             "sourceRevision": "7335eb9cf009989d4a9a11ed98878b28ad15dddd"},
         "controls": controls, "samples": samples, "zeroScaleChecks": zero, "cpuConditions": conditions}),

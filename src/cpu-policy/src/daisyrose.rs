@@ -852,7 +852,9 @@ mod tests {
         };
         assert_eq!(pinned_daisyrose_lora_artifact(data)?, None);
         assert!(pinned_daisyrose_lora_artifact(Path::new("relative-data")).is_err());
-        assert!(pinned_daisyrose_lora_artifact(Path::new(r"%LOCALAPPDATA%\SwiftBonsai2")).is_err());
+        assert!(
+            pinned_daisyrose_lora_artifact(Path::new(r"%LOCALAPPDATA%\SnapdragonBonsai")).is_err()
+        );
 
         let hf_url = "https://huggingface.co/symbiogenesis/DaisyRose-Swift-LoRA/resolve/0123456789abcdef0123456789abcdef01234567/gguf/daisyrose-npu-r16.gguf";
         let valid = sample_full_lock("huggingface", hf_url);

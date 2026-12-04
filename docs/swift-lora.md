@@ -22,7 +22,7 @@ Derived from original Ternary Bonsai 2 PTQ1, the adapter showed
 unresolved grouped `ssm_out` ordering. Reverify the fixed archive locally with:
 
 ```powershell
-bonsai-tools provision --json (@{ operation = 'adapter'; dataDirectory = "$env:LOCALAPPDATA/SwiftBonsai2"; verifyOnly = $true } | ConvertTo-Json -Compress)
+bonsai-tools provision --json (@{ operation = 'adapter'; dataDirectory = "$env:LOCALAPPDATA/SnapdragonBonsai"; verifyOnly = $true } | ConvertTo-Json -Compress)
 ```
 
 External candidates (`AtomicChat/Ternary-Bonsai-2-27B-Uncensored-LoRA-GGUF` at
