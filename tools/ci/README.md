@@ -24,10 +24,12 @@ The complete JSON plan is printed to stdout. `GITHUB_OUTPUT` receives the
 gate's group decisions under `plan`, the package list, individual boolean groups
 and filtered matrices. `GITHUB_STEP_SUMMARY` receives a readable selection summary.
 
-`gate --workflow foundation` reads `CI_NEEDS`, verifies the exact configured job
-set and rejects planner failure, malformed results and unsuccessful selected
-jobs. Only deliberately unselected skips are permitted. The `orchestration`
-job is required for every plan, including one with no selected Rust lanes.
+`gate --workflow foundation` reads `CI_NEEDS` and verifies the exact configured
+job set. It reports a decision for each expected job and rejects planner
+failure, missing or invalid evidence, duplicate job and selection fields, and
+unsuccessful selected jobs. Only deliberately unselected skips are permitted.
+The `orchestration` job is required for every plan, including one with no
+selected Rust lanes.
 The gate uses the Linux executable built by the same run's planner.
 The `tools-package` producer
 builds the maintenance CLI and publishes its same-run revision/digest-bound bundle.

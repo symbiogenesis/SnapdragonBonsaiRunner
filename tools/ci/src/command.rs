@@ -483,18 +483,13 @@ pub fn run(arguments: &[OsString]) -> Result<String> {
             .get("workflows")
             .and_then(|workflows| workflows.get(&workflow))
             .ok_or("Unknown CI workflow.")?;
-        let needs: Value =
-            serde_json::from_str(&std::env::var("CI_NEEDS").map_err(|error| error.to_string())?)
-                .map_err(|error| error.to_string())?;
-        let errors = gate::failures(&needs, jobs);
-        append_environment_file(
-            "GITHUB_STEP_SUMMARY",
-            &gate::summary(&workflow, &needs, jobs),
-        )?;
-        return if errors.is_empty() {
+        let needs = std::env::var("CI_NEEDS").ok();
+        let report = gate::evaluate(&workflow, needs.as_deref(), jobs);
+        append_environment_file("GITHUB_STEP_SUMMARY", &report.summary)?;
+        return if report.failures.is_empty() {
             Ok("All selected CI groups passed; unselected groups were skipped.".into())
         } else {
-            Err(errors.join("\n"))
+            Err(report.failures.join("\n"))
         };
     }
     let inputs = planning::inputs(
