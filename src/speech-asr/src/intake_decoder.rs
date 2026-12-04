@@ -736,31 +736,16 @@ fn validate_decoder_geometry<R: Read + Seek + ?Sized>(
         kv_heads: loader.count("n_kv_heads")?,
         head_dim: loader.count("head_dim")?,
         intermediate: loader.count("intermediate_size")?,
-        context: loader.count("max_position_embeddings")?.min(8192),
+        context: loader
+            .count("max_position_embeddings")?
+            .min(Config::MAX_CONTEXT),
         epsilon: loader.scalar("rms_norm_eps")?,
         rope_theta: loader.scalar("rope_theta")?,
         cache_precision: precision,
     };
     let count = loader.count("n_layers")?;
-    // Validate geometry before any weight-sized allocation; Model::new checks
-    // each admitted layer again after the complete tensor set is loaded.
-    if !(1..=128).contains(&count)
-        || !(1..=8192).contains(&config.hidden)
-        || !(1..=128).contains(&config.heads)
-        || config.kv_heads == 0
-        || !config.heads.is_multiple_of(config.kv_heads)
-        || config.head_dim == 0
-        || config.head_dim > 256
-        || !config.head_dim.is_multiple_of(2)
-        || !(1..=65_536).contains(&config.intermediate)
-        || config.context == 0
-        || !config.epsilon.is_finite()
-        || config.epsilon <= 0.0
-        || !config.rope_theta.is_finite()
-        || config.rope_theta <= 0.0
-    {
-        return Err(invalid());
-    }
+    // Validate geometry before any weight-sized allocation.
+    config.validate(count, invalid)?;
     Ok((config, count))
 }
 

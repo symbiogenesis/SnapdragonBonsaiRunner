@@ -1025,6 +1025,34 @@ pub struct Config {
     pub cache_precision: CachePrecision,
 }
 
+impl Config {
+    pub(super) const MAX_CONTEXT: usize = 8192;
+
+    pub(super) fn validate(
+        self,
+        layers: usize,
+        invalid_geometry: fn() -> io::Error,
+    ) -> io::Result<()> {
+        if !(1..=8192).contains(&self.hidden)
+            || !(1..=128).contains(&self.heads)
+            || self.kv_heads == 0
+            || !self.heads.is_multiple_of(self.kv_heads)
+            || !(1..=256).contains(&self.head_dim)
+            || !self.head_dim.is_multiple_of(2)
+            || !(1..=65_536).contains(&self.intermediate)
+            || !(1..=Self::MAX_CONTEXT).contains(&self.context)
+            || !(1..=128).contains(&layers)
+            || !self.epsilon.is_finite()
+            || self.epsilon <= 0.0
+            || !self.rope_theta.is_finite()
+            || self.rope_theta <= 0.0
+        {
+            return Err(invalid_geometry());
+        }
+        Ok(())
+    }
+}
+
 /// One complete bias-free Qwen3 block with per-head Q/K normalization.
 pub struct Block {
     /// Input `RMSNorm` weights, `[hidden]`.
@@ -1201,23 +1229,8 @@ impl Model {
         output_norm: Vec<f32>,
     ) -> io::Result<Self> {
         let c = config;
-        if !(1..=8192).contains(&c.hidden)
-            || !(1..=128).contains(&c.heads)
-            || c.kv_heads == 0
-            || !c.heads.is_multiple_of(c.kv_heads)
-            || c.head_dim == 0
-            || c.head_dim > 256
-            || !c.head_dim.is_multiple_of(2)
-            || !(1..=65_536).contains(&c.intermediate)
-            || !(1..=8192).contains(&c.context)
-            || !(1..=128).contains(&blocks.len())
-            || embedding.input != c.hidden
-            || embedding.output > 262_144
-            || !c.epsilon.is_finite()
-            || c.epsilon <= 0.0
-            || !c.rope_theta.is_finite()
-            || c.rope_theta <= 0.0
-        {
+        c.validate(blocks.len(), invalid)?;
+        if embedding.input != c.hidden || embedding.output > 262_144 {
             return Err(invalid());
         }
         norm_weights(&output_norm, c.hidden)?;

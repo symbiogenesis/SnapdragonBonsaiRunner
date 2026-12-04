@@ -7,8 +7,7 @@ use super::{
 };
 use crate::{
     encoder::{Block, Config, Encoder, Linear, Norm, Weights},
-    frontend::Frontend,
-    protocol::EncoderLayout,
+    frontend::{Frontend, MEL_BINS},
 };
 use std::io::{self, Read, Seek};
 
@@ -290,20 +289,10 @@ fn validate_encoder_geometry(index: &AsrGgufIndex) -> io::Result<(Config, usize)
     };
     let layers = count("n_layers")?;
     // Reject weight-sized hostile allocations before tensor reads.
-    if c.mel_bins != 128
-        || !(1..=1024).contains(&c.channels)
-        || !(4..=8192).contains(&c.hidden)
-        || !c.hidden.is_multiple_of(2)
-        || c.heads == 0
-        || c.heads > 128
-        || !c.hidden.is_multiple_of(c.heads)
-        || !(1..=65_536).contains(&c.intermediate)
-        || !(1..=8192).contains(&c.output)
-        || !(1..=256).contains(&layers)
-        || EncoderLayout::new(1, c.window)?.rows_per_chunk > c.max_positions
-    {
+    if c.mel_bins != MEL_BINS {
         return Err(invalid());
     }
+    c.validate(layers, invalid)?;
     Ok((c, layers))
 }
 

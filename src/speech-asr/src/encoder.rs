@@ -14,7 +14,7 @@
 use crate::decoder::binary16_operand;
 use crate::{
     decoder::Projection,
-    frontend::{Frontend, MelSpectrogram},
+    frontend::{Frontend, MEL_BINS, MelSpectrogram},
     packed::{self, PreparedBatch, WeightSlice},
     protocol::EncoderLayout,
     row_workers, threads,
@@ -298,6 +298,32 @@ pub struct Config {
     pub max_positions: usize,
 }
 
+impl Config {
+    pub(super) fn validate(
+        self,
+        layers: usize,
+        invalid_geometry: fn() -> io::Error,
+    ) -> io::Result<EncoderLayout> {
+        if !(1..=MEL_BINS).contains(&self.mel_bins)
+            || !(1..=1024).contains(&self.channels)
+            || !(4..=8192).contains(&self.hidden)
+            || !self.hidden.is_multiple_of(2)
+            || !(1..=128).contains(&self.heads)
+            || !self.hidden.is_multiple_of(self.heads)
+            || !(1..=65_536).contains(&self.intermediate)
+            || !(1..=8192).contains(&self.output)
+            || !(1..=256).contains(&layers)
+        {
+            return Err(invalid_geometry());
+        }
+        let layout = EncoderLayout::new(1, self.window)?;
+        if layout.rows_per_chunk > self.max_positions {
+            return Err(invalid_geometry());
+        }
+        Ok(layout)
+    }
+}
+
 /// Complete immutable encoder graph weights.
 pub struct Weights {
     /// Three convolution projections, rows `[output_channel, input_channel, ky, kx]`.
@@ -408,23 +434,7 @@ impl Encoder {
     /// biases or convolution weights that overflow binary16.
     pub fn new(config: Config, mut weights: Weights) -> io::Result<Self> {
         let c = config;
-        if !(1..=128).contains(&c.mel_bins)
-            || !(1..=1024).contains(&c.channels)
-            || !(4..=8192).contains(&c.hidden)
-            || !c.hidden.is_multiple_of(2)
-            || c.heads == 0
-            || c.heads > 128
-            || !c.hidden.is_multiple_of(c.heads)
-            || !(1..=65_536).contains(&c.intermediate)
-            || !(1..=8192).contains(&c.output)
-            || !(1..=256).contains(&weights.blocks.len())
-        {
-            return Err(invalid());
-        }
-        let layout = EncoderLayout::new(1, c.window)?;
-        if layout.rows_per_chunk > c.max_positions {
-            return Err(invalid());
-        }
+        let layout = c.validate(weights.blocks.len(), invalid)?;
         for (layer, convolution) in weights.convolutions.iter_mut().enumerate() {
             convolution.validate(9 * if layer == 0 { 1 } else { c.channels }, c.channels)?;
             convolution.weights.round_convolution_weights()?;
