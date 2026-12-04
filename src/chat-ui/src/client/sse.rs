@@ -344,7 +344,14 @@ impl LendingFrames for Framer {
             self.dispatched = false;
         }
         while !bytes.is_empty() {
-            if self.started && !self.after_cr {
+            if self.after_cr {
+                self.after_cr = false;
+                if let Some(rest) = bytes.strip_prefix(b"\n") {
+                    *bytes = rest;
+                    continue;
+                }
+            }
+            if self.started {
                 let plain_len = memchr::memchr2(b'\r', b'\n', bytes).unwrap_or(bytes.len());
                 if plain_len > 0 {
                     if self.line.len() + plain_len > MAX_EVENT {
@@ -423,12 +430,6 @@ impl LendingFrames for Framer {
 
 impl Framer {
     fn push_byte(&mut self, byte: u8) -> Result<bool> {
-        if self.after_cr {
-            self.after_cr = false;
-            if byte == b'\n' {
-                return Ok(false);
-            }
-        }
         if matches!(byte, b'\r' | b'\n') {
             self.after_cr = byte == b'\r';
             if self.line.is_empty() {
