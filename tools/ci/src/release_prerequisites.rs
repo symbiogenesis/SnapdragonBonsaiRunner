@@ -146,6 +146,11 @@ pub(super) fn latest_main_push(
     let response: Runs = serde_json::from_value(value).map_err(|error| error.to_string())?;
     // The API filters exact head_sha/main/push and orders newest first. Inspect
     // the latest attempt rather than searching backwards for any older success.
+    if response.workflow_runs.len() > 1 {
+        return Err(format!(
+            "{workflow}: ambiguous latest main-push run inventory."
+        ));
+    }
     let run = response.workflow_runs.into_iter().next();
     if run.is_some() != (response.total_count > 0) {
         return Err(format!("{workflow}: inconsistent main-push run inventory."));
@@ -282,13 +287,28 @@ pub(super) fn check_workflow_run(
         )?,
         _ => return Err("Unknown release prerequisite workflow.".into()),
     }
-    // A rerun can start while its previous attempt's jobs are read.
-    let current = latest_run(fetch(&runs_route)?, workflow, revision)?;
-    if current.id != run.id || current.run_attempt != run.run_attempt {
-        return Err("Prerequisite attempt changed during validation; Release must be started after checks settle.".into());
-    }
+    require_current_run(workflow, revision, &run, fetch)?;
     let summary = run.summary(workflow);
     Ok((run, summary))
+}
+
+fn require_current_run(
+    workflow: &str,
+    revision: &str,
+    run: &Run,
+    fetch: &mut (impl FnMut(&str) -> Result<Value> + ?Sized),
+) -> Result<()> {
+    let current = latest_run(
+        fetch(&main_push_route(workflow, revision))?,
+        workflow,
+        revision,
+    )?;
+    if current.id != run.id || current.run_attempt != run.run_attempt {
+        return Err(format!(
+            "{workflow}: prerequisite attempt changed during validation; Release must be started after checks settle."
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -309,17 +329,27 @@ fn fetch_run_artifacts(
     fetch: &mut (impl FnMut(&str) -> Result<Value> + ?Sized),
 ) -> Result<Vec<Artifact>> {
     let mut artifacts = Vec::new();
+    let mut identities = BTreeSet::new();
+    let mut expected_count = None;
     for page in 1..=10 {
         let route = format!("actions/runs/{run_id}/artifacts?per_page=100&page={page}");
         let response: Artifacts =
             serde_json::from_value(fetch(&route)?).map_err(|error| error.to_string())?;
-        if response.total_count == 0 && response.artifacts.is_empty() {
+        if page == 1 && response.total_count == 0 && response.artifacts.is_empty() {
             return Ok(artifacts);
         }
-        if response.artifacts.is_empty() || response.total_count > 1000 {
+        if response.artifacts.is_empty()
+            || response.total_count > 1000
+            || *expected_count.get_or_insert(response.total_count) != response.total_count
+        {
             return Err("Incomplete or oversized prerequisite artifact inventory.".into());
         }
-        artifacts.extend(response.artifacts);
+        for artifact in response.artifacts {
+            if artifact.id == 0 || !identities.insert(artifact.id) {
+                return Err("Missing or duplicate prerequisite artifact identity.".into());
+            }
+            artifacts.push(artifact);
+        }
         if artifacts.len() == response.total_count {
             return Ok(artifacts);
         }
@@ -330,24 +360,27 @@ fn fetch_run_artifacts(
     Err("Prerequisite artifact inventory exceeds supported pagination.".into())
 }
 
-fn has_all_release_artifacts(artifacts: &[Artifact], revision: &str) -> Vec<String> {
+fn match_release_artifacts(artifacts: &[Artifact], revision: &str) -> Result<Vec<String>> {
     let tools_artifact = format!("bonsai-tools-windows-arm64-{revision}");
-    let available: BTreeSet<&str> = artifacts
-        .iter()
-        .filter(|artifact| artifact.id != 0 && !artifact.expired)
-        .map(|artifact| artifact.name.as_str())
-        .collect();
     let mut matched = Vec::new();
     for name in REQUIRED_RELEASE_BUILD_ARTIFACTS
         .iter()
         .copied()
         .chain(std::iter::once(tools_artifact.as_str()))
     {
-        if available.contains(name) {
+        let mut available = artifacts
+            .iter()
+            .filter(|artifact| artifact.name == name && !artifact.expired);
+        if available.next().is_some() {
+            if available.next().is_some() {
+                return Err(format!(
+                    "Duplicate available prerequisite artifact: {name}."
+                ));
+            }
             matched.push(name.to_owned());
         }
     }
-    matched
+    Ok(matched)
 }
 
 pub(super) fn run(arguments: &[OsString]) -> Result<String> {
@@ -419,13 +452,17 @@ fn check_workflows_json(
     let (foundation_run, _) = check_workflow_run(foundation, revision, fetch)?;
     let (source_run, _) = check_workflow_run(source, revision, fetch)?;
     let artifacts = fetch_run_artifacts(foundation_run.id, fetch)?;
-    let matched = has_all_release_artifacts(&artifacts, revision);
+    let matched = match_release_artifacts(&artifacts, revision)?;
+    // The latest attempt can change while the other workflow and artifacts are read.
+    require_current_run(foundation, revision, &foundation_run, fetch)?;
+    require_current_run(source, revision, &source_run, fetch)?;
     let reuse_foundation_builds = matched.len() == REQUIRED_RELEASE_BUILD_ARTIFACTS.len() + 1;
     let report = serde_json::json!({
         "revision": revision,
         "foundation_run_id": foundation_run.id,
         "foundation_run_attempt": foundation_run.run_attempt,
         "source_checks_run_id": source_run.id,
+        "source_checks_run_attempt": source_run.run_attempt,
         "reuse_foundation_builds": reuse_foundation_builds,
         "artifacts": matched,
     });
@@ -497,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn release_prerequisites_reject_stale_wrong_and_unsuccessful_runs() -> Result<()> {
+    fn release_prerequisites_reject_stale_wrong_and_unsuccessful_runs() {
         for (key, value) in [
             ("head_sha", json!("b".repeat(40))),
             ("head_branch", json!("feature")),
@@ -516,12 +553,13 @@ mod tests {
             assert!(latest_run(response, "foundation.yml", &"a".repeat(40)).is_err());
         }
         let mut response = runs("foundation.yml");
-        let older_success = response["workflow_runs"][0].clone();
+        response["total_count"] = json!(2);
         response["workflow_runs"][0]["conclusion"] = json!("failure");
-        response["workflow_runs"]
-            .as_array_mut()
-            .ok_or("fixture runs")?
-            .push(older_success);
+        assert!(latest_run(response, "foundation.yml", &"a".repeat(40)).is_err());
+        let mut response = runs("foundation.yml");
+        response["total_count"] = json!(2);
+        let success = response["workflow_runs"][0].clone();
+        response["workflow_runs"] = json!([success, success]);
         assert!(latest_run(response, "foundation.yml", &"a".repeat(40)).is_err());
         assert!(
             latest_run(
@@ -531,7 +569,6 @@ mod tests {
             )
             .is_err()
         );
-        Ok(())
     }
 
     #[test]
@@ -633,7 +670,7 @@ mod tests {
     }
 
     #[test]
-    fn release_prerequisites_json_detects_full_missing_and_expired_foundation_artifacts()
+    fn release_prerequisites_json_admits_only_unambiguous_current_foundation_artifacts()
     -> Result<()> {
         let revision = "a".repeat(40);
         let tools_name = format!("bonsai-tools-windows-arm64-{revision}");
@@ -645,14 +682,22 @@ mod tests {
             json!({"id":5,"name":"release-build-tts","expired":false}),
             json!({"id":6,"name":tools_name,"expired":false}),
         ];
-        let run_json = |artifact_payload: Value| -> Result<Value> {
+        let run_json = |artifact_payload: Value, rerun: Option<&str>| -> Result<Value> {
+            let mut read_artifacts = false;
             let raw = check_workflows_json(&revision, &mut |route| {
                 if route == main_push_route("foundation.yml", &revision) {
-                    return Ok(runs("foundation.yml"));
+                    let mut response = runs("foundation.yml");
+                    if read_artifacts && rerun == Some("foundation.yml") {
+                        response["workflow_runs"][0]["run_attempt"] = json!(3);
+                    }
+                    return Ok(response);
                 }
                 if route == main_push_route("source-checks.yml", &revision) {
                     let mut response = runs("source-checks.yml");
                     response["workflow_runs"][0]["id"] = json!(7);
+                    if read_artifacts && rerun == Some("source-checks.yml") {
+                        response["workflow_runs"][0]["run_attempt"] = json!(3);
+                    }
                     return Ok(response);
                 }
                 if route == "actions/runs/1/attempts/2/jobs?per_page=100&page=1" {
@@ -668,6 +713,7 @@ mod tests {
                     return Ok(json!({"total_count": 1, "jobs": [gate]}));
                 }
                 if route == "actions/runs/1/artifacts?per_page=100&page=1" {
+                    read_artifacts = true;
                     return Ok(artifact_payload.clone());
                 }
                 Err(format!("Unexpected route: {route}"))
@@ -675,18 +721,38 @@ mod tests {
             serde_json::from_str(&raw).map_err(|error| error.to_string())
         };
 
-        let full = run_json(json!({"total_count":6,"artifacts":all_artifacts}))?;
+        let full_inventory = json!({"total_count":6,"artifacts":all_artifacts});
+        let full = run_json(full_inventory.clone(), None)?;
         assert_eq!(full["reuse_foundation_builds"], true);
         assert_eq!(full["foundation_run_id"], 1);
+        assert_eq!(full["foundation_run_attempt"], 2);
         assert_eq!(full["source_checks_run_id"], 7);
+        assert_eq!(full["source_checks_run_attempt"], 2);
         assert_eq!(full["artifacts"].as_array().map(Vec::len), Some(6));
 
+        for workflow in WORKFLOWS {
+            let result = run_json(full_inventory.clone(), Some(workflow));
+            assert!(matches!(result, Err(error) if error.contains(workflow)));
+        }
+
+        let mut duplicate_name = all_artifacts.clone();
+        duplicate_name.push(json!({"id":7,"name":"release-build-maintenance","expired":false}));
+        let result = run_json(json!({"total_count":7,"artifacts":duplicate_name}), None);
+        assert!(matches!(result, Err(error) if error.contains("Duplicate available")));
+
+        let mut duplicate_id = all_artifacts.clone();
+        duplicate_id[1]["id"] = json!(1);
+        let result = run_json(json!({"total_count":6,"artifacts":duplicate_id}), None);
+        assert!(
+            matches!(result, Err(error) if error.contains("duplicate prerequisite artifact identity"))
+        );
+
         all_artifacts[4]["expired"] = json!(true);
-        let expired = run_json(json!({"total_count":6,"artifacts":all_artifacts}))?;
+        let expired = run_json(json!({"total_count":6,"artifacts":all_artifacts}), None)?;
         assert_eq!(expired["reuse_foundation_builds"], false);
 
         all_artifacts.pop();
-        let missing = run_json(json!({"total_count":5,"artifacts":all_artifacts}))?;
+        let missing = run_json(json!({"total_count":5,"artifacts":all_artifacts}), None)?;
         assert_eq!(missing["reuse_foundation_builds"], false);
         Ok(())
     }
