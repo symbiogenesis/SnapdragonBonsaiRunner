@@ -426,6 +426,34 @@ Packed-cache equivalence is within the selected codec, not equivalence to FP16.
   paths. All key dots precede updates; staging and publication stay atomic.
   Lower source register pressure alone does not establish benefit.
 
+### Native Q8_K preparation, fitted KV errors and WY score storage
+
+Prism candidate `f2088d2c87dee78730cf5e582dd35301b47db195` combines three CPU
+changes against same-collector baseline `1b9a33e`.
+
+- Native Q8_K preparation (`5467320`) retains four quarter maxima during the
+  existing 256-value scan. It searches the first matching 64-value quarter for
+  the signed maximum and keeps the original first-index tie rule. Valid signed
+  codes narrow directly and sum in 16-bit lanes. Check the existing independent
+  half-boundary capture and `simd_neon_q8k_preserves_leftmost_ties_and_signed_block_sums`.
+- Fitted K/V encoding (`9bd16a2`) evaluates two distinct scales in one walk of
+  the code and target rows. Each scale retains its own ordered binary64 FMA chain
+  and binary32 reconstruction rounding. Check the paired helper against two
+  single-scale calls, including one-sided overflow and corrupt codes. Use the
+  codec's existing scalar-reference and native packed-record identity tests.
+- WY-F32 prefill (`90e1bf7`) stores only causal shared query and key scores.
+  A subchunk of `n` tokens uses `n²` floats per key head. A 16-token tile with
+  16 key heads uses 16 KiB of active shared-score storage, down from 128 KiB.
+  Retained capacity can reflect an earlier wider tile. Check fused/unfused
+  bitwise parity, 33/40/64-token splits against independently computed scores,
+  and rejection of truncated score storage before state or output writes.
+
+The bounded local test launch ended at supervisor admission before Cargo
+started. Native and feature-disabled compilation and tests remain pending.
+Compare matched-power X1/X2 complete requests for latency and throughput before
+claiming benefit or repinning Runner. For individual attribution, use the same
+collector with one of the three commits applied per candidate.
+
 ### Prepared packed-KV queries and CPU preparation reuse
 
 - Prepare each immutable rotated query before scanning keys, moving query/

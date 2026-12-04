@@ -1789,6 +1789,13 @@ backend's existing acceptance sequence govern when to run them.
   attribute useful work. Preserve transformed bases, causal state and rollback.
 - [ ] Qualify [complete-row SDOT, fixed attention lanes and bounded GDN phases](docs/cpu-kernels.md#complete-row-sdot-fixed-attention-lanes-and-bounded-gdn-phases).
 - [ ] Qualify [scoped PQ2 validation, tiled Q/K/V and temporal GDN](docs/cpu-kernels.md#scoped-pq2-validation-tiled-qkv-preparation-and-temporal-gdn).
+- [ ] Qualify [native Q8_K preparation, fitted KV errors and WY score storage](docs/cpu-kernels.md#native-q8_k-preparation-fitted-kv-errors-and-wy-score-storage).
+  Run the named native and feature-disabled correctness controls, strict ARM64
+  Release analysis and production linking, and full-model logits, state, adapter
+  and cancellation checks. Compare adapter-free PQ2 complete requests on both
+  X1 and X2 with the same collector, cache, worker and tile profiles and matched
+  power. Attribute decode, cache-write and prefill effects separately. Preserve
+  the pinned runtime as rollback until exact-source qualification and publication.
 - [ ] Qualify direct PTQ1-by-Q8_K arithmetic separately from original-PQ2 and
   scalar controls; preserve packed scales, transforms, block boundaries and FMA order.
 
