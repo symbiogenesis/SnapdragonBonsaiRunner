@@ -14,6 +14,14 @@ use super::{
 const ROOT_MANIFEST: &str = "Cargo.toml";
 const PRISM_RUNTIME: &str = "prism-inference";
 const PRISM_SERVER: &str = "prism-inference-server";
+pub(super) const PRISM_WINDOWS_CRATES: [&str; 2] =
+    ["bonsai-windows-credentials", "bonsai-windows-process"];
+pub(super) const RUNNER_PRISM_CRATES: [&str; 4] = [
+    "bonsai-gguf",
+    "bonsai-native-hash",
+    "bonsai-neon-dot",
+    "bonsai-ternary",
+];
 const DEPENDENCY_GROUPS: [&str; 5] = [
     "dependencies",
     "build-dependencies",
@@ -140,7 +148,44 @@ pub(in crate::command) fn validate_runner_version(version: &str) -> Result<(), S
     Ok(())
 }
 
-fn ordered_crates(metadata: &Metadata) -> Result<Vec<CrateVersionChange>, String> {
+fn latest_release_tag(prism: &Path) -> Option<String> {
+    let tags = capture(prism, "git", &["tag", "--list", "v*", "--sort=-v:refname"]).ok()?;
+    for tag in tags.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let Some(version) = tag.strip_prefix('v') else {
+            continue;
+        };
+        if version_numbers(version).is_err() {
+            continue;
+        }
+        if capture(prism, "git", &["merge-base", "--is-ancestor", tag, "HEAD"]).is_ok() {
+            return Some(tag.to_owned());
+        }
+    }
+    None
+}
+
+fn crate_dir_changed_since(prism: &Path, baseline: &str, dir: &str) -> Result<bool, String> {
+    let args = if dir.is_empty() {
+        vec!["diff", "--quiet", baseline, "HEAD"]
+    } else {
+        vec!["diff", "--quiet", baseline, "HEAD", "--", dir]
+    };
+    let output = std::process::Command::new("git")
+        .current_dir(prism)
+        .args(args)
+        .output()
+        .map_err(|error| format!("git diff: {error}"))?;
+    match output.status.code() {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => Err(format!(
+            "git diff failed for {dir}: {}",
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        )),
+    }
+}
+
+fn ordered_crates(prism: &Path, metadata: &Metadata) -> Result<Vec<CrateVersionChange>, String> {
     let packages: BTreeMap<_, _> = metadata
         .publishable()
         .map(|package| (package.name.as_str(), package))
@@ -219,7 +264,32 @@ fn ordered_crates(metadata: &Metadata) -> Result<Vec<CrateVersionChange>, String
                 .ok_or("Release package disappeared")?,
         );
     }
+
+    if let Some(baseline) = latest_release_tag(prism) {
+        let mut bumped = BTreeSet::from([PRISM_RUNTIME.to_owned()]);
+        for package in &mut ordered {
+            if package.name == PRISM_RUNTIME {
+                continue;
+            }
+            let dir = package
+                .manifest_path
+                .rsplit_once('/')
+                .map_or("", |(parent, _)| parent);
+            let changed = crate_dir_changed_since(prism, &baseline, dir)?;
+            let dep_bumped = package.dependencies.iter().any(|dep| bumped.contains(dep));
+            if changed || dep_bumped {
+                bumped.insert(package.name.clone());
+            } else {
+                package.next_version = package.current_version.clone();
+            }
+        }
+    }
     Ok(ordered)
+}
+
+pub(super) fn current_prism_version(prism: &Path) -> Result<String, String> {
+    let document = read_manifest(&prism.join(ROOT_MANIFEST))?;
+    Ok(required_version(&document, false)?.1.to_owned())
 }
 
 pub(super) fn plan(
@@ -237,7 +307,7 @@ pub(super) fn plan(
             .map_err(|_| "Prism workspace discovery stopped unexpectedly")??;
         Ok::<_, String>((prism_metadata, runner_metadata?))
     })?;
-    let crates = ordered_crates(&prism_metadata)?;
+    let crates = ordered_crates(prism, &prism_metadata)?;
     let prism_version = crates
         .iter()
         .find(|package| package.name == PRISM_RUNTIME && package.manifest_path == ROOT_MANIFEST)
@@ -261,6 +331,9 @@ pub(super) fn plan(
         requires_prism_runtime: false,
         include_prism_runtime: false,
         reuse_prism_from: None,
+        prism_mode: None,
+        skip_prism_crates: false,
+        no_wait: false,
     };
     // Validate both sets of edits before the operation can change either repository.
     prism_updates(prism, &prism_metadata, &plan)?;
@@ -594,11 +667,142 @@ fn prism_updates(
             edit_package(&document, true, old, new, &mut edits)?;
         }
         edit_dependencies(&document, &versions, true, false, &mut edits)?;
+        if manifest == ROOT_MANIFEST {
+            edit_git_rev_pins(
+                &document,
+                "symbiogenesis/SnapdragonBonsaiRunner",
+                &PRISM_WINDOWS_CRATES,
+                &plan.runner_base_commit,
+                &mut edits,
+            )?;
+        }
         if !edits.is_empty() {
             updates.insert(manifest, rewrite(document, edits)?);
         }
     }
     Ok(updates)
+}
+
+fn edit_git_rev_pins_in_group(
+    group: &dyn TableLike,
+    repo_needle: &str,
+    packages: &[&str],
+    new_rev: &str,
+    edits: &mut Vec<Edit>,
+) -> Result<(), String> {
+    if !super::is_lower_hex(new_rev, 40) {
+        return Err(format!(
+            "Expected 40-hex git rev for {repo_needle}, got {new_rev}"
+        ));
+    }
+    for (name, item) in group.iter() {
+        let Some(settings) = item.as_table_like() else {
+            continue;
+        };
+        let actual_name = settings
+            .get("package")
+            .and_then(Item::as_str)
+            .unwrap_or(name);
+        if !packages.contains(&actual_name) {
+            continue;
+        }
+        let Some(git_url) = settings.get("git").and_then(Item::as_str) else {
+            continue;
+        };
+        if !git_url.contains(repo_needle) {
+            continue;
+        }
+        let Some((rev_item, current)) = settings
+            .get("rev")
+            .and_then(|item| item.as_str().map(|value| (item, value)))
+        else {
+            return Err(format!(
+                "Git dependency {actual_name} on {git_url} must pin an explicit rev."
+            ));
+        };
+        edit_value(rev_item, current, new_rev, edits)?;
+    }
+    Ok(())
+}
+
+fn edit_git_rev_pins(
+    document: &Document<String>,
+    repo_needle: &str,
+    packages: &[&str],
+    new_rev: &str,
+    edits: &mut Vec<Edit>,
+) -> Result<(), String> {
+    let root: &dyn TableLike = document.as_table();
+    for group in DEPENDENCY_GROUPS {
+        if let Some(group) = table(root, group) {
+            edit_git_rev_pins_in_group(group, repo_needle, packages, new_rev, edits)?;
+        }
+    }
+    for (section, name) in [("workspace", "dependencies"), ("patch", "crates-io")] {
+        if let Some(group) = table(root, section).and_then(|section| table(section, name)) {
+            edit_git_rev_pins_in_group(group, repo_needle, packages, new_rev, edits)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn runner_prism_git_rev_uniform(runner: &Path) -> Result<Option<String>, String> {
+    let document = read_manifest(&runner.join(ROOT_MANIFEST))?;
+    let root: &dyn TableLike = document.as_table();
+    let Some(workspace_deps) =
+        table(root, "workspace").and_then(|section| table(section, "dependencies"))
+    else {
+        return Ok(None);
+    };
+    let mut observed: Option<String> = None;
+    for crate_name in RUNNER_PRISM_CRATES {
+        let Some(settings) = workspace_deps.get(crate_name).and_then(Item::as_table_like) else {
+            return Ok(None);
+        };
+        let Some(git_url) = settings.get("git").and_then(Item::as_str) else {
+            return Ok(None);
+        };
+        if !git_url.contains("symbiogenesis/prism-inference") {
+            return Ok(None);
+        }
+        let Some(rev) = settings.get("rev").and_then(Item::as_str) else {
+            return Ok(None);
+        };
+        if !super::is_lower_hex(rev, 40) {
+            return Ok(None);
+        }
+        if let Some(prev) = &observed {
+            if prev != rev {
+                return Ok(None);
+            }
+        } else {
+            observed = Some(rev.to_owned());
+        }
+    }
+    Ok(observed)
+}
+
+pub(super) fn edit_runner_prism_pins(
+    runner: &Path,
+    prism_revision: &str,
+) -> Result<Vec<String>, String> {
+    let manifest_path = runner.join(ROOT_MANIFEST);
+    let document = read_manifest(&manifest_path)?;
+    let mut edits = Vec::new();
+    edit_git_rev_pins(
+        &document,
+        "symbiogenesis/prism-inference",
+        &RUNNER_PRISM_CRATES,
+        prism_revision,
+        &mut edits,
+    )?;
+    if edits.is_empty() {
+        return Ok(Vec::new());
+    }
+    let updated = rewrite(document, edits)?;
+    fs::write(&manifest_path, updated)
+        .map_err(|error| format!("{}: {error}", manifest_path.display()))?;
+    Ok(vec![ROOT_MANIFEST.to_owned()])
 }
 
 fn runner_updates(
@@ -867,6 +1071,9 @@ mod tests {
             requires_prism_runtime: false,
             include_prism_runtime: false,
             reuse_prism_from: None,
+            prism_mode: None,
+            skip_prism_crates: false,
+            no_wait: false,
         };
         let prism_map = prism_versions(&plan);
         assert_eq!(prism_map.get("prism-inference"), Some(&"0.1.50"));
@@ -885,6 +1092,33 @@ mod tests {
             rewrite(doc, edits)?,
             "[workspace.dependencies]\nbonsai-windows-credentials = \"=0.1.14\"\n"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn edits_git_rev_pins_across_workspace_and_patch_tables() -> Result<(), String> {
+        let rev1 = "a".repeat(40);
+        let rev2 = "b".repeat(40);
+        let manifest = format!(
+            "[workspace.dependencies]\n\
+             bonsai-gguf = {{ git = \"https://github.com/symbiogenesis/prism-inference\", rev = \"{rev1}\", default-features = false }}\n\
+             bonsai-ternary = {{ git = \"https://github.com/symbiogenesis/prism-inference\", rev = \"{rev1}\" }}\n\
+             [patch.crates-io]\n\
+             bonsai-ternary = {{ git = \"https://github.com/symbiogenesis/prism-inference\", rev = \"{rev1}\" }}\n"
+        );
+        let doc = Document::parse(manifest).map_err(|e| e.to_string())?;
+        let mut edits = Vec::new();
+        edit_git_rev_pins(
+            &doc,
+            "symbiogenesis/prism-inference",
+            &RUNNER_PRISM_CRATES,
+            &rev2,
+            &mut edits,
+        )?;
+        assert_eq!(edits.len(), 3);
+        let updated = rewrite(doc, edits)?;
+        assert!(!updated.contains(&rev1));
+        assert_eq!(updated.matches(&rev2).count(), 3);
         Ok(())
     }
 }

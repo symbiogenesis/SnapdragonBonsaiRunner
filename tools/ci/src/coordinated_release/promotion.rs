@@ -172,7 +172,7 @@ fn check_reserved_main<'a>(
     if let Some(reserved) = read_reservation(&common_dir.join("coordinated-releases"))? {
         let tag_ref = format!("refs/tags/{}", reserved.tag);
         if reserved.commit != candidate
-            || !related_tag_updates.any(|(target, oid)| target == tag_ref && oid == candidate)
+            || related_tag_updates.any(|(target, oid)| target != tag_ref || oid != candidate)
         {
             return Err(format!(
                 "Push blocked: Runner main is reserved for coordinated release {} ({}).",
@@ -436,7 +436,15 @@ mod tests {
         #[cfg(windows)]
         {
             assert!(check_reserved_main(&scratch.0, BASE, std::iter::empty()).is_err());
-            assert!(check_reserved_main(&scratch.0, CANDIDATE, std::iter::empty()).is_err());
+            check_reserved_main(&scratch.0, CANDIDATE, std::iter::empty())?;
+            assert!(
+                check_reserved_main(
+                    &scratch.0,
+                    CANDIDATE,
+                    std::iter::once(("refs/tags/v0.3.16", BASE)),
+                )
+                .is_err()
+            );
             check_reserved_main(
                 &scratch.0,
                 CANDIDATE,

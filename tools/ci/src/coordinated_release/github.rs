@@ -155,11 +155,30 @@ impl Workflow<'_> {
         }
     }
 
-    fn run_by_id(&self, id: u64) -> Result<Option<Run>> {
+    fn run_by_id_for_event(
+        &self,
+        id: u64,
+        event: &str,
+        expected_title: Option<&str>,
+    ) -> Result<Option<Run>> {
         let run: Run = self.api(&format!("actions/runs/{id}"))?;
-        self.admit_run_by_id(id, run)
+        run.verify_identity(self.repository, self.file, self.revision, event)?;
+        if run.id != id {
+            return Err("GitHub returned a different dispatch run identity.".into());
+        }
+        if let Some(title) = expected_title
+            && run.display_title.as_deref() != Some(title)
+        {
+            return Ok(None);
+        }
+        Ok(Some(run))
     }
 
+    fn run_by_id(&self, id: u64) -> Result<Option<Run>> {
+        self.run_by_id_for_event(id, EVENT, Some(&self.title))
+    }
+
+    #[cfg(test)]
     fn admit_run_by_id(&self, id: u64, run: Run) -> Result<Option<Run>> {
         run.verify_identity(self.repository, self.file, self.revision, EVENT)?;
         if run.id != id {
@@ -235,7 +254,12 @@ impl Workflow<'_> {
         }
     }
 
-    pub(super) fn wait(&self, mut run: Run) -> Result<Run> {
+    pub(super) fn wait_for_run(
+        &self,
+        mut run: Run,
+        event: &str,
+        expected_title: Option<&str>,
+    ) -> Result<Run> {
         let id = run.id;
         let repo = self.repository;
         note(&format!(
@@ -252,9 +276,13 @@ impl Workflow<'_> {
                     ));
                 }
             }
-            run = retry_read(true, || self.run_by_id(id))?
+            run = retry_read(true, || self.run_by_id_for_event(id, event, expected_title))?
                 .ok_or("GitHub workflow run could not be verified while waiting.")?;
         }
+    }
+
+    pub(super) fn wait(&self, run: Run) -> Result<Run> {
+        self.wait_for_run(run, EVENT, Some(&self.title))
     }
 }
 
@@ -569,9 +597,45 @@ impl Release<'_> {
         Ok(())
     }
 
-    fn watch_release(&self, run: Run) -> Result<()> {
+    fn find_auto_release_run(&self) -> Result<Option<Run>> {
+        let route = format!(
+            "actions/workflows/{}/runs?branch=main&event=workflow_run&per_page=20",
+            self.workflow.file
+        );
+        let Runs { workflow_runs, .. } = self.workflow.api(&route)?;
+        for run in workflow_runs {
+            if run
+                .verify_identity(
+                    self.workflow.repository,
+                    self.workflow.file,
+                    self.workflow.revision,
+                    "workflow_run",
+                )
+                .is_err()
+            {
+                continue;
+            }
+            let jobs_route = format!(
+                "actions/runs/{}/attempts/{}/jobs?per_page=100",
+                run.id, run.run_attempt
+            );
+            if let Ok(jobs_doc) = self.workflow.api::<Value>(&jobs_route)
+                && let Some(jobs) = jobs_doc["jobs"].as_array()
+                && jobs.iter().any(|job| {
+                    job["name"].as_str() == Some("publish")
+                        && job["conclusion"].as_str() == Some("skipped")
+                })
+            {
+                continue;
+            }
+            return Ok(Some(run));
+        }
+        Ok(None)
+    }
+
+    fn watch_release_for(&self, run: Run, event: &str, expected_title: Option<&str>) -> Result<()> {
         let id = run.id;
-        self.workflow.wait(run)?;
+        self.workflow.wait_for_run(run, event, expected_title)?;
         let release = retry_read(true, || {
             self.release_object()
                 .map(|release| release.filter(|object| object["draft"] == false))
@@ -579,6 +643,10 @@ impl Release<'_> {
         .ok_or("Successful Runner run has no visible release.")?;
         self.require_tag()?;
         self.verify_published(&release, Some(id))
+    }
+
+    fn watch_release(&self, run: Run) -> Result<()> {
+        self.watch_release_for(run, EVENT, Some(&self.workflow.title))
     }
 }
 
@@ -699,20 +767,44 @@ pub(super) fn release_runner(
     revision: &str,
     version: &str,
     state: &Path,
+    wait: bool,
 ) -> Result<()> {
     let release = runner_release(root, revision, version, state)?;
-    release.require_tag()?;
     let existing = release.release_object()?;
     if let Some(existing) = &existing
         && existing["draft"] == false
     {
+        release.require_tag()?;
         return release.verify_published(existing, None);
     }
     if let Some(run) = release.workflow.prior_run()? {
+        if !wait {
+            note(&format!(
+                "Runner release workflow queued/running for {revision} (run https://github.com/{REPOSITORY}/actions/runs/{}).",
+                run.id
+            ))?;
+            return Ok(());
+        }
         return release.watch_release(run);
+    }
+    if let Some(auto_run) = release.find_auto_release_run()? {
+        if !wait {
+            note(&format!(
+                "Runner auto-release workflow running for {revision} (run https://github.com/{REPOSITORY}/actions/runs/{}).",
+                auto_run.id
+            ))?;
+            return Ok(());
+        }
+        return release.watch_release_for(auto_run, "workflow_run", None);
     }
     if existing.is_some() {
         return Err("Runner release already has a draft. Recover publication from its original workflow run.".into());
+    }
+    if !wait {
+        note(&format!(
+            "Runner main pushed at {revision}; release.yml auto-triggers once Foundation and Source checks complete."
+        ))?;
+        return Ok(());
     }
     release.workflow.require_main()?;
     note(&format!(
@@ -720,13 +812,33 @@ pub(super) fn release_runner(
     ))?;
     release.wait_for_prerequisites()?;
     release.workflow.require_main()?;
-    release.require_tag()?;
+    if let Some(published) = release.release_object()?
+        && published["draft"] == false
+    {
+        release.require_tag()?;
+        return release.verify_published(&published, None);
+    }
     if let Some(run) = release.workflow.prior_run()? {
         return release.watch_release(run);
     }
-    if let Some(published) = release.release_object()? {
-        if published["draft"] == false {
+    for attempt in 0..9 {
+        if let Some(auto_run) = release.find_auto_release_run()? {
+            return release.watch_release_for(auto_run, "workflow_run", None);
+        }
+        if let Some(published) = release.release_object()?
+            && published["draft"] == false
+        {
+            release.require_tag()?;
             return release.verify_published(&published, None);
+        }
+        if attempt < 8 {
+            thread::sleep(VISIBILITY_INTERVAL);
+        }
+    }
+    if let Some(existing) = release.release_object()? {
+        if existing["draft"] == false {
+            release.require_tag()?;
+            return release.verify_published(&existing, None);
         }
         return Err(
             "A Runner release draft appeared while waiting for prerequisites. Recover it from its original run."

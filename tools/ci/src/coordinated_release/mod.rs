@@ -27,9 +27,17 @@ use super::push_sanity::canonical_path;
 const PRISM: &str = "symbiogenesis/prism-inference";
 const RUNNER: &str = "symbiogenesis/SnapdragonBonsaiRunner";
 const USAGE: &str = "Usage: bonsai-ci coordinated-release --runner PATH --prism PATH \
-                    --operation NAME [--publish | --publish-prism-only | --refresh-runner-source | \
+                    [--operation NAME] [--publish | --publish-prism-only | --refresh-runner-source | \
                     --reuse-prism-from OLD_OPERATION | --abandon-reservation] [--preflight] \
-                    [--include-prism-runtime] [--publish-runner-crates]";
+                    [--include-prism-runtime] [--publish-runner-crates] [--skip-prism-crates] [--no-wait]";
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PrismStageMode {
+    AlreadyPinned,
+    ReusePublishedRelease,
+    BuildAndPublish,
+}
 
 #[derive(Deserialize, Serialize)]
 struct ReleasePlan {
@@ -50,6 +58,12 @@ struct ReleasePlan {
     include_prism_runtime: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reuse_prism_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prism_mode: Option<PrismStageMode>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    skip_prism_crates: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_wait: bool,
 }
 
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
@@ -389,6 +403,8 @@ impl ReleaseSource<'_> {
             run(&scratch, "cargo", &["update", "--workspace"])?;
             audit(&scratch)?;
             files.push("Cargo.lock".into());
+            files.sort();
+            files.dedup();
             let mut stage = vec!["add", "--"];
             stage.extend(files.iter().map(String::as_str));
             run(&scratch, "git", &stage)?;
@@ -426,7 +442,10 @@ impl ReleaseSource<'_> {
         let remote = self.remote_refs()?;
         self.check_remote(&remote, Some(commit))?;
         self.check_local_tag(Some(commit))?;
-        if remote.tag_commit.is_some() {
+        if remote.tag_commit.is_some()
+            || remote.main_commit == commit
+            || is_ancestor(self.root, commit, &remote.main_commit)?
+        {
             return Ok(());
         }
         if self.kind == "runner" && remote.main_commit != self.base_commit {
@@ -468,22 +487,17 @@ impl ReleaseSource<'_> {
         if revision(self.root, "HEAD")? != commit {
             return Err(format!("{} main moved during push preparation.", self.kind));
         }
-        let tag_ref = format!("refs/tags/{}", self.tag);
-        if git(self.root, &["tag", "--list", &self.tag])?.is_empty() {
-            run(self.root, "git", &["tag", "--no-sign", &self.tag, commit])?;
-        }
         let main = format!("{commit}:refs/heads/main");
-        let tag = format!("{tag_ref}:{tag_ref}");
-        let arguments = ["push", "--atomic", "origin", &main, &tag];
+        let arguments = ["push", "origin", &main];
         if self.kind == "runner" {
             promotion::push_main(self.root, self.base_commit, audit, &arguments)?;
         } else {
             run(self.root, "git", &arguments)?;
         }
         let remote = self.remote_refs()?;
-        if remote.tag_commit.as_deref() != Some(commit) {
+        if remote.main_commit != commit && !is_ancestor(self.root, commit, &remote.main_commit)? {
             return Err(format!(
-                "{} tag could not be verified after push.",
+                "{} main push could not be verified after push.",
                 self.kind
             ));
         }
@@ -612,7 +626,118 @@ fn audit_runner_locks(root: &Path, prism: &Path) -> Result<()> {
 }
 
 fn should_run_runner_crates_stage(plan: &ReleasePlan) -> bool {
-    plan.reuse_prism_from.is_none() && !plan.runner_crates.is_empty()
+    plan.reuse_prism_from.is_none()
+        && effective_prism_mode(plan) == PrismStageMode::BuildAndPublish
+        && !plan.runner_crates.is_empty()
+}
+
+fn effective_prism_mode(plan: &ReleasePlan) -> PrismStageMode {
+    if let Some(mode) = plan.prism_mode {
+        return mode;
+    }
+    if plan.requires_prism_runtime || plan.include_prism_runtime {
+        PrismStageMode::BuildAndPublish
+    } else {
+        PrismStageMode::AlreadyPinned
+    }
+}
+
+fn default_operation_name(runner: &Path) -> Result<String> {
+    let version = manifests::next_runner_version(runner)?;
+    Ok(format!("release-v{}", version.replace('.', "-")))
+}
+
+fn read_lock_commit(runner: &Path) -> Result<Option<(String, String)>> {
+    let Some(lock_text) = read_optional(&runner.join(github::RUNTIME_LOCK))? else {
+        return Ok(None);
+    };
+    let doc: serde_json::Value = serde_json::from_str(&lock_text).map_err(|e| e.to_string())?;
+    let Some(commit) = doc["commit"].as_str() else {
+        return Ok(None);
+    };
+    let Some(version) = doc["version"].as_str() else {
+        return Ok(None);
+    };
+    Ok(Some((commit.to_owned(), version.to_owned())))
+}
+
+fn prism_is_already_pinned(prism_head: &str, runner: &Path) -> Result<bool> {
+    let Some((lock_commit, _)) = read_lock_commit(runner)? else {
+        return Ok(false);
+    };
+    if lock_commit != prism_head {
+        return Ok(false);
+    }
+    let Ok(pins_commit) = github::runtime_source_revision(runner) else {
+        return Ok(false);
+    };
+    if pins_commit != prism_head {
+        return Ok(false);
+    }
+    Ok(manifests::runner_prism_git_rev_uniform(runner)?.as_deref() == Some(prism_head))
+}
+
+fn detect_prism_plan(
+    prism: &Path,
+    runner: &Path,
+    prism_head: String,
+    runner_head: String,
+    prism_state: &Path,
+    publish_runner_crates: bool,
+    skip_prism_crates: bool,
+    no_wait: bool,
+) -> Result<ReleasePlan> {
+    if prism_is_already_pinned(&prism_head, runner)? {
+        let prism_version = manifests::current_prism_version(prism)?;
+        let runner_version = manifests::next_runner_version(runner)?;
+        return Ok(ReleasePlan {
+            prism_base_commit: prism_head,
+            runner_base_commit: runner_head,
+            prism_version,
+            runner_version,
+            crates: Vec::new(),
+            runner_crates: Vec::new(),
+            runner_sha2: None,
+            requires_prism_runtime: false,
+            include_prism_runtime: false,
+            reuse_prism_from: None,
+            prism_mode: Some(PrismStageMode::AlreadyPinned),
+            skip_prism_crates,
+            no_wait,
+        });
+    }
+    let current_version = manifests::current_prism_version(prism)?;
+    if prism_runtime::try_reuse_published_lock(prism, &prism_head, &current_version, prism_state)? {
+        let runner_version = manifests::next_runner_version(runner)?;
+        return Ok(ReleasePlan {
+            prism_base_commit: prism_head,
+            runner_base_commit: runner_head,
+            prism_version: current_version,
+            runner_version,
+            crates: Vec::new(),
+            runner_crates: Vec::new(),
+            runner_sha2: None,
+            requires_prism_runtime: true,
+            include_prism_runtime: true,
+            reuse_prism_from: None,
+            prism_mode: Some(PrismStageMode::ReusePublishedRelease),
+            skip_prism_crates,
+            no_wait,
+        });
+    }
+    let mut plan = manifests::plan(
+        prism,
+        runner,
+        prism_head,
+        runner_head,
+        publish_runner_crates,
+    )?;
+    plan.requires_prism_runtime = true;
+    plan.include_prism_runtime = true;
+    plan.prism_mode = Some(PrismStageMode::BuildAndPublish);
+    plan.skip_prism_crates = skip_prism_crates;
+    plan.no_wait = no_wait;
+    Ok(plan)
 }
 
 fn deploy(
@@ -622,10 +747,13 @@ fn deploy(
     prism_only: bool,
     run_preflight: bool,
 ) -> Result<String> {
+    let mode = effective_prism_mode(plan);
     thread::scope(|scope| {
         let prism_preflight = scope.spawn(|| {
             if plan.reuse_prism_from.is_some() {
                 verify_reused_prism(prism, &plan.prism_version)
+            } else if mode == PrismStageMode::AlreadyPinned {
+                Ok(())
             } else {
                 prism.preflight()
             }
@@ -645,7 +773,11 @@ fn deploy(
         auth
     })?;
     if run_preflight {
-        preflight::run(prism.root, runner.root, plan.reuse_prism_from.is_none())?;
+        preflight::run(
+            prism.root,
+            runner.root,
+            plan.reuse_prism_from.is_none() && mode == PrismStageMode::BuildAndPublish,
+        )?;
     }
     let post_crates_base = if should_run_runner_crates_stage(plan) {
         runner_crates::run_stage(
@@ -668,15 +800,15 @@ fn deploy(
         kind: runner.kind,
     };
     let runner = &runner_release_source;
-    if plan.reuse_prism_from.is_none() {
+    if plan.reuse_prism_from.is_none() && mode == PrismStageMode::BuildAndPublish {
         let commit = prism.prepare(
             |root| manifests::edit_prism(root, plan),
             |root| {
                 let lock = read_input(root, "Cargo.lock")?;
                 registry_audit::verify(&[("Prism Cargo.lock", &lock)])?;
                 #[cfg(windows)]
-                if plan.requires_prism_runtime {
-                    log("Checking the staged Prism runtime's exact native Release analyzer selection before preparing its tag.")?;
+                {
+                    log("Checking the staged Prism runtime's exact native Release analyzer selection before pushing.")?;
                     log(&super::push_sanity::check_prism_release(
                         root,
                         &prism.root.join("target"),
@@ -686,33 +818,42 @@ fn deploy(
             },
         )?;
         prism.push(&commit, None)?;
-        if plan.include_prism_runtime {
-            prism_runtime::publish_and_stage(
-                prism.root,
-                runner.root,
-                &commit,
-                &plan.prism_version,
-                prism.operation,
-                prism.state_dir,
-            )?;
-        } else {
-            github::publish_prism(prism.root, &commit, &plan.prism_version, prism.state_dir)?;
+        prism_runtime::publish_and_stage(
+            prism.root,
+            runner.root,
+            &commit,
+            &plan.prism_version,
+            prism.operation,
+            prism.state_dir,
+            plan.skip_prism_crates,
+        )?;
+    } else if mode == PrismStageMode::ReusePublishedRelease {
+        if !prism_runtime::try_reuse_published_lock(
+            prism.root,
+            prism.base_commit,
+            &plan.prism_version,
+            prism.state_dir,
+        )? {
+            return Err(format!(
+                "Published Prism lock receipt for v{} at {} could not be verified.",
+                plan.prism_version, prism.base_commit
+            ));
         }
     }
     if prism_only {
         return Ok(format!(
-            "Published and verified Prism crates {}. The Runner stage requires the matching published Prism runtime.",
+            "Published and verified Prism {}. The Runner stage requires the matching published Prism runtime.",
             plan.prism_version
         ));
     }
-    let prism_revision = if plan.requires_prism_runtime {
-        Some(
+    let prism_revision = match mode {
+        PrismStageMode::AlreadyPinned => None,
+        PrismStageMode::ReusePublishedRelease => Some(prism.base_commit.to_owned()),
+        PrismStageMode::BuildAndPublish => Some(
             prism
                 .recorded_commit()?
                 .ok_or("Missing prepared Prism source.")?,
-        )
-    } else {
-        None
+        ),
     };
     if runner.recorded_commit()?.is_none() {
         let current = validate_checkout(runner.root, RUNNER)?;
@@ -720,31 +861,19 @@ fn deploy(
             return Err("Runner main advanced while publishing Prism. Review the new source with -RefreshRunnerSource before preparing Runner.".into());
         }
         if let Some(revision) = prism_revision.as_deref() {
-            if plan.include_prism_runtime {
-                prism_runtime::verify_staged_runtime_lock(
-                    prism.state_dir,
-                    &plan.prism_version,
-                    revision,
-                )?;
-            } else {
-                github::verify_prism_runtime(
-                    prism.root,
-                    runner.root,
-                    runner.base_commit,
-                    &plan.prism_version,
-                    revision,
-                )?;
-            }
+            prism_runtime::verify_staged_runtime_lock(
+                prism.state_dir,
+                &plan.prism_version,
+                revision,
+            )?;
         }
     }
-    // The Runner lockfile resolves the exact new versions from crates.io.
     let candidate_app = promotion::configured_app(runner.root)?;
     let commit = runner.prepare(
         |root| {
             let mut files = manifests::edit_runner(root, plan)?;
-            if let Some(revision) = prism_revision.as_deref()
-                && plan.include_prism_runtime
-            {
+            if let Some(revision) = prism_revision.as_deref() {
+                files.extend(manifests::edit_runner_prism_pins(root, revision)?);
                 files.extend(prism_runtime::apply_runner_updates(
                     root,
                     prism.state_dir,
@@ -756,23 +885,20 @@ fn deploy(
         },
         |root| {
             audit_runner_locks(root, prism.root)?;
-            if plan.include_prism_runtime || candidate_app.is_some() {
-                // Populate the offline cache for newly pinned crates before offline tests and staging checks.
+            if prism_revision.is_some() || candidate_app.is_some() {
                 run(
                     root,
                     "cargo",
                     &["fetch", "--locked", "--target", "aarch64-pc-windows-msvc"],
                 )?;
             }
-            if plan.include_prism_runtime {
+            if prism_revision.is_some() {
                 preflight::run_broker_capability_tests(root, Some(&runner.root.join("target")))?;
             }
             Ok(())
         },
     )?;
-    if let Some(revision) = prism_revision.as_deref()
-        && plan.include_prism_runtime
-    {
+    if let Some(revision) = prism_revision.as_deref() {
         github::verify_prism_runtime(
             prism.root,
             runner.root,
@@ -791,28 +917,42 @@ fn deploy(
     runner.check_remote(&remote, Some(&commit))?;
     let mut audit = None;
     if remote.tag_commit.is_none() {
-        if remote.main_commit != runner.base_commit {
-            return Err("Remote main differs from the reviewed release base.".into());
-        }
-        promotion::reserve(&promotion_state, &reservation)?;
-        if let Some(app) = candidate_app {
-            let staging = promotion::stage_release_candidate(runner.root, &commit)?;
-            let observed = promotion::require_attestation(runner.root, runner.base_commit, &commit, app)
-                .map_err(|error| {
-                    format!(
-                        "{error}\nRunner release candidate {commit} is staged on {staging}. Obtain its owner-operated candidate verdict, then resume the same operation."
-                    )
-                })?;
-            audit = Some(observed);
+        if remote.main_commit == runner.base_commit {
+            promotion::reserve(&promotion_state, &reservation)?;
+            if let Some(app) = candidate_app {
+                let staging = promotion::stage_release_candidate(runner.root, &commit)?;
+                let observed = promotion::require_attestation(runner.root, runner.base_commit, &commit, app)
+                    .map_err(|error| {
+                        format!(
+                            "{error}\nRunner release candidate {commit} is staged on {staging}. Obtain its owner-operated candidate verdict, then resume the same operation."
+                        )
+                    })?;
+                audit = Some(observed);
+            }
+        } else if remote.main_commit == commit {
+            promotion::reserve(&promotion_state, &reservation)?;
         }
     } else if remote.main_commit == commit {
         promotion::reserve(&promotion_state, &reservation)?;
     }
     runner.push(&commit, audit.as_deref())?;
-    github::release_runner(runner.root, &commit, &plan.runner_version, runner.state_dir)?;
+    github::release_runner(
+        runner.root,
+        &commit,
+        &plan.runner_version,
+        runner.state_dir,
+        !plan.no_wait,
+    )?;
+    if plan.no_wait {
+        promotion::clear(&promotion_state, &reservation)?;
+        return Ok(format!(
+            "Pushed Runner {} ({commit}); auto-release workflow will publish {} when Foundation and Source checks succeed.",
+            plan.runner_version, runner.tag
+        ));
+    }
     promotion::clear_for_verified_release(&promotion_state, &reservation)?;
     Ok(format!(
-        "Published Prism crates {} and Runner {}.",
+        "Published Prism {} and Runner {}.",
         plan.prism_version, plan.runner_version
     ))
 }
@@ -841,14 +981,22 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     cursor.skip_command()?;
     let runner = canonical_path(cursor.expect_path("--runner")?.to_path_buf())?;
     let prism = canonical_path(cursor.expect_path("--prism")?.to_path_buf())?;
-    let name = cursor.expect_value("--operation")?.to_ascii_lowercase();
+    let mut explicit_operation: Option<String> = None;
     let mut action: Option<&str> = None;
     let mut reuse: Option<String> = None;
     let mut run_preflight = false;
     let mut include_prism_runtime = false;
     let mut publish_runner_crates = false;
+    let mut skip_prism_crates = false;
+    let mut no_wait = false;
     while let Some(flag) = cursor.next_flag()? {
         match flag {
+            "--operation" => {
+                if explicit_operation.is_some() {
+                    return Err(USAGE.into());
+                }
+                explicit_operation = Some(cursor.next_str()?.to_ascii_lowercase());
+            }
             "--publish"
             | "--publish-prism-only"
             | "--refresh-runner-source"
@@ -888,6 +1036,18 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
                 }
                 publish_runner_crates = true;
             }
+            "--skip-prism-crates" => {
+                if skip_prism_crates {
+                    return Err(USAGE.into());
+                }
+                skip_prism_crates = true;
+            }
+            "--no-wait" => {
+                if no_wait {
+                    return Err(USAGE.into());
+                }
+                no_wait = true;
+            }
             _ => return Err(USAGE.into()),
         }
     }
@@ -921,6 +1081,21 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
             "Use -PublishRunnerCrates only on preview, -Publish, or -PublishPrismOnly.".into(),
         );
     }
+    if (skip_prism_crates || no_wait)
+        && matches!(
+            action,
+            Some("--abandon-reservation" | "--refresh-runner-source")
+        )
+    {
+        return Err(
+            "Use -SkipPrismCrates and -NoWait only on preview, -Publish, or -PublishPrismOnly."
+                .into(),
+        );
+    }
+    let name = match explicit_operation.clone() {
+        Some(explicit) => explicit,
+        None => default_operation_name(&runner)?,
+    };
     if !is_valid_operation_name(&name)
         || reuse
             .as_ref()
@@ -961,21 +1136,32 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     })?;
     let plan_file = state.join("plan.json");
     let stored = read_plan(&plan_file)?;
-    let existing = stored.is_some();
-    let mut plan = match (stored, reuse.as_deref()) {
-        (Some(_), Some(_)) => return Err("ReusePrismFrom requires a new operation name.".into()),
-        (Some(plan), None) => plan,
-        (None, Some(old)) => inherit_prism_plan(&state_root, old, &runner, runner_head.clone())?,
-        (None, None) => manifests::plan(
+    let stale_auto_preview = explicit_operation.is_none()
+        && action.is_none()
+        && stored.as_ref().is_some_and(|plan| {
+            plan.prism_base_commit != prism_head || plan.runner_base_commit != runner_head
+        });
+    let existing = stored.is_some() && !stale_auto_preview;
+    let mut plan = match (stored, reuse.as_deref(), stale_auto_preview) {
+        (Some(_), Some(_), _) => return Err("ReusePrismFrom requires a new operation name.".into()),
+        (Some(plan), None, false) => plan,
+        (None, Some(old), _) => inherit_prism_plan(&state_root, old, &runner, runner_head.clone())?,
+        (_, None, _) => detect_prism_plan(
             &prism,
             &runner,
             prism_head.clone(),
             runner_head.clone(),
+            &state,
             publish_runner_crates,
+            skip_prism_crates,
+            no_wait,
         )?,
     };
-    if prism_only && plan.reuse_prism_from.is_some() {
-        return Err("PublishPrismOnly requires an operation with new Prism crates.".into());
+    if prism_only
+        && (plan.reuse_prism_from.is_some()
+            || effective_prism_mode(&plan) != PrismStageMode::BuildAndPublish)
+    {
+        return Err("PublishPrismOnly requires unreleased changes in Prism.".into());
     }
     let prism_operation = plan.reuse_prism_from.as_deref().unwrap_or(&name);
     if plan.reuse_prism_from.is_some()
@@ -1079,6 +1265,14 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         return Err("Use -IncludePrismRuntime when planning the original Prism operation.".into());
     }
     let mut plan_updated = false;
+    if existing && skip_prism_crates && !plan.skip_prism_crates {
+        plan.skip_prism_crates = true;
+        plan_updated = true;
+    }
+    if existing && no_wait && !plan.no_wait {
+        plan.no_wait = true;
+        plan_updated = true;
+    }
     if existing
         && publish_runner_crates
         && plan.runner_crates.is_empty()
@@ -1088,13 +1282,8 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         plan.runner_crates = runner_crates::plan(runner.root, prism.root)?;
         plan_updated |= !plan.runner_crates.is_empty();
     }
-    let record_runtime_stage = ((prism_only || include_prism_runtime)
-        && !plan.requires_prism_runtime)
-        || (include_prism_runtime && !plan.include_prism_runtime);
-    plan.requires_prism_runtime |= prism_only || include_prism_runtime;
-    plan.include_prism_runtime |= include_prism_runtime;
     let summary = serde_json::to_string_pretty(&plan).map_err(|error| error.to_string())?;
-    if !existing || record_runtime_stage || plan_updated {
+    if !existing || plan_updated {
         write_state(&plan_file, summary.as_bytes())?;
     }
     if action.is_none() {
@@ -1270,6 +1459,9 @@ mod tests {
             requires_prism_runtime: true,
             include_prism_runtime: true,
             reuse_prism_from: None,
+            prism_mode: None,
+            skip_prism_crates: false,
+            no_wait: false,
         };
         assert!(should_run_runner_crates_stage(&original));
         write_state(
@@ -1288,6 +1480,29 @@ mod tests {
         reused.runner_version = "0.3.21".into();
         verify_original_prism_plan(scratch.path(), &reused)?;
         assert!(!should_run_runner_crates_stage(&reused));
+        Ok(())
+    }
+
+    #[test]
+    fn default_operation_name_and_prism_stage_mode_backward_compat() -> Result<()> {
+        let root = canonical_path(crate::command::test_workspace_root())?;
+        let generated = default_operation_name(&root)?;
+        assert!(generated.starts_with("release-v"));
+        assert!(is_valid_operation_name(&generated));
+        let legacy: ReleasePlan = serde_json::from_value(serde_json::json!({
+            "prism_base": "a".repeat(40),
+            "runner_base": "b".repeat(40),
+            "prism_version": "0.1.50",
+            "runner_version": "0.3.34",
+            "crates": [],
+            "requires_prism_runtime": true,
+            "include_prism_runtime": true,
+        }))
+        .map_err(|e| e.to_string())?;
+        assert_eq!(
+            effective_prism_mode(&legacy),
+            PrismStageMode::BuildAndPublish
+        );
         Ok(())
     }
 }

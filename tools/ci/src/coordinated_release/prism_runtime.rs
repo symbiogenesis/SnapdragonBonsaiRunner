@@ -1,18 +1,24 @@
 //! Automated Prism Foundation bundle build, lock generation and prerelease publication.
 
-use std::fs::{self, File};
+use std::fs;
+#[cfg(test)]
+use std::fs::File;
+#[cfg(test)]
 use std::io::{BufReader, Read as _};
 use std::path::Path;
 use std::thread;
 
+#[cfg(test)]
 use bonsai_native_hash::Hasher;
 use serde_json::Value;
 
+#[cfg(test)]
+use super::canonical_path;
 use super::github::{
     self, PRISM_REPOSITORY, RUNTIME_LOCK, VerifiedRuntimePin, Workflow, note, require_release_tag,
     verify_lock_bytes, verify_source_identity,
 };
-use super::{canonical_path, capture, is_valid_operation_name, read_optional, run, write_state};
+use super::{is_valid_operation_name, read_optional, run, write_state};
 use crate::Result;
 use crate::impact::workspace::{ScratchDir, is_lower_hex, read_bounded};
 
@@ -21,9 +27,8 @@ const RUNTIME_LOCK_STATE: &str = "runtime-lock.json";
 const PINS_PATH: &str = "tools/native-reference/pins.json";
 const MAX_LOCK_BYTES: u64 = 128 * 1024;
 const MAX_PINS_BYTES: u64 = 128 * 1024;
+#[cfg(test)]
 const MAX_ZIP_BYTES: u64 = 1024 * 1024 * 1024;
-#[cfg(feature = "github-api")]
-const MAX_SOURCE_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 
 pub(super) fn deterministic_operation_id(operation: &str, revision: &str) -> Result<String> {
     if !is_valid_operation_name(operation) || !is_lower_hex(revision, 40) {
@@ -52,101 +57,12 @@ fn foundation_bundle_workflow<'a>(
     })
 }
 
-#[cfg(feature = "github-api")]
+#[cfg(all(test, feature = "github-api"))]
 fn is_allowed_archive_redirect(url: &str) -> bool {
     url.starts_with("https://github.com/") || url.starts_with("https://codeload.github.com/")
 }
 
-#[cfg(feature = "github-api")]
-fn download_source_archive(revision: &str, destination: &Path) -> Result<()> {
-    use std::io::Write as _;
-    use std::time::Duration;
-
-    let initial_url = format!("https://github.com/{PRISM_REPOSITORY}/archive/{revision}.zip");
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(120)))
-        .https_only(true)
-        .max_redirects(0)
-        .max_response_header_size(64 * 1024);
-    #[cfg(windows)]
-    let config = config.tls_config(
-        ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::NativeTls)
-            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-            .build(),
-    );
-    let agent = ureq::Agent::new_with_config(config.build());
-
-    let mut current_url = initial_url;
-    let mut response = None;
-    for _ in 0..=3 {
-        let reply = agent
-            .get(&current_url)
-            .header("User-Agent", "bonsai-coordinated-release")
-            .call()
-            .map_err(|error| {
-                format!(
-                    "Failed to download Prism source archive: {}",
-                    super::super::sanitize_github_error(&error)
-                )
-            })?;
-        let status = reply.status().as_u16();
-        if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            let location = reply
-                .headers()
-                .get("location")
-                .and_then(|value| value.to_str().ok())
-                .ok_or("Prism source archive redirect lacked a Location header.")?;
-            if !is_allowed_archive_redirect(location) {
-                return Err("Prism source archive redirected outside GitHub.".into());
-            }
-            current_url = location.to_owned();
-            continue;
-        }
-        if status != 200 {
-            return Err(format!(
-                "Prism source archive download returned HTTP {status}."
-            ));
-        }
-        response = Some(reply);
-        break;
-    }
-    let mut response =
-        response.ok_or("Prism source archive exceeded the maximum redirect count.")?;
-    let mut reader = response
-        .body_mut()
-        .as_reader()
-        .take(MAX_SOURCE_ARCHIVE_BYTES + 1);
-    let mut file = File::create(destination).map_err(|error| error.to_string())?;
-    let mut buffer = vec![0_u8; 65_536];
-    let mut total = 0_u64;
-    loop {
-        let read = reader
-            .read(&mut buffer)
-            .map_err(|error| error.to_string())?;
-        if read == 0 {
-            break;
-        }
-        total = total
-            .checked_add(u64::try_from(read).map_err(|error| error.to_string())?)
-            .ok_or("Prism source archive size overflowed.")?;
-        if total > MAX_SOURCE_ARCHIVE_BYTES {
-            return Err("Prism source archive exceeded its 256 MiB bound.".into());
-        }
-        file.write_all(&buffer[..read])
-            .map_err(|error| error.to_string())?;
-    }
-    if total == 0 {
-        return Err("Downloaded Prism source archive is empty.".into());
-    }
-    file.sync_all().map_err(|error| error.to_string())
-}
-
-#[cfg(not(feature = "github-api"))]
-fn download_source_archive(_revision: &str, _destination: &Path) -> Result<()> {
-    Err("Prism source archive download requires the github-api build feature.".into())
-}
-
+#[cfg(test)]
 fn hash_file_bounded(path: &Path, max_bytes: u64) -> Result<(u64, String)> {
     let file = File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let size = file
@@ -182,6 +98,7 @@ fn hash_file_bounded(path: &Path, max_bytes: u64) -> Result<(u64, String)> {
     Ok((total, hex::encode(digest)))
 }
 
+#[cfg(test)]
 fn verify_file_digest(path: &Path, expected_bytes: u64, expected_sha256: &str) -> Result<()> {
     let (bytes, sha256) = hash_file_bounded(path, MAX_ZIP_BYTES)?;
     if bytes != expected_bytes || sha256 != expected_sha256 {
@@ -193,12 +110,14 @@ fn verify_file_digest(path: &Path, expected_bytes: u64, expected_sha256: &str) -
     Ok(())
 }
 
+#[cfg(test)]
 struct InferenceLockScratchPaths {
     source_archive: std::path::PathBuf,
     candidate_output: std::path::PathBuf,
     request_path: std::path::PathBuf,
 }
 
+#[cfg(test)]
 fn inference_lock_scratch_paths(scratch_root: &Path) -> Result<InferenceLockScratchPaths> {
     let scratch_dir = canonical_path(scratch_root.to_path_buf())?;
     Ok(InferenceLockScratchPaths {
@@ -208,6 +127,7 @@ fn inference_lock_scratch_paths(scratch_root: &Path) -> Result<InferenceLockScra
     })
 }
 
+#[cfg(test)]
 fn verify_inference_lock_report(stdout: &str) -> Result<()> {
     let report: Value = serde_json::from_str(stdout.trim())
         .map_err(|error| format!("Malformed inference-lock report: {error}"))?;
@@ -223,230 +143,52 @@ fn verify_inference_lock_report(stdout: &str) -> Result<()> {
     Ok(())
 }
 
-fn generate_runtime_lock(
-    runner_root: &Path,
-    state: &Path,
-    receipt_path: &Path,
-    archive_path: &Path,
+fn fetch_and_verify_published_lock(
+    prism_root: &Path,
     revision: &str,
     version: &str,
-    run_id: u64,
-    run_attempt: u64,
+    state: &Path,
+    allow_final_release: bool,
 ) -> Result<VerifiedRuntimePin> {
     let lock_state_path = state.join(RUNTIME_LOCK_STATE);
     if let Some(existing) = read_optional(&lock_state_path)? {
         return verify_lock_bytes(existing.as_bytes(), version, revision);
     }
-    let scratch = ScratchDir::new("Bonsai-InferenceLock")?;
-    let InferenceLockScratchPaths {
-        source_archive,
-        candidate_output,
-        request_path,
-    } = inference_lock_scratch_paths(scratch.path())?;
-    note(&format!(
-        "Downloading Prism source archive for {revision}..."
-    ))?;
-    download_source_archive(revision, &source_archive)?;
-
-    let request = serde_json::json!({
-        "receiptPath": canonical_path(receipt_path.to_path_buf())?,
-        "archivePath": canonical_path(archive_path.to_path_buf())?,
-        "sourceArchivePath": source_archive,
-        "sourceRevision": revision,
-        "version": version,
-        "runId": run_id.to_string(),
-        "runAttempt": run_attempt,
-        "outputPath": candidate_output,
-    });
-    fs::write(
-        &request_path,
-        serde_json::to_vec(&request).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-
-    let request_str = request_path
-        .to_str()
-        .ok_or("Inference lock request path must be UTF-8.")?;
-    let stdout = capture(
-        runner_root,
-        "cargo",
-        &[
-            "run",
-            "--quiet",
-            "--locked",
-            "--package",
-            "bonsai-tools",
-            "--bin",
-            "bonsai-tools",
-            "--",
-            "inference-lock",
-            "--request",
-            request_str,
-        ],
-    )?;
-    verify_inference_lock_report(&stdout)?;
-    let candidate_bytes = read_bounded(
-        &candidate_output,
-        MAX_LOCK_BYTES,
-        "Candidate Prism runtime lock is oversized.",
-    )?;
-    let verified = verify_lock_bytes(&candidate_bytes, version, revision)?;
-    write_state(&lock_state_path, &candidate_bytes)?;
-    Ok(verified)
-}
-
-fn find_prism_release(prism_root: &Path, tag: &str) -> Result<Option<Value>> {
-    let endpoint = format!("repos/{PRISM_REPOSITORY}/releases?per_page=100");
-    let selector = format!(r#".[] | select(.tag_name == "{tag}") | .id"#);
-    let output = capture(
-        prism_root,
-        "gh",
-        &[
-            "api",
-            "--hostname",
-            "github.com",
-            &endpoint,
-            "--paginate",
-            "--jq",
-            &selector,
-        ],
-    )?;
-    let mut ids = output
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty());
-    let Some(id) = ids.next() else {
-        return Ok(None);
-    };
-    let id: u64 = id.parse().map_err(|_| "Invalid Prism release ID.")?;
-    if id == 0 || ids.next().is_some() {
-        return Err("Invalid or duplicate Prism release ID.".into());
-    }
-    let release: Value = github::api(prism_root, PRISM_REPOSITORY, &format!("releases/{id}"))?;
-    Ok(Some(release))
-}
-
-fn ensure_prism_prerelease(
-    prism_root: &Path,
-    revision: &str,
-    version: &str,
-    zip_path: &Path,
-    receipt_path: &Path,
-    pin: &VerifiedRuntimePin,
-) -> Result<()> {
     let tag = format!("v{version}");
     require_release_tag(prism_root, PRISM_REPOSITORY, &tag, revision)?;
-    let receipt_name = format!("prism-inference-{version}-{TARGET}.receipt.json");
-    let (receipt_bytes, receipt_sha256) = hash_file_bounded(receipt_path, MAX_LOCK_BYTES)?;
-
-    if let Some(release) = find_prism_release(prism_root, &tag)? {
-        if release["tag_name"] != tag || release["prerelease"] != true {
-            return Err(format!(
-                "Existing Prism release {tag} has unexpected metadata."
-            ));
-        }
-        let assets = release["assets"]
-            .as_array()
-            .ok_or("Prism release response is missing assets.")?;
-        for (name, local_path, expected_bytes, expected_sha256) in [
-            (
-                pin.asset_filename.as_str(),
-                zip_path,
-                pin.asset_bytes,
-                pin.asset_sha256.as_str(),
-            ),
-            (
-                receipt_name.as_str(),
-                receipt_path,
-                receipt_bytes,
-                receipt_sha256.as_str(),
-            ),
-        ] {
-            let matching: Vec<_> = assets
-                .iter()
-                .filter(|asset| asset["name"].as_str() == Some(name))
-                .collect();
-            if matching.len() > 1 {
-                return Err(format!("Duplicate Prism release asset {name}."));
-            }
-            if let Some(asset) = matching.first() {
-                if asset["state"] != "uploaded"
-                    || asset["size"].as_u64() != Some(expected_bytes)
-                    || asset["digest"].as_str() != Some(&format!("sha256:{expected_sha256}"))
-                {
-                    return Err(format!(
-                        "Existing Prism release asset {name} differs from the verified bundle."
-                    ));
-                }
-            } else {
-                let path_str = local_path
-                    .to_str()
-                    .ok_or("Prism release asset path must be UTF-8.")?;
-                run(
-                    prism_root,
-                    "gh",
-                    &[
-                        "release",
-                        "upload",
-                        &tag,
-                        path_str,
-                        "--repo",
-                        PRISM_REPOSITORY,
-                    ],
-                )?;
-            }
-        }
-        if release["draft"] == true {
-            run(
-                prism_root,
-                "gh",
-                &[
-                    "release",
-                    "edit",
-                    &tag,
-                    "--repo",
-                    PRISM_REPOSITORY,
-                    "--draft=false",
-                    "--prerelease",
-                ],
-            )?;
-        }
-    } else {
-        let zip_str = zip_path
-            .to_str()
-            .ok_or("Prism bundle ZIP path must be UTF-8.")?;
-        let receipt_str = receipt_path
-            .to_str()
-            .ok_or("Prism bundle receipt path must be UTF-8.")?;
-        let notes = format!("Prism inference runtime {tag} built from {revision}.");
-        run(
-            prism_root,
-            "gh",
-            &[
-                "release",
-                "create",
-                &tag,
-                zip_str,
-                receipt_str,
-                "--repo",
-                PRISM_REPOSITORY,
-                "--target",
-                revision,
-                "--title",
-                &tag,
-                "--notes",
-                &notes,
-                "--prerelease",
-            ],
-        )?;
+    let release: Value = github::api(
+        prism_root,
+        PRISM_REPOSITORY,
+        &format!("releases/tags/{tag}"),
+    )?;
+    if release["tag_name"] != tag || release["draft"] != false {
+        return Err(format!(
+            "Published Prism release {tag} is invalid or still a draft."
+        ));
     }
-
-    // Re-download the published bundle .zip from the release and verify its SHA-256 against the receipt.
-    let verify_scratch = ScratchDir::new("Bonsai-PrismVerifyZip")?;
-    let verify_dir = verify_scratch
+    if !allow_final_release && release["prerelease"] != true {
+        return Err(format!(
+            "Prism release {tag} is unexpectedly non-prerelease."
+        ));
+    }
+    let stem = format!("prism-inference-{version}-{TARGET}");
+    let lock_filename = format!("{stem}.lock.json");
+    let zip_filename = format!("{stem}.zip");
+    let assets = release["assets"]
+        .as_array()
+        .ok_or("Prism release asset list is missing.")?;
+    let has_zip = assets.iter().any(|asset| asset["name"] == zip_filename);
+    let has_lock = assets.iter().any(|asset| asset["name"] == lock_filename);
+    if !has_zip || !has_lock {
+        return Err(format!(
+            "Prism release {tag} is missing {zip_filename} or {lock_filename}."
+        ));
+    }
+    let download_scratch = ScratchDir::new("Bonsai-PrismLock")?;
+    let download_dir = download_scratch
         .path()
         .to_str()
-        .ok_or("Verification directory must be UTF-8.")?;
+        .ok_or("Lock download directory must be UTF-8.")?;
     run(
         prism_root,
         "gh",
@@ -457,31 +199,62 @@ fn ensure_prism_prerelease(
             "--repo",
             PRISM_REPOSITORY,
             "--pattern",
-            &pin.asset_filename,
+            &lock_filename,
             "--dir",
-            verify_dir,
+            download_dir,
         ],
     )?;
-    let downloaded_zip = verify_scratch.path().join(&pin.asset_filename);
-    verify_file_digest(&downloaded_zip, pin.asset_bytes, &pin.asset_sha256)?;
-    note(&format!(
-        "Published and verified Prism runtime {tag} ({} bytes, sha256 {}).",
-        pin.asset_bytes, pin.asset_sha256
-    ))
+    let lock_path = download_scratch.path().join(&lock_filename);
+    let lock_bytes = read_bounded(
+        &lock_path,
+        MAX_LOCK_BYTES,
+        "Downloaded Prism runtime lock is oversized.",
+    )?;
+    let verified = verify_lock_bytes(&lock_bytes, version, revision)?;
+    if verified.asset_filename != zip_filename {
+        return Err(format!(
+            "Prism lock asset filename {} differs from expected {zip_filename}.",
+            verified.asset_filename
+        ));
+    }
+    write_state(&lock_state_path, &lock_bytes)?;
+    Ok(verified)
+}
+
+pub(super) fn try_reuse_published_lock(
+    prism_root: &Path,
+    revision: &str,
+    version: &str,
+    state: &Path,
+) -> Result<bool> {
+    if verify_source_identity(revision, version).is_err() {
+        return Ok(false);
+    }
+    let lock_state_path = state.join(RUNTIME_LOCK_STATE);
+    if let Some(existing) = read_optional(&lock_state_path)?
+        && verify_lock_bytes(existing.as_bytes(), version, revision).is_ok()
+    {
+        return Ok(true);
+    }
+    Ok(fetch_and_verify_published_lock(prism_root, revision, version, state, true).is_ok())
 }
 
 pub(super) fn publish_and_stage(
     prism_root: &Path,
-    runner_root: &Path,
+    _runner_root: &Path,
     revision: &str,
     version: &str,
     operation: &str,
     state: &Path,
+    skip_prism_crates: bool,
 ) -> Result<()> {
     verify_source_identity(revision, version)?;
-    let bundle_run = thread::scope(|scope| {
-        let crates_handle =
-            scope.spawn(|| github::publish_prism(prism_root, revision, version, state));
+    let _bundle_run = thread::scope(|scope| {
+        let crates_handle = if skip_prism_crates {
+            None
+        } else {
+            Some(scope.spawn(|| github::publish_prism(prism_root, revision, version, state)))
+        };
         let bundle_result = (|| -> Result<super::super::release_prerequisites::Run> {
             let workflow = foundation_bundle_workflow(prism_root, revision, operation, state)?;
             let run = if let Some(run) = workflow.prior_run()? {
@@ -494,65 +267,25 @@ pub(super) fn publish_and_stage(
                     &format!("inputs[expected_revision]={revision}"),
                     "--raw-field",
                     &format!("inputs[operation_id]={operation_id}"),
+                    "--raw-field",
+                    "inputs[publish_release]=true",
                 ])?
             };
             workflow.wait(run)
         })();
-        crates_handle
-            .join()
-            .map_err(|_| "Prism crate publication thread failed unexpectedly.")??;
+        if let Some(handle) = crates_handle {
+            handle
+                .join()
+                .map_err(|_| "Prism crate publication thread failed unexpectedly.")??;
+        }
         bundle_result
     })?;
 
-    let artifact_name = format!("prism-inference-{version}-{TARGET}");
-    let download_scratch = ScratchDir::new("Bonsai-PrismArtifact")?;
-    let download_dir = download_scratch
-        .path()
-        .to_str()
-        .ok_or("Artifact download directory must be UTF-8.")?;
-    run(
-        prism_root,
-        "gh",
-        &[
-            "run",
-            "download",
-            &bundle_run.id.to_string(),
-            "--repo",
-            PRISM_REPOSITORY,
-            "--name",
-            &artifact_name,
-            "--dir",
-            download_dir,
-        ],
-    )?;
-    let zip_path = download_scratch.path().join(format!("{artifact_name}.zip"));
-    let receipt_path = download_scratch
-        .path()
-        .join(format!("{artifact_name}.receipt.json"));
-    if !zip_path.is_file() || !receipt_path.is_file() {
-        return Err(format!(
-            "Foundation bundle artifact {artifact_name} is missing its .zip or .receipt.json."
-        ));
-    }
-
-    let pin = generate_runtime_lock(
-        runner_root,
-        state,
-        &receipt_path,
-        &zip_path,
-        revision,
-        version,
-        bundle_run.id,
-        bundle_run.run_attempt,
-    )?;
-    ensure_prism_prerelease(
-        prism_root,
-        revision,
-        version,
-        &zip_path,
-        &receipt_path,
-        &pin,
-    )
+    let pin = fetch_and_verify_published_lock(prism_root, revision, version, state, false)?;
+    note(&format!(
+        "Published and verified Prism runtime v{version} from {revision} ({} bytes, sha256 {}).",
+        pin.asset_bytes, pin.asset_sha256
+    ))
 }
 
 pub(super) fn verify_staged_runtime_lock(
