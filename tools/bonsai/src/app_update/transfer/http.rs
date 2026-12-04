@@ -484,22 +484,34 @@ pub(in super::super) fn metadata_with_policy(
     asset: Option<&Asset>,
     policy: MetadataPolicy,
 ) -> crate::Result<Vec<u8>> {
-    let slot = slot(url)?;
     let root = super::super::cache_root()?.join("http");
     external(&root)?;
     fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     external(&root)?;
+    metadata_with_policy_in(&root, url, asset, policy, |headers, timeout| {
+        crate::https_transfer::metadata(url, headers, timeout, MAX_METADATA)
+    })
+}
+
+fn metadata_with_policy_in(
+    root: &Path,
+    url: &str,
+    asset: Option<&Asset>,
+    policy: MetadataPolicy,
+    mut fetch: impl FnMut(&[(String, String)], Duration) -> TransportResult<Response>,
+) -> crate::Result<Vec<u8>> {
+    let slot = slot(url)?;
 
     let cached = {
-        let _lock = acquire_cache_lock(&root)?;
+        let _lock = acquire_cache_lock(root)?;
         // User-writable cache is only an efficiency hint for read-only discovery.
         // Every mutating gate requires new unconditional HTTPS publication bytes.
-        let cached = discovery_cache(&root, slot, url, policy.conditional, asset);
+        let cached = discovery_cache(root, slot, url, policy.conditional, asset);
         if let (Some(_), Some((_, body))) = (asset, &cached) {
             // The freshly revalidated catalog authenticates these immutable bytes.
             return Ok(body.clone());
         }
-        let cooldown = load_cooldown(&root);
+        let cooldown = load_cooldown(root);
         if cooldown_blocked(&cooldown, now(), policy.bypass_offline_cooldown) {
             return Err(cooldown_error(&cooldown));
         }
@@ -508,17 +520,15 @@ pub(in super::super) fn metadata_with_policy(
 
     let headers = request_headers(cached.as_ref().map(|(entry, _)| entry));
     let result = if policy.retry_transient && !policy.conditional {
-        fetch_metadata_resilient(&root, |timeout| {
-            crate::https_transfer::metadata(url, &headers, timeout, MAX_METADATA)
-        })?
+        fetch_metadata_resilient(root, |timeout| fetch(&headers, timeout))?
     } else {
-        crate::https_transfer::metadata(url, &headers, Duration::from_secs(10), MAX_METADATA)
+        fetch(&headers, Duration::from_secs(10))
     };
     let response = match result {
         Ok(response) => response,
         Err(error) => {
             if crate::startup_cancel::checkpoint().is_ok() {
-                record_failure_best_effort(&root, &BTreeMap::new(), error.is_offline());
+                record_failure_best_effort(root, &BTreeMap::new(), error.is_offline());
             }
             return Err(error.into());
         }
@@ -526,19 +536,23 @@ pub(in super::super) fn metadata_with_policy(
     let body = match response_body(&response, cached.as_ref()) {
         Ok(body) => body,
         Err(error) => {
-            record_failure_best_effort(&root, &response.headers, false);
+            record_failure_best_effort(root, &response.headers, false);
             return Err(error);
         }
     };
 
-    let _lock = acquire_cache_lock(&root)?;
-    let latest_cooldown = load_cooldown(&root);
+    let _lock = acquire_cache_lock(root)?;
+    let latest_cooldown = load_cooldown(root);
     if response.status == 304 {
-        clear_cooldown_after_success(&root, &latest_cooldown)?;
+        clear_cooldown_after_success(root, &latest_cooldown)?;
         return Ok(body);
     }
-    store_response(&root, slot, url, &response, &body, asset)?;
-    clear_cooldown_after_success(&root, &latest_cooldown)?;
+    if let Err(error) = store_response(root, slot, url, &response, &body, asset) {
+        let cooldown = cooldown_after_failure(&response.headers, &latest_cooldown, now(), false);
+        let _ = store_cooldown(root, &cooldown);
+        return Err(error);
+    }
+    clear_cooldown_after_success(root, &latest_cooldown)?;
     Ok(body)
 }
 
@@ -1082,5 +1096,87 @@ mod tests {
         assert!(recorded.offline);
 
         crate::fs_guard::remove_dir_all_with_retry(&root).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn metadata_digest_mismatch_persists_cooldown_and_preserves_prior_cache() -> crate::Result<()> {
+        let root = crate::bounded_input::ScratchDir::new("update-metadata-mismatch-cooldown")?;
+        let url = format!(
+            "https://github.com/{}/releases/download/v0.1.0/release-manifest.json",
+            super::super::super::REPOSITORY
+        );
+        let previous = b"old manifest";
+        let current = b"new manifest";
+        let previous_asset = Asset {
+            name: "release-manifest.json".into(),
+            bytes: u64::try_from(previous.len()).map_err(|error| error.to_string())?,
+            sha256: crate::identity::sha256(previous),
+            url: url.clone(),
+        };
+        let current_asset = Asset {
+            sha256: crate::identity::sha256(current),
+            ..previous_asset.clone()
+        };
+        let initial_response = Response {
+            status: 200,
+            headers: BTreeMap::from([("etag".into(), "\"old\"".into())]),
+            body: Vec::new(),
+        };
+        store_response(
+            &root,
+            "manifest",
+            &url,
+            &initial_response,
+            previous,
+            Some(&previous_asset),
+        )?;
+
+        let policy = MetadataPolicy {
+            conditional: true,
+            bypass_offline_cooldown: true,
+            retry_transient: false,
+        };
+        let error = metadata_with_policy_in(&root, &url, Some(&current_asset), policy, |_, _| {
+            Ok(Response {
+                status: 200,
+                headers: BTreeMap::from([
+                    ("etag".into(), "\"bad\"".into()),
+                    ("retry-after".into(), "7200".into()),
+                ]),
+                body: b"bad manifest".to_vec(),
+            })
+        })
+        .err()
+        .ok_or("Expected asset digest mismatch error.")?;
+        assert_eq!(
+            error,
+            "Release metadata differs from GitHub's published asset digest."
+        );
+
+        let (preserved, body) =
+            discovery_cache(&root, "manifest", &url, true, Some(&previous_asset))
+                .ok_or("The previously verified cache entry was lost.")?;
+        assert_eq!(body, previous);
+        assert_eq!(preserved.etag.as_deref(), Some("\"old\""));
+
+        let cooldown = load_cooldown(&root);
+        assert_eq!(cooldown.failures, 1);
+        assert!(!cooldown.offline);
+        assert!(cooldown_blocked(&cooldown, now(), true));
+
+        let mut called_after_cooldown = false;
+        let blocked = metadata_with_policy_in(&root, &url, Some(&current_asset), policy, |_, _| {
+            called_after_cooldown = true;
+            Ok(Response {
+                status: 200,
+                headers: BTreeMap::new(),
+                body: current.to_vec(),
+            })
+        })
+        .err()
+        .ok_or("Expected active cooldown after digest mismatch.")?;
+        assert!(blocked.starts_with("GitHub update requests are paused"));
+        assert!(!called_after_cooldown);
+        Ok(())
     }
 }

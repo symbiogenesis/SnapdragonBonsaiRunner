@@ -403,8 +403,9 @@ fn residual_projection_preferences(
             let max_layer = RESIDUAL_LAYER_COUNT - 1;
             let custom_band_id = ui.make_persistent_id("residual-layer-band-custom");
             let custom_active = ui
-                .data(|d| d.get_temp::<bool>(custom_band_id))
-                .unwrap_or(false);
+                .data(|d| d.get_temp::<Option<(Option<u8>, Option<u8>)>>(custom_band_id))
+                .flatten()
+                == Some((state.layer_min, state.layer_max));
             let mut preset = if custom_active {
                 LayerBandPreset::Custom
             } else {
@@ -440,24 +441,35 @@ fn residual_projection_preferences(
                     LayerBandPreset::All => {
                         state.layer_min = None;
                         state.layer_max = None;
-                        ui.data_mut(|d| d.insert_temp(custom_band_id, false));
+                        ui.data_mut(|d| {
+                            d.insert_temp::<Option<(Option<u8>, Option<u8>)>>(custom_band_id, None);
+                        });
                     }
                     LayerBandPreset::Surgical => {
                         state.layer_min = Some(SURGICAL_LAYER_MIN);
                         state.layer_max = Some(SURGICAL_LAYER_MAX);
-                        ui.data_mut(|d| d.insert_temp(custom_band_id, false));
+                        ui.data_mut(|d| {
+                            d.insert_temp::<Option<(Option<u8>, Option<u8>)>>(custom_band_id, None);
+                        });
                     }
                     LayerBandPreset::LatePeak => {
                         state.layer_min = Some(LATE_PEAK_LAYER_MIN);
                         state.layer_max = Some(LATE_PEAK_LAYER_MAX);
-                        ui.data_mut(|d| d.insert_temp(custom_band_id, false));
+                        ui.data_mut(|d| {
+                            d.insert_temp::<Option<(Option<u8>, Option<u8>)>>(custom_band_id, None);
+                        });
                     }
                     LayerBandPreset::Custom => {
                         let lo = state.layer_min.unwrap_or(0).min(max_layer);
                         let hi = state.layer_max.unwrap_or(max_layer).min(max_layer).max(lo);
                         state.layer_min = Some(lo);
                         state.layer_max = Some(hi);
-                        ui.data_mut(|d| d.insert_temp(custom_band_id, true));
+                        ui.data_mut(|d| {
+                            d.insert_temp::<Option<(Option<u8>, Option<u8>)>>(
+                                custom_band_id,
+                                Some((state.layer_min, state.layer_max)),
+                            );
+                        });
                     }
                 }
                 inner_changed = true;
@@ -477,6 +489,12 @@ fn residual_projection_preferences(
                     }
                     state.layer_min = Some(lo);
                     state.layer_max = Some(hi);
+                    ui.data_mut(|d| {
+                        d.insert_temp::<Option<(Option<u8>, Option<u8>)>>(
+                            custom_band_id,
+                            Some((state.layer_min, state.layer_max)),
+                        );
+                    });
                     inner_changed = true;
                 } else if hi_changed {
                     if hi < lo {
@@ -484,6 +502,12 @@ fn residual_projection_preferences(
                     }
                     state.layer_min = Some(lo);
                     state.layer_max = Some(hi);
+                    ui.data_mut(|d| {
+                        d.insert_temp::<Option<(Option<u8>, Option<u8>)>>(
+                            custom_band_id,
+                            Some((state.layer_min, state.layer_max)),
+                        );
+                    });
                     inner_changed = true;
                 }
             }
@@ -543,20 +567,24 @@ fn residual_projection_preferences(
         state.threshold = Some(normalized);
         changed = true;
     }
-    if is_v2 {
-        ui.label(
-            RichText::new(
-                "Global threshold disabled for v2 SB2STR02 bundles (uses per-layer embedded thresholds).",
-            )
-            .small()
-            .weak(),
-        );
-    } else if !threshold_supported {
-        ui.label(
-            RichText::new("Half-space threshold requires Prism v0.1.49+")
+    if available {
+        if is_v2 {
+            ui.label(
+                RichText::new(
+                    "Global threshold disabled for v2 SB2STR02 bundles (uses per-layer embedded thresholds).",
+                )
                 .small()
                 .weak(),
-        );
+            );
+        } else if !threshold_supported {
+            ui.label(
+                RichText::new(
+                    "Half-space threshold requires Prism v0.1.49+ on non-Vulkan placement.",
+                )
+                .small()
+                .weak(),
+            );
+        }
     }
 
     let tenths = state.readiness.default_scale_tenths;
@@ -748,4 +776,120 @@ fn cognitive_preferences(
         );
     }
     before != *cognitive
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::ResidualProjectionReadiness;
+    use crate::window::ResidualProjectionState;
+    use egui_kittest::{Harness, kittest::Queryable as _};
+
+    #[test]
+    fn residual_threshold_hint_is_gated_on_availability_and_mentions_non_vulkan() {
+        let mut harness = Harness::builder().with_size([520.0, 520.0]).build_ui_state(
+            |ui, state: &mut ResidualProjectionState| {
+                let _ = residual_projection_preferences(ui, state, true);
+            },
+            ResidualProjectionState::default(),
+        );
+        harness.run();
+        assert!(
+            harness
+                .query_by_label_contains("Half-space threshold")
+                .is_none()
+        );
+        assert!(harness.query_by_label_contains("SB2STR02").is_none());
+
+        harness.state_mut().readiness = ResidualProjectionReadiness {
+            available: true,
+            is_v2: false,
+            threshold_supported: false,
+            ..ResidualProjectionReadiness::default()
+        };
+        harness.run();
+        assert!(
+            harness
+                .query_by_label_contains(
+                    "Half-space threshold requires Prism v0.1.49+ on non-Vulkan placement."
+                )
+                .is_some()
+        );
+
+        harness.state_mut().readiness.is_v2 = true;
+        harness.run();
+        assert!(
+            harness
+                .query_by_label_contains(
+                    "Global threshold disabled for v2 SB2STR02 bundles (uses per-layer embedded thresholds)."
+                )
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn residual_custom_band_preset_tracks_exact_bounds_across_conversation_switches() {
+        use egui_kittest::kittest::NodeT as _;
+
+        let state = ResidualProjectionState {
+            readiness: ResidualProjectionReadiness {
+                available: true,
+                ..ResidualProjectionReadiness::default()
+            },
+            enabled: true,
+            ..ResidualProjectionState::default()
+        };
+        let mut harness = Harness::builder().with_size([520.0, 520.0]).build_ui_state(
+            |ui, state: &mut ResidualProjectionState| {
+                let _ = residual_projection_preferences(ui, state, true);
+            },
+            state,
+        );
+        harness.run();
+
+        let combo = harness.get_by_role_and_label(egui::Role::ComboBox, "Layer band");
+        assert_eq!(
+            combo.accesskit_node().value().as_deref(),
+            Some("All layers (0–63)")
+        );
+
+        // Select Custom from the Layer band combo box.
+        combo.click();
+        harness.run();
+        harness.get_by_label("Custom").click();
+        harness.run();
+        assert_eq!(harness.state().layer_min, Some(0));
+        assert_eq!(harness.state().layer_max, Some(63));
+        assert!(
+            harness
+                .query_by_role_and_label(egui::Role::Slider, "Min layer")
+                .is_some()
+        );
+        assert_eq!(
+            harness
+                .get_by_role_and_label(egui::Role::ComboBox, "Layer band")
+                .accesskit_node()
+                .value()
+                .as_deref(),
+            Some("Custom")
+        );
+
+        // Switching to a conversation with All layers (None, None) must not stay on Custom.
+        harness.state_mut().layer_min = None;
+        harness.state_mut().layer_max = None;
+        harness.run();
+        assert_eq!(
+            harness
+                .get_by_role_and_label(egui::Role::ComboBox, "Layer band")
+                .accesskit_node()
+                .value()
+                .as_deref(),
+            Some("All layers (0–63)")
+        );
+        assert!(
+            harness
+                .query_by_role_and_label(egui::Role::Slider, "Min layer")
+                .is_none()
+        );
+    }
 }

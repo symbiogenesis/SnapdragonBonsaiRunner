@@ -1761,13 +1761,18 @@ fn residual_projection_status(output: &[u8]) -> Result<Option<ResidualProjection
                     return Err(ERR);
                 }
             }
+            let is_v2 = is_v2.unwrap_or(false);
+            let threshold_supported = threshold_supported.unwrap_or(false);
+            if is_v2 && threshold_supported {
+                return Err(ERR);
+            }
             Ok(ResidualProjectionReadiness {
                 available: true,
-                is_v2: is_v2.unwrap_or(false),
+                is_v2,
                 default_enabled,
                 default_scale_tenths: tenths,
                 default_norm_preserving,
-                threshold_supported: threshold_supported.unwrap_or(false),
+                threshold_supported,
                 sha256_prefix,
             })
         },
@@ -4695,6 +4700,7 @@ mod tests {
             "available, default off, default scale 1.0, norm preserving yes",
             "available, default off, default scale 1.0, norm preserving on, format v3",
             "available, default off, default scale 1.0, norm preserving on, format v1, format v2",
+            "available, default off, default scale 1.0, norm preserving on, format v2, threshold on",
             "available, default off, default scale 1.0, norm preserving on, bogus 1",
             "available, default off, default scale 1.0, norm preserving on, sha256 short",
             "unavailable ",

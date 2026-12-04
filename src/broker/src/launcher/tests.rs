@@ -293,7 +293,7 @@ fn daisyrose_lora_cli_gate_and_native_arguments_wire_sections_and_flags() -> Res
     let daisy_sha = "e".repeat(64);
     let daisy_flag = daisy_path.to_string_lossy().into_owned();
 
-    // Promoted v0.1.34 release pin admits --daisyrose-lora for native Swift launches.
+    // Promoted v0.1.34 release pin admits --daisyrose-lora for native Bonsai launches.
     let admitted_daisy = LaunchConfig::parse(args_with(&[
         "--profile",
         "native-chat",
@@ -798,23 +798,26 @@ fn daisyrose_tight_ram_sheds_promoted_but_rejects_explicit() -> Result<(), Launc
 fn snapdragon_x1_host_defaults_native_row_workers_to_eight() -> Result<(), LaunchError> {
     use bonsai_cpu_policy::hardware::SnapdragonFamily;
 
-    let mut swift = arguments();
-    swift.extend(["--profile", "native-chat"].map(OsString::from));
+    let mut native_args = arguments();
+    native_args.extend(["--profile", "native-chat"].map(OsString::from));
     assert_eq!(
-        LaunchConfig::parse_for_family(swift.clone(), Some(SnapdragonFamily::XElite))?
+        LaunchConfig::parse_for_family(native_args.clone(), Some(SnapdragonFamily::XElite))?
             .native_row_workers,
         8
     );
     assert_eq!(
-        LaunchConfig::parse_for_family(swift.clone(), Some(SnapdragonFamily::X2EliteExtreme))?
-            .native_row_workers,
+        LaunchConfig::parse_for_family(
+            native_args.clone(),
+            Some(SnapdragonFamily::X2EliteExtreme)
+        )?
+        .native_row_workers,
         8
     );
     assert_eq!(
-        LaunchConfig::parse_for_family(swift.clone(), None)?.native_row_workers,
+        LaunchConfig::parse_for_family(native_args.clone(), None)?.native_row_workers,
         4
     );
-    let mut explicit = swift.clone();
+    let mut explicit = native_args.clone();
     explicit.extend(["--native-row-workers", "12"].map(OsString::from));
     assert_eq!(
         LaunchConfig::parse_for_family(explicit, Some(SnapdragonFamily::XElite))?
@@ -1479,12 +1482,12 @@ fn model_readiness_requires_one_data_array_and_denied_unauthenticated_probe() {
 
 #[test]
 fn no_mmproj_and_mmproj_guard_enforce_native_fallback_and_integrity() -> Result<(), LaunchError> {
-    let mut swift = arguments();
-    swift.extend(["--profile", "native-chat"].map(OsString::from));
-    let native = LaunchConfig::parse(swift.clone())?;
+    let mut native_args = arguments();
+    native_args.extend(["--profile", "native-chat"].map(OsString::from));
+    let native = LaunchConfig::parse(native_args.clone())?;
     assert!(native.runtime_supports_vision());
 
-    let mut opt_out = swift;
+    let mut opt_out = native_args;
     opt_out.push("--no-mmproj".into());
     let parsed_opt_out = LaunchConfig::parse(opt_out.clone())?;
     assert!(parsed_opt_out.no_mmproj);

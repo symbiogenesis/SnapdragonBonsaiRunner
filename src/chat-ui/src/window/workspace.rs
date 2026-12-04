@@ -173,7 +173,9 @@ impl State {
         } else {
             (None, None)
         };
-        let threshold = if self.residual_projection.readiness.threshold_supported {
+        let threshold = if self.residual_projection.readiness.threshold_supported
+            && !self.residual_projection.readiness.is_v2
+        {
             self.residual_projection
                 .threshold
                 .filter(|&t| client::valid_residual_projection_threshold(t))
@@ -692,5 +694,30 @@ impl State {
         self.next_conversation = self.next_conversation.max(id.saturating_add(1));
         self.switch_conversation(id);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn effective_residual_projection_suppresses_threshold_when_v2() {
+        let (commands, _incoming) = mpsc::channel();
+        let (_events, incoming_events) = client::event_channel();
+        let mut state = State::create(commands, incoming_events, None, None);
+        state.residual_projection.enabled = true;
+        state.residual_projection.threshold = Some(0.25);
+        state.residual_projection.readiness = client::ResidualProjectionReadiness {
+            available: true,
+            is_v2: false,
+            threshold_supported: true,
+            ..client::ResidualProjectionReadiness::default()
+        };
+        assert_eq!(state.effective_residual_projection().threshold, Some(0.25));
+
+        state.residual_projection.readiness.is_v2 = true;
+        assert_eq!(state.effective_residual_projection().threshold, None);
     }
 }
