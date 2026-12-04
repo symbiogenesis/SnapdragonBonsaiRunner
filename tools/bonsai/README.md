@@ -874,10 +874,16 @@ receipts in the selection. Model/adapters, credentials,
 conversations and executable payloads are excluded; the caller still reviews file
 contents, because filename checks cannot establish that arbitrary text is public.
 
-Use `Get-Item -LiteralPath` and `Get-FileHash -Algorithm SHA256 -LiteralPath`
-on each reviewed file to record its length and lowercase digest. Use one exact
-directory spelling across the selection, including shared parent directories.
-The command verifies the copied payload and inventory before writing
+Use `select` to generate seal-ready file records from a reviewed consumer's
+explicit relative `paths`. Supply `sourceDirectory`,
+`credentialFreeSelectionReviewed: true` and the same `identities` used for seal.
+The command reads only those files under Windows file and ancestor guards and
+returns their lengths and lowercase SHA-256 digests without writing an archive.
+Copy the returned `files` into the `seal` request. Seal rechecks those byte pins
+before writing, so a changed file requires a fresh review and selection. Use one
+exact spelling for each shared parent directory.
+
+Seal verifies the copied payload and inventory before writing
 `evidence-manifest.json`. It bounds each file to 64 MiB, the selection to
 4096 files / 256 MiB and the manifest to 1 MiB. Existing destinations, path
 aliases, redirects, Git storage and overlapping source/destination trees reject.
@@ -887,6 +893,7 @@ backup. Preserve the returned
 An archive with a self-supplied replacement digest is not authenticated evidence.
 
 ```powershell
+bonsai-tools evidence-archive --request C:\Evidence\reviewed-select-request.json
 bonsai-tools evidence-archive --request C:\Evidence\reviewed-seal-request.json
 bonsai-tools evidence-archive --json '{"operation":"verify","directory":"C:/Evidence/retained","manifestSha256":"SEPARATELY_RETAINED_64_HEX_DIGEST"}'
 bonsai-tools evidence-archive --json '{"operation":"restore","directory":"C:/Evidence/retained","manifestSha256":"SEPARATELY_RETAINED_64_HEX_DIGEST","outputDirectory":"C:/Evidence/retrieved"}'
@@ -901,12 +908,13 @@ Actions-temporary copy alone does not establish durable retention.
 
 The model-free packaged CLI rehearsal uses
 `cargo test --locked -p bonsai-tools --test integration cli::evidence_archive_roundtrips_through_packaged_cli -- --exact`.
-It seals a synthetic rejected runtime-promotion packet and moves the source
-capture before restore. The packaged scorer reproduces the original verdict
-and input identities from the retrieved files using the independent manifest
-digest. Removing the original manifest's UTF-8 BOM changes its digest and
-causes a pinned score to reject. A same-length report mutation in the retrieved
-copy is rejected by both the scorer and a second restore.
+It selects a synthetic rejected runtime-promotion packet and checks that seal
+rejects a changed report before creating an archive. It then seals the original
+packet and moves the source capture before restore. The packaged scorer
+reproduces the original verdict and input identities from the retrieved files
+using the independent manifest digest. Removing the original manifest's UTF-8
+BOM changes its digest and causes a pinned score to reject. A same-length report
+mutation in the retrieved copy is rejected by both the scorer and a second restore.
 Apply the [focused local check limits](../../docs/validation.md#focused-local-checks).
 
 ```text
