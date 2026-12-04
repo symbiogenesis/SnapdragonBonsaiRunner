@@ -191,13 +191,20 @@ Invoke-TestCase -Name 'Resolve-BonsaiToolsExe fails clearly on missing binary an
 Invoke-TestCase -Name 'Invoke-LpWeightPatch.ps1 -PrintRequestOnly (PDLP + fold-patch + all 3 refit-a methods + FfnProbePath)' -Body {
     $lpScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-LpWeightPatch.ps1'
     $outFold = (& $lpScript -PrintRequestOnly -SolverMode 'pdlp-preconditioned' -NullSpacePreserveRidge 1e-4 `
-        -PostFitAction 'fold-patch' -IncludeVerifyEditReplay) | ConvertFrom-Json -Depth 32
+        -PostFitAction 'fold-patch') | ConvertFrom-Json -Depth 32
     Assert-True ($outFold.printRequestOnly -eq $true) 'Expected printRequestOnly=true.'
     Assert-True ($outFold.fit.request.controls.solverMode -ceq 'pdlp-preconditioned') 'Expected pdlp-preconditioned solverMode.'
     Assert-True ([double]$outFold.fit.request.controls.nullSpacePreserveRidge -eq 1e-4) 'Expected nullSpacePreserveRidge.'
     Assert-True ($outFold.postFit.request.operation -ceq 'fold-patch') 'Expected fold-patch request.'
     Assert-True ($outFold.verifyAdapter.request.operation -ceq 'verify-adapter') 'Expected verify-adapter request.'
-    Assert-True ($outFold.verifyEditReplay.request.operation -ceq 'verify-edit-replay') 'Expected verify-edit-replay request.'
+    Assert-True ($null -eq $outFold.verifyEditReplay) 'Expected verifyEditReplay=null for fold-patch.'
+
+    Assert-Throws -Message 'Reject -IncludeVerifyEditReplay on fold-patch' -ExpectedPattern 'not supported with PostFitAction' -Action {
+        [void](& $lpScript -PrintRequestOnly -PostFitAction 'fold-patch' -IncludeVerifyEditReplay)
+    }
+    Assert-Throws -Message 'Reject -IncludeVerifyEditReplay on refit-a' -ExpectedPattern 'not supported with PostFitAction' -Action {
+        [void](& $lpScript -PrintRequestOnly -PostFitAction 'refit-a' -IncludeVerifyEditReplay)
+    }
 
     # activation-weighted-ridge: omits direction, maps RefitRow schema (>= 3 rows with development), passes keepNumerator/keepDenominator
     $outRidge = (& $lpScript -PrintRequestOnly -SolverMode 'vanilla-pdhg' -PostFitAction 'refit-a' `
@@ -235,6 +242,19 @@ Invoke-TestCase -Name 'Invoke-LpWeightPatch.ps1 -PrintRequestOnly (PDLP + fold-p
         Assert-True ([double]$cansCfg.preserveDistortionBudget -eq 0.02) 'Expected preserveDistortionBudget=0.02.'
         Assert-True ($null -eq $cansCfg.sites[0].PSObject.Properties['direction']) 'cans-neuron-scale should omit direction in Invoke-LpWeightPatch.'
         Assert-True ($cansCfg.sites[0].rowsPath -ceq [System.IO.Path]::GetFullPath($refitRowsFile)) 'Expected RefitRowsPath.'
+
+        # ConvertTo-RefitRows must reject holdout/held-out/heldout rows instead of relabeling them into development.
+        foreach ($badSplit in @('holdout', 'held-out', 'heldout')) {
+            $badRowsFile = Join-Path $tmpDir "rows_$badSplit.json"
+            @(
+                @{ sampleId = 's1'; groupId = 'g1'; tokenIndex = 0; split = 'fit'; label = 'target'; activation = @(1.0, 0.0); residual = @(1.0, 0.0) },
+                @{ sampleId = 's2'; groupId = 'g2'; tokenIndex = 0; split = 'fit'; label = 'preserve'; activation = @(0.0, 1.0); residual = @(0.0, 0.0) },
+                @{ sampleId = 's3'; groupId = 'g3'; tokenIndex = 0; split = $badSplit; label = 'target'; activation = @(0.5, 0.5); residual = @(0.5, 0.5) }
+            ) | ConvertTo-Json | Set-Content -LiteralPath $badRowsFile -Encoding UTF8
+            Assert-Throws -Message "Reject $badSplit in ConvertTo-RefitRows" -ExpectedPattern 'Split isolation violation' -Action {
+                [void](& $lpScript -PrintRequestOnly -RowsPath $badRowsFile -PostFitAction 'refit-a' -RefitMethod 'activation-weighted-ridge')
+            }
+        }
     } finally {
         Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -328,6 +348,37 @@ Invoke-TestCase -Name 'Invoke-AdapterSweep.ps1 -PrintRequestOnly across all 5 mo
     Assert-Throws -Message 'SpeechLora live build requires -PatchesPath' -ExpectedPattern '-PatchesPath is required' -Action {
         [void](& $sweepScript -Mode SpeechLora -Operation build -SpeechTarget tts)
     }
+
+    # ASR dry-run template site name must match dec.blocks.0.attn.q.weight
+    $asrBuild = (& $sweepScript -Mode SpeechLora -Operation build -SpeechTarget asr -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($null -ne $asrBuild.edit.request.patches.'dec.blocks.0.attn.q.weight') 'ASR build dry-run must use dec.blocks.0.attn.q.weight.'
+    Assert-True ($null -eq $asrBuild.edit.request.patches.PSObject.Properties['dec.blocks.0.attn.q_proj.weight']) 'ASR build dry-run must not use q_proj.'
+
+    # ReallocateRanks -TokensPath parsing (JSON array and CSV u32) and validation
+    $tokTmp = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("wt_tok_" + [Guid]::NewGuid().ToString('N'))
+    [void](New-Item -Path $tokTmp -ItemType Directory -Force)
+    try {
+        $tokJson = Join-Path $tokTmp 'tokens.json'
+        '[10, 20, 30]' | Set-Content -LiteralPath $tokJson -Encoding UTF8
+        $reallocJson = (& $sweepScript -Mode ReallocateRanks -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe' `
+            -ModelPath 'C:\External\Models\bonsai25.gguf' -TokensPath $tokJson -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+        Assert-True ($reallocJson.siteSensitivity.arguments[-1] -ceq '10,20,30') "Expected parsed JSON tokens '10,20,30', got '$($reallocJson.siteSensitivity.arguments[-1])'."
+
+        $tokCsv = Join-Path $tokTmp 'tokens.txt'
+        '40, 50, 60' | Set-Content -LiteralPath $tokCsv -Encoding UTF8
+        $reallocCsv = (& $sweepScript -Mode ReallocateRanks -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe' `
+            -ModelPath 'C:\External\Models\bonsai25.gguf' -TokensPath $tokCsv -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+        Assert-True ($reallocCsv.siteSensitivity.arguments[-1] -ceq '40,50,60') "Expected parsed CSV tokens '40,50,60', got '$($reallocCsv.siteSensitivity.arguments[-1])'."
+
+        $tokBad = Join-Path $tokTmp 'tokens_bad.json'
+        '[1, -2, 3]' | Set-Content -LiteralPath $tokBad -Encoding UTF8
+        Assert-Throws -Message 'Reject negative token in TokensPath' -ExpectedPattern 'invalid u32 token' -Action {
+            [void](& $sweepScript -Mode ReallocateRanks -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe' `
+                -ModelPath 'C:\External\Models\bonsai25.gguf' -TokensPath $tokBad -PrintRequestOnly)
+        }
+    } finally {
+        Remove-Item -LiteralPath $tokTmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 Invoke-TestCase -Name 'Invoke-FfnOmissionPipeline.ps1 explicit v2 splits, ffn-timing, and ffn-group-omission + schema-3 replay' -Body {
@@ -371,6 +422,23 @@ Invoke-TestCase -Name 'Merge-ArmObservations and Invoke-ThreeArmEval.ps1 (zero d
     Assert-True ($merged[1].arm -ceq 'edited-dense' -and $merged[1].rollbackStateParity -eq $false) 'Expected ANDed rollbackStateParity=false when one run fails.'
     Assert-True ($merged[2].arm -ceq 'edited-sparse' -and $merged[2].peakPrivateBytes -eq 1950) 'Expected max peakPrivateBytes=1950.'
 
+    # 1b. Merge-ArmObservations preserves intermediate AC/battery/unknown transitions conservatively
+    $batSnap = [pscustomobject]@{ acStatus = 'disconnected'; batterySaver = $false; chargePercent = 99 }
+    $unkSnap = [pscustomobject]@{ acStatus = 'unknown'; batterySaver = $false; chargePercent = 98 }
+    $midDropRuns = @(
+        [pscustomobject]@{ arm = 'original-dense'; warmRequestMs = 100.0; powerBefore = $acSnap; powerAfter = $acSnap },
+        [pscustomobject]@{ arm = 'original-dense'; warmRequestMs = 102.0; powerBefore = $batSnap; powerAfter = $acSnap }
+    )
+    $mergedDrop = @(Merge-ArmObservations -Observations $midDropRuns -ArmOrder @('original-dense'))
+    Assert-True ($mergedDrop[0].powerBefore.acStatus -ceq 'connected' -and $mergedDrop[0].powerAfter.acStatus -ceq 'disconnected') 'Merge-ArmObservations must surface intermediate AC/battery drop.'
+
+    $midUnkRuns = @(
+        [pscustomobject]@{ arm = 'original-dense'; warmRequestMs = 100.0; powerBefore = $acSnap; powerAfter = $acSnap },
+        [pscustomobject]@{ arm = 'original-dense'; warmRequestMs = 102.0; powerBefore = $unkSnap; powerAfter = $acSnap }
+    )
+    $mergedUnk = @(Merge-ArmObservations -Observations $midUnkRuns -ArmOrder @('original-dense'))
+    Assert-True ($mergedUnk[0].powerBefore.acStatus -ceq 'unknown') 'Merge-ArmObservations must surface intermediate unknown snapshot.'
+
     # 2. Dry-run checks: counterbalanced unique arms, non-empty pairs, no dummy warmRequestMs=100.0
     $evalScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-ThreeArmEval.ps1'
     $res = (& $evalScript -OrderingMode counterbalanced -PrintRequestOnly) | ConvertFrom-Json -Depth 32
@@ -412,9 +480,26 @@ Invoke-TestCase -Name 'Merge-ArmObservations and Invoke-ThreeArmEval.ps1 (zero d
     Assert-True ($execW8.execute.request.prompts.Count -eq 1) 'Expected prompts array.'
 
     $execW2 = (& $evalScript -UseNativeExecute -ComparisonFamily w2-weight-edit `
-        -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+        -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe' `
+        -ArmRollbackParity @{ 'original-dense' = $true; 'edited-dense' = $true; 'edited-sparse' = $true } `
+        -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($execW2.execute.request.candidateAdapterPath -like '*edited-adapter.gguf') 'Expected candidateAdapterPath for W2 execute.'
     Assert-True ($null -eq $execW2.execute.request.PSObject.Properties['editedAdapterPath']) 'Must not emit legacy editedAdapterPath.'
+    Assert-True ($execW2.execute.request.armRollbackParity.'edited-sparse' -eq $true) 'Expected forwarded armRollbackParity.'
+
+    # 5. Counterbalanced SwiftModelCheckPath per-invocation evidence dirs and WeightRepresentation forwarding
+    $smcPlanW2 = (& $evalScript -ComparisonFamily w2-weight-edit -OrderingMode counterbalanced `
+        -WeightRepresentation ptq1 -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($smcPlanW2.swiftArmCommands.Count -eq 6) "Expected 6 scheduled swiftArmCommands in counterbalanced mode, got $($smcPlanW2.swiftArmCommands.Count)."
+    $evDirs = @($smcPlanW2.swiftArmCommands | ForEach-Object {
+        $fwdIdx = [Array]::IndexOf($_.arguments, 'forward')
+        $_.arguments[$fwdIdx + 2]
+    })
+    Assert-True ((@($evDirs | Select-Object -Unique)).Count -eq 6) 'Each counterbalanced invocation must use a unique arm-<name>-r<idx> evidence directory.'
+    Assert-True ($evDirs[0] -like '*arm-original-dense-r0') 'Expected arm-original-dense-r0 on first invocation.'
+    Assert-True ($evDirs[5] -like '*arm-original-dense-r5') 'Expected arm-original-dense-r5 on pass-2 invocation.'
+    $ptqIdx = [Array]::IndexOf($smcPlanW2.swiftArmCommands[0].arguments, '--bonsai-2-5')
+    Assert-True ($ptqIdx -ge 0 -and $smcPlanW2.swiftArmCommands[0].arguments[$ptqIdx + 1] -ceq 'ptq1') 'Expected --bonsai-2-5 ptq1 for W2 WeightRepresentation=ptq1.'
 }
 
 Invoke-TestCase -Name 'Invoke-SteeringPipeline.ps1 -PrintRequestOnly across Capture, Extract, Inspect, Plan, Compare, and invalid inputs' -Body {

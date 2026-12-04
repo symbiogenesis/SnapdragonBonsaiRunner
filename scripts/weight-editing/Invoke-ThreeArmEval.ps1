@@ -41,6 +41,7 @@ param(
     [double]$AdapterScale = 1.0,
     [string]$WeightRepresentation = 'pq2',
     [string]$PromptsPath,
+    [hashtable]$ArmRollbackParity,
 
     [hashtable]$ArmCommands,
     [string]$PlanRequestPath,
@@ -223,13 +224,27 @@ function Build-SwiftModelCheckArmSpec {
         [string]$MatvecBackend,
         [int]$Workers,
         [int[]]$TokenIds,
-        [double]$Scale
+        [double]$Scale,
+        [string]$Representation = 'pq2'
     )
 
     $args = [System.Collections.Generic.List[string]]::new()
-    if ($ComparisonFamily -eq 'w8-omitted-ffn') {
-        $args.Add('--bonsai-2-5')
-        $args.Add('pq2')
+    switch ($Representation) {
+        { $_ -cin @('pq2', 'PQ2_0', 'Bonsai-2.5-PQ2_0') } {
+            $args.Add('--bonsai-2-5')
+            $args.Add('pq2')
+        }
+        { $_ -cin @('ptq1', 'current-repacked-PTQ1_0', 'Bonsai-2.5-PTQ1_0') } {
+            $args.Add('--bonsai-2-5')
+            $args.Add('ptq1')
+        }
+        { $_ -cin @('2.5bpw', '3.0bpw', '2.0bpw') } {
+            $args.Add('--nariq')
+            $args.Add($Representation)
+        }
+        default {
+            throw "Unsupported WeightRepresentation '$Representation'."
+        }
     }
     if ($Workers -gt 0) {
         $args.Add('--row-workers')
@@ -444,6 +459,13 @@ if ($UseNativeExecute) {
             $executeRequest | Add-Member -NotePropertyName 'ffnCompensationPath' -NotePropertyValue $resolvedFfnComp -Force
         }
     }
+    if ($null -ne $ArmRollbackParity -and $ArmRollbackParity.Count -gt 0) {
+        if ($executeRequest -is [System.Collections.IDictionary]) {
+            $executeRequest['armRollbackParity'] = $ArmRollbackParity
+        } else {
+            $executeRequest | Add-Member -NotePropertyName 'armRollbackParity' -NotePropertyValue $ArmRollbackParity -Force
+        }
+    }
 
     $executeReceipt = Invoke-BonsaiToolsJson -Command 'weight-edit-eval' -Request $executeRequest `
         -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
@@ -574,7 +596,9 @@ if ($OrderingMode -eq 'counterbalanced') {
 
 $plannedSwiftArmCommands = [System.Collections.Generic.List[object]]::new()
 $effectiveArmCommands = $ArmCommands
-if (($null -eq $effectiveArmCommands -or $effectiveArmCommands.Count -eq 0) -and -not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath)) {
+$useSwiftModelCheck = ($null -eq $effectiveArmCommands -or $effectiveArmCommands.Count -eq 0) -and -not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath)
+$swiftLaunchCtx = $null
+if ($useSwiftModelCheck) {
     $resolvedSmc = Resolve-ExistingFilePath -Path $SwiftModelCheckPath -Label 'SwiftModelCheckPath' `
         -TemplateDefault 'C:\External\Tools\swift_model_check.exe' -AllowPlaceholder:$PrintRequestOnly
     $resolvedModel = Resolve-ExistingFilePath -Path $BaseModelPath -Label 'BaseModelPath' `
@@ -596,32 +620,52 @@ if (($null -eq $effectiveArmCommands -or $effectiveArmCommands.Count -eq 0) -and
         throw '-EvidenceDir is required when executing arms via -SwiftModelCheckPath.'
     }
 
-    $effectiveArmCommands = @{}
-    $runIdx = 0
-    foreach ($armName in $armsSchedule) {
-        $runEvidence = Join-Path -Path $baseEvidence -ChildPath "arm-$armName"
-        if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $runEvidence -PathType Container)) {
-            [void](New-Item -Path $runEvidence -ItemType Directory -Force)
-        }
+    $swiftLaunchCtx = @{
+        smc          = $resolvedSmc
+        model        = $resolvedModel
+        origAdapter  = $resolvedOrigAdapter
+        editAdapter  = $resolvedEditAdapter
+        baseEvidence = $baseEvidence
+    }
+
+    $seqIndex = 0
+    foreach ($armName in $armOrderList) {
+        $runEvidence = Join-Path -Path $baseEvidence -ChildPath "arm-$armName-r$seqIndex"
         $spec = Build-SwiftModelCheckArmSpec -ArmName $armName -SwiftModelCheckExe $resolvedSmc `
             -ModelFile $resolvedModel -OrigAdapter $resolvedOrigAdapter -EditAdapter $resolvedEditAdapter `
             -CompactedPlan $resolvedCompactedPlan -FfnComp $resolvedFfnComp -RunEvidenceDir $runEvidence `
-            -MatvecBackend $Backend -Workers $RowWorkers -TokenIds $Tokens -Scale $AdapterScale
-        $effectiveArmCommands[$armName] = $spec
+            -MatvecBackend $Backend -Workers $RowWorkers -TokenIds $Tokens -Scale $AdapterScale `
+            -Representation $WeightRepresentation
         $plannedSwiftArmCommands.Add([pscustomobject]@{
             arm        = $armName
+            orderIndex = $seqIndex
             executable = $spec.executable
             arguments  = @($spec.arguments)
         })
-        $runIdx++
+        $seqIndex++
     }
 }
 
 $rawArmExecutions = [System.Collections.Generic.List[object]]::new()
-if ($null -ne $effectiveArmCommands -and $effectiveArmCommands.Count -gt 0 -and -not $PrintRequestOnly) {
+if (($useSwiftModelCheck -or ($null -ne $effectiveArmCommands -and $effectiveArmCommands.Count -gt 0)) -and -not $PrintRequestOnly) {
     $seqIndex = 0
     foreach ($armName in $armOrderList) {
-        if (-not $effectiveArmCommands.ContainsKey($armName)) {
+        $commandSpec = if ($useSwiftModelCheck) {
+            $runEvidence = Join-Path -Path $swiftLaunchCtx.baseEvidence -ChildPath "arm-$armName-r$seqIndex"
+            if (-not (Test-Path -LiteralPath $runEvidence -PathType Container)) {
+                [void](New-Item -Path $runEvidence -ItemType Directory -Force)
+            }
+            Build-SwiftModelCheckArmSpec -ArmName $armName -SwiftModelCheckExe $swiftLaunchCtx.smc `
+                -ModelFile $swiftLaunchCtx.model -OrigAdapter $swiftLaunchCtx.origAdapter -EditAdapter $swiftLaunchCtx.editAdapter `
+                -CompactedPlan $resolvedCompactedPlan -FfnComp $resolvedFfnComp -RunEvidenceDir $runEvidence `
+                -MatvecBackend $Backend -Workers $RowWorkers -TokenIds $Tokens -Scale $AdapterScale `
+                -Representation $WeightRepresentation
+        } elseif ($effectiveArmCommands.ContainsKey($armName)) {
+            $effectiveArmCommands[$armName]
+        } else {
+            $null
+        }
+        if ($null -eq $commandSpec) {
             continue
         }
         [void](Assert-WithinBudget -Tracker $tracker -RequiredRemainingSeconds $PerArmReserveSeconds -Stage "arm-$armName-$seqIndex")
@@ -629,7 +673,7 @@ if ($null -ne $effectiveArmCommands -and $effectiveArmCommands.Count -gt 0 -and 
         $powerSnapshots.Add($armPowerBefore)
 
         $armSw = [System.Diagnostics.Stopwatch]::StartNew()
-        $execResult = Invoke-ArmEntry -ArmName $armName -CommandSpec $effectiveArmCommands[$armName]
+        $execResult = Invoke-ArmEntry -ArmName $armName -CommandSpec $commandSpec
         $armSw.Stop()
 
         $armPowerAfter = Get-HostPowerSnapshot

@@ -147,6 +147,62 @@ function Resolve-ExistingLeafPath {
     throw "$Label is required in live mode."
 }
 
+function Resolve-SiteSensitivityTokens {
+    param(
+        [string]$Path,
+        [int[]]$FallbackTokens,
+        [switch]$AllowPlaceholder
+    )
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        $validated = [System.Collections.Generic.List[string]]::new()
+        foreach ($tok in @($FallbackTokens)) {
+            if ($tok -lt 0) {
+                throw "Tokens must be non-negative u32 integers, got '$tok'."
+            }
+            $validated.Add([string]([uint32]$tok))
+        }
+        if ($validated.Count -eq 0) {
+            throw 'At least one token ID is required for site-sensitivity.'
+        }
+        return ($validated -join ',')
+    }
+    $full = [System.IO.Path]::GetFullPath($Path)
+    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+        if ($AllowPlaceholder) {
+            return (Resolve-SiteSensitivityTokens -Path '' -FallbackTokens $FallbackTokens)
+        }
+        throw "TokensPath file not found: '$full'."
+    }
+    $rawText = (Get-Content -LiteralPath $full -Raw -Encoding UTF8).Trim()
+    if ([string]::IsNullOrWhiteSpace($rawText)) {
+        throw "TokensPath '$full' is empty."
+    }
+    $items = if ($rawText.StartsWith('[')) {
+        $parsed = $rawText | ConvertFrom-Json -Depth 16
+        if (-not ($parsed -is [System.Array])) {
+            throw "TokensPath '$full' JSON must be an integer array."
+        }
+        @($parsed)
+    } else {
+        @($rawText -split '[,\s]+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    }
+    if ($items.Count -eq 0) {
+        throw "TokensPath '$full' contains zero token IDs."
+    }
+    $validated = [System.Collections.Generic.List[string]]::new()
+    foreach ($item in $items) {
+        if ($item -is [bool] -or $item -is [double] -or $item -is [decimal] -or $item -is [float]) {
+            throw "TokensPath '$full' contains non-integer token '$item'."
+        }
+        $parsedU32 = [uint32]0
+        if (-not [uint32]::TryParse([string]$item, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedU32)) {
+            throw "TokensPath '$full' contains invalid u32 token '$item'."
+        }
+        $validated.Add([string]$parsedU32)
+    }
+    return ($validated -join ',')
+}
+
 $tracker = New-BudgetTracker -BudgetSeconds $BudgetSeconds
 $powerBefore = Get-HostPowerSnapshot
 
@@ -339,11 +395,7 @@ switch ($Mode) {
                 $argList.Add($resolvedModel)
                 $argList.Add($Backend)
                 $argList.Add($sensitivityOut)
-                if (-not [string]::IsNullOrWhiteSpace($TokensPath)) {
-                    $argList.Add((Resolve-ExistingLeafPath -Path $TokensPath -Label 'TokensPath' -TemplateDefault 'C:\External\Inputs\tokens.json' -AllowPlaceholder:$PrintRequestOnly))
-                } else {
-                    $argList.Add(($Tokens -join ','))
-                }
+                $argList.Add((Resolve-SiteSensitivityTokens -Path $TokensPath -FallbackTokens $Tokens -AllowPlaceholder:$PrintRequestOnly))
                 $argList.ToArray()
             }
 
@@ -556,7 +608,7 @@ switch ($Mode) {
                 $loaded = Read-JsonPath -Path $PatchesPath -Label 'Patches'
                 if ($loaded.PSObject.Properties['patches']) { $loaded.patches } else { $loaded }
             } elseif ($PrintRequestOnly) {
-                $sampleSite = if ($SpeechTarget -ceq 'asr') { 'dec.blocks.0.attn.q_proj.weight' } else { 'talker.blk.0.attn_q.weight' }
+                $sampleSite = if ($SpeechTarget -ceq 'asr') { 'dec.blocks.0.attn.q.weight' } else { 'talker.blk.0.attn_q.weight' }
                 [ordered]@{
                     $sampleSite = [ordered]@{
                         inDim  = 4
@@ -629,14 +681,24 @@ $editReceipt = Invoke-BonsaiToolsJson -Command $sweepCommand -Request $sweepRequ
     -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
 
 $verifyReceipt = $null
-if ($expectsPublishedGguf) {
+$editPublished = $PrintRequestOnly -or ($null -ne $editReceipt -and $editReceipt.PSObject.Properties['published'] -and $editReceipt.published -eq $true)
+if ($expectsPublishedGguf -and $editPublished) {
     [void](Assert-WithinBudget -Tracker $tracker -Stage 'verify-adapter')
     $verifyPolicy = [ordered]@{
         requireNpuFriendly  = $verifyNpuStrict
         requireNoGroupedSsm = $verifyNpuStrict
     }
-    if (-not $PrintRequestOnly -and $null -ne $editReceipt -and $editReceipt.PSObject.Properties['sha256']) {
-        $verifyPolicy['expectedSha256'] = $editReceipt.sha256
+    if (-not $PrintRequestOnly -and $null -ne $editReceipt) {
+        $expectedSha = if ($editReceipt.PSObject.Properties['candidateSha256'] -and -not [string]::IsNullOrWhiteSpace([string]$editReceipt.candidateSha256)) {
+            [string]$editReceipt.candidateSha256
+        } elseif ($editReceipt.PSObject.Properties['sha256'] -and -not [string]::IsNullOrWhiteSpace([string]$editReceipt.sha256)) {
+            [string]$editReceipt.sha256
+        } else {
+            $null
+        }
+        if ($null -ne $expectedSha) {
+            $verifyPolicy['expectedSha256'] = $expectedSha
+        }
     }
     $verifyReq = [ordered]@{
         schemaVersion = 1

@@ -116,12 +116,12 @@ All workflow scripts share [`WeightEditing.Common.psm1`](../scripts/weight-editi
 and support `-PrintRequestOnly` to inspect exact JSON request payloads without
 needing a compiled `bonsai-tools.exe` or activation captures.
 
-### Recipe A: Inspect LP + fold-patch / refit-a + probe + replay requests
+### Recipe A: Inspect LP + fold-patch / refit-a + probe requests
 
 ```powershell
 pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-LpWeightPatch.ps1 `
     -PrintRequestOnly -Layer 31 -SolverMode pdlp-preconditioned `
-    -NullSpacePreserveRidge 1e-4 -PostFitAction fold-patch -IncludeVerifyEditReplay
+    -NullSpacePreserveRidge 1e-4 -PostFitAction fold-patch
 
 pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-LpWeightPatch.ps1 `
     -PrintRequestOnly -Layer 31 -PostFitAction refit-a `

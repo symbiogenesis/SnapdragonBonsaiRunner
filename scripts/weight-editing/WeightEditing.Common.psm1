@@ -685,10 +685,48 @@ function Merge-ArmObservations {
 
         $first = $runs[0]
         $last = $runs[$runs.Count - 1]
+        $mergedPowerBefore = $first.powerBefore
+        $mergedPowerAfter = $last.powerAfter
+        $firstAcStatus = [string]$first.powerBefore.acStatus
+        $firstBatterySaver = if ($first.powerBefore.PSObject.Properties['batterySaver']) { $first.powerBefore.batterySaver } else { $null }
+        $powerTransitionDetected = $false
+        foreach ($run in $runs) {
+            foreach ($snap in @($run.powerBefore, $run.powerAfter)) {
+                if ($null -eq $snap) { continue }
+                $snapAcStatus = if ($snap.PSObject.Properties['acStatus'] -and -not [string]::IsNullOrWhiteSpace([string]$snap.acStatus)) {
+                    [string]$snap.acStatus
+                } else {
+                    'unknown'
+                }
+                $snapBatterySaver = if ($snap.PSObject.Properties['batterySaver']) { $snap.batterySaver } else { $null }
+                if ($snapAcStatus -ceq 'unknown') {
+                    $unknownSnap = [ordered]@{
+                        acStatus = 'unknown'
+                    }
+                    if ($null -ne $snapBatterySaver) {
+                        $unknownSnap['batterySaver'] = $snapBatterySaver
+                    }
+                    if ($snap.PSObject.Properties['chargePercent'] -and $null -ne $snap.chargePercent) {
+                        $unknownSnap['chargePercent'] = $snap.chargePercent
+                    }
+                    $mergedPowerBefore = [pscustomobject]$unknownSnap
+                    $mergedPowerAfter = $last.powerAfter
+                    $powerTransitionDetected = $true
+                    break
+                }
+                if ($snapAcStatus -cne $firstAcStatus -or $snapBatterySaver -ne $firstBatterySaver) {
+                    $mergedPowerBefore = $first.powerBefore
+                    $mergedPowerAfter = $snap
+                    $powerTransitionDetected = $true
+                    break
+                }
+            }
+            if ($powerTransitionDetected) { break }
+        }
         $entry = [ordered]@{
             arm         = $armName
-            powerBefore = $first.powerBefore
-            powerAfter  = $last.powerAfter
+            powerBefore = $mergedPowerBefore
+            powerAfter  = $mergedPowerAfter
         }
 
         $graphId = $null

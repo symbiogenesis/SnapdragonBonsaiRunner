@@ -137,7 +137,10 @@ function ConvertTo-RefitRows {
     foreach ($row in @($RawRows)) {
         if ($null -eq $row) { continue }
         $rawSplit = [string]$row.split
-        $mappedSplit = if ($rawSplit -ceq 'holdout' -or $rawSplit -ceq 'held-out' -or $rawSplit -ceq 'development') {
+        if ($rawSplit -iin @('holdout', 'held-out', 'heldout')) {
+            throw "Split isolation violation: ConvertTo-RefitRows cannot relabel '$rawSplit' row '$($row.sampleId)' into development; supply dedicated development rows or -RefitRowsPath."
+        }
+        $mappedSplit = if ($rawSplit -ceq 'development') {
             'development'
         } else {
             'fit'
@@ -172,6 +175,10 @@ function ConvertTo-RefitRows {
         $out.Add([pscustomobject]$mapped)
     }
     return ,$out.ToArray()
+}
+
+if ($PostFitAction -in @('fold-patch', 'refit-a') -and ($IncludeVerifyEditReplay -or -not [string]::IsNullOrWhiteSpace($EditReplayConfigPath))) {
+    throw "-IncludeVerifyEditReplay and -EditReplayConfigPath are not supported with PostFitAction '$PostFitAction' (verify-edit-replay only replays edit-adapter editConfig; use verify-adapter for fold-patch/refit-a)."
 }
 
 $tracker = New-BudgetTracker -BudgetSeconds $BudgetSeconds
@@ -472,8 +479,9 @@ $fitReceipt = Invoke-BonsaiToolsJson -Command 'weight-patch' -Request $fitReques
 $postFitReceipt = $null
 $verifyAdapterReceipt = $null
 $verifyEditReplayReceipt = $null
+$fitPublished = $PrintRequestOnly -or ($null -ne $fitReceipt -and $fitReceipt.PSObject.Properties['published'] -and $fitReceipt.published -eq $true)
 
-if ($PostFitAction -ne 'none') {
+if ($PostFitAction -ne 'none' -and $fitPublished) {
     if ($DiagnosticPromptSha256s.Count -eq 0) {
         throw "PostFitAction '$PostFitAction' requires -DiagnosticPromptSha256s or -FitPrompts/-DevelopmentPrompts."
     }
@@ -571,7 +579,7 @@ if ($PostFitAction -ne 'none') {
                 $fitCount = @($mappedRefitRows | Where-Object { $_.split -ceq 'fit' }).Count
                 $devCount = @($mappedRefitRows | Where-Object { $_.split -ceq 'development' }).Count
                 if ($mappedRefitRows.Count -lt 3 -or $fitCount -lt 2 -or $devCount -lt 1) {
-                    throw "PostFitAction refit-a requires >= 3 RefitRows (>= 2 fit, >= 1 development); got total=$($mappedRefitRows.Count), fit=$fitCount, development=$devCount. Supply -RefitRowsPath or include holdout/development rows."
+                    throw "PostFitAction refit-a requires >= 3 RefitRows (>= 2 fit, >= 1 development); got total=$($mappedRefitRows.Count), fit=$fitCount, development=$devCount. Supply -RefitRowsPath or include development rows."
                 }
             }
             $siteEntry['rows'] = @($mappedRefitRows)
@@ -630,55 +638,32 @@ if ($PostFitAction -ne 'none') {
             -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
     }
 
-    [void](Assert-WithinBudget -Tracker $tracker -Stage 'verify-adapter')
-    $verifyPolicy = [ordered]@{
-        requireNpuFriendly  = $true
-        requireNoGroupedSsm = $true
-    }
-    if (-not $PrintRequestOnly -and $null -ne $postFitReceipt -and $postFitReceipt.PSObject.Properties['sha256']) {
-        $verifyPolicy['expectedSha256'] = $postFitReceipt.sha256
-    }
-    $verifyReq = [ordered]@{
-        schemaVersion = 1
-        operation     = 'verify-adapter'
-        adapterPath   = $resolvedAdapterOut
-        verifyPolicy  = $verifyPolicy
-    }
-    $verifyAdapterReceipt = Invoke-BonsaiToolsJson -Command 'lora-diff-audit' -Request $verifyReq `
-        -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
-
-    if ($IncludeVerifyEditReplay -or -not [string]::IsNullOrWhiteSpace($EditReplayConfigPath)) {
-        [void](Assert-WithinBudget -Tracker $tracker -Stage 'verify-edit-replay')
-        $editCfg = Read-OptionalJsonFile -Path $EditReplayConfigPath -Label 'EditReplayConfig'
-        if ($null -eq $editCfg) {
-            $editCfg = [ordered]@{
-                diagnosticPromptSha256s = @($DiagnosticPromptSha256s)
-                exportDtype             = $ExportDtype
+    $postFitPublished = $PrintRequestOnly -or ($null -ne $postFitReceipt -and $postFitReceipt.PSObject.Properties['published'] -and $postFitReceipt.published -eq $true)
+    if ($postFitPublished) {
+        [void](Assert-WithinBudget -Tracker $tracker -Stage 'verify-adapter')
+        $verifyPolicy = [ordered]@{
+            requireNpuFriendly  = $true
+            requireNoGroupedSsm = $true
+        }
+        if (-not $PrintRequestOnly -and $null -ne $postFitReceipt) {
+            $expectedSha = if ($postFitReceipt.PSObject.Properties['sha256'] -and -not [string]::IsNullOrWhiteSpace([string]$postFitReceipt.sha256)) {
+                [string]$postFitReceipt.sha256
+            } elseif ($postFitReceipt.PSObject.Properties['candidateSha256'] -and -not [string]::IsNullOrWhiteSpace([string]$postFitReceipt.candidateSha256)) {
+                [string]$postFitReceipt.candidateSha256
+            } else {
+                $null
+            }
+            if ($null -ne $expectedSha) {
+                $verifyPolicy['expectedSha256'] = $expectedSha
             }
         }
-        $candidateSha = if (-not $PrintRequestOnly -and $null -ne $postFitReceipt -and $postFitReceipt.PSObject.Properties['sha256']) {
-            $postFitReceipt.sha256
-        } else {
-            Get-PlaceholderDigest -Seed 'candidate-adapter'
-        }
-        $candidateBytes = if (-not $PrintRequestOnly -and (Test-Path -LiteralPath $resolvedAdapterOut -PathType Leaf)) {
-            (Get-Item -LiteralPath $resolvedAdapterOut).Length
-        } else {
-            1024
-        }
-        $replayReq = [ordered]@{
+        $verifyReq = [ordered]@{
             schemaVersion = 1
-            operation     = 'verify-edit-replay'
-            baseModel     = 'bonsai-2.5-pq2'
-            adapterPath   = if (-not [string]::IsNullOrWhiteSpace($resolvedAdapterIn)) { $resolvedAdapterIn } else { 'C:\External\Artifacts\daisyrose-parent.gguf' }
-            editConfig    = $editCfg
-            editReplay    = [ordered]@{
-                candidatePath   = $resolvedAdapterOut
-                candidateSha256 = $candidateSha
-                candidateBytes  = $candidateBytes
-            }
+            operation     = 'verify-adapter'
+            adapterPath   = $resolvedAdapterOut
+            verifyPolicy  = $verifyPolicy
         }
-        $verifyEditReplayReceipt = Invoke-BonsaiToolsJson -Command 'lora-diff-audit' -Request $replayReq `
+        $verifyAdapterReceipt = Invoke-BonsaiToolsJson -Command 'lora-diff-audit' -Request $verifyReq `
             -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
     }
 }
