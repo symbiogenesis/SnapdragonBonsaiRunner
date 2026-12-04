@@ -9,7 +9,14 @@ use crate::Result;
 
 pub(super) const REPOSITORY: &str = "symbiogenesis/SnapdragonBonsaiRunner";
 pub(super) const WORKFLOWS: [&str; 2] = ["foundation.yml", "source-checks.yml"];
-const USAGE: &str = "Usage: bonsai-ci release-prerequisites --revision SHA";
+const USAGE: &str = "Usage: bonsai-ci release-prerequisites --revision SHA [--json]";
+const REQUIRED_RELEASE_BUILD_ARTIFACTS: [&str; 5] = [
+    "release-build-maintenance",
+    "release-build-core",
+    "release-build-ui",
+    "release-build-asr",
+    "release-build-tts",
+];
 
 #[derive(Deserialize)]
 struct Repository {
@@ -248,6 +255,14 @@ pub(super) fn check_workflow(
     revision: &str,
     fetch: &mut (impl FnMut(&str) -> Result<Value> + ?Sized),
 ) -> Result<String> {
+    Ok(check_workflow_run(workflow, revision, fetch)?.1)
+}
+
+pub(super) fn check_workflow_run(
+    workflow: &str,
+    revision: &str,
+    fetch: &mut (impl FnMut(&str) -> Result<Value> + ?Sized),
+) -> Result<(Run, String)> {
     let runs_route = main_push_route(workflow, revision);
     let run = latest_run(fetch(&runs_route)?, workflow, revision)?;
     let jobs = read_attempt_jobs(&run, revision, fetch)?;
@@ -272,14 +287,87 @@ pub(super) fn check_workflow(
     if current.id != run.id || current.run_attempt != run.run_attempt {
         return Err("Prerequisite attempt changed during validation; Release must be started after checks settle.".into());
     }
-    Ok(run.summary(workflow))
+    let summary = run.summary(workflow);
+    Ok((run, summary))
+}
+
+#[derive(Deserialize)]
+struct Artifact {
+    id: u64,
+    name: String,
+    expired: bool,
+}
+
+#[derive(Deserialize)]
+struct Artifacts {
+    total_count: usize,
+    artifacts: Vec<Artifact>,
+}
+
+fn fetch_run_artifacts(
+    run_id: u64,
+    fetch: &mut (impl FnMut(&str) -> Result<Value> + ?Sized),
+) -> Result<Vec<Artifact>> {
+    let mut artifacts = Vec::new();
+    for page in 1..=10 {
+        let route = format!("actions/runs/{run_id}/artifacts?per_page=100&page={page}");
+        let response: Artifacts =
+            serde_json::from_value(fetch(&route)?).map_err(|error| error.to_string())?;
+        if response.total_count == 0 && response.artifacts.is_empty() {
+            return Ok(artifacts);
+        }
+        if response.artifacts.is_empty() || response.total_count > 1000 {
+            return Err("Incomplete or oversized prerequisite artifact inventory.".into());
+        }
+        artifacts.extend(response.artifacts);
+        if artifacts.len() == response.total_count {
+            return Ok(artifacts);
+        }
+        if artifacts.len() > response.total_count {
+            return Err("Inconsistent prerequisite artifact pagination.".into());
+        }
+    }
+    Err("Prerequisite artifact inventory exceeds supported pagination.".into())
+}
+
+fn has_all_release_artifacts(artifacts: &[Artifact], revision: &str) -> Vec<String> {
+    let tools_artifact = format!("bonsai-tools-windows-arm64-{revision}");
+    let available: BTreeSet<&str> = artifacts
+        .iter()
+        .filter(|artifact| artifact.id != 0 && !artifact.expired)
+        .map(|artifact| artifact.name.as_str())
+        .collect();
+    let mut matched = Vec::new();
+    for name in REQUIRED_RELEASE_BUILD_ARTIFACTS
+        .iter()
+        .copied()
+        .chain(std::iter::once(tools_artifact.as_str()))
+    {
+        if available.contains(name) {
+            matched.push(name.to_owned());
+        }
+    }
+    matched
 }
 
 pub(super) fn run(arguments: &[OsString]) -> Result<String> {
     let mut cursor = super::ArgCursor::new(arguments, USAGE);
     cursor.skip_command()?;
-    let revision = cursor.expect_value("--revision")?;
-    cursor.finish()?;
+    let mut revision: Option<&str> = None;
+    let mut json_output = false;
+    while let Some(flag) = cursor.next_flag()? {
+        match flag {
+            "--revision" => {
+                if revision.is_some() {
+                    return Err(USAGE.into());
+                }
+                revision = Some(cursor.next_str()?);
+            }
+            "--json" => json_output = true,
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let revision = revision.ok_or(USAGE)?;
     if !crate::impact::workspace::is_lower_hex(revision, 40)
         || std::env::var("GITHUB_REPOSITORY").as_deref() != Ok(REPOSITORY)
     {
@@ -292,18 +380,22 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
         .ok()
         .filter(|token| !token.is_empty())
         .ok_or("Release prerequisite lookup requires an Actions read token.")?;
-    check_workflows_with_api(revision, &token)
+    check_workflows_with_api(revision, &token, json_output)
 }
 
 #[cfg(feature = "github-api")]
-fn check_workflows_with_api(revision: &str, token: &str) -> Result<String> {
+fn check_workflows_with_api(revision: &str, token: &str, json_output: bool) -> Result<String> {
     let agent = super::github_agent();
-    check_workflows(revision, &mut |route| fetch(&agent, token, route))
+    if json_output {
+        check_workflows_json(revision, &mut |route| fetch(&agent, token, route))
+    } else {
+        check_workflows(revision, &mut |route| fetch(&agent, token, route))
+    }
 }
 
 #[cfg(not(feature = "github-api"))]
-fn check_workflows_with_api(revision: &str, token: &str) -> Result<String> {
-    let _ = token;
+fn check_workflows_with_api(revision: &str, token: &str, json_output: bool) -> Result<String> {
+    let _ = (token, json_output);
     check_workflows(revision, &mut |_| {
         Err("GitHub API support is disabled in this check-only configuration.".into())
     })
@@ -317,6 +409,27 @@ fn check_workflows(
     let foundation = check_workflow(foundation, revision, fetch)?;
     let source = check_workflow(source, revision, fetch)?;
     Ok(format!("{foundation}\n{source}"))
+}
+
+fn check_workflows_json(
+    revision: &str,
+    fetch: &mut (impl FnMut(&str) -> Result<Value> + ?Sized),
+) -> Result<String> {
+    let [foundation, source] = WORKFLOWS;
+    let (foundation_run, _) = check_workflow_run(foundation, revision, fetch)?;
+    let (source_run, _) = check_workflow_run(source, revision, fetch)?;
+    let artifacts = fetch_run_artifacts(foundation_run.id, fetch)?;
+    let matched = has_all_release_artifacts(&artifacts, revision);
+    let reuse_foundation_builds = matched.len() == REQUIRED_RELEASE_BUILD_ARTIFACTS.len() + 1;
+    let report = serde_json::json!({
+        "revision": revision,
+        "foundation_run_id": foundation_run.id,
+        "foundation_run_attempt": foundation_run.run_attempt,
+        "source_checks_run_id": source_run.id,
+        "reuse_foundation_builds": reuse_foundation_builds,
+        "artifacts": matched,
+    });
+    serde_json::to_string(&report).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -517,5 +630,64 @@ mod tests {
         });
         assert!(result.is_err());
         assert_eq!(requests, 2);
+    }
+
+    #[test]
+    fn release_prerequisites_json_detects_full_missing_and_expired_foundation_artifacts()
+    -> Result<()> {
+        let revision = "a".repeat(40);
+        let tools_name = format!("bonsai-tools-windows-arm64-{revision}");
+        let mut all_artifacts = vec![
+            json!({"id":1,"name":"release-build-maintenance","expired":false}),
+            json!({"id":2,"name":"release-build-core","expired":false}),
+            json!({"id":3,"name":"release-build-ui","expired":false}),
+            json!({"id":4,"name":"release-build-asr","expired":false}),
+            json!({"id":5,"name":"release-build-tts","expired":false}),
+            json!({"id":6,"name":tools_name,"expired":false}),
+        ];
+        let run_json = |artifact_payload: Value| -> Result<Value> {
+            let raw = check_workflows_json(&revision, &mut |route| {
+                if route == main_push_route("foundation.yml", &revision) {
+                    return Ok(runs("foundation.yml"));
+                }
+                if route == main_push_route("source-checks.yml", &revision) {
+                    let mut response = runs("source-checks.yml");
+                    response["workflow_runs"][0]["id"] = json!(7);
+                    return Ok(response);
+                }
+                if route == "actions/runs/1/attempts/2/jobs?per_page=100&page=1" {
+                    return Ok(jobs());
+                }
+                if route == "actions/runs/7/attempts/2/jobs?per_page=100&page=1" {
+                    let mut gate = job(
+                        4,
+                        "actions-lock",
+                        "Verify every workflow lock and upstream repository identity",
+                    );
+                    gate["run_id"] = json!(7);
+                    return Ok(json!({"total_count": 1, "jobs": [gate]}));
+                }
+                if route == "actions/runs/1/artifacts?per_page=100&page=1" {
+                    return Ok(artifact_payload.clone());
+                }
+                Err(format!("Unexpected route: {route}"))
+            })?;
+            serde_json::from_str(&raw).map_err(|error| error.to_string())
+        };
+
+        let full = run_json(json!({"total_count":6,"artifacts":all_artifacts}))?;
+        assert_eq!(full["reuse_foundation_builds"], true);
+        assert_eq!(full["foundation_run_id"], 1);
+        assert_eq!(full["source_checks_run_id"], 7);
+        assert_eq!(full["artifacts"].as_array().map(Vec::len), Some(6));
+
+        all_artifacts[4]["expired"] = json!(true);
+        let expired = run_json(json!({"total_count":6,"artifacts":all_artifacts}))?;
+        assert_eq!(expired["reuse_foundation_builds"], false);
+
+        all_artifacts.pop();
+        let missing = run_json(json!({"total_count":5,"artifacts":all_artifacts}))?;
+        assert_eq!(missing["reuse_foundation_builds"], false);
+        Ok(())
     }
 }

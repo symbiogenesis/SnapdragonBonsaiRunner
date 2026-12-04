@@ -79,24 +79,30 @@ impl Publication {
             None => Ok(None),
         }
     }
-    fn confirm_tag(
+    fn confirm_tag_mode(
         &self,
         transport: &mut (impl FnMut(&str, &[String], u64) -> Result<String> + ?Sized),
-    ) -> Result<()> {
+        require_existing: bool,
+    ) -> Result<bool> {
+        let tag_name = self.tag()?;
+        let expected_ref = format!("refs/tags/{tag_name}");
         let raw = transport(
             "gh",
             &[
                 "api".into(),
-                self.endpoint(&format!("git/matching-refs/tags/{}", self.tag()?))?,
+                self.endpoint(&format!("git/matching-refs/tags/{tag_name}"))?,
             ],
             180,
         )?;
         let mut object = super::tag(
-            &json!({"text":raw,"tag":self.tag()?,"sourceRevision":self.revision()?,"requireExisting":true}),
+            &json!({"text":raw,"tag":tag_name,"sourceRevision":self.revision()?,"requireExisting":require_existing}),
         )?;
+        let tag_present = serde_json::from_str::<Vec<Value>>(&raw)
+            .map(|refs| refs.iter().any(|item| item["ref"] == expected_ref))
+            .unwrap_or(false);
         for depth in 1..=8 {
             if object.is_null() {
-                return Ok(());
+                return Ok(tag_present);
             }
             let sha = text(&object, "sha")?;
             let annotation = response(&transport(
@@ -114,10 +120,51 @@ impl Publication {
             )?;
         }
         if object.is_null() {
-            Ok(())
+            Ok(tag_present)
         } else {
             Err("Release tag nesting exceeds bound.".into())
         }
+    }
+    fn confirm_tag(
+        &self,
+        transport: &mut (impl FnMut(&str, &[String], u64) -> Result<String> + ?Sized),
+    ) -> Result<()> {
+        self.confirm_tag_mode(transport, true).map(|_| ())
+    }
+    fn confirm_tag_optional(
+        &self,
+        transport: &mut (impl FnMut(&str, &[String], u64) -> Result<String> + ?Sized),
+    ) -> Result<bool> {
+        self.confirm_tag_mode(transport, false)
+    }
+    fn ensure_tag(
+        &self,
+        transport: &mut (impl FnMut(&str, &[String], u64) -> Result<String> + ?Sized),
+        working: &Path,
+    ) -> Result<()> {
+        if self.confirm_tag_optional(transport)? {
+            return Ok(());
+        }
+        self.main_matches(transport)?;
+        let input = working.join("release-tag.json");
+        write_json(
+            &input,
+            &json!({"ref":format!("refs/tags/{}", self.tag()?),"sha":self.revision()?}),
+        )?;
+        let _failure = transport(
+            "gh",
+            &[
+                "api".into(),
+                "--method".into(),
+                "POST".into(),
+                self.endpoint("git/refs")?,
+                "--input".into(),
+                input.to_string_lossy().into_owned(),
+            ],
+            180,
+        )
+        .err();
+        self.confirm_tag(transport)
     }
     fn main_matches(
         &self,
@@ -142,7 +189,7 @@ impl Publication {
         &self,
         transport: &mut (impl FnMut(&str, &[String], u64) -> Result<String> + ?Sized),
     ) -> Result<()> {
-        self.confirm_tag(transport)?;
+        let _ = self.confirm_tag_optional(transport)?;
         self.main_matches(transport)
     }
     fn existing(
@@ -264,6 +311,7 @@ impl Publication {
             &json!({"draft":false,"prerelease":self.policy["prerelease"],"make_latest":if self.policy["prerelease"]==true { "false" } else { "true" }}),
         )?;
         self.confirm_mutation_source(transport)?;
+        self.ensure_tag(transport, working)?;
         let _failure = transport(
             "gh",
             &[
@@ -682,11 +730,108 @@ mod tests {
             "readback",
             "advance",
             "advance-before-upload",
-            "missing-tag",
+            "wrong-tag",
             "retarget-before-upload",
         ] {
             rejected_stage(stage)?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn release_publication_creates_missing_tag_only_on_green_finish() -> Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "release-tag-on-green-test-{}",
+            crate::startup_process::unique()
+        ));
+        fs::create_dir(&root).map_err(|e| e.to_string())?;
+        let file = root.join("sample.exe");
+        fs::write(&file, b"inert").map_err(|e| e.to_string())?;
+        let revision = "a".repeat(40);
+        let digest = crate::identity::sha256(b"inert");
+        let policy = json!({"repository":"example/repo","tag":"v1.0.0","sourceRevision":revision,"notes":"reviewed notes","prerelease":true,"assets":{"sample.exe":{"Path":file,"Bytes":5,"Sha256":digest}}});
+        let publication = Publication {
+            repository_root: root.clone(),
+            policy,
+        };
+        let mut release = Value::Null;
+        let mut tag_created = false;
+        let mut events = Vec::new();
+        let asset = json!({"id":2,"name":"sample.exe","state":"uploaded","size":5,"digest":format!("sha256:{digest}")});
+        publication.execute(&mut |command, args, _| {
+            if command == "git" {
+                return Ok(String::new());
+            }
+            let method = if args.get(1).is_some_and(|s| s == "--method") {
+                args[2].as_str()
+            } else {
+                "GET"
+            };
+            let endpoint = if method == "GET" { &args[1] } else { &args[3] };
+            if method != "GET" {
+                if endpoint.ends_with("/releases") {
+                    events.push("POST releases");
+                    release = json!({"id":1,"tag_name":"v1.0.0","target_commitish":revision,"name":"Snapdragon Bonsai Runner v1.0.0","html_url":"https://github.com/example/repo/releases/tag/v1.0.0","body":"reviewed notes","draft":true,"prerelease":true,"assets":[]});
+                    return Ok(release.to_string());
+                }
+                if endpoint.ends_with("/assets?name=sample.exe") {
+                    events.push("POST asset");
+                    release["assets"] = json!([asset.clone()]);
+                    return Ok(asset.to_string());
+                }
+                if endpoint.ends_with("/git/refs") {
+                    events.push("POST git/refs");
+                    tag_created = true;
+                    return Ok(json!({"ref":"refs/tags/v1.0.0","object":{"type":"commit","sha":revision}}).to_string());
+                }
+                if method == "PATCH" {
+                    assert!(tag_created, "Tag must exist before draft release is finalized");
+                    events.push("PATCH release");
+                    release["draft"] = false.into();
+                    return Ok(release.to_string());
+                }
+                return Err(format!("Unexpected mutation: {method} {endpoint}"));
+            }
+            if endpoint.ends_with("commits/main") {
+                return Ok(revision.clone());
+            }
+            if endpoint.contains("matching-refs") {
+                return Ok(if tag_created {
+                    matching_tag("v1.0.0", &revision)
+                } else {
+                    "[]".into()
+                });
+            }
+            if endpoint.ends_with("?per_page=100") {
+                return Ok(if release.is_null() {
+                    String::new()
+                } else {
+                    json!({"id":1,"tag_name":"v1.0.0"}).to_string()
+                });
+            }
+            Ok(release.to_string())
+        }, &root)?;
+        assert_eq!(
+            events,
+            [
+                "POST releases",
+                "POST asset",
+                "POST git/refs",
+                "PATCH release"
+            ]
+        );
+        fs::remove_file(file).map_err(|e| e.to_string())?;
+        for name in [
+            "release-create.json",
+            "release-tag.json",
+            "release-publish.json",
+        ] {
+            let path = root.join(name);
+            if path.exists() {
+                fs::remove_file(path).map_err(|e| e.to_string())?;
+            }
+        }
+        fs::remove_dir(root).map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -736,8 +881,8 @@ mod tests {
                 }
                 if args[1].contains("matching-refs") {
                     tag_reads += 1;
-                    if stage == "missing-tag" {
-                        return Ok("[]".into());
+                    if stage == "wrong-tag" {
+                        return Ok(matching_tag("v1.0.0", &"b".repeat(40)));
                     }
                     if stage == "retarget-before-upload" && tag_reads > 1 {
                         return Ok(matching_tag("v1.0.0", &"b".repeat(40)));
@@ -761,7 +906,7 @@ mod tests {
         assert!(result.is_err(), "Accepted incomplete {stage}");
         let expected = match stage {
             "publish" => vec!["PATCH"],
-            "advance" | "advance-before-upload" | "missing-tag" | "retarget-before-upload" => {
+            "advance" | "advance-before-upload" | "wrong-tag" | "retarget-before-upload" => {
                 vec![]
             }
             _ => vec!["POST"],
