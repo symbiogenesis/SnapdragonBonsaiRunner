@@ -63,7 +63,7 @@ required-features = ["test-probe"]
 
 [dependencies]
 base64.workspace = true
-bonsai-artifacts.workspace = true
+bonsai-artifacts = { workspace = true, features = ["archive"] }
 bonsai-audio.workspace = true
 bonsai-cpu-policy.workspace = true
 bonsai-gguf.workspace = true

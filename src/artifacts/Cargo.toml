@@ -11,11 +11,19 @@ description = "Offline bounded artifact verification with retained Windows file 
 [lib]
 doctest = false
 
+[features]
+default = []
+archive = ["dep:serde", "dep:zip"]
+
+[[test]]
+name = "staging"
+required-features = ["archive"]
+
 [dependencies]
 bonsai-native-hash.workspace = true
 const-hex.workspace = true
-serde = { workspace = true, features = ["derive"] }
-zip.workspace = true
+serde = { workspace = true, features = ["derive"], optional = true }
+zip = { workspace = true, optional = true }
 
 [dev-dependencies]
 sha2.workspace = true

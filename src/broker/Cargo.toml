@@ -19,7 +19,7 @@ test = false
 doc = false
 
 [dependencies]
-bonsai-artifacts.workspace = true
+bonsai-artifacts = { workspace = true, features = ["archive"] }
 bonsai-cpu-policy.workspace = true
 httparse.workspace = true
 memchr.workspace = true

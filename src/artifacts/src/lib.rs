@@ -6,20 +6,26 @@
 //! only validated archive entries and never executes code.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "archive")]
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use sha2::{Digest, Sha256};
+#[cfg(feature = "archive")]
+use std::collections::BTreeMap;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fmt,
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
+#[cfg(feature = "archive")]
 use zip::ZipArchive;
 
+#[cfg(feature = "archive")]
 const MAX_EXPANDED_BYTES: u64 = 512 * 1024 * 1024;
+#[cfg(feature = "archive")]
 const MAX_ENTRIES: usize = 4096;
 // Amortize file-read and CNG calls when verifying multi-gigabyte models. This
 // remains bounded independently of artifact size and checks cancellation before
@@ -35,7 +41,9 @@ fn verification_buffer(bytes: u64) -> Vec<u8> {
     ]
 }
 
+#[cfg(feature = "archive")]
 mod install;
+#[cfg(feature = "archive")]
 pub use install::{RuntimeStagingError, stage_runtime, stage_runtime_cleaned};
 pub mod lora_adapter;
 pub use lora_adapter::{MultiRankEnvelope, VerifiedMultiRankAdapter, verify_multi_rank_lora_gguf};
@@ -76,6 +84,7 @@ impl fmt::Display for ArtifactError {
 impl std::error::Error for ArtifactError {}
 
 /// Runtime identity and installation selected by a caller's reviewed policy.
+#[cfg(feature = "archive")]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RuntimeSpec {
@@ -111,12 +120,14 @@ pub struct ChunkedFileSpec {
 
 /// Identity of one installed file established by verification or installation.
 /// A runtime verification guard retains file ownership; installation receipts do not.
+#[cfg(feature = "archive")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedRuntimeFile {
     path: PathBuf,
     bytes: u64,
     sha256: String,
 }
+#[cfg(feature = "archive")]
 impl VerifiedRuntimeFile {
     /// Exact installed file path recorded by verification or installation.
     #[must_use]
@@ -137,6 +148,7 @@ impl VerifiedRuntimeFile {
 
 /// Verified installed runtime and read handles that keep its files stable.
 /// Retain this guard until every child using the runtime has exited.
+#[cfg(feature = "archive")]
 pub struct VerifiedRuntime {
     executable: PathBuf,
     runtime_directory: PathBuf,
@@ -144,6 +156,7 @@ pub struct VerifiedRuntime {
     files: Vec<VerifiedRuntimeFile>,
     _handles: Vec<File>,
 }
+#[cfg(feature = "archive")]
 impl VerifiedRuntime {
     /// Verify the whole ZIP and installed files, including native ARM64 headers.
     ///
@@ -526,6 +539,7 @@ fn check_locked_chunked_buffered(
     Ok(())
 }
 
+#[cfg(feature = "archive")]
 fn classify_hash_error(error: ArtifactError, fallback: ArtifactError) -> ArtifactError {
     if error == ArtifactError::Cancelled {
         error
@@ -705,6 +719,7 @@ fn check_locked_buffered(
     finish_locked_check(file, &digest, hash)
 }
 
+#[cfg(feature = "archive")]
 fn check_locked(
     file: &mut File,
     bytes: u64,
@@ -766,6 +781,7 @@ fn stream_and_hash_bounded<W: Write + ?Sized>(
     Ok(digest_hex(digest))
 }
 
+#[cfg(feature = "archive")]
 pub(crate) fn copy_and_hash_bounded(
     source: &mut (impl Read + ?Sized),
     output: &mut (impl Write + ?Sized),
@@ -812,17 +828,20 @@ pub fn hash_reader(
     )
 }
 
+#[cfg(feature = "archive")]
 struct Entry {
     index: usize,
     name: String,
     bytes: u64,
 }
+#[cfg(feature = "archive")]
 struct Installation {
     executable: PathBuf,
     files: BTreeMap<String, Entry>,
     directories: BTreeSet<String>,
 }
 
+#[cfg(feature = "archive")]
 fn inspect_archive<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     root: &Path,
@@ -904,6 +923,7 @@ fn inspect_archive<R: Read + Seek>(
     })
 }
 
+#[cfg(feature = "archive")]
 fn verify_installation<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     root: &Path,
@@ -924,6 +944,7 @@ fn verify_installation<R: Read + Seek>(
     )
 }
 
+#[cfg(feature = "archive")]
 fn verify_enumerated_tree(
     root: &Path,
     expected_files: &BTreeMap<String, Entry>,
@@ -949,6 +970,7 @@ fn verify_enumerated_tree(
     Ok(())
 }
 
+#[cfg(feature = "archive")]
 fn verify_pe_if_binary(path: &Path, file: &mut File) -> Result<(), ArtifactError> {
     if path
         .extension()
@@ -959,6 +981,7 @@ fn verify_pe_if_binary(path: &Path, file: &mut File) -> Result<(), ArtifactError
     Ok(())
 }
 
+#[cfg(feature = "archive")]
 fn verify_installed_files<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     root: &Path,
@@ -1004,6 +1027,7 @@ fn verify_installed_files<R: Read + Seek>(
     Ok((server, files))
 }
 
+#[cfg(feature = "archive")]
 fn archive_name(raw: &str, directory: bool) -> Result<&str, ArtifactError> {
     let name = if directory {
         raw.strip_suffix('/').ok_or(ArtifactError::Archive)?
@@ -1044,6 +1068,7 @@ fn archive_name(raw: &str, directory: bool) -> Result<&str, ArtifactError> {
     Ok(name)
 }
 
+#[cfg(feature = "archive")]
 fn enumerate_installation(
     root: &Path,
     directory: &Path,
@@ -1087,6 +1112,7 @@ fn enumerate_installation(
     Ok(())
 }
 
+#[cfg(feature = "archive")]
 fn check_arm64(file: &mut (impl Read + Seek + ?Sized)) -> Result<(), ArtifactError> {
     let length = file
         .seek(SeekFrom::End(0))
@@ -1185,6 +1211,7 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
+    #[cfg(feature = "archive")]
     #[test]
     fn names_reject_windows_aliases_and_redirects() {
         for name in [
@@ -1455,6 +1482,7 @@ mod tests {
         );
         assert_eq!(reader.inner.position(), 0);
     }
+    #[cfg(feature = "archive")]
     #[test]
     fn zipped_installation_verifies_deflated_payload_and_rejects_drift()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1515,6 +1543,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "archive")]
     #[test]
     fn zip_verification_rejects_duplicate_central_directory_names()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1549,6 +1578,7 @@ mod tests {
         fs::remove_dir_all(root)?;
         Ok(())
     }
+    #[cfg(feature = "archive")]
     #[test]
     fn native_pe_requires_bounded_arm64_header() {
         let mut image = vec![0; 128];
@@ -1576,6 +1606,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "archive")]
     #[test]
     fn copy_and_hash_bounded_streams_writes_and_rejects_bad_lengths() {
         let mut buffer = [0_u8; 4];

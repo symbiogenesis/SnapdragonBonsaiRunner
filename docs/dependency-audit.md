@@ -58,7 +58,7 @@ not evidence of a browser frontend.
 | `serde`, `serde_json`, `tokio` | Retain: [JSON](#json-selection)/[runtime](#runtime-screening) screens did not qualify replacements. Tokio explicitly enables io-util/net/rt/signal/sync/time; test-util is dev-only, while MXC broadens features. |
 | `httparse` | Bounded wire parsing paired with crate-local broker head/response types and no general web framework or direct `http` crate dependency. |
 | `subtle` | Constant-time comparisons for bearer tokens, credential provisioning and mapped chunk digests. Preserve disabled release debug assertions. |
-| `sha2`, `zip` | Artifact verification and minimal deflate extraction at ZIP 9.9.0; custom extraction policy remains necessary. |
+| `sha2`, `zip` | Artifact verification (`bonsai-artifacts` default features) and minimal deflate extraction at ZIP 9.9.0 gated behind `bonsai-artifacts`'s opt-in `archive` feature (`default = []`, enabled by `bonsai-broker` and `bonsai-tools` so speech crates never pull `zip`); custom extraction policy remains necessary. |
 | `windows-sys` | Retained at `=0.61.2` for process/credential APIs in `bonsai-windows-process` and `bonsai-windows-credentials` (and Prism helpers): `windows-sys = "=0.101.0"` pulls `windows-link 0.101.0` alongside `windows-link 0.2.1` still required by `tokio`, `mio`, and `socket2`, failing Prism's `multiple_crate_versions` check without reducing `Cargo.lock` duplicates; reopen after upstream runtime crates migrate off `0.61.2`. Broker pre-bind options use Tokio's `TcpSocket` and the native exclusive-address helper; `socket2` is transitive through Tokio. |
 | `windows`, `windows-future` | Win32, COM, and WinRT APIs in `bonsai-chat` (consolidated off `windows-sys`), including microphone permission/capture, clipboard/shell dialogs, contrast palette, and window placement. Retain `windows-future` 0.3.2 with `windows` 0.62.2; 0.100 is incompatible. |
 | `eframe`, `wgpu` | Native UI, accessibility, clipboard, fallback/system fonts and all three explicit Windows backends. |
@@ -86,9 +86,9 @@ not evidence of a browser frontend.
 | Internal crates | Retain shared process/credential/audio/policy/artifact boundaries; no unused direct path edge found. |
 
 ASR and TTS have separate executables and ownership. Both CPU engines are Rust
-and use `VerifiedFile` from `bonsai-artifacts`. Splitting the unconditional ZIP
-APIs needs demonstrated build/size benefit after Cargo unification and linker
-elimination.
+and use `VerifiedFile` from `bonsai-artifacts` with default features (`archive`
+disabled), so `bonsai-speech-service`, `bonsai-speech-asr`, and
+`bonsai-speech-tts` compile and link without `zip`.
 
 ### Native HTTPS downloads
 
