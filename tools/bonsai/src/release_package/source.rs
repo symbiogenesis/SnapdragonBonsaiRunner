@@ -3,6 +3,7 @@
 use super::{
     Path, PathBuf, Result, Value, cleanup, completed, fs, json, native, require, resolve, version,
 };
+use crate::trial_linker::TrialLinker;
 use serde::Deserialize;
 use std::{collections::BTreeMap, fmt::Write as _};
 
@@ -28,6 +29,7 @@ struct Plan {
     version: String,
     channel: String,
     revision: String,
+    linker: Option<TrialLinker>,
 }
 
 fn plan(
@@ -36,6 +38,7 @@ fn plan(
     target: Option<&Path>,
     output: Option<&Path>,
     revision: &str,
+    linker: Option<TrialLinker>,
 ) -> Result<Plan> {
     let repository = resolve(repository, true, false)?;
     let data = resolve(data, true, true)?;
@@ -50,9 +53,14 @@ fn plan(
         revision,
     )?;
     let channel = crate::source_build::channel(&repository)?;
+    let default_output = if linker.is_some() {
+        "SnapdragonBonsaiRunner-bald-trial.exe"
+    } else {
+        "SnapdragonBonsaiRunner.exe"
+    };
     let output = resolve(
         &output.map_or_else(
-            || data.join("build/distribution/SnapdragonBonsaiRunner.exe"),
+            || data.join("build/distribution").join(default_output),
             Path::to_owned,
         ),
         false,
@@ -69,6 +77,11 @@ fn plan(
     let target = shared_target
         .clone()
         .unwrap_or_else(|| data.join("build/maintenance"));
+    let target = if let Some(linker) = &linker {
+        linker.target_directory(&target)
+    } else {
+        target
+    };
     Ok(Plan {
         repository,
         data,
@@ -78,6 +91,7 @@ fn plan(
         version,
         channel,
         revision: revision.into(),
+        linker,
     })
 }
 fn invoke(
@@ -142,7 +156,11 @@ fn execute(operation: &str, request: Value) -> Result<Value> {
     }
 }
 
-fn build_with(plan: &Plan, mut execute: impl FnMut(&str, Value) -> Result<Value>) -> Result<Value> {
+fn build_with(
+    plan: &Plan,
+    get_environment: impl Fn(&str) -> Option<String>,
+    mut execute: impl FnMut(&str, Value) -> Result<Value>,
+) -> Result<Value> {
     let stage = std::env::temp_dir().join(format!(
         "Bonsai-Executable-{}",
         crate::startup_process::unique()
@@ -157,7 +175,12 @@ fn build_with(plan: &Plan, mut execute: impl FnMut(&str, Value) -> Result<Value>
         )
         .map_err(|error| error.to_string())?;
         let config = plan.repository.join(crate::source_build::CARGO_CONFIG);
-        let environment = crate::source_build::portable_build_environment(&config, |_| None)?;
+        let environment = crate::source_build::portable_build_environment_with_linker(
+            &config,
+            |name| plan.linker.as_ref().and_then(|_| get_environment(name)),
+            plan.linker.as_ref(),
+            &plan.target,
+        )?;
         let arguments = json!([
             format!("+{}", plan.channel),
             "build",
@@ -206,10 +229,17 @@ fn build_with(plan: &Plan, mut execute: impl FnMut(&str, Value) -> Result<Value>
             "package",
             json!({"operation":"create","outputDirectory":package,"version":plan.version,"sourceRevision":plan.revision,"chatPath":chat["ChatPath"],"brokerPath":chat["BrokerPath"],"asrPath":speech["AsrPath"],"ttsPath":speech["TtsPath"],"toolPath":launcher,"thirdPartyNoticePath":notices}),
         )?;
-        execute(
+        let mut bundle = execute(
             "bundle",
             json!({"operation":"create","packageDirectory":package,"manifestSha256":receipt["ManifestSha256"],"outputPath":plan.output}),
-        )
+        )?;
+        if let Some(linker) = &plan.linker {
+            // Hosted publication consumes its own five lane receipts. This
+            // contributor build reports trial provenance without minting them.
+            bundle["TrialLinkerSha256"] = json!(linker.sha256());
+            bundle["ReleaseQualified"] = json!(false);
+        }
+        Ok(bundle)
     })();
     stage_guard.disarm();
     completed(result, cleanup(&stage))
@@ -222,6 +252,7 @@ pub(super) fn build(
     output: Option<&Path>,
 ) -> Result<Value> {
     native()?;
+    let linker = TrialLinker::from_environment()?;
     resolve(repository, true, false)?;
     let revision = invoke(
         "git.exe",
@@ -231,7 +262,8 @@ pub(super) fn build(
         &json!({}),
     )?;
     build_with(
-        &plan(repository, data, target, output, revision.trim())?,
+        &plan(repository, data, target, output, revision.trim(), linker)?,
+        |name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()),
         execute,
     )
 }
@@ -449,8 +481,11 @@ mod tests {
     }
 
     #[test]
-    fn source_build_derives_workspace_version_and_preserves_cache_selection_once() -> Result<()> {
-        for mode in ["default", "environment", "explicit"] {
+    fn source_build_preserves_cache_selection_and_marks_bald_trial_bundle() -> Result<()> {
+        for mode in ["default", "environment", "explicit", "trial"] {
+            if mode == "trial" && !cfg!(all(windows, target_arch = "aarch64")) {
+                continue;
+            }
             let root = std::env::temp_dir().join(format!(
                 "Bonsai-ExecutableFixture-{}",
                 crate::startup_process::unique()
@@ -478,41 +513,75 @@ mod tests {
                 .map_err(|error| error.to_string())?;
                 let data = root.join(mode);
                 let selected = (mode != "default").then(|| root.join(format!("{mode} cache")));
-                let plan = plan(&root, &data, selected.as_deref(), None, &"a".repeat(40))?;
+                let linker = if mode == "trial" {
+                    // Inert header admitted by the same machine and digest checks
+                    // as a real linker. The intercepted Cargo stage never runs it.
+                    let mut image = [0; 512];
+                    image[..2].copy_from_slice(b"MZ");
+                    image[60..64].copy_from_slice(&128_u32.to_le_bytes());
+                    image[128..132].copy_from_slice(b"PE\0\0");
+                    image[132..134].copy_from_slice(&0xaa64_u16.to_le_bytes());
+                    let path = root.join("bald-pe.exe");
+                    fs::write(&path, image).map_err(|error| error.to_string())?;
+                    Some(TrialLinker::verify(
+                        path.into_os_string(),
+                        crate::identity::sha256(&image).into(),
+                    )?)
+                } else {
+                    None
+                };
+                let plan = plan(
+                    &root,
+                    &data,
+                    selected.as_deref(),
+                    None,
+                    &"a".repeat(40),
+                    linker,
+                )?;
                 require(
                     plan.version == "0.2.2",
                     "Workspace version was replaced by helper version.",
                 )?;
+                let output_name = if mode == "trial" {
+                    "SnapdragonBonsaiRunner-bald-trial.exe"
+                } else {
+                    "SnapdragonBonsaiRunner.exe"
+                };
                 require(
-                    plan.output
-                        .ends_with(Path::new("build/distribution/SnapdragonBonsaiRunner.exe")),
-                    "Default source build executable name changed.",
+                    plan.output == data.join("build/distribution").join(output_name),
+                    "Source build output name differs.",
                 )?;
                 let mut calls = Vec::new();
-                build_with(&plan, |operation, request| {
-                    calls.push((operation.to_owned(), request));
-                    match operation {
-                        "launcher" => {
-                            let launcher = plan
-                                .target
-                                .join("aarch64-pc-windows-msvc/release/bonsai-launcher.exe");
-                            fs::create_dir_all(launcher.parent().ok_or("Missing fixture parent.")?)
+                let bundle = build_with(
+                    &plan,
+                    |_| None,
+                    |operation, request| {
+                        calls.push((operation.to_owned(), request));
+                        match operation {
+                            "launcher" => {
+                                let launcher = plan
+                                    .target
+                                    .join("aarch64-pc-windows-msvc/release/bonsai-launcher.exe");
+                                fs::create_dir_all(
+                                    launcher.parent().ok_or("Missing fixture parent.")?,
+                                )
                                 .and_then(|()| fs::write(launcher, b"inert launcher"))
                                 .map_err(|error| error.to_string())?;
-                            Ok(Value::Null)
+                                Ok(Value::Null)
+                            }
+                            "chat" => Ok(json!({"ChatPath":"chat","BrokerPath":"broker"})),
+                            "speech" => Ok(json!({"AsrPath":"asr","TtsPath":"tts"})),
+                            "notices" => Ok(Value::Null),
+                            "package" => Ok(json!({"ManifestSha256":"b".repeat(64)})),
+                            "bundle" => {
+                                fs::write(&plan.output, b"inert bundle")
+                                    .map_err(|error| error.to_string())?;
+                                Ok(json!({"ExecutablePath":plan.output}))
+                            }
+                            _ => Err("Unexpected fixture stage.".into()),
                         }
-                        "chat" => Ok(json!({"ChatPath":"chat","BrokerPath":"broker"})),
-                        "speech" => Ok(json!({"AsrPath":"asr","TtsPath":"tts"})),
-                        "notices" => Ok(Value::Null),
-                        "package" => Ok(json!({"ManifestSha256":"b".repeat(64)})),
-                        "bundle" => {
-                            fs::write(&plan.output, b"inert bundle")
-                                .map_err(|error| error.to_string())?;
-                            Ok(Value::Null)
-                        }
-                        _ => Err("Unexpected fixture stage.".into()),
-                    }
-                })?;
+                    },
+                )?;
                 require(
                     calls
                         .iter()
@@ -524,6 +593,30 @@ mod tests {
                 let expected = selected
                     .clone()
                     .unwrap_or_else(|| data.join("build/maintenance"));
+                let launcher = &calls[0].1;
+                let expected = if let Some(linker) = &plan.linker {
+                    require(
+                        bundle["TrialLinkerSha256"] == linker.sha256()
+                            && bundle["ReleaseQualified"] == false,
+                        "Trial bundle receipt must identify the candidate and its status.",
+                    )?;
+                    let partition = linker.target_directory(&expected);
+                    require(
+                        launcher["environment"]["CARGO_BUILD_BUILD_DIR"] == json!(partition),
+                        "Trial launcher build artifacts must use the candidate cache.",
+                    )?;
+                    partition
+                } else {
+                    require(
+                        bundle.get("TrialLinkerSha256").is_none()
+                            && bundle.get("ReleaseQualified").is_none()
+                            && launcher["environment"]
+                                .get("CARGO_BUILD_BUILD_DIR")
+                                .is_none(),
+                        "Default bundle receipt or compiler cache changed.",
+                    )?;
+                    expected
+                };
                 require(plan.target == expected, "Target cache selection changed.")?;
                 for index in [1, 2] {
                     require(
@@ -531,7 +624,6 @@ mod tests {
                         "Shared cache override was not forwarded.",
                     )?;
                 }
-                let launcher = &calls[0].1;
                 let arguments = launcher["arguments"]
                     .as_array()
                     .ok_or("Missing launcher arguments.")?;
@@ -544,12 +636,22 @@ mod tests {
                         && arguments.array_windows::<2>().any(|pair| {
                             pair[0] == "--target" && pair[1] == "aarch64-pc-windows-msvc"
                         })
+                        && arguments
+                            .array_windows::<2>()
+                            .any(|pair| pair[0] == "--target-dir" && pair[1] == json!(expected))
                         && launcher["environment"]["CARGO_ENCODED_RUSTFLAGS"]
                             .as_str()
                             .is_some_and(|flags| {
                                 flags.contains("target-feature=+crt-static")
-                                    && flags.contains("linker=rust-lld")
                                     && flags.contains("threads=")
+                                    && if let Some(linker) = &plan.linker {
+                                        flags.contains(linker.path().to_string_lossy().as_ref())
+                                            && !flags.contains("linker=rust-lld")
+                                            && flags.contains("link-arg=--no-fork")
+                                    } else {
+                                        flags.contains("linker=rust-lld")
+                                            && !flags.contains("link-arg=--no-fork")
+                                    }
                             })
                         && launcher["environment"]["CARGO_BUILD_FINGERPRINT"] == "content"
                         && calls[4].1["version"] == "0.2.2"
