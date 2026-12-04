@@ -145,3 +145,24 @@ unwind and PDB identity checks. Runner product intake still reported tracked
 checkout differences before either application build. The Git overrides now
 apply only while fetching Bald, and the build uses Runner's full maintenance
 CLI feature set. [Hosted match and checkout diagnostics](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47448264140)
+
+## Private X2 static candidate
+
+One clean offline build on the Snapdragon X2 Elite Extreme X2E94100
+reproduced the hosted 17,831,936-byte static executable with SHA-256
+`7f5267446ddd5df29fe065038ccc202a5aea0ada2951f2bbabd06d7bf88d5eae`.
+The build reused the pinned Bald commit, tree, lockfile and 43 registry
+archives, the exact hosted recipe
+`45a9047cec34d2db946e6737262a9e45b16434022c3130a6f7974d52590709bae`,
+and the matching ARM64 Rust, MSVC and SDK inputs above. Native DUMPBIN
+confirmed ARM64, the reproducibility debug marker, no CodeView entry,
+and no dynamic CRT imports.
+
+The fixed workload was one static offline build, digest and PE
+inspection, power observations and cleanup. The predeclared estimate was
+3 minutes 45 seconds within a five-minute allowance. Build and inspection
+Jobs both exited 0 with zero active processes. The workload closed after
+83.63 seconds including cleanup. AC was connected, Battery Saver was off
+and charge was 44% at both aggregate and build-arm endpoints. These
+observations support reproduction. The build roots and logs were removed
+and one digest-matched image was staged privately for the X2 benchmark.

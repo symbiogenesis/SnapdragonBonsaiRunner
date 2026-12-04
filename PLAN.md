@@ -2246,11 +2246,10 @@ before adoption.
 - [ ] Qualify a Runner-built [Bald PE linker](https://github.com/kevinheavey/bald/tree/a805f099c5f1914b794425e9f646c3e041f4f030/crates/bald-pe)
   for native Windows ARM64. Finish runtime source review and collect the
   applicable redistribution notices for the pinned dependency closure.
-  The corrected [offline build recipe](tools/linker/Build-BaldPe.ps1)
-  [reproduced byte for byte](docs/evidence/bald-source-build.md#corrected-recipe)
-  on X2 with the dynamic CRT recipe. Reproduce the static CRT recipe and
-  verify the candidate's imports before distribution. Finish native loading,
-  static CRT, PDB and packaging checks against `rust-lld`, then compare
+  The [offline build recipe](tools/linker/Build-BaldPe.ps1) produced a
+  [byte-identical static CRT candidate](docs/evidence/bald-source-build.md#private-x2-static-candidate)
+  on hosted ARM64 and X2. Finish product loading, static CRT, PDB and
+  packaging checks against `rust-lld`, then compare
   final-link and end-to-end rebuild time on X2 under
   [source, power and budget controls](docs/validation.md). Use Bald by default
   on both native ARM64 families only after those checks establish a build-time
