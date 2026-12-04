@@ -2114,7 +2114,8 @@ fn format_packages(source: &Path, paths: &[String]) -> Option<Vec<String>> {
     if rs_paths.is_empty() {
         return Some(Vec::new());
     }
-    let workspace = crate::impact::workspace::read(source).ok()?;
+    let canonical = source.canonicalize().ok()?;
+    let workspace = crate::impact::workspace::read(&canonical).ok()?;
     let mut packages = BTreeSet::new();
     for path in rs_paths {
         let matched = workspace
@@ -4295,6 +4296,13 @@ index 3333333..4444444 100644
 
         assert_eq!(
             format_packages(&root, &["src/broker/src/launcher.rs".into()]),
+            Some(vec!["bonsai-broker".into()])
+        );
+        assert_eq!(
+            format_packages(
+                &super::super::canonical_path(root.clone())?,
+                &["src/broker/src/launcher.rs".into()]
+            ),
             Some(vec!["bonsai-broker".into()])
         );
         assert_eq!(
