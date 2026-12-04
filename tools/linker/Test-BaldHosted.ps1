@@ -71,8 +71,8 @@ $receipt = [ordered]@{
 }
 
 try {
-    $git = (Get-Command git.exe -CommandType Application).Source
-    $rustup = (Get-Command rustup.exe -CommandType Application).Source
+    $git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
+    $rustup = (Get-Command rustup.exe -CommandType Application | Select-Object -First 1).Source
     Invoke-Checked $rustup @('toolchain', 'install', $stable, '--profile', 'minimal')
     $stableRustc = (Invoke-Checked $rustup @('which', '--toolchain', $stable, 'rustc')).Trim()
     $toolchain = Split-Path -Parent (Split-Path -Parent $stableRustc)

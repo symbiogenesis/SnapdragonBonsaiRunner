@@ -67,9 +67,9 @@ $receipt = [ordered]@{
 
 try {
     $root = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '../..')).FullName
-    $git = (Get-Command git.exe -CommandType Application).Source
-    $cargo = (Get-Command cargo.exe -CommandType Application).Source
-    $rustup = (Get-Command rustup.exe -CommandType Application).Source
+    $git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
+    $cargo = (Get-Command cargo.exe -CommandType Application | Select-Object -First 1).Source
+    $rustup = (Get-Command rustup.exe -CommandType Application | Select-Object -First 1).Source
     $head = (Invoke-Checked $git @('-C', $root, 'rev-parse', 'HEAD')).Trim()
     if ($head -cne $env:GITHUB_SHA -or @(Invoke-Checked $git @('-C', $root, 'status', '--porcelain')).Count) {
         throw 'Runner source differs from the reviewed workflow revision.'

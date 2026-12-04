@@ -112,3 +112,11 @@ started, so there were no per-arm power observations or linker results.
 The driver removed its work directory and closed the workload after 0.72
 seconds. AC was connected, Battery Saver was off, and the charge was 27%
 at both aggregate observations. The trial was closed without retry.
+
+## Hosted intake
+
+The first hosted static-CRT job installed the pinned Rust ARM64 toolchain.
+Its Git probe returned three executable paths and passed them together
+as one command. The job failed before fetching Bald or building either
+arm. The next revision selects a single application for each tool probe.
+[Hosted preparation run](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47446096950)
