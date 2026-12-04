@@ -206,7 +206,8 @@ function Invoke-PushRecoveryFixture([string]$CheckerState, [string]$RecoveryStat
                     Assert-Ci (-not (Test-Path -LiteralPath (Join-Path $target 'push-recovery.json'))) 'Failed automatic preparation published or retained a recovery receipt.'
                 } elseif ($RunRecovery) {
                     Assert-CiEqual $global:BonsaiPushRecoveryArchiveCalls 1
-                    Assert-Ci ($failure.Contains('bonsai-push-recovery')) 'Failure did not originate from the recovery executable.'
+                    Assert-Ci ($failure.Contains('Push blocked: bonsai-push-recovery failed.')) "Unexpected recovery failure: $failure"
+                    Assert-Ci (-not $failure.Contains('NativeCommandExitException')) "Unexpected NativeCommandExitException: $failure"
                     Assert-Ci (-not (Test-Path -LiteralPath (Join-Path "${target}-source" 'tools/ci/native-boundary.runner.json'))) 'Runtime manifest entered the recovery compiler view.'
                     Assert-Ci (Test-Path -LiteralPath (Join-Path "${target}-source" 'Cargo.toml')) 'Recovery did not populate its compiler view.'
                 } else {
@@ -487,6 +488,32 @@ $cases = [ordered]@{
             if ($null -eq $origPwsh) { [Environment]::SetEnvironmentVariable('BONSAI_PUSH_PWSH_PATH', [NullString]::Value) } else { [Environment]::SetEnvironmentVariable('BONSAI_PUSH_PWSH_PATH', $origPwsh) }
             Remove-CiScratch $scratch
         }
+    }
+    clean_cli_failure_omits_powershell_stacktrace = {
+        $scratch = New-CiScratch 'bonsai-push-cli-failure-'
+        try {
+            $repository = Join-Path $scratch 'repository'
+            Write-CiFixture $repository '.githooks/pre-push' '# inert hook'
+            & git -C $repository init --quiet
+            if ($LASTEXITCODE) { throw 'Cannot initialize CLI failure fixture.' }
+            & git -C $repository config core.hooksPath wrong-hooks
+            if ($LASTEXITCODE) { throw 'Cannot set core.hooksPath fixture.' }
+            $stderrPath = Join-Path $scratch 'stderr.txt'
+            $prevNativePref = $PSNativeCommandUseErrorActionPreference
+            $PSNativeCommandUseErrorActionPreference = $false
+            try {
+                "refs/heads/main $('0' * 40) refs/heads/main $('0' * 40)`n" | & ([Environment]::ProcessPath) -NoLogo -NoProfile -NonInteractive -File $adapter -Root $repository 2>$stderrPath | Out-Null
+                $exitCode = $LASTEXITCODE
+            } finally {
+                $PSNativeCommandUseErrorActionPreference = $prevNativePref
+            }
+            Assert-CiEqual $exitCode 1
+            $stderr = if (Test-Path -LiteralPath $stderrPath) { [IO.File]::ReadAllText($stderrPath) } else { '' }
+            Assert-Ci ($stderr.Contains('[push-check]')) "Expected [push-check] prefix in stderr: $stderr"
+            Assert-Ci ($stderr.Contains('core.hooksPath')) "Expected core.hooksPath reason in stderr: $stderr"
+            Assert-Ci (-not $stderr.Contains('NativeCommandExitException')) "Unexpected NativeCommandExitException in stderr: $stderr"
+            Assert-Ci (-not $stderr.Contains('Line |')) "Unexpected PowerShell stacktrace in stderr: $stderr"
+        } finally { Remove-CiScratch $scratch }
     }
 }
 

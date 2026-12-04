@@ -59,6 +59,19 @@ fn command_output_tail(path: &Path) -> Option<String> {
     (!tail.is_empty()).then(|| tail.to_owned())
 }
 
+fn format_elapsed(duration: Duration) -> String {
+    format!("{:.1}s", duration.as_secs_f64())
+}
+
+fn format_command(program: &str, arguments: &[OsString]) -> String {
+    let mut text = program.to_owned();
+    for arg in arguments {
+        text.push(' ');
+        text.push_str(&arg.to_string_lossy());
+    }
+    text
+}
+
 struct PushCheckSession {
     directory: PathBuf,
     started: Instant,
@@ -178,10 +191,11 @@ impl PushCheckSession {
             })
         };
         let failure = |reason: &str| {
+            let cmd = format_command(program, arguments);
             format!(
-                "Push blocked: {program} {arguments:?} {reason} after {:.2?} (aggregate {:.2?}).",
-                command_started.elapsed(),
-                self.started.elapsed()
+                "[push-check] BLOCKED: {cmd} {reason} ({}, total {}).",
+                format_elapsed(command_started.elapsed()),
+                format_elapsed(self.started.elapsed())
             )
         };
         let with_output = |mut message: String| {
@@ -239,10 +253,11 @@ impl PushCheckSession {
         }
         let output = fs::read(&stdout).map_err(|error| error.to_string())?;
         if std::env::var("BONSAI_PUSH_TIMINGS").as_deref() == Ok("1") {
+            let cmd = format_command(program, arguments);
             let _ = writeln!(
                 std::io::stderr().lock(),
-                "Push sanity timing: {program} {arguments:?}: {:?}.",
-                command_started.elapsed()
+                "[push-check] timing: {cmd} ({})",
+                format_elapsed(command_started.elapsed())
             );
         }
         if code != 0 {
@@ -264,9 +279,10 @@ impl PushCheckSession {
                 )
             };
             let excerpt = String::from_utf8_lossy(&detail[tail_start..]);
+            let cmd = format_command(program, arguments);
             return Err(format!(
-                "Push blocked: {program} {arguments:?} exited {code} after {:.2?}.\n{prefix}{excerpt}",
-                command_started.elapsed()
+                "[push-check] BLOCKED: {cmd} failed (exit {code}, {}):\n{prefix}{excerpt}",
+                format_elapsed(command_started.elapsed())
             ));
         }
         Ok(output)
@@ -442,17 +458,22 @@ impl PushCheckSession {
     }
 
     fn refresh_native_boundary(&self, root: &Path, commit: &str, patch: &str) -> Result<()> {
+        let short = &commit[..commit.len().min(8)];
         let patch_path = self.directory.with_extension("native-boundary.patch");
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&patch_path)
-            .map_err(|error| format!("Native boundary identities changed at {commit}: {error}"))?;
+            .map_err(|error| {
+                format!(
+                    "[push-check] BLOCKED: {RUNNER_MANIFEST} is out of date for {short}: {error}"
+                )
+            })?;
         if let Err(error) = file.write_all(patch.as_bytes()) {
             drop(file);
             let _ = fs::remove_file(&patch_path);
             return Err(format!(
-                "Native boundary identities changed at {commit}: {error}"
+                "[push-check] BLOCKED: {RUNNER_MANIFEST} is out of date for {short}: {error}"
             ));
         }
         drop(file);
@@ -510,7 +531,7 @@ impl PushCheckSession {
                     )
                 })?;
                 Err(format!(
-                    "Native boundary identities changed at {commit}. Refreshed {RUNNER_MANIFEST} in the working tree. Commit the refresh and retry the push."
+                    "[push-check] BLOCKED: {RUNNER_MANIFEST} is out of date for {short}. Refreshed it in your working tree -- commit it and retry `git push`."
                 ))
             }
             result => {
@@ -518,7 +539,8 @@ impl PushCheckSession {
                     .err()
                     .map_or_else(String::new, |error| format!("\n{error}"));
                 Err(format!(
-                    "Native boundary identities changed at {commit}. Refresh patch saved to {}. With that tip checked out and {RUNNER_MANIFEST} clean, run git apply --unidiff-zero --whitespace=nowarn using the patch path, then commit and retry.{detail}",
+                    "[push-check] BLOCKED: {RUNNER_MANIFEST} is out of date for {short}. Refresh patch saved to {}. Run `git apply --unidiff-zero --whitespace=nowarn {}`, commit, and retry `git push`.{detail}",
+                    patch_path.display(),
                     patch_path.display(),
                 ))
             }
@@ -695,14 +717,14 @@ impl PushCheckSession {
                 )?;
                 let _ = writeln!(
                     std::io::stderr().lock(),
-                    "Markdown: passed full-tree {PIN}."
+                    "[push-check] Markdown passed ({PIN})."
                 );
                 return Ok(());
             }
         }
         let _ = writeln!(
             std::io::stderr().lock(),
-            "Markdown: full-tree {PIN} and its policy must be checked in hosted candidate validation."
+            "[push-check] Markdown: {PIN} not installed locally (will run in CI)."
         );
         Ok(())
     }
@@ -1572,9 +1594,8 @@ impl PushCheckSession {
         self.command(source, "cargo.exe", arguments, environment.clone())?;
         let _ = writeln!(
             std::io::stderr().lock(),
-            "Push sanity {stage} passed in {:.2?} (aggregate {:.2?}).",
-            started.elapsed(),
-            self.started.elapsed()
+            "[push-check] {stage} passed ({}).",
+            format_elapsed(started.elapsed())
         );
         Ok(())
     }
@@ -1773,7 +1794,7 @@ impl PushCheckSession {
                 };
                 let _ = writeln!(
                     std::io::stderr().lock(),
-                    "Push sanity: scoped Cargo checks for version-only release commit ({subject}): running {workspace_check}bonsai-ci Clippy and tests; skipping full-workspace Clippy and native tools regression tests.",
+                    "[push-check] Version-only release commit ({subject}): running {workspace_check}bonsai-ci Clippy and tests.",
                 );
             }
             let append_standard_workspace_packages = |args: &mut Vec<OsString>| {
@@ -1891,14 +1912,10 @@ impl PushCheckSession {
                     ]);
                     self.cargo_stage(source, "Linux CI Clippy", &args, &check_env)?;
                 }
-                let _ = writeln!(
-                    std::io::stderr().lock(),
-                    "Linux coverage: portable cross target={linux_portable_affected}, bonsai-ci reduced features={linux_ci_affected}."
-                );
             } else if linux_affected {
                 let _ = writeln!(
                     std::io::stderr().lock(),
-                    "Linux coverage: cross target unavailable. Hosted candidate compilation is required for the owning contexts."
+                    "[push-check] Linux Clippy skipped (cross target not installed; will run in CI)."
                 );
             }
 
@@ -2532,7 +2549,7 @@ pub(super) fn power_snapshot() -> String {
         Ok(EnergySaverStatus::HighSavings) => "on (high savings)",
         Err(_) => "unknown",
     };
-    format!("AC={ac}; charge={charge}; Energy Saver={saver}")
+    format!("AC={ac}, {charge}, Energy Saver={saver}")
 }
 
 fn main_related_updates(updates: &[RefUpdate]) -> impl Iterator<Item = (&str, &str)> {
@@ -2616,8 +2633,10 @@ pub(super) fn check(
             }
         }
         super::super::coordinated_release::promotion::check_outgoing_audit()?;
+        let noun = if count == 1 { "commit" } else { "commits" };
         Ok(format!(
-            "Push sanity passed for {count} immutable outgoing source tip(s); hosted compilation, tests and release acceptance remain separate."
+            "[push-check] Passed ({count} {noun}, {}).",
+            format_elapsed(work.started.elapsed())
         ))
     })();
     // Only remove this invocation's verified direct child of system temporary storage.
@@ -2628,12 +2647,14 @@ pub(super) fn check(
             .map_err(|error| format!("Push sanity cleanup failed: {error}"))
     };
     let after = power_snapshot();
-    let mut output = std::io::stderr().lock();
-    let _ = writeln!(
-        output,
-        "Push sanity native-work power before [{before}], after [{after}]. Elapsed {:?}.",
-        work.started.elapsed()
-    );
+    if std::env::var_os("BONSAI_PUSH_WRAPPER_POWER").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        let mut output = std::io::stderr().lock();
+        let _ = writeln!(
+            output,
+            "[push-check] Power: {before} -> {after} ({}).",
+            format_elapsed(work.started.elapsed())
+        );
+    }
     finalize_with_cleanup(result, cleanup)
 }
 

@@ -1207,8 +1207,9 @@ cached executables and cached check verdicts are never used. Snapshot intake and
 native work share the original allowance;
 the native supervisor stops admitting commands at 270 seconds, retaining cleanup
 reserve. The wrapper samples power before helper preparation or outgoing checks
-and again before it removes the private checker copy. The checker also samples
-at the start and end of native work. When a verified checker is available, both
+and again before it removes the private checker copy, printing a single
+`[push-check] Power: before -> after (elapsed)` summary (the checker emits that
+summary directly only when invoked standalone). When a verified checker is available, both
 reports read Windows 11's `PowerManager.EnergySaverStatus2` directly when
 supported. Older Windows builds use the `GUID_ENERGY_SAVER_STATUS` notification.
 Standard and high savings both report as on, including on AC. power probe fallback loads `System.Windows.Forms` lazily only when a

@@ -20,6 +20,18 @@ function Get-PushFileSha256([string]$Path) {
 function Get-PushInputIdentity([string[]]$Objects) {
     [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($Objects -join "`n")))).ToLowerInvariant()
 }
+function Format-PushElapsed([TimeSpan]$Elapsed) {
+    '{0:0.0}s' -f $Elapsed.TotalSeconds
+}
+function Invoke-PushExternal([scriptblock]$Command) {
+    $previousNativePref = $PSNativeCommandUseErrorActionPreference
+    $PSNativeCommandUseErrorActionPreference = $false
+    try {
+        & $Command
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $previousNativePref
+    }
+}
 function Get-PushCheckerIdentity([string]$Repository, [string]$Commit, [string[]]$Objects, [int]$ToolsIndex) {
     # Child tree identities bind every descendant. The only omitted file is
     # removed from the compiler's source view before synchronization.
@@ -63,7 +75,7 @@ function Get-PushPowerSnapshot([string]$Checker) {
             $snapshot = & $Checker push-sanity --power-status
             if ($snapshot) { return $snapshot }
         }
-        catch { [Console]::Error.WriteLine("Push sanity power probe warning: $($_.Exception.Message)") }
+        catch { [Console]::Error.WriteLine("[push-check] Power probe warning: $($_.Exception.Message)") }
     }
     Add-Type -AssemblyName System.Windows.Forms
     $power = [Windows.Forms.SystemInformation]::PowerStatus
@@ -72,7 +84,7 @@ function Get-PushPowerSnapshot([string]$Checker) {
     $charge = if ($flags -eq [Windows.Forms.BatteryChargeStatus]::Unknown -or
         ($flags -band [Windows.Forms.BatteryChargeStatus]::NoSystemBattery)) { 'unknown' }
     else { '{0}%' -f [math]::Round(100 * $power.BatteryLifePercent) }
-    return "AC=$ac; charge=$charge; flags=$flags; Energy Saver=unknown"
+    return "AC=$ac, $charge, Energy Saver=unknown"
 }
 function Lock-PushSourceCache([string]$Target, [Diagnostics.Stopwatch]$Started) {
     [void][IO.Directory]::CreateDirectory($Target)
@@ -267,7 +279,7 @@ function Invoke-PushHelperPreparation([string]$RepositoryRoot,[string]$SourceRoo
     if (-not $maintenanceTool -or -not [IO.Path]::IsPathFullyQualified($maintenanceTool) -or
         [IO.Path]::GetExtension($maintenanceTool) -ine '.exe' -or
         -not (Test-Path -LiteralPath $maintenanceTool -PathType Leaf)) {
-        throw 'Push blocked: automatic preparation requires a checked prebuilt bonsai-tools with release-tool support; select it with BONSAI_TOOLS_PATH or install it in the maintenance cache or PATH.'
+        throw 'Push blocked: automatic preparation requires a prebuilt bonsai-tools executable (set BONSAI_TOOLS_PATH or put it in the maintenance cache or PATH).'
     }
     # Reserve 35 seconds for checks and teardown before the 270-second work deadline.
     $timeoutSeconds = [long][Math]::Min(180, [Math]::Floor((235000 - $BootstrapMilliseconds) / 1000))
@@ -294,7 +306,7 @@ function Invoke-PushHelperPreparation([string]$RepositoryRoot,[string]$SourceRoo
         timeoutSeconds = $timeoutSeconds
         buildCommand = $false
     } | ConvertTo-Json -Compress | Set-Content -LiteralPath $request -Encoding utf8NoBOM
-    Write-Host "Automatic preparation has at most $timeoutSeconds seconds within the original push allowance; compiler output follows when it exits."
+    Write-Host "[push-check] Rebuilding push-check helpers (timeout ${timeoutSeconds}s)..."
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
     $PSNativeCommandUseErrorActionPreference = $false
     try {
@@ -303,7 +315,7 @@ function Invoke-PushHelperPreparation([string]$RepositoryRoot,[string]$SourceRoo
     } finally {
         $PSNativeCommandUseErrorActionPreference = $prevNativePref
     }
-    if ($prepExit) { throw 'Push blocked: native automatic preparation failed; no retry will be attempted.' }
+    if ($prepExit) { throw 'Push blocked: native automatic preparation failed.' }
     $result = $rawResult | ConvertFrom-Json
     if ($result.stdout) { [Console]::Out.Write($result.stdout) }
     if ($result.stderr) { [Console]::Error.Write($result.stderr) }
@@ -315,6 +327,7 @@ $savedEnv = [ordered]@{
     PATH = [Environment]::GetEnvironmentVariable('PATH')
     BONSAI_PUSH_PWSH_PATH = $env:BONSAI_PUSH_PWSH_PATH
     BONSAI_PUSH_CARGO_TARGET_DIR = $env:BONSAI_PUSH_CARGO_TARGET_DIR
+    BONSAI_PUSH_WRAPPER_POWER = $env:BONSAI_PUSH_WRAPPER_POWER
     CARGO_UNSTABLE_CHECKSUM_FRESHNESS = $env:CARGO_UNSTABLE_CHECKSUM_FRESHNESS
     CARGO_BUILD_FINGERPRINT = $env:CARGO_BUILD_FINGERPRINT
     CARGO_BUILD_BUILD_DIR = $env:CARGO_BUILD_BUILD_DIR
@@ -325,8 +338,10 @@ $savedEnv = [ordered]@{
 $scratch = $null
 $scratchTool = $null
 $powerBefore = $null
-$powerBeforePrinted = $false
 $outerPrimaryFailed = $true
+$topLevel = @(Get-PSCallStack).Count -eq 1
+$checkerAlreadyReportedFailure = $false
+try {
 try {
     $env:BONSAI_PUSH_PWSH_PATH = [Environment]::ProcessPath
     if ((Test-Path -LiteralPath (Join-Path $Root '.githooks/pre-push') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $Root '.git'))) {
@@ -372,9 +387,9 @@ try {
     }
     $prepareForPush = $false
     if ($Prepare -or $recover) {
-        $powerBefore = Get-PushPowerSnapshot
-        Write-Host "Push sanity power before: $powerBefore."
-        $powerBeforePrinted = $true
+        if (-not ($Prepare -and $PreparationCommit)) {
+            $powerBefore = Get-PushPowerSnapshot
+        }
         [void][IO.Directory]::CreateDirectory($target)
         $recoveryInputs = @('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo', 'src/windows-process')
         $recoveryObjects = @($recoveryInputs | ForEach-Object { $objects[[array]::IndexOf($inputs, $_)] })
@@ -391,9 +406,8 @@ try {
         $prepareForPush = -not (Test-PushHelperReceipt $recoveryReceiptPath $recoveryTool $recoveryId)
         if ($prepareForPush) {
             [IO.File]::Delete($recoveryReceiptPath)
-            Write-Host 'Push helpers need preparation; automatically running committed -Prepare under native supervision.'
         } else {
-            Write-Host 'Push checker cache is missing, stale or invalid; attempting one bounded offline incremental recovery.'
+            Write-Host '[push-check] Rebuilding push-check binary...'
         }
     }
     # A valid checker needs only committed checking policy. Automatic preparation
@@ -425,8 +439,6 @@ try {
     if (-not $Prepare -and -not $recover) {
         $scratchTool = Copy-PushVerifiedChecker $tool $checkerCopy $receiptPath $sourceId $sourceTreeId
         $powerBefore = Get-PushPowerSnapshot $scratchTool
-        Write-Host "Push sanity power before: $powerBefore."
-        $powerBeforePrinted = $true
     }
     if ($Prepare -or $recover) {
         if ($prepareForPush) {
@@ -436,6 +448,7 @@ try {
                     -not (Test-PushHelperReceipt $receiptPath $tool $sourceId $sourceTreeId)) {
                     throw 'Push blocked: automatic preparation did not produce verified helpers for the original committed source.'
                 }
+                Write-Host "[push-check] Helpers ready ($(Format-PushElapsed $started.Elapsed))."
             } catch {
                 [void][IO.Directory]::CreateDirectory($target)
                 [IO.File]::Delete($receiptPath)
@@ -467,21 +480,24 @@ try {
                         # even if their cached output bytes were externally changed.
                         # Dependencies retain their normal fingerprints and cache.
                         $metadata = 'bonsai_push_prepare_' + [guid]::NewGuid().ToString('N')
-                        cargo "+$toolchain" rustc --quiet --locked --offline --manifest-path (Join-Path $stableSource 'Cargo.toml') --package bonsai-ci --bin bonsai-ci --target aarch64-pc-windows-msvc --target-dir $target -- -C "metadata=$metadata"
+                        Invoke-PushExternal { cargo "+$toolchain" rustc --quiet --locked --offline --manifest-path (Join-Path $stableSource 'Cargo.toml') --package bonsai-ci --bin bonsai-ci --target aarch64-pc-windows-msvc --target-dir $target -- -C "metadata=$metadata" }
                         if ($LASTEXITCODE) { throw 'Push blocked: bonsai-ci build failed during preparation.' }
-                        cargo "+$toolchain" rustc --quiet --locked --offline --manifest-path (Join-Path $stableSource 'Cargo.toml') --package bonsai-windows-process --bin bonsai-push-recovery --target aarch64-pc-windows-msvc --target-dir $target -- -C "metadata=$metadata"
+                        Invoke-PushExternal { cargo "+$toolchain" rustc --quiet --locked --offline --manifest-path (Join-Path $stableSource 'Cargo.toml') --package bonsai-windows-process --bin bonsai-push-recovery --target aarch64-pc-windows-msvc --target-dir $target -- -C "metadata=$metadata" }
                         if ($LASTEXITCODE) { throw 'Push blocked: bonsai-push-recovery build failed during preparation.' }
                     }
                     finally { Pop-Location }
                     Write-PushReceiptAtomic $recoveryReceiptPath @{ SchemaVersion = 1; SourceIdentity = $recoveryId; Sha256 = (Get-PushFileSha256 $recoveryTool) }
                 } else {
-                    & $recoveryTool --source $stableSource --target-directory $target --toolchain $toolchain --bootstrap-milliseconds $started.ElapsedMilliseconds
-                    if ($LASTEXITCODE) { throw 'Push blocked: bonsai-push-recovery failed; checker receipt remains invalid.' }
+                    Invoke-PushExternal { & $recoveryTool --source $stableSource --target-directory $target --toolchain $toolchain --bootstrap-milliseconds $started.ElapsedMilliseconds }
+                    if ($LASTEXITCODE) { throw 'Push blocked: bonsai-push-recovery failed.' }
                 }
                 Write-PushReceiptAtomic $receiptPath @{ SchemaVersion = 2; SourceIdentity = $sourceId; SourceTreeIdentity = $sourceTreeId; Sha256 = (Get-PushFileSha256 $tool) }
                 if (-not (Test-PushHelperReceipt $receiptPath $tool $sourceId $sourceTreeId)) {
                     [IO.File]::Delete($receiptPath)
                     throw 'Push blocked: rebuilt checker did not pass receipt verification.'
+                }
+                if (-not $Prepare) {
+                    Write-Host "[push-check] Push-check binary ready ($(Format-PushElapsed $started.Elapsed))."
                 }
             } finally {
                 if ($null -ne $cacheLock) { $cacheLock.Dispose() }
@@ -492,7 +508,9 @@ try {
         $scratchTool = Copy-PushVerifiedChecker $tool $checkerCopy $receiptPath $sourceId $sourceTreeId
     }
     if ($Prepare) {
-        'Prepared the committed native checker and recovery supervisor; this is not an outgoing-tip validation verdict.'
+        if (-not $PreparationCommit) {
+            Write-Host "[push-check] Helpers ready ($(Format-PushElapsed $started.Elapsed)). Run 'git push' to validate commits."
+        }
         $outerPrimaryFailed = $false
         return
     }
@@ -501,10 +519,14 @@ try {
     $env:CARGO_BUILD_BUILD_DIR = $target
     $env:CARGO_INCREMENTAL = '1'
     $env:BONSAI_PUSH_CARGO_TARGET_DIR = $target
+    $env:BONSAI_PUSH_WRAPPER_POWER = '1'
     $innerPrimaryFailed = $true
     try {
-        $updates | & $scratchTool push-sanity --root $Root --policy-root $policy --bootstrap-milliseconds $started.ElapsedMilliseconds
-        if ($LASTEXITCODE) { throw 'Push blocked: source sanity did not pass.' }
+        Invoke-PushExternal { $updates | & $scratchTool push-sanity --root $Root --policy-root $policy --bootstrap-milliseconds $started.ElapsedMilliseconds }
+        if ($LASTEXITCODE) {
+            $checkerAlreadyReportedFailure = $true
+            throw 'Push blocked: source sanity did not pass.'
+        }
         $innerPrimaryFailed = $false
     } finally {
         if ((Test-Path -LiteralPath $receiptPath -PathType Leaf) -and -not (Test-PushHelperReceipt $receiptPath $tool $sourceId $sourceTreeId)) {
@@ -512,7 +534,7 @@ try {
                 Invoke-PushFileRetry { [IO.File]::Copy($scratchTool, $tool, $true) }
             } catch {
                 if (-not $innerPrimaryFailed) { throw }
-                [Console]::Error.WriteLine("Push sanity tool restore warning: $($_.Exception.Message)")
+                [Console]::Error.WriteLine("[push-check] Tool restore warning: $($_.Exception.Message)")
             }
         }
     }
@@ -521,28 +543,27 @@ try {
     try {
         $powerAfter = $null
         if ($powerBefore) {
-            if (-not $powerBeforePrinted) { Write-Host "Push sanity power before: $powerBefore." }
             try { $powerAfter = Get-PushPowerSnapshot $scratchTool }
-            catch { [Console]::Error.WriteLine("Push sanity power reporting warning: $($_.Exception.Message)") }
+            catch { [Console]::Error.WriteLine("[push-check] Power reporting warning: $($_.Exception.Message)") }
         }
         if ($scratch) {
             $temporary = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) + [IO.Path]::DirectorySeparatorChar
             $absolute = [IO.Path]::GetFullPath($scratch)
             if (-not $absolute.StartsWith($temporary, [StringComparison]::OrdinalIgnoreCase) -or -not [IO.Path]::GetFileName($absolute).StartsWith('bonsai-push-bootstrap-', [StringComparison]::Ordinal)) {
                 if (-not $outerPrimaryFailed) { throw 'Push bootstrap cleanup escaped temporary storage.' }
-                [Console]::Error.WriteLine('Push bootstrap cleanup escaped temporary storage.')
+                [Console]::Error.WriteLine('[push-check] Scratch cleanup escaped temporary storage.')
             } elseif (Test-Path -LiteralPath $absolute) {
                 try {
                     Invoke-PushFileRetry { Remove-Item -LiteralPath $absolute -Recurse -Force }
                 } catch {
                     if (-not $outerPrimaryFailed) { throw }
-                    [Console]::Error.WriteLine("Push sanity scratch cleanup warning: $($_.Exception.Message)")
+                    [Console]::Error.WriteLine("[push-check] Scratch cleanup warning: $($_.Exception.Message)")
                 }
             }
         }
         if ($powerBefore) {
-            if (-not $powerAfter) { $powerAfter = 'AC=unknown; charge=unknown; Energy Saver=unknown' }
-            Write-Host "Push sanity power after: $powerAfter. Aggregate elapsed=$($started.Elapsed)."
+            if (-not $powerAfter) { $powerAfter = 'AC=unknown, unknown, Energy Saver=unknown' }
+            Write-Host "[push-check] Power: $powerBefore -> $powerAfter ($(Format-PushElapsed $started.Elapsed))"
         }
     } finally {
         foreach ($pair in $savedEnv.GetEnumerator()) {
@@ -550,4 +571,11 @@ try {
             else { [Environment]::SetEnvironmentVariable($pair.Key, $pair.Value) }
         }
     }
+}
+} catch {
+    if (-not $topLevel) { throw }
+    if (-not $checkerAlreadyReportedFailure) {
+        [Console]::Error.WriteLine("[push-check] $($_.Exception.Message)")
+    }
+    exit 1
 }
