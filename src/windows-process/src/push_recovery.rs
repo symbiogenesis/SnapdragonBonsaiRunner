@@ -198,6 +198,7 @@ mod native {
 
     struct Work<'a> {
         source: &'a Path,
+        target: &'a Path,
         scratch: &'a Path,
         executable: PathBuf,
         started: Instant,
@@ -210,12 +211,24 @@ mod native {
             if self.started.elapsed() >= self.limit {
                 return Err("Push checker recovery exhausted its original allowance.".into());
             }
+            let target_str = self
+                .target
+                .to_str()
+                .ok_or("Recovery target path must be UTF-8.")?;
+            if target_str.contains(['{', '}']) {
+                return Err(
+                    "Recovery target path cannot contain build-directory template braces.".into(),
+                );
+            }
             let stdout = self.scratch.join(format!("{name}.stdout"));
             let stderr = self.scratch.join(format!("{name}.stderr"));
             let environment = BTreeMap::from([
                 ("CARGO_UNSTABLE_CHECKSUM_FRESHNESS".into(), "true".into()),
                 ("CARGO_BUILD_FINGERPRINT".into(), "content".into()),
+                ("CARGO_BUILD_BUILD_DIR".into(), target_str.into()),
                 ("CARGO_INCREMENTAL".into(), "1".into()),
+                ("CARGO_PROFILE_DEV_OPT_LEVEL".into(), "0".into()),
+                ("CARGO_PROFILE_DEV_DEBUG".into(), "0".into()),
             ]);
             let child = OwnedProcess::start_tool(&ToolProcessSpec {
                 executable: self.executable.clone(),
@@ -317,6 +330,7 @@ mod native {
         }
         let mut work = Work {
             source: &source,
+            target: &target,
             scratch,
             executable: cargo()?,
             started,

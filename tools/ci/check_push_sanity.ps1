@@ -65,6 +65,7 @@ function Get-PushPowerSnapshot([string]$Checker) {
         }
         catch { [Console]::Error.WriteLine("Push sanity power probe warning: $($_.Exception.Message)") }
     }
+    Add-Type -AssemblyName System.Windows.Forms
     $power = [Windows.Forms.SystemInformation]::PowerStatus
     $ac = $power.PowerLineStatus
     $flags = $power.BatteryChargeStatus
@@ -316,7 +317,10 @@ $savedEnv = [ordered]@{
     BONSAI_PUSH_CARGO_TARGET_DIR = $env:BONSAI_PUSH_CARGO_TARGET_DIR
     CARGO_UNSTABLE_CHECKSUM_FRESHNESS = $env:CARGO_UNSTABLE_CHECKSUM_FRESHNESS
     CARGO_BUILD_FINGERPRINT = $env:CARGO_BUILD_FINGERPRINT
+    CARGO_BUILD_BUILD_DIR = $env:CARGO_BUILD_BUILD_DIR
     CARGO_INCREMENTAL = $env:CARGO_INCREMENTAL
+    CARGO_PROFILE_DEV_OPT_LEVEL = $env:CARGO_PROFILE_DEV_OPT_LEVEL
+    CARGO_PROFILE_DEV_DEBUG = $env:CARGO_PROFILE_DEV_DEBUG
 }
 $scratch = $null
 $scratchTool = $null
@@ -343,8 +347,7 @@ try {
             throw "Push blocked: git config core.hooksPath must be '.githooks' (got '$($hooksPath.Trim())'). Run 'git config core.hooksPath .githooks'."
         }
     }
-    Add-Type -AssemblyName System.Windows.Forms, System.IO.Compression.FileSystem
-    $powerBefore = Get-PushPowerSnapshot
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
     $target = [IO.Path]::GetFullPath($TargetDirectory)
     $scratch = Join-Path ([IO.Path]::GetTempPath()) ('bonsai-push-bootstrap-' + [guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($scratch)
@@ -369,6 +372,7 @@ try {
     }
     $prepareForPush = $false
     if ($Prepare -or $recover) {
+        $powerBefore = Get-PushPowerSnapshot
         Write-Host "Push sanity power before: $powerBefore."
         $powerBeforePrinted = $true
         [void][IO.Directory]::CreateDirectory($target)
@@ -453,7 +457,10 @@ try {
                 if ($Prepare) {
                     $env:CARGO_UNSTABLE_CHECKSUM_FRESHNESS = 'true'
                     $env:CARGO_BUILD_FINGERPRINT = 'content'
+                    $env:CARGO_BUILD_BUILD_DIR = $target
                     $env:CARGO_INCREMENTAL = '1'
+                    $env:CARGO_PROFILE_DEV_OPT_LEVEL = '0'
+                    $env:CARGO_PROFILE_DEV_DEBUG = '0'
                     Push-Location -LiteralPath $stableSource
                     try {
                         # Extra target-only rustc arguments dirty these binary units,
@@ -491,6 +498,7 @@ try {
     }
     $env:CARGO_UNSTABLE_CHECKSUM_FRESHNESS = 'true'
     $env:CARGO_BUILD_FINGERPRINT = 'content'
+    $env:CARGO_BUILD_BUILD_DIR = $target
     $env:CARGO_INCREMENTAL = '1'
     $env:BONSAI_PUSH_CARGO_TARGET_DIR = $target
     $innerPrimaryFailed = $true

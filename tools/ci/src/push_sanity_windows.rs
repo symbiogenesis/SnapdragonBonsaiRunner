@@ -1581,12 +1581,36 @@ impl PushCheckSession {
             self.pruned_target_cache = true;
         }
         let manifest = source.join("Cargo.toml");
-        let cargo_env = BTreeMap::from([
+        let target_dir_str = target_dir
+            .to_str()
+            .ok_or("Push cargo target path must be UTF-8.")?;
+        if target_dir_str.contains(['{', '}']) {
+            return Err(
+                "Push cargo target path cannot contain build-directory template braces.".into(),
+            );
+        }
+        let check_env = BTreeMap::from([
             (
                 "CARGO_UNSTABLE_CHECKSUM_FRESHNESS".to_string(),
                 "true".to_string(),
             ),
             ("CARGO_BUILD_FINGERPRINT".to_string(), "content".to_string()),
+            (
+                "CARGO_BUILD_BUILD_DIR".to_string(),
+                target_dir_str.to_string(),
+            ),
+            ("CARGO_INCREMENTAL".to_string(), "0".to_string()),
+        ]);
+        let test_env = BTreeMap::from([
+            (
+                "CARGO_UNSTABLE_CHECKSUM_FRESHNESS".to_string(),
+                "true".to_string(),
+            ),
+            ("CARGO_BUILD_FINGERPRINT".to_string(), "content".to_string()),
+            (
+                "CARGO_BUILD_BUILD_DIR".to_string(),
+                target_dir_str.to_string(),
+            ),
             ("CARGO_INCREMENTAL".to_string(), "1".to_string()),
         ]);
 
@@ -1623,8 +1647,13 @@ impl PushCheckSession {
         };
         let test_cargo_args = || {
             let mut args = base_cargo_args("test", "aarch64-pc-windows-msvc");
-            // These local regressions need assertions and exit statuses, but no PDBs.
-            args.extend(["--config".into(), "profile.test.debug=0".into()]);
+            // These local regressions need assertions and exit statuses, but no PDBs or opt-level=1 codegen.
+            args.extend([
+                "--config".into(),
+                "profile.test.opt-level=0".into(),
+                "--config".into(),
+                "profile.test.debug=0".into(),
+            ]);
             args
         };
 
@@ -1678,14 +1707,14 @@ impl PushCheckSession {
                 args.push("--all-targets".into());
                 append_standard_workspace_packages(&mut args);
                 args.extend(["--".into(), "-D".into(), "warnings".into()]);
-                self.cargo_stage(source, "Windows workspace Clippy", &args, &cargo_env)?;
+                self.cargo_stage(source, "Windows workspace Clippy", &args, &check_env)?;
             } else {
                 if scope.workspace_check {
                     let mut args = base_cargo_args("check", "aarch64-pc-windows-msvc");
                     args.push("--all-features".into());
                     args.push("--all-targets".into());
                     append_standard_workspace_packages(&mut args);
-                    self.cargo_stage(source, "Windows workspace check", &args, &cargo_env)?;
+                    self.cargo_stage(source, "Windows workspace check", &args, &check_env)?;
                 }
                 if scope.ci_clippy_only {
                     let mut args = base_cargo_args("clippy", "aarch64-pc-windows-msvc");
@@ -1698,7 +1727,7 @@ impl PushCheckSession {
                         "-D".into(),
                         "warnings".into(),
                     ]);
-                    self.cargo_stage(source, "Windows CI Clippy", &args, &cargo_env)?;
+                    self.cargo_stage(source, "Windows CI Clippy", &args, &check_env)?;
                 }
             }
 
@@ -1715,7 +1744,7 @@ impl PushCheckSession {
                     "-D".into(),
                     "warnings".into(),
                 ]);
-                self.cargo_stage(source, "Windows ASR Clippy", &args, &cargo_env)?;
+                self.cargo_stage(source, "Windows ASR Clippy", &args, &check_env)?;
             }
 
             let linux_portable_affected = scope.linux_portable_clippy;
@@ -1759,7 +1788,7 @@ impl PushCheckSession {
                         args.push(package.into());
                     }
                     args.extend(["--".into(), "-D".into(), "warnings".into()]);
-                    self.cargo_stage(source, "Linux portable Clippy", &args, &cargo_env)?;
+                    self.cargo_stage(source, "Linux portable Clippy", &args, &check_env)?;
                 }
                 if linux_ci_affected {
                     let mut args = base_cargo_args("clippy", "aarch64-unknown-linux-gnu");
@@ -1772,7 +1801,7 @@ impl PushCheckSession {
                         "-D".into(),
                         "warnings".into(),
                     ]);
-                    self.cargo_stage(source, "Linux CI Clippy", &args, &cargo_env)?;
+                    self.cargo_stage(source, "Linux CI Clippy", &args, &check_env)?;
                 }
                 let _ = writeln!(
                     std::io::stderr().lock(),
@@ -1798,7 +1827,7 @@ impl PushCheckSession {
                     "--skip".into(),
                     "push_sanity_".into(),
                 ]);
-                self.cargo_stage(source, "CI Rust regression tests", &test_args, &cargo_env)?;
+                self.cargo_stage(source, "CI Rust regression tests", &test_args, &test_env)?;
             }
 
             if scope.run_hexagon || scope.run_release {
@@ -1823,7 +1852,7 @@ impl PushCheckSession {
                     source,
                     "native tools regression tests",
                     &tools_args,
-                    &cargo_env,
+                    &test_env,
                 )?;
             }
 
@@ -1831,7 +1860,9 @@ impl PushCheckSession {
         })();
 
         for (path, bytes) in saved_helpers {
-            let _ = fs::write(path, bytes);
+            if fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
+                let _ = fs::write(path, bytes);
+            }
         }
 
         result
