@@ -561,6 +561,7 @@ dependencies = [
  "bonsai-windows-credentials",
  "bonsai-windows-process",
  "const-hex",
+ "markdown-syntax",
  "serde",
  "serde_json",
  "sha2",

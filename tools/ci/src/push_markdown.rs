@@ -7,6 +7,10 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use markdown_syntax::{
+    Block, CodeBlockKind, HtmlContainerContent, Inline, LineIndex, LinkDestinationKind, Span,
+};
+
 use crate::Result;
 
 const MAX_MARKDOWN_BYTES: u64 = 4 * 1024 * 1024;
@@ -35,372 +39,180 @@ pub(crate) fn check(source: &Path, markdown_paths: &[String]) -> Result<()> {
 }
 
 fn check_document(source: &Path, relative: &str, content: &str) -> Result<()> {
-    let mut fence: Option<(char, usize, usize)> = None;
-    let mut paragraph = String::new();
-    let mut paragraph_line = 1_usize;
-
-    for (index, raw_line) in content.split('\n').enumerate() {
-        let line_number = index + 1;
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        let stripped = strip_block_prefix(line);
-
-        if let Some((open_ch, open_len, _)) = fence {
-            let count = count_leading_char(stripped, open_ch);
-            if count >= open_len && stripped[count..].trim().is_empty() {
-                fence = None;
-            }
-            continue;
-        }
-
-        if let Some((open_ch, open_len)) = opening_fence(stripped) {
-            flush_paragraph(source, relative, paragraph_line, &mut paragraph)?;
-            fence = Some((open_ch, open_len, line_number));
-            continue;
-        }
-
-        if stripped.trim().is_empty() {
-            flush_paragraph(source, relative, paragraph_line, &mut paragraph)?;
-            continue;
-        }
-
-        if paragraph.is_empty() {
-            paragraph_line = line_number;
-        } else {
-            paragraph.push('\n');
-        }
-        paragraph.push_str(line);
-    }
-
-    if let Some((_, _, open_line)) = fence {
-        return Err(format!(
-            "Push blocked: {relative}:{open_line}: unclosed fenced code block."
-        ));
-    }
-
-    flush_paragraph(source, relative, paragraph_line, &mut paragraph)
+    let parsed = markdown_syntax::parse(content);
+    let checker = DocumentChecker {
+        source,
+        relative,
+        content,
+        line_index: LineIndex::new(content),
+    };
+    checker.check_blocks(&parsed.document.children)
 }
 
-fn flush_paragraph(
-    source: &Path,
-    relative: &str,
-    start_line: usize,
-    paragraph: &mut String,
-) -> Result<()> {
-    if paragraph.is_empty() {
-        return Ok(());
-    }
-    check_paragraph_links(source, relative, start_line, paragraph)?;
-    paragraph.clear();
-    Ok(())
+struct DocumentChecker<'a> {
+    source: &'a Path,
+    relative: &'a str,
+    content: &'a str,
+    line_index: LineIndex,
 }
 
-fn strip_block_prefix(mut line: &str) -> &str {
-    loop {
-        let trimmed = line.trim_start_matches([' ', '\t']);
-        if let Some(rest) = trimmed.strip_prefix('>') {
-            line = rest;
-        } else {
-            return trimmed;
-        }
-    }
-}
-
-fn count_leading_char(text: &str, expected: char) -> usize {
-    text.chars().take_while(|ch| *ch == expected).count()
-}
-
-fn opening_fence(stripped: &str) -> Option<(char, usize)> {
-    let first = stripped.chars().next()?;
-    if first != '`' && first != '~' {
-        return None;
-    }
-    let count = count_leading_char(stripped, first);
-    if count < 3 {
-        return None;
-    }
-    let info = &stripped[count..];
-    if first == '`' && info.contains('`') {
-        return None;
-    }
-    Some((first, count))
-}
-
-fn check_paragraph_links(
-    source: &Path,
-    relative: &str,
-    start_line: usize,
-    text: &str,
-) -> Result<()> {
-    check_reference_definitions(source, relative, start_line, text)?;
-
-    let bytes = text.as_bytes();
-    let mut index = 0_usize;
-    let mut line = start_line;
-
-    while index < bytes.len() {
-        if bytes[index] == b'\n' {
-            line += 1;
-            index += 1;
-            continue;
-        }
-        if bytes[index] == b'\\' {
-            if let Some(ch) = text[index + 1..].chars().next() {
-                if ch == '\n' {
-                    line += 1;
-                }
-                index += 1 + ch.len_utf8();
-                continue;
-            }
-            break;
-        }
-        if text[index..].starts_with("<!--") {
-            let after = index + 4;
-            if let Some(end) = text[after..].find("-->") {
-                line += text[after..after + end].matches('\n').count();
-                index = after + end + 3;
-                continue;
-            }
-            break;
-        }
-        if bytes[index] == b'`' {
-            let ticks = count_leading_char(&text[index..], '`');
-            if let Some(close) = find_closing_ticks(text, index + ticks, ticks) {
-                line += text[index..close + ticks].matches('\n').count();
-                index = close + ticks;
-                continue;
-            }
-            index += ticks;
-            continue;
-        }
-        if bytes[index] == b'['
-            && let Some(close_bracket) = find_closing_bracket(text, index + 1)
-            && bytes.get(close_bracket + 1) == Some(&b'(')
-            && let Some((destination, _close_paren)) =
-                parse_link_destination(text, close_bracket + 2)
-        {
-            let link_line = line + text[index..close_bracket + 2].matches('\n').count();
-            verify_destination(source, relative, link_line, &destination)?;
-            index += 1;
-            continue;
-        }
-
-        if let Some(ch) = text[index..].chars().next() {
-            index += ch.len_utf8();
-        } else {
-            break;
-        }
+impl DocumentChecker<'_> {
+    fn line_of(&self, span: Option<Span>) -> usize {
+        span.map_or(1, |span| self.line_index.position(span.start).line)
     }
 
-    Ok(())
-}
-
-fn check_reference_definitions(
-    source: &Path,
-    relative: &str,
-    start_line: usize,
-    text: &str,
-) -> Result<()> {
-    for (offset, raw_line) in text.split('\n').enumerate() {
-        let trimmed = strip_block_prefix(raw_line);
-        if !trimmed.starts_with('[') || trimmed.starts_with("[^") {
-            continue;
+    fn check_blocks(&self, blocks: &[Block]) -> Result<()> {
+        for block in blocks {
+            self.check_block(block)?;
         }
-        let Some(colon_pos) = trimmed.find("]:") else {
-            continue;
-        };
-        if colon_pos <= 1 || trimmed[1..colon_pos].contains(['[', ']']) {
-            continue;
-        }
-        let rest = trimmed[colon_pos + 2..].trim_start();
-        if rest.is_empty() {
-            continue;
-        }
-        let destination = if let Some(inner) = rest.strip_prefix('<') {
-            let Some(end) = inner.find('>') else {
-                continue;
-            };
-            inner[..end].to_owned()
-        } else {
-            rest.split_whitespace().next().unwrap_or("").to_owned()
-        };
-        if !destination.is_empty() {
-            verify_destination(source, relative, start_line + offset, &destination)?;
-        }
+        Ok(())
     }
-    Ok(())
-}
 
-fn find_closing_ticks(text: &str, start: usize, expected_len: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut index = start;
-    while index < bytes.len() {
-        if bytes[index] == b'`' {
-            let count = count_leading_char(&text[index..], '`');
-            if count == expected_len {
-                return Some(index);
-            }
-            index += count;
-        } else {
-            index += 1;
-        }
-    }
-    None
-}
-
-fn find_closing_bracket(text: &str, start: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut index = start;
-    let mut depth = 1_usize;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'\\' => {
-                index += 1;
-                if index < bytes.len() {
-                    if let Some(ch) = text[index..].chars().next() {
-                        index += ch.len_utf8();
+    fn check_block(&self, block: &Block) -> Result<()> {
+        match block {
+            Block::Paragraph(node) => self.check_inlines(&node.children),
+            Block::Heading(node) => self.check_inlines(&node.children),
+            Block::Table(node) => {
+                for row in &node.rows {
+                    for cell in &row.cells {
+                        self.check_inlines(&cell.children)?;
                     }
                 }
+                Ok(())
             }
-            b'`' => {
-                let ticks = count_leading_char(&text[index..], '`');
-                if let Some(close) = find_closing_ticks(text, index + ticks, ticks) {
-                    index = close + ticks;
-                } else {
-                    index += ticks;
+            Block::LeafDirective(node) => self.check_inlines(&node.label),
+            Block::BlockQuote(node) => self.check_blocks(&node.children),
+            Block::Alert(node) => self.check_blocks(&node.children),
+            Block::FootnoteDefinition(node) => self.check_blocks(&node.children),
+            Block::List(node) => {
+                for item in &node.children {
+                    self.check_blocks(&item.children)?;
                 }
+                Ok(())
             }
-            b'[' => {
-                depth += 1;
-                index += 1;
+            Block::ContainerDirective(node) => {
+                self.check_inlines(&node.label)?;
+                self.check_blocks(&node.children)
             }
-            b']' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(index);
+            Block::HtmlContainer(node) => match &node.content {
+                HtmlContainerContent::Blocks(children) => self.check_blocks(children),
+                HtmlContainerContent::Inlines(children) => self.check_inlines(children),
+            },
+            Block::CodeBlock(cb) => {
+                if matches!(cb.kind, CodeBlockKind::Fenced { .. }) {
+                    let open_line = self.line_of(cb.meta.span);
+                    let closed = cb
+                        .meta
+                        .span
+                        .and_then(|span| self.content.get(span.start..span.end))
+                        .is_some_and(|raw| line_count(raw) == line_count(&cb.value) + 2);
+                    if !closed {
+                        return Err(format!(
+                            "Push blocked: {}:{open_line}: unclosed fenced code block.",
+                            self.relative
+                        ));
+                    }
                 }
-                index += 1;
+                Ok(())
             }
-            _ => {
-                if let Some(ch) = text[index..].chars().next() {
-                    index += ch.len_utf8();
-                } else {
-                    break;
-                }
-            }
+            Block::Definition(def) => verify_destination(
+                self.source,
+                self.relative,
+                self.line_of(def.meta.span),
+                &def.destination,
+            ),
+            Block::HtmlBlock(_)
+            | Block::ThematicBreak(_)
+            | Block::MathBlock(_)
+            | Block::Frontmatter(_)
+            | Block::BlankLine(_) => Ok(()),
         }
     }
-    None
+
+    fn check_inlines(&self, inlines: &[Inline]) -> Result<()> {
+        for inline in inlines {
+            self.check_inline(inline)?;
+        }
+        Ok(())
+    }
+
+    fn check_inline(&self, inline: &Inline) -> Result<()> {
+        match inline {
+            Inline::Link(link) => {
+                if link.destination_kind != LinkDestinationKind::Omitted {
+                    verify_destination(
+                        self.source,
+                        self.relative,
+                        self.line_of(link.meta.span),
+                        &link.destination,
+                    )?;
+                }
+                self.check_inlines(&link.children)
+            }
+            Inline::Image(img) => {
+                if img.destination_kind != LinkDestinationKind::Omitted {
+                    verify_destination(
+                        self.source,
+                        self.relative,
+                        self.line_of(img.meta.span),
+                        &img.destination,
+                    )?;
+                }
+                self.check_inlines(&img.alt)
+            }
+            Inline::Emphasis(node) => self.check_inlines(&node.children),
+            Inline::Strong(node) => self.check_inlines(&node.children),
+            Inline::Delete(node) => self.check_inlines(&node.children),
+            Inline::Mark(node) => self.check_inlines(&node.children),
+            Inline::LinkReference(node) => self.check_inlines(&node.children),
+            Inline::InlineFootnote(node) => self.check_inlines(&node.children),
+            Inline::ImageReference(node) => self.check_inlines(&node.alt),
+            Inline::TextDirective(node) => self.check_inlines(&node.label),
+            Inline::Code(_)
+            | Inline::Html(_)
+            | Inline::Autolink(_)
+            | Inline::Math(_)
+            | Inline::Text(_)
+            | Inline::Escape(_)
+            | Inline::CharacterReference(_)
+            | Inline::Shortcode(_)
+            | Inline::SoftBreak(_)
+            | Inline::LineBreak(_)
+            | Inline::FootnoteReference(_)
+            | Inline::WikiLink(_)
+            | Inline::Tag(_) => Ok(()),
+        }
+    }
 }
 
-fn parse_link_destination(text: &str, start: usize) -> Option<(String, usize)> {
+fn line_count(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
     let bytes = text.as_bytes();
-    let mut index = start;
-    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-        index += 1;
-    }
-    if index >= bytes.len() {
-        return None;
-    }
-
-    if bytes[index] == b'<' {
-        index += 1;
-        let dest_start = index;
-        while index < bytes.len() {
-            match bytes[index] {
-                b'\\' if index + 1 < bytes.len() => index += 2,
-                b'\n' | b'\r' | b'<' => return None,
-                b'>' => {
-                    let dest = text[dest_start..index].to_owned();
-                    let close = find_link_closing_paren(text, index + 1)?;
-                    return Some((dest, close));
-                }
-                _ => {
-                    index += text[index..].chars().next()?.len_utf8();
-                }
-            }
-        }
-        return None;
-    }
-
-    let mut dest = String::new();
-    let mut paren_depth = 0_usize;
+    let mut count = 0_usize;
+    let mut index = 0_usize;
     while index < bytes.len() {
-        let ch = text[index..].chars().next()?;
-        match ch {
-            '\\' => {
-                index += 1;
-                if let Some(escaped) = text[index..].chars().next() {
-                    dest.push(escaped);
-                    index += escaped.len_utf8();
+        match bytes[index] {
+            b'\r' => {
+                count += 1;
+                if bytes.get(index + 1) == Some(&b'\n') {
+                    index += 2;
                 } else {
-                    return None;
+                    index += 1;
                 }
             }
-            '(' => {
-                paren_depth += 1;
-                if paren_depth > 32 {
-                    return None;
-                }
-                dest.push('(');
+            b'\n' => {
+                count += 1;
                 index += 1;
             }
-            ')' => {
-                if paren_depth == 0 {
-                    return Some((dest, index));
-                }
-                paren_depth -= 1;
-                dest.push(')');
-                index += 1;
-            }
-            c if c.is_ascii_whitespace() || c.is_ascii_control() => {
-                if paren_depth != 0 {
-                    return None;
-                }
-                let close = find_link_closing_paren(text, index)?;
-                return Some((dest, close));
-            }
-            other => {
-                dest.push(other);
-                index += other.len_utf8();
-            }
+            _ => index += 1,
         }
     }
-    None
-}
-
-fn find_link_closing_paren(text: &str, mut index: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-        index += 1;
+    if !bytes.ends_with(b"\n") && !bytes.ends_with(b"\r") {
+        count += 1;
     }
-    if index >= bytes.len() {
-        return None;
-    }
-    if bytes[index] == b')' {
-        return Some(index);
-    }
-    let closer = match bytes[index] {
-        b'"' => b'"',
-        b'\'' => b'\'',
-        b'(' => b')',
-        _ => return None,
-    };
-    index += 1;
-    while index < bytes.len() {
-        if bytes[index] == b'\\' && index + 1 < bytes.len() {
-            index += 2;
-            continue;
-        }
-        if bytes[index] == closer {
-            index += 1;
-            while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-                index += 1;
-            }
-            return (bytes.get(index) == Some(&b')')).then_some(index);
-        }
-        index += text[index..].chars().next()?.len_utf8();
-    }
-    None
+    count
 }
 
 fn has_uri_scheme(target: &str) -> bool {
@@ -591,6 +403,97 @@ mod tests {
             escape_error.contains("escapes repository root"),
             "{escape_error}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn push_markdown_handles_ast_edge_cases() -> TestResult {
+        let scratch = Scratch::new("Bonsai-PushMarkdownEdge")?;
+        fs::create_dir_all(scratch.0.join("docs"))?;
+        fs::write(scratch.0.join("docs/real.md"), "# Real\n")?;
+        fs::write(scratch.0.join("docs/path with spaces.md"), "# Spaces\n")?;
+        fs::write(scratch.0.join("docs/foo(1).md"), "# Parens\n")?;
+
+        // Valid complex links and closed container fences pass.
+        fs::write(
+            scratch.0.join("docs/ok.md"),
+            concat!(
+                "See [spaces](<path with spaces.md>) and [parens](foo(1).md).\n\n",
+                "[ref]: real.md\n\n",
+                "```\n```\n\n",
+                "> ```rust\n",
+                "> fn quoted() {}\n",
+                "> ```\n",
+            ),
+        )?;
+        check(&scratch.0, &["docs/ok.md".into()])?;
+
+        // 1-line EOF unclosed fence.
+        fs::write(scratch.0.join("docs/one-line-fence.md"), "```rust")?;
+        let eof_fence = check(&scratch.0, &["docs/one-line-fence.md".into()])
+            .err()
+            .ok_or("Expected 1-line EOF unclosed fence error.")?;
+        assert!(
+            eof_fence.contains("docs/one-line-fence.md:1: unclosed fenced code block"),
+            "{eof_fence}"
+        );
+
+        // 4-space indented fake closer inside unclosed fence.
+        fs::write(
+            scratch.0.join("docs/indented-closer.md"),
+            "# Header\n\n```rust\nfn x() {}\n    ```\n",
+        )?;
+        let indented_fence = check(&scratch.0, &["docs/indented-closer.md".into()])
+            .err()
+            .ok_or("Expected unclosed fence error for 4-space indented closer.")?;
+        assert!(
+            indented_fence.contains("docs/indented-closer.md:3: unclosed fenced code block"),
+            "{indented_fence}"
+        );
+
+        // Blockquote-unclosed fence.
+        fs::write(
+            scratch.0.join("docs/quote-unclosed.md"),
+            "> # Header\n>\n> ```rust\n> fn x() {}\n",
+        )?;
+        let quote_fence = check(&scratch.0, &["docs/quote-unclosed.md".into()])
+            .err()
+            .ok_or("Expected blockquote unclosed fence error.")?;
+        assert!(
+            quote_fence.contains("docs/quote-unclosed.md:3: unclosed fenced code block"),
+            "{quote_fence}"
+        );
+
+        // Nested image inside a valid link.
+        fs::write(
+            scratch.0.join("docs/nested-img.md"),
+            "[![img](missing.png)](real.md)\n",
+        )?;
+        let nested_error = check(&scratch.0, &["docs/nested-img.md".into()])
+            .err()
+            .ok_or("Expected missing image error inside link.")?;
+        assert!(nested_error.contains("missing.png"), "{nested_error}");
+
+        // Reference link definition to missing target.
+        fs::write(scratch.0.join("docs/broken-ref.md"), "[ref]: missing.md\n")?;
+        let ref_error = check(&scratch.0, &["docs/broken-ref.md".into()])
+            .err()
+            .ok_or("Expected missing reference definition error.")?;
+        assert!(ref_error.contains("missing.md"), "{ref_error}");
+
+        // Backslash rejection.
+        fs::write(
+            scratch.0.join("docs/backslash.md"),
+            "See [win](docs\\real.md).\n",
+        )?;
+        let backslash_error = check(&scratch.0, &["docs/backslash.md".into()])
+            .err()
+            .ok_or("Expected backslash rejection error.")?;
+        assert!(
+            backslash_error.contains("uses backslashes"),
+            "{backslash_error}"
+        );
+
         Ok(())
     }
 

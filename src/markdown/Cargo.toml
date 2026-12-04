@@ -13,7 +13,7 @@ doctest = false
 
 [dependencies]
 epaint_default_fonts.workspace = true
-markdown-syntax = { version = "=0.8.0", default-features = false }
+markdown-syntax.workspace = true
 resvg.workspace = true
 
 [lints]
