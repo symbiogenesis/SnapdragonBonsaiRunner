@@ -32,11 +32,9 @@ const BONSAI_VOCAB_SIZE: u32 = 248_320;
 const MAX_PROMPTS: usize = 64;
 const MAX_FORWARD_TOKENS: usize = 16;
 const DEFAULT_MEMORY_LIMIT_BYTES: usize = 12 * 1024 * 1024 * 1024;
-#[cfg(windows)]
 const MAX_STDOUT_BYTES: u64 = 16 * 1024 * 1024;
 #[cfg(windows)]
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
-#[cfg(windows)]
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 #[derive(Deserialize)]
@@ -1761,13 +1759,6 @@ impl ExecutionRunner for HostExecutionRunner {
     }
 }
 
-#[cfg_attr(
-    not(windows),
-    expect(
-        dead_code,
-        reason = "Bounded stdout file reader is used on Windows where OwnedProcess writes stdout to a file."
-    )
-)]
 fn read_bounded_utf8(path: &Path, limit: u64, label: &str) -> Result<String> {
     let file = File::open(path).map_err(|err| format!("{label}: {err}"))?;
     let meta = file.metadata().map_err(|err| format!("{label}: {err}"))?;
@@ -1874,6 +1865,7 @@ fn run_swift_process(
     let mut peak_working_set_bytes: Option<u64> = None;
 
     let wait_result: Result<u32> = (|| loop {
+        crate::startup_cancel::checkpoint()?;
         let elapsed = started.elapsed();
         if elapsed >= remaining_budget {
             return Err(format!(
@@ -1904,10 +1896,9 @@ fn run_swift_process(
     })();
 
     let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
-    if peak_private_bytes.is_none()
-        && let Ok(job_peak) = process.peak_job_memory_bytes()
-    {
-        peak_private_bytes = Some(u64::try_from(job_peak).unwrap_or(u64::MAX));
+    if let Ok(job_peak) = process.peak_job_memory_bytes() {
+        let job_peak_u64 = u64::try_from(job_peak).unwrap_or(u64::MAX);
+        peak_private_bytes = Some(peak_private_bytes.unwrap_or(0).max(job_peak_u64));
     }
     let stop_result = process
         .stop(STOP_TIMEOUT)
@@ -1937,31 +1928,61 @@ fn run_swift_process(
     invocation: &ArmInvocation<'_>,
     remaining_budget: Duration,
 ) -> Result<ArmRunOutput> {
+    use std::process::{Command, Stdio};
+
     if remaining_budget.is_zero() {
         return Err("Aggregate weight-edit evaluation budget exhausted before arm launch.".into());
     }
+    let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SwiftForward")?;
+    let stdout_path = scratch.join("stdout.txt");
+    let stderr_path = scratch.join("stderr.txt");
+    let stdout_file = File::create(&stdout_path)
+        .map_err(|err| format!("Failed to create arm stdout file: {err}"))?;
+    let stderr_file = File::create(&stderr_path)
+        .map_err(|err| format!("Failed to create arm stderr file: {err}"))?;
+
     let started = Instant::now();
-    let output = std::process::Command::new(invocation.executable)
+    let mut child = Command::new(invocation.executable)
         .args(invocation.arguments)
         .current_dir(invocation.working_directory)
-        .output()
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file))
+        .spawn()
         .map_err(|err| format!("Failed to start arm '{}': {err}", invocation.arm.as_str()))?;
+
+    let status = loop {
+        if let Err(cancel_err) = crate::startup_cancel::checkpoint() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(cancel_err);
+        }
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|err| format!("Waiting for arm '{}': {err}", invocation.arm.as_str()))?
+        {
+            break status;
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= remaining_budget {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "Arm '{}' exceeded remaining aggregate budget ({:.2}s).",
+                invocation.arm.as_str(),
+                remaining_budget.as_secs_f64()
+            ));
+        }
+        std::thread::sleep(remaining_budget.saturating_sub(elapsed).min(POLL_INTERVAL));
+    };
+
     let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
-    if started.elapsed() >= remaining_budget {
+    if !status.success() {
         return Err(format!(
-            "Arm '{}' exceeded remaining aggregate budget.",
+            "Arm '{}' failed with exit status {status}.",
             invocation.arm.as_str()
         ));
     }
-    if !output.status.success() {
-        return Err(format!(
-            "Arm '{}' failed with exit status {}.",
-            invocation.arm.as_str(),
-            output.status
-        ));
-    }
-    let stdout = String::from_utf8(output.stdout)
-        .map_err(|err| format!("arm stdout is not valid UTF-8: {err}"))?;
+    let stdout = read_bounded_utf8(&stdout_path, MAX_STDOUT_BYTES, "arm stdout")?;
     parse_forward_stdout(&stdout, invocation.expected_tokens, wall_ms)
 }
 
@@ -2257,7 +2278,20 @@ fn aggregate_arms(
             .iter()
             .filter_map(|r| r.output.evaluation_ms)
             .collect();
-        let warm_request_ms = median_f64(&latencies);
+        let warm_latencies: Vec<f64> = arm_runs
+            .iter()
+            .map(|r| r.output.evaluation_ms.unwrap_or(r.output.latency_ms))
+            .collect();
+        let warm_request_ms = median_f64(&warm_latencies);
+        let cold_startups: Vec<f64> = arm_runs
+            .iter()
+            .filter_map(|r| {
+                r.output
+                    .evaluation_ms
+                    .map(|eval_ms| (r.output.latency_ms - eval_ms).max(0.0))
+            })
+            .collect();
+        let cold_startup_ms = median_f64(&cold_startups);
         let peak_private_bytes = arm_runs
             .iter()
             .filter_map(|r| r.output.peak_private_bytes)
@@ -2292,7 +2326,7 @@ fn aggregate_arms(
             graph_identity: graph_identity.clone(),
             power_before,
             power_after,
-            cold_startup_ms: None,
+            cold_startup_ms,
             warm_request_ms,
             peak_private_bytes,
             working_set_bytes,
@@ -2497,8 +2531,12 @@ fn run_execute_with_runner(
                 baseline_power_after: Some(base.power_after),
                 candidate_power_before: Some(cand.power_before),
                 candidate_power_after: Some(cand.power_after),
-                baseline_latency_ms: Some(base.output.latency_ms),
-                candidate_latency_ms: Some(cand.output.latency_ms),
+                baseline_latency_ms: Some(
+                    base.output.evaluation_ms.unwrap_or(base.output.latency_ms),
+                ),
+                candidate_latency_ms: Some(
+                    cand.output.evaluation_ms.unwrap_or(cand.output.latency_ms),
+                ),
                 baseline_peak_private_bytes: base.output.peak_private_bytes,
                 candidate_peak_private_bytes: cand.output.peak_private_bytes,
                 baseline_working_set_bytes: base.output.working_set_bytes,
@@ -2932,6 +2970,8 @@ mod tests {
                 .cloned()
                 .ok_or_else(|| format!("Missing stub metrics for {}", invocation.arm.as_str()))?;
             let step_digest = std::iter::repeat_n(digest_char, 64).collect::<String>();
+            let per_step_eval_ms = (latency_ms * 0.9)
+                / f64::from(u32::try_from(invocation.expected_tokens.max(1)).unwrap_or(1));
             let stdout_line = json!({
                 "event": "forward-step",
                 "position": 0,
@@ -2944,9 +2984,8 @@ mod tests {
                     "sha256": step_digest,
                 },
                 "identity": format!("stub-graph-{}", invocation.arm.as_str()),
-                "evaluation_milliseconds": latency_ms * 0.9,
+                "evaluation_milliseconds": per_step_eval_ms,
                 "multiRankAdapterStorageBytes": 4_096_000_u64,
-                "rollback_state_parity": true,
             });
             let mut stdout = String::new();
             for _ in 0..invocation.expected_tokens {
@@ -3052,9 +3091,19 @@ mod tests {
             req["comparisonFamily"] = json!("w8-omitted-ffn");
             req["compactedFfnPlanPath"] = json!(ffn_plan);
             req["ffnCompensationPath"] = json!(ffn_comp);
+            req["armRollbackParity"] = json!({
+                "original": true,
+                "omitted": true,
+                "compensated": true
+            });
         } else {
             req["comparisonFamily"] = json!("w2-weight-edit");
             req["candidateAdapterPath"] = json!(cand_adapter);
+            req["armRollbackParity"] = json!({
+                "original-dense": true,
+                "edited-dense": true,
+                "edited-sparse": true
+            });
         }
         Ok(req)
     }
@@ -3092,6 +3141,22 @@ mod tests {
         assert_eq!(receipt["execution"]["middleVsCandidateLogitDigestTotal"], 4);
         assert_eq!(receipt["arms"].as_array().map(Vec::len), Some(3));
         assert_eq!(receipt["pairs"].as_array().map(Vec::len), Some(4));
+        // Warm request latency uses evaluation_ms (0.9 * wall_ms) and cold startup uses wall_ms - evaluation_ms (0.1 * wall_ms),
+        // while diagnostics retain raw wall_ms.
+        let arm0_warm = receipt["arms"][0]["warmRequestMs"]
+            .as_f64()
+            .ok_or("Missing arm0 warmRequestMs")?;
+        let arm0_cold = receipt["arms"][0]["coldStartupMs"]
+            .as_f64()
+            .ok_or("Missing arm0 coldStartupMs")?;
+        assert!((arm0_warm - 900.0).abs() < 1e-6, "arm0_warm={arm0_warm}");
+        assert!((arm0_cold - 100.0).abs() < 1e-6, "arm0_cold={arm0_cold}");
+        assert_eq!(
+            receipt["execution"]["arms"][0]["latenciesMs"][0],
+            json!(1000.0)
+        );
+        assert_eq!(receipt["pairs"][0]["baselineLatencyMs"], json!(900.0));
+        assert_eq!(receipt["pairs"][0]["candidateLatencyMs"], json!(765.0));
         assert!(receipt["benefit"]["byOrdering"]["AB"].is_object());
         assert!(receipt["benefit"]["byOrdering"]["BA"].is_object());
 
@@ -3160,6 +3225,22 @@ mod tests {
         assert_eq!(receipt["comparisonFamily"], "w8-omitted-ffn");
         assert_eq!(receipt["arms"].as_array().map(Vec::len), Some(3));
         assert_eq!(receipt["pairs"].as_array().map(Vec::len), Some(4));
+        // Warm request latency uses evaluation_ms (0.9 * wall_ms) and cold startup uses wall_ms - evaluation_ms (0.1 * wall_ms),
+        // while diagnostics retain raw wall_ms.
+        let arm0_warm = receipt["arms"][0]["warmRequestMs"]
+            .as_f64()
+            .ok_or("Missing arm0 warmRequestMs")?;
+        let arm0_cold = receipt["arms"][0]["coldStartupMs"]
+            .as_f64()
+            .ok_or("Missing arm0 coldStartupMs")?;
+        assert!((arm0_warm - 900.0).abs() < 1e-6, "arm0_warm={arm0_warm}");
+        assert!((arm0_cold - 100.0).abs() < 1e-6, "arm0_cold={arm0_cold}");
+        assert_eq!(
+            receipt["execution"]["arms"][0]["latenciesMs"][0],
+            json!(1000.0)
+        );
+        assert_eq!(receipt["pairs"][0]["baselineLatencyMs"], json!(900.0));
+        assert_eq!(receipt["pairs"][0]["candidateLatencyMs"], json!(927.0));
 
         let omitted_args = &runner.recorded_invocations[1].3;
         assert!(omitted_args.contains(&"--compacted-ffn-plan".to_owned()));
@@ -3224,6 +3305,19 @@ mod tests {
         // 5. Unknown host power status helper preserves explicit unknown.
         let unknown = parse_host_power_value(&json!({"status":"unknown"}));
         assert_eq!(unknown.ac_status, AcStatus::Unknown);
+
+        // 6. Optional rollback_state_parity parsing and wall_ms fallback when evaluation_milliseconds is omitted.
+        let digest = hex_fill('9');
+        let line_without_eval = json!({
+            "event": "forward-step",
+            "logits": { "sha256": digest },
+            "rollback_state_parity": true
+        })
+        .to_string();
+        let parsed = parse_forward_stdout(&line_without_eval, 1, 123.0)?;
+        assert_eq!(parsed.latency_ms, 123.0);
+        assert_eq!(parsed.evaluation_ms, None);
+        assert_eq!(parsed.rollback_state_parity, Some(true));
         Ok(())
     }
 }

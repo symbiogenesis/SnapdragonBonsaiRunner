@@ -741,3 +741,258 @@ fn refit_a_rejects_split_leakage_and_refuses_development_regression() -> crate::
     assert!(run(missing_diag).is_err());
     Ok(())
 }
+
+#[test]
+fn aligned_lp_fold_checks_coupled_rank_sparsity_and_guards_zero_operator() -> crate::Result<()> {
+    let scratch = ScratchDir::new("refit-a-lp-guards")?;
+    let dims = toy_dims();
+    let src = scratch.join("parent-rank2.gguf");
+    let target = "blk.63.ffn_down.weight";
+
+    // Rank-2 adapter: rank 0 couples to e_0, rank 1 is orthogonal to e_0 and dense!
+    let mut a_old = vec![0.5_f32; 2 * 12];
+    for j in 0..12 {
+        a_old[j] = 0.0;
+    }
+    let mut b_old = vec![0.0_f32; 8 * 2];
+    b_old[0] = 1.0; // rank 0 -> e_0
+    b_old[2 + 1] = 1.0; // rank 1 -> e_1 (uncoupled to dir=e_0)
+    write_lora_gguf(
+        &src,
+        ExportDtype::F32,
+        2.0,
+        &[],
+        &[ExportTensorPair {
+            gguf_base_name: target.to_owned(),
+            in_features: 12,
+            out_features: 8,
+            rank: 2,
+            lora_a_f32: a_old,
+            lora_b_f32: b_old,
+        }],
+    )?;
+
+    let mut dir = vec![0.0_f32; 8];
+    dir[0] = 1.0;
+    let mut x_t = vec![0.0_f32; 12];
+    x_t[0] = 1.0;
+    let mut x_p = vec![0.0_f32; 12];
+    x_p[1] = 1.0;
+    let mut x_dt = vec![0.0_f32; 12];
+    x_dt[0] = 1.2;
+    let rows = vec![
+        make_row("ft-1", "fg-1", 0, "fit", Some("target"), x_t),
+        make_row("fp-1", "fg-2", 0, "fit", Some("preserve"), x_p),
+        make_row("dt-1", "dg-1", 0, "development", Some("target"), x_dt),
+    ];
+
+    // 1. Untouched dense rank 1 (nnz=12) must NOT fail maxNonzeroPerRank=2 when coupled rank 0 has nnz<=2.
+    let out_ok = scratch.join("out-coupled-ok.gguf");
+    let req_ok: Request = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "operation": "refit-a",
+        "adapterPath": src,
+        "outputPath": out_ok,
+        "refitAConfig": {
+            "mode": "aligned-lp-fold",
+            "maxNonzeroPerRank": 2,
+            "lpDelta": 1.0,
+            "lpEpsilon": 0.0,
+            "lpLambda": 0.5,
+            "diagnosticPromptSha256s": ["aa".repeat(32)],
+            "sites": [{
+                "target": target,
+                "direction": dir,
+                "rows": rows
+            }]
+        }
+    }))
+    .map_err(|e| e.to_string())?;
+    let receipt_ok = run_refit_a_with_dims(&req_ok, &dims)?;
+    assert_eq!(receipt_ok["published"], true);
+    assert!(receipt_ok["workUnits"].as_u64().is_some_and(|w| w > 0));
+
+    // 2. Degenerate zero fit operator (all zeros on fit rows) must return published=false, status=lp-not-converged.
+    let zero_rows = vec![
+        make_row("ft-1", "fg-1", 0, "fit", Some("target"), vec![0.0; 12]),
+        make_row("fp-1", "fg-2", 0, "fit", Some("preserve"), vec![0.0; 12]),
+        make_row(
+            "dt-1",
+            "dg-1",
+            0,
+            "development",
+            Some("target"),
+            vec![1.0; 12],
+        ),
+    ];
+    let out_deg = scratch.join("out-deg.gguf");
+    let req_deg: Request = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "operation": "refit-a",
+        "adapterPath": src,
+        "outputPath": out_deg,
+        "refitAConfig": {
+            "mode": "aligned-lp-fold",
+            "diagnosticPromptSha256s": ["aa".repeat(32)],
+            "sites": [{
+                "target": target,
+                "direction": dir,
+                "rows": zero_rows
+            }]
+        }
+    }))
+    .map_err(|e| e.to_string())?;
+    let receipt_deg = run_refit_a_with_dims(&req_deg, &dims)?;
+    assert_eq!(receipt_deg["published"], false);
+    assert_eq!(receipt_deg["status"], "lp-not-converged");
+    assert_eq!(
+        receipt_deg["perSiteDiagnostics"][target]["lpOperatorNonzero"],
+        false
+    );
+    assert!(!out_deg.exists());
+    Ok(())
+}
+
+#[test]
+fn cans_zero_budget_preserves_orthogonal_coords_and_requires_dev_target_output() -> crate::Result<()>
+{
+    let scratch = ScratchDir::new("refit-a-cans-edge")?;
+    let dims = toy_dims();
+    let src = scratch.join("parent-cans-edge.gguf");
+    let target = "blk.63.ffn_down.weight";
+
+    let mut a_old = vec![0.0_f32; 12];
+    a_old[0] = 0.5;
+    a_old[1] = 0.5;
+    let mut b_old = vec![0.0_f32; 8];
+    b_old[0] = 1.0;
+    write_lora_gguf(
+        &src,
+        ExportDtype::F32,
+        1.0,
+        &[],
+        &[ExportTensorPair {
+            gguf_base_name: target.to_owned(),
+            in_features: 12,
+            out_features: 8,
+            rank: 1,
+            lora_a_f32: a_old,
+            lora_b_f32: b_old,
+        }],
+    )?;
+
+    let mut dir = vec![0.0_f32; 8];
+    dir[0] = 1.0;
+    let mut x_t = vec![0.0_f32; 12];
+    x_t[0] = 1.0;
+    // Preserve row only activates coord 1, leaving coord 0 orthogonal (p_sens[0] == 0.0).
+    let mut x_p = vec![0.0_f32; 12];
+    x_p[1] = 1.0;
+    let mut x_t_both = vec![0.0_f32; 12];
+    x_t_both[0] = 1.0;
+    x_t_both[1] = 1.0;
+
+    let mut x_dt = vec![0.0_f32; 12];
+    x_dt[0] = 1.2;
+    let mut x_dp = vec![0.0_f32; 12];
+    x_dp[1] = 0.8;
+
+    // 1. With preserveDistortionBudget = 0.0, coord 0 (p_sens==0) still scales up while coord 1 stays at 0.5.
+    let out_zero = scratch.join("out-cans-zero.gguf");
+    let req_zero: Request = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "operation": "refit-a",
+        "adapterPath": src,
+        "outputPath": out_zero,
+        "refitAConfig": {
+            "mode": "cans-neuron-scale",
+            "preserveDistortionBudget": 0.0,
+            "scaleMin": 0.0,
+            "scaleMax": 2.0,
+            "ridge": 1e-6,
+            "diagnosticPromptSha256s": ["ee".repeat(32)],
+            "sites": [{
+                "target": target,
+                "direction": dir,
+                "rows": [
+                    make_row("ft-1", "fg-t", 0, "fit", Some("target"), x_t_both),
+                    make_row("fp-1", "fg-p", 0, "fit", Some("preserve"), x_p.clone()),
+                    make_row("dt-1", "dg-t", 0, "development", Some("target"), x_dt.clone()),
+                    make_row("dp-1", "dg-p", 0, "development", Some("preserve"), x_dp),
+                ]
+            }]
+        }
+    }))
+    .map_err(|e| e.to_string())?;
+    let receipt_zero = run_refit_a_with_dims(&req_zero, &dims)?;
+    assert_eq!(receipt_zero["published"], true);
+    let reloaded = read_lora_gguf_pairs_with_dims(&out_zero, &dims)?;
+    assert!(
+        reloaded.pairs[0].lora_a_f32[0] > 0.9,
+        "expected p_sens==0 coord 0 to scale up, got {}",
+        reloaded.pairs[0].lora_a_f32[0]
+    );
+    assert!(
+        (reloaded.pairs[0].lora_a_f32[1] - 0.5).abs() < 1e-6,
+        "expected p_sens>0 coord 1 clamped back to 0.5, got {}",
+        reloaded.pairs[0].lora_a_f32[1]
+    );
+
+    // 2. Reject scale != 1.0 in cans-neuron-scale.
+    let bad_scale: Request = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "operation": "refit-a",
+        "adapterPath": src,
+        "outputPath": scratch.join("bad-scale.gguf"),
+        "refitAConfig": {
+            "mode": "cans-neuron-scale",
+            "diagnosticPromptSha256s": ["ee".repeat(32)],
+            "sites": [{
+                "target": target,
+                "direction": dir,
+                "scale": 2.0,
+                "rows": [
+                    make_row("ft-1", "fg-t", 0, "fit", Some("target"), x_t.clone()),
+                    make_row("fp-1", "fg-p", 0, "fit", Some("preserve"), x_p.clone()),
+                    make_row("dt-1", "dg-t", 0, "development", Some("target"), x_dt.clone()),
+                ]
+            }]
+        }
+    }))
+    .map_err(|e| e.to_string())?;
+    let Err(scale_err) = validate_request(&bad_scale) else {
+        return Err("expected scale != 1.0 to fail validation".into());
+    };
+    assert!(scale_err.contains("scale"), "unexpected error: {scale_err}");
+
+    // 3. Reject development target row lacking targetOutput when site.direction is omitted.
+    let mut row_with_tgt = make_row("ft-1", "fg-t", 0, "fit", Some("target"), x_t);
+    row_with_tgt["targetOutput"] = json!(dir);
+    let missing_dev_tgt: Request = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "operation": "refit-a",
+        "adapterPath": src,
+        "outputPath": scratch.join("missing-dev-tgt.gguf"),
+        "refitAConfig": {
+            "mode": "cans-neuron-scale",
+            "diagnosticPromptSha256s": ["ee".repeat(32)],
+            "sites": [{
+                "target": target,
+                "rows": [
+                    row_with_tgt,
+                    make_row("fp-1", "fg-p", 0, "fit", Some("preserve"), x_p),
+                    make_row("dt-1", "dg-t", 0, "development", Some("target"), x_dt),
+                ]
+            }]
+        }
+    }))
+    .map_err(|e| e.to_string())?;
+    let Err(dev_err) = validate_request(&missing_dev_tgt) else {
+        return Err("expected missing development targetOutput to fail validation".into());
+    };
+    assert!(
+        dev_err.contains("targetOutput"),
+        "unexpected error: {dev_err}"
+    );
+    Ok(())
+}

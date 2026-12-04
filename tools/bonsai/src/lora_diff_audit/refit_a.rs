@@ -15,7 +15,7 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -230,6 +230,7 @@ fn validate_refit_rows(
     rows: &[RefitRow],
     target: &str,
     mode: RefitAMode,
+    has_direction: bool,
     expected_dims: Option<(usize, usize)>,
 ) -> crate::Result<()> {
     if !(MIN_REFIT_ROWS..=MAX_REFIT_ROWS).contains(&rows.len()) {
@@ -336,6 +337,15 @@ fn validate_refit_rows(
             return Err(format!(
                 "Site '{target}' requires explicit row label (target/preserve) for {}.",
                 mode.as_str()
+            ));
+        }
+        if mode == RefitAMode::CansNeuronScale
+            && !has_direction
+            && row.label == Some(RefitLabel::Target)
+            && row.target_output.is_none()
+        {
+            return Err(format!(
+                "Site '{target}' cans-neuron-scale requires site.direction or row.targetOutput on all target rows (fit and development)."
             ));
         }
     }
@@ -500,7 +510,13 @@ pub(super) fn validate_refit_a_config(config: &RefitAConfig) -> crate::Result<()
         if let Some(path) = &site.rows_path {
             bonsai_artifacts::validate_external_path(path).map_err(|e| e.to_string())?;
         } else {
-            validate_refit_rows(&site.rows, &site.target, config.mode, None)?;
+            validate_refit_rows(
+                &site.rows,
+                &site.target,
+                config.mode,
+                site.direction.is_some(),
+                None,
+            )?;
         }
         if let Some(sign) = site.sign
             && sign != 1.0
@@ -544,6 +560,14 @@ pub(super) fn validate_refit_a_config(config: &RefitAConfig) -> crate::Result<()
                 if site.support_mask.is_some() {
                     return Err(format!(
                         "Site '{}' supportMask is not supported in cans-neuron-scale mode.",
+                        site.target
+                    ));
+                }
+                if let Some(scale) = site.scale
+                    && (scale - 1.0).abs() > 1e-12
+                {
+                    return Err(format!(
+                        "Site '{}' scale ({scale}) != 1.0 is not supported in cans-neuron-scale mode.",
                         site.target
                     ));
                 }
@@ -947,6 +971,7 @@ fn solve_aligned_lp_fold_site(
     rows: &[RefitRow],
     site: &RefitSiteInput,
     config: &RefitAConfig,
+    remaining_budget: Duration,
     budget: &mut WorkBudget,
 ) -> crate::Result<Result<(Vec<f32>, Value, bool), Value>> {
     let rank = pair.rank;
@@ -1105,6 +1130,9 @@ fn solve_aligned_lp_fold_site(
             activation: act.as_slice(),
         })
         .collect();
+    if remaining_budget.is_zero() {
+        return Err("Realign time/work budget exhausted; no adapter published.".into());
+    }
     let lp_controls = LpControls {
         lambda: config.lp_lambda.unwrap_or(1.0),
         target_penalty,
@@ -1113,23 +1141,29 @@ fn solve_aligned_lp_fold_site(
         epsilon,
         max_iterations: config.lp_max_iterations.unwrap_or(10_000),
         relative_gap_tolerance: config.lp_relative_gap_tolerance.unwrap_or(0.0001),
-        budget: Duration::from_millis(
-            config
-                .time_budget_milliseconds
-                .unwrap_or(DEFAULT_TIME_BUDGET_MS),
-        ),
+        budget: remaining_budget,
         solver_mode: config
             .lp_solver_mode
             .unwrap_or(SolverMode::PdlpPreconditioned),
         null_space_preserve_ridge: None,
     };
 
+    let lp_operator_nonzero = lp_acts.iter().any(|act| {
+        act.iter()
+            .enumerate()
+            .any(|(j, &v)| expanded_mask.as_ref().is_none_or(|m| m[j]) && v != 0.0)
+    });
     let lp_sol = solver::solve_lp_with_offsets(
         &lp_rows,
         Some(&lp_offsets),
         expanded_mask.as_deref(),
         lp_controls,
     )?;
+    let lp_work = usize::try_from(lp_sol.iterations)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(lp_rows.len())
+        .saturating_mul(lp_width);
+    budget.charge(lp_work)?;
 
     let mut a_new = a_old.clone();
     for (idx, &r) in coupled_ranks.iter().enumerate() {
@@ -1142,14 +1176,14 @@ fn solve_aligned_lp_fold_site(
     let (a_f32, a_eval) = round_trip_a_factors(&a_new, out_dtype)?;
     let nnz_per_rank = per_rank_nonzero_counts(&a_f32, rank, in_f);
     let max_rank_nnz = nnz_per_rank.iter().copied().max().unwrap_or(0);
-    if let Some(limit) = config.max_nonzero_per_rank
-        && max_rank_nnz > limit
-    {
-        return Err(format!(
-            "Site '{}' aligned-lp-fold sparsity {max_rank_nnz} exceeded maxNonzeroPerRank {limit}.",
-            pair.gguf_base_name
-        ));
-    }
+    let max_coupled_rank_nnz = coupled_ranks
+        .iter()
+        .map(|&r| nnz_per_rank[r])
+        .max()
+        .unwrap_or(0);
+    let sparsity_ok = config
+        .max_nonzero_per_rank
+        .is_none_or(|limit| max_coupled_rank_nnz <= limit);
 
     let eval_split_loss = |a_mat: &[f64], split: RefitSplit| -> (f64, u32, f64) {
         let mut total_loss = 0.0_f64;
@@ -1197,7 +1231,10 @@ fn solve_aligned_lp_fold_site(
     let (after_dev_loss, after_dev_viols, after_dev_max_v) =
         eval_split_loss(&a_eval, RefitSplit::Development);
 
-    let certified = lp_sol.status == "converged" || lp_sol.status == "no-op";
+    let cert_gap_ok = lp_sol.certificate.relative_gap <= lp_controls.relative_gap_tolerance;
+    let certified = lp_operator_nonzero
+        && sparsity_ok
+        && (lp_sol.status == "converged" || (lp_sol.status == "no-op" && cert_gap_ok));
     let regressed = after_dev_loss > before_dev_loss * (1.0 + 1e-12);
 
     let diag = json!({
@@ -1215,6 +1252,9 @@ fn solve_aligned_lp_fold_site(
         "lpPolished": lp_sol.polished,
         "perRankNonzeroCounts": nnz_per_rank,
         "maxRankNonzero": max_rank_nnz,
+        "maxCoupledRankNonzero": max_coupled_rank_nnz,
+        "sparsityBudgetExceeded": !sparsity_ok,
+        "lpOperatorNonzero": lp_operator_nonzero,
         "totalNonzeroA": nnz_per_rank.iter().sum::<usize>(),
         "optimizationCertificate": {
             "certified": certified,
@@ -1456,13 +1496,18 @@ fn solve_cans_neuron_scale_site(
     let d_exact_pre = exact_preserve_distortion(&g_scales);
     let mut radial_kkt_scale = 1.0_f64;
     if d_exact_pre > dist_budget {
-        radial_kkt_scale = if dist_budget <= 0.0 {
-            0.0
+        if dist_budget <= 0.0 {
+            radial_kkt_scale = 0.0;
+            for (gj, &pj) in g_scales.iter_mut().zip(&p_sens) {
+                if pj > 0.0 {
+                    *gj = 1.0_f64.clamp(s_min, s_max);
+                }
+            }
         } else {
-            (dist_budget / d_exact_pre).sqrt().clamp(0.0, 1.0) * (1.0 - 1e-6)
-        };
-        for gj in &mut g_scales {
-            *gj = (1.0 + radial_kkt_scale * (*gj - 1.0)).clamp(s_min, s_max);
+            radial_kkt_scale = (dist_budget / d_exact_pre).sqrt().clamp(0.0, 1.0) * (1.0 - 1e-6);
+            for gj in &mut g_scales {
+                *gj = (1.0 + radial_kkt_scale * (*gj - 1.0)).clamp(s_min, s_max);
+            }
         }
     }
 
@@ -1475,7 +1520,9 @@ fn solve_cans_neuron_scale_site(
     }
     let (a_f32, a_eval) = round_trip_a_factors(&a_new, out_dtype)?;
 
-    let eval_split_cans = |a_mat: &[f64], split: RefitSplit| -> (f64, f64, usize, usize) {
+    let eval_split_cans = |a_mat: &[f64],
+                           split: RefitSplit|
+     -> crate::Result<(f64, f64, usize, usize)> {
         let mut t_align = 0.0_f64;
         let mut t_count = 0_usize;
         let mut p_dist = 0.0_f64;
@@ -1507,7 +1554,13 @@ fn solve_cans_neuron_scale_site(
                             .zip(&out_vec)
                             .map(|(&d, &y)| sign * f64::from(d) * y)
                             .sum::<f64>();
-                    } else if let Some(tgt) = &row.target_output {
+                    } else {
+                        let tgt = row.target_output.as_ref().ok_or_else(|| {
+                                format!(
+                                    "Site '{}' cans-neuron-scale requires site.direction or row.targetOutput on all target rows.",
+                                    pair.gguf_base_name
+                                )
+                            })?;
                         t_align += tgt
                             .iter()
                             .zip(&out_vec)
@@ -1543,14 +1596,15 @@ fn solve_cans_neuron_scale_site(
         } else {
             0.0
         };
-        (mean_t, mean_p, t_count, p_count)
+        Ok((mean_t, mean_p, t_count, p_count))
     };
 
-    let (before_fit_align, _, _, _) = eval_split_cans(&a_old, RefitSplit::Fit);
+    let (before_fit_align, _, _, _) = eval_split_cans(&a_old, RefitSplit::Fit)?;
     let (before_dev_align, _, dev_t_count, dev_p_count) =
-        eval_split_cans(&a_old, RefitSplit::Development);
-    let (after_fit_align, after_fit_dist, _, _) = eval_split_cans(&a_eval, RefitSplit::Fit);
-    let (after_dev_align, after_dev_dist, _, _) = eval_split_cans(&a_eval, RefitSplit::Development);
+        eval_split_cans(&a_old, RefitSplit::Development)?;
+    let (after_fit_align, after_fit_dist, _, _) = eval_split_cans(&a_eval, RefitSplit::Fit)?;
+    let (after_dev_align, after_dev_dist, _, _) =
+        eval_split_cans(&a_eval, RefitSplit::Development)?;
 
     let regressed = (dev_p_count > 0 && after_dev_dist > dist_budget * (1.0 + 1e-6) + 1e-12)
         || (dev_t_count > 0 && after_dev_align + 1e-12 < before_dev_align);
@@ -1607,6 +1661,8 @@ pub(super) fn run_refit_a_with_dims(
     let budget_ms = config
         .time_budget_milliseconds
         .unwrap_or(DEFAULT_TIME_BUDGET_MS);
+    let started = Instant::now();
+    let total_budget = Duration::from_millis(budget_ms);
     let mut budget = WorkBudget::new(budget_ms)?;
 
     let expected_parent = config.expected_input_sha256.as_deref();
@@ -1645,6 +1701,7 @@ pub(super) fn run_refit_a_with_dims(
             &rows,
             &site.target,
             config.mode,
+            site.direction.is_some(),
             Some((pair.in_features, pair.out_features)),
         )?;
         resolved_rows_by_site.push(rows);
@@ -1738,6 +1795,7 @@ pub(super) fn run_refit_a_with_dims(
                 });
             }
             RefitAMode::AlignedLpFold => {
+                let remaining_budget = total_budget.saturating_sub(started.elapsed());
                 match solve_aligned_lp_fold_site(
                     &pair,
                     alpha,
@@ -1745,6 +1803,7 @@ pub(super) fn run_refit_a_with_dims(
                     rows,
                     site,
                     config,
+                    remaining_budget,
                     &mut budget,
                 )? {
                     Ok((a_f32, diag, regressed)) => {

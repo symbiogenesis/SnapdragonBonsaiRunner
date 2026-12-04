@@ -138,7 +138,8 @@ fn remove_with_sharing_retry(mut remove: impl FnMut() -> std::io::Result<()>) ->
         match remove() {
             Ok(()) => return Ok(()),
             Err(error)
-                if matches!(error.raw_os_error(), Some(32 | 33)) && started.elapsed() < timeout =>
+                if matches!(error.raw_os_error(), Some(5 | 32 | 33 | 145))
+                    && started.elapsed() < timeout =>
             {
                 let elapsed = started.elapsed();
                 let remaining = timeout.saturating_sub(elapsed);
@@ -348,6 +349,23 @@ mod tests {
             .join()
             .map_err(|_| "Fixture unlock thread failed.")?;
         assert!(!root.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn remove_with_sharing_retry_retries_access_denied_and_dir_not_empty() -> Result<()> {
+        for transient_code in [5, 32, 33, 145] {
+            let mut attempts = 0_u32;
+            remove_with_sharing_retry(|| {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(std::io::Error::from_raw_os_error(transient_code))
+                } else {
+                    Ok(())
+                }
+            })?;
+            assert_eq!(attempts, 3);
+        }
         Ok(())
     }
 }

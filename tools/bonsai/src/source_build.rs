@@ -229,9 +229,10 @@ fn effective_rustflags(
                 "Application builds require the default next-generation trait solver.".into(),
             );
         }
-        if flag
-            .strip_prefix("polonius=")
-            .is_some_and(|mode| mode != "next")
+        if flag == "polonius"
+            || flag
+                .strip_prefix("polonius=")
+                .is_some_and(|mode| mode != "next")
         {
             return Err("Application builds require the default Polonius borrow analysis.".into());
         }
@@ -517,6 +518,8 @@ mod tests {
             "-Znext-solver=no",
             "-Znext-solver=coherence",
             "-Z next-solver=coherence",
+            "-Zpolonius",
+            "-Z polonius",
             "-Zpolonius=off",
             "-Z polonius=off",
         ] {

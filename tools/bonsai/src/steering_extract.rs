@@ -1030,12 +1030,14 @@ fn compute_layer_alpha(
 fn orient_deterministic(vec: &mut [f64], preferred: Option<&[f64]>) {
     if let Some(target) = preferred {
         let dot = dot_f64(vec, target);
-        if dot < 0.0 {
-            for v in vec.iter_mut() {
-                *v = -*v;
+        if dot.abs() > 1e-12 {
+            if dot < 0.0 {
+                for v in vec.iter_mut() {
+                    *v = -*v;
+                }
             }
+            return;
         }
-        return;
     }
     if let Some((_, &peak)) = vec
         .iter()
@@ -1145,7 +1147,7 @@ fn extract_concept_cone(
         for v in &mut u {
             *v *= inv;
         }
-        orient_deterministic(&mut u, if j == 0 { Some(delta_proc) } else { None });
+        orient_deterministic(&mut u, Some(delta_proc));
         basis_f64.push(u);
     }
 
@@ -1517,6 +1519,12 @@ fn select_v1_layer_pos(selected_layers: &[u32], peak_layer: Option<f64>) -> usiz
 fn extract(req: &ExtractRequest) -> crate::Result<Value> {
     validate_extract_request(req)?;
     let inputs = load_extract_inputs(req)?;
+    if req.export_v1_path.is_some() && inputs.dim != V1_DIM {
+        return Err(format!(
+            "exportV1Path requires model hidden dim == {V1_DIM}, got {}.",
+            inputs.dim
+        ));
+    }
     let dim_usize = usize::try_from(inputs.dim).map_err(|_| "dim exceeds usize.")?;
 
     let mut selected_positions = Vec::new();
@@ -1619,12 +1627,20 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
 
         let (cast_threshold, cast_detector) = if req.cast_gate {
             let mut cast_vec = delta_raw;
-            biproject_in_place(&mut cast_vec, mu_neg_hat.as_deref());
+            if req.biproject {
+                biproject_in_place(&mut cast_vec, mu_neg_hat.as_deref());
+            }
             let detector =
                 quantize_unit_f32(&cast_vec, &format!("layer {layer_idx} cast_detector"))?;
-            let mut neg_dots = Vec::with_capacity(layer_vecs.negative.len());
+            let extra = layer_vecs.preserve.map_or(0, <[Vec<f32>]>::len);
+            let mut neg_dots = Vec::with_capacity(layer_vecs.negative.len() + extra);
             for vec in layer_vecs.negative {
                 neg_dots.push(dot_f32(vec, &detector));
+            }
+            if let Some(pres) = layer_vecs.preserve {
+                for vec in pres {
+                    neg_dots.push(dot_f32(vec, &detector));
+                }
             }
             let q = req.cast_threshold_quantile.unwrap_or(0.95);
             let thresh = normalize_zero_f32(f64_to_f32(empirical_quantile(&mut neg_dots, q)?));
@@ -1684,6 +1700,12 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
     let sha256 = crate::identity::sha256(&encoded);
 
     let export_v1 = if let Some(v1_path) = &req.export_v1_path {
+        if inputs.dim != V1_DIM {
+            return Err(format!(
+                "exportV1Path requires model hidden dim == {V1_DIM}, got {}.",
+                inputs.dim
+            ));
+        }
         let pick_pos = select_v1_layer_pos(&selected_layers, req.peak_layer);
         let picked = &bundle.entries[pick_pos];
         let mut v1_bytes = Vec::with_capacity(dim_usize * 4);
@@ -1848,9 +1870,6 @@ fn plan(req: &PlanRequest) -> crate::Result<Value> {
     if req.power_before.battery_saver != req.power_after.battery_saver {
         return Err("powerBefore.batterySaver and powerAfter.batterySaver must match.".into());
     }
-    if req.power_before.charge_percent != req.power_after.charge_percent {
-        return Err("powerBefore.chargePercent and powerAfter.chargePercent must match.".into());
-    }
 
     if let Some(v1_path) = &req.v1_path {
         validate_expanded_external_path(v1_path, "v1Path")?;
@@ -1916,7 +1935,9 @@ fn plan(req: &PlanRequest) -> crate::Result<Value> {
             "matched": true,
             "acStatus": req.power_after.ac_status.as_str(),
             "batterySaver": req.power_after.battery_saver,
-            "chargePercent": req.power_after.charge_percent
+            "chargePercent": req.power_after.charge_percent,
+            "chargePercentBefore": req.power_before.charge_percent,
+            "chargePercentAfter": req.power_after.charge_percent
         },
         "arms": arms,
         "controls": {
@@ -2482,7 +2503,7 @@ mod tests {
             .is_err()
         );
 
-        // Disconnected AC, batterySaver=true, mismatched batterySaver, mismatched chargePercent rejected.
+        // Disconnected AC, batterySaver=true, mismatched batterySaver rejected.
         for (before, after) in [
             (
                 json!({ "acStatus": "disconnected", "batterySaver": false, "chargePercent": 100 }),
@@ -2496,10 +2517,6 @@ mod tests {
                 json!({ "acStatus": "connected", "batterySaver": false, "chargePercent": 100 }),
                 json!({ "acStatus": "connected", "batterySaver": true, "chargePercent": 100 }),
             ),
-            (
-                json!({ "acStatus": "connected", "batterySaver": false, "chargePercent": 100 }),
-                json!({ "acStatus": "connected", "batterySaver": false, "chargePercent": 95 }),
-            ),
         ] {
             assert!(
                 run(json!({
@@ -2512,6 +2529,72 @@ mod tests {
                 .is_err()
             );
         }
+
+        // Charging AC run (chargePercent 84 -> 85) with stable batterySaver=false is allowed and records both values.
+        let charging = run(json!({
+            "operation": "plan",
+            "budgetSeconds": 240,
+            "freeMemoryGiB": 24.0,
+            "powerBefore": { "acStatus": "connected", "batterySaver": false, "chargePercent": 84 },
+            "powerAfter": { "acStatus": "connected", "batterySaver": false, "chargePercent": 85 }
+        }))?;
+        assert_eq!(charging["power"]["matched"], true);
+        assert_eq!(charging["power"]["chargePercentBefore"], 84);
+        assert_eq!(charging["power"]["chargePercentAfter"], 85);
+        Ok(())
+    }
+
+    #[test]
+    fn extract_gates_cast_biproject_includes_preserve_and_validates_v1_dim() -> crate::Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SteerGates")?;
+        let out_v2 = scratch.join("bundle.sb2str02");
+        let out_v1 = scratch.join("bad.v1.bin");
+
+        // Reject exportV1Path when dim != 5120 without writing file.
+        let Err(err) = run(json!({
+            "operation": "extract",
+            "inlineLayers": [{
+                "layerIndex": 0,
+                "positiveVectors": [[1.0, 2.0]],
+                "negativeVectors": [[1.0, 0.0]]
+            }],
+            "outputPath": out_v2,
+            "exportV1Path": out_v1
+        })) else {
+            return Err("non-5120 dim must reject exportV1Path".into());
+        };
+        assert!(err.contains("5120"), "unexpected error: {err}");
+        assert!(!out_v1.exists());
+
+        // When biproject=false, cast_detector is not biprojected against mu_neg,
+        // and preserve vectors are included in CAST threshold calibration.
+        let out_cast = scratch.join("cast.sb2str02");
+        let receipt = run(json!({
+            "operation": "extract",
+            "biproject": false,
+            "castGate": true,
+            "castThresholdQuantile": 1.0,
+            "inlineLayers": [{
+                "layerIndex": 24,
+                "positiveVectors": [[2.0, 1.0, 0.0, 0.0]],
+                "negativeVectors": [[2.0, 0.0, 0.0, 0.0]],
+                "preserveVectors": [[0.0, 5.0, 0.0, 0.0]]
+            }],
+            "outputPath": out_cast
+        }))?;
+        let bytes = std::fs::read(&out_cast).map_err(|e| e.to_string())?;
+        let (decoded, _) = decode_sb2str02(&bytes)?;
+        let det = decoded.entries[0]
+            .cast_detector
+            .as_ref()
+            .ok_or("missing cast detector")?;
+        assert!((det[1] - 1.0).abs() < 1e-6);
+        assert!(
+            (decoded.entries[0].cast_threshold - 5.0).abs() < 1e-5,
+            "expected preserve vector dot=5.0 in CAST threshold, got {}",
+            decoded.entries[0].cast_threshold
+        );
+        assert_eq!(receipt["entryCount"], 1);
         Ok(())
     }
 
