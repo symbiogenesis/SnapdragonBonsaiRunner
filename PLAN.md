@@ -2245,13 +2245,12 @@ before adoption.
   state/work, transcript boundary accuracy, cancellation and complete import cost
   within one predeclared workload before any adoption.
 - [ ] Qualify a Runner-built [Bald PE linker](https://github.com/kevinheavey/bald/tree/a805f099c5f1914b794425e9f646c3e041f4f030/crates/bald-pe)
-  for native Windows ARM64. Review the pinned source and the selected locked
-  dependency closure. Initial intake verified all 43 selected registry archives
-  against `Cargo.lock` and identified 24 build scripts and two procedural macros.
-  Build `bald-pe` offline with a fixed tool search path and its LLVM plugin
-  disabled for native COFF inputs. Verify the build can reproduce the
-  executable from the recorded source and toolchain inputs, and collect the
-  applicable redistribution notices. Verify native loading, static CRT,
+  for native Windows ARM64. Finish runtime source review and collect the
+  applicable redistribution notices for the pinned dependency closure.
+  Qualify byte-for-byte reproducibility of the
+  [offline build recipe](tools/linker/Build-BaldPe.ps1) after addressing the
+  [candidate's PDB metadata variation](docs/evidence/bald-source-build.md).
+  Verify native loading, static CRT,
   PDBs and packaging against `rust-lld`. Compare final-link and end-to-end
   rebuild time on X1 and X2 under [source, power and budget controls](docs/validation.md).
   Check in and use the Runner-built executable only after those checks show
