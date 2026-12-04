@@ -5,7 +5,7 @@
 //! bypass prevention before this adapter is suitable for daily use.
 
 use crate::{
-    Rejection, RequestPolicy,
+    PendingChat, Rejection, RequestPolicy,
     backend::{BackendError, BackendPolicy, count_and_admit, request_chat_owned},
     deadline::RequestDeadline,
     reception::{
@@ -23,6 +23,7 @@ use crate::{
 use std::{future::poll_fn, pin::pin, task::Poll};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, split},
+    net::TcpStream,
     time::Instant,
 };
 
@@ -99,48 +100,70 @@ pub async fn serve_chat<C>(
 where
     C: AsyncRead + AsyncWrite + Unpin,
 {
-    serve_chat_inner(client, policy, backend, deadline.into(), None).await
+    let deadline = deadline.into();
+    serve_chat_inner(
+        client,
+        policy,
+        deadline,
+        None,
+        |client, pending, trace| async move {
+            let (input, output) = split(client);
+            serve_admitted(input, output, pending, backend, deadline, trace).await
+        },
+    )
+    .await
 }
 
-pub(crate) async fn serve_chat_with_budget<C>(
-    client: C,
+pub(crate) async fn serve_chat_with_budget(
+    client: TcpStream,
     policy: &RequestPolicy,
     backend: &(impl BackendConnector + ?Sized),
     deadline: RequestDeadline,
     budget: &BurstBudget,
-) -> Result<(), ServeError>
-where
-    C: AsyncRead + AsyncWrite + Unpin,
-{
-    serve_chat_inner(client, policy, backend, deadline, Some(budget)).await
+) -> Result<(), ServeError> {
+    serve_chat_inner(
+        client,
+        policy,
+        deadline,
+        Some(budget),
+        |mut client, pending, trace| async move {
+            // Borrow the socket halves so polling abandonment and writing the
+            // response do not acquire the mutex of Tokio's generic split adapter.
+            let (input, output) = client.split();
+            serve_admitted(input, output, pending, backend, deadline, trace).await
+        },
+    )
+    .await
 }
 
-async fn serve_chat_inner<C>(
+async fn serve_chat_inner<C, F>(
     client: C,
     policy: &RequestPolicy,
-    backend: &(impl BackendConnector + ?Sized),
     deadline: RequestDeadline,
     budget: Option<&BurstBudget>,
+    serve: impl FnOnce(C, PendingChat, TraceId) -> F,
 ) -> Result<(), ServeError>
 where
     C: AsyncRead + AsyncWrite + Unpin,
+    F: Future<Output = Result<(), ServeError>>,
 {
     let mut trace = TraceScope::new("request");
-    let result = serve_chat_traced(client, policy, backend, deadline, budget, trace.id()).await;
+    let result = serve_chat_traced(client, policy, deadline, budget, trace.id(), serve).await;
     trace.finish(result.is_ok());
     result
 }
 
-async fn serve_chat_traced<C>(
+async fn serve_chat_traced<C, F>(
     client: C,
     policy: &RequestPolicy,
-    backend: &(impl BackendConnector + ?Sized),
     deadline: RequestDeadline,
     budget: Option<&BurstBudget>,
     trace: TraceId,
+    serve: impl FnOnce(C, PendingChat, TraceId) -> F,
 ) -> Result<(), ServeError>
 where
     C: AsyncRead + AsyncWrite + Unpin,
+    F: Future<Output = Result<(), ServeError>>,
 {
     deadline.ensure(ServeError::Deadline)?;
     // AcceptedChat::serve wraps the complete serve_chat_with_budget future—including
@@ -152,7 +175,17 @@ where
     };
     trace.mark("request-intake", "admitted");
     let (client, pending) = received.into_parts();
-    let (mut input, output) = split(client);
+    serve(client, pending, trace).await
+}
+
+async fn serve_admitted(
+    mut input: impl AsyncRead + Unpin,
+    output: impl AsyncWrite + Unpin,
+    pending: PendingChat,
+    backend: &(impl BackendConnector + ?Sized),
+    deadline: RequestDeadline,
+    trace: TraceId,
+) -> Result<(), ServeError> {
     let mut surplus = [0u8; 1];
     let mut abandoned = pin!(input.read(&mut surplus));
     let mut pipeline = Box::pin(async move {
