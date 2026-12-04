@@ -108,6 +108,8 @@ commands and evidence required to close them.
   cancellable HTTPS raw reads with CONNECT tunnel passthrough, late successful
   reads at the original per-read or aggregate expiry and independent direct
   `memchr` transport scans.
+  Include the broker's single-poll forwarding of ready SSE prefixes, covering
+  partial writes, immediate coalescing, exact byte caps and terminal framing.
   Verify the Hexagon inventory alias correction and pinned-linker process-tree
   regression in the compiled owning lane, including cold Cargo host/target links.
 - [ ] Qualify coordinated publication in the next scheduled release. Verify the
@@ -1576,6 +1578,10 @@ backend's existing acceptance sequence govern when to run them.
   exhaustive-search record identity, rounded first-code ties, atomic rejection,
   native/portable and feature-disabled controls, complete-model state/adapters/
   cancellation and matched CPU-only complete-request benefit before promotion.
+  Include Prism's fused fitted-scale reconstruction error for `rsq4kvf`.
+  Verify ordered binary64 sums, binary32 reconstruction rounding, late rejection
+  and packed-record identity. Attribute cache-write costs in prefill and decode
+  on matching X1/X2 requests before claiming a speedup.
 - [ ] Qualify [joined BF16 prompt tiles and fused packed-KV scans](docs/cpu-kernels.md#joined-bf16-prompt-tiles-and-fused-packed-kv-scans):
   final-source native/portable and feature-disabled arithmetic, adapter, failure
   and recovery controls, strict Release analysis/linking, codegen/resources and
@@ -1629,6 +1635,8 @@ backend's existing acceptance sequence govern when to run them.
   and a verified rollback while qualifying the selected execution path.
   Include exact parity and physical X1 timing for `#27`'s fused causal 3-tap
   convolution, SiLU and ClampedL2 Q/K normalization with joined BF16 alpha/beta.
+  Verify pinned decode still rejects nonfinite prior state and projections
+  through the raw convolution check, including zero coefficients and SIMD tails.
 - [ ] Qualify [grouped dispatch, half widening and exact LUT execution](docs/cpu-kernels.md#grouped-dispatch-hardware-half-widening-and-exact-lut-execution).
   For the explicit opt-in executor, compare preparation, retained scratch,
   scalar/NEON identity and complete-request cost. Extend cross-token LUT
