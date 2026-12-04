@@ -952,8 +952,8 @@ fn deploy(
     }
     promotion::clear_for_verified_release(&promotion_state, &reservation)?;
     Ok(format!(
-        "Published Prism {} and Runner {}.",
-        plan.prism_version, plan.runner_version
+        "Completed operation {} with Prism {} and Runner {}.",
+        runner.operation, plan.prism_version, plan.runner_version
     ))
 }
 
