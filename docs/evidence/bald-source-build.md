@@ -120,3 +120,10 @@ Its Git probe returned three executable paths and passed them together
 as one command. The job failed before fetching Bald or building either
 arm. The next revision selects a single application for each tool probe.
 [Hosted preparation run](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47446096950)
+
+The second hosted run fetched the pinned source and verified its lockfile.
+Stable Cargo then picked up Runner's nightly-only flags from the calling
+checkout. It stopped during dependency staging before either build. Hosted
+staging now uses the system directory and the explicit stable compiler,
+matching the offline recipe's separation from the Runner Cargo configuration.
+[Hosted Runner preparation run](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47446538426)

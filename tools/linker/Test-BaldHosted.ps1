@@ -113,7 +113,15 @@ try {
         throw 'Bald Cargo.lock differs from the reviewed hash.'
     }
     $env:CARGO_HOME = $registry
-    Invoke-Checked $stableCargo @('fetch', '--locked', '--target', $target, '--manifest-path', (Join-Path $upstream 'Cargo.toml'))
+    $previousRustc = $env:RUSTC
+    Push-Location -LiteralPath ([Environment]::SystemDirectory)
+    try {
+        $env:RUSTC = $stableRustc
+        Invoke-Checked $stableCargo @('fetch', '--locked', '--target', $target, '--manifest-path', (Join-Path $upstream 'Cargo.toml'))
+    } finally {
+        $env:RUSTC = $previousRustc
+        Pop-Location
+    }
 
     $recipe = Join-Path $PSScriptRoot 'Build-BaldPe.ps1'
     $recipeInput = @{
