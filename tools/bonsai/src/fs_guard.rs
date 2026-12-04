@@ -182,12 +182,6 @@ impl TempDirGuard {
         Self { path, armed: true }
     }
 
-    /// Returns the guarded directory path.
-    #[cfg(test)]
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
-
     /// Disarms the guard after the directory has been published or intentionally exported.
     pub(crate) fn disarm(&mut self) {
         self.armed = false;
