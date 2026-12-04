@@ -1642,14 +1642,14 @@ fn native_sandbox_broker_pipe_with_sections_inherits_grants_and_stops_cleanly() 
     let file_a = fs::File::open(&section_a_path)?;
     let file_b = fs::File::open(&section_b_path)?;
 
-    let mut spec = lane.spec(vec![OsString::from("sandbox-broker-pipe-wait")]);
+    let mut spec = lane.spec(vec![OsString::from("sandbox-broker-pipe-sections")]);
     spec.working_directory.clone_from(&scratch);
     spec.active_process_limit = 1;
     let policy = SandboxPolicy {
         readonly_paths: vec![spec.executable.clone()],
         writable_directory: scratch,
     };
-    let (process, input, mut output, grants) =
+    let (process, mut input, mut output, grants) =
         OwnedProcess::start_sandboxed_broker_pipe_with_sections(
             &spec,
             &policy,
@@ -1665,12 +1665,35 @@ fn native_sandbox_broker_pipe_with_sections_inherits_grants_and_stops_cleanly() 
     assert_ne!(grants[0].child_handle, grants[1].child_handle);
     assert_eq!(process.active_processes()?, 1);
 
-    let mut alive = [0_u8; 6];
-    output.read_exact(&mut alive)?;
-    assert_eq!(&alive, b"alive\n");
+    input.write_all(&2_u32.to_le_bytes())?;
+    for grant in &grants {
+        input.write_all(&grant.child_handle.to_le_bytes())?;
+        input.write_all(&grant.bytes.to_le_bytes())?;
+    }
+    input.flush()?;
+    drop(input);
 
-    drop((input, output));
+    let mut payloads = Vec::with_capacity(2);
+    for _ in 0..2 {
+        let mut len_bytes = [0_u8; 4];
+        output.read_exact(&mut len_bytes)?;
+        let len = usize::try_from(u32::from_le_bytes(len_bytes)).map_err(io::Error::other)?;
+        let mut buf = vec![0_u8; len];
+        output.read_exact(&mut buf)?;
+        payloads.push(buf);
+    }
+    drop(output);
+    assert_eq!(payloads[0], b"alpha-weights-fixture");
+    assert_eq!(payloads[1], b"beta-weights-fixture-extra");
+
+    let exit = process.wait_for_exit(TIMEOUT);
     process.stop(TIMEOUT)?;
+    assert_eq!(
+        exit?,
+        Some(0),
+        "{}",
+        fs::read_to_string(&spec.stderr).unwrap_or_default()
+    );
     assert_eq!(process.active_processes()?, 0);
     assert!(spec.stdout.exists());
     assert_eq!(fs::metadata(&spec.stdout)?.len(), 0);

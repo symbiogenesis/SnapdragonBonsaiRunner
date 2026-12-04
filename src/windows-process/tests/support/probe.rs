@@ -69,6 +69,7 @@ fn main() -> io::Result<()> {
         #[cfg(feature = "containment")]
         "sandbox-broker-pipe-owner" => broker_pipe_owner()?,
         "sandbox-broker-pipe-wait" => broker_pipe_wait()?,
+        "sandbox-broker-pipe-sections" => broker_pipe_sections_probe()?,
         "sandbox-broker-pipe-temp-denied" => broker_pipe_temp_denied(&args)?,
         "sandbox-connect-allowed" => sandbox_connect(&args, true)?,
         "sandbox-connect-denied" => sandbox_connect(&args, false)?,
@@ -1021,4 +1022,103 @@ fn broker_pipe_wait() -> io::Result<()> {
     drop(err);
     wait_forever();
     Ok(())
+}
+
+fn broker_pipe_sections_probe() -> io::Result<()> {
+    let mut input = io::stdin().lock();
+    let mut count_bytes = [0_u8; 4];
+    input.read_exact(&mut count_bytes)?;
+    let count = usize::try_from(u32::from_le_bytes(count_bytes)).map_err(io::Error::other)?;
+    if count > 8 {
+        return Err(io::Error::other("section count exceeded maximum bound"));
+    }
+    let mut output = io::stdout().lock();
+    for _ in 0..count {
+        let mut entry = [0_u8; 16];
+        input.read_exact(&mut entry)?;
+        let handle = u64::from_le_bytes(
+            entry[0..8]
+                .try_into()
+                .map_err(|_| io::Error::other("invalid handle slice"))?,
+        );
+        let byte_len = u64::from_le_bytes(
+            entry[8..16]
+                .try_into()
+                .map_err(|_| io::Error::other("invalid byte_len slice"))?,
+        );
+        let bytes = read_and_close_readonly_section(handle, byte_len)?;
+        let len_u32 = u32::try_from(bytes.len()).map_err(io::Error::other)?;
+        output.write_all(&len_u32.to_le_bytes())?;
+        output.write_all(&bytes)?;
+    }
+    output.flush()?;
+    drop(output);
+    let mut err = io::stderr().lock();
+    err.write_all(b"stderr-alive\n")?;
+    err.flush()?;
+    Ok(())
+}
+
+#[allow(
+    unsafe_code,
+    reason = "Maps and closes duplicated PAGE_READONLY section handles inside the contained test probe."
+)]
+fn read_and_close_readonly_section(handle: u64, byte_len: u64) -> io::Result<Vec<u8>> {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE};
+    use windows_sys::Win32::System::Memory::{
+        FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile, UnmapViewOfFile,
+    };
+
+    let len = usize::try_from(byte_len).map_err(io::Error::other)?;
+    if len == 0 {
+        return Err(io::Error::other("section byte length must be nonzero"));
+    }
+    let raw_usize = usize::try_from(handle).map_err(io::Error::other)?;
+    let section: HANDLE = std::ptr::without_provenance_mut(raw_usize);
+
+    // Verify write mapping is denied before mapping read-only.
+    // SAFETY: `section` is a duplicated section handle in this process; probing FILE_MAP_WRITE
+    // checks access attenuation and fails with ERROR_ACCESS_DENIED on a read-only grant.
+    let write_view = unsafe { MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, 1) };
+    if !write_view.Value.is_null() {
+        // SAFETY: `write_view` was returned by MapViewOfFile and must be unmapped before failing.
+        let _ = unsafe { UnmapViewOfFile(write_view) };
+        // SAFETY: `section` is an owned handle in this process.
+        let _ = unsafe { CloseHandle(section) };
+        return Err(io::Error::other(
+            "duplicated section unexpectedly allowed FILE_MAP_WRITE",
+        ));
+    }
+    let write_err = io::Error::last_os_error();
+    if write_err.raw_os_error() != i32::try_from(ERROR_ACCESS_DENIED).ok() {
+        // SAFETY: `section` is an owned handle in this process.
+        let _ = unsafe { CloseHandle(section) };
+        return Err(io::Error::other(format!(
+            "unexpected error probing FILE_MAP_WRITE: {write_err}"
+        )));
+    }
+
+    // SAFETY: `section` holds SECTION_MAP_READ over at least `len` bytes.
+    let read_view = unsafe { MapViewOfFile(section, FILE_MAP_READ, 0, 0, len) };
+    if read_view.Value.is_null() {
+        let err = io::Error::last_os_error();
+        // SAFETY: `section` is an owned handle in this process.
+        let _ = unsafe { CloseHandle(section) };
+        return Err(err);
+    }
+    // SAFETY: `read_view.Value` points to `len` immutable mapped bytes until UnmapViewOfFile.
+    let bytes = unsafe { std::slice::from_raw_parts(read_view.Value.cast::<u8>(), len) }.to_vec();
+    // SAFETY: `read_view` was returned by MapViewOfFile and is no longer borrowed.
+    let unmapped = unsafe { UnmapViewOfFile(read_view) };
+    if unmapped == 0 {
+        let err = io::Error::last_os_error();
+        // SAFETY: `section` is an owned handle in this process.
+        let _ = unsafe { CloseHandle(section) };
+        return Err(err);
+    }
+    // SAFETY: `section` is an owned handle duplicated into this process and has no other owner.
+    if unsafe { CloseHandle(section) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(bytes)
 }

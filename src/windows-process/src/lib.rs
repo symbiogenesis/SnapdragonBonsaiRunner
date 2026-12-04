@@ -1244,13 +1244,13 @@ pub enum SandboxNetwork {
 #[cfg(feature = "containment")]
 pub const MAX_INHERITED_SECTIONS: usize = 8;
 
-/// Inherited `PAGE_READONLY` Windows section handle granted to a contained broker-pipe child.
+/// Granted `PAGE_READONLY` Windows section handle duplicated into a contained broker-pipe child.
 #[cfg(feature = "containment")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InheritedSectionGrant {
     /// Zero-based caller-assigned section slot matching the input slice index.
     pub slot: u32,
-    /// Raw inherited Windows `HANDLE` value valid in the child process.
+    /// Raw non-inheritable Windows `HANDLE` value valid in the child process.
     pub child_handle: u64,
     /// Nonzero byte length of the regular file backed by the section.
     pub bytes: u64,
@@ -1544,13 +1544,13 @@ impl OwnedProcess {
         Ok((process, input, output))
     }
 
-    /// Starts an offline broker-pipe inference worker with explicit inherited `PAGE_READONLY` sections.
+    /// Starts an offline broker-pipe inference worker with explicit read-only `PAGE_READONLY` sections.
     ///
     /// Creates one unnamed `PAGE_READONLY` section per supplied regular non-empty file,
-    /// duplicates each handle into an inheritable descriptor attenuated strictly to
-    /// `SECTION_MAP_READ | SECTION_QUERY`, passes those section handles alongside
-    /// `[stdin, stdout, stderr]` in `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, and closes the parent's
-    /// inheritable section handles before returning `(process, parent_stdin, parent_stdout, grants)`.
+    /// attenuates each handle strictly to `SECTION_MAP_READ | SECTION_QUERY`, duplicates each
+    /// attenuated section handle directly into the suspended child process before resuming it
+    /// (rather than relying on `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` inheritance), and closes the
+    /// parent's section handles before returning `(process, parent_stdin, parent_stdout, grants)`.
     ///
     /// # Errors
     /// Returns `InvalidInput` if more than [`MAX_INHERITED_SECTIONS`] files are supplied, any

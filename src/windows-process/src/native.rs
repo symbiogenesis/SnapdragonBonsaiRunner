@@ -76,6 +76,8 @@ use windows_sys::Win32::System::ProcessStatus::{
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 #[cfg(feature = "containment")]
 use windows_sys::Win32::System::Threading::OpenProcessToken;
+#[cfg(all(test, feature = "containment"))]
+use windows_sys::Win32::System::Threading::PROCESS_DUP_HANDLE;
 use windows_sys::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
     CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
@@ -490,14 +492,14 @@ enum PipeMode {
 }
 
 #[cfg(feature = "containment")]
-struct InheritableReadOnlySection {
+struct ReadOnlySection {
     slot: u32,
     handle: OwnedHandle,
     bytes: u64,
 }
 
 #[cfg(feature = "containment")]
-impl InheritableReadOnlySection {
+impl ReadOnlySection {
     fn new(slot: u32, file: &std::fs::File) -> io::Result<Self> {
         let metadata = file.metadata()?;
         if !metadata.is_file() || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
@@ -519,22 +521,22 @@ impl InheritableReadOnlySection {
         let section = owned(raw_section)?;
         // SAFETY: GetCurrentProcess returns the current-process pseudo handle without ownership.
         let current = unsafe { GetCurrentProcess() };
-        let mut inheritable = null_mut();
+        let mut attenuated = null_mut();
         // SAFETY: Both process handles are the borrowed current-process pseudo handle,
-        // `section` is a live owned handle, `inheritable` is writable local storage, and
-        // desired access attenuates the inheritable duplicate to read/query rights only.
+        // `section` is a live owned handle, `attenuated` is writable local storage, and
+        // desired access attenuates the handle strictly to read/query rights without inheritance.
         check_win32_bool(unsafe {
             DuplicateHandle(
                 current,
                 section.as_raw_handle(),
                 current,
-                &raw mut inheritable,
+                &raw mut attenuated,
                 SECTION_MAP_READ | SECTION_QUERY,
-                1,
+                0,
                 0,
             )
         })?;
-        let handle = owned(inheritable)?;
+        let handle = owned(attenuated)?;
         Ok(Self {
             slot,
             handle,
@@ -542,9 +544,34 @@ impl InheritableReadOnlySection {
         })
     }
 
-    fn grant(&self) -> io::Result<crate::InheritedSectionGrant> {
-        let child_handle = u64::try_from(self.handle.as_raw_handle().addr())
-            .map_err(|_| invalid("inherited section handle exceeds u64"))?;
+    fn duplicate_into(
+        &self,
+        target_process: &OwnedHandle,
+    ) -> io::Result<crate::InheritedSectionGrant> {
+        // SAFETY: GetCurrentProcess returns the current-process pseudo handle without ownership.
+        let current = unsafe { GetCurrentProcess() };
+        let mut child_raw = null_mut();
+        // SAFETY: `self.handle` is a live owned read-only section handle in the current
+        // process, `target_process` is the newly created suspended worker process handle,
+        // `child_raw` is writable local storage, and desired access remains strictly
+        // `SECTION_MAP_READ | SECTION_QUERY` without inheritance. The duplicated handle
+        // belongs to `target_process`'s handle table, not the parent's.
+        check_win32_bool(unsafe {
+            DuplicateHandle(
+                current,
+                self.handle.as_raw_handle(),
+                target_process.as_raw_handle(),
+                &raw mut child_raw,
+                SECTION_MAP_READ | SECTION_QUERY,
+                0,
+                0,
+            )
+        })?;
+        if child_raw.is_null() || child_raw == INVALID_HANDLE_VALUE {
+            return Err(io::Error::other("duplicated section handle was invalid"));
+        }
+        let child_handle = u64::try_from(child_raw.addr())
+            .map_err(|_| invalid("duplicated section handle exceeds u64"))?;
         Ok(crate::InheritedSectionGrant {
             slot: self.slot,
             child_handle,
@@ -584,8 +611,6 @@ impl NativeProcess {
             None,
             PipeMode::None,
             None,
-            #[cfg(feature = "containment")]
-            Vec::new(),
         )
     }
 
@@ -625,7 +650,6 @@ impl NativeProcess {
             Some(containment),
             PipeMode::None,
             Some(policy.writable_directory.clone()),
-            Vec::new(),
         )
     }
 
@@ -637,7 +661,7 @@ impl NativeProcess {
         network: SandboxNetwork,
     ) -> io::Result<(Self, std::fs::File, std::fs::File)> {
         let environment = containment::child_environment(policy)?;
-        Self::start_sandboxed_piped_inner(
+        let (process, input, output, _grants) = Self::start_sandboxed_piped_inner(
             spec,
             command,
             policy,
@@ -645,7 +669,8 @@ impl NativeProcess {
             &environment,
             false,
             Vec::new(),
-        )
+        )?;
+        Ok((process, input, output))
     }
 
     #[cfg(feature = "containment")]
@@ -655,7 +680,7 @@ impl NativeProcess {
         policy: &SandboxPolicy,
     ) -> io::Result<(Self, std::fs::File, std::fs::File)> {
         let environment = containment::minimal_child_environment(policy)?;
-        Self::start_sandboxed_piped_inner(
+        let (process, input, output, _grants) = Self::start_sandboxed_piped_inner(
             spec,
             command,
             policy,
@@ -663,7 +688,8 @@ impl NativeProcess {
             &environment,
             false,
             Vec::new(),
-        )
+        )?;
+        Ok((process, input, output))
     }
 
     #[cfg(feature = "containment")]
@@ -684,16 +710,13 @@ impl NativeProcess {
             ));
         }
         let mut sections = Vec::with_capacity(section_files.len());
-        let mut grants = Vec::with_capacity(section_files.len());
         for (index, file) in section_files.iter().enumerate() {
             let slot = u32::try_from(index)
                 .map_err(|_| invalid("inherited section slot index overflow"))?;
-            let section = InheritableReadOnlySection::new(slot, file)?;
-            grants.push(section.grant()?);
-            sections.push(section);
+            sections.push(ReadOnlySection::new(slot, file)?);
         }
         let environment = containment::minimal_child_environment(policy)?;
-        let (process, input, output) = Self::start_sandboxed_piped_inner(
+        Self::start_sandboxed_piped_inner(
             spec,
             command,
             policy,
@@ -701,8 +724,7 @@ impl NativeProcess {
             &environment,
             true,
             sections,
-        )?;
-        Ok((process, input, output, grants))
+        )
     }
 
     #[cfg(feature = "containment")]
@@ -713,8 +735,13 @@ impl NativeProcess {
         network: SandboxNetwork,
         environment: &[u16],
         broker_stdio: bool,
-        sections: Vec<InheritableReadOnlySection>,
-    ) -> io::Result<(Self, std::fs::File, std::fs::File)> {
+        sections: Vec<ReadOnlySection>,
+    ) -> io::Result<(
+        Self,
+        std::fs::File,
+        std::fs::File,
+        Vec<crate::InheritedSectionGrant>,
+    )> {
         let containment = containment::Environment::create(spec, policy, network)?;
         let (child_input, parent_input) = anonymous_pipe(true)?;
         let (parent_output, child_output) = anonymous_pipe(false)?;
@@ -729,7 +756,8 @@ impl NativeProcess {
                 output: child_output,
             }
         };
-        let process = Self::launch(
+        let mut grants = Vec::with_capacity(sections.len());
+        let process = Self::launch_impl(
             &LaunchSpec::from_process(spec, MitigationProfile::Headless),
             command,
             Some(environment),
@@ -737,8 +765,9 @@ impl NativeProcess {
             pipes,
             Some(policy.writable_directory.clone()),
             sections,
+            &mut grants,
         )?;
-        Ok((process, parent_input.into(), parent_output.into()))
+        Ok((process, parent_input.into(), parent_output.into(), grants))
     }
 
     pub(super) fn start_tool(
@@ -768,19 +797,50 @@ impl NativeProcess {
             None,
             PipeMode::None,
             None,
-            #[cfg(feature = "containment")]
-            Vec::new(),
         )
     }
 
     fn launch(
+        spec: &LaunchSpec<'_>,
+        command: Vec<u16>,
+        environment: Option<&[u16]>,
+        #[cfg(feature = "containment")] containment: Option<containment::Environment>,
+        pipes: PipeMode,
+        writable_root: Option<PathBuf>,
+    ) -> io::Result<Self> {
+        #[cfg(feature = "containment")]
+        let mut grants = Vec::new();
+        Self::launch_impl(
+            spec,
+            command,
+            environment,
+            #[cfg(feature = "containment")]
+            containment,
+            pipes,
+            writable_root,
+            #[cfg(feature = "containment")]
+            Vec::new(),
+            #[cfg(feature = "containment")]
+            &mut grants,
+        )
+    }
+
+    #[cfg_attr(
+        feature = "containment",
+        expect(
+            clippy::too_many_arguments,
+            reason = "Coordinates process creation, containment, stdio pipes, and suspended section duplication."
+        )
+    )]
+    fn launch_impl(
         spec: &LaunchSpec<'_>,
         mut command: Vec<u16>,
         environment: Option<&[u16]>,
         #[cfg(feature = "containment")] containment: Option<containment::Environment>,
         pipes: PipeMode,
         writable_root: Option<PathBuf>,
-        #[cfg(feature = "containment")] sections: Vec<InheritableReadOnlySection>,
+        #[cfg(feature = "containment")] sections: Vec<ReadOnlySection>,
+        #[cfg(feature = "containment")] grants: &mut Vec<crate::InheritedSectionGrant>,
     ) -> io::Result<Self> {
         let executable = wide(spec.executable.as_os_str());
         let directory = wide(spec.working_directory.as_os_str());
@@ -796,22 +856,11 @@ impl NativeProcess {
         #[cfg(not(feature = "containment"))]
         let [input, output, error_output] =
             standard_streams(spec, pipes, native_containment, &mut created_outputs)?;
-        #[cfg(feature = "containment")]
-        let extra_handles = sections.len();
-        #[cfg(not(feature = "containment"))]
-        let extra_handles = 0;
-        let mut inherited_handles = Vec::with_capacity(3 + extra_handles);
-        inherited_handles.extend([
+        let inherited_handles = vec![
             input.as_raw_handle(),
             output.as_raw_handle(),
             error_output.as_raw_handle(),
-        ]);
-        #[cfg(feature = "containment")]
-        inherited_handles.extend(
-            sections
-                .iter()
-                .map(|section| section.handle.as_raw_handle()),
-        );
+        ];
         #[cfg(feature = "containment")]
         let containment_raw = containment.as_ref().map(containment::Environment::raw);
         #[cfg(not(feature = "containment"))]
@@ -832,11 +881,10 @@ impl NativeProcess {
         let mut info = PROCESS_INFORMATION::default();
         // SAFETY: All strings are terminated and mutable command storage is live.
         // Attributes hold stable buffers and live handles. HANDLE_LIST restricts
-        // inheritance to the standard streams and validated read-only sections;
-        // JOB_LIST assigns the Job atomically before child code can run. An optional
-        // complete double-NUL-terminated UTF-16 environment block stays allocated;
-        // null inherits unchanged. Both process/thread handles are noninheritable,
-        // and no breakaway is enabled.
+        // inheritance to the standard streams; JOB_LIST assigns the Job atomically
+        // before child code can run. An optional complete double-NUL-terminated
+        // UTF-16 environment block stays allocated; null inherits unchanged. Both
+        // process/thread handles are noninheritable, and no breakaway is enabled.
         check_win32_bool(unsafe {
             CreateProcessW(
                 executable.as_ptr(),
@@ -857,8 +905,6 @@ impl NativeProcess {
         })?;
         // Attribute list must be deleted before closing the parent handles it referenced.
         drop(attributes);
-        #[cfg(feature = "containment")]
-        drop(sections);
         let process = owned(info.hProcess)?;
         let thread = owned(info.hThread)?;
         #[cfg(feature = "containment")]
@@ -868,12 +914,35 @@ impl NativeProcess {
         {
             Ok(captures) => captures,
             Err(error) => {
+                drop(sections);
                 drop([input, output, error_output]);
                 terminate_failed_start(&process, &job, None)
                     .map_err(crate::unconfirmed_start_cleanup)?;
                 return Err(error);
             }
         };
+        // Duplicate attenuated read-only section handles directly into the
+        // suspended child's handle table rather than relying on HANDLE_LIST
+        // inheritance across PSEC-brokered CreateProcessW, then close the
+        // parent's handles before resuming the worker.
+        #[cfg(feature = "containment")]
+        {
+            let duplicate_result = (|| -> io::Result<()> {
+                grants.reserve(sections.len());
+                for section in &sections {
+                    grants.push(section.duplicate_into(&process)?);
+                }
+                Ok(())
+            })();
+            drop(sections);
+            if let Err(error) = duplicate_result {
+                grants.clear();
+                drop([input, output, error_output]);
+                terminate_failed_start(&process, &job, captures.as_ref())
+                    .map_err(crate::unconfirmed_start_cleanup)?;
+                return Err(error);
+            }
+        }
         #[cfg(feature = "containment")]
         let appcontainer_folder = match captures
             .as_ref()
@@ -2234,14 +2303,14 @@ mod section_tests {
     use super::*;
 
     #[test]
-    fn inheritable_readonly_section_attenuates_rights_sets_inherit_and_rejects_invalid_files()
+    fn readonly_section_attenuates_rights_duplicates_noninheritable_and_rejects_invalid_files()
     -> io::Result<()> {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "Bonsai-InheritableSection-{}-{nonce}",
+            "Bonsai-ReadOnlySection-{}-{nonce}",
             std::process::id()
         ));
         fs::create_dir(&dir)?;
@@ -2251,8 +2320,12 @@ mod section_tests {
         fs::write(&file_path, payload)?;
         let file = fs::File::open(&file_path)?;
 
-        let section = InheritableReadOnlySection::new(3, &file)?;
-        let grant = section.grant()?;
+        let section = ReadOnlySection::new(3, &file)?;
+        // SAFETY: Opening the current process with PROCESS_DUP_HANDLE yields a live
+        // owned handle suitable for verifying target-process DuplicateHandle behavior.
+        let target_process =
+            owned(unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, std::process::id()) })?;
+        let grant = section.duplicate_into(&target_process)?;
         assert_eq!(grant.slot, 3);
         assert_eq!(
             grant.bytes,
@@ -2260,15 +2333,28 @@ mod section_tests {
         );
         assert_ne!(grant.child_handle, 0);
 
-        let mut flags = 0_u32;
-        // SAFETY: `section.handle` is a live owned section handle and `flags` is writable.
+        let mut parent_flags = 0_u32;
+        // SAFETY: `section.handle` is a live owned section handle and `parent_flags` is writable.
         check_win32_bool(unsafe {
-            GetHandleInformation(section.handle.as_raw_handle(), &raw mut flags)
+            GetHandleInformation(section.handle.as_raw_handle(), &raw mut parent_flags)
         })?;
-        assert_ne!(flags & HANDLE_FLAG_INHERIT, 0);
+        assert_eq!(parent_flags & HANDLE_FLAG_INHERIT, 0);
 
-        // SAFETY: `section.handle` holds SECTION_MAP_READ over a non-empty PAGE_READONLY section.
-        let view = unsafe { MapViewOfFile(section.handle.as_raw_handle(), FILE_MAP_READ, 0, 0, 0) };
+        let child_ptr: HANDLE = std::ptr::without_provenance_mut(
+            usize::try_from(grant.child_handle).map_err(io::Error::other)?,
+        );
+        // SAFETY: `grant.child_handle` was duplicated into this process and has no other owner.
+        let child_handle = unsafe { OwnedHandle::from_raw_handle(child_ptr) };
+
+        let mut child_flags = 0_u32;
+        // SAFETY: `child_handle` is a live owned duplicated section handle and `child_flags` is writable.
+        check_win32_bool(unsafe {
+            GetHandleInformation(child_handle.as_raw_handle(), &raw mut child_flags)
+        })?;
+        assert_eq!(child_flags & HANDLE_FLAG_INHERIT, 0);
+
+        // SAFETY: `child_handle` holds SECTION_MAP_READ over a non-empty PAGE_READONLY section.
+        let view = unsafe { MapViewOfFile(child_handle.as_raw_handle(), FILE_MAP_READ, 0, 0, 0) };
         assert!(!view.Value.is_null());
         // SAFETY: `view.Value` maps `payload.len()` readable bytes for this immutable borrow.
         let mapped = unsafe { std::slice::from_raw_parts(view.Value.cast::<u8>(), payload.len()) };
@@ -2277,21 +2363,22 @@ mod section_tests {
         check_win32_bool(unsafe { UnmapViewOfFile(view) })?;
 
         // Write mapping must be denied on the attenuated PAGE_READONLY section handle.
-        // SAFETY: `section.handle` is live; requesting FILE_MAP_WRITE checks access denial.
+        // SAFETY: `child_handle` is live; requesting FILE_MAP_WRITE checks access denial.
         let write_view =
-            unsafe { MapViewOfFile(section.handle.as_raw_handle(), FILE_MAP_WRITE, 0, 0, 0) };
+            unsafe { MapViewOfFile(child_handle.as_raw_handle(), FILE_MAP_WRITE, 0, 0, 0) };
         assert!(write_view.Value.is_null());
         assert_eq!(
             io::Error::last_os_error().raw_os_error(),
             i32::try_from(ERROR_ACCESS_DENIED).ok()
         );
 
+        drop(child_handle);
         drop(section);
 
         let empty_path = dir.join("empty.bin");
         fs::write(&empty_path, b"")?;
         let empty = fs::File::open(&empty_path)?;
-        let empty_err = InheritableReadOnlySection::new(0, &empty)
+        let empty_err = ReadOnlySection::new(0, &empty)
             .err()
             .ok_or_else(|| io::Error::other("empty file accepted for section"))?;
         assert_eq!(empty_err.kind(), io::ErrorKind::InvalidInput);
@@ -2300,7 +2387,7 @@ mod section_tests {
             .read(true)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
             .open(&dir)?;
-        let dir_err = InheritableReadOnlySection::new(0, &dir_handle)
+        let dir_err = ReadOnlySection::new(0, &dir_handle)
             .err()
             .ok_or_else(|| io::Error::other("directory handle accepted for section"))?;
         assert_eq!(dir_err.kind(), io::ErrorKind::InvalidInput);
