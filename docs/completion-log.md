@@ -5,6 +5,11 @@ work and links to the acceptance contracts.
 
 ## 2026-12-04
 
+- Native chat borrows complete single-line SSE payloads directly from the transport buffer.
+- Prism reuses causal prefill schedules across attention layers with identical work geometry.
+- Prism rotates packed attention queries and values directly in provisional scratch.
+- Prism's Swift sampler accumulates draw weights during the top-p cutoff and skips intermediate probability writes for retained candidates.
+- Added the missing ARM64 NEON imports for Prism's ordered fitted-KV reconstruction error.
 - Retained the three Windows renderer backends and current archive layout under the [dependency policy's reconsideration criteria](dependency-audit.md#dependency-footprint-and-duplication).
 - Retained exact checkpoint reuse and suffix recomputation under the [research register's approximation criteria](research-register.md#approximation-quantization-theory-and-numerical-analysis).
 - Used one Foundation evaluator for job summaries and gate status, with four focused tests passing for missing, ambiguous and skipped evidence.

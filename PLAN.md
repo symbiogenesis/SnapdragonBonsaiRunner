@@ -158,6 +158,8 @@ checkers, fixtures and receipts under the
   Exercise the broker's borrowed TCP halves through loopback disconnect and
   reset. Cover complete and fragmented SSE lines through native chat, including
   mixed line endings, multiline data, UTF-8 rejection and terminal framing.
+  Verify direct payload borrowing for complete LF-delimited single-line SSE
+  events, including event names, error handling and the fragmented fallback.
   Cover shared speech LoRA authoring and loader validation, ASR checkpoint and
   constructor geometry, full-length 48 kHz WAV fallback, Markdown and SVG worker
   framing, DaisyRose memory estimates, locked sequential reads and synchronized
@@ -648,7 +650,10 @@ checkers, fixtures and receipts under the
   Verify borrowed Swift prompt rendering preserves exact rendered bytes and
   token IDs, role rewrites, variable overrides and input bounds. Verify request
   sampler setup preserves seeded tokens and rollback after cancelled delivery
-  with one fewer snapshot. Attribute any complete-request benefit separately.
+  with one fewer snapshot. Verify the joined Swift top-p cutoff and draw-weight
+  sum against the separate steps, including retained and discarded probability
+  bits, singleton draws, reset and fallback. Attribute any complete-request
+  benefit separately.
 - [ ] Qualify tiled CPU prefill (8/16/32/64 tokens), spin-then-park workers,
   grouped packed-KV attention, `--cpu-prefill-gdn wy-f32` and mixed placement
   with resident Hexagon decode. Bind the runtime, packing, cache, worker policy
@@ -1691,8 +1696,13 @@ backend's existing acceptance sequence govern when to run them.
   sizing and dispatch use the same head groups and order across worker counts,
   including serial dispatch, and verify exact logits and state with native NEON
   and the feature-disabled fallback before measuring complete requests.
+  Include direct query and inverse-value rotation in provisional packed-KV
+  scratch. Check grouped, paired-token and scalar parity, nonfinite and overflow
+  rejection, publication boundaries and X1/X2 CPU-only complete requests.
 - [ ] Qualify Prism's causal tiled-prefill scheduler changes (`98f5f1b`) on X1 and X2.
-  Cover reused scratch when tiles grow and when sort keys tie, then compare
+  Cover reuse across attention layers with identical scheduling geometry and
+  rebuilds after geometry changes or failure. Check growing tiles, odd tails
+  and tied sort keys, then compare
   complete requests with the same explicit tile size, workers and KV codec.
   Include the desktop's 16-token prefill path and separate FP16 and packed KV
   controls. Qualify Runner hosted CI and X1/X2 parity and throughput for
@@ -1710,8 +1720,9 @@ backend's existing acceptance sequence govern when to run them.
   cancellation and matched CPU-only complete-request benefit before promotion.
   Include Prism's fused fitted-scale reconstruction error for `rsq4kvf`.
   Verify ordered binary64 sums, binary32 reconstruction rounding, late rejection
-  and packed-record identity. Attribute cache-write costs in prefill and decode
-  on matching X1/X2 requests before claiming a speedup.
+  and packed-record identity. Confirm native ARM64 compilation after restoring
+  the fitted-error kernel's NEON imports. Attribute cache-write costs in prefill
+  and decode on matching X1/X2 requests before claiming a speedup.
 - [ ] Qualify [joined BF16 prompt tiles and fused packed-KV scans](docs/cpu-kernels.md#joined-bf16-prompt-tiles-and-fused-packed-kv-scans):
   final-source native/portable and feature-disabled arithmetic, adapter, failure
   and recovery controls, strict Release analysis/linking, codegen/resources and
