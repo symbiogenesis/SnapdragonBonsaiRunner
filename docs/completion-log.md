@@ -5,6 +5,8 @@ work and links to the acceptance contracts.
 
 ## 2026-12-04
 
+- Froze the published Qwen 4 chat token IDs and added reduced Prism fixtures for routed and shared experts, sparse attention and cache rollback, gated residuals and n-gram history.
+- Applied destination-space admission to immutable model downloads and checked full restart space before an ignored HTTP Range response can truncate a resumable partial.
 - Admitted the exact Prism 0.1.51 and post-release CPU collector file sets for source comparison preparation.
 - Native chat borrows complete single-line SSE payloads directly from the transport buffer.
 - Prism reuses causal prefill schedules across attention layers with identical work geometry.

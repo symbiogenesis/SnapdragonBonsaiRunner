@@ -2203,21 +2203,14 @@ before adoption.
 
 ## Future Qwen MoE migration
 
-- [ ] Prepare native text conformance fixtures with small independent expected
-  results for exact chat token IDs, routed/shared expert outputs, sparse
-  attention, gated residuals, n-gram lookups and state restore.
-  [Qwen 4 reference](docs/model-selection.md#published-qwen-4-reference) ·
-  [Runtime conformance](docs/prism-upstream-tests.md)
-- [ ] Reuse the existing download-space admission check for immutable model
-  acquisition and recheck the full destination requirement before an ignored
-  HTTP Range response can truncate a resumable partial. Cover both paths with
-  model-free regressions.
-  [Download-space design](docs/model-selection.md#conditional-future-bonsai-moe-design)
 - [ ] When Bonsai 3 ships, authenticate its release artifacts and establish
   opt-in native Rust text support against the actual graph and packed types.
-  Start with a short fixed context and speculation disabled. Bind the release's
-  tokenizer, template and any separately supported projector or adapter before
-  admitting them.
+  Reconcile split GGUFs if shipped. Run the
+  [Qwen 4 reference fixtures](docs/model-selection.md#published-qwen-4-reference)
+  through the production tokenizer and graph, then compare prefill, decode and
+  checkpoint restoration on the released weights. Start with a short fixed
+  context and speculation disabled. Bind the release's tokenizer, template and
+  any separately supported projector or adapter before admitting them.
 - [ ] Evaluate justified expert capacity/tiering and complete release intake
   under the [conditional MoE design](docs/model-selection.md#conditional-future-bonsai-moe-design)
   (using `OpenAI 110` weighted `k`-server competitive bounds in

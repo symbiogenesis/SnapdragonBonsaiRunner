@@ -94,8 +94,13 @@ boundaries. In Qwen's published text fixture, the user-text suffix consisting of
 a space and `<think>` uses IDs `361, 26003, 29`. The assistant reasoning
 delimiter uses `248068`.
 Matching rendered text can yield different IDs with the compatibility Jinja
-template, so use the reference IDs as an independent check. See the
-[Qwen 4 tokenizer fixture](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/README-tokenizer.md#chat-encoding).
+template. Prism's `tests/fixtures/qwen4-text-chat.json` retains both complete
+sequences. Its `qwen4_reference` tests cover literal and protocol segmentation
+and replay the published byte pieces. The graph tests of the same name use
+synthetic inputs with independent expected values, including sparse block and
+tail selection across prefill, decode and a cache rollback. Use these fixtures
+when qualifying the production tokenizer and graph. See the
+[pinned Qwen 4 tokenizer example](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/README-tokenizer.md#chat-encoding).
 
 The upstream Q4_K_M GGUF totals about 32.9 GB across three shards. Its size is a
 reference for acquisition planning. Bonsai 3's packed types, shard sizes and
@@ -110,6 +115,15 @@ revision, license, file sizes and hashes, tensor types and shapes, tokenizer and
 template identities. Verify what the release includes for embeddings, MTP,
 vision and adapters before selecting a profile or scheduling device work.
 [PLAN](../PLAN.md#future-qwen-moe-migration) owns the outstanding tasks.
+
+Use native GGUF inspection with explicit
+`expectedBytes` and `expectedSha256` for each locked file. If the publisher ships
+a split GGUF, record every shard in order and reconcile its tensor inventory with
+the complete set before planning a load. Prism's current Swift session loads one
+GGUF, so a split release needs an explicit shard-loading or verified consolidation
+path before runtime acceptance. Account for the verified files, partials and any
+consolidation output on their actual destination volumes. See the
+[maintenance command contract](../tools/bonsai/README.md#command-boundary).
 
 The pinned [Colibri source](https://github.com/JustVugg/colibri/tree/0a5504a1dc64f86fcd0fe7db298b0448c730e7e6)
 supplies design references, not Snapdragon qualification:
@@ -130,15 +144,12 @@ supplies design references, not Snapdragon qualification:
   restoration costs. Bound metadata, staging, I/O and cancellation/teardown;
   persistent usage traces require an explicit storage/privacy policy.
 - [Download-space preflight](https://github.com/JustVugg/colibri/blob/0a5504a1dc64f86fcd0fe7db298b0448c730e7e6/c/setup_catalog.py)
-  checks the actual destination's additional locked bytes after a valid partial
-  download, then rechecks the full requirement before an ignored-Range restart
-  can truncate that partial. Runner's current app setup checks missing bytes.
-  The shared HTTPS transfer can still truncate a partial on a full `200`
-  response before checking fresh space. Use the existing admission check at
-  that transition and for immutable model provisioning. Retain resumable data
-  on failure, explicit unknown space and immutable verification, with separate
-  staging and extraction accounting. A free-space snapshot reserves no storage.
-  See [download setup](../tools/bonsai/src/chat_launch/setup.rs) and
+  informs Runner's destination-space check for repair and immutable acquisition.
+  Both paths check the remaining locked bytes plus headroom. After validating
+  an ignored-Range `200` response, the HTTPS worker checks the full requirement
+  before truncating the partial. A denied restart preserves those bytes.
+  A free-space snapshot reserves no storage. Account separately for any staging
+  or extraction. See [download admission](../tools/bonsai/src/startup_download.rs) and
   [HTTPS transfer](../tools/bonsai/src/https_transfer.rs).
 
 Any selected upgrade needs native Rust support, complete state/resource admission,
