@@ -95,7 +95,7 @@ pub struct Selection<'a> {
     pub reservation: Reservation,
     /// All peak charges for the selected profile.
     pub resources: ResourceCharge,
-    /// Why an otherwise preferred measured plan was excluded, when applicable.
+    /// Why automatic selection excluded the otherwise preferred measured plan, when known.
     pub fallback_reason: Option<FallbackReason>,
 }
 
@@ -201,7 +201,7 @@ pub fn select<'a>(
             .find(|profile| profile.observation.id == recommendation.profile_id)
             .ok_or("Selected profile is absent from the bounded catalog.")?
     };
-    let fallback_reason = if excluded_any {
+    let fallback_reason = if excluded_any && intent == Intent::Automatic {
         let original: Vec<_> = candidates
             .iter()
             .map(|profile| profile.observation)

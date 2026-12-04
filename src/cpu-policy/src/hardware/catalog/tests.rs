@@ -222,6 +222,15 @@ fn strict_backend_and_changed_identity_refuse_silent_fallback() -> Result<(), St
         )?;
         assert_eq!(selection.recommendation.profile_id, "cpu");
         assert_eq!(selection.fallback_reason, Some(reason));
+        let selection = select(
+            &cpu,
+            &[changed],
+            reservation(),
+            budgets(),
+            Intent::Strict(cpu.observation.placement),
+        )?;
+        assert_eq!(selection.recommendation.profile_id, "cpu");
+        assert_eq!(selection.fallback_reason, None);
     }
     Ok(())
 }
