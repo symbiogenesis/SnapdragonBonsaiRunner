@@ -210,7 +210,8 @@ outside CI. Supply the queued run's exact ID, source revision, allowance in
 seconds and existing private absolute scratch root to
 `{"operation":"owner-start","runId":"<RUN ID>","revision":"<REVISION>","budgetSeconds":300,"scratchRoot":"<ABSOLUTE SCRATCH ROOT>"}`.
 Pass the returned object as compact JSON in the listener's process environment
-`BONSAI_LINKER_OWNER_START`. Use the dedicated runner label
+`BONSAI_LINKER_OWNER_START`. Retain unknown power as a no-go before registering.
+Use the dedicated runner label
 `linker-performance-<run-id>` and stop the listener and its children by the
 original deadline. Include runner registration, intake, startup, teardown and
 selected evidence retention in that allowance.

@@ -31,7 +31,7 @@ enum Request {
     },
     #[serde(rename_all = "camelCase")]
     OwnerFinish {
-        listener_exit_code: Option<u32>,
+        listener_exit_code: Option<i32>,
     },
     #[serde(rename_all = "camelCase")]
     Start {
@@ -269,9 +269,8 @@ impl OwnerStart {
                 && identity::is_lower_hex(&self.revision, 40)
                 && matches!(self.budget_seconds, 300 | 600 | 900)
                 && self.started_tick > 0
-                && self.frequency > 0
-                && power(&self.power_before).is_some(),
-            "The original owner observation requires valid run, clock, allowance and power.",
+                && self.frequency > 0,
+            "The original owner observation requires a valid run, clock and allowance.",
         )
     }
 
@@ -297,6 +296,7 @@ impl OwnerStart {
         observed_power: &Value,
     ) -> Result<()> {
         let (observed_tick, frequency) = now;
+        let expected_power = power(&self.power_before);
         require(
             self.run_id == context.run_id
                 && self.revision == context.revision
@@ -305,7 +305,7 @@ impl OwnerStart {
                 && self.started_tick <= job_started_tick
                 && job_started_tick <= observed_tick
                 && &self.host == observed_host
-                && power(&self.power_before) == power(observed_power),
+                && expected_power.is_some_and(|before| power(observed_power) == Some(before)),
             "The original owner run, allowance, clock, host or power differs at job admission.",
         )
     }
@@ -1171,7 +1171,7 @@ fn finalize(context: &Context) -> Result<Value> {
     Ok(result)
 }
 
-fn owner_finish(listener_exit_code: Option<u32>) -> Result<Value> {
+fn owner_finish(listener_exit_code: Option<i32>) -> Result<Value> {
     require(
         cfg!(target_arch = "aarch64") && variable("GITHUB_ACTIONS") != "true",
         "The owner completion observation must follow CI on native Windows ARM64.",
@@ -1220,7 +1220,7 @@ fn owner_finish(listener_exit_code: Option<u32>) -> Result<Value> {
             owner.budget_seconds,
         )
         .is_ok();
-    let matched = power(&owner.power_before) == power(&after);
+    let matched = power(&owner.power_before).is_some_and(|before| power(&after) == Some(before));
     let completed = finalized
         .as_ref()
         .is_ok_and(|(_, tick, eligible)| *eligible && *tick <= finished_tick);
@@ -1360,6 +1360,7 @@ mod tests {
         assert!(admits(300, 80_000, (75_000, 1_000), &power).is_err());
         assert!(admits(300, 70_000, (75_000, 2_000), &power).is_err());
         assert!(admits(300, 70_000, (75_000, 1_000), &changed_power).is_err());
+        assert!(admits(300, 70_000, (75_000, 1_000), &Value::Null).is_err());
         assert_eq!(
             time_left(4_000, 75_000, 1_000, 300)?,
             Duration::from_secs(229)
