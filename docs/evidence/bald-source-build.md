@@ -15,8 +15,7 @@ and eight bytes in the two debug-directory timestamps accompany eight
 differing bytes in the CodeView PDB identifier. Both images referenced
 `bald_pe.pdb`. The [recipe](../../tools/linker/Build-BaldPe.ps1) now explicitly
 requests `/DEBUG:NONE` for building the linker itself. The revised flags
-produced an ARM64 Rust fixture with no PDB file or CodeView entry. The linker
-itself has yet to be rebuilt with those flags. [LLVM COFF driver](https://github.com/llvm/llvm-project/blob/llvmorg-23.1.5/lld/COFF/Driver.cpp#L1672-L1703)
+produced an ARM64 Rust fixture with no PDB file or CodeView entry. [LLVM COFF driver](https://github.com/llvm/llvm-project/blob/llvmorg-23.1.5/lld/COFF/Driver.cpp#L1672-L1703)
 
 Both arms used the original recipe in Runner commit `3889d1a1`, Bald source
 `a805f099c5f1914b794425e9f646c3e041f4f030`, tree
@@ -40,3 +39,44 @@ with 41% to 38% in arm A and 38% at both ends of arm B. These observations
 do not establish uninterrupted power stability. No performance comparison,
 candidate execution or repeat build was performed. The executable images,
 build trees and transient logs were discarded after comparison.
+
+## Corrected recipe
+
+Two independent clean builds with the corrected recipe on the same
+Snapdragon X2 Elite Extreme X2E94100 (Windows build 28000) exited 0 and
+produced byte-identical ARM64 executables. Both were 17,735,680 bytes,
+with SHA-256 `8bd0d2d91c95c90aa8aacd04bcdcd5127d71b2228d577871794d25b06f80b6fe`.
+Native DUMPBIN found a reproducibility debug entry, no CodeView entry, and
+imports of `VCRUNTIME140.dll` and the Windows UCRT API sets. Resolve the
+candidate's CRT loading policy before distributing it.
+
+The corrected recipe SHA-256 was
+`5e5e7fdc6c110094a5630a19eea9e45b16434022c3130a6f7974d52590709bae`.
+The two arms reused the Bald commit, tree and lockfile above, each staging
+and matching all 43 archive hashes from the same inventory
+(`4fab4b5acb4bba61e7da83c34339f4215e7788dd028e3efd3a0f85f99e8694b0`).
+They used the same MSVC and SDK versions with explicit library search paths.
+
+| Builder component | SHA-256 |
+| --- | --- |
+| Rust 1.100.0 compiler | `56d3fac1fdfc982e64b910f3031cc86c53ed7a2a8f6b6c6c1dc0674a665571c2` |
+| Cargo 1.100.0 | `39c6765d046481ce3246d2c1d97faedf01289ccc39df554485217c87289df746` |
+| Bundled LLVM 23.1.5 `rust-lld` | `0145d1bce419152b4cdb182ad6062c6916de60923fc486433eb9c843659ed92f` |
+
+The fixed corrected-recipe workload included two offline release builds in
+separate trees and Cargo homes, exact byte comparison, power observations and
+cleanup. The allowance was five minutes and the conservative estimate was
+4 minutes 40 seconds based on the first two builds and cleanup reserve. The
+bounded workload closed after 179.62 seconds. Both Jobs were empty at exit.
+Temporary build trees and logs were removed. One matched image was selected
+for compatibility checks.
+
+| Snapshot | AC before / after | Charge before / after |
+| --- | --- | --- |
+| Overall | Disconnected / connected | 31% / 27% |
+| Build A | Disconnected / disconnected | 31% / 31% |
+| Build B | Disconnected / connected | 31% / 27% |
+
+Battery Saver was off at each observation. The power transition does not
+affect the byte comparison. No build-time comparison or sustained power
+condition was established.
