@@ -287,7 +287,7 @@ impl VerifiedFile {
         let mut handles = Vec::new();
         let mut held_ancestors = BTreeSet::new();
         hold_ancestors(path, &mut handles, &mut held_ancestors, &mut checkpoint)?;
-        let mut file = open_locked_file_with_access(path, true)?;
+        let mut file = open_locked_file_sequential(path)?;
         check_locked_preferred(&mut file, bytes, hash, &mut checkpoint)?;
         handles.push(file);
         Ok(Self {
@@ -342,7 +342,7 @@ impl VerifiedFile {
             &mut held_ancestors,
             &mut checkpoint,
         )?;
-        let mut file = open_locked_file_with_access(&spec.path, true)?;
+        let mut file = open_locked_file_sequential(&spec.path)?;
         checkpoint()?;
 
         if file.metadata().map_err(|_| ArtifactError::Identity)?.len() != spec.bytes {
@@ -560,23 +560,37 @@ pub fn open_locked_file(path: &Path) -> Result<File, ArtifactError> {
     open_locked_file_with_access(path, false)
 }
 
+/// Open a locked external file with the Windows sequential scan hint.
+///
+/// This uses the same path and sharing policy as [`open_locked_file`].
+///
+/// # Errors
+/// Rejects unsafe external paths, redirects, non-files and failed opens.
+pub fn open_locked_file_sequential(path: &Path) -> Result<File, ArtifactError> {
+    open_locked_file_with_access(path, true)
+}
+
 fn open_locked_file_with_access(path: &Path, sequential: bool) -> Result<File, ArtifactError> {
     validate_read_path(path)?;
+    #[cfg(not(windows))]
+    if sequential {
+        let leaf = fs::symlink_metadata(path).map_err(|_| ArtifactError::Path)?;
+        if !leaf.is_file() || is_redirect(&leaf) {
+            return Err(ArtifactError::Path);
+        }
+    }
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
         // FILE_SHARE_READ only; OPEN_REPARSE_POINT prevents following a leaf
-        // redirect. Only whole-file verification requests SEQUENTIAL_SCAN;
-        // ordinary readers, including random-access model readers, retain their
-        // existing cache policy.
+        // redirect. Readers that stream whole files can request SEQUENTIAL_SCAN;
+        // ordinary readers retain their existing cache policy.
         options
             .share_mode(1)
             .custom_flags(0x0020_0000 | if sequential { 0x0800_0000 } else { 0 });
     }
-    #[cfg(not(windows))]
-    let _ = sequential;
     let file = options.open(path).map_err(|_| ArtifactError::Path)?;
     let metadata = file.metadata().map_err(|_| ArtifactError::Path)?;
     if !metadata.is_file() || is_redirect(&metadata) {
@@ -1002,7 +1016,7 @@ fn verify_installed_files<R: Read + Seek>(
         checkpoint()?;
         let path = root.join(&entry.name);
         hold_ancestors(&path, handles, held_ancestors, checkpoint)?;
-        let mut installed = open_locked_file_with_access(&path, true)?;
+        let mut installed = open_locked_file_sequential(&path)?;
         let mut source = archive
             .by_index(entry.index)
             .map_err(|_| ArtifactError::Archive)?;

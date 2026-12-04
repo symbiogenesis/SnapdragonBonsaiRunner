@@ -71,8 +71,8 @@ fn numeric_identity(value: &Value, expected: &str) -> bool {
 }
 
 fn open_input(path: &Path, maximum: u64) -> crate::Result<File> {
-    let file = crate::bounded_input::open_locked_file_sequential(path)
-        .map_err(|error| error.to_string())?;
+    let file =
+        bonsai_artifacts::open_locked_file_sequential(path).map_err(|error| error.to_string())?;
     let metadata = file.metadata().map_err(|error| error.to_string())?;
     if metadata.len() == 0 || metadata.len() > maximum {
         return Err("Release review input is not a bounded regular file.".into());

@@ -107,7 +107,7 @@ fn verify_open_artifact(file: &mut File, bytes: u64, sha256: &str) -> crate::Res
 }
 
 fn open_locked_artifact(path: &Path) -> crate::Result<File> {
-    crate::bounded_input::open_locked_file_sequential(path).map_err(|error| error.to_string())
+    bonsai_artifacts::open_locked_file_sequential(path).map_err(|error| error.to_string())
 }
 
 /// Verifies a complete pinned artifact without downloading or modifying it.

@@ -735,7 +735,7 @@ fn extract_inference(
     staging: &Path,
     created: &mut bool,
 ) -> crate::Result<()> {
-    let mut file = crate::bounded_input::open_locked_file_sequential(archive_path)
+    let mut file = bonsai_artifacts::open_locked_file_sequential(archive_path)
         .map_err(|error| error.to_string())?;
     let bytes = pin["bytes"]
         .as_u64()
