@@ -2203,14 +2203,20 @@ before adoption.
 
 ## Future Qwen MoE migration
 
+- [ ] Before Bonsai 3 ships, prove a minimal native Rust Qwen 4 text path in
+  Prism using the [published reference fixtures](docs/model-selection.md#published-qwen-4-reference).
+  Have the production chat tokenizer emit the pinned IDs from input messages,
+  including user text that resembles a reasoning delimiter. Use a reduced CPU
+  graph with synthetic weights to check prefill, one-token decode and replay
+  after checkpoint restore against independent expected results. Exercise
+  routed and shared experts, sparse attention, gated residuals and n-gram
+  history. Use a short fixed context with speculation disabled.
 - [ ] When Bonsai 3 ships, authenticate its release artifacts and establish
   opt-in native Rust text support against the actual graph and packed types.
-  Reconcile split GGUFs if shipped. Run the
-  [Qwen 4 reference fixtures](docs/model-selection.md#published-qwen-4-reference)
-  through the production tokenizer and graph, then compare prefill, decode and
-  checkpoint restoration on the released weights. Start with a short fixed
-  context and speculation disabled. Bind the release's tokenizer, template and
-  any separately supported projector or adapter before admitting them.
+  Reconcile split GGUFs if shipped. Verify the release's chat tokenization,
+  prefill, decode and checkpoint restoration with a short fixed context and
+  speculation disabled. Bind the release's tokenizer, template and any
+  separately supported projector or adapter before admitting them.
 - [ ] Evaluate justified expert capacity/tiering and complete release intake
   under the [conditional MoE design](docs/model-selection.md#conditional-future-bonsai-moe-design)
   (using `OpenAI 110` weighted `k`-server competitive bounds in
