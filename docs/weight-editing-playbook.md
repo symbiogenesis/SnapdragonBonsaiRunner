@@ -112,10 +112,11 @@ bound.
 
 Native `execute` runs teacher-forced forward diagnostics for W2 and W8. Its
 receipt records `execution.evidenceKind` as `teacher-forced-forward` and reports
-per-arm completed forward runs. Its timings describe the selected forward
-workload. The receipt remains ineligible for promotion. Use `score` with
-independent complete-answer captures and reviewed resource measurements for
-the W1 decision.
+per-arm completed forward runs. If the plan supplies `graphIdentities`, every
+arm invocation must report its planned identity. Timings describe the selected
+forward workload. The receipt remains ineligible for promotion. Use `score`
+with independent complete-answer captures and reviewed resource measurements
+for the W1 decision.
 
 ## Practical recipes (dry-run and live execution)
 

@@ -1782,6 +1782,12 @@ fn parse_forward_stdout(
         };
         if record["event"] == "forward-step" {
             if let Some(id) = record["identity"].as_str() {
+                if graph_identity
+                    .as_deref()
+                    .is_some_and(|previous| previous != id)
+                {
+                    return Err("Forward steps report inconsistent graph identities.".into());
+                }
                 graph_identity = Some(id.to_owned());
             }
             if let Some(bytes) = record["multiRankAdapterStorageBytes"].as_u64() {
@@ -2250,10 +2256,6 @@ fn aggregate_arms(
                 graph_identity = Some(id.clone());
             }
         }
-        if graph_identity.is_none() {
-            graph_identity = request.graph_identities.get(arm.as_str()).cloned();
-        }
-
         let (power_before, power_after) = aggregate_arm_power(&arm_runs);
         let latencies: Vec<f64> = arm_runs.iter().map(|r| r.output.latency_ms).collect();
         let evaluation_latencies: Vec<f64> = arm_runs
@@ -2430,6 +2432,14 @@ fn run_execute_with_runner(
                 let power_before = runner.power_snapshot();
                 let output = runner.run_arm(&invocation, remaining)?;
                 let power_after = runner.power_snapshot();
+                if let Some(expected) = request.graph_identities.get(arm.as_str())
+                    && output.graph_identity.as_ref() != Some(expected)
+                {
+                    return Err(format!(
+                        "Arm '{}' did not report its planned graph identity.",
+                        arm.as_str()
+                    ));
+                }
                 let joined_digests = output.logit_digests.join("\n");
                 let combined_logit_digest = hash_domain_bytes(
                     b"bonsai-weight-edit-forward-logits-v1\0",
@@ -3086,6 +3096,11 @@ mod tests {
         } else {
             req["comparisonFamily"] = json!("w2-weight-edit");
             req["candidateAdapterPath"] = json!(cand_adapter);
+            req["graphIdentities"] = json!({
+                "original-dense": "stub-graph-original-dense",
+                "edited-dense": "stub-graph-edited-dense",
+                "edited-sparse": "stub-graph-edited-sparse"
+            });
             req["armRollbackParity"] = json!({
                 "original-dense": true,
                 "edited-dense": true,
@@ -3250,6 +3265,21 @@ mod tests {
     }
 
     #[test]
+    fn execute_rejects_a_producer_graph_identity_that_differs_from_the_plan() -> Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-WeightEditGraph")?;
+        let mut raw = create_execute_fixture(&scratch, false)?;
+        raw["graphIdentities"]["original-dense"] = json!("wrong-graph");
+        let request = parse_execute(raw)?;
+        let metrics =
+            BTreeMap::from([(ArmKind::OriginalDense, (1000.0, 2_000_000_000, "a".into()))]);
+        let mut runner = StubRunner::new(vec![connected_power()], metrics);
+        let error = run_execute_with_runner(request, &mut runner).unwrap_err();
+        assert!(error.contains("did not report its planned graph identity"));
+        assert_eq!(runner.recorded_invocations.len(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn execute_enforces_budget_prebuilt_checker_and_power_ineligibility() -> Result<()> {
         let scratch1 = crate::bounded_input::ScratchDir::new("Bonsai-WeightEditGuards1")?;
         // 1. Missing prebuilt swiftModelCheckPath fails closed (zero compilation).
@@ -3314,6 +3344,11 @@ mod tests {
         assert_eq!(parsed.latency_ms, 123.0);
         assert_eq!(parsed.evaluation_ms, None);
         assert_eq!(parsed.rollback_state_parity, Some(true));
+        assert!(parse_forward_stdout(
+            "{\"event\":\"forward-step\",\"identity\":\"first\"}\n{\"event\":\"forward-step\",\"identity\":\"second\"}",
+            2,
+            123.0
+        ).is_err());
         Ok(())
     }
 }
