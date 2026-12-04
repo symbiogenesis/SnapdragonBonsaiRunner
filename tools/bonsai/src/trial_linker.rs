@@ -132,7 +132,7 @@ mod tests {
             "Bald_Internal_Gcc_Make_Route",
             "BALD_INTERNAL_VERIFY_OUTPUT",
         ] {
-            assert!(reject_bald_environment([name]).unwrap_err().contains(name));
+            assert!(reject_bald_environment([name]).is_err_and(|error| error.contains(name)));
         }
     }
 }
