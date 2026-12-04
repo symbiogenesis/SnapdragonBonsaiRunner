@@ -68,13 +68,48 @@ document thinking control. A future non-thinking creative candidate uses tempera
 0.7, top-p 0.8, top-k 20, min-p 0, presence penalty 1.5 and repetition penalty 1; that
 does not establish that a lower-reasoning switch works.
 
+## Published Qwen 4 reference
+
+Qwen4-35B-A3B is the expected base for Bonsai 3. Its published `qwen4_moe`
+configuration has 40 text layers alternating groups of three Gated DeltaNet
+layers and one Qwen Sparse Attention layer. Each layer uses eight routed experts
+out of 256 plus a shared expert. The 35B main parameters include about 3B active
+per token. Qwen reports a further 20B n-gram embedding parameters and 2B for
+multi-token prediction (MTP). Use the base model as a reference until the Bonsai
+publisher supplies its own weights and configuration. See the
+[model card](https://huggingface.co/Qwen/Qwen4-35B-A3B#model-overview) and the
+[pinned upstream configuration](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/config.json).
+
+Runner's pinned Prism Qwen graph accepts `qwen35` and rejects populated MoE
+metadata. Indexed expert operations are available for reuse. The text graph
+also needs sparse-attention indexing, gated residuals and n-gram lookups. Use
+small independent fixtures for these operations and compare prefill, decode and
+state restoration. The upstream `qwen4exp` implementation provides a separate
+graph reference. See the [Prism pin](../config/prism-inference.lock.json), the
+[runtime conformance contract](prism-upstream-tests.md) and the
+[llama.cpp Qwen 4 graph](https://github.com/ggml-org/llama.cpp/blob/74e7f44650e264c311e777cd894e24f9847dc050/src/models/qwen4exp.cpp).
+
+Compare exact token IDs for message content, template controls and reasoning
+boundaries. In Qwen's published text fixture, the user-text suffix consisting of
+a space and `<think>` uses IDs `361, 26003, 29`. The assistant reasoning
+delimiter uses `248068`.
+Matching rendered text can yield different IDs with the compatibility Jinja
+template, so use the reference IDs as an independent check. See the
+[Qwen 4 tokenizer fixture](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/README-tokenizer.md#chat-encoding).
+
+The upstream Q4_K_M GGUF totals about 32.9 GB across three shards. Its size is a
+reference for acquisition planning. Bonsai 3's packed types, shard sizes and
+X1/X2 working set require its own artifacts and measurements. See the
+[reviewed GGUF file list](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/tree/06c1bf24df22f0045948928730f4ac8169a81f30).
+
 ## Conditional future Bonsai MoE design
 
-Revisit this design only after Qwen 4 is released and a corresponding Bonsai
-upgrade is available. The expected MoE architecture remains an assumption until
-the published weights, tokenizer, quantization and adapter identities establish
-the actual graph. This design authorizes no current implementation or device
-trial; [PLAN](../PLAN.md#future-qwen-moe-migration) owns the conditional tasks.
+Use the published reference for source-only preparation and model-free
+conformance fixtures. Actual Bonsai 3 intake starts with the publisher's
+revision, license, file sizes and hashes, tensor types and shapes, tokenizer and
+template identities. Verify what the release includes for embeddings, MTP,
+vision and adapters before selecting a profile or scheduling device work.
+[PLAN](../PLAN.md#future-qwen-moe-migration) owns the outstanding tasks.
 
 The pinned [Colibri source](https://github.com/JustVugg/colibri/tree/0a5504a1dc64f86fcd0fe7db298b0448c730e7e6)
 supplies design references, not Snapdragon qualification:
@@ -82,9 +117,10 @@ supplies design references, not Snapdragon qualification:
 - [Resident/expert capacity accounting](https://github.com/JustVugg/colibri/blob/0a5504a1dc64f86fcd0fe7db298b0448c730e7e6/c/resource_plan.py)
   reserves dense/shared and router weights, context/recurrent state, workspace,
   metadata, staging and host headroom before sizing expert caches. Unequal experts
-  use each layer's maximum resident size. Count retained host/device copies and
-  Snapdragon's shared physical CPU/GPU/NPU RAM once, including any duplicated
-  allocations within that pool.
+  use each layer's maximum resident size. Account separately for the n-gram
+  table's storage, mapped and resident bytes and lookup I/O, plus sparse indexer
+  state. Count all retained copies and duplicated allocations within
+  Snapdragon's shared physical CPU/GPU/NPU memory pool.
   Keep arithmetic checked and unknown capacity explicit. Capacity coverage does
   not establish cache hit rate or admission.
 - Hot/warm/cold placement may keep frequently used experts on an accelerator,
@@ -96,9 +132,14 @@ supplies design references, not Snapdragon qualification:
 - [Download-space preflight](https://github.com/JustVugg/colibri/blob/0a5504a1dc64f86fcd0fe7db298b0448c730e7e6/c/setup_catalog.py)
   checks the actual destination's additional locked bytes after a valid partial
   download, then rechecks the full requirement before an ignored-Range restart
-  can truncate that partial. Retain resumable data on failure, explicit unknown
-  space and immutable verification, with separate staging/extraction accounting.
-  A free-space snapshot reserves no storage.
+  can truncate that partial. Runner's current app setup checks missing bytes.
+  The shared HTTPS transfer can still truncate a partial on a full `200`
+  response before checking fresh space. Use the existing admission check at
+  that transition and for immutable model provisioning. Retain resumable data
+  on failure, explicit unknown space and immutable verification, with separate
+  staging and extraction accounting. A free-space snapshot reserves no storage.
+  See [download setup](../tools/bonsai/src/chat_launch/setup.rs) and
+  [HTTPS transfer](../tools/bonsai/src/https_transfer.rs).
 
 Any selected upgrade needs native Rust support, complete state/resource admission,
 quality, cancellation, Stop/Retry, cleanup, native application acceptance and
