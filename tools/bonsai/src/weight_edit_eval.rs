@@ -1440,12 +1440,11 @@ fn collect_metrics<'a>(
     }
 }
 
-fn run_score(request: ScoreRequest) -> Result<Value> {
+fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Result<Value> {
     let family = validate_score_request(&request)?;
     let arm_map: BTreeMap<ArmKind, &ArmObservation> =
         request.arms.iter().map(|arm| (arm.arm, arm)).collect();
 
-    let mut eligibility_reasons = Vec::new();
     check_eligibility(&request, family, &arm_map, &mut eligibility_reasons);
     let eligible = eligibility_reasons.is_empty();
 
@@ -1614,7 +1613,7 @@ pub fn run(request: Value) -> Result<Value> {
     let parsed: Request = serde_json::from_value(request).map_err(|err| err.to_string())?;
     match parsed {
         Request::Plan(plan) => run_plan(*plan),
-        Request::Score(score) => run_score(*score),
+        Request::Score(score) => run_score(*score, Vec::new()),
         Request::Execute(exec) => run_execute(*exec),
     }
 }
@@ -1682,7 +1681,7 @@ struct ArmRunOutput {
     factor_payload_bytes: Option<u64>,
     graph_identity: Option<String>,
     logit_digests: Vec<String>,
-    complete: bool,
+    forward_complete: bool,
     rollback_state_parity: Option<bool>,
 }
 
@@ -1808,7 +1807,7 @@ fn parse_forward_stdout(
         }
     }
 
-    let complete = logit_digests.len() == expected_tokens;
+    let forward_complete = logit_digests.len() == expected_tokens;
     let evaluation_ms =
         (eval_ms_count == expected_tokens && eval_ms_count > 0).then_some(eval_ms_sum);
 
@@ -1820,7 +1819,7 @@ fn parse_forward_stdout(
         factor_payload_bytes,
         graph_identity,
         logit_digests,
-        complete,
+        forward_complete,
         rollback_state_parity,
     })
 }
@@ -2330,6 +2329,7 @@ fn aggregate_arms(
         exec_summaries.push(json!({
             "arm": arm,
             "runCount": arm_runs.len(),
+            "completedForwardRuns": arm_runs.iter().filter(|r| r.output.forward_complete).count(),
             "latenciesMs": latencies,
             "evaluationLatenciesMs": evaluation_latencies,
             "medianLatencyMs": warm_request_ms,
@@ -2524,8 +2524,8 @@ fn run_execute_with_runner(
                 candidate_peak_private_bytes: cand.output.peak_private_bytes,
                 baseline_working_set_bytes: base.output.working_set_bytes,
                 candidate_working_set_bytes: cand.output.working_set_bytes,
-                baseline_complete: base.output.complete,
-                candidate_complete: cand.output.complete,
+                baseline_complete: false,
+                candidate_complete: false,
                 mandatory_checks_passed: prompt.mandatory_checks_passed,
                 objective_baseline_passed: prompt.objective_baseline_passed,
                 objective_candidate_passed: prompt.objective_candidate_passed,
@@ -2567,8 +2567,12 @@ fn run_execute_with_runner(
         numerical_tolerances: request.numerical_tolerances,
     };
 
-    let mut receipt = run_score(score_request)?;
+    let mut receipt = run_score(
+        score_request,
+        vec!["Teacher-forced forward diagnostics cannot supply complete answers or useful-answer latency.".into()],
+    )?;
     receipt["execution"] = json!({
+        "evidenceKind": "teacher-forced-forward",
         "backend": request.backend,
         "rowWorkers": request.row_workers.unwrap_or(1),
         "weightRepresentation": request.weight_representation.as_deref().unwrap_or("pq2"),
@@ -3113,7 +3117,15 @@ mod tests {
         let mut runner = StubRunner::new(vec![connected_power()], metrics);
         let receipt = run_execute_with_runner(req, &mut runner)?;
 
-        assert_eq!(receipt["decision"], "advance-latency");
+        assert_eq!(receipt["decision"], "ineligible");
+        assert_eq!(receipt["eligible"], false);
+        assert_eq!(receipt["quality"]["passed"], false);
+        assert_eq!(receipt["benefit"]["latencyPathPassed"], false);
+        assert_eq!(
+            receipt["execution"]["evidenceKind"],
+            "teacher-forced-forward"
+        );
+        assert_eq!(receipt["execution"]["arms"][0]["completedForwardRuns"], 4);
         assert_eq!(receipt["pathFree"], true);
         assert_eq!(receipt["execution"]["pathFree"], true);
         assert_eq!(receipt["execution"]["scheduledInvocations"], 12);
@@ -3204,7 +3216,8 @@ mod tests {
         let mut runner = StubRunner::new(vec![connected_power()], metrics);
         let receipt = run_execute_with_runner(req, &mut runner)?;
 
-        assert_eq!(receipt["decision"], "advance-capacity");
+        assert_eq!(receipt["decision"], "ineligible");
+        assert_eq!(receipt["benefit"]["capacityPathPassed"], false);
         assert_eq!(receipt["comparisonFamily"], "w8-omitted-ffn");
         assert_eq!(receipt["arms"].as_array().map(Vec::len), Some(3));
         assert_eq!(receipt["pairs"].as_array().map(Vec::len), Some(4));
@@ -3268,7 +3281,7 @@ mod tests {
         budget_runner.sleep_or_fail_on_call = Some(2);
         assert!(run_execute_with_runner(req_budget, &mut budget_runner).is_err());
 
-        // 4. Power transition mid-trial (AC -> Disconnected) yields pending-power.
+        // 4. Preserve the observed power transition on the diagnostic receipt.
         let scratch2 = crate::bounded_input::ScratchDir::new("Bonsai-WeightEditPower")?;
         let raw_power = create_execute_fixture(&scratch2, false)?;
         let req_power = parse_execute(raw_power)?;
@@ -3282,7 +3295,7 @@ mod tests {
         seq.extend(std::iter::repeat_n(connected_power(), 30));
         let mut power_runner = StubRunner::new(seq, metrics);
         let power_receipt = run_execute_with_runner(req_power, &mut power_runner)?;
-        assert_eq!(power_receipt["decision"], "pending-power");
+        assert_eq!(power_receipt["decision"], "ineligible");
         assert_eq!(power_receipt["power"]["matched"], false);
 
         // 5. Unknown host power status helper preserves explicit unknown.

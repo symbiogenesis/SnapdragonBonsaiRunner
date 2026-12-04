@@ -110,6 +110,13 @@ Verify the candidate before evaluation with `verify-adapter` and `verify-edit-re
 so the candidate digest, byte count, envelope, and replay recipe are cryptographically
 bound.
 
+Native `execute` runs teacher-forced forward diagnostics for W2 and W8. Its
+receipt records `execution.evidenceKind` as `teacher-forced-forward` and reports
+per-arm completed forward runs. Its timings describe the selected forward
+workload. The receipt remains ineligible for promotion. Use `score` with
+independent complete-answer captures and reviewed resource measurements for
+the W1 decision.
+
 ## Practical recipes (dry-run and live execution)
 
 All workflow scripts share [`WeightEditing.Common.psm1`](../scripts/weight-editing/WeightEditing.Common.psm1)
