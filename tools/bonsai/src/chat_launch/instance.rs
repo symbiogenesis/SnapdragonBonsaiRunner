@@ -248,6 +248,9 @@ fn version_from_bundle_executable(exe_path: &Path) -> Option<InstanceVersion> {
         return None;
     }
     let mut archive = zip::ZipArchive::new(file).ok()?;
+    if archive.has_duplicate_names() {
+        return None;
+    }
     let prefix = format!("{}:", crate::chat_package::bundle::LAUNCHER_PROTOCOL);
     if !archive.comment().starts_with(prefix.as_bytes()) {
         return None;
@@ -629,6 +632,42 @@ mod tests {
             version_from_bundle_executable(&bundle_path),
             Some(InstanceVersion(0, 3, 4))
         );
+
+        let dup_bundle = root.join("dup-portable.exe");
+        {
+            let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            writer
+                .set_comment(format!(
+                    "{}:{}",
+                    crate::chat_package::bundle::LAUNCHER_PROTOCOL,
+                    "a".repeat(64)
+                ))
+                .map_err(|error| error.to_string())?;
+            for (name, body) in [
+                (
+                    "package.json",
+                    br#"{"kind":"bonsai-chat-package","version":"0.3.4"}"#.as_slice(),
+                ),
+                ("package.jsox", b"{}"),
+            ] {
+                writer
+                    .start_file(name, SimpleFileOptions::default())
+                    .map_err(|error| error.to_string())?;
+                writer.write_all(body).map_err(|error| error.to_string())?;
+            }
+            let mut bytes = writer
+                .finish()
+                .map_err(|error| error.to_string())?
+                .into_inner();
+            let alias = b"package.jsox";
+            let central = bytes
+                .windows(alias.len())
+                .rposition(|window| window == alias)
+                .ok_or("Missing fixture central directory name.")?;
+            bytes[central..central + alias.len()].copy_from_slice(b"package.json");
+            fs::write(&dup_bundle, bytes).map_err(|error| error.to_string())?;
+        }
+        assert_eq!(version_from_bundle_executable(&dup_bundle), None);
 
         let wrong_bundle = root.join("not-bonsai.exe");
         {

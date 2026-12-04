@@ -749,6 +749,11 @@ fn extract_inference(
         return Err("Inference archive SHA-256 differs from its lock.".into());
     }
     let mut archive = ZipArchive::new(file).map_err(|error| error.to_string())?;
+    if archive.has_duplicate_names() {
+        return Err(
+            "Inference archive contains a duplicate, linked or invalid-sized entry.".into(),
+        );
+    }
     if archive.len() != files.len() {
         return Err("Inference archive inventory differs from its lock.".into());
     }
@@ -2231,6 +2236,47 @@ mod tests {
             assert!(!root.join("escape.exe").exists());
             assert!(!root.join(format!("staging-{index}")).exists());
         }
+        // Reject duplicate central-directory names even when the coalesced count matches `files.len()`.
+        let mut coalesced_dup = ZipWriter::new(Cursor::new(Vec::new()));
+        let alias = "xonsai-token-worker.exe";
+        for name in [alias, names[0], names[1], names[2], names[3]] {
+            coalesced_dup
+                .start_file(name, SimpleFileOptions::default())
+                .map_err(|error| error.to_string())?;
+            coalesced_dup
+                .write_all(&[0])
+                .map_err(|error| error.to_string())?;
+        }
+        let mut coalesced_bytes = coalesced_dup
+            .finish()
+            .map_err(|error| error.to_string())?
+            .into_inner();
+        let central_name = coalesced_bytes
+            .windows(alias.len())
+            .rposition(|part| part == alias.as_bytes())
+            .ok_or("Missing fixture central directory name.")?;
+        coalesced_bytes[central_name..central_name + alias.len()]
+            .copy_from_slice(names[1].as_bytes());
+        let dup_archive =
+            ZipArchive::new(Cursor::new(&coalesced_bytes)).map_err(|error| error.to_string())?;
+        assert!(dup_archive.has_duplicate_names());
+        assert_eq!(dup_archive.len(), files.len());
+        let dup_path = root.join("archive-coalesced-dup.zip");
+        fs::write(&dup_path, &coalesced_bytes).map_err(|error| error.to_string())?;
+        let dup_pin = json!({
+            "bytes": coalesced_bytes.len(),
+            "sha256": crate::identity::hex(&Sha256::digest(&coalesced_bytes))
+        });
+        assert!(
+            prepare_inference_stage(
+                &json!({"asset": dup_pin}),
+                &files,
+                &dup_path,
+                &root.join("staging-coalesced-dup"),
+            )
+            .is_err()
+        );
+        assert!(!root.join("staging-coalesced-dup").exists());
         // Reject corrupt entry hash and non-ARM64 executable bytes during inline stage extraction.
         let mut wrong_hash_zip = ZipWriter::new(Cursor::new(Vec::new()));
         let mut non_arm64_image = vec![0; 128];

@@ -178,6 +178,9 @@ fn source_identity(file: &mut File, request: &Request, toolchain: &str) -> crate
     file.seek(SeekFrom::Start(0))
         .map_err(|error| error.to_string())?;
     let mut archive = ZipArchive::new(file).map_err(|error| error.to_string())?;
+    if archive.has_duplicate_names() {
+        return Err("Unexpected, duplicate or linked source archive entry.".into());
+    }
     if archive.is_empty() || archive.len() > 65536 {
         return Err("Invalid source archive inventory.".into());
     }
@@ -316,6 +319,9 @@ fn verify_bundle(file: &mut File, receipt: &Receipt) -> crate::Result<()> {
     file.seek(SeekFrom::Start(0))
         .map_err(|error| error.to_string())?;
     let mut archive = ZipArchive::new(file).map_err(|error| error.to_string())?;
+    if archive.has_duplicate_names() {
+        return Err("Unexpected, duplicate or linked release archive entry.".into());
+    }
     if archive.len() != receipt.files.len() {
         return Err("Release archive inventory differs from its receipt.".into());
     }
@@ -495,6 +501,128 @@ mod tests {
         ] {
             assert!(quoted_field(invalid, "package", "name").is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn source_identity_and_verify_bundle_reject_duplicate_central_directory_names()
+    -> crate::Result<()> {
+        use std::fs::{self, File};
+        use std::io::{Cursor, Seek as _, SeekFrom, Write as _};
+        use zip::{ZipWriter, write::SimpleFileOptions};
+
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-InferenceLock-Dup")?;
+        let rev = "a".repeat(40);
+        let prefix = format!("prism-inference-{rev}/");
+        let toolchain = "nightly-2026-11-29";
+        let target_name = format!("{prefix}Cargo.toml");
+        let eq_alias = format!("{prefix}Cargo.tomx");
+        let mut src_zip = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, body) in [
+            (
+                target_name.as_str(),
+                "[package]\nname = \"prism-inference\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                &format!("{prefix}server/Cargo.toml"),
+                "[package]\nname = \"prism-inference-server\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                &format!("{prefix}rust-toolchain.toml"),
+                "[toolchain]\nchannel = \"nightly-2026-11-29\"\n",
+            ),
+            (eq_alias.as_str(), "shadow"),
+        ] {
+            src_zip
+                .start_file(name, SimpleFileOptions::default())
+                .map_err(|error| error.to_string())?;
+            src_zip
+                .write_all(body.as_bytes())
+                .map_err(|error| error.to_string())?;
+        }
+        let mut src_bytes = src_zip
+            .finish()
+            .map_err(|error| error.to_string())?
+            .into_inner();
+        let src_central = src_bytes
+            .windows(eq_alias.len())
+            .rposition(|window| window == eq_alias.as_bytes())
+            .ok_or("Missing source fixture central directory name.")?;
+        src_bytes[src_central..src_central + eq_alias.len()]
+            .copy_from_slice(target_name.as_bytes());
+        let src_path = scratch.join("source.zip");
+        fs::write(&src_path, &src_bytes).map_err(|error| error.to_string())?;
+        let mut src_file = File::open(&src_path).map_err(|error| error.to_string())?;
+        let request = super::Request {
+            receipt_path: scratch.join("receipt.json"),
+            archive_path: scratch.join("bundle.zip"),
+            source_archive_path: src_path,
+            source_revision: rev.clone(),
+            version: "0.1.0".into(),
+            run_id: "1".into(),
+            run_attempt: 1,
+            output_path: scratch.join("out.json"),
+        };
+        assert_eq!(
+            super::source_identity(&mut src_file, &request, toolchain),
+            Err("Unexpected, duplicate or linked source archive entry.".into())
+        );
+
+        let mut bundle_zip = ZipWriter::new(Cursor::new(Vec::new()));
+        let bundle_alias = "NOTICX";
+        for name in super::FILES.iter().copied().chain([bundle_alias]) {
+            bundle_zip
+                .start_file(name, SimpleFileOptions::default())
+                .map_err(|error| error.to_string())?;
+            bundle_zip
+                .write_all(b"entry")
+                .map_err(|error| error.to_string())?;
+        }
+        let mut bundle_bytes = bundle_zip
+            .finish()
+            .map_err(|error| error.to_string())?
+            .into_inner();
+        let bundle_central = bundle_bytes
+            .windows(bundle_alias.len())
+            .rposition(|window| window == bundle_alias.as_bytes())
+            .ok_or("Missing bundle fixture central directory name.")?;
+        bundle_bytes[bundle_central..bundle_central + bundle_alias.len()]
+            .copy_from_slice(b"NOTICE");
+        let bundle_path = scratch.join("bundle.zip");
+        fs::write(&bundle_path, &bundle_bytes).map_err(|error| error.to_string())?;
+        let mut bundle_file = File::open(&bundle_path).map_err(|error| error.to_string())?;
+        let mut hash = Sha256::new();
+        hash.update(&bundle_bytes);
+        let receipt = super::Receipt {
+            schema_version: 1,
+            repository: super::REPOSITORY.into(),
+            source_revision: rev,
+            version: "0.1.0".into(),
+            target: super::TARGET.into(),
+            toolchain: toolchain.into(),
+            run_id: serde_json::json!("1"),
+            run_attempt: serde_json::json!(1),
+            files: super::FILES
+                .iter()
+                .map(|name| Identity {
+                    name: (*name).into(),
+                    bytes: 5,
+                    sha256: hex(&Sha256::digest(b"entry")),
+                })
+                .collect(),
+            archive: Identity {
+                name: "prism-inference-0.1.0-aarch64-pc-windows-msvc.zip".into(),
+                bytes: u64::try_from(bundle_bytes.len()).map_err(|error| error.to_string())?,
+                sha256: hex(&hash.finalize()),
+            },
+        };
+        bundle_file
+            .seek(SeekFrom::Start(0))
+            .map_err(|error| error.to_string())?;
+        assert_eq!(
+            super::verify_bundle(&mut bundle_file, &receipt),
+            Err("Unexpected, duplicate or linked release archive entry.".into())
+        );
         Ok(())
     }
 }

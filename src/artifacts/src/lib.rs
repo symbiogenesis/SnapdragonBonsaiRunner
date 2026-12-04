@@ -828,7 +828,7 @@ fn inspect_archive<R: Read + Seek>(
     root: &Path,
     checkpoint: &mut (impl FnMut() -> Result<(), ArtifactError> + ?Sized),
 ) -> Result<Installation, ArtifactError> {
-    if archive.is_empty() || archive.len() > MAX_ENTRIES {
+    if archive.has_duplicate_names() || archive.is_empty() || archive.len() > MAX_ENTRIES {
         return Err(ArtifactError::Archive);
     }
     let mut names = BTreeSet::new();
@@ -1511,6 +1511,41 @@ mod tests {
             Err(ArtifactError::Installation)
         );
         drop(handles);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn zip_verification_rejects_duplicate_central_directory_names()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "Bonsai-zip-duplicate-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&root)?;
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let first = "llama-server.exe";
+        let alias = "xlama-server.exe";
+        for name in [first, alias] {
+            writer.start_file(name, zip::write::SimpleFileOptions::default())?;
+            writer.write_all(b"MZ")?;
+        }
+        let mut bytes = writer.finish()?.into_inner();
+        let central_name = bytes
+            .windows(alias.len())
+            .rposition(|window| window == alias.as_bytes())
+            .ok_or("Missing fixture central directory name.")?;
+        bytes[central_name..central_name + alias.len()].copy_from_slice(first.as_bytes());
+        let mut archive = ZipArchive::new(Cursor::new(bytes))?;
+        assert!(archive.has_duplicate_names());
+        assert_eq!(
+            inspect_archive(&mut archive, &root, &mut || Ok(())).err(),
+            Some(ArtifactError::Archive)
+        );
         fs::remove_dir_all(root)?;
         Ok(())
     }

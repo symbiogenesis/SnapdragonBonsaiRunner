@@ -256,6 +256,9 @@ fn extract_zip(archive: &Path, destination: &Path) -> crate::Result<()> {
     external(destination)?;
     let input = bonsai_artifacts::open_locked_file(archive).map_err(|error| error.to_string())?;
     let mut zip = zip::ZipArchive::new(input).map_err(|error| error.to_string())?;
+    if zip.has_duplicate_names() {
+        return Err("Source archive has a linked, duplicate, unsafe or oversized entry.".into());
+    }
     if zip.len() > 100_000 {
         return Err("Source archive has too many entries.".into());
     }
@@ -469,6 +472,43 @@ mod tests {
             .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "partial"))
             .count();
         assert_eq!(partial_count, 0);
+        working.cleanup().map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn extract_zip_rejects_duplicate_central_directory_names() -> crate::Result<()> {
+        use std::io::{Cursor, Write as _};
+        use zip::{ZipWriter, write::SimpleFileOptions};
+
+        let mut working = scratch("BuildToolsDupZip")?;
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        let first = "src/a.rs";
+        let alias = "src/b.rs";
+        for name in [first, alias] {
+            writer
+                .start_file(name, SimpleFileOptions::default())
+                .map_err(|error| error.to_string())?;
+            writer
+                .write_all(b"fn main() {}")
+                .map_err(|error| error.to_string())?;
+        }
+        let mut bytes = writer
+            .finish()
+            .map_err(|error| error.to_string())?
+            .into_inner();
+        let central = bytes
+            .windows(alias.len())
+            .rposition(|window| window == alias.as_bytes())
+            .ok_or("Missing fixture central directory name.")?;
+        bytes[central..central + alias.len()].copy_from_slice(first.as_bytes());
+        let archive = working.join("source.zip");
+        fs::write(&archive, &bytes).map_err(|error| error.to_string())?;
+        let destination = working.join("extracted");
+        assert_eq!(
+            extract_zip(&archive, &destination),
+            Err("Source archive has a linked, duplicate, unsafe or oversized entry.".into())
+        );
+        assert!(!destination.exists());
         working.cleanup().map_err(|error| error.to_string())
     }
 }
