@@ -43,6 +43,7 @@ pub const COMMANDS: &[&str] = &[
     "ffn-plan",
     "ffn-surrogate",
     "adapter-edit",
+    "adapter-stack",
     "lora-diff-audit",
     "steering-extract",
     "weight-edit-eval",
@@ -149,6 +150,9 @@ pub mod ffn_plan;
 
 /// Offline, separately published edits to the approved adapter's F32 A factors.
 pub mod adapter_edit;
+
+/// Pure-Rust multi-rank `LoRA` adapter stack auditing, orthogonalization, and calibrated planning.
+pub mod adapter_stack;
 
 /// Read-only BF16 weight-diff and SVD spectrum audit for Gate 1 (`DR1`).
 pub mod lora_diff_audit;

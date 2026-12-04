@@ -87,6 +87,7 @@ fn dispatch(command: &str, request: Value) -> bonsai_tools::Result<Value> {
         "ffn-plan" => bonsai_tools::ffn_plan::run(request),
         "ffn-surrogate" => bonsai_tools::ffn_surrogate::run(request),
         "adapter-edit" => bonsai_tools::adapter_edit::run(request),
+        "adapter-stack" => bonsai_tools::adapter_stack::run(request),
         "lora-diff-audit" => bonsai_tools::lora_diff_audit::run(request),
         "steering-extract" => bonsai_tools::steering_extract::run(request),
         "weight-edit-eval" => bonsai_tools::weight_edit_eval::run(request),

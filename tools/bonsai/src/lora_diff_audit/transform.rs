@@ -550,7 +550,7 @@ pub(super) fn verify_published_adapter(
     Ok(verification)
 }
 
-pub(super) fn check_factor_value(val: f64, dtype: ExportDtype, label: &str) -> crate::Result<f32> {
+pub(crate) fn check_factor_value(val: f64, dtype: ExportDtype, label: &str) -> crate::Result<f32> {
     let val_f32 = f64_to_f32(val);
     if !val_f32.is_finite() || (dtype == ExportDtype::F16 && val_f32.abs() >= 65_520.0) {
         return Err(format!(
@@ -784,7 +784,7 @@ fn dot_f64(left: &[f64], right: &[f64]) -> f64 {
     left.iter().zip(right).map(|(&a, &b)| a * b).sum()
 }
 
-fn orthonormalize_columns_mgs_f64(cols: &[Vec<f64>]) -> crate::Result<Vec<Vec<f64>>> {
+pub(crate) fn orthonormalize_columns_mgs_f64(cols: &[Vec<f64>]) -> crate::Result<Vec<Vec<f64>>> {
     if cols.is_empty() {
         return Ok(Vec::new());
     }

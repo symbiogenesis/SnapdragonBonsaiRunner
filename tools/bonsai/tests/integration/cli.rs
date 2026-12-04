@@ -498,6 +498,7 @@ fn version_advertises_policy_commands_and_compiled_inference_without_request_fil
         "ffn-plan",
         "ffn-surrogate",
         "adapter-edit",
+        "adapter-stack",
         "lora-diff-audit",
         "steering-extract",
         "weight-edit-eval",
@@ -1091,6 +1092,121 @@ fn steering_extract_cli_roundtrips_and_rejects_duplicate_json_keys()
         assert!(!dup_out.status.success());
         assert!(dup_out.stdout.is_empty());
         assert!(String::from_utf8(dup_out.stderr)?.contains("Invalid JSON command request"));
+        Ok(())
+    })();
+    let cleanup = fs::remove_dir_all(&scratch);
+    result?;
+    cleanup?;
+    Ok(())
+}
+
+#[test]
+fn adapter_stack_cli_roundtrips_audit_orthogonalize_and_plan()
+-> Result<(), Box<dyn std::error::Error>> {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let scratch = std::env::temp_dir().join(format!(
+        "Bonsai-AdapterStackCli-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&scratch)?;
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let data_dir = scratch.join("data");
+        fs::create_dir(&data_dir)?;
+        let a_path = scratch.join("a.gguf");
+        let b_path = scratch.join("b.gguf");
+        let ortho_path = scratch.join("b-ortho.gguf");
+
+        let make_req = |out_path: &std::path::Path, layer: u32, rank: usize| {
+            json!({
+                "schemaVersion": 1,
+                "operation": "generate-test-adapter",
+                "scope": {
+                    "layers": [layer],
+                    "targetEnvelope": "npu-friendly",
+                    "exportDtype": "f16",
+                    "maxRank": rank
+                },
+                "outputPath": out_path
+            })
+        };
+        for (p, rank) in [(&a_path, 2_usize), (&b_path, 2_usize)] {
+            let gen_out = Command::new(env!("CARGO_BIN_EXE_bonsai-tools"))
+                .args(["lora-diff-audit", "--json", &make_req(p, 3, rank).to_string()])
+                .output()?;
+            assert!(
+                gen_out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&gen_out.stderr)
+            );
+        }
+
+        let audit_out = Command::new(env!("CARGO_BIN_EXE_bonsai-tools"))
+            .args([
+                "adapter-stack",
+                "audit",
+                "--adapter",
+                &a_path.display().to_string(),
+                "--adapter",
+                &b_path.display().to_string(),
+                "--json",
+            ])
+            .output()?;
+        assert!(
+            audit_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&audit_out.stderr)
+        );
+        let audit_json: Value = serde_json::from_slice(&audit_out.stdout)?;
+        assert_eq!(audit_json["adapterCount"], 2);
+        assert_eq!(audit_json["allNpuFriendly"], true);
+
+        let ortho_out = Command::new(env!("CARGO_BIN_EXE_bonsai-tools"))
+            .args([
+                "adapter-stack",
+                "orthogonalize",
+                "--primary",
+                &a_path.display().to_string(),
+                "--secondary",
+                &b_path.display().to_string(),
+                "--output",
+                &ortho_path.display().to_string(),
+                "--strength",
+                "1.0",
+            ])
+            .output()?;
+        assert!(
+            ortho_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ortho_out.stderr)
+        );
+        let ortho_json: Value = serde_json::from_slice(&ortho_out.stdout)?;
+        assert_eq!(ortho_json["published"], true);
+        assert!(ortho_json["meanPostFrobeniusOverlap"].as_f64().unwrap_or(1.0) < 1e-2);
+
+        let plan_out = Command::new(env!("CARGO_BIN_EXE_bonsai-tools"))
+            .args([
+                "adapter-stack",
+                "plan",
+                "--data",
+                &data_dir.display().to_string(),
+                "--primary",
+                &a_path.display().to_string(),
+                "--extra",
+                &ortho_path.display().to_string(),
+                "--json",
+            ])
+            .output()?;
+        assert!(
+            plan_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&plan_out.stderr)
+        );
+        let plan_json: Value = serde_json::from_slice(&plan_out.stdout)?;
+        let flags = plan_json["recommendedLauncherFlags"]
+            .as_array()
+            .ok_or("Missing recommendedLauncherFlags")?;
+        assert!(flags.iter().any(|f| f == "--daisyrose-lora"));
+        assert!(flags.iter().any(|f| f == "--extra-lora"));
         Ok(())
     })();
     let cleanup = fs::remove_dir_all(&scratch);

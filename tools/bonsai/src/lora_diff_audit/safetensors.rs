@@ -223,7 +223,7 @@ impl FloatDtype {
         }
     }
 
-    pub(super) const fn byte_width(self) -> usize {
+    pub(crate) const fn byte_width(self) -> usize {
         match self {
             Self::Bf16 | Self::F16 => 2,
             Self::F32 => 4,
@@ -253,7 +253,7 @@ fn decode_f16(bits: u16) -> f32 {
 
 /// Decodes one scalar element at `bytes[..dtype.byte_width()]` and validates finiteness.
 #[inline]
-pub(super) fn decode_scalar_f32(dtype: FloatDtype, bytes: &[u8]) -> crate::Result<f32> {
+pub(crate) fn decode_scalar_f32(dtype: FloatDtype, bytes: &[u8]) -> crate::Result<f32> {
     let value = match dtype {
         FloatDtype::Bf16 => {
             f32::from_bits(u32::from(u16::from_le_bytes([bytes[0], bytes[1]])) << 16)

@@ -2,7 +2,7 @@
 
 mod activation_edit;
 mod dr_g2_capture;
-mod gguf_adapter;
+pub(crate) mod gguf_adapter;
 mod peft_import;
 mod readiness;
 mod reallocate;
@@ -11,7 +11,7 @@ pub(crate) mod safetensors;
 mod svd;
 #[cfg(test)]
 mod tests;
-mod transform;
+pub(crate) mod transform;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

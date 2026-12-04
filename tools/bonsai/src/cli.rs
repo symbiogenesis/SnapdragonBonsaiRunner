@@ -121,6 +121,15 @@ pub fn request(command: &str, arguments: &[OsString]) -> crate::Result<Value> {
     ) {
         return json_request_with(arguments, MAX_REQUEST_BYTES, crate::strict_json::decode);
     }
+    if command == "adapter-stack" {
+        if matches!(
+            arguments.first().and_then(|arg| arg.to_str()),
+            Some("--request" | "--json")
+        ) {
+            return json_request_with(arguments, MAX_REQUEST_BYTES, crate::strict_json::decode);
+        }
+        return adapter_stack(arguments);
+    }
     if command == "qualification" {
         return json_request_with(
             arguments,
@@ -288,6 +297,265 @@ pub(crate) fn installed_chat_options(arguments: &[OsString]) -> crate::Result<Va
         );
     }
     Ok(Value::Object(options))
+}
+
+fn take_unicode_value<'a>(
+    flag: &str,
+    iter: &mut std::iter::Peekable<std::slice::Iter<'a, OsString>>,
+) -> crate::Result<&'a str> {
+    iter.next()
+        .and_then(|v| v.to_str())
+        .filter(|s| !s.starts_with("--"))
+        .ok_or_else(|| format!("Missing value for {flag}."))
+}
+
+fn take_unicode_list<'a>(
+    flag: &str,
+    iter: &mut std::iter::Peekable<std::slice::Iter<'a, OsString>>,
+    dst: &mut Vec<String>,
+) -> crate::Result<()> {
+    let first = take_unicode_value(flag, iter)?;
+    dst.push(first.to_owned());
+    while let Some(next) = iter.peek().and_then(|v| v.to_str()) {
+        if next.starts_with("--") {
+            break;
+        }
+        let item = iter
+            .next()
+            .and_then(|v| v.to_str())
+            .ok_or_else(|| format!("{flag} arguments must be Unicode."))?;
+        dst.push(item.to_owned());
+    }
+    Ok(())
+}
+
+/// Parses `bonsai-tools adapter-stack` subcommands (`audit`, `orthogonalize`, `plan`) into a
+/// typed JSON request object.
+///
+/// # Errors
+/// Rejects missing subcommands, non-Unicode arguments, unknown/duplicate flags, invalid numeric
+/// strength values, and missing required options.
+pub fn adapter_stack(arguments: &[OsString]) -> crate::Result<Value> {
+    let Some((subcommand, rest)) = arguments.split_first() else {
+        return Err(
+            "adapter-stack requires a subcommand: audit, orthogonalize, or plan.".into(),
+        );
+    };
+    let subcommand = subcommand
+        .to_str()
+        .ok_or("adapter-stack subcommand must be Unicode.")?;
+    let mut iter = rest.iter().peekable();
+    let mut request = Map::new();
+
+    match subcommand {
+        "audit" => {
+            request.insert("operation".into(), Value::String("audit".into()));
+            let mut adapters = Vec::new();
+            let mut json_flag = false;
+            while let Some(arg) = iter.next() {
+                let flag = arg
+                    .to_str()
+                    .ok_or("adapter-stack audit options must be Unicode.")?;
+                match flag {
+                    "--adapter" => take_unicode_list(flag, &mut iter, &mut adapters)?,
+                    "--json" => {
+                        if json_flag {
+                            return Err("Repeated --json flag in adapter-stack audit.".into());
+                        }
+                        json_flag = true;
+                    }
+                    other => {
+                        return Err(format!("Unknown adapter-stack audit option: {other}"));
+                    }
+                }
+            }
+            if !(1..=4).contains(&adapters.len()) {
+                return Err(format!(
+                    "adapter-stack audit requires 1..=4 --adapter paths, got {}.",
+                    adapters.len()
+                ));
+            }
+            request.insert(
+                "adapters".into(),
+                Value::Array(adapters.into_iter().map(Value::String).collect()),
+            );
+            if json_flag {
+                request.insert("json".into(), Value::Bool(true));
+            }
+        }
+        "orthogonalize" => {
+            request.insert("operation".into(), Value::String("orthogonalize".into()));
+            let mut primary: Option<String> = None;
+            let mut secondary: Option<String> = None;
+            let mut output: Option<String> = None;
+            let mut strength: Option<f64> = None;
+            let mut json_flag = false;
+            while let Some(arg) = iter.next() {
+                let flag = arg
+                    .to_str()
+                    .ok_or("adapter-stack orthogonalize options must be Unicode.")?;
+                match flag {
+                    "--primary" => {
+                        if primary.is_some() {
+                            return Err("Repeated --primary option.".into());
+                        }
+                        primary = Some(take_unicode_value(flag, &mut iter)?.to_owned());
+                    }
+                    "--secondary" => {
+                        if secondary.is_some() {
+                            return Err("Repeated --secondary option.".into());
+                        }
+                        secondary = Some(take_unicode_value(flag, &mut iter)?.to_owned());
+                    }
+                    "--output" => {
+                        if output.is_some() {
+                            return Err("Repeated --output option.".into());
+                        }
+                        output = Some(take_unicode_value(flag, &mut iter)?.to_owned());
+                    }
+                    "--strength" => {
+                        if strength.is_some() {
+                            return Err("Repeated --strength option.".into());
+                        }
+                        let raw = take_unicode_value(flag, &mut iter)?;
+                        let parsed = raw.parse::<f64>().map_err(|_| {
+                            format!("--strength must be a finite number in 0..=1, got '{raw}'.")
+                        })?;
+                        if !parsed.is_finite() || !(0.0..=1.0).contains(&parsed) {
+                            return Err(format!(
+                                "--strength must be finite and in 0.0..=1.0, got {parsed}."
+                            ));
+                        }
+                        strength = Some(parsed);
+                    }
+                    "--json" => {
+                        if json_flag {
+                            return Err("Repeated --json flag.".into());
+                        }
+                        json_flag = true;
+                    }
+                    other => {
+                        return Err(format!(
+                            "Unknown adapter-stack orthogonalize option: {other}"
+                        ));
+                    }
+                }
+            }
+            request.insert(
+                "primaryPath".into(),
+                Value::String(
+                    primary.ok_or("adapter-stack orthogonalize requires --primary <gguf>.")?,
+                ),
+            );
+            request.insert(
+                "secondaryPath".into(),
+                Value::String(
+                    secondary.ok_or("adapter-stack orthogonalize requires --secondary <gguf>.")?,
+                ),
+            );
+            request.insert(
+                "outputPath".into(),
+                Value::String(
+                    output.ok_or("adapter-stack orthogonalize requires --output <gguf>.")?,
+                ),
+            );
+            if let Some(s) = strength {
+                request.insert("strength".into(), Value::from(s));
+            }
+            if json_flag {
+                request.insert("json".into(), Value::Bool(true));
+            }
+        }
+        "plan" => {
+            request.insert("operation".into(), Value::String("plan".into()));
+            let mut data_dir: Option<String> = None;
+            let mut primary: Option<String> = None;
+            let mut extra = Vec::new();
+            let mut compacted_ffn: Option<String> = None;
+            let mut ffn_compensation: Option<String> = None;
+            let mut steering: Option<String> = None;
+            let mut json_flag = false;
+            while let Some(arg) = iter.next() {
+                let flag = arg
+                    .to_str()
+                    .ok_or("adapter-stack plan options must be Unicode.")?;
+                match flag {
+                    "--data" => {
+                        if data_dir.is_some() {
+                            return Err("Repeated --data option.".into());
+                        }
+                        data_dir = Some(take_unicode_value(flag, &mut iter)?.to_owned());
+                    }
+                    "--primary" => {
+                        if primary.is_some() {
+                            return Err("Repeated --primary option.".into());
+                        }
+                        primary = Some(take_unicode_value(flag, &mut iter)?.to_owned());
+                    }
+                    "--extra" => take_unicode_list(flag, &mut iter, &mut extra)?,
+                    "--compacted-ffn" => {
+                        if compacted_ffn.is_some() {
+                            return Err("Repeated --compacted-ffn option.".into());
+                        }
+                        compacted_ffn = Some(take_unicode_value(flag, &mut iter)?.to_owned());
+                    }
+                    "--ffn-compensation" => {
+                        if ffn_compensation.is_some() {
+                            return Err("Repeated --ffn-compensation option.".into());
+                        }
+                        ffn_compensation = Some(take_unicode_value(flag, &mut iter)?.to_owned());
+                    }
+                    "--steering" => {
+                        if steering.is_some() {
+                            return Err("Repeated --steering option.".into());
+                        }
+                        steering = Some(take_unicode_value(flag, &mut iter)?.to_owned());
+                    }
+                    "--json" => {
+                        if json_flag {
+                            return Err("Repeated --json flag.".into());
+                        }
+                        json_flag = true;
+                    }
+                    other => {
+                        return Err(format!("Unknown adapter-stack plan option: {other}"));
+                    }
+                }
+            }
+            request.insert(
+                "dataDirectory".into(),
+                Value::String(data_dir.ok_or("adapter-stack plan requires --data <dir>.")?),
+            );
+            if let Some(p) = primary {
+                request.insert("primaryPath".into(), Value::String(p));
+            }
+            if !extra.is_empty() {
+                request.insert(
+                    "extraPaths".into(),
+                    Value::Array(extra.into_iter().map(Value::String).collect()),
+                );
+            }
+            if let Some(c) = compacted_ffn {
+                request.insert("compactedFfnPath".into(), Value::String(c));
+            }
+            if let Some(f) = ffn_compensation {
+                request.insert("ffnCompensationPath".into(), Value::String(f));
+            }
+            if let Some(s) = steering {
+                request.insert("steeringPath".into(), Value::String(s));
+            }
+            if json_flag {
+                request.insert("json".into(), Value::Bool(true));
+            }
+        }
+        other => {
+            return Err(format!(
+                "Unknown adapter-stack subcommand '{other}'; expected audit, orthogonalize, or plan."
+            ));
+        }
+    }
+
+    Ok(Value::Object(request))
 }
 
 #[cfg(test)]
@@ -679,6 +947,88 @@ mod tests {
                 installed_chat(&["--installation-directory".into(), installed_root.into()])?;
             assert_eq!(installed_request["options"]["DataDirectory"], expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn adapter_stack_cli_parses_audit_orthogonalize_and_plan_flags() -> crate::Result<()> {
+        let audit_req = request(
+            "adapter-stack",
+            &[
+                "audit".into(),
+                "--adapter".into(),
+                "C:\\a.gguf".into(),
+                "C:\\b.gguf".into(),
+                "--json".into(),
+            ],
+        )?;
+        assert_eq!(audit_req["operation"], "audit");
+        assert_eq!(audit_req["adapters"], serde_json::json!(["C:\\a.gguf", "C:\\b.gguf"]));
+        assert_eq!(audit_req["json"], true);
+
+        let ortho_req = request(
+            "adapter-stack",
+            &[
+                "orthogonalize".into(),
+                "--primary".into(),
+                "C:\\p.gguf".into(),
+                "--secondary".into(),
+                "C:\\s.gguf".into(),
+                "--output".into(),
+                "C:\\o.gguf".into(),
+                "--strength".into(),
+                "0.75".into(),
+            ],
+        )?;
+        assert_eq!(ortho_req["operation"], "orthogonalize");
+        assert_eq!(ortho_req["strength"], 0.75);
+
+        let plan_req = request(
+            "adapter-stack",
+            &[
+                "plan".into(),
+                "--data".into(),
+                "C:\\data".into(),
+                "--primary".into(),
+                "C:\\p.gguf".into(),
+                "--extra".into(),
+                "C:\\e1.gguf".into(),
+                "--extra".into(),
+                "C:\\e2.gguf".into(),
+                "--compacted-ffn".into(),
+                "C:\\ffn.json".into(),
+                "--ffn-compensation".into(),
+                "C:\\comp.json".into(),
+                "--steering".into(),
+                "C:\\steer.bin".into(),
+                "--json".into(),
+            ],
+        )?;
+        assert_eq!(plan_req["operation"], "plan");
+        assert_eq!(
+            plan_req["extraPaths"],
+            serde_json::json!(["C:\\e1.gguf", "C:\\e2.gguf"])
+        );
+        assert_eq!(plan_req["steeringPath"], "C:\\steer.bin");
+
+        assert!(request("adapter-stack", &["audit".into()]).is_err());
+        assert!(
+            request(
+                "adapter-stack",
+                &[
+                    "orthogonalize".into(),
+                    "--primary".into(),
+                    "C:\\p.gguf".into(),
+                    "--secondary".into(),
+                    "C:\\s.gguf".into(),
+                    "--output".into(),
+                    "C:\\o.gguf".into(),
+                    "--strength".into(),
+                    "1.5".into(),
+                ]
+            )
+            .is_err()
+        );
         Ok(())
     }
 }

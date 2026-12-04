@@ -28,7 +28,7 @@ const STREAM_CHUNK_BYTES: usize = 262_144;
 /// Tensor serialization precision for exported GGUF LoRA adapters.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum ExportDtype {
+pub(crate) enum ExportDtype {
     #[default]
     F16,
     F32,
@@ -42,7 +42,7 @@ impl ExportDtype {
         }
     }
 
-    pub(super) const fn byte_width(self) -> usize {
+    pub(crate) const fn byte_width(self) -> usize {
         match self {
             Self::F16 => 2,
             Self::F32 => 4,
@@ -72,22 +72,22 @@ impl VerifyPolicy {
 }
 
 /// One exported LoRA `(lora_a, lora_b)` matrix pair in canonical GGUF dimensions.
-pub(super) struct ExportTensorPair {
-    pub(super) gguf_base_name: String,
-    pub(super) in_features: usize,
-    pub(super) out_features: usize,
-    pub(super) rank: usize,
+pub(crate) struct ExportTensorPair {
+    pub(crate) gguf_base_name: String,
+    pub(crate) in_features: usize,
+    pub(crate) out_features: usize,
+    pub(crate) rank: usize,
     /// Row-major `[rank x in_features]` (GGUF shape `[in_features, rank]`).
-    pub(super) lora_a_f32: Vec<f32>,
+    pub(crate) lora_a_f32: Vec<f32>,
     /// Row-major `[out_features x rank]` (GGUF shape `[rank, out_features]`).
-    pub(super) lora_b_f32: Vec<f32>,
+    pub(crate) lora_b_f32: Vec<f32>,
 }
 
 /// Metadata summary returned after atomically publishing a GGUF adapter.
-pub(super) struct WrittenAdapter {
-    pub(super) bytes: u64,
-    pub(super) sha256: String,
-    pub(super) tensor_count: usize,
+pub(crate) struct WrittenAdapter {
+    pub(crate) bytes: u64,
+    pub(crate) sha256: String,
+    pub(crate) tensor_count: usize,
 }
 
 #[expect(
@@ -110,7 +110,7 @@ const fn f64_to_f32(value: f64) -> f32 {
 
 /// Encodes one finite IEEE-754 `f32` to little-endian IEEE-754 binary16 using
 /// round-ties-to-even, preserving signed zero and rejecting overflow (`|v| >= 65520`).
-pub(super) fn encode_f16_le(value: f32) -> crate::Result<[u8; 2]> {
+pub(crate) fn encode_f16_le(value: f32) -> crate::Result<[u8; 2]> {
     if !value.is_finite() {
         return Err("Nonfinite value cannot be encoded as F16.".into());
     }
@@ -288,7 +288,7 @@ impl Drop for PendingGuard {
 
 /// Atomically writes a GGUF v3 LoRA adapter with both `adapter.lora.alpha` and
 /// `adapter.lora_alpha` set identically for `--publisher-engine` and `prism-inference`.
-pub(super) fn write_lora_gguf(
+pub(crate) fn write_lora_gguf(
     path: &Path,
     dtype: ExportDtype,
     global_alpha: f32,
@@ -637,7 +637,7 @@ struct ParsedTensorDesc {
     byte_len: u64,
 }
 
-pub(super) fn swift_base_dims_map() -> BTreeMap<String, (usize, usize, &'static str)> {
+pub(crate) fn swift_base_dims_map() -> BTreeMap<String, (usize, usize, &'static str)> {
     let mut map = BTreeMap::new();
     for spec in swift_tensor_inventory() {
         let dims = match spec.family {
@@ -752,7 +752,7 @@ fn canonical_target_order() -> BTreeMap<String, usize> {
         .collect()
 }
 
-pub(super) fn sort_pairs_canonically(pairs: &mut [ExportTensorPair]) {
+pub(crate) fn sort_pairs_canonically(pairs: &mut [ExportTensorPair]) {
     let order = canonical_target_order();
     pairs.sort_by(|left, right| {
         let li = order
