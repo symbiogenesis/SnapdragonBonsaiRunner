@@ -28,6 +28,7 @@ mod native;
 
 #[cfg(all(feature = "crash-dump", target_arch = "aarch64"))]
 pub use native::debugger::{DebuggedToolExit, ToolAccessViolation, raise_debug_fixture_exception};
+#[cfg(feature = "etw")]
 pub use native::etw::{broker_trace_enabled, broker_trace_marker, with_broker_trace};
 
 #[cfg(feature = "quant-kernels")]

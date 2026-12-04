@@ -106,6 +106,7 @@ pub(super) mod cpu;
 pub(super) mod debugger;
 pub(super) mod devices;
 mod environment;
+#[cfg(feature = "etw")]
 pub(super) mod etw;
 pub(super) mod host;
 pub(super) mod instance;
