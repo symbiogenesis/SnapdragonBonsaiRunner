@@ -1374,8 +1374,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn linker_timing_accepts_only_the_reviewed_dispatch_workflow() {
-        let repository = crate::ci_context::repository().unwrap();
+    fn linker_timing_accepts_only_the_reviewed_dispatch_workflow() -> Result<()> {
+        let repository = crate::ci_context::repository().ok_or("Missing Runner repository.")?;
         let matches = |reference: &str, workflow_name: &str, hosted| {
             let workflow =
                 format!("{repository}/.github/workflows/{workflow_name}.yml@{reference}");
@@ -1395,6 +1395,7 @@ mod tests {
         assert!(!matches(branch, "linker-performance", false));
         assert!(!matches("refs/heads/main", "sandbox-qualification", false));
         assert!(!matches("refs/heads/other", "sandbox-qualification", false));
+        Ok(())
     }
 
     #[test]

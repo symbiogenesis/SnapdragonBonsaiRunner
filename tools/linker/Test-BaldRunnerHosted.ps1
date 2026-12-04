@@ -98,7 +98,7 @@ try {
 
     $receipt.status = 'build-baseline-maintenance'
     $bootstrap = Join-Path $Scratch 'bootstrap'
-    Invoke-Checked $cargo @("+$Toolchain", 'build', '--locked', '--release', '--no-default-features', '--target', $target,
+    Invoke-Checked $cargo @("+$Toolchain", 'build', '--locked', '--release', '--target', $target,
         '--target-dir', $bootstrap, '--manifest-path', $manifest, '-p', 'bonsai-tools', '--bin', 'bonsai-tools')
     $maintenance = (Get-Item -LiteralPath (Join-Path $bootstrap "$target/release/bonsai-tools.exe")).FullName
     $receipt.maintenanceSha256 = (Get-Identity $maintenance).sha256

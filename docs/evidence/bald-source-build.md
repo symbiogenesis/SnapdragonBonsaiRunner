@@ -136,3 +136,12 @@ scratch and checkout admission reports the specific SHA or working-tree
 difference. Hosted logs retain the compact digest and compatibility
 receipts for machine-readable intake.
 [Hosted static candidate and fixture run](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47446949089)
+
+The next hosted run reproduced the 17,831,936-byte static candidate with
+SHA-256 `7f5267446ddd5df29fe065038ccc202a5aea0ada2951f2bbabd06d7bf88d5eae`
+in both arms. The candidate's PE passed the native ARM64, CRT import and
+CodeView checks. Both standalone linked programs passed loading, resource,
+unwind and PDB identity checks. Runner product intake still reported tracked
+checkout differences before either application build. The Git overrides now
+apply only while fetching Bald, and the build uses Runner's full maintenance
+CLI feature set. [Hosted match and checkout diagnostics](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47448264140)
