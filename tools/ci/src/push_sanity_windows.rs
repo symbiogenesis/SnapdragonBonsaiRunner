@@ -1971,6 +1971,10 @@ fn is_version_only_cargo_toml_diff_text(diff: &str) -> bool {
     flush_version_only_hunk(&mut removed, &mut added)
 }
 
+fn is_hexagon_tools_path(path: &str) -> bool {
+    path.starts_with("tools/bonsai/") && path.contains("hexagon")
+}
+
 fn cargo_check_scope(
     version_only_release: bool,
     affected: &BTreeSet<String>,
@@ -2017,7 +2021,7 @@ fn cargo_check_scope(
         ci_tests: affected.contains("bonsai-ci") || plan.workspace_registry,
         run_hexagon: plan.hexagon_locks
             || (affected.contains("bonsai-tools")
-                && paths.iter().any(|path| path.contains("hexagon"))),
+                && paths.iter().any(|path| is_hexagon_tools_path(path))),
         run_release: affected.contains("bonsai-tools")
             && paths.iter().any(|path| {
                 path == "tools/bonsai/src/release_package.rs"
@@ -3925,6 +3929,63 @@ mod tests {
         assert!(normal.linux_ci_clippy);
         assert!(normal.ci_tests);
         assert!(normal.run_release);
+        Ok(())
+    }
+
+    #[test]
+    fn push_sanity_cargo_check_scope_scopes_hexagon_tests_to_hexagon_code_and_locks() -> Result<()>
+    {
+        let root = crate::command::test_workspace_root()
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        let workspace = crate::impact::workspace::read(&root)?;
+        let bonsai_tools_affected = BTreeSet::from(["bonsai-tools".to_owned()]);
+        let empty_affected = BTreeSet::new();
+
+        for non_code_path in [
+            ".github/workflows/hexagon-qualification.yml",
+            "docs/hexagon.md",
+            "docs/evidence/hexagon-x2-session-metadata.json",
+        ] {
+            let paths = vec![
+                "tools/bonsai/src/weight_patch.rs".into(),
+                non_code_path.into(),
+            ];
+            let plan = select_checks(&paths);
+            let scoped =
+                cargo_check_scope(false, &bonsai_tools_affected, &plan, &paths, &workspace);
+            assert!(
+                !scoped.run_hexagon,
+                "expected run_hexagon=false for {non_code_path}"
+            );
+        }
+
+        let fixture_paths = vec!["tools/bonsai/tests/fixtures/hexagon-dispatch-v1.json".into()];
+        let fixture_plan = select_checks(&fixture_paths);
+        let fixture_scoped = cargo_check_scope(
+            false,
+            &bonsai_tools_affected,
+            &fixture_plan,
+            &fixture_paths,
+            &workspace,
+        );
+        assert!(fixture_scoped.run_hexagon);
+
+        for lock_or_code_path in [
+            "tools/bonsai/src/hexagon_tools/public_control/mod.rs",
+            "tools/hexagon/packed-sources.json",
+            "config/hexagon-dispatch.lock.json",
+            "docs/evidence/hexagon-swift-operation-ledger.json",
+        ] {
+            let paths = vec![lock_or_code_path.into()];
+            let plan = select_checks(&paths);
+            let scoped = cargo_check_scope(false, &empty_affected, &plan, &paths, &workspace);
+            assert!(
+                scoped.run_hexagon,
+                "expected run_hexagon=true for {lock_or_code_path}"
+            );
+        }
+
         Ok(())
     }
 
