@@ -3,6 +3,18 @@
 This log summarizes retired entries. [PLAN.md](../PLAN.md) tracks the remaining
 work and links to the acceptance contracts.
 
+## 2026-12-04
+
+- Bound the release tag object across publication mutations and added controls for tag deletion and same-commit replacement.
+- Corrected the Bonsai 2.5 vision contract for suffix/projector coexistence on the pinned Prism release.
+- Enforced the native context-card budget on assembled pinned and triggered text, including blank-line separators.
+- Added an explicit model-failure outcome to creative-review captures while preserving the planned, completed and scored denominators.
+- Restricted teacher-forced W2/W8 runs to diagnostic outcomes and required observed graph identities to match predeclared identities.
+- Carried the model-free capability deadline and caller identity through inventory, Job teardown and report admission.
+- Limited hardware fallback reasons to Auto selection while preserving strict placement checks.
+- Folded suffix replay, cursor and adaptive gating into the batched-verifier gate, preserving its per-profile exactness and benefit checks.
+- Moved the sustained hardware qualification allowance into the NPU and Adreno promotion guidance and kept the conditional device gates.
+
 ## 2026-12-03
 
 - Unlocked `wy-f32` chunkwise GDN prefill + `suffix` speculative decoding + multimodal `mmproj` coexistence (with text-only `SuffixTree` sync and sequential-GDN verification), 4-slot modular `MultiRankAdapter` stacking (`MultiRankExecutionMode::Auto` opportunistic `SparseA`), live W8 `CompactedFfn` / `FfnCompensation` server wiring, Adreno Vulkan `SB2STR02` v2 CAST/threshold/withdrawal kernels, rank-4/8/32 NEON LoRA fast paths, bit-exact `rsq4kvf` `cooptimize` short-circuiting, and `Rotated4FittedKv` default in `prism-inference` `main`.

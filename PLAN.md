@@ -123,8 +123,10 @@ commands and evidence required to close them.
   run without creating replacement publications. Cover same-run recovery from
   partial drafts and ambiguous API responses, verify exact completed releases
   without writes and reject changed source, tag, metadata or asset identities.
-  Exercise a missing or retargeted tag and an advancing `main` before asset upload.
-  Verify an annotated tag response with the wrong object SHA rejects publication.
+  Verify rejection before asset upload when an observed tag disappears, moves
+  to another commit or changes object at the same commit, or when `main` advances.
+  Cover first publication with a tag created at finalization and rejection of
+  an annotated tag response carrying the wrong object SHA.
   See the [release recovery contract](docs/releases.md#runner-publication-gates).
 - [ ] **R1 — Qualify the current Runner release with its pinned Prism bundle.**
   Verify the full-lock digest check in the next
@@ -374,9 +376,9 @@ commands and evidence required to close them.
   the `768 MiB` reserve, and `--no-mmproj` across X1/X2 memory configurations.
   Exercise image and video-keyframe turns and advertised modalities in native
   PQ2/PTQ1.
-  Cover projector suppression with suffix speculation and text-only profiles,
-  composer loading state, draft staging during model preparation and encrypted
-  attachment persistence.
+  Qualify suffix/projector coexistence on the pinned Prism release, projector
+  suppression on older suffix runtimes and text-only profiles, composer loading,
+  draft staging during model preparation and encrypted attachment persistence.
   Use repeatable PQ2 visual-reasoning misses with the required details still
   visible in Runner's normalized images to decide whether `DR-Alt` is warranted.
   [ZwZ2 baseline procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
@@ -607,6 +609,12 @@ commands and evidence required to close them.
   Qualify request-local suffix index updates at long occupied contexts, across
   edited prompts, rollback and serial bursts. Compare proposals, emitted tokens,
   sampler state and complete graph state with full-prefix synchronization.
+  Under the [speculative replay contract](docs/inference-algorithms.md#speculative-suffix-replay-folding-and-adaptive-gating),
+  compare folded replay state and logits with eager replay, including flush on
+  serial exit, Stop, cancellation, deadline and checkpoint capture. Check the
+  moving source cursor, adaptive break-even gate and exact sampler/RNG order.
+  Before enablement, measure matched-power whole-request benefit separately for
+  standalone Bonsai 2.5 creative prose and DaisyRose coding/copying.
   Qualify folded GDN carry without the duplicate state-matrix scan. Check exact
   state bits, poisoned scratch, invalid extents and late nonfinite results on
   native ARM64 and the feature-disabled path. Measure matched-power complete
@@ -629,13 +637,6 @@ commands and evidence required to close them.
   drafter, with exact target weight, tokenizer, transformed basis, scale,
   adapter, feature order and mask identities. Require atomic
   KV/GDN/convolution/sampler rollback and complete-cycle benefit.
-- [ ] Qualify folded accepted-prefix GDN/conv replay, moving suffix cursor and
-  adaptive break-even gating under the
-  [speculative replay contract](docs/inference-algorithms.md#speculative-suffix-replay-folding-and-adaptive-gating).
-  Verify flush on serial exit, Stop, cancellation, deadline and checkpoint
-  capture. Compare state/logits with eager replay and assert exact sampler/RNG
-  order. Measure matched-power whole-request benefit separately for standalone
-  Bonsai 2.5 creative prose and DaisyRose coding/copying before enablement.
 - [ ] Apply reviewed [cache/batch/transfer planning](docs/inference-algorithms.md#cache-batch-and-transfer-planning)
   to selected consumers: complete page identities, one cache owner, bounded
   transfer queues, terminal completion and cancellation before publication/reuse.
@@ -832,7 +833,9 @@ commands and evidence required to close them.
   scene-continuity review remains open) using [Spindle and SillyTavern design references](docs/research-register.md#native-application-and-writing-references).
   Use explicit approved facts, deterministic activation/priority, inclusion and
   exclusion reasons, and a bounded token budget with authoritative broker
-  counting. Require reviewed canon changes; preserve branch ownership, encrypted
+  counting. Verify the compiled budget regression for blank-line separators
+  within one appendix and the exact boundary across pinned and triggered text.
+  Require reviewed canon changes; preserve branch ownership, encrypted
   persistence/opt-out and draft recovery. Start without embeddings or an MCP/web
   frontend, and evaluate complete-scene continuity and task cost before expansion;
   treat [Doc-to-LoRA](docs/research-register.md#speculative-decoding-kv-free-context-and-confirmed-low-roi-controls)
@@ -951,9 +954,11 @@ derivation and held-out evidence.
   `prism-inference` `main` + `--multi-rank-adapter-sparse-a` in `swift_model_check`),
   native `bonsai-tools weight-edit-eval` (`plan`/`score`/`execute`), and reusable
   wrappers in `scripts/weight-editing/` are implemented locally; hosted CI,
-  release repin, and actual-model device evaluation remain open. Bind the exact
-  build, final factors
-  and execution profile. Reuse native completion supervision; enforce aggregate
+  release repin, and actual-model device evaluation remain open. Verify exact
+  artifact bytes and producer graph identities. Use complete-answer evidence for
+  advancement, with teacher-forced diagnostics restricted to source attribution.
+  Bind the exact build, final factors and execution profile. Reuse native
+  completion supervision and enforce aggregate
   budgets, arm order/cache policy, power eligibility, scoring and minimal replay
   evidence in Rust before selecting device work.
 - [ ] **W3 — Characterize a frozen candidate using W1/W2.** Establish
@@ -1315,7 +1320,8 @@ schedule calibration after native daily-use acceptance.
 - [ ] **U5 — Validate evaluation machinery independently of candidates.** Qualify
   the compiled paired creative scorer across the four writing prompts and the
   timed companion. Verify prompt and answer identities, applicable checks,
-  denominators and ambiguous-record rejection against independent captures.
+  denominators, separate model-failure and infrastructure outcomes, and
+  ambiguous-record rejection against independent captures.
   For additional W2/Q1 scoring paths, use known-pass, known-fail, malformed,
   truncated, reasoning-only and infrastructure-failure controls. Report fixed
   planned/completed/scored denominators and missing outcomes, and distinguish
@@ -1393,8 +1399,8 @@ schedule calibration after native daily-use acceptance.
   SoC/SKU, accelerator runtime/firmware and signed backend readiness under
   [hardware policy](docs/hardware-capabilities.md). Qualify Doctor's scoped
   registry SKU label and compare it with independent hardware evidence.
-  Verify final model-free probe output bounds and caller expiry through native
-  Job teardown and report admission.
+  Qualify the shared model-free capability deadline, final output bounds, native
+  Job teardown and receipt admission in the Tools lane and on the pinned runtime.
 - [ ] Qualify scalar/NEON, detected DOTPROD/I8MM, thread topology, wait and power
   choices, with independent fallback and source-bound code generation.
 - [ ] Measure event waits versus polling and valid energy telemetry before
@@ -1402,7 +1408,8 @@ schedule calibration after native daily-use acceptance.
 - [ ] Qualify the bounded deterministic profile catalog and live-resource
   admission against independently verified common evidence. Populate reviewed
   profiles and connect serving only after exact-source backend acceptance;
-  the current catalog is an offline policy, not an execution permit.
+  the current catalog is an offline policy. Verify fallback diagnostics for Auto
+  and direct success or rejection for strict backend selection.
 - [ ] Connect truthful requested/effective diagnostics and native Auto controls
   only to qualified profiles and explicit supported subsets.
 - [ ] Qualify request-boundary invalidation, complete state migration, driver/
@@ -1826,11 +1833,12 @@ backend's existing acceptance sequence govern when to run them.
   partial-HVX profile. (Prism `4b5afc5` and Runner `StartupProjection` added
   optional `htp_abi_version`/`cooperative_matrix` reporting; independent
   qualification remains open.)
-- [ ] Complete sustained qualification only in an eligible environment where
-  setup, every arm, power, cleanup and retention fit the original allowance;
-  leave it pending when the laptop budget cannot support it. Keep conditional Hexagon
-  NPU, Adreno GPU, async storage lifetime and DCVS/power-scaling gates (`#39`–`#44`)
-  deferred unless predeclared workload evidence justifies reopening them under `NPU-1`–`NPU-8`.
+
+Run sustained qualification under NPU-5 or the applicable Adreno gate only when
+setup, every arm, power observations, cleanup and retention fit the original
+allowance. Keep conditional Hexagon NPU, Adreno GPU, async storage lifetime and
+DCVS/power-scaling gates (`#39`–`#44`) deferred until predeclared workload evidence
+supports reopening them under the applicable promotion gate.
 
 ## August to November 2026 upstream screening follow-up
 
