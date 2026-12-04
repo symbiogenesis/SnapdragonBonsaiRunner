@@ -1024,6 +1024,8 @@ against known bases still contribute paths deleted from the outgoing tree.
 A separate temporary Git index materializes each tip with its committed
 `.gitattributes` via `git --attr-source`. Large checkouts use up to four Git
 workers. Unstaged fixes cannot conceal a broken commit.
+The wrapper clears the caller's Git repository context before running native
+checks so linked-worktree hooks can exercise temporary Git test repositories.
 
 If the native-boundary check finds stale fingerprints in a valid inventory, it
 generates a refresh from that exact tip. The hook applies the refresh to the

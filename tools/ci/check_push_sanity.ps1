@@ -12,6 +12,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $Root = [IO.Path]::GetFullPath($Root)
 if ($PreparationCommit -and -not $Prepare) { throw 'A preparation commit requires -Prepare.' }
+
 function Get-PushFileSha256([string]$Path) {
     $stream = [IO.File]::OpenRead($Path)
     try { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant() }
@@ -343,6 +344,15 @@ $topLevel = @(Get-PSCallStack).Count -eq 1
 $checkerAlreadyReportedFailure = $false
 try {
 try {
+    # Git exports the linked worktree's context to hooks. The immutable tip
+    # checks pass their repository explicitly and fixture repos discover theirs.
+    foreach ($name in @(git -C $Root rev-parse --local-env-vars)) {
+        $value = [Environment]::GetEnvironmentVariable($name, 'Process')
+        if ($null -ne $value -and $name -cne 'GIT_NO_REPLACE_OBJECTS') {
+            $savedEnv[$name] = $value
+            [Environment]::SetEnvironmentVariable($name, [NullString]::Value, 'Process')
+        }
+    }
     $env:BONSAI_PUSH_PWSH_PATH = [Environment]::ProcessPath
     if ((Test-Path -LiteralPath (Join-Path $Root '.githooks/pre-push') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $Root '.git'))) {
         $previousNativePref = $PSNativeCommandUseErrorActionPreference

@@ -472,6 +472,7 @@ $cases = [ordered]@{
     hooks_path_rejection_restores_pwsh_env = {
         $scratch = New-CiScratch 'bonsai-push-hookspath-env-'
         $origPwsh = [Environment]::GetEnvironmentVariable('BONSAI_PUSH_PWSH_PATH')
+        $origGitDir = [Environment]::GetEnvironmentVariable('GIT_DIR')
         try {
             $repository = Join-Path $scratch 'repository'
             Write-CiFixture $repository '.githooks/pre-push' '# inert hook'
@@ -480,12 +481,16 @@ $cases = [ordered]@{
             & git -C $repository config core.hooksPath wrong-hooks
             if ($LASTEXITCODE) { throw 'Cannot set core.hooksPath fixture.' }
             [Environment]::SetEnvironmentVariable('BONSAI_PUSH_PWSH_PATH', 'sentinel-pwsh-path')
+            $otherGitDir = Join-Path $scratch 'other-worktree/.git'
+            [Environment]::SetEnvironmentVariable('GIT_DIR', $otherGitDir)
             Invoke-RedirectedStdin "refs/heads/main $('0' * 40) refs/heads/main $('0' * 40)`n" {
-                Assert-CiReject { & $adapter -Root $repository } 'core.hooksPath'
+                Assert-CiReject { & $adapter -Root $repository } "got 'wrong-hooks'"
             }
             Assert-CiEqual ([Environment]::GetEnvironmentVariable('BONSAI_PUSH_PWSH_PATH')) 'sentinel-pwsh-path'
+            Assert-CiEqual ([Environment]::GetEnvironmentVariable('GIT_DIR')) $otherGitDir
         } finally {
             if ($null -eq $origPwsh) { [Environment]::SetEnvironmentVariable('BONSAI_PUSH_PWSH_PATH', [NullString]::Value) } else { [Environment]::SetEnvironmentVariable('BONSAI_PUSH_PWSH_PATH', $origPwsh) }
+            if ($null -eq $origGitDir) { [Environment]::SetEnvironmentVariable('GIT_DIR', [NullString]::Value) } else { [Environment]::SetEnvironmentVariable('GIT_DIR', $origGitDir) }
             Remove-CiScratch $scratch
         }
     }
