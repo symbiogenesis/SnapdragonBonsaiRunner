@@ -214,6 +214,7 @@ pub(crate) fn portable_build_environment_with_linker(
     config: &Path,
     get: impl Fn(&str) -> Option<String>,
     linker: Option<&TrialLinker>,
+    target_directory: &Path,
 ) -> crate::Result<BTreeMap<String, String>> {
     let Some(linker) = linker else {
         return portable_build_environment(config, get);
@@ -225,6 +226,11 @@ pub(crate) fn portable_build_environment_with_linker(
         .ok_or("The verified linker path must be Unicode.")?;
     let flags = bald_rustflags(&target_rustflags(config)?, path)?;
     let mut environment = build_environment(effective_rustflags(flags, |_| None)?);
+    let build_directory = target_directory
+        .to_str()
+        .filter(|_| target_directory.is_absolute())
+        .ok_or("The Bald trial requires an absolute Unicode build directory.")?;
+    environment.insert("CARGO_BUILD_BUILD_DIR".into(), build_directory.into());
     environment.insert("BALD_CACHE".into(), "0".into());
     environment.insert("BALD_INCREMENTAL".into(), "0".into());
     Ok(environment)
@@ -280,6 +286,8 @@ fn bald_rustflags(defaults: &str, path: &str) -> crate::Result<String> {
     }
     let replacement = format!("linker={path}");
     flags[position + 1] = &replacement;
+    // Keep large links in the supervised linker process.
+    flags.extend(["-C", "link-arg=--no-fork"]);
     Ok(flags.join("\u{1f}"))
 }
 
@@ -443,6 +451,7 @@ fn cached_build_with(
                 .or_else(|| std::env::var(name).ok())
         },
         linker,
+        &spec.target_directory,
     )?;
     environment.extend(build_environment);
     if !environment.contains_key("CARGO_BUILD_JOBS") {
@@ -588,12 +597,15 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
-    fn bald_changes_only_the_checkout_linker_and_rejects_ambiguous_flags() -> crate::Result<()> {
+    fn bald_selects_the_candidate_and_keeps_it_in_the_supervised_process() -> crate::Result<()> {
         let flags = "-C\u{1f}target-feature=+crt-static\u{1f}-Z\u{1f}threads=8\u{1f}-C\u{1f}linker=rust-lld\u{1f}-C\u{1f}linker-flavor=lld-link";
         let path = "C:/reviewed linker/bald-pe.exe";
         assert_eq!(
             bald_rustflags(flags, path)?,
-            flags.replace("linker=rust-lld", &format!("linker={path}"))
+            format!(
+                "{}\u{1f}-C\u{1f}link-arg=--no-fork",
+                flags.replace("linker=rust-lld", &format!("linker={path}"))
+            )
         );
         for suffix in ["\u{1f}-Clinker=MSVC", "\u{1f}-C\u{1f}linker-flavor=msvc"] {
             assert!(bald_rustflags(&format!("{flags}{suffix}"), path).is_err());
