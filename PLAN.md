@@ -66,9 +66,10 @@ commands and evidence required to close them.
   Close the [C1 acceptance contract](tools/ci/README.md#current-source-acceptance-contract)
   for routing, build and check reuse, push admission and publication prerequisites.
   Verify Cargo-derived lane and feature routing and hosted cache cold, exact-hit
-  and dependency/input mutation paths with fresh verdicts. Include multiline
-  override identities and checks-only/build-only fixture isolation. Cover
-  isolated Cargo intermediate and final outputs and
+  and dependency/input mutation paths with fresh verdicts. Verify shared
+  planner-cache restore in Foundation and Release, including Foundation's save.
+  Include multiline override identities and checks-only/build-only fixture
+  isolation. Cover isolated Cargo intermediate and final outputs and
   Windows ARM64 named-test builds with the checkout's linker and CRT settings.
   Confirm the parallel CLI Rust checks, production package and same-run
   reference controls all retain independent verdicts, and measure elapsed time.
@@ -110,6 +111,10 @@ commands and evidence required to close them.
   `memchr` transport scans.
   Include the broker's single-poll forwarding of ready SSE prefixes, covering
   partial writes, immediate coalescing, exact byte caps and terminal framing.
+  Cover shared speech LoRA authoring and loader validation, ASR checkpoint and
+  constructor geometry, full-length 48 kHz WAV fallback, Markdown and SVG worker
+  framing, DaisyRose memory estimates, locked sequential reads and synchronized
+  file publication.
   Verify the Hexagon inventory alias correction and pinned-linker process-tree
   regression in the compiled owning lane, including cold Cargo host/target links.
 - [ ] Qualify coordinated publication in the next scheduled release. Verify the
