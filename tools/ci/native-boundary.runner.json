@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "07149f1759f369731ce1e9957582b7eb84945bbf",
+  "sourceRevision": "9d72a8dd9ea34427564e5ca9f6e0f2ba61e39d53",
   "exclusions": [
     {
       "path": ".git",
@@ -87,14 +87,14 @@
     },
     {
       "path": ".github/actions/check-rust/action.yml",
-      "bytes": 8645,
-      "sha256": "0328df90421a276bb0603330f1190084d4189da88945aef6c762f42a6be19a1b",
+      "bytes": 8793,
+      "sha256": "0dfa72dfa0827e4d291cde48b8e4ba48746551683d01c9251724db7c20511332",
       "family": "compiler-provisioning"
     },
     {
       "path": ".github/workflows/foundation.yml",
-      "bytes": 42830,
-      "sha256": "9084c70099e335b3e37d6e65fd04f6eab33993df204f86a531ae53a2906d2755",
+      "bytes": 48111,
+      "sha256": "16b9d611f96515444c4a000da0c0a58bc9082763f8fa417678761bafe0436121",
       "family": "compiler-provisioning"
     },
     {
@@ -105,20 +105,20 @@
     },
     {
       "path": ".github/workflows/release.yml",
-      "bytes": 11533,
-      "sha256": "f6ced38750518298675797714b3052977ebedcddbe68b07f62aae9baecc87987",
+      "bytes": 21965,
+      "sha256": "ceecfcb4027a83ff6db242bc90214473aed1b235fc06a013b0cc2ca02cd767be",
       "family": "compiler-provisioning"
     },
     {
       "path": "Cargo.lock",
-      "bytes": 130803,
-      "sha256": "6809b81da924528f6b8b2ed24b865b70c645a0c3029ae9b119215cc0180c201c",
+      "bytes": 130831,
+      "sha256": "8e44097ebe7dd5a1d31e9ea59016b183370b3540914be80e4f40c7cc4a6de835",
       "family": "native-asr"
     },
     {
       "path": "Cargo.toml",
-      "bytes": 5811,
-      "sha256": "f3b3876ed2b197aedf44d06d2e92196b3585e51bd1819e1c4d56b57364cb5da7",
+      "bytes": 6734,
+      "sha256": "acfc495a85b2a810e84a54bf8f0fa2a8c459a828f30848530869418eb8d1cb3c",
       "family": "msvc-unwind"
     },
     {
