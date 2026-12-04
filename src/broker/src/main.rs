@@ -209,8 +209,23 @@ fn launched(args: Vec<OsString>) -> ExitCode {
         } else {
             "unavailable"
         };
+        let extra_lora_adapters = owner.extra_lora_adapters();
+        let extra_loras_status = if extra_lora_adapters.is_empty() {
+            "unavailable".to_owned()
+        } else {
+            let mut entries = Vec::with_capacity(extra_lora_adapters.len());
+            for (slot_id, max_rank, sha256) in extra_lora_adapters {
+                entries.push(format!("slot {slot_id} rank {max_rank} sha256 {sha256}"));
+            }
+            entries.join(", ")
+        };
+        let compacted_ffn_status = if owner.compacted_ffn_active() {
+            "active"
+        } else {
+            "inactive"
+        };
         let notice = format!(
-            "DEVELOPMENT ONLY: owned {profile_name} backend ready; listening on http://127.0.0.1:{}.\nContext tokens: {}\nInput modalities: {modalities}\nDaisyRose adapter: {daisyrose_status}\nOrca residual projection: {residual_status}\nCognitive controls: {cognitive_status}\nProtected credentials and technical evidence: {}\n{containment} Ctrl-C stops the complete owned Job.\n",
+            "DEVELOPMENT ONLY: owned {profile_name} backend ready; listening on http://127.0.0.1:{}.\nContext tokens: {}\nInput modalities: {modalities}\nDaisyRose adapter: {daisyrose_status}\nExtra LoRA adapters: {extra_loras_status}\nCompacted FFN: {compacted_ffn_status}\nOrca residual projection: {residual_status}\nCognitive controls: {cognitive_status}\nProtected credentials and technical evidence: {}\n{containment} Ctrl-C stops the complete owned Job.\n",
             owner.port(), owner.context_tokens(), owner.evidence_directory().display()
         );
         let notified = std::io::stdout().write_all(notice.as_bytes()).is_ok();

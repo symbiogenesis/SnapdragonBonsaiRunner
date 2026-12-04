@@ -178,6 +178,7 @@ pub struct LocalChatService {
     burst: BurstBudget,
     reset_on_cancel: bool,
     residual_projection_is_v2: bool,
+    compacted_ffn_active: bool,
 }
 
 impl LocalChatService {
@@ -317,6 +318,7 @@ impl LocalChatService {
             burst: BurstBudget::new(Instant::now()),
             reset_on_cancel: false,
             residual_projection_is_v2: false,
+            compacted_ffn_active: false,
         })
     }
 
@@ -400,6 +402,18 @@ impl LocalChatService {
         }
     }
 
+    /// Whether compacted FFN pruning is active on the running worker.
+    #[must_use]
+    pub const fn compacted_ffn_active(&self) -> bool {
+        self.compacted_ffn_active
+    }
+
+    /// Number of active extra stacked LoRA slots (`0..=3`, IDs `1..=count`).
+    #[must_use]
+    pub const fn extra_lora_slots(&self) -> u8 {
+        self.policy.extra_lora_slots
+    }
+
     /// Enable bounded multimodal image parts on this service's frontend policy.
     pub const fn enable_vision(&mut self) {
         self.policy.vision = true;
@@ -466,12 +480,41 @@ impl LocalChatService {
     }
 
     #[cfg(windows)]
+    pub(crate) fn enable_extra_loras(&mut self, slot_count: u8) -> Result<(), ServiceError> {
+        if usize::from(slot_count) > bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS {
+            return Err(ServiceError::Configuration);
+        }
+        self.policy.extra_lora_slots = slot_count;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(crate) const fn enable_compacted_ffn(&mut self) {
+        self.compacted_ffn_active = true;
+    }
+
+    #[cfg(all(windows, test))]
     pub(crate) const fn residual_projection_threshold_supported_for(
         runtime_v2_supported: bool,
         is_v2: bool,
         is_vulkan: bool,
     ) -> bool {
-        runtime_v2_supported && !is_v2 && !is_vulkan
+        Self::residual_projection_threshold_supported_with_vulkan(
+            runtime_v2_supported,
+            is_v2,
+            is_vulkan,
+            false,
+        )
+    }
+
+    #[cfg(windows)]
+    pub(crate) const fn residual_projection_threshold_supported_with_vulkan(
+        runtime_v2_supported: bool,
+        is_v2: bool,
+        is_vulkan: bool,
+        vulkan_threshold_supported: bool,
+    ) -> bool {
+        runtime_v2_supported && !is_v2 && (!is_vulkan || vulkan_threshold_supported)
     }
 
     /// Only the owned launcher can enable the already verified Orca residual projection direction.
@@ -495,10 +538,11 @@ impl LocalChatService {
             default_enabled,
             default_scale_tenths,
             default_norm_preserving,
-            threshold_supported: Self::residual_projection_threshold_supported_for(
+            threshold_supported: Self::residual_projection_threshold_supported_with_vulkan(
                 crate::inference::supports_residual_steering_v2(),
                 is_v2,
                 is_vulkan,
+                crate::inference::supports_v0_1_50_features(),
             ),
             is_v2,
         });

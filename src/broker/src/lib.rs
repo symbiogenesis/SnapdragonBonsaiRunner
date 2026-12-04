@@ -247,6 +247,7 @@ pub struct RequestPolicy {
     authorization: [u8; 71], // "Bearer " + 64 lowercase hex characters
     daisyrose_lora: bool,
     daisyrose_default_scale_tenths: u8,
+    extra_lora_slots: u8,
     pub(crate) residual_projection: Option<ResidualProjectionPolicy>,
     context_tokens: usize,
     pub(crate) vision: bool,
@@ -304,6 +305,7 @@ impl RequestPolicy {
             authorization,
             daisyrose_lora: false,
             daisyrose_default_scale_tenths: 0,
+            extra_lora_slots: 0,
             residual_projection: None,
             context_tokens: CONTEXT_TOKENS,
             vision: false,
@@ -461,6 +463,7 @@ impl RequestPolicy {
             length,
             daisyrose_lora: self.daisyrose_lora,
             daisyrose_default_scale_tenths: self.daisyrose_default_scale_tenths,
+            extra_lora_slots: self.extra_lora_slots,
             residual_projection: self.residual_projection,
             context_tokens: self.context_tokens,
             vision: self.vision,
@@ -556,6 +559,7 @@ pub struct AuthorizedHead {
     length: usize,
     daisyrose_lora: bool,
     daisyrose_default_scale_tenths: u8,
+    extra_lora_slots: u8,
     residual_projection: Option<ResidualProjectionPolicy>,
     context_tokens: usize,
     vision: bool,
@@ -612,18 +616,53 @@ impl AuthorizedHead {
         if chat.daisyrose_scale.is_some() && !self.daisyrose_lora {
             return Err(Rejection::ChatSchema);
         }
+        if chat.lora.is_some()
+            && (self.extra_lora_slots == 0 || chat.lora.as_ref().is_some_and(Vec::is_empty))
+        {
+            return Err(Rejection::ChatSchema);
+        }
         let speculative = chat.speculative.as_ref().map(|Object(spec)| *spec);
         if speculative.is_some_and(|spec| !self.suffix_speculation || spec.n_max > 8) {
             return Err(Rejection::ChatSchema);
         }
         let default_daisyrose = f64::from(self.daisyrose_default_scale_tenths) / 10.0;
-        let mut loras = Vec::with_capacity(usize::from(self.daisyrose_lora));
-        if self.daisyrose_lora {
+        let mut loras = Vec::with_capacity(
+            usize::from(self.daisyrose_lora).saturating_add(usize::from(self.extra_lora_slots)),
+        );
+        let mut seen_slot_0 = false;
+        let mut seen_extra = [false; bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS];
+        if let Some(entries) = chat.lora.as_ref() {
+            for Object(entry) in entries {
+                if entry.id == 0 {
+                    if !self.daisyrose_lora || seen_slot_0 || chat.daisyrose_scale.is_some() {
+                        return Err(Rejection::ChatSchema);
+                    }
+                    seen_slot_0 = true;
+                    loras.push(PinnedLora {
+                        id: 0,
+                        scale: entry.scale,
+                    });
+                } else {
+                    let extra_index = usize::from(entry.id - 1);
+                    if extra_index >= usize::from(self.extra_lora_slots) || seen_extra[extra_index]
+                    {
+                        return Err(Rejection::ChatSchema);
+                    }
+                    seen_extra[extra_index] = true;
+                    loras.push(PinnedLora {
+                        id: entry.id,
+                        scale: entry.scale,
+                    });
+                }
+            }
+        }
+        if self.daisyrose_lora && !seen_slot_0 {
             loras.push(PinnedLora {
                 id: 0,
                 scale: chat.daisyrose_scale.unwrap_or(default_daisyrose),
             });
         }
+        loras.sort_by_key(|entry| entry.id);
         let controls = validate_cognitive_chat_controls(chat, self.cognitive_controls)?;
         let lora = (!loras.is_empty()).then_some(loras);
         let residual_projection = validate_client_residual_projection(
@@ -805,6 +844,8 @@ struct ClientChat<'a> {
     #[serde(default, deserialize_with = "deserialize_lora_scale")]
     daisyrose_scale: Option<f64>,
     #[serde(default, deserialize_with = "deserialize_present")]
+    lora: Option<Vec<Object<ClientLora>>>,
+    #[serde(default, deserialize_with = "deserialize_present")]
     residual_projection: Option<Object<ClientResidualProjection>>,
     #[serde(default, deserialize_with = "deserialize_present")]
     speculative: Option<Object<SpeculativeRequest>>,
@@ -840,16 +881,30 @@ struct ClientChat<'a> {
     top_logprobs: Option<u8>,
 }
 
-fn deserialize_lora_scale<'de, D: Deserializer<'de>>(
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClientLora {
+    id: u8,
+    #[serde(deserialize_with = "deserialize_lora_scale_required")]
+    scale: f64,
+}
+
+fn deserialize_lora_scale_required<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<f64>, D::Error> {
+) -> Result<f64, D::Error> {
     // Deserialize the number directly so an explicit null cannot mean omission.
     // Validate before any narrower representation can round an excess to 2.0.
     let scale = f64::deserialize(deserializer)?;
     if !scale.is_finite() || !(0.0..=2.0).contains(&scale) {
         return Err(de::Error::custom("unsupported daisyrose scale"));
     }
-    Ok(Some(scale))
+    Ok(scale)
+}
+
+fn deserialize_lora_scale<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f64>, D::Error> {
+    deserialize_lora_scale_required(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -1541,7 +1596,7 @@ pub(crate) mod test_util {
 mod tests {
     use super::{
         ClientChat, ContentPart, Cow, MAX_CONTENT_PARTS, MAX_MESSAGES, Message, MessageContent,
-        Object, Role, valid_history, validate_image_data_url,
+        Object, Rejection, RequestPolicy, Role, valid_history, validate_image_data_url,
     };
     use std::assert_matches;
 
@@ -1990,6 +2045,65 @@ mod tests {
         );
         #[cfg(windows)]
         assert_eq!(policy.validated_image_cache_len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn multi_slot_lora_canonicalizes_and_rejects_unconfigured_or_duplicate_slots()
+    -> Result<(), Rejection> {
+        let key = "c".repeat(64);
+        let mut policy = RequestPolicy::new(8080, &key)?;
+        policy.daisyrose_lora = true;
+        policy.daisyrose_default_scale_tenths = 8;
+        policy.extra_lora_slots = 2;
+
+        let head = |len: usize| {
+            http::Request::builder()
+                .method(http::Method::POST)
+                .uri("/v1/chat/completions")
+                .header("host", "127.0.0.1:8080")
+                .header("authorization", format!("Bearer {key}"))
+                .header("content-type", "application/json")
+                .header("content-length", len.to_string())
+                .body(())
+                .map_err(|_| Rejection::Configuration)
+                .map(|request| request.into_parts().0)
+        };
+
+        let stacked = br#"{"messages":[{"role":"user","content":"hi"}],"lora":[{"id":2,"scale":1.25},{"id":0,"scale":0.5}]}"#;
+        let prepared = policy.check_head(&head(stacked.len())?)?.prepare(stacked)?;
+        let value: serde_json::Value =
+            serde_json::from_slice(&prepared.body).map_err(|_| Rejection::Configuration)?;
+        assert_eq!(
+            value["lora"],
+            serde_json::json!([{"id": 0, "scale": 0.5}, {"id": 2, "scale": 1.25}])
+        );
+
+        let fallback_slot0 = br#"{"messages":[{"role":"user","content":"hi"}],"lora":[{"id":1,"scale":1.5}]}"#;
+        let prepared = policy
+            .check_head(&head(fallback_slot0.len())?)?
+            .prepare(fallback_slot0)?;
+        let value: serde_json::Value =
+            serde_json::from_slice(&prepared.body).map_err(|_| Rejection::Configuration)?;
+        assert_eq!(
+            value["lora"],
+            serde_json::json!([{"id": 0, "scale": 0.8}, {"id": 1, "scale": 1.5}])
+        );
+
+        for invalid in [
+            br#"{"messages":[{"role":"user","content":"hi"}],"lora":[{"id":3,"scale":1.0}]}"#.as_slice(),
+            br#"{"messages":[{"role":"user","content":"hi"}],"lora":[{"id":1,"scale":1.0},{"id":1,"scale":0.5}]}"#.as_slice(),
+            br#"{"messages":[{"role":"user","content":"hi"}],"daisyrose_scale":0.5,"lora":[{"id":0,"scale":0.5}]}"#.as_slice(),
+            br#"{"messages":[{"role":"user","content":"hi"}],"lora":[{"id":1,"scale":2.5}]}"#.as_slice(),
+        ] {
+            assert_eq!(
+                policy
+                    .check_head(&head(invalid.len())?)?
+                    .prepare(invalid)
+                    .err(),
+                Some(Rejection::ChatSchema)
+            );
+        }
         Ok(())
     }
 }

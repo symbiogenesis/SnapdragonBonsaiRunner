@@ -996,7 +996,7 @@ fn kv_cache_selection_rejects_unsupported_pins_and_reaches_only_the_native_child
     native.extend(["--profile", "native-chat"].map(OsString::from));
     assert_eq!(
         LaunchConfig::parse(native.clone())?.kv_cache,
-        Some(KvCache::Rsq4)
+        Some(KvCache::Rsq4Kvf)
     );
     let mut selected = native.clone();
     selected.extend(["--kv-cache", "f16"].map(OsString::from));
@@ -2899,6 +2899,9 @@ fn daisyrose_stacks_with_vulkan_and_with_composite_suffix_speculation() -> std::
             &exe,
             &artifacts,
             Some(&verified.guard),
+            &[],
+            None,
+            None,
             None,
             None,
             &creds,
@@ -3591,5 +3594,132 @@ fn hexagon_poll_ms_gates_placement_bounds_and_child_arguments() -> Result<(), La
         "--hexagon-poll-ms",
         std::ffi::OsStr::new("250")
     ));
+    Ok(())
+}
+
+#[test]
+fn v0_1_50_coexistence_extra_loras_compacted_ffn_and_vulkan_steering_gate_cleanly()
+-> Result<(), LaunchError> {
+    use crate::inference::{KvCache, Placement};
+    use crate::launch_policy::DaisyRoseLoraPlan;
+    use crate::service::LocalChatService;
+
+    let temp = std::env::temp_dir().join("Bonsai-v0-1-50-broker-gate");
+    std::fs::create_dir_all(&temp).map_err(|_| LaunchError::Path)?;
+    let lora_a = temp.join("extra-a.gguf");
+    let lora_b = temp.join("extra-b.gguf");
+    let ffn_plan = temp.join("ffn-plan.json");
+    let ffn_comp = temp.join("ffn-comp.json");
+    std::fs::write(&lora_a, b"dummy").map_err(|_| LaunchError::Path)?;
+    std::fs::write(&lora_b, b"dummy").map_err(|_| LaunchError::Path)?;
+    std::fs::write(&ffn_plan, br#"{"layers":[]}"#).map_err(|_| LaunchError::Path)?;
+    std::fs::write(&ffn_comp, br#"{"scales":[]}"#).map_err(|_| LaunchError::Path)?;
+
+    let mut base = arguments();
+    base.extend(["--profile", "native-chat", "--native-engine"].map(OsString::from));
+
+    // wy-f32 + suffix rejected when v0_1_50_supported = false, allowed + keeps mmproj when true.
+    let mut coexist = base.clone();
+    coexist.extend(
+        [
+            "--cpu-prefill-tokens",
+            "16",
+            "--cpu-prefill-gdn",
+            "wy-f32",
+            "--spec-type",
+            "suffix",
+            "--draft-max",
+            "4",
+        ]
+        .map(OsString::from),
+    );
+    assert_eq!(
+        LaunchConfig::parse_with_v0_1_50_capabilities(coexist.clone(), false).err(),
+        Some(LaunchError::Arguments)
+    );
+    let parsed_coexist = LaunchConfig::parse_with_v0_1_50_capabilities(coexist, true)?;
+    assert_eq!(parsed_coexist.kv_cache, Some(KvCache::Rsq4Kvf));
+    assert!(parsed_coexist.runtime_supports_vision());
+
+    // --extra-lora, --compacted-ffn-plan, --ffn-compensation require v0_1_50_supported.
+    let mut v50_args = base.clone();
+    v50_args.push(OsString::from("--extra-lora"));
+    v50_args.push(lora_a.clone().into_os_string());
+    v50_args.push(OsString::from("--extra-lora"));
+    v50_args.push(lora_b.clone().into_os_string());
+    v50_args.push(OsString::from("--compacted-ffn-plan"));
+    v50_args.push(ffn_plan.clone().into_os_string());
+    v50_args.push(OsString::from("--ffn-compensation"));
+    v50_args.push(ffn_comp.clone().into_os_string());
+
+    assert_eq!(
+        LaunchConfig::parse_with_v0_1_50_capabilities(v50_args.clone(), false).err(),
+        Some(LaunchError::NativeRuntime)
+    );
+    let parsed_v50 = LaunchConfig::parse_with_v0_1_50_capabilities(v50_args, true)?;
+    assert_eq!(parsed_v50.extra_loras.len(), 2);
+
+    // Maximum of 3 --extra-lora flags enforced.
+    let mut too_many = base;
+    for index in 0..4 {
+        too_many.push(OsString::from("--extra-lora"));
+        too_many.push(temp.join(format!("extra-{index}.gguf")).into_os_string());
+    }
+    assert_eq!(
+        LaunchConfig::parse_with_v0_1_50_capabilities(too_many, true).err(),
+        Some(LaunchError::Arguments)
+    );
+
+    // Verified JSON and Plan memory budgeting + child flags.
+    let (_p, _guard) = LaunchConfig::verify_compacted_ffn_json_file(&ffn_plan)?;
+    let data = temp.join("data");
+    let key = temp.join("backend.key");
+    let mut plan =
+        super::LaunchPlan::for_bonsai25(&data, 8081, &key, bonsai_cpu_policy::Bonsai25Variant::Pq2)
+            .map_err(|_| LaunchError::Policy)?;
+    let base_limit = plan.native_child_memory_limit_bytes();
+    let extra_plan = DaisyRoseLoraPlan {
+        path: lora_a.clone(),
+        bytes: 8 * 1024 * 1024,
+        sha256: "a".repeat(64),
+        max_rank: 16,
+    };
+    let expected_reserve = extra_plan.reserve_bytes().unwrap_or(0);
+    plan.enable_extra_lora(extra_plan)
+        .map_err(|_| LaunchError::Policy)?;
+    plan.enable_compacted_ffn_plan(ffn_plan.clone())
+        .map_err(|_| LaunchError::Policy)?;
+    plan.enable_ffn_compensation(ffn_comp.clone())
+        .map_err(|_| LaunchError::Policy)?;
+    assert_eq!(
+        usize::try_from(expected_reserve).unwrap_or(0) + plan.native_child_memory_limit_bytes(),
+        base_limit
+    );
+
+    let child_args = parsed_v50.native_arguments(&plan, None);
+    assert!(child_args.windows(2).any(|w| {
+        w[0] == "--verified-sections" && w[1] == std::ffi::OsStr::new("2")
+    }));
+    assert!(child_args.windows(2).any(|w| w[0] == "--extra-lora" && w[1] == lora_a));
+    assert!(
+        child_args
+            .windows(2)
+            .any(|w| w[0] == "--compacted-ffn-plan" && w[1] == ffn_plan)
+    );
+    assert!(
+        child_args
+            .windows(2)
+            .any(|w| w[0] == "--ffn-compensation" && w[1] == ffn_comp)
+    );
+
+    // Vulkan threshold & v2 steering gate: blocked when v0_1_50_supported=false, allowed when true.
+    assert!(!LocalChatService::residual_projection_threshold_supported_with_vulkan(
+        true, false, true, false
+    ));
+    assert!(LocalChatService::residual_projection_threshold_supported_with_vulkan(
+        true, false, true, true
+    ));
+    let _ = Placement::Vulkan;
+    let _ = std::fs::remove_dir_all(&temp);
     Ok(())
 }

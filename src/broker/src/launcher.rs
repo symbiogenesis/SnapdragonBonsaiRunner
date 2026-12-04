@@ -20,7 +20,7 @@ use crate::{
     service::{LocalChatService, bound_loopback_socket},
     supervisor::BackendConnector,
 };
-use bonsai_cpu_policy::chat_startup::validate_prefill_options;
+use bonsai_cpu_policy::chat_startup::validate_prefill_options_with_coexistence;
 use bonsai_windows_credentials::{PrivateCredentials, validate_external_path};
 use bonsai_windows_process::{
     MAX_WORKER_PRIVATE_STORAGE_BYTES, MAX_WORKER_PRIVATE_STORAGE_ENTRIES, OwnedProcess,
@@ -58,10 +58,10 @@ pub const LAUNCH_USAGE: &str = concat!(
     "  [--native-row-workers 1|4|8|12] (8 on Snapdragon X1/X2 or 4 otherwise; reference-cpu uses 1)\n",
     "  [--prompt-reuse disabled|latest|prompt-end-and-latest] (native-chat only)\n",
     "  [--prompt-reuse-checkpoints 1..=8] [--prompt-reuse-checkpoint-bytes <bytes>] (native-chat only; requires --prompt-reuse)\n",
-    "  [--kv-cache f16|rsq4|rsq4kvf|rsq4k3v] (native-chat only; rsq4 default, f16 explicit recovery)\n",
+    "  [--kv-cache f16|rsq4|rsq4kvf|rsq4k3v] (native-chat only; rsq4kvf default, rsq4/f16 supported)\n",
     "  [--cpu-prefill-tokens 8|16|32|64] (native-chat only; enables layer-major CPU FFN tile prefill)\n",
-    "  [--cpu-prefill-gdn sequential|wy-f32] (native-chat only; requires --cpu-prefill-tokens; wy-f32 excludes suffix speculation)\n",
-    "  [--spec-type none|suffix] [--draft-max 1..=8] (native-chat only; suffix requires --cpu-prefill-tokens and suppresses mmproj)\n",
+    "  [--cpu-prefill-gdn sequential|wy-f32] (native-chat only; requires --cpu-prefill-tokens; wy-f32 requires >= 0.1.50 to coexist with suffix)\n",
+    "  [--spec-type none|suffix] [--draft-max 1..=8] (native-chat only; suffix requires --cpu-prefill-tokens)\n",
     "  [--cpu-family x1|x2] (native-chat only; overrides detected Snapdragon X1/X2 family)\n",
     "  [--placement auto|cpu|vulkan|composite] (native-chat only; vulkan uses f16 KV and text-only graph execution)\n",
     "  [--hexagon-arena-cache <abs-dir>] (native-chat only; requires --allow-unisolated-backend and auto or composite placement)\n",
@@ -70,6 +70,9 @@ pub const LAUNCH_USAGE: &str = concat!(
     "  [--no-mmproj] (disable multimodal vision projector; native-chat only)\n",
     "  [--daisyrose-lora <absolute-gguf>] (stackable multi-rank NpuFriendly LoRA; native-chat only; request scale 0..2, default 0.0 unless promoted lock)\n",
     "  [--no-daisyrose-lora] (disable any default-enabled DaisyRose adapter; native-chat only)\n",
+    "  [--extra-lora <absolute-gguf>] (repeatable up to 3 extra stacked NpuFriendly LoRAs, slots 1..=3; native-chat >= 0.1.50 only)\n",
+    "  [--compacted-ffn-plan <absolute-json>] (compacted FFN pruning plan JSON; native-chat >= 0.1.50 only)\n",
+    "  [--ffn-compensation <absolute-json>] (compacted FFN compensation JSON; native-chat >= 0.1.50 only)\n",
     "  [--residual-direction <absolute-bin>] (Orca runtime residual output-projection direction; native-chat v0.1.42+ only; request residual_projection.scale 0..2)\n",
     "  [--no-residual-direction] (disable automatic Orca residual output projection; native-chat only)\n",
     "  [--nariq 2.5bpw|3.0bpw|2.0bpw|--bonsai-2-5 pq2|ptq1] (mutually exclusive weight selections; native-chat only)\n",
@@ -170,6 +173,10 @@ pub struct LaunchConfig {
     no_mmproj: bool,
     daisyrose_lora: Option<PathBuf>,
     no_daisyrose_lora: bool,
+    extra_loras: Vec<PathBuf>,
+    compacted_ffn_plan: Option<PathBuf>,
+    ffn_compensation: Option<PathBuf>,
+    v0_1_50_supported: bool,
     residual_direction: Option<PathBuf>,
     no_residual_direction: bool,
     weight_representation: WeightRepresentation,
@@ -234,6 +241,9 @@ struct VerifiedLaunchGuards {
     native_executable: Option<(PathBuf, bonsai_artifacts::VerifiedFile)>,
     artifacts: VerifiedArtifacts,
     daisyrose: Option<VerifiedDaisyRose>,
+    extra_loras: Vec<VerifiedDaisyRose>,
+    compacted_ffn_plan: Option<(PathBuf, bonsai_artifacts::VerifiedFile)>,
+    ffn_compensation: Option<(PathBuf, bonsai_artifacts::VerifiedFile)>,
     residual_projection: Option<VerifiedResidualProjection>,
     mmproj: Option<(
         bonsai_cpu_policy::MmprojArtifact,
@@ -317,12 +327,13 @@ impl LaunchConfig {
         family: Option<bonsai_cpu_policy::hardware::SnapdragonFamily>,
         memory: Option<bonsai_cpu_policy::Bonsai25MemorySnapshot>,
     ) -> Result<Self, LaunchError> {
-        Self::parse_for_host_with_capabilities(
+        Self::parse_for_host_with_all_capabilities(
             args,
             family,
             memory,
             crate::inference::supports_residual_projection_cli(),
             crate::inference::supports_hexagon_poll_ms_cli(),
+            crate::inference::supports_v0_1_50_features(),
         )
     }
 
@@ -332,21 +343,38 @@ impl LaunchConfig {
         residual_cli_supported: bool,
         hexagon_poll_cli_supported: bool,
     ) -> Result<Self, LaunchError> {
-        Self::parse_for_host_with_capabilities(
+        Self::parse_for_host_with_all_capabilities(
             args,
             None,
             None,
             residual_cli_supported,
             hexagon_poll_cli_supported,
+            false,
         )
     }
 
-    fn parse_for_host_with_capabilities(
+    #[cfg(test)]
+    fn parse_with_v0_1_50_capabilities(
+        args: impl IntoIterator<Item = OsString>,
+        v0_1_50_supported: bool,
+    ) -> Result<Self, LaunchError> {
+        Self::parse_for_host_with_all_capabilities(
+            args,
+            None,
+            None,
+            true,
+            true,
+            v0_1_50_supported,
+        )
+    }
+
+    fn parse_for_host_with_all_capabilities(
         args: impl IntoIterator<Item = OsString>,
         family: Option<bonsai_cpu_policy::hardware::SnapdragonFamily>,
         memory: Option<bonsai_cpu_policy::Bonsai25MemorySnapshot>,
         residual_cli_supported: bool,
         hexagon_poll_cli_supported: bool,
+        v0_1_50_supported: bool,
     ) -> Result<Self, LaunchError> {
         fn set_flag(slot: &mut bool) -> Result<(), LaunchError> {
             if *slot {
@@ -392,11 +420,14 @@ impl LaunchConfig {
             (false, false, false, false);
         let (
             mut daisyrose_lora,
+            mut compacted_ffn_plan,
+            mut ffn_compensation,
             mut residual_direction,
             mut nariq_variant,
             mut bonsai25_variant,
             mut profile,
-        ) = (None, None, None, None, None);
+        ) = (None, None, None, None, None, None, None);
+        let mut extra_loras = Vec::new();
         let (mut data, mut evidence_parent) = (None, None);
         let (mut frontend_port, mut backend_port, mut max_waiting) = (None, None, None);
         let take_path = |v: Option<OsString>| v.map(PathBuf::from).ok_or(LaunchError::Arguments);
@@ -491,6 +522,18 @@ impl LaunchConfig {
                 Some("--no-mmproj") => set_flag(&mut no_mmproj)?,
                 Some("--daisyrose-lora") => take_once(&mut daisyrose_lora, &mut args, take_path)?,
                 Some("--no-daisyrose-lora") => set_flag(&mut no_daisyrose_lora)?,
+                Some("--extra-lora") => {
+                    if extra_loras.len() >= bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS {
+                        return Err(LaunchError::Arguments);
+                    }
+                    extra_loras.push(take_path(args.next())?);
+                }
+                Some("--compacted-ffn-plan") => {
+                    take_once(&mut compacted_ffn_plan, &mut args, take_path)?;
+                }
+                Some("--ffn-compensation") => {
+                    take_once(&mut ffn_compensation, &mut args, take_path)?;
+                }
                 Some("--residual-direction") => {
                     take_once(&mut residual_direction, &mut args, take_path)?;
                 }
@@ -613,6 +656,10 @@ impl LaunchConfig {
             no_mmproj,
             daisyrose_lora,
             no_daisyrose_lora,
+            extra_loras,
+            compacted_ffn_plan,
+            ffn_compensation,
+            v0_1_50_supported,
             residual_direction,
             no_residual_direction,
             weight_representation: if let Some(variant) = nariq_variant {
@@ -713,11 +760,12 @@ impl LaunchConfig {
                 && !native_chat)
             || (self.cpu_prefill_gdn == Some(crate::inference::CpuPrefillGdn::WyF32)
                 && self.kv_cache.is_none())
-            || validate_prefill_options(
+            || validate_prefill_options_with_coexistence(
                 self.cpu_prefill_tokens,
                 self.cpu_prefill_gdn,
                 self.spec_type,
                 self.draft_max,
+                self.v0_1_50_supported,
             )
             .is_err()
             || (self.placement == crate::inference::Placement::Vulkan
@@ -727,6 +775,10 @@ impl LaunchConfig {
             || (self.no_mmproj && !native_chat)
             || (self.daisyrose_lora.is_some() && !native_chat)
             || (self.no_daisyrose_lora && (!native_chat || self.daisyrose_lora.is_some()))
+            || (!self.extra_loras.is_empty() && !native_chat)
+            || (self.compacted_ffn_plan.is_some() && !native_chat)
+            || (self.ffn_compensation.is_some()
+                && (!native_chat || self.compacted_ffn_plan.is_none()))
             || (self.residual_direction.is_some() && !native_chat)
             || (self.no_residual_direction && (!native_chat || self.residual_direction.is_some()))
             || (self.hexagon_arena_cache.is_some()
@@ -759,6 +811,13 @@ impl LaunchConfig {
             return Err(LaunchError::NativeRuntime);
         }
         if self.hexagon_poll_ms.is_some() && !hexagon_poll_cli_supported {
+            return Err(LaunchError::NativeRuntime);
+        }
+        if (!self.extra_loras.is_empty()
+            || self.compacted_ffn_plan.is_some()
+            || self.ffn_compensation.is_some())
+            && !self.v0_1_50_supported
+        {
             return Err(LaunchError::NativeRuntime);
         }
         Ok(())
@@ -805,7 +864,7 @@ impl LaunchConfig {
             && !self.no_mmproj
             && !matches!(self.placement, crate::inference::Placement::Vulkan)
             && self.nariq_variant().is_none()
-            && self.effective_speculation_tokens().is_none()
+            && (self.v0_1_50_supported || self.effective_speculation_tokens().is_none())
     }
 
     const fn native_context_profile(&self) -> bonsai_cpu_policy::context::BonsaiContextProfile {
@@ -872,7 +931,13 @@ impl LaunchConfig {
             bonsai_cpu_policy::context::BonsaiWeightPacking::Bonsai25Pq2,
             !self.no_mmproj && self.placement != crate::inference::Placement::Vulkan,
         );
-        bonsai_cpu_policy::select_default_bonsai25_variant(memory, cached, profile, options)
+        bonsai_cpu_policy::select_default_bonsai25_variant_with_coexistence(
+            memory,
+            cached,
+            profile,
+            options,
+            self.v0_1_50_supported,
+        )
     }
 
     fn calibrated_context_plan_with_daisyrose(
@@ -887,29 +952,41 @@ impl LaunchConfig {
             WeightRepresentation::NariQ(variant) => BonsaiWeightPacking::from_nariq(variant),
             WeightRepresentation::Bonsai25(variant) => BonsaiWeightPacking::from_bonsai25(variant),
         };
-        BonsaiContextPlan::for_calibrated_execution_with_adapter_reserve(
+        BonsaiContextPlan::for_calibrated_execution_with_adapter_reserve_and_coexistence(
             available_bytes,
             self.native_context_profile(),
             self.calibrated_context_options(weight_packing, request_vision),
             daisyrose_reserve_bytes,
+            self.v0_1_50_supported,
         )
         .map_err(|_| LaunchError::Memory)
     }
 
-    fn with_sheddable_reserve<T>(
-        reserve: u64,
-        sheddable: bool,
-        mut try_reserve: impl FnMut(u64) -> Result<T, LaunchError>,
-    ) -> Result<(T, bool), LaunchError> {
-        match try_reserve(reserve) {
-            Ok(value) => Ok((value, reserve > 0)),
-            Err(LaunchError::Memory) if sheddable && reserve > 0 => {
-                try_reserve(0).map(|value| (value, false))
+    fn resolve_calibrated_adapter_admission(
+        &self,
+        available_bytes: u64,
+        request_vision: bool,
+        mandatory_extra_reserve_bytes: u64,
+        daisyrose_reserve_bytes: u64,
+        daisyrose_sheddable: bool,
+    ) -> Result<(bonsai_cpu_policy::context::BonsaiCalibratedPlan, bool), LaunchError> {
+        let combined = mandatory_extra_reserve_bytes.saturating_add(daisyrose_reserve_bytes);
+        match self.calibrated_context_plan_with_daisyrose(available_bytes, request_vision, combined)
+        {
+            Ok(plan) => Ok((plan, daisyrose_reserve_bytes > 0)),
+            Err(LaunchError::Memory) if daisyrose_sheddable && daisyrose_reserve_bytes > 0 => {
+                self.calibrated_context_plan_with_daisyrose(
+                    available_bytes,
+                    request_vision,
+                    mandatory_extra_reserve_bytes,
+                )
+                .map(|plan| (plan, false))
             }
             Err(error) => Err(error),
         }
     }
 
+    #[cfg(test)]
     fn resolve_calibrated_daisyrose_admission(
         &self,
         available_bytes: u64,
@@ -917,9 +994,13 @@ impl LaunchConfig {
         daisyrose_reserve_bytes: u64,
         daisyrose_sheddable: bool,
     ) -> Result<(bonsai_cpu_policy::context::BonsaiCalibratedPlan, bool), LaunchError> {
-        Self::with_sheddable_reserve(daisyrose_reserve_bytes, daisyrose_sheddable, |reserve| {
-            self.calibrated_context_plan_with_daisyrose(available_bytes, request_vision, reserve)
-        })
+        self.resolve_calibrated_adapter_admission(
+            available_bytes,
+            request_vision,
+            0,
+            daisyrose_reserve_bytes,
+            daisyrose_sheddable,
+        )
     }
 
     // Call only after the exact released runtime's context and cache-accounting
@@ -968,6 +1049,10 @@ impl LaunchConfig {
             )
             .map_err(|_| LaunchError::Policy)?;
         let guards = self.verify_launch_artifacts(&plan)?;
+        let extra_lora_reserve: u64 = guards
+            .extra_loras
+            .iter()
+            .fold(0_u64, |acc, extra| acc.saturating_add(extra.reserve_bytes()));
         let daisyrose_reserve = guards
             .daisyrose
             .as_ref()
@@ -975,9 +1060,13 @@ impl LaunchConfig {
         let daisyrose_sheddable = guards.daisyrose.as_ref().is_some_and(|d| d.sheddable);
         let available = available_memory_bytes().map_err(|_| LaunchError::Memory)?;
         let memory_admitted = if self.memory_context_supported() {
-            Self::with_sheddable_reserve(daisyrose_reserve, daisyrose_sheddable, |reserve| {
-                self.native_context_plan_with_daisyrose(available, reserve)
-            })
+            self.resolve_calibrated_adapter_admission(
+                available,
+                false,
+                extra_lora_reserve,
+                daisyrose_reserve,
+                daisyrose_sheddable,
+            )
             .is_ok()
         } else {
             available >= plan.required_available_bytes
@@ -1085,29 +1174,79 @@ impl LaunchConfig {
             })
     }
 
+    const MAX_DAISYROSE_RANK: u16 = 32;
+    const MAX_DAISYROSE_BYTES: u64 = 512 * 1024 * 1024;
+    const MAX_COMPACTED_FFN_JSON_BYTES: u64 = 16 * 1024 * 1024;
+
+    fn verify_explicit_multi_rank_adapter(
+        path: &std::path::Path,
+        default_scale_tenths: u8,
+        sheddable: bool,
+    ) -> Result<VerifiedDaisyRose, LaunchError> {
+        validate_external_path(path).map_err(|_| LaunchError::Path)?;
+        if !path.is_file() {
+            return Err(LaunchError::Adapter);
+        }
+        let guard = bonsai_artifacts::verify_multi_rank_lora_gguf(
+            path,
+            Self::MAX_DAISYROSE_RANK,
+            Self::MAX_DAISYROSE_BYTES,
+            bonsai_artifacts::MultiRankEnvelope::NpuFriendly,
+        )
+        .map_err(|_| LaunchError::Adapter)?;
+        Ok(VerifiedDaisyRose {
+            guard,
+            default_scale_tenths,
+            sheddable,
+        })
+    }
+
+    fn verify_compacted_ffn_json_file(
+        path: &std::path::Path,
+    ) -> Result<(PathBuf, bonsai_artifacts::VerifiedFile), LaunchError> {
+        use std::io::Read as _;
+        validate_external_path(path).map_err(|_| LaunchError::Path)?;
+        let metadata = std::fs::symlink_metadata(path).map_err(|_| LaunchError::Adapter)?;
+        if metadata.file_type().is_symlink()
+            || !metadata.is_file()
+            || bonsai_artifacts::is_redirect(&metadata)
+            || metadata.len() == 0
+            || metadata.len() > Self::MAX_COMPACTED_FFN_JSON_BYTES
+        {
+            return Err(LaunchError::Adapter);
+        }
+        let mut bytes = Vec::with_capacity(
+            usize::try_from(metadata.len()).map_err(|_| LaunchError::Adapter)?,
+        );
+        std::fs::File::open(path)
+            .map_err(|_| LaunchError::Adapter)?
+            .take(Self::MAX_COMPACTED_FFN_JSON_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| LaunchError::Adapter)?;
+        let actual_len = u64::try_from(bytes.len()).map_err(|_| LaunchError::Adapter)?;
+        if actual_len != metadata.len()
+            || serde_json::from_slice::<serde_json::Value>(&bytes).is_err()
+        {
+            return Err(LaunchError::Adapter);
+        }
+        let digest = bonsai_windows_credentials::Sha256::digest_bytes(&bytes)
+            .map_err(|_| LaunchError::Adapter)?;
+        let mut sha256 = String::with_capacity(64);
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(sha256, "{byte:02x}");
+        }
+        let guard = bonsai_artifacts::VerifiedFile::verify(path, actual_len, &sha256)
+            .map_err(|_| LaunchError::Adapter)?;
+        Ok((path.to_path_buf(), guard))
+    }
+
     fn verify_daisyrose_selection(
         selection: &DaisyRoseSelection,
     ) -> Result<Option<VerifiedDaisyRose>, LaunchError> {
-        const MAX_DAISYROSE_RANK: u16 = 32;
-        const MAX_DAISYROSE_BYTES: u64 = 512 * 1024 * 1024;
         match selection {
             DaisyRoseSelection::Explicit(path) => {
-                validate_external_path(path).map_err(|_| LaunchError::Path)?;
-                if !path.is_file() {
-                    return Err(LaunchError::Adapter);
-                }
-                let guard = bonsai_artifacts::verify_multi_rank_lora_gguf(
-                    path,
-                    MAX_DAISYROSE_RANK,
-                    MAX_DAISYROSE_BYTES,
-                    bonsai_artifacts::MultiRankEnvelope::NpuFriendly,
-                )
-                .map_err(|_| LaunchError::Adapter)?;
-                Ok(Some(VerifiedDaisyRose {
-                    guard,
-                    default_scale_tenths: 0,
-                    sheddable: false,
-                }))
+                Self::verify_explicit_multi_rank_adapter(path, 0, false).map(Some)
             }
             DaisyRoseSelection::Pinned {
                 artifact,
@@ -1228,10 +1367,25 @@ impl LaunchConfig {
         )
     }
 
+    #[cfg(test)]
     fn verify_residual_projection_selection_with(
         selection: &ResidualProjectionSelection,
         placement: crate::inference::Placement,
         supports_v2: bool,
+    ) -> Result<Option<VerifiedResidualProjection>, LaunchError> {
+        Self::verify_residual_projection_selection_with_flags(
+            selection,
+            placement,
+            supports_v2,
+            false,
+        )
+    }
+
+    fn verify_residual_projection_selection_with_flags(
+        selection: &ResidualProjectionSelection,
+        placement: crate::inference::Placement,
+        supports_v2: bool,
+        allow_vulkan_v2: bool,
     ) -> Result<Option<VerifiedResidualProjection>, LaunchError> {
         fn sha256_hex_bytes(bytes: &[u8]) -> Result<String, LaunchError> {
             let digest = bonsai_windows_credentials::Sha256::digest_bytes(bytes)
@@ -1329,7 +1483,7 @@ impl LaunchConfig {
                         if !supports_v2 {
                             return Err(LaunchError::NativeRuntime);
                         }
-                        if placement == crate::inference::Placement::Vulkan {
+                        if !allow_vulkan_v2 && placement == crate::inference::Placement::Vulkan {
                             return Err(LaunchError::Adapter);
                         }
                         let summary =
@@ -1505,14 +1659,29 @@ impl LaunchConfig {
         let residual_projection = residual_selection
             .as_ref()
             .map(|selection| {
-                Self::verify_residual_projection_selection_with(
+                Self::verify_residual_projection_selection_with_flags(
                     selection,
                     self.placement,
                     crate::inference::supports_residual_steering_v2(),
+                    self.v0_1_50_supported,
                 )
             })
             .transpose()?
             .flatten();
+        let mut extra_loras = Vec::with_capacity(self.extra_loras.len());
+        for path in &self.extra_loras {
+            extra_loras.push(Self::verify_explicit_multi_rank_adapter(path, 0, false)?);
+        }
+        let compacted_ffn_plan = self
+            .compacted_ffn_plan
+            .as_deref()
+            .map(Self::verify_compacted_ffn_json_file)
+            .transpose()?;
+        let ffn_compensation = self
+            .ffn_compensation
+            .as_deref()
+            .map(Self::verify_compacted_ffn_json_file)
+            .transpose()?;
         let cancel_model = AtomicBool::new(false);
         let signal_peer_failure = |_: &LaunchError| cancel_model.store(true, Ordering::Release);
         std::thread::scope(|scope| {
@@ -1561,6 +1730,9 @@ impl LaunchConfig {
                 native_executable,
                 artifacts: artifacts_result?,
                 daisyrose: daisyrose?,
+                extra_loras,
+                compacted_ffn_plan,
+                ffn_compensation,
                 residual_projection,
                 mmproj: mmproj?,
             })
@@ -1575,6 +1747,21 @@ impl LaunchConfig {
             }
         }
         if let Some(path) = &self.daisyrose_lora {
+            validate_external_path(path).map_err(|_| LaunchError::Path)?;
+            if !path.is_file() {
+                return Err(LaunchError::Adapter);
+            }
+        }
+        for path in &self.extra_loras {
+            validate_external_path(path).map_err(|_| LaunchError::Path)?;
+            if !path.is_file() {
+                return Err(LaunchError::Adapter);
+            }
+        }
+        for path in [&self.compacted_ffn_plan, &self.ffn_compensation]
+            .into_iter()
+            .flatten()
+        {
             validate_external_path(path).map_err(|_| LaunchError::Path)?;
             if !path.is_file() {
                 return Err(LaunchError::Adapter);
@@ -1625,6 +1812,7 @@ impl LaunchConfig {
         } else {
             let verified_sections = 1_usize
                 + usize::from(plan.daisyrose_lora.is_some())
+                + plan.extra_loras.len()
                 + usize::from(plan.mmproj.is_some());
             arguments.push(OsString::from("--broker-pipe"));
             push_num(&mut arguments, "--verified-sections", verified_sections);
@@ -1714,6 +1902,17 @@ impl LaunchConfig {
                 daisyrose.sha256.as_str(),
             );
         }
+        for extra in &plan.extra_loras {
+            push_arg(&mut arguments, "--extra-lora", extra.path.as_os_str());
+            push_num(&mut arguments, "--extra-lora-bytes", extra.bytes);
+            push_arg(&mut arguments, "--extra-lora-sha256", extra.sha256.as_str());
+        }
+        if let Some(ffn_plan) = &plan.compacted_ffn_plan {
+            push_arg(&mut arguments, "--compacted-ffn-plan", ffn_plan.as_os_str());
+        }
+        if let Some(ffn_comp) = &plan.ffn_compensation {
+            push_arg(&mut arguments, "--ffn-compensation", ffn_comp.as_os_str());
+        }
         if let Some(residual) = &plan.residual_projection {
             push_arg(
                 &mut arguments,
@@ -1772,11 +1971,18 @@ impl LaunchConfig {
         })
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Collects every verified read-only path required by the sandboxed worker."
+    )]
     fn sandbox_readonly_paths(
         &self,
         executable: &std::path::Path,
         artifacts: &VerifiedArtifacts,
         daisyrose: Option<&bonsai_artifacts::VerifiedMultiRankAdapter>,
+        extra_loras: &[&bonsai_artifacts::VerifiedMultiRankAdapter],
+        compacted_ffn_plan: Option<&std::path::Path>,
+        ffn_compensation: Option<&std::path::Path>,
         residual_projection: Option<&bonsai_artifacts::VerifiedFile>,
         mmproj: Option<&bonsai_artifacts::VerifiedFile>,
         credentials: &PrivateCredentials,
@@ -1796,6 +2002,9 @@ impl LaunchConfig {
             readonly_paths.push(credentials.backend_path().to_owned());
         }
         readonly_paths.extend(daisyrose.map(|file| file.path().to_owned()));
+        readonly_paths.extend(extra_loras.iter().map(|file| file.path().to_owned()));
+        readonly_paths.extend(compacted_ffn_plan.map(std::path::Path::to_path_buf));
+        readonly_paths.extend(ffn_compensation.map(std::path::Path::to_path_buf));
         readonly_paths.extend(residual_projection.map(|file| file.path().to_owned()));
         readonly_paths.extend(mmproj.map(|file| file.path().to_owned()));
         readonly_paths.sort();
@@ -1803,11 +2012,18 @@ impl LaunchConfig {
         readonly_paths
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Starts the owned worker with every verified artifact handle and pipe section."
+    )]
     fn start_process(
         &self,
         specification: &ProcessSpec,
         artifacts: &VerifiedArtifacts,
         daisyrose: Option<&bonsai_artifacts::VerifiedMultiRankAdapter>,
+        extra_loras: &[&bonsai_artifacts::VerifiedMultiRankAdapter],
+        compacted_ffn_plan: Option<&std::path::Path>,
+        ffn_compensation: Option<&std::path::Path>,
         residual_projection: Option<&bonsai_artifacts::VerifiedFile>,
         mmproj: Option<&bonsai_artifacts::VerifiedFile>,
         credentials: &PrivateCredentials,
@@ -1835,6 +2051,9 @@ impl LaunchConfig {
             &specification.executable,
             artifacts,
             daisyrose,
+            extra_loras,
+            compacted_ffn_plan,
+            ffn_compensation,
             residual_projection,
             mmproj,
             credentials,
@@ -1853,8 +2072,9 @@ impl LaunchConfig {
             Self::classify_sandbox_start_error(error)
         };
         if broker_pipe {
-            let mut section_files: Vec<&std::fs::File> = Vec::with_capacity(3);
-            let mut section_digests: Vec<[u8; 32]> = Vec::with_capacity(3);
+            let mut section_files: Vec<&std::fs::File> =
+                Vec::with_capacity(3 + extra_loras.len());
+            let mut section_digests: Vec<[u8; 32]> = Vec::with_capacity(3 + extra_loras.len());
             let model_hash = if let Some(variant) = self.nariq_variant() {
                 variant.sha256()
             } else if let Some(variant) = self.bonsai25_variant() {
@@ -1867,6 +2087,10 @@ impl LaunchConfig {
             if let Some(daisyrose_file) = daisyrose {
                 section_files.push(daisyrose_file.file().ok_or(LaunchError::Adapter)?);
                 section_digests.push(decode_sha256_hex(daisyrose_file.sha256())?);
+            }
+            for extra_file in extra_loras {
+                section_files.push(extra_file.file().ok_or(LaunchError::Adapter)?);
+                section_digests.push(decode_sha256_hex(extra_file.sha256())?);
             }
             if let Some(mmproj_file) = mmproj {
                 section_files.push(mmproj_file.file().ok_or(LaunchError::Artifacts)?);
@@ -1952,10 +2176,16 @@ impl LaunchConfig {
             native_executable,
             artifacts,
             daisyrose,
+            extra_loras,
+            compacted_ffn_plan,
+            ffn_compensation,
             residual_projection,
             mmproj,
         } = self.verify_launch_artifacts(&preliminary)?;
         startup_timing.finish();
+        let extra_lora_reserve_bytes: u64 = extra_loras
+            .iter()
+            .fold(0_u64, |acc, extra| acc.saturating_add(extra.reserve_bytes()));
         let daisyrose_reserve_bytes = daisyrose
             .as_ref()
             .map_or(0, VerifiedDaisyRose::reserve_bytes);
@@ -2033,9 +2263,10 @@ impl LaunchConfig {
                 let raw_available = available_memory_bytes().map_err(|_| LaunchError::Memory)?;
                 let (calibrated, admitted) =
                     try_with_retry_margin(attempt, raw_available, |budget| {
-                        self.resolve_calibrated_daisyrose_admission(
+                        self.resolve_calibrated_adapter_admission(
                             budget,
                             active_mmproj.is_some(),
+                            extra_lora_reserve_bytes,
                             daisyrose_reserve_bytes,
                             daisyrose_sheddable,
                         )
@@ -2064,6 +2295,23 @@ impl LaunchConfig {
                     max_rank: d.guard.max_rank(),
                 })
                 .map_err(|_| LaunchError::Policy)?;
+            }
+            for extra in &extra_loras {
+                plan.enable_extra_lora(crate::launch_policy::DaisyRoseLoraPlan {
+                    path: extra.guard.path().to_path_buf(),
+                    bytes: extra.guard.bytes(),
+                    sha256: extra.guard.sha256().to_owned(),
+                    max_rank: extra.guard.max_rank(),
+                })
+                .map_err(|_| LaunchError::Policy)?;
+            }
+            if let Some((path, _guard)) = &compacted_ffn_plan {
+                plan.enable_compacted_ffn_plan(path.clone())
+                    .map_err(|_| LaunchError::Policy)?;
+            }
+            if let Some((path, _guard)) = &ffn_compensation {
+                plan.enable_ffn_compensation(path.clone())
+                    .map_err(|_| LaunchError::Policy)?;
             }
             if let Some(rp) = &residual_projection {
                 plan.enable_residual_projection(crate::launch_policy::ResidualProjectionPlan {
@@ -2113,10 +2361,15 @@ impl LaunchConfig {
             )
             .await?;
             drop(reservation);
+            let extra_lora_guards: Vec<&bonsai_artifacts::VerifiedMultiRankAdapter> =
+                extra_loras.iter().map(|extra| &extra.guard).collect();
             let (process, pipe_handles) = self.start_process(
                 &specification,
                 &artifacts,
                 active_daisyrose.map(|d| &d.guard),
+                &extra_lora_guards,
+                compacted_ffn_plan.as_ref().map(|(path, _)| path.as_path()),
+                ffn_compensation.as_ref().map(|(path, _)| path.as_path()),
                 residual_projection.as_ref().map(|rp| &rp.guard),
                 active_mmproj_guard,
                 &credentials,
@@ -2211,12 +2464,18 @@ impl LaunchConfig {
             let pipe_backend = active_pipe_backend.take();
             if self.uses_native_engine() {
                 startup_timing.phase(StartupPhase::NativeIdentity);
+                let extra_lora_pairs: Vec<(&str, u16)> = extra_loras
+                    .iter()
+                    .map(|extra| (extra.guard.sha256(), extra.guard.max_rank()))
+                    .collect();
                 self.confirm_native_identity(
                     &process,
                     &models,
                     context_tokens,
                     vision_enabled,
                     active_daisyrose.map(|d| (d.guard.sha256(), d.guard.max_rank())),
+                    &extra_lora_pairs,
+                    compacted_ffn_plan.is_some(),
                     residual_projection.as_ref().map(|rp| rp.sha256.as_str()),
                     residual_projection.as_ref().is_some_and(|rp| rp.is_v2),
                     cpu_prefill,
@@ -2227,6 +2486,8 @@ impl LaunchConfig {
                 !self.uses_native_engine() || identity::native_supports_cognitive_controls(&models);
             startup_timing.phase(StartupPhase::FrontendBinding);
             let daisyrose_default_scale_tenths = active_daisyrose.map(|d| d.default_scale_tenths);
+            let extra_lora_count = u8::try_from(extra_loras.len()).map_err(|_| LaunchError::Policy)?;
+            let compacted_ffn_active = compacted_ffn_plan.is_some();
             let residual_defaults = residual_projection.as_ref().map(|rp| {
                 (
                     rp.default_enabled,
@@ -2246,6 +2507,8 @@ impl LaunchConfig {
                     frontend_reservation.take(),
                     pipe_backend,
                     daisyrose_default_scale_tenths,
+                    extra_lora_count,
+                    compacted_ffn_active,
                     residual_defaults,
                     context_tokens,
                     vision_enabled,
@@ -2266,6 +2529,9 @@ impl LaunchConfig {
                 } else {
                     None
                 },
+                extra_loras: extra_loras.into_iter().map(|extra| extra.guard).collect(),
+                _compacted_ffn_plan: compacted_ffn_plan.map(|(_, guard)| guard),
+                _ffn_compensation: ffn_compensation.map(|(_, guard)| guard),
                 _residual_projection: residual_guard,
                 residual_projection_sha256: residual_sha256,
                 _mmproj: vision_enabled.then_some(mmproj_file).flatten(),
@@ -2296,6 +2562,8 @@ impl LaunchConfig {
         reserved_socket: Option<tokio::net::TcpSocket>,
         pipe_backend: Option<crate::pipe_transport::PipeBackend>,
         daisyrose_default_scale_tenths: Option<u8>,
+        extra_lora_count: u8,
+        compacted_ffn_active: bool,
         residual_defaults: Option<(bool, u8, bool, bool)>,
         context_tokens: usize,
         vision_enabled: bool,
@@ -2333,6 +2601,12 @@ impl LaunchConfig {
                 && service.enable_daisyrose_lora(default_scale_tenths).is_err()
             {
                 return Err(LaunchError::Service);
+            }
+            if extra_lora_count > 0 && service.enable_extra_loras(extra_lora_count).is_err() {
+                return Err(LaunchError::Service);
+            }
+            if compacted_ffn_active {
+                service.enable_compacted_ffn();
             }
             if let Some((default_enabled, default_scale_tenths, default_norm_preserving, is_v2)) =
                 residual_defaults
@@ -2373,6 +2647,8 @@ impl LaunchConfig {
         context_tokens: usize,
         vision_enabled: bool,
         daisyrose: Option<(&str, u16)>,
+        extra_loras: &[(&str, u16)],
+        compacted_ffn: bool,
         residual_projection: Option<&str>,
         residual_projection_is_v2: bool,
         cpu_prefill: Option<(u8, usize)>,
@@ -2388,8 +2664,11 @@ impl LaunchConfig {
                 prompt_reuse_checkpoints: self.prompt_reuse_checkpoints.unwrap_or(1),
                 vision: vision_enabled,
                 daisyrose,
+                extra_loras,
+                compacted_ffn,
                 residual_projection,
                 residual_projection_is_v2,
+                allow_vulkan_residual_v2: self.v0_1_50_supported,
                 kv_cache: self.kv_cache,
                 cpu_prefill,
                 cpu_prefill_gdn_wy_f32: self
@@ -2737,6 +3016,9 @@ pub struct LaunchedService {
     credentials: PrivateCredentials,
     _artifacts: VerifiedArtifacts,
     _daisyrose: Option<bonsai_artifacts::VerifiedMultiRankAdapter>,
+    extra_loras: Vec<bonsai_artifacts::VerifiedMultiRankAdapter>,
+    _compacted_ffn_plan: Option<bonsai_artifacts::VerifiedFile>,
+    _ffn_compensation: Option<bonsai_artifacts::VerifiedFile>,
     _residual_projection: Option<bonsai_artifacts::VerifiedFile>,
     residual_projection_sha256: Option<String>,
     _mmproj: Option<bonsai_artifacts::VerifiedFile>,
@@ -2832,6 +3114,27 @@ impl LaunchedService {
                     .map(bonsai_artifacts::VerifiedMultiRankAdapter::sha256)
             })
             .flatten()
+    }
+
+    /// Active extra stacked `MultiRankLora` adapters (`(slot_id, max_rank, sha256)`), slots `1..=3`.
+    #[must_use]
+    pub fn extra_lora_adapters(&self) -> Vec<(u8, u16, &str)> {
+        self.extra_loras
+            .iter()
+            .take(usize::from(self.service.extra_lora_slots()))
+            .enumerate()
+            .filter_map(|(index, adapter)| {
+                u8::try_from(index + 1)
+                    .ok()
+                    .map(|slot_id| (slot_id, adapter.max_rank(), adapter.sha256()))
+            })
+            .collect()
+    }
+
+    /// Whether compacted FFN pruning is active on the running worker.
+    #[must_use]
+    pub const fn compacted_ffn_active(&self) -> bool {
+        self.service.compacted_ffn_active()
     }
 
     /// Whether the Orca residual output-projection direction is active.

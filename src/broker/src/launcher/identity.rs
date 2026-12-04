@@ -56,8 +56,11 @@ pub(super) struct WorkerReadiness<'a> {
     pub(super) cpu_speculation: Option<(u8, usize, usize)>,
     pub(super) placement: crate::inference::Placement,
     pub(super) daisyrose: Option<(&'a str, u16)>,
+    pub(super) extra_loras: &'a [(&'a str, u16)],
+    pub(super) compacted_ffn: bool,
     pub(super) residual_projection: Option<&'a str>,
     pub(super) residual_projection_is_v2: bool,
+    pub(super) allow_vulkan_residual_v2: bool,
 }
 
 impl<'a> WorkerReadiness<'a> {
@@ -75,8 +78,11 @@ impl<'a> WorkerReadiness<'a> {
             cpu_speculation: None,
             placement: crate::inference::Placement::Auto,
             daisyrose: None,
+            extra_loras: &[],
+            compacted_ffn: false,
             residual_projection: None,
             residual_projection_is_v2: false,
+            allow_vulkan_residual_v2: false,
         }
     }
 
@@ -117,6 +123,15 @@ fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ExtraLoraAdapterEntry<'a> {
+    id: u32,
+    #[serde(borrow)]
+    sha256: Text<'a>,
+    max_rank: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct NativeModel<'a> {
     #[serde(borrow)]
     id: Text<'a>,
@@ -144,6 +159,10 @@ struct NativeModel<'a> {
     daisyrose_adapter_sha256: Option<Text<'a>>,
     #[serde(default, deserialize_with = "crate::deserialize_present")]
     daisyrose_adapter_max_rank: Option<u16>,
+    #[serde(default, borrow, deserialize_with = "crate::deserialize_present")]
+    extra_lora_adapters: Option<Vec<crate::Object<ExtraLoraAdapterEntry<'a>>>>,
+    #[serde(default, deserialize_with = "crate::deserialize_present")]
+    compacted_ffn_active: Option<bool>,
     #[serde(default, deserialize_with = "crate::deserialize_present")]
     supports_residual_projection: Option<bool>,
     #[serde(default, deserialize_with = "crate::deserialize_present")]
@@ -489,6 +508,36 @@ pub(super) fn validate_native_identity_for_representation(
     if !daisyrose_matches {
         return Err(NativeIdentityError::Adapter);
     }
+    let extra_loras_match = if workers.extra_loras.is_empty() {
+        model.extra_lora_adapters.is_none()
+    } else if let Some(observed) = model.extra_lora_adapters.as_deref()
+        && observed.len() == workers.extra_loras.len()
+    {
+        observed
+            .iter()
+            .zip(workers.extra_loras.iter())
+            .enumerate()
+            .all(|(index, (crate::Object(entry), (expected_sha, expected_rank)))| {
+                u32::try_from(index + 1).is_ok_and(|expected_id| {
+                    entry.id == expected_id
+                        && &*entry.sha256 == *expected_sha
+                        && entry.max_rank == *expected_rank
+                })
+            })
+    } else {
+        false
+    };
+    if !extra_loras_match {
+        return Err(NativeIdentityError::Adapter);
+    }
+    let compacted_ffn_matches = if workers.compacted_ffn {
+        model.compacted_ffn_active == Some(true)
+    } else {
+        matches!(model.compacted_ffn_active, None | Some(false))
+    };
+    if !compacted_ffn_matches {
+        return Err(NativeIdentityError::Adapter);
+    }
     let residual_matches = match workers.residual_projection {
         Some(expected_sha) => {
             let format_matches = if workers.residual_projection_is_v2 {
@@ -512,7 +561,9 @@ pub(super) fn validate_native_identity_for_representation(
     if !residual_matches {
         return Err(NativeIdentityError::Adapter);
     }
-    if workers.placement == crate::inference::Placement::Vulkan && workers.residual_projection_is_v2
+    if !workers.allow_vulkan_residual_v2
+        && workers.placement == crate::inference::Placement::Vulkan
+        && workers.residual_projection_is_v2
     {
         return Err(NativeIdentityError::Placement);
     }

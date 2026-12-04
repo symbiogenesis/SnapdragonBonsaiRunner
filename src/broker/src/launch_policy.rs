@@ -149,6 +149,12 @@ pub struct LaunchPlan {
     pub mmproj: Option<bonsai_cpu_policy::MmprojArtifact>,
     /// Optional verified stackable DaisyRose multi-rank adapter plan.
     pub daisyrose_lora: Option<DaisyRoseLoraPlan>,
+    /// Optional verified extra stacked multi-rank `LoRA` adapter plans (`0..=3`), slot IDs `1..=3`.
+    pub extra_loras: Vec<DaisyRoseLoraPlan>,
+    /// Optional verified compacted FFN pruning plan JSON path.
+    pub compacted_ffn_plan: Option<PathBuf>,
+    /// Optional verified compacted FFN compensation JSON path.
+    pub ffn_compensation: Option<PathBuf>,
     /// Optional verified Orca residual output-projection direction plan (no memory reserve delta).
     pub residual_projection: Option<ResidualProjectionPlan>,
 
@@ -184,6 +190,11 @@ impl LaunchPlan {
         {
             reserve_u64 = reserve_u64.saturating_add(bytes);
         }
+        for extra in &self.extra_loras {
+            if let Some(bytes) = extra.reserve_bytes() {
+                reserve_u64 = reserve_u64.saturating_add(bytes);
+            }
+        }
         if reserve_u64 == 0 {
             self.working_set_limit_bytes
         } else {
@@ -209,6 +220,54 @@ impl LaunchPlan {
         validate_external_path(&adapter.path)?;
         let _path_text = adapter.path.to_str().ok_or(PolicyError::Path)?;
         self.daisyrose_lora = Some(adapter);
+        Ok(())
+    }
+
+    /// Record a verified extra stacked multi-rank `LoRA` adapter on this launch plan (`0..=3`).
+    ///
+    /// # Errors
+    /// Rejects exceeding [`bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS`] or unsafe external paths.
+    #[cfg(windows)]
+    pub(crate) fn enable_extra_lora(
+        &mut self,
+        adapter: DaisyRoseLoraPlan,
+    ) -> Result<(), PolicyError> {
+        if self.extra_loras.len() >= bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS {
+            return Err(PolicyError::Configuration);
+        }
+        validate_external_path(&adapter.path)?;
+        let _path_text = adapter.path.to_str().ok_or(PolicyError::Path)?;
+        self.extra_loras.push(adapter);
+        Ok(())
+    }
+
+    /// Record a verified compacted FFN pruning plan JSON path on this launch plan.
+    ///
+    /// # Errors
+    /// Rejects duplicate registration or unsafe external paths.
+    #[cfg(windows)]
+    pub(crate) fn enable_compacted_ffn_plan(&mut self, path: PathBuf) -> Result<(), PolicyError> {
+        if self.compacted_ffn_plan.is_some() {
+            return Err(PolicyError::Configuration);
+        }
+        validate_external_path(&path)?;
+        let _path_text = path.to_str().ok_or(PolicyError::Path)?;
+        self.compacted_ffn_plan = Some(path);
+        Ok(())
+    }
+
+    /// Record a verified compacted FFN compensation JSON path on this launch plan.
+    ///
+    /// # Errors
+    /// Rejects duplicate registration or unsafe external paths.
+    #[cfg(windows)]
+    pub(crate) fn enable_ffn_compensation(&mut self, path: PathBuf) -> Result<(), PolicyError> {
+        if self.ffn_compensation.is_some() {
+            return Err(PolicyError::Configuration);
+        }
+        validate_external_path(&path)?;
+        let _path_text = path.to_str().ok_or(PolicyError::Path)?;
+        self.ffn_compensation = Some(path);
         Ok(())
     }
 
@@ -382,6 +441,9 @@ impl LaunchPlan {
             model_path,
             mmproj: None,
             daisyrose_lora: None,
+            extra_loras: Vec::new(),
+            compacted_ffn_plan: None,
+            ffn_compensation: None,
             residual_projection: None,
             required_available_bytes,
             memory_limit_bytes,

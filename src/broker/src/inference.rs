@@ -76,7 +76,7 @@ pub(super) fn select_kv_cache(
     if requested == Some(KvCache::Rsq4K3v) {
         Err(LaunchError::NativeRuntime)
     } else {
-        Ok(Some(requested.unwrap_or(KvCache::Rsq4)))
+        Ok(Some(requested.unwrap_or(KvCache::Rsq4Kvf)))
     }
 }
 
@@ -244,6 +244,22 @@ pub(super) fn supports_hexagon_poll_ms_cli() -> bool {
         .is_some_and(|release| version_supports_hexagon_poll_ms_cli(&release.version))
 }
 
+/// Reports whether `version` (`>= 0.1.50`) supports `wy-f32` + `suffix` + `mmproj`
+/// coexistence, `--extra-lora`, `--compacted-ffn-plan` / `--ffn-compensation`, and
+/// Vulkan `v2` / `threshold` residual steering.
+pub(super) fn version_supports_v0_1_50_features(version: &str) -> bool {
+    version_at_least(version, (0, 1, 50))
+}
+
+/// Reports whether the compiled pinned `prism-inference` runtime (`>= 0.1.50`) supports
+/// `wy-f32` + `suffix` + `mmproj` coexistence, `--extra-lora`, `--compacted-ffn-plan` /
+/// `--ffn-compensation`, and Vulkan `v2` / `threshold` residual steering.
+pub(super) fn supports_v0_1_50_features() -> bool {
+    pinned_release()
+        .ok()
+        .is_some_and(|release| version_supports_v0_1_50_features(&release.version))
+}
+
 pub(super) fn parse_cpu_prefill_tokens(value: Option<&std::ffi::OsStr>) -> Result<u8, LaunchError> {
     parse_enum(value, &[("8", 8), ("16", 16), ("32", 32), ("64", 64)])
 }
@@ -341,11 +357,15 @@ mod tests {
     }
 
     #[test]
-    fn bundled_kv_cache_selection_defaults_to_rsq4_and_rejects_rsq4k3v() -> Result<(), LaunchError>
-    {
+    fn bundled_kv_cache_selection_defaults_to_rsq4kvf_and_rejects_rsq4k3v()
+    -> Result<(), LaunchError> {
         assert_eq!(
             select_kv_cache(true, None, Placement::Auto)?,
-            Some(KvCache::Rsq4)
+            Some(KvCache::Rsq4Kvf)
+        );
+        assert_eq!(
+            select_kv_cache(true, None, Placement::Vulkan)?,
+            Some(KvCache::F16)
         );
         assert_eq!(
             select_kv_cache(true, Some(KvCache::F16), Placement::Auto)?,
@@ -629,5 +649,15 @@ mod tests {
         assert!(version_supports_hexagon_poll_ms_cli("0.1.49"));
         assert!(version_supports_hexagon_poll_ms_cli("0.2.0"));
         assert!(version_supports_hexagon_poll_ms_cli("1.0.0"));
+    }
+
+    #[test]
+    fn v0_1_50_features_gate_at_v0_1_50() {
+        assert!(!version_supports_v0_1_50_features("0.1.49"));
+        assert!(!version_supports_v0_1_50_features("0.1.49-rc1"));
+        assert!(!version_supports_v0_1_50_features("0.1.50-rc1"));
+        assert!(version_supports_v0_1_50_features("0.1.50"));
+        assert!(version_supports_v0_1_50_features("0.2.0"));
+        assert!(version_supports_v0_1_50_features("1.0.0"));
     }
 }
