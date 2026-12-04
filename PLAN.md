@@ -898,8 +898,10 @@ held-out complete answers, composition, state and resources before serving.
   Qualify opt-in group compaction and the source-level selective packed-payload
   loading (`Model::load_verified_compacted_ffn`, `Qwen35::from_compacted_ffn`,
   and `MultiRankAdapter::load_verified_for_compacted_ffn` in `prism-inference` `main`
-  with distinct `:w8-selective-compacted-ffn-v1:` identity, now wired into
-  `swift_model_check` via `--compacted-ffn-plan` and `--ffn-compensation`). Verify
+  with distinct `:w8-selective-compacted-ffn-v1:` identity, now wired across
+  `swift_model_check`, `SwiftSession`, `prism-inference-server`, and `v0.1.50`-gated
+  Runner `bonsai-broker`/`bonsai-chat` via `--compacted-ffn-plan` and `--ffn-compensation`,
+  plus `bonsai-tools adapter-stack plan` net RAM budgeting). Verify
   graph identity,
   surviving adapter semantics, complete state/reset/rollback isolation and original
   Hadamard sign slices and down-column strides. Compare original, omitted-without-recovery
@@ -976,6 +978,11 @@ derivation and held-out evidence.
   accuracy gains only from independent held-out evidence; retain Pareto tradeoffs
   and stop candidates that miss quality or material system-benefit criteria.
 - [ ] **W6 — Integrate only an accepted candidate through a reviewed opt-in.**
+  (Source-level modular multi-slot `MultiRankAdapter` stacking [`id 0..=3`],
+  `MultiRankExecutionMode::Auto` opportunistic `SparseA`, `bonsai-tools adapter-stack`
+  `audit`/`orthogonalize`/`plan`, and `bonsai-cpu-policy`/`bonsai-broker`/`bonsai-chat`
+  `v0.1.50`-gated `--extra-lora` UI/broker forwarding are implemented locally;
+  hosted CI, release repin, and held-out qualification remain pending promotion.)
   After W3/W5 and standard-profile gates, publish a source-bound Prism release
   through the owner workflow, then add explicit Runner artifact/profile handling.
   Bind derivation and sparse arithmetic, invalidate state/prefixes on changes,
@@ -999,9 +1006,16 @@ derivation and held-out evidence.
   controls, Prism `decode_step` Adaptive Withdrawal + `TokenEmbd` v2 site +
   `/v1/models` `residual_projection_is_v2` / HTTP 400 schema validation, and
   Runner `bonsai-cpu-policy` / `bonsai-broker` `SB2STR02` bundle verification
-  (plus `Capture`/`Compare` in `Invoke-SteeringPipeline.ps1`). Remaining open:
-  hosted CI, Prism `v0.1.49+` release repin (beyond current `v0.1.48` lock),
-  Adreno Vulkan `v2`/`threshold` support, and
+  (plus `Capture`/`Compare` in `Invoke-SteeringPipeline.ps1`), plus local
+  `prism-inference` `main` Adreno Vulkan `v1` half-space `threshold` and `SB2STR02`
+  v2 multi-direction CAST/`decode_step`-withdrawal shader/graph/server wiring,
+  `wy-f32 + suffix + mmproj` coexistence, 4-slot `MultiRankAdapter` stacking,
+  rank-4/8/32 NEON LoRA fast paths, and `rsq4kvf` default + `cooptimize`
+  short-circuiting. Remaining open:
+  hosted CI, Prism `v0.1.50` release repin (beyond current `v0.1.49` lock, where
+  Runner already gates `wy-f32 + suffix + mmproj`, `--extra-lora`,
+  `--compacted-ffn-plan`/`--ffn-compensation`, and Vulkan `v2`/`threshold` behind
+  `version_supports_v0_1_50_features`), and
   a bounded AC X2 workload (`>= 16 GiB` free host RAM after the
   [closed X2 vet](docs/evidence/orca-residual-projection-x2-vet.md) memory block)
   verifying `0.0` bypass, full-state rollback, `DaisyRose`/`NariQ` composition,
@@ -1303,7 +1317,10 @@ schedule calibration after native daily-use acceptance.
   scorer source. Retain original responses for required independent replay and
   cross-check frozen outputs before trusting a score change. Preserve losing
   candidates and original owner-device trial boundaries.
-- [ ] **U6 — Evaluate reasoning and sampling on unchanged Bonsai 2.5.** Bind
+- [ ] **U6 — Evaluate reasoning and sampling on unchanged Bonsai 2.5.** (`TempQuant` + mild
+  DRY calibrated preset `SamplingPreset::TempQuantDry` and `recommend_ternary_sampler_preset`
+  now wired opt-in in `bonsai-tools` and `bonsai-chat`; canonical default remains pending
+  held-out review.) Bind
   effective template effort and reason-budget behavior to the selected runtime.
   Compare supported explicit Thinking/budget choices with the current default
   using Q1's held-out tasks. Qualify sampler/TempQuant/DRY choices separately

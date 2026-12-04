@@ -24,10 +24,10 @@ acceptance remain pending.
 | Added system prompt | Native app instructions for requested SVG output | The broker preserves the system text supplied by each client |
 | Standard generation harness | One completion, EOS honored | No automatic critique/rewrite, forced extra thinking, majority voting or best-of-N; the app's opt-in Extra effort runs separate passes |
 | Assistant history | Preserve supplied `reasoning_content` with `preserve_thinking: true` | Both verified templates support replaying prior assistant reasoning |
-| Attention / recurrent state | K4/V4 (`rsq4`) with F32 recurrent/convolution state | Measured quality and memory qualification remain pending. FP16 remains available for explicit recovery. |
+| Attention / recurrent state | K4/V4 (`rsq4kvf` scale–code co-optimized default) with F32 recurrent/convolution state | Measured quality and memory qualification remain pending. Explicit `rsq4` and `f16` remain available. |
 | Context handling | Exact rendered token count; reject overflow | Preserve supplied history rather than silently shifting or truncating it |
 | RoPE | Model metadata, no override | Context extension can change short-context behavior |
-| Prompt tiles, cache reuse & speculation | The desktop launcher uses 16-token tiles, `wy-f32` and `prompt-end-and-latest` with suffix speculation disabled | Direct broker launches select tiles and reuse explicitly. Explicit suffix speculation suppresses optional `mmproj`. The [runtime contract](native-rust-engine.md#bonsai-cpu-supported-subset) describes resource and qualification requirements. |
+| Prompt tiles, cache reuse & speculation | The desktop launcher uses 16-token tiles, `wy-f32`, `prompt-end-and-latest` (2 branch checkpoints when CoW RAM admits), `hexagon-poll-ms 2` on `auto`/`composite`, and `v0.1.50`-gated `suffix` (`draft-max 4`) alongside `mmproj` | Direct broker launches select tiles and reuse explicitly. Prior runtimes (`<= 0.1.49`) keep suffix disabled when `wy-f32` or `mmproj` is active. The [runtime contract](native-rust-engine.md#bonsai-cpu-supported-subset) describes resource and qualification requirements. |
 
 The separate Qwen reference checks and server plan pass sampler/reasoning
 arguments explicitly. The reference completion renderer's single-turn check uses
