@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "5957148b8e3d6b7d1f40218630202de8609a81b1",
+  "sourceRevision": "5399b3c6ee1eafa024f348018bfa54c873c3f6d0",
   "exclusions": [
     {
       "path": ".git",
@@ -111,14 +111,14 @@
     },
     {
       "path": "Cargo.lock",
-      "bytes": 130831,
-      "sha256": "c5410719244da0a0a48a6bfcfb247bb3721f9c2b2ae9f13e966d1a059fa000a6",
+      "bytes": 146146,
+      "sha256": "97a5229089e49207bd9f2ab7ca95fccf1bb09c90ebd5735ad43e7d8b92fcf0bb",
       "family": "native-asr"
     },
     {
       "path": "Cargo.toml",
-      "bytes": 6734,
-      "sha256": "b3dab64d314651b9431c70d07a5b77052856bc56fd987511941900690d6f1c51",
+      "bytes": 7255,
+      "sha256": "027d12f5f3cab430f526b98ecd109699163f9ceca611833d8d1d6f86b243180a",
       "family": "msvc-unwind"
     },
     {
@@ -141,8 +141,8 @@
     },
     {
       "path": "src/speech-asr/Cargo.toml",
-      "bytes": 1687,
-      "sha256": "d7377626108703eb40113df8eb3bc7174e09403edcab3843822a47ebfd443e52",
+      "bytes": 1699,
+      "sha256": "ade1545d7f78fb4f73019f20db96ac37e0b8101394cea7b584ee2308abb55229",
       "family": "native-asr"
     },
     {
