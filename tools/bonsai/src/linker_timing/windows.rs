@@ -13,6 +13,8 @@ use std::{
 
 use crate::{Result, bounded_input, host_cpu, identity, startup_cache, startup_process};
 
+mod broker_build;
+
 const ORDER: [bool; 4] = [false, true, true, false];
 const IMAGE: &str = "bonsai-broker.exe";
 const PDB: &str = "bonsai-broker.pdb";
@@ -43,6 +45,9 @@ enum Request {
         job_started_tick: u64,
     },
     Replay {
+        manifest: PathBuf,
+    },
+    MeasureBuild {
         manifest: PathBuf,
     },
     Preflight {
@@ -402,6 +407,32 @@ fn parse<T: for<'a> Deserialize<'a>>(bytes: &[u8]) -> Result<T> {
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
+fn read_manifest<T: for<'a> Deserialize<'a>>(path: &Path, context: &Context) -> Result<T> {
+    require(
+        path == context.root.join("manifest.json"),
+        "Linker timing requires this run's staged manifest path.",
+    )?;
+    let manifest =
+        bounded_input::read_regular_file(path, 1024 * 1024, "Oversized linker timing manifest.")?;
+    require(
+        identity::sha256(&manifest) == context.manifest_sha256,
+        "Linker timing manifest digest differs.",
+    )?;
+    parse(&manifest)
+}
+
+fn compatibility_receipt(root: &Path, sha256: &str) -> Result<()> {
+    let compatibility = bounded_input::read_regular_file(
+        &root.join("compatibility.json"),
+        1024 * 1024,
+        "Oversized compatibility receipt.",
+    )?;
+    require(
+        identity::sha256(&compatibility) == sha256 && parse::<Value>(&compatibility)?.is_object(),
+        "The independently reviewed compatibility receipt differs.",
+    )
+}
+
 fn relative(path: &Path) -> Result<String> {
     let text = path
         .to_str()
@@ -600,20 +631,7 @@ impl Replay {
     ) -> Result<Self> {
         remaining()?;
         let root = &context.root;
-        require(
-            path == root.join("manifest.json"),
-            "The replay requires this run's staged manifest path.",
-        )?;
-        let manifest = bounded_input::read_regular_file(
-            path,
-            1024 * 1024,
-            "Oversized linker timing manifest.",
-        )?;
-        require(
-            identity::sha256(&manifest) == context.manifest_sha256,
-            "Linker timing manifest digest differs.",
-        )?;
-        let fixture: Fixture = parse(&manifest)?;
+        let fixture: Fixture = read_manifest(path, context)?;
         require(
             fixture.schema_version == 1
                 && fixture.revision == context.revision
@@ -625,16 +643,7 @@ impl Replay {
                 && fixture.rust_lld.sha256 != fixture.bald.sha256,
             "Invalid or foreign same-input linker timing manifest.",
         )?;
-        let compatibility = bounded_input::read_regular_file(
-            &root.join("compatibility.json"),
-            1024 * 1024,
-            "Oversized compatibility receipt.",
-        )?;
-        require(
-            identity::sha256(&compatibility) == fixture.compatibility_receipt_sha256
-                && parse::<Value>(&compatibility)?.is_object(),
-            "The independently reviewed compatibility receipt differs.",
-        )?;
+        compatibility_receipt(root, &fixture.compatibility_receipt_sha256)?;
         let directory = root.join("fixture");
         external(&directory)?;
         let mut files = BTreeSet::new();
@@ -974,48 +983,134 @@ fn original(context: &Context) -> Result<Start> {
     Ok(start)
 }
 
-fn run_replay(context: &Context, manifest: &Path) -> Result<Value> {
+enum DeviceWorkload {
+    FinalLink,
+    BrokerBuild,
+}
+
+enum Measurement {
+    FinalLink(Box<Replay>),
+    BrokerBuild(Box<broker_build::Build>),
+}
+
+impl DeviceWorkload {
+    const fn kind(&self) -> &'static str {
+        match self {
+            Self::FinalLink => "same-input-linker-timing",
+            Self::BrokerBuild => broker_build::KIND,
+        }
+    }
+
+    fn prepare(
+        self,
+        manifest: &Path,
+        context: &Context,
+        start: &Start,
+        work: &Path,
+    ) -> Result<Measurement> {
+        match self {
+            Self::FinalLink => {
+                Replay::prepare(manifest, context, start.budget_seconds / 4, &|| {
+                    start.work()
+                })
+                .map(Box::new)
+                .map(Measurement::FinalLink)
+            }
+            Self::BrokerBuild => broker_build::Build::prepare(manifest, context, start, work)
+                .map(Box::new)
+                .map(Measurement::BrokerBuild),
+        }
+    }
+}
+
+impl Measurement {
+    const fn arm_timeout(&self) -> u64 {
+        match self {
+            Self::FinalLink(replay) => replay.fixture.arm_timeout_seconds,
+            Self::BrokerBuild(build) => build.arm_timeout(),
+        }
+    }
+
+    const fn setup_allowance(&self) -> u64 {
+        match self {
+            Self::FinalLink(_) => 0,
+            Self::BrokerBuild(build) => build.setup_allowance(),
+        }
+    }
+
+    fn setup(&self, start: &Start, work: &Path, record: &mut Value) -> Result<()> {
+        match self {
+            Self::FinalLink(replay) => {
+                replay.record_inputs(record);
+                Ok(())
+            }
+            Self::BrokerBuild(build) => build.setup(start, work, record),
+        }
+    }
+
+    fn sample(
+        &mut self,
+        start: &Start,
+        arm: &Path,
+        index: usize,
+        use_bald: bool,
+        record: &mut Value,
+    ) -> Result<()> {
+        match self {
+            Self::FinalLink(replay) => {
+                sample(replay, &|| start.work(), arm, use_bald, true, record)
+            }
+            Self::BrokerBuild(build) => build.sample(start, arm, index, use_bald, record),
+        }
+    }
+
+    fn verify_source(&self, start: &Start, work: &Path) -> Result<()> {
+        match self {
+            Self::FinalLink(_) => Ok(()),
+            Self::BrokerBuild(build) => build.verify_source(start, work, "final"),
+        }
+    }
+}
+
+fn run_measurement(context: &Context, manifest: &Path, workload: DeviceWorkload) -> Result<Value> {
     let start = original(context)?;
     let work = context.root.join("work");
     external(&work)?;
     bounded_input::write_new_synced(&context.root.join("replay.started"), b"started\n")?;
-    let mut record = json!({"schemaVersion":1,"kind":"same-input-linker-timing","start":start,"arms":[],"defaultQualified":false});
+    let mut record = json!({"schemaVersion":1,"kind":workload.kind(),"start":start,"arms":[],"defaultQualified":false});
     let mut created_work = false;
     let result = (|| -> Result<()> {
         let expected_power = power(&start.power_before)
             .ok_or("Original AC or Battery Saver observation is unknown.")?;
-        let replay = Replay::prepare(manifest, context, start.budget_seconds / 4, &|| {
-            start.work()
-        })?;
-        replay.record_inputs(&mut record);
-        require(
-            start.estimate_seconds
-                >= 4 * replay.fixture.arm_timeout_seconds + start.retention_seconds,
-            "The predeclared estimate omits part of the fixed arms and retention.",
-        )?;
-        require(
-            start.work()? >= Duration::from_secs(4 * replay.fixture.arm_timeout_seconds),
-            "The complete fixed ABBA work no longer fits.",
-        )?;
         fs::create_dir(&work).map_err(|error| error.to_string())?;
         created_work = true;
+        let mut measurement = workload.prepare(manifest, context, &start, &work)?;
+        let arm_timeout = measurement.arm_timeout();
+        let fixed_seconds = 4 * arm_timeout + measurement.setup_allowance();
+        require(
+            start.estimate_seconds >= fixed_seconds + start.retention_seconds,
+            "The predeclared estimate omits part of setup, the fixed arms or retention.",
+        )?;
+        require(
+            start.work()? >= Duration::from_secs(fixed_seconds),
+            "The complete fixed ABBA work no longer fits.",
+        )?;
+        measurement.setup(&start, &work, &mut record)?;
         for (index, use_bald) in ORDER.into_iter().enumerate() {
             let arms_left =
                 u64::try_from(ORDER.len() - index).map_err(|error| error.to_string())?;
             require(
-                start.work()?
-                    >= Duration::from_secs(arms_left * replay.fixture.arm_timeout_seconds),
+                start.work()? >= Duration::from_secs(arms_left * arm_timeout),
                 "The remaining fixed linker arms no longer fit.",
             )?;
             let before = host_cpu::power_snapshot();
             let mut arm = json!({"linker":if use_bald { "bald" } else { "rust-lld" },"powerBefore":before,"jobEmpty":null});
             let outcome = if power(&before) == Some(expected_power) {
-                sample(
-                    &replay,
-                    &|| start.work(),
+                measurement.sample(
+                    &start,
                     &work.join(format!("arm-{}", index + 1)),
+                    index,
                     use_bald,
-                    true,
                     &mut arm,
                 )
             } else {
@@ -1033,7 +1128,7 @@ fn run_replay(context: &Context, manifest: &Path) -> Result<Value> {
                 "AC or Battery Saver changed or became unknown during a linker arm.",
             )?;
         }
-        Ok(())
+        measurement.verify_source(&start, &work)
     })();
     let cleanup = if created_work {
         crate::fs_guard::remove_dir_all_with_retry(&work).map_err(|error| error.to_string())
@@ -1147,9 +1242,10 @@ fn finalize(context: &Context) -> Result<Value> {
     let replay: Value = crate::strict_json::decode(&bytes)
         .map_err(|error| crate::cli::bounded_json_error(&error))?;
     require(
-        replay["kind"] == "same-input-linker-timing"
-            && replay["start"]
-                == serde_json::to_value(&start).map_err(|error| error.to_string())?,
+        matches!(
+            replay["kind"].as_str(),
+            Some("same-input-linker-timing" | broker_build::KIND)
+        ) && replay["start"] == serde_json::to_value(&start).map_err(|error| error.to_string())?,
         "The completed linker replay receipt is foreign.",
     )?;
     let after = if start.remaining(0).is_ok() {
@@ -1260,7 +1356,12 @@ pub(super) fn run(value: Value) -> Result<Value> {
             reason,
             job_started_tick,
         ),
-        Request::Replay { manifest } => run_replay(&context(false)?, &manifest),
+        Request::Replay { manifest } => {
+            run_measurement(&context(false)?, &manifest, DeviceWorkload::FinalLink)
+        }
+        Request::MeasureBuild { manifest } => {
+            run_measurement(&context(false)?, &manifest, DeviceWorkload::BrokerBuild)
+        }
         Request::Preflight { manifest } => preflight(&context(true)?, &manifest),
         Request::Finalize {} => finalize(&context(false)?),
     }

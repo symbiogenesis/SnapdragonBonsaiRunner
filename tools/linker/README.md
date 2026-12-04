@@ -180,6 +180,55 @@ replace the same-input replay. Cargo `--timings` reports unit durations and
 does not isolate this phase. [Pinned rustc linker timer](https://github.com/rust-lang/rust/blob/6181cc4f077f1a16ce605e297173b01c6ddff553/compiler/rustc_codegen_ssa/src/back/link.rs#L1203-L1224)
 · [Pinned timing output](https://github.com/rust-lang/rust/blob/6181cc4f077f1a16ce605e297173b01c6ddff553/compiler/rustc_data_structures/src/profiling.rs#L784-L831)
 
+### Time the real broker rebuild and link phase together
+
+Use `linker-timing` with `{"operation":"measure-build","manifest":"<ABSOLUTE MANIFEST PATH>"}`
+to compare the pinned compiler's actual ARM64 MSVC link in both build lanes.
+The target enables linker default libraries, which carry part of the C runtime
+closure. The explicit `/NODEFAULTLIB` replay subset above therefore requires
+independent reconstruction and parity review before it can represent this
+link. The build measurement keeps the original archive selection behavior and
+requires separate compatibility acceptance. [Rust MSVC target policy](https://doc.rust-lang.org/nightly/nightly-rustc/src/rustc_target/spec/base/windows_msvc.rs.html)
+
+Set `kind` to `runner-broker-build-timing` and `schemaVersion` to `1` in the
+staged `manifest.json`. Bind the exact clean checkout with `revision`,
+`repositoryRoot`, `cargoLockSha256` and `cargoConfigSha256`. Use the public
+`release` profile with Runner's normal target flags. Set `cargoHome` to the
+offline cache. If it has a global Cargo config, bind its digest with
+`cargoHomeConfigSha256`. The helper accepts unrelated dev/test profile settings
+and the known directory, job and freshness settings it controls for the
+Release lanes. Set `targetDirectory` to the absolute private target base.
+The two lanes are `rust-lld` and
+`bald/bald-v2-<24 hexadecimal digits of the Bald SHA-256>` under that base.
+Set `librarySearchPaths` to the ordered, reviewed ARM64 MSVC and Windows SDK
+library search paths. Bind `cargo`, `rustc`, `rustLld` and `bald` as objects with
+absolute `path`, `bytes` and lowercase `sha256`. The first three come from the
+same pinned native compiler installation. If Git is absent from the runner's
+PATH, bind its installed executable with an optional `git` identity using the
+same fields. Bind the privately staged and
+independently reviewed compatibility receipt with `compatibilityReceiptSha256`.
+
+Set `armTimeoutSeconds` for each measured arm. When the two target lanes need
+preparation, set `prewarmTimeoutSeconds` to the cap for each of two Release
+broker builds. Intake, both optional prewarms, all four timed rebuilds,
+correctness checks, cleanup and retention share the original owner allowance.
+Choose the smallest justified total allowance. The prewarms prepare both
+private lanes and have separate power snapshots. Only the measured ABBA arms
+contribute to the paired performance result.
+
+The selected broker binary is rebuilt with identical final-unit metadata
+within each pair and the same checked-in source throughout. Cargo JSON must
+show that other compiled units were fresh. Every successful sample includes
+the pinned rustc `run_linker` duration and the complete supervised Cargo wall
+time. The PE checks compare the actual measured outputs, including native
+imports, resource and unwind facts, and available PDB metadata. The two
+compiler invocations produce their own object bytes. The run retains the
+already private dependency caches and writes the selected result to
+`receipt.json`, followed by the existing `finalize.json` power and budget
+receipt. Compare both opposite-order pairs against the predeclared noise
+limit. X2 may qualify both defaults after compatibility acceptance and review
+of X1 applicability, with X1 performance recorded as unmeasured.
+
 ## Admit and interpret owner CI evidence
 
 Before a device job, use hosted pilot observations to estimate its fixed work

@@ -1,0 +1,710 @@
+//! Actual pinned Rust final-link and Cargo time in a warm broker rebuild.
+
+use super::{
+    Context, FileIdentity, IMAGE, PDB, Result, Start, bounded_input, check_machine,
+    compatibility_receipt, external, host_cpu, identity, json, linked_output, ordinary_file,
+    path_text, power, read_manifest, require, startup_process, verify,
+};
+use bonsai_artifacts::VerifiedFile;
+use serde::Deserialize;
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use crate::{source_build, trial_linker::TrialLinker};
+
+pub(super) const KIND: &str = "runner-broker-build-timing";
+const TARGET: &str = "aarch64-pc-windows-msvc";
+const PACKAGE: &str = "bonsai-broker";
+const PINNED_RUSTC: &str = "6181cc4f077f1a16ce605e297173b01c6ddff553";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Manifest {
+    schema_version: u64,
+    kind: String,
+    revision: String,
+    compatibility_receipt_sha256: String,
+    repository_root: PathBuf,
+    cargo_home: PathBuf,
+    target_directory: PathBuf,
+    cargo: FileIdentity,
+    rustc: FileIdentity,
+    rust_lld: FileIdentity,
+    bald: FileIdentity,
+    git: Option<FileIdentity>,
+    cargo_lock_sha256: String,
+    cargo_config_sha256: String,
+    cargo_home_config_sha256: Option<String>,
+    library_search_paths: Vec<PathBuf>,
+    arm_timeout_seconds: u64,
+    prewarm_timeout_seconds: Option<u64>,
+}
+
+pub(super) struct Build {
+    manifest: Manifest,
+    linker: TrialLinker,
+    _guards: Vec<VerifiedFile>,
+    git: PathBuf,
+    removed: Vec<String>,
+    library_paths: String,
+    search_path: String,
+    latest: [Option<Value>; 2],
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    let left = left.to_string_lossy().replace('/', "\\");
+    left.eq_ignore_ascii_case(&right.to_string_lossy().replace('/', "\\"))
+}
+
+fn library_paths(paths: &[PathBuf]) -> Result<String> {
+    require(
+        (1..=24).contains(&paths.len()),
+        "The reviewed MSVC and Windows SDK library search order is required.",
+    )?;
+    let mut ordered = Vec::new();
+    for path in paths {
+        external(path)?;
+        let path_str = path_text(path)?;
+        require(
+            path.is_dir() && !path_str.contains(';'),
+            "A reviewed Windows library search path is invalid.",
+        )?;
+        ordered.push(path_str);
+    }
+    Ok(ordered.join(";"))
+}
+
+fn removed_env() -> Vec<String> {
+    std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .filter(|name| {
+            let upper = name.to_ascii_uppercase();
+            upper.starts_with("ACTIONS_")
+                || upper.starts_with("BALD_")
+                || upper.starts_with("CARGO_")
+                || upper.starts_with("GIT_")
+                || upper.starts_with("RUSTC")
+                || upper.starts_with("RUSTDOC")
+                || matches!(
+                    upper.as_str(),
+                    "BONSAI_TRIAL_BALD_PE_PATH"
+                        | "BONSAI_TRIAL_BALD_PE_SHA256"
+                        | "RUSTFLAGS"
+                        | "RUSTUP_TOOLCHAIN"
+                        | "RUSTUP_HOME"
+                        | "LINK"
+                        | "_LINK_"
+                        | "LIB"
+                        | "LIBPATH"
+                        | "LLD_REPRODUCE"
+                        | "GITHUB_TOKEN"
+                        | "GH_TOKEN"
+                        | "CC"
+                        | "CXX"
+                        | "CL"
+                        | "_CL_"
+                )
+        })
+        .collect()
+}
+
+fn run_file_hash(path: &Path, expected: &str, start: &Start) -> Result<()> {
+    let mut file = bounded_input::open_plain_regular_file(path)?;
+    let bytes = file.metadata().map_err(|error| error.to_string())?.len();
+    require(
+        (1..=4 * 1024 * 1024).contains(&bytes),
+        "A reviewed Cargo configuration exceeds its extent.",
+    )?;
+    identity::hash_reader_checked(&mut file, Some(bytes), Some(expected), &mut || {
+        start.work().map(|_| ())
+    })?;
+    Ok(())
+}
+
+fn check_cargo_home(manifest: &Manifest, start: &Start) -> Result<()> {
+    let mut existing = [
+        manifest.cargo_home.join("config"),
+        manifest.cargo_home.join("config.toml"),
+    ]
+    .into_iter()
+    .filter(|path| fs::symlink_metadata(path).is_ok());
+    let first = existing.next();
+    require(
+        existing.next().is_none(),
+        "Cargo home has ambiguous configuration files.",
+    )?;
+    match (first, manifest.cargo_home_config_sha256.as_deref()) {
+        (None, None) => Ok(()),
+        (Some(path), Some(digest)) => {
+            run_file_hash(&path, digest, start)?;
+            let bytes = bounded_input::read_regular_file(
+                &path,
+                1024 * 1024,
+                "Oversized Cargo home configuration.",
+            )?;
+            let config: toml::Table =
+                toml::from_str(std::str::from_utf8(&bytes).map_err(|error| error.to_string())?)
+                    .map_err(|error| error.to_string())?;
+            require(
+                config.iter().all(|(section, value)| {
+                    value.as_table().is_some_and(|table| {
+                        table.keys().all(|key| match section.as_str() {
+                            "build" => matches!(key.as_str(), "build-dir" | "target-dir" | "jobs"),
+                            "unstable" => matches!(
+                                key.as_str(),
+                                "checksum-freshness"
+                                    | "fine-grain-locking"
+                                    | "profile-rustflags"
+                                    | "gc"
+                            ),
+                            "profile" => matches!(key.as_str(), "dev" | "test"),
+                            _ => false,
+                        })
+                    })
+                }),
+                "The reviewed Cargo home configuration overrides another part of the Release build.",
+            )
+        }
+        _ => Err("The existing Cargo home configuration needs its reviewed SHA-256.".into()),
+    }
+}
+
+impl Build {
+    pub(super) fn prepare(
+        path: &Path,
+        context: &Context,
+        start: &Start,
+        work: &Path,
+    ) -> Result<Self> {
+        start.work()?;
+        let manifest: Manifest = read_manifest(path, context)?;
+        require(
+            manifest.schema_version == 1
+                && manifest.kind == KIND
+                && manifest.revision == context.revision
+                && (1..=start.budget_seconds / 4).contains(&manifest.arm_timeout_seconds)
+                && manifest
+                    .prewarm_timeout_seconds
+                    .is_none_or(|seconds| (1..=start.budget_seconds / 2).contains(&seconds))
+                && manifest.bald.sha256 != manifest.rust_lld.sha256,
+            "Invalid or foreign broker build timing manifest.",
+        )?;
+        compatibility_receipt(&context.root, &manifest.compatibility_receipt_sha256)?;
+        bounded_input::validate_plain_absolute(&manifest.repository_root)?;
+        for path in [&manifest.cargo_home, &manifest.target_directory] {
+            external(path)?;
+        }
+        require(
+            manifest.repository_root.is_dir() && manifest.cargo_home.is_dir(),
+            "The broker trial requires the reviewed checkout and a prepared offline registry cache.",
+        )?;
+        check_cargo_home(&manifest, start)?;
+        run_file_hash(
+            &manifest.repository_root.join("Cargo.lock"),
+            &manifest.cargo_lock_sha256,
+            start,
+        )?;
+        run_file_hash(
+            &manifest.repository_root.join(source_build::CARGO_CONFIG),
+            &manifest.cargo_config_sha256,
+            start,
+        )?;
+        let compiler_bin = manifest
+            .rustc
+            .path
+            .parent()
+            .ok_or("Missing reviewed Rust compiler directory.")?;
+        let expected_lld = compiler_bin
+            .parent()
+            .ok_or("Missing reviewed Rust toolchain root.")?
+            .join("lib/rustlib")
+            .join(TARGET)
+            .join("bin/rust-lld.exe");
+        require(
+            manifest
+                .rustc
+                .path
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("rustc.exe"))
+                && same_path(&manifest.cargo.path, &compiler_bin.join("cargo.exe"))
+                && same_path(&manifest.rust_lld.path, &expected_lld),
+            "Cargo and rust-lld must belong to the reviewed compiler installation.",
+        )?;
+
+        let mut guards = Vec::new();
+        for spec in [&manifest.cargo, &manifest.rustc, &manifest.rust_lld] {
+            let guard = verify(spec, &spec.path, &|| start.work())?;
+            check_machine(&guard, spec.bytes)?;
+            guards.push(guard);
+        }
+        let git = if let Some(spec) = &manifest.git {
+            require(
+                spec.path
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("git.exe")),
+                "The reviewed source verifier must be installed Git.",
+            )?;
+            guards.push(verify(spec, &spec.path, &|| start.work())?);
+            spec.path.clone()
+        } else {
+            startup_process::resolve("git.exe".as_ref())?
+        };
+        require(
+            ordinary_file(&manifest.bald.path)? == manifest.bald.bytes
+                && identity::is_lower_hex(&manifest.bald.sha256, 64),
+            "Bald executable identity differs.",
+        )?;
+        let linker = TrialLinker::verify(
+            manifest.bald.path.clone().into_os_string(),
+            manifest.bald.sha256.clone().into(),
+        )?;
+        let library_paths = library_paths(&manifest.library_search_paths)?;
+        let mut search = vec![
+            expected_lld
+                .parent()
+                .ok_or("Missing rust-lld directory.")?
+                .to_owned(),
+            compiler_bin.to_owned(),
+        ];
+        search.extend(std::env::split_paths(
+            &std::env::var_os("PATH").ok_or("Missing Windows tool path.")?,
+        ));
+        let search_path = std::env::join_paths(search)
+            .map_err(|error| error.to_string())?
+            .into_string()
+            .map_err(|_| "The native tool path must be Unicode.")?;
+        let build = Self {
+            manifest,
+            linker,
+            _guards: guards,
+            git,
+            removed: removed_env(),
+            library_paths,
+            search_path,
+            latest: [None, None],
+        };
+        build.verify_source(start, work, "initial")?;
+        let output = startup_process::run_strict_with_removed(
+            build.manifest.rustc.path.as_os_str(),
+            &["--version".into(), "--verbose".into()],
+            work,
+            &BTreeMap::new(),
+            &build.removed,
+            start.work()?.min(Duration::from_secs(15)),
+            &work.join("compiler-identity.log"),
+        )?;
+        require(
+            output.code == 0
+                && output
+                    .stdout
+                    .lines()
+                    .any(|line| line.strip_prefix("commit-hash: ") == Some(PINNED_RUSTC))
+                && output
+                    .stdout
+                    .lines()
+                    .any(|line| line.strip_prefix("host: ") == Some(TARGET)),
+            "The verified compiler does not implement the pinned native run_linker timing contract.",
+        )?;
+        Ok(build)
+    }
+
+    pub(super) const fn arm_timeout(&self) -> u64 {
+        self.manifest.arm_timeout_seconds
+    }
+
+    pub(super) const fn setup_allowance(&self) -> u64 {
+        match self.manifest.prewarm_timeout_seconds {
+            Some(seconds) => 2 * seconds,
+            None => 0,
+        }
+    }
+
+    pub(super) fn verify_source(&self, start: &Start, work: &Path, stage: &str) -> Result<()> {
+        for (index, (arguments, expected)) in [
+            (&["rev-parse", "--show-prefix"][..], Some("")),
+            (
+                &["rev-parse", "HEAD"][..],
+                Some(self.manifest.revision.as_str()),
+            ),
+            (
+                &[
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=all",
+                    "--ignore-submodules=none",
+                ][..],
+                Some(""),
+            ),
+            (&["ls-files", "-v", "-z"][..], None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut args = vec![
+                "--no-optional-locks".into(),
+                "-C".into(),
+                self.manifest.repository_root.as_os_str().to_owned(),
+            ];
+            args.extend(arguments.iter().map(OsString::from));
+            let output = startup_process::run_strict_with_removed(
+                self.git.as_os_str(),
+                &args,
+                work,
+                &BTreeMap::new(),
+                &self.removed,
+                start.work()?.min(Duration::from_secs(15)),
+                &work.join(format!("source-{stage}-{index}.log")),
+            )?;
+            require(
+                output.code == 0
+                    && expected.map_or_else(
+                        || {
+                            output
+                                .stdout
+                                .split_terminator('\0')
+                                .all(|entry| entry.starts_with("H "))
+                        },
+                        |expected| output.stdout.trim() == expected,
+                    ),
+                "The broker timing checkout differs from the clean reviewed revision.",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn target(&self, use_bald: bool) -> PathBuf {
+        if use_bald {
+            self.linker
+                .target_directory(&self.manifest.target_directory.join("bald"))
+        } else {
+            self.manifest.target_directory.join("rust-lld")
+        }
+    }
+
+    fn environment(
+        &self,
+        target: &Path,
+        work: &Path,
+        use_bald: bool,
+    ) -> Result<BTreeMap<String, String>> {
+        let mut environment = source_build::portable_build_environment_with_linker(
+            &self
+                .manifest
+                .repository_root
+                .join(source_build::CARGO_CONFIG),
+            |_| None,
+            use_bald.then_some(&self.linker),
+            target,
+        )?;
+        environment.extend([
+            ("RUSTC".into(), path_text(&self.manifest.rustc.path)?),
+            ("CARGO_HOME".into(), path_text(&self.manifest.cargo_home)?),
+            ("CARGO_BUILD_BUILD_DIR".into(), path_text(target)?),
+            (
+                "CARGO_BUILD_JOBS".into(),
+                std::thread::available_parallelism()
+                    .map_or(4, |count| count.get().clamp(4, 12))
+                    .to_string(),
+            ),
+            ("CARGO_INCREMENTAL".into(), "0".into()),
+            ("CARGO_CACHE_AUTO_CLEAN_FREQUENCY".into(), "never".into()),
+            ("PATH".into(), self.search_path.clone()),
+            ("LIB".into(), self.library_paths.clone()),
+            ("TMP".into(), path_text(work)?),
+            ("TEMP".into(), path_text(work)?),
+        ]);
+        Ok(environment)
+    }
+
+    fn cargo_args(&self, target: &Path, metadata: Option<&str>) -> Vec<OsString> {
+        let subcommand = if metadata.is_some() { "rustc" } else { "build" };
+        let mut args = vec![
+            subcommand.into(),
+            "--frozen".into(),
+            "--release".into(),
+            "--target".into(),
+            TARGET.into(),
+            "--package".into(),
+            PACKAGE.into(),
+            "--bin".into(),
+            PACKAGE.into(),
+            "--config".into(),
+            self.manifest
+                .repository_root
+                .join(source_build::CARGO_CONFIG)
+                .into_os_string(),
+            "--manifest-path".into(),
+            self.manifest
+                .repository_root
+                .join("Cargo.toml")
+                .into_os_string(),
+            "--target-dir".into(),
+            target.as_os_str().to_owned(),
+        ];
+        if let Some(metadata) = metadata {
+            args.extend([
+                "--message-format=json".into(),
+                "--".into(),
+                "-C".into(),
+                format!("metadata={metadata}").into(),
+                "-Z".into(),
+                "time-passes".into(),
+                "-Z".into(),
+                "time-passes-format=json".into(),
+            ]);
+        }
+        args
+    }
+
+    fn cargo(
+        &self,
+        start: &Start,
+        work: &Path,
+        use_bald: bool,
+        metadata: Option<&str>,
+        timeout: u64,
+    ) -> Result<startup_process::ProcessOutput> {
+        fs::create_dir(work).map_err(|error| error.to_string())?;
+        let target = self.target(use_bald);
+        external(&target)?;
+        let environment = self.environment(&target, work, use_bald)?;
+        let output = startup_process::run_strict_with_removed(
+            self.manifest.cargo.path.as_os_str(),
+            &self.cargo_args(&target, metadata),
+            work,
+            &environment,
+            &self.removed,
+            start.work()?.min(Duration::from_secs(timeout)),
+            &work.join("cargo.log"),
+        )?;
+        require(
+            output.code == 0,
+            &format!(
+                "The supervised broker build failed: {}",
+                output.failure_summary()
+            ),
+        )?;
+        Ok(output)
+    }
+
+    pub(super) fn setup(&self, start: &Start, work: &Path, record: &mut Value) -> Result<()> {
+        record["compatibilityReceiptSha256"] = json!(self.manifest.compatibility_receipt_sha256);
+        record["cargoLockSha256"] = json!(self.manifest.cargo_lock_sha256);
+        record["cargoConfigSha256"] = json!(self.manifest.cargo_config_sha256);
+        record["cargoHomeConfigSha256"] = json!(self.manifest.cargo_home_config_sha256);
+        record["cargoSha256"] = json!(self.manifest.cargo.sha256);
+        record["rustcSha256"] = json!(self.manifest.rustc.sha256);
+        record["rustLldSha256"] = json!(self.manifest.rust_lld.sha256);
+        record["baldSha256"] = json!(self.manifest.bald.sha256);
+        record["rustcRevision"] = json!(PINNED_RUSTC);
+        record["verifiedGitSha256"] = json!(self.manifest.git.as_ref().map(|spec| &spec.sha256));
+        record["sameObjectBytesEstablished"] = json!(false);
+        record["prewarms"] = json!([]);
+        record["seedCachesRetained"] = json!(true);
+        if let Some(cap) = self.manifest.prewarm_timeout_seconds {
+            let baseline = power(&start.power_before).ok_or("Unknown device power at setup.")?;
+            for (index, (use_bald, name)) in [(false, "rust-lld"), (true, "bald")]
+                .into_iter()
+                .enumerate()
+            {
+                let setup_left = if index == 0 { 2 * cap } else { cap };
+                require(
+                    start.work()? >= Duration::from_secs(setup_left + 4 * self.arm_timeout()),
+                    "The fixed prewarms and measured broker arms no longer fit.",
+                )?;
+                let before = host_cpu::power_snapshot();
+                let outcome = if power(&before) == Some(baseline) {
+                    self.cargo(
+                        start,
+                        &work.join(format!("prewarm-{name}")),
+                        use_bald,
+                        None,
+                        cap,
+                    )
+                    .map(|_| ())
+                } else {
+                    Err("Power changed before a fixed broker prewarm.".into())
+                };
+                let after = host_cpu::power_snapshot();
+                record["prewarms"].as_array_mut().ok_or("Missing warm-up inventory.")?.push(json!({
+                    "linker":name,"powerBefore":before,"powerAfter":after,"succeeded":outcome.is_ok(),
+                }));
+                outcome?;
+                require(
+                    power(&after) == Some(baseline),
+                    "Power changed during a fixed broker prewarm.",
+                )?;
+            }
+        }
+        for use_bald in [false, true] {
+            let target = self.target(use_bald);
+            external(&target)?;
+            let release = target.join(TARGET).join("release");
+            require(
+                release.join(".fingerprint").is_dir() && release.join("deps").is_dir(),
+                "Both private broker dependency caches must be prepared before measuring.",
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn sample(
+        &mut self,
+        start: &Start,
+        work: &Path,
+        index: usize,
+        use_bald: bool,
+        record: &mut Value,
+    ) -> Result<()> {
+        // Pair-specific, target-only metadata forces the last unit through rustc;
+        // both arms of each paired comparison receive the same value.
+        let metadata = format!("bonsai_linker_{}_{}", start.run_id, index / 2 + 1);
+        let output = self.cargo(start, work, use_bald, Some(&metadata), self.arm_timeout())?;
+        record["jobEmpty"] = json!(true);
+        record["exitCode"] = json!(output.code);
+        record["elapsedNanoseconds"] = json!(
+            u64::try_from(output.elapsed_through_owned_exit.as_nanos())
+                .map_err(|_| "Invalid broker build duration.")?
+        );
+        let phase = linker_seconds(&output.stderr)?;
+        require(
+            phase <= output.elapsed_through_owned_exit.as_secs_f64(),
+            "Reported linker time exceeds its complete Cargo arm.",
+        )?;
+        record["rustcRunLinkerSeconds"] = json!(phase);
+        record["rustcMetadataPair"] = json!(metadata);
+
+        let expected_image = self
+            .target(use_bald)
+            .join(TARGET)
+            .join("release")
+            .join(IMAGE);
+        artifact(&output.stdout, &expected_image)?;
+        let (bytes, sha256) = linked_output(&expected_image, false, &|| start.work())?;
+        let mut linked = json!({"image":{"path":expected_image,"bytes":bytes,"sha256":sha256}});
+        let pdb = expected_image.with_file_name(PDB);
+        if pdb.exists() {
+            let (bytes, sha256) = linked_output(&pdb, true, &|| start.work())?;
+            linked["pdb"] = json!({"path":pdb,"bytes":bytes,"sha256":sha256});
+        }
+        record["output"] = linked.clone();
+        let lane = usize::from(use_bald);
+        self.latest[lane] = Some(linked);
+        if let [Some(baseline), Some(candidate)] = &self.latest {
+            let parity = crate::pe_closure::run(
+                json!({"operation":"compare-linker-outputs", "baseline":baseline, "candidate":candidate}),
+            )?;
+            let passed = parity["passed"] == true;
+            record["outputParity"] = parity;
+            require(
+                passed,
+                "Measured broker outputs differ in native PE/PDB compatibility.",
+            )?;
+        }
+        start.work()?;
+        Ok(())
+    }
+}
+
+fn linker_seconds(stderr: &str) -> Result<f64> {
+    let mut selected = None;
+    for line in stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("time: "))
+    {
+        let event: Value = super::parse(line.as_bytes())?;
+        if event["pass"] == "run_linker" {
+            let time = event["time"]
+                .as_f64()
+                .filter(|time| time.is_finite() && *time > 0.0)
+                .ok_or("The broker link phase has an invalid duration.")?;
+            require(
+                selected.replace(time).is_none(),
+                "The selected rustc unit produced multiple linker timing events.",
+            )?;
+        }
+    }
+    selected.ok_or_else(|| {
+        "The selected rustc unit did not execute one timed linker invocation.".into()
+    })
+}
+
+fn artifact(stdout: &str, expected: &Path) -> Result<()> {
+    let mut binary = false;
+    let mut complete = false;
+    for line in stdout.lines().filter(|line| !line.is_empty()) {
+        let event: Value = serde_json::from_str(line).map_err(|error| error.to_string())?;
+        match event["reason"].as_str() {
+            Some("compiler-artifact") => {
+                let selected =
+                    event["target"]["name"] == PACKAGE && event["target"]["kind"] == json!(["bin"]);
+                if selected {
+                    require(
+                        !binary
+                            && event["fresh"] == false
+                            && event["executable"]
+                                .as_str()
+                                .is_some_and(|path| same_path(Path::new(path), expected)),
+                        "The selected broker did not produce one fresh release binary.",
+                    )?;
+                    binary = true;
+                } else {
+                    require(
+                        event["fresh"] == true,
+                        "A measured broker arm rebuilt an unplanned dependency or build tool.",
+                    )?;
+                }
+            }
+            Some("build-finished") => {
+                require(
+                    !complete && event["success"] == true,
+                    "The Cargo measurement completion event differs.",
+                )?;
+                complete = true;
+            }
+            _ => {}
+        }
+    }
+    require(
+        binary && complete,
+        "Missing completed broker rebuild evidence.",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broker_linker_timing_requires_exactly_one_positive_pinned_event() -> Result<()> {
+        let event = r#"time: {"pass":"run_linker","time":0.125,"rss_start":null,"rss_end":123}"#;
+        assert!((linker_seconds(event)? - 0.125).abs() < f64::EPSILON);
+        assert!(linker_seconds(&format!("{event}\n{event}")).is_err());
+        assert!(linker_seconds(&event.replace("0.125", "0")).is_err());
+        assert!(linker_seconds(&event.replace("run_linker", "link_binary")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn broker_linker_timing_rejects_fresh_binary_or_cold_dependency() -> Result<()> {
+        let expected = Path::new("C:/target/bonsai-broker.exe");
+        let bin = json!({"reason":"compiler-artifact","target":{"name":PACKAGE,"kind":["bin"]},
+            "fresh":false,"executable":"C:\\target\\bonsai-broker.exe"});
+        let dependency = json!({"reason":"compiler-artifact","target":{"name":"serde","kind":["lib"]},"fresh":true});
+        let done = json!({"reason":"build-finished","success":true});
+        artifact(&format!("{dependency}\n{bin}\n{done}"), expected)?;
+        let mut cold = dependency;
+        cold["fresh"] = json!(false);
+        assert!(artifact(&format!("{cold}\n{bin}\n{done}"), expected).is_err());
+        let mut cached = bin;
+        cached["fresh"] = json!(true);
+        assert!(artifact(&format!("{cached}\n{done}"), expected).is_err());
+        Ok(())
+    }
+}
