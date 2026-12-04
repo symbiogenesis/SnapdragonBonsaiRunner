@@ -545,11 +545,11 @@ impl Build {
         for use_bald in [false, true] {
             let target = self.target(use_bald);
             external(&target)?;
-            let release = target.join(TARGET).join("release");
-            require(
-                release.join(".fingerprint").is_dir() && release.join("deps").is_dir(),
-                "Both private broker dependency caches must be prepared before measuring.",
-            )?;
+            ordinary_file(&target.join(TARGET).join("release").join(IMAGE)).map_err(|error| {
+                format!(
+                    "Both private broker lanes need a seed Release output before measuring: {error}"
+                )
+            })?;
         }
         Ok(())
     }
