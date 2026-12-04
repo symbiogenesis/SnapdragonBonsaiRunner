@@ -1,7 +1,8 @@
 //! Shared drop guards and Windows sharing/access retry helpers for local filesystem paths.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -219,33 +220,75 @@ impl Drop for TempDirGuard {
 
 /// Atomically writes `bytes` to `path` via a guarded `.partial` sibling and Windows rename retry.
 pub(crate) fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let name = path.file_name().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Output path requires a file name.",
-        )
-    })?;
-    let temporary = path.with_file_name(format!(
-        "{}.{}.partial",
-        name.to_string_lossy(),
-        crate::startup_process::unique()
-    ));
-    let mut guard = TempFileGuard::new(temporary.clone());
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)?;
-    use io::Write as _;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    rename_with_retry(&temporary, path)?;
-    guard.disarm();
-    Ok(())
+    publish_staged_bytes(
+        path,
+        bytes,
+        "partial",
+        &new_file_options(),
+        rename_with_retry,
+    )
 }
 
 /// Atomically creates a new file at `path` via a guarded `.partial` sibling and hard-link publication.
 pub(crate) fn write_new_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    publish_staged_bytes(
+        path,
+        bytes,
+        "partial",
+        &new_file_options(),
+        |temporary, path| {
+            fs::hard_link(temporary, path)?;
+            remove_file_with_retry(temporary)
+        },
+    )
+}
+
+/// Atomically replaces `path` from a `.tmp` sibling opened exclusively on Windows.
+pub(crate) fn write_atomic_tmp(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    publish_staged_bytes(
+        path,
+        bytes,
+        "tmp",
+        &unshared_new_file_options(),
+        rename_with_retry,
+    )
+}
+
+/// Writes and syncs a newly created file, denying sharing while it is open on Windows.
+pub(crate) fn write_new_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    sync_bytes(unshared_new_file_options().open(path)?, bytes)
+}
+
+fn new_file_options() -> fs::OpenOptions {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    options
+}
+
+fn unshared_new_file_options() -> fs::OpenOptions {
+    let options = new_file_options();
+    #[cfg(windows)]
+    let options = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let mut options = options;
+        options.share_mode(0).custom_flags(0x0020_0000);
+        options
+    };
+    options
+}
+
+fn sync_bytes(mut file: fs::File, bytes: &[u8]) -> io::Result<()> {
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+fn publish_staged_bytes(
+    path: &Path,
+    bytes: &[u8],
+    suffix: &str,
+    options: &fs::OpenOptions,
+    publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let name = path.file_name().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -253,21 +296,14 @@ pub(crate) fn write_new_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()
         )
     })?;
     let temporary = path.with_file_name(format!(
-        "{}.{}.partial",
+        "{}.{}.{suffix}",
         name.to_string_lossy(),
         crate::startup_process::unique()
     ));
+    let file = options.open(&temporary)?;
     let mut guard = TempFileGuard::new(temporary.clone());
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)?;
-    use io::Write as _;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::hard_link(&temporary, path)?;
-    remove_file_with_retry(&temporary)?;
+    sync_bytes(file, bytes)?;
+    publish(&temporary, path)?;
     guard.disarm();
     Ok(())
 }
