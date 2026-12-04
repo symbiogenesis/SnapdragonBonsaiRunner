@@ -155,6 +155,9 @@ checkers, fixtures and receipts under the
   `memchr` transport scans.
   Include the broker's single-poll forwarding of ready SSE prefixes, covering
   partial writes, immediate coalescing, exact byte caps and terminal framing.
+  Exercise the broker's borrowed TCP halves through loopback disconnect and
+  reset. Cover complete and fragmented SSE lines through native chat, including
+  mixed line endings, multiline data, UTF-8 rejection and terminal framing.
   Cover shared speech LoRA authoring and loader validation, ASR checkpoint and
   constructor geometry, full-length 48 kHz WAV fallback, Markdown and SVG worker
   framing, DaisyRose memory estimates, locked sequential reads and synchronized
@@ -642,6 +645,10 @@ checkers, fixtures and receipts under the
   immutable logits and BPE/special parsing under the
   [engine contract](docs/native-rust-engine.md) and
   [Hexagon execution contract](docs/hexagon.md).
+  Verify borrowed Swift prompt rendering preserves exact rendered bytes and
+  token IDs, role rewrites, variable overrides and input bounds. Verify request
+  sampler setup preserves seeded tokens and rollback after cancelled delivery
+  with one fewer snapshot. Attribute any complete-request benefit separately.
 - [ ] Qualify tiled CPU prefill (8/16/32/64 tokens), spin-then-park workers,
   grouped packed-KV attention, `--cpu-prefill-gdn wy-f32` and mixed placement
   with resident Hexagon decode. Bind the runtime, packing, cache, worker policy
