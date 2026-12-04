@@ -180,6 +180,8 @@ mod symbol_imports;
 
 pub(crate) mod symbol_exports;
 
+mod linker_outputs;
+
 fn api_text(data: &[u8], offset: usize, length: usize) -> Result<String> {
     if !length.is_multiple_of(2) {
         return Err("Invalid API-set name extent".into());
@@ -509,10 +511,11 @@ fn self_check() -> Result<Value> {
 /// Rejects malformed requests, redirected inputs, unsupported images, extent or
 /// inventory bounds, unresolved dependencies and mandatory GUI imports.
 pub fn run(request: Value) -> Result<Value> {
-    if request.get("operation").and_then(Value::as_str) == Some("self-check") {
-        return self_check();
+    match request.get("operation").and_then(Value::as_str) {
+        Some("self-check") => self_check(),
+        Some("compare-linker-outputs") => linker_outputs::run(request),
+        _ => audit(serde_json::from_value(request).map_err(|error| error.to_string())?),
     }
-    audit(serde_json::from_value(request).map_err(|error| error.to_string())?)
 }
 
 #[cfg(test)]
