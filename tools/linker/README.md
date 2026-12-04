@@ -63,7 +63,7 @@ capture subset and cannot execute this Rust response file or cover its PDB work.
 
 ### Stage the reviewed replay
 
-The `bonsai-tools linker-timing --stdin-json` maintenance entry point requires
+The `bonsai-tools linker-timing --request -` maintenance entry point requires
 the reviewed native Windows ARM64 CI context for its execution operations.
 Device replay accepts only the original CI attempt. Bind the
 current native supervisor and normalized manifest with `BONSAI_LINKER_TIMING_TOOL_SHA256` and

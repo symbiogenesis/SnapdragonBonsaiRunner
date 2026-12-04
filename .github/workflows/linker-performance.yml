@@ -152,7 +152,7 @@ jobs:
             throw 'Bald timing supervisor SHA-256 differs from the reviewed input.'
           }
           function Invoke-LinkerTiming($Request) {
-            $Request | ConvertTo-Json -Depth 4 -Compress | & $tool.FullName linker-timing --stdin-json
+            $Request | ConvertTo-Json -Depth 4 -Compress | & $tool.FullName linker-timing --request -
           }
           Assert-WorkTime
           $start = Invoke-LinkerTiming @{
