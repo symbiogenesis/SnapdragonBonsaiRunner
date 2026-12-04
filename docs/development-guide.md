@@ -791,9 +791,11 @@ DaisyRose. An explicit variant, adapter choice and placement survive Retry.
 For image and video-keyframe context, setup prepares and verifies the
 [Bonsai 2.5 projector](../config/bonsai-2-5-27b.lock.json). Verified copies
 use the existing projector cache path. The memory planner reserves `768 MiB`
-with a default of `1,024` image tokens. `--no-mmproj` (installed JSON
-`NoMmproj: true`), suffix speculation and NariQ select text-only
-launches.
+with a default of `1,024` image tokens. Prism `0.1.50` and later can use the
+projector with suffix speculation when memory admits both. On older pins,
+explicit suffix speculation selects text-only operation. `--no-mmproj`
+(installed JSON `NoMmproj: true`), NariQ and explicit Vulkan placement also
+select text-only operation.
 
 The Swift Bonsai 2 publisher path is retired. Chat reports a retirement error
 for `--publisher-engine` or installed `NativeEngine: false`.

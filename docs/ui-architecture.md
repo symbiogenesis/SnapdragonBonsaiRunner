@@ -548,9 +548,10 @@ talkers, budgets, service lifetime and external-service requirements (including
 and [Qwen](../tools/qwen-tts/README.md) READMEs define companion protocols.
 Service failure exposes setup guidance without substituting a recognizer or
 Windows voice. Image and video keyframe context uses the verified Bonsai 2.5
-projector with `Input modalities: text, image`. The `--no-mmproj` and
-`--spec-type suffix` selections disable the projector. The profile generates
-text responses.
+projector with `Input modalities: text, image`. On Prism `0.1.50` and later,
+suffix speculation can run with the projector when memory admits both.
+`--no-mmproj`, NariQ and explicit Vulkan placement select text-only operation.
+The profile generates text responses.
 
 ## Candidate native improvements
 
