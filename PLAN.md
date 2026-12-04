@@ -38,8 +38,9 @@ adoption decisions without displacing native daily-use acceptance.
 1. Prepare the exact candidate and surface the required checks and unresolved
    decisions for review before owner publication. Collect the owner-operated
    C1/L1 source verdicts and bind the pinned Prism package under R1.
-2. Use A1's prepared standalone PQ2 broker case. Automate objective assertions
-   for the actual native UI Stop/Retry flow. Qualify B25-1 recovery independently.
+2. Use A1's prepared standalone PQ2 broker case and the model-free Stop/Retry
+   control to automate objective assertions for the released native UI flow.
+   Qualify B25-1 recovery independently.
 3. Qualify D1 fresh setup and updates, the DaisyRose composition
    (DR-G2/DR-C1/DR-C2), and explicit PTQ1 (P2–P5) through their own gates.
 4. Use qualified complete-request observations to choose optimization work.
@@ -114,9 +115,10 @@ checkers, fixtures and receipts under the
   runner images. Verify the independent orchestration job must pass even when
   no Windows lane is selected. Verify the merged native-reference integration
   inventory and sealed replay cases in the Tools lane. Compare the expected job
-  and named-case matrix with authenticated results and use the native acceptance
-  guard for per-case summaries. Calculate timing comparisons from matched-image
-  records and keep timing and coverage verdicts separate.
+  and named-case matrix with authenticated results. Verify the native acceptance
+  guard binds exact case results and the runner rejects duplicate Cargo test
+  executable records. Calculate timing comparisons from matched-image records
+  and keep timing and coverage verdicts separate.
 - [ ] Qualify and activate exact-candidate admission on remote `main`. Publish
   the reviewed workflow and issuer, provision the isolated check App, and
   prove a blocked and an allowed fast-forward before requiring the App's check.
@@ -260,6 +262,11 @@ checkers, fixtures and receipts under the
   fractional expiry and a shorter inherited allowance. Qualify UI Stop/Retry
   and the [verified DaisyRose broker case](docs/validation.md#verified-daisyrose-broker-service)
   separately. Qualify the recovery options under B25-1.
+  Run the compiled Stop/Retry control and exercise the released window with
+  pending, confirmed and unconfirmed teardown, including Retry after alert
+  dismissal and preservation of history, drafts and queued prompts.
+  Verify the cleanup acknowledgment cutoff preserves the original outer-Job
+  teardown allowance.
   Reuse the prebuilt case driver and typed receipts to check required events,
   exact case identity, readiness, recovery and terminal cleanup. Use prebuilt
   helpers within the original aggregate allowance, including power and cleanup.
@@ -593,9 +600,9 @@ checkers, fixtures and receipts under the
   rejection replay, ambiguous archive input, slash-form UNC path rejection and
   scorer/restore tamper controls in owning CI. Use the original evaluator and
   authentic packet for the independent offline handoff.
-  Generate the exact retention selection from reviewed per-consumer inventories
-  and validate typed records against that selection before sealing. Route
-  unstructured output and uncertain sensitivity for review before retention.
+  Validate typed records against the native selection from each reviewed
+  consumer inventory before sealing. Route unstructured output and uncertain
+  sensitivity for review before retention.
   Verify retrieval and independent replay with the separately retained manifest
   digest. Keep required raw bytes, including review inputs and losing outcomes.
 
@@ -1410,8 +1417,8 @@ schedule calibration after native daily-use acceptance.
   outcomes and source-bound useful-answer latency/resources.
 - [ ] **U5 — Validate evaluation machinery independently of candidates.** Qualify
   the compiled paired creative scorer across the four writing prompts and the
-  timed companion. Verify prompt and answer identities, applicable checks,
-  denominators, separate model-failure and infrastructure outcomes, and
+  timed companion. Verify prompt and frozen answer digest binding, applicable
+  checks, denominators, separate model-failure and infrastructure outcomes, and
   ambiguous-record rejection against independent captures.
   For additional W2/Q1 scoring paths, use known-pass, known-fail, malformed,
   truncated, reasoning-only and infrastructure-failure controls. Report fixed

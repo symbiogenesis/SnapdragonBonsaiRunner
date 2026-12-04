@@ -5,6 +5,12 @@ work and links to the acceptance contracts.
 
 ## 2026-12-04
 
+- Bound creative review replay to separately retained hashes of exact answer bytes.
+- Added native evidence selection from reviewed consumer paths, with byte and digest pins rechecked at seal time.
+- Bound focused, shared and hosted model-free test verdicts to the selected libtest case.
+- Rejected duplicate Cargo test executable records, including records with identical paths.
+- Kept native model Retry available after alert dismissal and added widget-level Stop and teardown assertions.
+- Enforced the broker cleanup acknowledgment cutoff while preserving the original outer-Job teardown allowance.
 - Bound the release tag object across publication mutations and added controls for tag deletion and same-commit replacement.
 - Corrected the Bonsai 2.5 vision contract for suffix/projector coexistence on the pinned Prism release.
 - Enforced the native context-card budget on assembled pinned and triggered text, including blank-line separators.
