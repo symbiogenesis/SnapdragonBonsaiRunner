@@ -625,11 +625,11 @@ fn focused_test_result(check: &Check, code: u32, stdout: &str) -> Result<Option<
     check
         .test_case
         .as_ref()
-        .map(|_| {
-            super::native_acceptance_guard::test_output(
+        .map(|case| {
+            super::native_acceptance_guard::test_case_output(
                 &stdout.lines().map(String::from).collect::<Vec<_>>(),
                 i32::try_from(code).map_err(|error| error.to_string())?,
-                Some(1),
+                case,
             )
         })
         .transpose()

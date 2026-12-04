@@ -19,6 +19,7 @@ enum Request {
         output: Vec<String>,
         exit_code: i32,
         expected_passed: Option<u32>,
+        expected_case: Option<String>,
     },
 }
 
@@ -60,17 +61,46 @@ pub(super) fn test_output(
     Ok(passed)
 }
 
+pub(super) fn test_case_output(output: &[String], exit_code: i32, case: &str) -> Result<u32> {
+    let passed = test_output(output, exit_code, Some(1))?;
+    let mut results = output.iter().enumerate().filter_map(|(index, line)| {
+        let (name, outcome) = line
+            .trim_end_matches('\r')
+            .strip_prefix("test ")?
+            .split_once(" ... ")?;
+        Some((index, name, outcome))
+    });
+    let (index, name, outcome) = results.next().ok_or("Missing named test result.")?;
+    let successful = outcome == "ok"
+        || outcome
+            .strip_prefix("ok <")
+            .and_then(|elapsed| elapsed.strip_suffix('>'))
+            .is_some_and(test_elapsed);
+    require(
+        !case.is_empty()
+            && name == case
+            && successful
+            && results.next().is_none()
+            && !output[..index]
+                .iter()
+                .any(|line| line.starts_with("test result:")),
+        "Expected one successful result for the selected test before the summary.",
+    )?;
+    Ok(passed)
+}
+
+fn test_elapsed(value: &str) -> bool {
+    value
+        .strip_suffix('s')
+        .and_then(|elapsed| elapsed.parse::<f64>().ok())
+        .is_some_and(|elapsed| elapsed.is_finite() && elapsed >= 0.0)
+}
+
 fn summary_suffix(value: &str) -> bool {
     value
         .strip_prefix(" 0 measured; ")
         .and_then(|tail| tail.split_once(" filtered out; finished in "))
-        .is_some_and(|(filtered, elapsed)| {
-            filtered.parse::<u32>().is_ok()
-                && elapsed
-                    .strip_suffix('s')
-                    .and_then(|elapsed| elapsed.parse::<f64>().ok())
-                    .is_some_and(|elapsed| elapsed.is_finite() && elapsed >= 0.0)
-        })
+        .is_some_and(|(filtered, elapsed)| filtered.parse::<u32>().is_ok() && test_elapsed(elapsed))
 }
 
 pub(super) fn run(arguments: &[OsString]) -> Result<String> {
@@ -89,8 +119,17 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
         output,
         exit_code,
         expected_passed,
+        expected_case,
     } = serde_json::from_str(request).map_err(|error| error.to_string())?;
-    let passed = test_output(&output, exit_code, expected_passed)?;
+    let passed = if let Some(case) = expected_case {
+        require(
+            expected_passed.is_none_or(|count| count == 1),
+            "A named test result requires one pass.",
+        )?;
+        test_case_output(&output, exit_code, &case)?
+    } else {
+        test_output(&output, exit_code, expected_passed)?
+    };
     serde_json::to_string(&json!({"SchemaVersion": 1, "Success": true, "Passed": passed}))
         .map_err(|error| error.to_string())
 }
@@ -187,6 +226,15 @@ mod tests {
             result,
             json!({"SchemaVersion": 1, "Success": true, "Passed": 1})
         );
+
+        let mut named = request.clone();
+        named["expectedCase"] = "module::case".into();
+        let summary = named["output"][0].clone();
+        assert!(run_json(&named.to_string()).is_err());
+        named["output"] = json!(["test module::case ... ok <0.001s>\r", summary]);
+        assert!(run_json(&named.to_string()).is_ok());
+        named["expectedPassed"] = 2.into();
+        assert!(run_json(&named.to_string()).is_err());
 
         let mut extra = request;
         extra["extra"] = true.into();

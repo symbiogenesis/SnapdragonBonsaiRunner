@@ -37,6 +37,25 @@ struct Control {
     expected_passed: Option<u32>,
 }
 
+impl Control {
+    fn exact(&self) -> bool {
+        self.arguments.last().is_some_and(|arg| arg == "--exact")
+    }
+
+    fn admit_output(&self, code: u32, output: &str) -> Result<u32> {
+        use super::super::native_acceptance_guard as guard;
+
+        let lines = output.lines().map(str::to_owned).collect::<Vec<_>>();
+        let code = i32::try_from(code)
+            .map_err(|_| "Regression exit status exceeds signed command range.")?;
+        if self.exact() {
+            guard::test_case_output(&lines, code, &self.name)
+        } else {
+            guard::test_output(&lines, code, self.expected_passed)
+        }
+    }
+}
+
 fn name(value: &str, colon: bool) -> bool {
     value.len() <= 1024
         && value
@@ -285,14 +304,7 @@ fn selected(
     let mut counts = Vec::new();
     for control in controls {
         let (code, output) = execute(control)?;
-        let lines = output.lines().map(str::to_owned).collect::<Vec<_>>();
-        let code = i32::try_from(code)
-            .map_err(|_| "Regression exit status exceeds signed command range.")?;
-        let count = super::super::native_acceptance_guard::test_output(
-            &lines,
-            code,
-            control.expected_passed,
-        )?;
+        let count = control.admit_output(code, &output)?;
         counts.push(serde_json::json!({"name":control.name,"passed":count}));
     }
     serde_json::to_string(&serde_json::json!({"Passed":true,"Controls":counts}))
@@ -346,7 +358,7 @@ fn execute(request: &Request, controls: &[Control]) -> Result<String> {
             let stderr = scratch.join(format!("{index}.stderr"));
             let log = scratch.join(format!("{index}.log"));
             let mut arguments = vec![OsString::from(&control.name)];
-            if control.arguments.last().is_some_and(|arg| arg == "--exact") {
+            if control.exact() {
                 arguments.push(OsString::from("--exact"));
             }
             let spec = ToolProcessSpec {
@@ -359,12 +371,7 @@ fn execute(request: &Request, controls: &[Control]) -> Result<String> {
             };
             let result = super::execute::run_command(&spec, allowance, &log)?;
             let result = (result.0, raw_stdout(&stdout)?);
-            let lines = result.1.lines().map(str::to_owned).collect::<Vec<_>>();
-            let disposition = super::super::native_acceptance_guard::test_output(
-                &lines,
-                i32::try_from(result.0).map_err(|_| "Invalid regression exit code.")?,
-                control.expected_passed,
-            );
+            let disposition = control.admit_output(result.0, &result.1);
             if disposition.is_err() && result.0 == 0 {
                 super::execute::write_failure_logs(&mut std::io::stderr().lock(), &spec);
             }
@@ -431,7 +438,7 @@ fn execute(request: &Request, controls: &[Control]) -> Result<String> {
         ));
     }
     selected(controls, |control| {
-        let exact = control.arguments.last().is_some_and(|arg| arg == "--exact");
+        let exact = control.exact();
         if exact {
             let listed = Command::new(&test_binary)
                 .args([&control.name, "--exact", "--list"])
@@ -669,6 +676,29 @@ mod tests {
         let mut calls = 0;
         assert!(selected(&controls,|_| {calls+=1;Ok((0,"test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s".into()))}).is_err());
         assert_eq!(calls, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn selected_exact_case_verdict_uses_the_printed_case_name() -> Result<()> {
+        let controls = plan(&fixture())?;
+        let summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+        for actual in ["module::other_case", "module::exact_case_suffix"] {
+            assert!(
+                selected(&controls[..1], |_| {
+                    Ok((0, format!("test {actual} ... ok\n{summary}\n")))
+                })
+                .is_err()
+            );
+        }
+        let proof = selected(&controls[..1], |_| {
+            Ok((0, format!("test module::exact_case ... ok\n{summary}\n")))
+        })?;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&proof).map_err(|e| e.to_string())?,
+            serde_json::json!({"Controls":[{"name":"module::exact_case","passed":1}],"Passed":true})
+        );
+        assert_eq!(controls[1].admit_output(0, summary)?, 1);
         Ok(())
     }
     #[test]

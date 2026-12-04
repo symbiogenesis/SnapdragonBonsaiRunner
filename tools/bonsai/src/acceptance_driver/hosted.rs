@@ -423,6 +423,7 @@ fn prepare(request: &Value) -> crate::Result<Value> {
             "output": lines,
             "exitCode": code,
             "expectedPassed": 1,
+            "expectedCase": case,
         }))
         .map_err(|error| error.to_string())?;
         let proof_output = Command::new(&ci_path)

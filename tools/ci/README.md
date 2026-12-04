@@ -689,8 +689,10 @@ Exact main-push Foundation and Source checks still qualify a release.
 The library and `native-acceptance-guard --json REQUEST` validate libtest
 results for native sandbox and regression checks. The `test-output` operation
 requires a successful process and exactly one complete summary with positive
-passes, zero failures and zero ignored tests. Supply `expectedPassed: 1` for an
-exact named control, or `null` for a nonempty grouped selection. Duplicate
+passes, zero failures and zero ignored tests. Supply `expectedCase` for an exact
+named control. The guard requires one successful result line for that case
+before the summary and a pass count of one. Summary-only consumers can supply
+`expectedPassed` for a fixed count or `null` for a nonempty group. Duplicate
 summaries and malformed trailing content fail.
 
 The [shared native regression action](../../.github/actions/native-regressions/action.yml)
@@ -700,10 +702,10 @@ inventory before the first Cargo invocation and uses
 `native-acceptance-guard`'s output policy in-process. The Windows runner
 contains each process tree and passes the checkout's Cargo configuration and
 explicit Windows ARM64 target when compiling from scratch.
-Exact selections require one pass. Groups require their declared positive count
-or a nonempty result. Missing, failed, ignored, duplicate or malformed results
-stop the selection. Passing work retains no build chatter. Actionable failures
-keep a selected diagnostic.
+Exact selections verify the case name printed by libtest. Groups require their
+declared positive count or a nonempty result. Missing, failed, ignored,
+duplicate or malformed results stop the selection. Passing work retains no
+build chatter. Actionable failures keep a selected diagnostic.
 `planOnly: true` returns admitted arguments without executing them.
 
 Native regression fixture tests run directly in Rust (`checks::regressions::tests`),
