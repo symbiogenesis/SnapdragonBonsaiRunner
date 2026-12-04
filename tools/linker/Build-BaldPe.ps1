@@ -143,10 +143,18 @@ $compilerFlags = @(
     '-C', "linker=$linker",
     '-C', 'linker-flavor=lld-link',
     '-C', 'link-arg=/Brepro',
+    # Suppress the candidate's CodeView/PDB record, which varied across builds.
+    '-C', 'link-arg=/DEBUG:NONE',
+    # rustc can replace LIB with the paths it finds in Visual Studio.
+    '-C', 'link-arg=/lldignoreenv',
     "--remap-path-prefix=$output=/bald/build",
     "--remap-path-prefix=$source=/bald/source",
     "--remap-path-prefix=$buildCargoHome=/bald/dependencies",
     "--remap-path-prefix=$toolchain=/bald/rust-toolchain"
+    foreach ($libraryPath in $libraryPaths) {
+        '-C'
+        "link-arg=/libpath:$libraryPath"
+    }
 )
 $buildEnvironment = @{
     SystemRoot = $windows
