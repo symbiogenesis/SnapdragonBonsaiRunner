@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "024c37f32688c4f5856433fa16d488d988458807",
+  "sourceRevision": "17fd25c874e7d716f7a4585ffb59c0a8081c5b11",
   "exclusions": [
     {
       "path": ".git",
@@ -112,13 +112,13 @@
     {
       "path": "Cargo.lock",
       "bytes": 130831,
-      "sha256": "37c49ebc750aa1f30068fcac22717529bd73a45cb8b1162302ac3c0da366444e",
+      "sha256": "8c119c5eb3cc7df6f72922831c86be8b6bec5b0460f407de8d25dde1906921ca",
       "family": "native-asr"
     },
     {
       "path": "Cargo.toml",
       "bytes": 6734,
-      "sha256": "1cad8f29b70b984848f4d9bfabecda7f1809406cbc484c820141fe3c4e20b5f7",
+      "sha256": "e2b747ac0008ed905ad2546e86d3646fa3aa445b09ef394030957958e0c87699",
       "family": "msvc-unwind"
     },
     {
