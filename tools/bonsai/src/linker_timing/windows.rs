@@ -17,10 +17,22 @@ const ORDER: [bool; 4] = [false, true, true, false];
 const IMAGE: &str = "bonsai-broker.exe";
 const PDB: &str = "bonsai-broker.pdb";
 const TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const OWNER_START: &str = "BONSAI_LINKER_OWNER_START";
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 enum Request {
+    #[serde(rename_all = "camelCase")]
+    OwnerStart {
+        run_id: String,
+        revision: String,
+        budget_seconds: u64,
+        scratch_root: PathBuf,
+    },
+    #[serde(rename_all = "camelCase")]
+    OwnerFinish {
+        listener_exit_code: Option<u32>,
+    },
     #[serde(rename_all = "camelCase")]
     Start {
         device: Device,
@@ -28,7 +40,7 @@ enum Request {
         estimate_seconds: u64,
         retention_seconds: u64,
         reason: String,
-        job_started_tick: Option<u64>,
+        job_started_tick: u64,
     },
     Replay {
         manifest: PathBuf,
@@ -57,6 +69,19 @@ impl Device {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OwnerStart {
+    run_id: String,
+    revision: String,
+    started_tick: u64,
+    frequency: u64,
+    budget_seconds: u64,
+    scratch_root: PathBuf,
+    host: Value,
+    power_before: Value,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Start {
     run_id: String,
     attempt: String,
@@ -72,6 +97,8 @@ struct Start {
     reason: String,
     host: Value,
     power_before: Value,
+    job_started_tick: u64,
+    job_power_before: Value,
 }
 
 #[derive(Deserialize)]
@@ -187,7 +214,11 @@ fn context(hosted: bool) -> Result<Context> {
         startup_cache::digest_file(&current)? == helper_sha256,
         "Linker timing supervisor digest differs.",
     )?;
-    let temp = PathBuf::from(variable("RUNNER_TEMP"));
+    let temp = if hosted {
+        PathBuf::from(variable("RUNNER_TEMP"))
+    } else {
+        OwnerStart::from_environment()?.scratch_root
+    };
     let root = temp.join(format!("Bonsai-LinkerTiming-{run_id}-{attempt}"));
     external(&root)?;
     require(
@@ -231,6 +262,102 @@ fn power(value: &Value) -> Option<(bool, bool)> {
         .flatten()
 }
 
+impl OwnerStart {
+    fn validate(&self) -> Result<()> {
+        require(
+            decimal(&self.run_id)
+                && identity::is_lower_hex(&self.revision, 40)
+                && matches!(self.budget_seconds, 300 | 600 | 900)
+                && self.started_tick > 0
+                && self.frequency > 0
+                && power(&self.power_before).is_some(),
+            "The original owner observation requires valid run, clock, allowance and power.",
+        )
+    }
+
+    fn from_environment() -> Result<Self> {
+        let text = variable(OWNER_START);
+        require(
+            !text.is_empty() && text.len() <= 4096,
+            "The original owner clock must be inherited from the ephemeral runner listener.",
+        )?;
+        let original: Self = parse(text.as_bytes())?;
+        original.validate()?;
+        external(&original.scratch_root)?;
+        Ok(original)
+    }
+
+    fn admits_job(
+        &self,
+        context: &Context,
+        budget_seconds: u64,
+        job_started_tick: u64,
+        now: (u64, u64),
+        observed_host: &Value,
+        observed_power: &Value,
+    ) -> Result<()> {
+        let (observed_tick, frequency) = now;
+        require(
+            self.run_id == context.run_id
+                && self.revision == context.revision
+                && self.budget_seconds == budget_seconds
+                && self.frequency == frequency
+                && self.started_tick <= job_started_tick
+                && job_started_tick <= observed_tick
+                && &self.host == observed_host
+                && power(&self.power_before) == power(observed_power),
+            "The original owner run, allowance, clock, host or power differs at job admission.",
+        )
+    }
+}
+
+fn owner_start(
+    run_id: String,
+    revision: String,
+    budget_seconds: u64,
+    scratch_root: PathBuf,
+) -> Result<Value> {
+    let (started_tick, frequency) = ticks()?;
+    let power_before = host_cpu::power_snapshot();
+    require(
+        cfg!(target_arch = "aarch64") && variable("GITHUB_ACTIONS") != "true",
+        "The owner observation must precede CI on native Windows ARM64.",
+    )?;
+    external(&scratch_root)?;
+    require(
+        scratch_root.is_dir(),
+        "The owner runner scratch root is missing.",
+    )?;
+    let owner = OwnerStart {
+        run_id,
+        revision,
+        started_tick,
+        frequency,
+        budget_seconds,
+        scratch_root,
+        host: host(Device::X2)?,
+        power_before,
+    };
+    owner.validate()?;
+    serde_json::to_value(owner).map_err(|error| error.to_string())
+}
+
+fn time_left(started_tick: u64, now: u64, frequency: u64, seconds: u64) -> Result<Duration> {
+    require(
+        frequency > 0 && now >= started_tick,
+        "Invalid linker timing clock.",
+    )?;
+    let end = u128::from(started_tick) + u128::from(seconds) * u128::from(frequency);
+    let remaining = end
+        .checked_sub(u128::from(now))
+        .filter(|ticks| *ticks > 0)
+        .ok_or("The original aggregate linker timing deadline has closed.")?;
+    let nanos = remaining * 1_000_000_000 / u128::from(frequency);
+    Ok(Duration::from_nanos(
+        u64::try_from(nanos).map_err(|_| "Invalid linker timing clock.")?,
+    ))
+}
+
 impl Start {
     fn validate(&self) -> Result<()> {
         require(
@@ -260,15 +387,7 @@ impl Start {
             .budget_seconds
             .checked_sub(reserve)
             .ok_or("Invalid retention reserve.")?;
-        let end = u128::from(self.started_tick) + u128::from(work) * u128::from(frequency);
-        let remaining = end
-            .checked_sub(u128::from(now))
-            .filter(|ticks| *ticks > 0)
-            .ok_or("The original aggregate linker timing deadline has closed.")?;
-        let nanos = remaining * 1_000_000_000 / u128::from(frequency);
-        Ok(Duration::from_nanos(
-            u64::try_from(nanos).map_err(|_| "Invalid linker timing clock.")?,
-        ))
+        time_left(self.started_tick, now, frequency, work)
     }
 
     fn work(&self) -> Result<Duration> {
@@ -782,13 +901,21 @@ fn start(
     estimate_seconds: u64,
     retention_seconds: u64,
     reason: String,
-    job_started_tick: Option<u64>,
+    job_started_tick: u64,
 ) -> Result<Value> {
-    let (observed_tick, frequency) = ticks()?;
-    let started_tick = job_started_tick.unwrap_or(observed_tick);
-    let power_before = host_cpu::power_snapshot();
+    let observed_clock = ticks()?;
+    let job_power_before = host_cpu::power_snapshot();
+    let owner = OwnerStart::from_environment()?;
     let context = context(false)?;
     let host = host(device)?;
+    owner.admits_job(
+        &context,
+        budget_seconds,
+        job_started_tick,
+        observed_clock,
+        &host,
+        &job_power_before,
+    )?;
     let start = Start {
         run_id: context.run_id.clone(),
         attempt: context.attempt.clone(),
@@ -796,17 +923,18 @@ fn start(
         helper_sha256: context.helper_sha256.clone(),
         manifest_sha256: context.manifest_sha256.clone(),
         device,
-        started_tick,
-        frequency,
+        started_tick: owner.started_tick,
+        frequency: owner.frequency,
         budget_seconds,
         estimate_seconds,
         retention_seconds,
         reason,
         host,
-        power_before,
+        power_before: owner.power_before,
+        job_started_tick,
+        job_power_before,
     };
     start.validate()?;
-    start.remaining_at(observed_tick, frequency, 0)?;
     start.work()?;
     fs::create_dir(&context.root).map_err(|error| error.to_string())?;
     bounded_input::write_pretty_json_new(&context.root.join("start.json"), &start)?;
@@ -823,12 +951,20 @@ fn original(context: &Context) -> Result<Start> {
         "Oversized linker clock receipt.",
     )?)?;
     start.validate()?;
+    let owner = OwnerStart::from_environment()?;
     require(
         start.run_id == context.run_id
             && start.attempt == context.attempt
             && start.revision == context.revision
             && start.manifest_sha256 == context.manifest_sha256
-            && start.helper_sha256 == context.helper_sha256,
+            && start.helper_sha256 == context.helper_sha256
+            && start.run_id == owner.run_id
+            && start.revision == owner.revision
+            && start.started_tick == owner.started_tick
+            && start.frequency == owner.frequency
+            && start.budget_seconds == owner.budget_seconds
+            && start.host == owner.host
+            && start.power_before == owner.power_before,
         "The original CI timing start receipt is foreign.",
     )?;
     require(
@@ -1027,16 +1163,88 @@ fn finalize(context: &Context) -> Result<Value> {
     let eligible = replay["endpointPerformanceEligible"] == true && within && matched;
     let result = json!({"schemaVersion":1,"kind":"same-input-linker-post-retention", "runId":start.run_id,
         "revision":start.revision,"replayReceiptSha256":identity::sha256(&bytes),
+        "ownerStartedTick":start.started_tick,"clockFrequency":start.frequency,"budgetSeconds":start.budget_seconds,
         "completedTick":completed_tick,"powerAfterRetention":after,"powerMatches":matched,
         "withinAggregateBudget":within,"endpointPerformanceEligible":eligible,
-        "continuousPowerObserved":false,"defaultQualified":false});
+        "ownerCompletionRequired":true,"continuousPowerObserved":false,"defaultQualified":false});
     bounded_input::write_pretty_json_new(&context.root.join("finalize.json"), &result)?;
     Ok(result)
+}
+
+fn owner_finish(listener_exit_code: Option<u32>) -> Result<Value> {
+    require(
+        cfg!(target_arch = "aarch64") && variable("GITHUB_ACTIONS") != "true",
+        "The owner completion observation must follow CI on native Windows ARM64.",
+    )?;
+    let owner = OwnerStart::from_environment()?;
+    let finalized = (|| -> Result<(String, u64, bool)> {
+        let path = owner
+            .scratch_root
+            .join(format!("Bonsai-LinkerTiming-{}-1", owner.run_id))
+            .join("finalize.json");
+        external(&path)?;
+        let bytes = bounded_input::read_regular_file(
+            &path,
+            64 * 1024,
+            "Oversized linker completion receipt.",
+        )?;
+        let finalization: Value = parse(&bytes)?;
+        let completed_tick = finalization["completedTick"]
+            .as_u64()
+            .ok_or("The linker completion clock is missing.")?;
+        require(
+            finalization["schemaVersion"] == 1
+                && finalization["kind"] == "same-input-linker-post-retention"
+                && finalization["runId"] == owner.run_id
+                && finalization["revision"] == owner.revision
+                && finalization["ownerStartedTick"] == owner.started_tick
+                && finalization["clockFrequency"] == owner.frequency
+                && finalization["budgetSeconds"] == owner.budget_seconds
+                && completed_tick >= owner.started_tick,
+            "The linker completion receipt is foreign.",
+        )?;
+        Ok((
+            identity::sha256(&bytes),
+            completed_tick,
+            finalization["endpointPerformanceEligible"] == true,
+        ))
+    })();
+    let after = host_cpu::power_snapshot();
+    let same_host = host(Device::X2)? == owner.host;
+    let (finished_tick, frequency) = ticks()?;
+    let within = frequency == owner.frequency
+        && time_left(
+            owner.started_tick,
+            finished_tick,
+            frequency,
+            owner.budget_seconds,
+        )
+        .is_ok();
+    let matched = power(&owner.power_before) == power(&after);
+    let completed = finalized
+        .as_ref()
+        .is_ok_and(|(_, tick, eligible)| *eligible && *tick <= finished_tick);
+    let eligible = listener_exit_code == Some(0) && completed && within && matched && same_host;
+    Ok(json!({
+        "schemaVersion":1, "kind":"same-input-linker-post-runner", "ownerStart":owner,
+        "listenerExitCode":listener_exit_code, "finishedTick":finished_tick,
+        "powerAfterRunner":after, "powerMatches":matched, "sameHost":same_host,
+        "withinAggregateBudget":within, "endpointPerformanceEligible":eligible,
+        "finalizationSha256":finalized.as_ref().ok().map(|entry| &entry.0),
+        "finalizationError":finalized.err(), "continuousPowerObserved":false, "defaultQualified":false,
+    }))
 }
 
 pub(super) fn run(value: Value) -> Result<Value> {
     let request = serde_json::from_value(value).map_err(|error| error.to_string())?;
     match request {
+        Request::OwnerStart {
+            run_id,
+            revision,
+            budget_seconds,
+            scratch_root,
+        } => owner_start(run_id, revision, budget_seconds, scratch_root),
+        Request::OwnerFinish { listener_exit_code } => owner_finish(listener_exit_code),
         Request::Start {
             device,
             budget_seconds,
@@ -1103,6 +1311,8 @@ mod tests {
             reason: "Four staged samples".into(),
             host: Value::Null,
             power_before: Value::Null,
+            job_started_tick: 4500,
+            job_power_before: Value::Null,
         };
         start.validate()?;
         assert_eq!(
@@ -1113,6 +1323,48 @@ mod tests {
         assert!(start.remaining_at(5000, 2000, 30).is_err());
         assert_eq!(ORDER, [false, true, true, false]);
         assert!(power(&Value::Null).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn linker_timing_charges_runner_registration_to_the_original_owner_clock() -> Result<()> {
+        let revision = "a".repeat(40);
+        let power = bonsai_cpu_policy::power::observed_snapshot(Some(true), false, Some(90));
+        let changed_power =
+            bonsai_cpu_policy::power::observed_snapshot(Some(false), false, Some(89));
+        let owner = OwnerStart {
+            run_id: "12".into(),
+            revision: revision.clone(),
+            started_tick: 4_000,
+            frequency: 1_000,
+            budget_seconds: 300,
+            scratch_root: PathBuf::from(r"C:\Reviewed\X2"),
+            host: json!({"processorName":"Snapdragon X2 Elite Extreme"}),
+            power_before: power.clone(),
+        };
+        let context = Context {
+            root: PathBuf::new(),
+            run_id: "12".into(),
+            attempt: "1".into(),
+            revision,
+            helper_sha256: "b".repeat(64),
+            manifest_sha256: "c".repeat(64),
+        };
+        owner.validate()?;
+        owner.admits_job(&context, 300, 70_000, (75_000, 1_000), &owner.host, &power)?;
+        let admits = |budget, tick, clock, power| {
+            owner.admits_job(&context, budget, tick, clock, &owner.host, power)
+        };
+        assert!(admits(600, 70_000, (75_000, 1_000), &power).is_err());
+        assert!(admits(300, 3_000, (75_000, 1_000), &power).is_err());
+        assert!(admits(300, 80_000, (75_000, 1_000), &power).is_err());
+        assert!(admits(300, 70_000, (75_000, 2_000), &power).is_err());
+        assert!(admits(300, 70_000, (75_000, 1_000), &changed_power).is_err());
+        assert_eq!(
+            time_left(4_000, 75_000, 1_000, 300)?,
+            Duration::from_secs(229)
+        );
+        assert!(time_left(4_000, 304_000, 1_000, 300).is_err());
         Ok(())
     }
 

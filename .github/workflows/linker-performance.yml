@@ -82,6 +82,27 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          $budget = [int]$env:BONSAI_LINKER_BUDGET_MINUTES * 60
+          $reserve = [int]$env:BONSAI_LINKER_RETENTION_SECONDS
+          $anchorJson = $env:BONSAI_LINKER_OWNER_START
+          if ([string]::IsNullOrEmpty($anchorJson) -or $anchorJson.Length -gt 4096) {
+            throw 'The owner observation before runner registration is required.'
+          }
+          $anchor = ConvertFrom-Json -InputObject $anchorJson -AsHashtable
+          if ($anchor.runId -cne $env:GITHUB_RUN_ID -or $anchor.revision -cne $env:GITHUB_SHA -or
+              $anchor.budgetSeconds -ne $budget -or $budget -notin 300, 600, 900 -or
+              $reserve -le 0 -or $reserve -ge $budget -or
+              $anchor.frequency -ne [Diagnostics.Stopwatch]::Frequency -or
+              $anchor.startedTick -le 0 -or $anchor.startedTick -gt $started) {
+            throw 'The original owner observation differs from the dispatched workload.'
+          }
+          $workDeadline = $anchor.startedTick + ($anchor.frequency * ($budget - $reserve))
+          function Assert-WorkTime {
+            if ([Diagnostics.Stopwatch]::GetTimestamp() -ge $workDeadline) {
+              throw 'The original aggregate deadline has closed active intake.'
+            }
+          }
+          Assert-WorkTime
           $initialAc = 'Unknown'
           $initialCharge = 'unknown'
           try {
@@ -98,12 +119,24 @@ jobs:
           if ($initialAc -notin 'Online', 'Offline') {
             throw 'AC status before helper admission is unknown.'
           }
+          if ($anchor.powerBefore.ac_online -ne ($initialAc -eq 'Online')) {
+            throw 'AC status changed between runner registration and the first workflow step.'
+          }
           if ($env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$' -or
               $env:BONSAI_LINKER_TIMING_TOOL_SHA256 -cnotmatch '^[0-9a-f]{64}$' -or
               $env:BONSAI_LINKER_TIMING_MANIFEST_SHA256 -cnotmatch '^[0-9a-f]{64}$') {
             throw 'The original run and reviewed fixture identities are required.'
           }
-          $intake = Join-Path $env:RUNNER_TEMP "Bonsai-LinkerTiming-Intake-$env:GITHUB_SHA"
+          $ownerScratch = Get-Item -LiteralPath $anchor.scratchRoot
+          $runnerTemp = Get-Item -LiteralPath $env:RUNNER_TEMP
+          $scratchPath = $ownerScratch.FullName.TrimEnd('\') + '\'
+          $runnerWork = $runnerTemp.Parent.FullName.TrimEnd('\') + '\'
+          if ($ownerScratch -isnot [IO.DirectoryInfo] -or
+              ($ownerScratch.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              $scratchPath.StartsWith($runnerWork, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Owner intake and retained receipts require private scratch outside the runner work tree.'
+          }
+          $intake = Join-Path $ownerScratch.FullName "Bonsai-LinkerTiming-Intake-$env:GITHUB_SHA"
           $intakeRoot = Get-Item -LiteralPath $intake
           $tool = Get-Item -LiteralPath (Join-Path $intake 'bonsai-tools.exe')
           if ($intakeRoot -isnot [IO.DirectoryInfo] -or ($intakeRoot.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
@@ -120,29 +153,29 @@ jobs:
           function Invoke-LinkerTiming($Request) {
             $Request | ConvertTo-Json -Depth 4 -Compress | & $tool.FullName linker-timing --stdin-json
           }
+          Assert-WorkTime
           $start = Invoke-LinkerTiming @{
             operation = 'start'
             device = 'x2'
             jobStartedTick = $started
-            budgetSeconds = [int]$env:BONSAI_LINKER_BUDGET_MINUTES * 60
+            budgetSeconds = $budget
             estimateSeconds = [int]$env:BONSAI_LINKER_ESTIMATE_SECONDS
-            retentionSeconds = [int]$env:BONSAI_LINKER_RETENTION_SECONDS
+            retentionSeconds = $reserve
             reason = $env:BONSAI_LINKER_BUDGET_REASON
           } | ConvertFrom-Json
           if ($start.start.powerBefore.ac_online -ne ($initialAc -eq 'Online')) {
             throw 'AC status changed or became unavailable during helper admission.'
           }
           $root = Get-Item -LiteralPath $start.directory
-          $runnerTemp = Get-Item -LiteralPath $env:RUNNER_TEMP
           if ($root -isnot [IO.DirectoryInfo] -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              ($runnerTemp.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
               $root.Name -cne "Bonsai-LinkerTiming-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" -or
-              $root.Parent.FullName -ine $runnerTemp.FullName) {
+              $root.Parent.FullName -ine $ownerScratch.FullName) {
             throw 'Unexpected native linker timing work directory.'
           }
           $stagedNames = @('manifest.json', 'compatibility.json', 'fixture', 'tools')
           try {
             foreach ($name in $stagedNames) {
+              Assert-WorkTime
               $input = Get-Item -LiteralPath (Join-Path $intake $name)
               if (($input.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
                   ($input.PSIsContainer -and @(Get-ChildItem -LiteralPath $input.FullName -Force -Recurse -Attributes ReparsePoint).Count -gt 0)) {
@@ -150,6 +183,7 @@ jobs:
               }
               Copy-Item -LiteralPath $input.FullName -Destination $root.FullName -Recurse
             }
+            Assert-WorkTime
             $result = Invoke-LinkerTiming @{
               operation = 'replay'
               manifest = Join-Path $root.FullName 'manifest.json'

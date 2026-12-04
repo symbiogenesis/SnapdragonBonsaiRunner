@@ -64,11 +64,11 @@ capture subset and cannot execute this Rust response file or cover its PDB work.
 ### Stage the reviewed replay
 
 The `bonsai-tools linker-timing --stdin-json` maintenance entry point requires
-the dispatched main-branch `.github/workflows/linker-performance.yml` and native
-Windows ARM64. Device replay accepts only the original CI attempt. Bind the
+the reviewed native Windows ARM64 CI context for its execution operations.
+Device replay accepts only the original CI attempt. Bind the
 current native supervisor and normalized manifest with `BONSAI_LINKER_TIMING_TOOL_SHA256` and
-`BONSAI_LINKER_TIMING_MANIFEST_SHA256`. The run root is
-`RUNNER_TEMP/Bonsai-LinkerTiming-<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>`.
+`BONSAI_LINKER_TIMING_MANIFEST_SHA256`. The private device run root is
+`<scratchRoot>/Bonsai-LinkerTiming-<GITHUB_RUN_ID>-1`.
 
 Place `manifest.json`, `compatibility.json`, `tools/rust-lld.exe`,
 `tools/bald-pe.exe` and the reviewed `fixture/` input tree in the run root.
@@ -195,32 +195,51 @@ cannot be retired by retrying an expired workload or splitting a matrix. Device
 jobs use the existing non-cancelling `swift-lora-snapdragon` concurrency group.
 [Owner-device controls](../../AGENTS.md#owner-device-execution-budgets) · [CI ownership](../../AGENTS.md#ci-ownership-and-completion)
 
-Prepare a source-bound native supervisor in hosted CI before opening the owner
-clock. Dispatch [Bald X2 linker performance](../../.github/workflows/linker-performance.yml)
-from the reviewed `main` commit and use the ephemeral Windows ARM64 runner
-label `linker-performance-<run-id>`. The owner stages the reviewed
-`bonsai-tools.exe`, `manifest.json`, `compatibility.json`, `fixture/` and
-`tools/` in `RUNNER_TEMP/Bonsai-LinkerTiming-Intake-<revision>` on that
-runner through private storage. Enter the exact supervisor and manifest
-SHA-256s and the fixed work estimate, allowance and retention reserve.
-The workflow takes the original monotonic reading before helper admission,
-verifies the helper and reads native power before copying the fixture.
-It retains JSON receipts and removes the copied fixture and tools.
+Prepare a source-bound native supervisor in hosted CI. Dispatch
+[Bald X2 linker performance](../../.github/workflows/linker-performance.yml)
+on reviewed `main` once the workflow is registered there. For the reviewed
+`codex/bald-runner-preparation` branch, dispatch the registered
+[Sandbox Qualification workflow](../../.github/workflows/sandbox-qualification.yml)
+at that ref, with `target=hosted-arm64` and the same benchmark inputs. Only the
+benchmark job is eligible on that branch. Submit the exact supervisor and
+manifest SHA-256s, fixed work estimate, allowance, retention reserve and reason.
+
+Before registering or starting the ephemeral Windows ARM64 runner, record
+the original local clock and power using the already verified supervisor
+outside CI. Supply the queued run's exact ID, source revision, allowance in
+seconds and existing private absolute scratch root to
+`{"operation":"owner-start","runId":"<RUN ID>","revision":"<REVISION>","budgetSeconds":300,"scratchRoot":"<ABSOLUTE SCRATCH ROOT>"}`.
+Pass the returned object as compact JSON in the listener's process environment
+`BONSAI_LINKER_OWNER_START`. Use the dedicated runner label
+`linker-performance-<run-id>` and stop the listener and its children by the
+original deadline. Include runner registration, intake, startup, teardown and
+selected evidence retention in that allowance.
+
+Stage `bonsai-tools.exe`, `manifest.json`, `compatibility.json`, `fixture/` and
+`tools/` in `<scratchRoot>/Bonsai-LinkerTiming-Intake-<revision>` through private
+storage. Keep this root outside the runner installation and work tree.
+GitHub Actions clears its own temp directory at job startup and teardown.
+The workflow checks the original clock and the first workflow-step AC status
+before helper admission, verifies the helper and reads native power before
+copying the fixture. It retains JSON receipts and removes the copied fixture
+and tools.
 
 The self-hosted `linker-performance-device` job starts the native replay with
-`{"operation":"start","device":"x2","budgetSeconds":300,"estimateSeconds":240,"retentionSeconds":60,"reason":"<FIXED WORK AND ESTIMATE>"}`.
-Set `jobStartedTick` to the Windows monotonic tick captured at the first device
-workflow statement when the job must admit the helper before invoking `start`.
-The helper writes `start.json` and captures the first native power observation
-before its own digest check. Stage device fixture inputs after this step. Set
-the estimate, reserve and reason from the reviewed workload. Use
+`{"operation":"start","device":"x2","jobStartedTick":<QPC TICK>,"budgetSeconds":300,"estimateSeconds":240,"retentionSeconds":60,"reason":"<FIXED WORK AND ESTIMATE>"}`.
+The first workflow statement captures `jobStartedTick`. The helper writes
+`start.json` with both owner and workflow power observations before copying
+inputs. Set the estimate, reserve and reason from the reviewed workload. Use
 `{"operation":"replay","manifest":"<ABSOLUTE MANIFEST PATH>"}`
 for its four final-link arms and check `receipt.json`. Use `{"operation":"finalize"}`
 after selected evidence retention and check `finalize.json` or its CI summary.
-`endpointPerformanceEligible` must be true in both receipts before comparing
-device times. The supervisor uses the same monotonic deadline across intake,
-native launches, cleanup and retention. It records AC status, battery saver and
-charge before setup, around every final-link arm and after cleanup and retention.
+After listener exit and teardown, pass
+`{"operation":"owner-finish","listenerExitCode":0}` to the verified supervisor
+with the original environment value, using the observed exit code. Omit the exit
+code if unknown. The post-runner receipt checks the owner deadline, native power
+and job-completion receipt. Require `endpointPerformanceEligible` in the
+replay, job-finalization and post-runner receipts before comparing device times.
+The supervisor records AC status, battery saver and charge before setup, around
+every final-link arm and after cleanup and retention.
 Use the same rules for the separate edited-build timing. Unknown or mismatched
 power rejects the performance comparison. Matching endpoints do not establish
 continuous power stability.
