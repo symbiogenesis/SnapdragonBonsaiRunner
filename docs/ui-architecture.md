@@ -591,14 +591,15 @@ off-thread. The worker verifies every diff span against both immutable
 snapshot requires explicit acceptance in the comparison dialog. Desktop
 interactive UI qualification remains open.
 
-Spindle's scene packets and SillyTavern's context cards motivate an optional native
-writing-context design: user-approved character/world facts, scene relevance,
-explicit insertion order and a visible token budget with inclusion/exclusion
-reasons. Generated canon changes remain proposals until accepted. Local encrypted
-storage and saving opt-out must cover any retained writing context. Exact broker
-counting remains authoritative over the assembled request; budget overflow cannot
-silently trim committed history. These references select neither an MCP tool
-surface nor a web UI, and authorize no external manuscript transmission.
+Spindle's scene packets and SillyTavern's context cards inform native persistent
+instructions and keyword-triggered context cards. Settings shows a memory token
+estimate and inclusion or exclusion reasons. The selected memory budget applies
+to the estimated size of the assembled pinned and triggered appendices, including
+their internal blank-line separators. Exact broker counting governs the complete
+request. Generated canon changes remain proposals until accepted. Local encrypted
+storage and saving opt-out cover retained writing context. These references select
+neither an MCP tool surface nor a web UI, and authorize no external manuscript
+transmission.
 
 ## Review and validation
 

@@ -1,6 +1,7 @@
 //! Deterministic, prefix-stable persistent instructions and keyword-triggered context cards.
 
 use crate::client::Message;
+use crate::context::{text_units, units_to_tokens};
 pub(crate) use crate::prompt_compact::contains_control_tokens;
 
 pub(crate) const MAX_CARDS: usize = 64;
@@ -124,6 +125,34 @@ pub(crate) struct ResolvedMemory {
     pub(crate) instructions_rejected_control: bool,
     pub(crate) instructions_rejected_budget: bool,
     pub(crate) reports: Vec<CardReport>,
+}
+
+#[derive(Default)]
+struct MemoryAppendix {
+    text: Option<String>,
+    units: usize,
+}
+
+impl MemoryAppendix {
+    fn estimated_tokens(&self) -> usize {
+        units_to_tokens(self.units)
+    }
+
+    fn append_with_budget(&mut self, section: &str, budget: usize) -> bool {
+        let separator = if self.text.is_some() { "\n\n" } else { "" };
+        let units = self
+            .units
+            .saturating_add(text_units(separator))
+            .saturating_add(text_units(section));
+        if units_to_tokens(units) > budget {
+            return false;
+        }
+        let text = self.text.get_or_insert_with(String::new);
+        text.push_str(separator);
+        text.push_str(section);
+        self.units = units;
+        true
+    }
 }
 
 fn fold_unicode_case(text: &str) -> String {
@@ -272,9 +301,8 @@ impl MemoryStore {
             ],
             ..ResolvedMemory::default()
         };
-        let mut pinned_sections: Vec<String> = Vec::new();
-        let mut triggered_sections: Vec<String> = Vec::new();
-        let mut used_tokens = 0_usize;
+        let mut pinned_appendix = MemoryAppendix::default();
+        let mut triggered_appendix = MemoryAppendix::default();
 
         let instr = self.persistent_instructions.trim();
         if !instr.is_empty() {
@@ -283,10 +311,7 @@ impl MemoryStore {
                 resolved.instructions_rejected_control = true;
             } else if !compacted.is_empty() {
                 let section = format!("[Persistent instructions]\n{compacted}");
-                let cost = crate::context::text_tokens(&section);
-                if used_tokens.saturating_add(cost) <= self.token_budget {
-                    used_tokens = used_tokens.saturating_add(cost);
-                    pinned_sections.push(section);
+                if pinned_appendix.append_with_budget(&section, self.token_budget) {
                     resolved.instructions_included = true;
                 } else {
                     resolved.instructions_rejected_budget = true;
@@ -319,15 +344,10 @@ impl MemoryStore {
                 let section = format_card_section(card);
                 if contains_control_tokens(&section) {
                     CardDecision::SkippedControlToken
+                } else if pinned_appendix.append_with_budget(&section, self.token_budget) {
+                    CardDecision::IncludedPinned
                 } else {
-                    let cost = crate::context::text_tokens(&section);
-                    if used_tokens.saturating_add(cost) <= self.token_budget {
-                        used_tokens = used_tokens.saturating_add(cost);
-                        pinned_sections.push(section);
-                        CardDecision::IncludedPinned
-                    } else {
-                        CardDecision::SkippedBudgetExceeded
-                    }
+                    CardDecision::SkippedBudgetExceeded
                 }
             } else if let Some(matched) = card
                 .triggers
@@ -337,15 +357,14 @@ impl MemoryStore {
                 let section = format_card_section(card);
                 if contains_control_tokens(&section) {
                     CardDecision::SkippedControlToken
+                } else if triggered_appendix.append_with_budget(
+                    &section,
+                    self.token_budget
+                        .saturating_sub(pinned_appendix.estimated_tokens()),
+                ) {
+                    CardDecision::IncludedMatched(matched.clone())
                 } else {
-                    let cost = crate::context::text_tokens(&section);
-                    if used_tokens.saturating_add(cost) <= self.token_budget {
-                        used_tokens = used_tokens.saturating_add(cost);
-                        triggered_sections.push(section);
-                        CardDecision::IncludedMatched(matched.clone())
-                    } else {
-                        CardDecision::SkippedBudgetExceeded
-                    }
+                    CardDecision::SkippedBudgetExceeded
                 }
             } else {
                 CardDecision::SkippedNoMatch
@@ -357,22 +376,11 @@ impl MemoryStore {
             };
         }
 
-        if !pinned_sections.is_empty() {
-            resolved.pinned_appendix = Some(pinned_sections.join("\n\n"));
-        }
-        if !triggered_sections.is_empty() {
-            resolved.triggered_appendix = Some(triggered_sections.join("\n\n"));
-        }
-        resolved.estimated_tokens = resolved
-            .pinned_appendix
-            .as_deref()
-            .map_or(0, crate::context::text_tokens)
-            .saturating_add(
-                resolved
-                    .triggered_appendix
-                    .as_deref()
-                    .map_or(0, crate::context::text_tokens),
-            );
+        resolved.estimated_tokens = pinned_appendix
+            .estimated_tokens()
+            .saturating_add(triggered_appendix.estimated_tokens());
+        resolved.pinned_appendix = pinned_appendix.text;
+        resolved.triggered_appendix = triggered_appendix.text;
         resolved
     }
 }
@@ -509,6 +517,56 @@ mod tests {
             resolved.reports[0].decision,
             CardDecision::SkippedControlToken
         );
+    }
+
+    #[test]
+    fn memory_budget_counts_separators_only_within_the_same_appendix() -> Result<(), &'static str> {
+        let mut store = MemoryStore {
+            token_budget: MIN_TOKEN_BUDGET,
+            ..MemoryStore::default()
+        };
+        // Each formatted card is exactly half the budget before joining.
+        let body = "x".repeat(235);
+        store.add_card("A", "key", &body, true)?;
+        store.add_card("B", "key", &body, true)?;
+        let first = format_card_section(&store.cards[0]);
+        let second = format_card_section(&store.cards[1]);
+        assert_eq!(text_units(&first), MIN_TOKEN_BUDGET * 4);
+        assert_eq!(text_units(&second), MIN_TOKEN_BUDGET * 4);
+
+        let pinned = store.resolve(&[], "key");
+        assert_eq!(pinned.pinned_appendix.as_deref(), Some(first.as_str()));
+        assert_eq!(pinned.estimated_tokens, MIN_TOKEN_BUDGET / 2);
+        assert_eq!(
+            pinned.reports[1].decision,
+            CardDecision::SkippedBudgetExceeded
+        );
+
+        store.token_budget += 1;
+        let joined = store.resolve(&[], "key");
+        let expected = format!("{first}\n\n{second}");
+        assert_eq!(joined.pinned_appendix.as_deref(), Some(expected.as_str()));
+        assert_eq!(joined.estimated_tokens, store.token_budget);
+
+        store.token_budget = MIN_TOKEN_BUDGET;
+        store.cards[1].pinned = false;
+        let split = store.resolve(&[], "key");
+        assert_eq!(split.pinned_appendix.as_deref(), Some(first.as_str()));
+        assert_eq!(split.triggered_appendix.as_deref(), Some(second.as_str()));
+        assert_eq!(split.estimated_tokens, MIN_TOKEN_BUDGET);
+
+        store.cards[0].pinned = false;
+        let triggered = store.resolve(&[], "key");
+        assert_eq!(
+            triggered.triggered_appendix.as_deref(),
+            Some(first.as_str())
+        );
+        assert_eq!(triggered.estimated_tokens, MIN_TOKEN_BUDGET / 2);
+        assert_eq!(
+            triggered.reports[1].decision,
+            CardDecision::SkippedBudgetExceeded
+        );
+        Ok(())
     }
 
     #[test]
