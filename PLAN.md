@@ -2203,14 +2203,12 @@ before adoption.
 
 ## Future Qwen MoE migration
 
-- [ ] Before Bonsai 3 ships, prove a minimal native Rust Qwen 4 text path in
-  Prism using the [published reference fixtures](docs/model-selection.md#published-qwen-4-reference).
-  Have the production chat tokenizer emit the pinned IDs from input messages,
-  including user text that resembles a reasoning delimiter. Use a reduced CPU
-  graph with synthetic weights to check prefill, one-token decode and replay
-  after checkpoint restore against independent expected results. Exercise
-  routed and shared experts, sparse attention, gated residuals and n-gram
-  history. Use a short fixed context with speculation disabled.
+- [ ] Before Bonsai 3 ships, collect native Windows ARM64 focused results for
+  the implemented [Qwen 4 reference paths](docs/model-selection.md#published-qwen-4-reference).
+  Run the Prism `qwen4_` cases in the `graph` and `tokenizer` targets and the
+  Runner `gguf::split::tests::` cases in the `bonsai-tools` library. Verify exact
+  prompt IDs, synthetic CPU prefill, one-token decode, checkpoint replay and
+  split intake. The local attempt stopped during supervisor setup before Cargo.
 - [ ] When Bonsai 3 ships, authenticate its release artifacts and establish
   opt-in native Rust text support against the actual graph and packed types.
   Reconcile split GGUFs if shipped. Verify the release's chat tokenization,
@@ -2224,7 +2222,8 @@ before adoption.
   only as a conditional reference for large-`k` tiered expert/KV eviction while
   preserving deterministic policy controls). On X1 and X2, qualify state and
   resource bounds, quality, useful-answer latency, Stop/Retry, cleanup and native
-  application behavior against Bonsai 2.5 with explicit rollback.
+  application behavior against Bonsai 2.5 with explicit rollback. Follow the
+  [launch qualification contract](docs/model-selection.md#bonsai-3-launch-qualification).
 
 ## Deferred Prism migration
 

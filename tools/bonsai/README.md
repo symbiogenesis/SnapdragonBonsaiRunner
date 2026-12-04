@@ -1135,6 +1135,23 @@ or `%LOCALAPPDATA%/SnapdragonBonsai`, retaining artifact guards through executio
 Missing binaries fail; these operations never download or compile tools.
 Metadata inspection skips tensor payloads; census and export read them.
 
+Use `operation: "inspect-split"` with a `shards` array in zero-based split order.
+Supply absolute `modelPath`, `expectedBytes` and `expectedSha256` for every shard.
+The operation accepts 2 to 64 shards and at most 100,000 tensors in the set.
+`dialect` defaults to `"Stock"` and accepts the same explicit Prism pin as
+individual inspection. The native parser checks shard numbering and counts,
+requires a primary architecture, reconciles architecture fields present in
+later shards, and rejects duplicate tensor names. The JSON report gives the
+verified per-shard identities and each tensor's type ID, dimensions, shard,
+file offset and byte extent.
+
+The caller obtains the identity pins from a reviewed artifact inventory.
+One `timeoutSeconds` allowance (1 to 3,600, default 300) covers hashing,
+indexing and report preparation across the set. Use a source-bound prebuilt
+tool and budget all file reads together with the other owner-device work.
+The operation opens the shards read-only and leaves loading and consolidation
+to the owning runtime.
+
 `gguf` operation `check` runs independent GGUF/PQ2/PTQ1 fixtures. It requires `ggufToolPath` matching the exact
 compiled release digest and a new `evidenceDirectory`. `case` defaults to `all`;
 individual cases are `parser`, `strings`, `arrays`, `descriptors`, `artifact`,

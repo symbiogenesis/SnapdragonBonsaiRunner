@@ -96,10 +96,14 @@ delimiter uses `248068`.
 Matching rendered text can yield different IDs with the compatibility Jinja
 template. Prism's `tests/fixtures/qwen4-text-chat.json` retains both complete
 sequences. Its `qwen4_reference` tests cover literal and protocol segmentation
-and replay the published byte pieces. The graph tests of the same name use
-synthetic inputs with independent expected values, including sparse block and
-tail selection across prefill, decode and a cache rollback. Use these fixtures
-when qualifying the production tokenizer and graph. See the
+and exercise the production `Qwen4ChatTokenizer` with a reduced vocabulary.
+The graph tests of the same name exercise Prism's `Decoder` API with an
+eight-token context, synthetic weights and a separate binary64 oracle for
+prefill, decode and checkpoint replay. The reduced graph covers one indexed
+attention layer, routed and shared experts, gated residual streams and n-gram
+history. It uses identity rotary embeddings and a reduced per-layer embedding
+path. Use these fixtures in the model-free source check. Full-vocabulary and
+release-graph checks require the candidate's tokenizer and weights. See the
 [pinned Qwen 4 tokenizer example](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/README-tokenizer.md#chat-encoding).
 
 The upstream Q4_K_M GGUF totals about 32.9 GB across three shards. Its size is a
@@ -116,13 +120,14 @@ template identities. Verify what the release includes for embeddings, MTP,
 vision and adapters before selecting a profile or scheduling device work.
 [PLAN](../PLAN.md#future-qwen-moe-migration) owns the outstanding tasks.
 
-Use native GGUF inspection with explicit
-`expectedBytes` and `expectedSha256` for each locked file. If the publisher ships
-a split GGUF, record every shard in order and reconcile its tensor inventory with
-the complete set before planning a load. Prism's current Swift session loads one
-GGUF, so a split release needs an explicit shard-loading or verified consolidation
-path before runtime acceptance. Account for the verified files, partials and any
-consolidation output on their actual destination volumes. See the
+Use native GGUF inspection with explicit `expectedBytes` and `expectedSha256` for
+each locked file. If the publisher ships a split GGUF, pass every shard in
+published order to `bonsai-tools gguf` with the `inspect-split` operation.
+Reconcile the resulting tensor inventory with the candidate graph before
+planning a load. Prism's current Swift session loads one GGUF, so a split
+release needs an explicit shard-loading or verified consolidation path before
+runtime acceptance. Account for the verified files, partials and any consolidation
+output on their actual destination volumes. See the
 [maintenance command contract](../tools/bonsai/README.md#command-boundary).
 
 The pinned [Colibri source](https://github.com/JustVugg/colibri/tree/0a5504a1dc64f86fcd0fe7db298b0448c730e7e6)
@@ -182,8 +187,8 @@ space, mapped and resident weights, private commit, sparse and recurrent state,
 n-gram lookup costs, decode workspace, checkpoint copies and shared physical-memory
 headroom. Separate estimates from observations. Record peak private/Job commit,
 resident usage and physical availability independently. Test explicit admission and
-cleanup before considering expert placement. Preserve a no-go if an artifact,
-resource bound, completed workload or cleanup verdict is missing. Follow
+cleanup before considering expert placement. Retain measured no-go outcomes and
+record missing artifact, resource, workload or cleanup verdicts as pending. Follow
 [the resource accounting contract](swift-memory.md#memory-selected-serving-context).
 
 Use the [actual-model acceptance controls](validation.md#actual-model-application-acceptance)

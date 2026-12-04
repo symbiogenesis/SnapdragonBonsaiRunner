@@ -5,6 +5,9 @@ work and links to the acceptance contracts.
 
 ## 2026-12-04
 
+- Added Prism's opt-in Qwen 4 message-to-token path, preserving literal user delimiters and emitting protocol controls separately.
+- Added an eight-token synthetic Prism Qwen 4 CPU decoder and an independent prefill, decode and checkpoint-replay oracle.
+- Added Runner's digest-pinned split GGUF inspection and documented Bonsai 3 intake, qualification and rollback.
 - Froze the published Qwen 4 chat token IDs and added reduced Prism fixtures for routed and shared experts, sparse attention and cache rollback, gated residuals and n-gram history.
 - Applied destination-space admission to immutable model downloads and checked full restart space before an ignored HTTP Range response can truncate a resumable partial.
 - Admitted the exact Prism 0.1.51 and post-release CPU collector file sets for source comparison preparation.
