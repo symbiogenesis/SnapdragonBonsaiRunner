@@ -11,8 +11,6 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::lora_diff_audit::{cholesky_f64, jacobi_eigendecomp_f64, solve_cholesky_in_place_f64};
-
 const SCHEMA_VERSION: u32 = 1;
 const SB2CAP01_MAGIC: &[u8; 8] = b"SB2CAP01";
 const SB2CAP01_VERSION: u32 = 1;
@@ -922,7 +920,7 @@ fn subsample_rows<'a>(rows: &'a [Vec<f32>], max_rows: usize) -> Vec<&'a [f32]> {
 
 struct NullSpaceProjector<'a> {
     rows: Vec<&'a [f32]>,
-    chol: Vec<f64>,
+    chol: crate::dense_linalg::CholeskyFactor,
 }
 
 impl<'a> NullSpaceProjector<'a> {
@@ -944,17 +942,20 @@ impl<'a> NullSpaceProjector<'a> {
             }
             gram[i * m_p + i] += ridge;
         }
-        cholesky_f64(&mut gram, m_p)?;
+        let chol = crate::dense_linalg::CholeskyFactor::from_row_major_f64(
+            &gram,
+            m_p,
+            "AlphaSteer preserve Gram matrix is not numerically positive definite.",
+        )?;
         Ok(Self {
             rows: sampled,
-            chol: gram,
+            chol,
         })
     }
 
     fn project_in_place(&self, vec: &mut [f64]) -> crate::Result<()> {
-        let m_p = self.rows.len();
         let mut coeffs: Vec<f64> = self.rows.iter().map(|row| dot_f32_f64(row, vec)).collect();
-        solve_cholesky_in_place_f64(&self.chol, &mut coeffs, m_p);
+        self.chol.solve_in_place_f64(&mut coeffs)?;
         for (row, &weight) in self.rows.iter().zip(&coeffs) {
             if !weight.is_finite() {
                 return Err("Nonfinite Woodbury coefficient in AlphaSteer projection.".into());
@@ -1103,7 +1104,7 @@ fn extract_concept_cone(
         }
     }
 
-    let (eigenvalues, eigvecs) = jacobi_eigendecomp_f64(&mut gram, m)?;
+    let (eigenvalues, eigvecs) = crate::dense_linalg::symmetric_eigen_psd_f64(&gram, m)?;
     let top_lambda = eigenvalues[0];
     if top_lambda <= 1e-24 {
         return Err(format!(

@@ -230,46 +230,6 @@ fn certificate_with_offsets(
     })
 }
 
-fn cholesky_in_place(matrix: &mut [f64], dim: usize) -> Result<(), String> {
-    for i in 0..dim {
-        for j in 0..=i {
-            let mut sum = matrix[i * dim + j];
-            for k in 0..j {
-                sum -= matrix[i * dim + k] * matrix[j * dim + k];
-            }
-            if i == j {
-                if !sum.is_finite() || sum <= 0.0 {
-                    return Err(
-                        "AlphaEdit preserve Gram matrix is not numerically positive definite; supply a positive nullSpacePreserveRidge."
-                            .into(),
-                    );
-                }
-                matrix[i * dim + j] = sum.sqrt();
-            } else {
-                matrix[i * dim + j] = sum / matrix[j * dim + j];
-            }
-        }
-    }
-    Ok(())
-}
-
-fn solve_cholesky(chol: &[f64], rhs: &mut [f64], dim: usize) {
-    for i in 0..dim {
-        let mut sum = rhs[i];
-        for k in 0..i {
-            sum -= chol[i * dim + k] * rhs[k];
-        }
-        rhs[i] = sum / chol[i * dim + i];
-    }
-    for i in (0..dim).rev() {
-        let mut sum = rhs[i];
-        for k in (i + 1)..dim {
-            sum -= chol[k * dim + i] * rhs[k];
-        }
-        rhs[i] = sum / chol[i * dim + i];
-    }
-}
-
 fn masked_dot(row: &[f32], values: &[f64], support_mask: Option<&[bool]>) -> f64 {
     row.iter()
         .zip(values)
@@ -350,13 +310,17 @@ pub(crate) fn project_preserve_null_space(
         }
         gram[i * m_p + i] += ridge;
     }
-    cholesky_in_place(&mut gram, m_p)?;
+    let chol = crate::dense_linalg::CholeskyFactor::from_row_major_f64(
+        &gram,
+        m_p,
+        "AlphaEdit preserve Gram matrix is not numerically positive definite; supply a positive nullSpacePreserveRidge.",
+    )?;
 
     let mut coeffs: Vec<f64> = active_preserve
         .iter()
         .map(|row| masked_dot(row, values, support_mask))
         .collect();
-    solve_cholesky(&gram, &mut coeffs, m_p);
+    chol.solve_in_place_f64(&mut coeffs)?;
 
     for (row, &weight) in active_preserve.iter().zip(&coeffs) {
         if !weight.is_finite() {

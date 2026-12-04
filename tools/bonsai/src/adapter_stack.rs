@@ -18,7 +18,7 @@ use crate::lora_diff_audit::gguf_adapter::{
     write_lora_gguf,
 };
 use crate::lora_diff_audit::safetensors::{FloatDtype, decode_scalar_f32};
-use crate::lora_diff_audit::transform::{check_factor_value, orthonormalize_columns_mgs_f64};
+use crate::lora_diff_audit::transform::check_factor_value;
 
 const SCHEMA_VERSION: u32 = 1;
 const MAX_AUDIT_ADAPTERS: usize = 4;
@@ -1077,7 +1077,7 @@ fn project_b_onto_orthogonal_complement(
         }
         b1_cols.push(col);
     }
-    let q1_basis = orthonormalize_columns_mgs_f64(&b1_cols)?;
+    let q1_basis = crate::dense_linalg::orthonormalize_columns_f64(&b1_cols, 1e-12)?;
 
     let mut b2_f64: Vec<f64> = secondary
         .lora_b_f32

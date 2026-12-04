@@ -287,6 +287,7 @@ pub mod assets;
 mod bounded_input;
 mod ci_context;
 mod data_dir;
+mod dense_linalg;
 mod fs_guard;
 mod https_transfer;
 mod identity;

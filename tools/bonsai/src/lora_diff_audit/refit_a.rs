@@ -23,15 +23,13 @@ use serde_json::{Value, json};
 use crate::weight_patch::solver::{self, Controls as LpControls, Row as LpRow, SolverMode};
 
 use super::activation_edit::{
-    WorkBudget, cholesky_f64, dot_f64, round_trip_factor_value, solve_cholesky_in_place_f64,
-    thin_qr_f64, usize_to_f64, valid_identifier, validate_diagnostic_prompt_digests,
-    validate_parent_digest, validate_target_linear_dims,
+    WorkBudget, dot_f64, round_trip_factor_value, usize_to_f64, valid_identifier,
+    validate_diagnostic_prompt_digests, validate_parent_digest, validate_target_linear_dims,
 };
 use super::gguf_adapter::{
     ExportDtype, ExportTensorPair, classify_families, read_lora_gguf_pairs_with_identity,
     sort_pairs_canonically, swift_base_dims_map, write_lora_gguf,
 };
-use super::svd::jacobi_eigendecomp_f64;
 use super::transform::{check_factor_value, verify_published_adapter};
 use super::{Operation, Request};
 
@@ -772,7 +770,7 @@ fn solve_activation_weighted_ridge_site(
         }
     }
     budget.charge(out_f * rank * rank)?;
-    let (eig_b, q_b) = jacobi_eigendecomp_f64(&mut g_b, rank)?;
+    let (eig_b, q_b) = crate::dense_linalg::symmetric_eigen_psd_f64(&g_b, rank)?;
     let max_eig_b = eig_b.first().copied().unwrap_or(0.0);
     let mut m_b: Vec<Vec<f64>> = Vec::new();
     for (ev, q) in eig_b.into_iter().zip(q_b) {
@@ -855,8 +853,12 @@ fn solve_activation_weighted_ridge_site(
                 }
                 h_mat[p * total_support + p] += ridge;
             }
-            cholesky_f64(&mut h_mat, total_support)?;
-            solve_cholesky_in_place_f64(&h_mat, &mut rhs, total_support);
+            let chol = crate::dense_linalg::CholeskyFactor::from_row_major_f64(
+                &h_mat,
+                total_support,
+                "Realignment normal-equation system is not numerically positive definite.",
+            )?;
+            chol.solve_in_place_f64(&mut rhs)?;
             for (&(r, j), &delta) in support_coords.iter().zip(&rhs) {
                 a_new[r * in_f + j] += delta;
             }
@@ -899,8 +901,12 @@ fn solve_activation_weighted_ridge_site(
                     gram[row_idx * dual_dim + row_idx] += ridge;
                 }
             }
-            cholesky_f64(&mut gram, dual_dim)?;
-            solve_cholesky_in_place_f64(&gram, &mut rhs, dual_dim);
+            let chol = crate::dense_linalg::CholeskyFactor::from_row_major_f64(
+                &gram,
+                dual_dim,
+                "Realignment normal-equation system is not numerically positive definite.",
+            )?;
+            chol.solve_in_place_f64(&mut rhs)?;
 
             for (r, cols) in support_per_rank.iter().enumerate() {
                 for i in 0..n_fit {
@@ -996,7 +1002,7 @@ fn solve_aligned_lp_fold_site(
     let b_cols: Vec<Vec<f64>> = (0..rank)
         .map(|r| (0..out_f).map(|o| b_raw[o * rank + r]).collect())
         .collect();
-    let qr_b = thin_qr_f64(&b_cols)?;
+    let qr_b = crate::dense_linalg::thin_qr_columns_f64(&b_cols, 1e-12)?;
     let alignment_cosine = if qr_b.q_cols.is_empty() {
         0.0
     } else {

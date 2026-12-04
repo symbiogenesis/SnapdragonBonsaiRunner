@@ -905,246 +905,6 @@ fn dot_f64(left: &[f64], right: &[f64]) -> f64 {
     left.iter().zip(right).map(|(&a, &b)| a * b).sum()
 }
 
-fn orthonormalize_ref_columns(cols: Vec<Vec<f64>>) -> crate::Result<Vec<Vec<f64>>> {
-    let mut max_norm = 0.0_f64;
-    for col in &cols {
-        let mut norm_sq = 0.0_f64;
-        for &v in col {
-            if !v.is_finite() {
-                return Err("Nonfinite value in reference adapter B factor.".into());
-            }
-            norm_sq += v * v;
-        }
-        if !norm_sq.is_finite() {
-            return Err("Reference adapter B norm overflowed f64.".into());
-        }
-        max_norm = max_norm.max(norm_sq.sqrt());
-    }
-    if max_norm == 0.0 {
-        return Ok(Vec::new());
-    }
-    let threshold = max_norm * 1e-12;
-    let mut basis: Vec<Vec<f64>> = Vec::with_capacity(cols.len());
-    for mut col in cols {
-        for _pass in 0..2 {
-            for q in &basis {
-                let proj = dot_f64(&col, q);
-                for (dst, &qv) in col.iter_mut().zip(q) {
-                    *dst -= proj * qv;
-                }
-            }
-        }
-        let norm = dot_f64(&col, &col).sqrt();
-        if norm.is_finite() && norm > threshold {
-            let inv = 1.0 / norm;
-            for v in &mut col {
-                *v *= inv;
-            }
-            basis.push(col);
-        }
-    }
-    Ok(basis)
-}
-
-struct ThinQr {
-    q_cols: Vec<Vec<f64>>,
-    r_rows: Vec<f64>,
-    k: usize,
-}
-
-fn thin_qr_columns(cols: &[Vec<f64>]) -> crate::Result<ThinQr> {
-    let r = cols.len();
-    if r == 0 || cols[0].is_empty() {
-        return Ok(ThinQr {
-            q_cols: Vec::new(),
-            r_rows: Vec::new(),
-            k: 0,
-        });
-    }
-    let mut max_norm = 0.0_f64;
-    for col in cols {
-        let norm_sq: f64 = col.iter().map(|&v| v * v).sum();
-        if !norm_sq.is_finite() {
-            return Err("Nonfinite factor weight during thin QR.".into());
-        }
-        max_norm = max_norm.max(norm_sq.sqrt());
-    }
-    if max_norm == 0.0 {
-        return Ok(ThinQr {
-            q_cols: Vec::new(),
-            r_rows: Vec::new(),
-            k: 0,
-        });
-    }
-    let threshold = max_norm * 1e-12;
-    let mut q_cols: Vec<Vec<f64>> = Vec::with_capacity(r);
-    let mut r_rows: Vec<Vec<f64>> = Vec::with_capacity(r);
-
-    for (j, col) in cols.iter().enumerate() {
-        let mut v = col.clone();
-        for _pass in 0..2 {
-            for (i, q_i) in q_cols.iter().enumerate() {
-                let proj = dot_f64(&v, q_i);
-                r_rows[i][j] += proj;
-                for (dst, &qv) in v.iter_mut().zip(q_i) {
-                    *dst -= proj * qv;
-                }
-            }
-        }
-        let rem = dot_f64(&v, &v).sqrt();
-        if rem.is_finite() && rem > threshold {
-            let inv = 1.0 / rem;
-            for x in &mut v {
-                *x *= inv;
-            }
-            let mut row = vec![0.0_f64; r];
-            row[j] = rem;
-            q_cols.push(v);
-            r_rows.push(row);
-        }
-    }
-
-    let k = q_cols.len();
-    let mut flat_r = Vec::with_capacity(k * r);
-    for row in r_rows {
-        flat_r.extend_from_slice(&row);
-    }
-    Ok(ThinQr {
-        q_cols,
-        r_rows: flat_r,
-        k,
-    })
-}
-
-struct SmallSvd {
-    sigmas: Vec<f64>,
-    u_cols: Vec<Vec<f64>>,
-    v_cols: Vec<Vec<f64>>,
-    total_energy: f64,
-}
-
-/// Exact one-sided Hestenes–Jacobi SVD of a small `rows x cols` matrix (`rows, cols <= 256`).
-fn jacobi_svd_f64(m_row_major: &[f64], rows: usize, cols: usize) -> crate::Result<SmallSvd> {
-    let total_energy: f64 = m_row_major.iter().map(|&v| v * v).sum();
-    if !total_energy.is_finite() {
-        return Err("Small core matrix Frobenius energy overflowed f64.".into());
-    }
-    if rows == 0 || cols == 0 || total_energy == 0.0 {
-        return Ok(SmallSvd {
-            sigmas: Vec::new(),
-            u_cols: Vec::new(),
-            v_cols: Vec::new(),
-            total_energy: 0.0,
-        });
-    }
-
-    let transposed = rows < cols;
-    let (m_eff, n_eff) = if transposed {
-        (cols, rows)
-    } else {
-        (rows, cols)
-    };
-    let mut w_cols: Vec<Vec<f64>> = (0..n_eff)
-        .map(|j| {
-            if transposed {
-                (0..m_eff).map(|i| m_row_major[j * m_eff + i]).collect()
-            } else {
-                (0..m_eff).map(|i| m_row_major[i * n_eff + j]).collect()
-            }
-        })
-        .collect();
-    let mut v_cols: Vec<Vec<f64>> = (0..n_eff)
-        .map(|j| {
-            let mut col = vec![0.0_f64; n_eff];
-            col[j] = 1.0;
-            col
-        })
-        .collect();
-
-    let frob_norm = total_energy.sqrt();
-    let skip_pair_thresh = total_energy * 1e-26;
-    for _sweep in 0..80 {
-        let mut converged = true;
-        for p in 0..n_eff {
-            for q in (p + 1)..n_eff {
-                let alpha = dot_f64(&w_cols[p], &w_cols[p]);
-                let beta = dot_f64(&w_cols[q], &w_cols[q]);
-                let denom = (alpha * beta).sqrt();
-                if denom <= skip_pair_thresh {
-                    continue;
-                }
-                let gamma = dot_f64(&w_cols[p], &w_cols[q]);
-                if gamma.abs() <= 1e-14 * denom {
-                    continue;
-                }
-                converged = false;
-                let tau = (beta - alpha) / (2.0 * gamma);
-                let t = if tau >= 0.0 {
-                    1.0 / (tau + (1.0 + tau * tau).sqrt())
-                } else {
-                    -1.0 / (-tau + (1.0 + tau * tau).sqrt())
-                };
-                let c = 1.0 / (1.0 + t * t).sqrt();
-                let s = t * c;
-
-                let (left_w, right_w) = w_cols.split_at_mut(q);
-                let wp = &mut left_w[p];
-                let wq = &mut right_w[0];
-                for i in 0..m_eff {
-                    let a = wp[i];
-                    let b = wq[i];
-                    wp[i] = c * a - s * b;
-                    wq[i] = s * a + c * b;
-                }
-
-                let (left_v, right_v) = v_cols.split_at_mut(q);
-                let vp = &mut left_v[p];
-                let vq = &mut right_v[0];
-                for i in 0..n_eff {
-                    let a = vp[i];
-                    let b = vq[i];
-                    vp[i] = c * a - s * b;
-                    vq[i] = s * a + c * b;
-                }
-            }
-        }
-        if converged {
-            break;
-        }
-    }
-
-    let sigma_thresh = frob_norm * 1e-12;
-    let mut triplets: Vec<(f64, Vec<f64>, Vec<f64>)> = Vec::with_capacity(n_eff);
-    for (w_col, v_col) in w_cols.into_iter().zip(v_cols) {
-        let sigma = dot_f64(&w_col, &w_col).sqrt();
-        if sigma.is_finite() && sigma > sigma_thresh {
-            let inv = 1.0 / sigma;
-            let u_col: Vec<f64> = w_col.into_iter().map(|x| x * inv).collect();
-            if transposed {
-                triplets.push((sigma, v_col, u_col));
-            } else {
-                triplets.push((sigma, u_col, v_col));
-            }
-        }
-    }
-    triplets.sort_by(|left, right| right.0.total_cmp(&left.0));
-
-    let mut sigmas = Vec::with_capacity(triplets.len());
-    let mut u_out = Vec::with_capacity(triplets.len());
-    let mut v_out = Vec::with_capacity(triplets.len());
-    for (sigma, u_col, v_col) in triplets {
-        sigmas.push(sigma);
-        u_out.push(u_col);
-        v_out.push(v_col);
-    }
-    Ok(SmallSvd {
-        sigmas,
-        u_cols: u_out,
-        v_cols: v_out,
-        total_energy,
-    })
-}
-
 fn factor_product_frobenius_energy(b_cols: &[Vec<f64>], a_rows: &[Vec<f64>]) -> crate::Result<f64> {
     let r = b_cols.len();
     if r == 0 || a_rows.len() != r {
@@ -1305,7 +1065,7 @@ fn build_site_reference_basis(
     if ref_cols.is_empty() {
         return Ok(Vec::new());
     }
-    orthonormalize_ref_columns(ref_cols)
+    crate::dense_linalg::orthonormalize_columns_f64(&ref_cols, 1e-12)
 }
 
 fn prepare_site(
@@ -1357,10 +1117,12 @@ fn prepare_site(
         });
     }
 
-    let qr_b = thin_qr_columns(&b_cols)?;
-    let qr_a = thin_qr_columns(&a_rows)?;
+    let qr_b = crate::dense_linalg::thin_qr_columns_f64(&b_cols, 1e-12)?;
+    let qr_a = crate::dense_linalg::thin_qr_columns_f64(&a_rows, 1e-12)?;
+    let k_b = qr_b.q_cols.len();
+    let k_a = qr_a.q_cols.len();
     let (exported_rank, u_cols, v_cols, sigmas, residual_energy, retained_energy) =
-        if qr_b.k == 0 || qr_a.k == 0 {
+        if k_b == 0 || k_a == 0 {
             (
                 1,
                 vec![vec![0.0_f64; target.out_features]],
@@ -1370,15 +1132,15 @@ fn prepare_site(
                 0.0,
             )
         } else {
-            let mut core = vec![0.0_f64; qr_b.k * qr_a.k];
-            for i in 0..qr_b.k {
-                let rb_row = &qr_b.r_rows[i * target.r_src..(i + 1) * target.r_src];
-                for j in 0..qr_a.k {
-                    let ra_row = &qr_a.r_rows[j * target.r_src..(j + 1) * target.r_src];
-                    core[i * qr_a.k + j] = dot_f64(rb_row, ra_row);
+            let mut core = vec![0.0_f64; k_b * k_a];
+            for i in 0..k_b {
+                let rb_row = &qr_b.r_row_major[i * target.r_src..(i + 1) * target.r_src];
+                for j in 0..k_a {
+                    let ra_row = &qr_a.r_row_major[j * target.r_src..(j + 1) * target.r_src];
+                    core[i * k_a + j] = dot_f64(rb_row, ra_row);
                 }
             }
-            let svd = jacobi_svd_f64(&core, qr_b.k, qr_a.k)?;
+            let svd = crate::dense_linalg::thin_svd_f64(&core, k_b, k_a, 1e-12)?;
             let keep = svd.sigmas.len().min(max_rank);
             if keep == 0 {
                 (
@@ -1918,7 +1680,7 @@ mod tests {
             }
         }
         let total: f64 = mat.iter().map(|&v| v * v).sum();
-        let evals = super::super::svd::jacobi_eigenvalues_f64(&mut gram, dim)?;
+        let (evals, _) = crate::dense_linalg::symmetric_eigen_psd_f64(&gram, dim)?;
         Ok((evals.into_iter().map(f64::sqrt).collect(), total))
     }
 

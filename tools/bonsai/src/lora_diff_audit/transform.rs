@@ -784,46 +784,6 @@ fn dot_f64(left: &[f64], right: &[f64]) -> f64 {
     left.iter().zip(right).map(|(&a, &b)| a * b).sum()
 }
 
-pub(crate) fn orthonormalize_columns_mgs_f64(cols: &[Vec<f64>]) -> crate::Result<Vec<Vec<f64>>> {
-    if cols.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut max_norm = 0.0_f64;
-    for col in cols {
-        for &v in col {
-            if !v.is_finite() {
-                return Err("Nonfinite value in reference factor during orthogonalization.".into());
-            }
-        }
-        max_norm = max_norm.max(dot_f64(col, col).sqrt());
-    }
-    if max_norm == 0.0 {
-        return Ok(Vec::new());
-    }
-    let threshold = max_norm * 1e-12;
-    let mut basis: Vec<Vec<f64>> = Vec::with_capacity(cols.len());
-    for raw_col in cols {
-        let mut col = raw_col.clone();
-        for _ in 0..2 {
-            for prev in &basis {
-                let proj = dot_f64(&col, prev);
-                for (dst, &pv) in col.iter_mut().zip(prev) {
-                    *dst -= proj * pv;
-                }
-            }
-        }
-        let norm = dot_f64(&col, &col).sqrt();
-        if norm.is_finite() && norm > threshold {
-            let inv = 1.0 / norm;
-            for dst in &mut col {
-                *dst *= inv;
-            }
-            basis.push(col);
-        }
-    }
-    Ok(basis)
-}
-
 fn alpha_edit_weighted_basis(
     cols: &[Vec<f64>],
     dim: usize,
@@ -844,7 +804,7 @@ fn alpha_edit_weighted_basis(
             gram[j * q + i] = val;
         }
     }
-    let (eigenvalues, eigvecs) = super::svd::jacobi_eigendecomp_f64(&mut gram, q)?;
+    let (eigenvalues, eigvecs) = crate::dense_linalg::symmetric_eigen_psd_f64(&gram, q)?;
     let sigma_max_sq = eigenvalues.first().copied().unwrap_or(0.0);
     if !sigma_max_sq.is_finite() || sigma_max_sq <= 0.0 {
         return Ok(Vec::new());
@@ -888,7 +848,7 @@ fn build_subspace_projector(
     match ridge {
         Some(lambda) if lambda > 0.0 => Ok((alpha_edit_weighted_basis(cols, dim, lambda)?, false)),
         _ => {
-            let basis = orthonormalize_columns_mgs_f64(cols)?;
+            let basis = crate::dense_linalg::orthonormalize_columns_f64(cols, 1e-12)?;
             let hard = basis.into_iter().map(|u| (1.0_f64, u)).collect();
             Ok((hard, true))
         }

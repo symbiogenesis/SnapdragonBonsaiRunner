@@ -17,7 +17,6 @@ use serde_json::{Value, json};
 use crate::{
     Result,
     identity::{Hasher, hash_reader_checked, is_lower_hex},
-    lora_diff_audit::jacobi_eigendecomp_f64,
 };
 
 const SCHEMA_VERSION: u32 = 1;
@@ -473,70 +472,6 @@ fn sparse_row_dot(left: &SparseRow, right: &SparseRow) -> f64 {
     sum
 }
 
-/// Jacobi eigendecomposition of an `n x n` symmetric matrix (`row-major`).
-/// Returns `(eigenvalues, eigenvectors_row_major_by_col)` where column `k` of `vecs`
-/// is the unit eigenvector for `eigenvalues[k]`.
-fn jacobi_symmetric_eigen(matrix: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
-    let mut a = matrix.to_vec();
-    let mut v = vec![0.0_f64; n * n];
-    for i in 0..n {
-        v[i * n + i] = 1.0;
-    }
-    for _sweep in 0..64 {
-        let mut max_off = 0.0_f64;
-        for p in 0..n {
-            for q in (p + 1)..n {
-                max_off = max_off.max(a[p * n + q].abs());
-            }
-        }
-        if max_off <= 1e-15 {
-            break;
-        }
-        for p in 0..n {
-            for q in (p + 1)..n {
-                let apq = a[p * n + q];
-                if apq.abs() <= 1e-15 {
-                    continue;
-                }
-                let app = a[p * n + p];
-                let aqq = a[q * n + q];
-                let tau = (aqq - app) / (2.0 * apq);
-                let t = if tau >= 0.0 {
-                    1.0 / (tau + (1.0 + tau * tau).sqrt())
-                } else {
-                    -1.0 / (-tau + (1.0 + tau * tau).sqrt())
-                };
-                let c = 1.0 / (1.0 + t * t).sqrt();
-                let s = t * c;
-                let h = t * apq;
-                a[p * n + p] = app - h;
-                a[q * n + q] = aqq + h;
-                a[p * n + q] = 0.0;
-                a[q * n + p] = 0.0;
-
-                for r in 0..n {
-                    if r != p && r != q {
-                        let arp = a[r * n + p];
-                        let arq = a[r * n + q];
-                        let np = c * arp - s * arq;
-                        let nq = s * arp + c * arq;
-                        a[r * n + p] = np;
-                        a[p * n + r] = np;
-                        a[r * n + q] = nq;
-                        a[q * n + r] = nq;
-                    }
-                    let vrp = v[r * n + p];
-                    let vrq = v[r * n + q];
-                    v[r * n + p] = c * vrp - s * vrq;
-                    v[r * n + q] = s * vrp + c * vrq;
-                }
-            }
-        }
-    }
-    let evals = (0..n).map(|i| a[i * n + i].max(0.0)).collect();
-    (evals, v)
-}
-
 fn effective_norms(patch: &SpeechLoraPatch, a_frob: f64, b_frob: f64) -> Result<(f64, f64)> {
     let eff_scale = (f64::from(patch.scale) * f64::from(patch.alpha_over_rank)).abs();
     if eff_scale == 0.0 || a_frob == 0.0 || b_frob == 0.0 {
@@ -603,40 +538,21 @@ fn effective_norms(patch: &SpeechLoraPatch, a_frob: f64, b_frob: f64) -> Result<
     let eff_frob = eff_scale * a_frob * b_frob * trace_ba.max(0.0).sqrt();
 
     // Spectral norm via eigenvalues of G_A^{1/2} G_B G_A^{1/2}.
-    let (evals_a, vecs_a) = jacobi_symmetric_eigen(&g_a, r);
+    let (evals_a, vecs_a) = crate::dense_linalg::symmetric_eigen_psd_f64(&g_a, r)?;
     let mut sqrt_ga = vec![0.0_f64; r * r];
     for i in 0..r {
         for j in i..r {
             let mut sum = 0.0_f64;
-            for (k, &lam) in evals_a.iter().enumerate() {
-                sum += lam.sqrt() * vecs_a[i * r + k] * vecs_a[j * r + k];
+            for (lam, col) in evals_a.iter().zip(&vecs_a) {
+                sum += lam.sqrt() * col[i] * col[j];
             }
             sqrt_ga[i * r + j] = sum;
             sqrt_ga[j * r + i] = sum;
         }
     }
-    let mut tmp = vec![0.0_f64; r * r];
-    for i in 0..r {
-        for j in 0..r {
-            let mut sum = 0.0_f64;
-            for k in 0..r {
-                sum += sqrt_ga[i * r + k] * g_b[k * r + j];
-            }
-            tmp[i * r + j] = sum;
-        }
-    }
-    let mut sym = vec![0.0_f64; r * r];
-    for i in 0..r {
-        for j in i..r {
-            let mut sum = 0.0_f64;
-            for k in 0..r {
-                sum += tmp[i * r + k] * sqrt_ga[k * r + j];
-            }
-            sym[i * r + j] = sum;
-            sym[j * r + i] = sum;
-        }
-    }
-    let (evals_sym, _) = jacobi_symmetric_eigen(&sym, r);
+    let tmp = crate::dense_linalg::matmul_row_major_f64(&sqrt_ga, r, r, &g_b, r)?;
+    let sym = crate::dense_linalg::matmul_row_major_f64(&tmp, r, r, &sqrt_ga, r)?;
+    let (evals_sym, _) = crate::dense_linalg::symmetric_eigen_psd_f64(&sym, r)?;
     let max_lambda = evals_sym.into_iter().fold(0.0_f64, f64::max);
     let spectral = eff_scale * a_frob * b_frob * max_lambda.sqrt();
     if !eff_frob.is_finite() || !spectral.is_finite() {
@@ -1583,29 +1499,6 @@ fn normalize_vec_f64(values: &[f64]) -> Option<Vec<f64>> {
     Some(values.iter().map(|&v| v * inv).collect())
 }
 
-fn orthonormalize_cols_f64(mut cols: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
-    let mut basis: Vec<Vec<f64>> = Vec::with_capacity(cols.len());
-    for col in cols.iter_mut() {
-        for prev in &basis {
-            let dot: f64 = col.iter().zip(prev).map(|(&a, &b)| a * b).sum();
-            for (c, &p) in col.iter_mut().zip(prev) {
-                *c -= dot * p;
-            }
-        }
-        // Re-orthogonalize once for numerical stability.
-        for prev in &basis {
-            let dot: f64 = col.iter().zip(prev).map(|(&a, &b)| a * b).sum();
-            for (c, &p) in col.iter_mut().zip(prev) {
-                *c -= dot * p;
-            }
-        }
-        if let Some(normed) = normalize_vec_f64(col) {
-            basis.push(normed);
-        }
-    }
-    basis
-}
-
 fn site_seed(site: &str) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for &b in site.as_bytes() {
@@ -1665,7 +1558,7 @@ fn extract_rank_r_factors(
                         gram[j * m + i] = dot;
                     }
                 }
-                let (evals, u_vecs) = jacobi_eigendecomp_f64(&mut gram, m)?;
+                let (evals, u_vecs) = crate::dense_linalg::symmetric_eigen_psd_f64(&gram, m)?;
                 for (lambda, u_vec) in evals.into_iter().zip(u_vecs).take(k_target) {
                     let sigma = lambda.sqrt();
                     if sigma <= 0.0 {
@@ -1707,7 +1600,7 @@ fn extract_rank_r_factors(
                         gram[j * n + i] = gram[i * n + j];
                     }
                 }
-                let (evals, v_vecs) = jacobi_eigendecomp_f64(&mut gram, n)?;
+                let (evals, v_vecs) = crate::dense_linalg::symmetric_eigen_psd_f64(&gram, n)?;
                 for (lambda, v_vec) in evals.into_iter().zip(v_vecs).take(k_target) {
                     let sigma = lambda.sqrt();
                     if sigma <= 0.0 {
@@ -1777,16 +1670,18 @@ fn extract_rank_r_factors(
                 out
             };
 
-            let mut basis_q = orthonormalize_cols_f64(mul_d_cols(&omega));
+            let mut basis_q =
+                crate::dense_linalg::orthonormalize_columns_f64(&mul_d_cols(&omega), 1e-12)?;
             for _ in 0..2 {
                 if basis_q.is_empty() {
                     break;
                 }
-                let z = orthonormalize_cols_f64(mul_dt_cols(&basis_q));
+                let z =
+                    crate::dense_linalg::orthonormalize_columns_f64(&mul_dt_cols(&basis_q), 1e-12)?;
                 if z.is_empty() {
                     break;
                 }
-                basis_q = orthonormalize_cols_f64(mul_d_cols(&z));
+                basis_q = crate::dense_linalg::orthonormalize_columns_f64(&mul_d_cols(&z), 1e-12)?;
             }
 
             let k_eff = basis_q.len();
@@ -1800,7 +1695,7 @@ fn extract_rank_r_factors(
                         gram[j * k_eff + i] = dot;
                     }
                 }
-                let (evals, w_vecs) = jacobi_eigendecomp_f64(&mut gram, k_eff)?;
+                let (evals, w_vecs) = crate::dense_linalg::symmetric_eigen_psd_f64(&gram, k_eff)?;
                 for (lambda, w_vec) in evals.into_iter().zip(w_vecs).take(k_target) {
                     let sigma = lambda.sqrt();
                     if sigma <= 0.0 {

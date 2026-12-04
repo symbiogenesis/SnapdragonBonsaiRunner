@@ -95,59 +95,6 @@ fn basis(
     Ok(result)
 }
 
-fn cholesky(matrix: &mut [Vec<f64>], deadline: Instant, work: &mut u64) -> crate::Result<()> {
-    let mut row = 0;
-    while row < matrix.len() {
-        let mut column = 0;
-        while column <= row {
-            let mut value = matrix[row][column];
-            for (&left, &right) in matrix[row][..column].iter().zip(&matrix[column][..column]) {
-                value -= left * right;
-            }
-            charge(work, column + 1, deadline)?;
-            matrix[row][column] = if row == column {
-                if !value.is_finite() || value <= 0.0 {
-                    return Err("Ridge system is not numerically positive definite.".into());
-                }
-                value.sqrt()
-            } else {
-                value / matrix[column][column]
-            };
-            column += 1;
-        }
-        row += 1;
-    }
-    Ok(())
-}
-
-fn solve(
-    matrix: &[Vec<f64>],
-    target: &mut [f64],
-    deadline: Instant,
-    work: &mut u64,
-) -> crate::Result<()> {
-    let mut row = 0;
-    while row < target.len() {
-        let mut value = target[row];
-        for (&coefficient, &previous) in matrix[row][..row].iter().zip(&target[..row]) {
-            value -= coefficient * previous;
-        }
-        target[row] = value / matrix[row][row];
-        charge(work, row + 1, deadline)?;
-        row += 1;
-    }
-    while row > 0 {
-        row -= 1;
-        let mut value = target[row];
-        for (coefficients, &later) in matrix[row + 1..].iter().zip(&target[row + 1..]) {
-            value -= coefficients[row] * later;
-        }
-        target[row] = value / matrix[row][row];
-        charge(work, target.len() - row, deadline)?;
-    }
-    Ok(())
-}
-
 pub(super) struct Solution {
     pub(super) a: Vec<Vec<f32>>,
     pub(super) b: Vec<Vec<f32>>,
@@ -214,7 +161,19 @@ pub(super) fn fit_data(
         charge(work, 1, deadline)?;
         row += 1;
     }
-    cholesky(&mut gram, deadline, work)?;
+    let n = rows.len();
+    let n_u128 = u128::try_from(n).map_err(|error| error.to_string())?;
+    let chol_work = usize::try_from(n_u128 * (n_u128 + 1) * (n_u128 + 2) / 6)
+        .map_err(|_| "Surrogate work counter overflow.")?;
+    charge(work, chol_work, deadline)?;
+    let chol = crate::dense_linalg::CholeskyFactor::from_rows_f64(
+        &gram,
+        "Ridge system is not numerically positive definite.",
+    )?;
+    charge(work, 0, deadline)?;
+    let solve_work = n
+        .checked_mul(n.saturating_add(1))
+        .ok_or("Surrogate work counter overflow.")?;
     let mut a = Vec::with_capacity(output_basis.len());
     let mut b = Vec::with_capacity(output_basis.len());
     for direction in output_basis {
@@ -229,7 +188,9 @@ pub(super) fn fit_data(
             );
             charge(work, direction.len(), deadline)?;
         }
-        solve(&gram, &mut coefficients, deadline, work)?;
+        charge(work, solve_work, deadline)?;
+        chol.solve_in_place_f64(&mut coefficients)?;
+        charge(work, 0, deadline)?;
         let mut input_factor = vec![0.0; rows[0].input.len()];
         for (row, &coefficient) in rows.iter().zip(&coefficients) {
             for (value, &input) in input_factor.iter_mut().zip(row.input) {

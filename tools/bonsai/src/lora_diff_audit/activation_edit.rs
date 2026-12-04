@@ -154,11 +154,6 @@ struct PendingSiteFactors {
     b_f64: Vec<f64>,
 }
 
-pub(super) struct ThinQr {
-    pub(super) q_cols: Vec<Vec<f64>>,
-    pub(super) r_mat: Vec<f64>,
-}
-
 #[inline]
 pub(super) fn dot_f64(left: &[f64], right: &[f64]) -> f64 {
     left.iter().zip(right).map(|(&x, &y)| x * y).sum()
@@ -449,65 +444,6 @@ fn load_patch_entry(
     }
 }
 
-/// Two-pass Modified Gram-Schmidt thin QR decomposition `M[dim x k] = Q[dim x k_eff] * R[k_eff x k]`.
-pub(super) fn thin_qr_f64(cols: &[Vec<f64>]) -> crate::Result<ThinQr> {
-    let k = cols.len();
-    if k == 0 {
-        return Ok(ThinQr {
-            q_cols: Vec::new(),
-            r_mat: Vec::new(),
-        });
-    }
-    let mut max_norm = 0.0_f64;
-    for col in cols {
-        let norm_sq = dot_f64(col, col);
-        if !norm_sq.is_finite() {
-            return Err("Nonfinite column norm during thin QR.".into());
-        }
-        max_norm = max_norm.max(norm_sq.sqrt());
-    }
-    if max_norm == 0.0 {
-        return Ok(ThinQr {
-            q_cols: Vec::new(),
-            r_mat: Vec::new(),
-        });
-    }
-    let threshold = max_norm * 1e-12;
-    let mut q_cols: Vec<Vec<f64>> = Vec::with_capacity(k);
-    let mut r_rows: Vec<Vec<f64>> = Vec::with_capacity(k);
-
-    for (j, src_col) in cols.iter().enumerate() {
-        let mut v = src_col.clone();
-        for _pass in 0..2 {
-            for (i, q_i) in q_cols.iter().enumerate() {
-                let proj = dot_f64(&v, q_i);
-                r_rows[i][j] += proj;
-                for (dst, &qv) in v.iter_mut().zip(q_i) {
-                    *dst -= proj * qv;
-                }
-            }
-        }
-        let norm = dot_f64(&v, &v).sqrt();
-        if norm.is_finite() && norm > threshold {
-            let inv = 1.0 / norm;
-            for val in &mut v {
-                *val *= inv;
-            }
-            let mut new_row = vec![0.0_f64; k];
-            new_row[j] = norm;
-            q_cols.push(v);
-            r_rows.push(new_row);
-        }
-    }
-
-    let k_eff = q_cols.len();
-    let mut r_mat = Vec::with_capacity(k_eff * k);
-    for row in r_rows {
-        r_mat.extend_from_slice(&row);
-    }
-    Ok(ThinQr { q_cols, r_mat })
-}
-
 struct FoldSvdResult {
     rank: usize,
     a_f64: Vec<f64>,
@@ -529,8 +465,8 @@ fn fold_svd_site(
     if k == 0 || a_rows.len() != k {
         return Err("fold-svd requires matching non-empty B and A factor lists.".into());
     }
-    let qr_b = thin_qr_f64(b_cols)?;
-    let qr_a = thin_qr_f64(a_rows)?;
+    let qr_b = crate::dense_linalg::thin_qr_columns_f64(b_cols, 1e-12)?;
+    let qr_a = crate::dense_linalg::thin_qr_columns_f64(a_rows, 1e-12)?;
     let k_b = qr_b.q_cols.len();
     let k_a = qr_a.q_cols.len();
     if k_b == 0 || k_a == 0 {
@@ -549,9 +485,9 @@ fn fold_svd_site(
     let mut m_mat = vec![0.0_f64; k_b * k_a];
     let mut total_energy_sq = 0.0_f64;
     for i in 0..k_b {
-        let rb_row = &qr_b.r_mat[i * k..(i + 1) * k];
+        let rb_row = &qr_b.r_row_major[i * k..(i + 1) * k];
         for j in 0..k_a {
-            let ra_row = &qr_a.r_mat[j * k..(j + 1) * k];
+            let ra_row = &qr_a.r_row_major[j * k..(j + 1) * k];
             let val = dot_f64(rb_row, ra_row);
             m_mat[i * k_a + j] = val;
             total_energy_sq += val * val;
@@ -584,7 +520,7 @@ fn fold_svd_site(
         }
     }
 
-    let (eigenvalues, w_cols) = super::svd::jacobi_eigendecomp_f64(&mut gram, k_b)?;
+    let (eigenvalues, w_cols) = crate::dense_linalg::symmetric_eigen_psd_f64(&gram, k_b)?;
     let max_lambda = eigenvalues.first().copied().unwrap_or(0.0);
     let max_sigma = max_lambda.max(0.0).sqrt();
     let singular_values: Vec<f64> = eigenvalues
@@ -1341,46 +1277,6 @@ pub(super) fn validate_realign_config(config: &RealignFactorsConfig) -> crate::R
     Ok(())
 }
 
-pub(crate) fn cholesky_f64(mat: &mut [f64], n: usize) -> crate::Result<()> {
-    for i in 0..n {
-        for j in 0..=i {
-            let mut sum = mat[i * n + j];
-            for k in 0..j {
-                sum -= mat[i * n + k] * mat[j * n + k];
-            }
-            if i == j {
-                if !sum.is_finite() || sum <= 0.0 {
-                    return Err(
-                        "Realignment normal-equation system is not numerically positive definite."
-                            .into(),
-                    );
-                }
-                mat[i * n + j] = sum.sqrt();
-            } else {
-                mat[i * n + j] = sum / mat[j * n + j];
-            }
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn solve_cholesky_in_place_f64(chol: &[f64], rhs: &mut [f64], n: usize) {
-    for i in 0..n {
-        let mut sum = rhs[i];
-        for k in 0..i {
-            sum -= chol[i * n + k] * rhs[k];
-        }
-        rhs[i] = sum / chol[i * n + i];
-    }
-    for i in (0..n).rev() {
-        let mut sum = rhs[i];
-        for k in (i + 1)..n {
-            sum -= chol[k * n + i] * rhs[k];
-        }
-        rhs[i] = sum / chol[i * n + i];
-    }
-}
-
 fn compute_hidden_activations(
     a_rows: &[Vec<f64>],
     fit_rows: &[&RealignRow],
@@ -1429,7 +1325,11 @@ fn realign_b_step(
         gram[i * rank + i] += ridge;
     }
     budget.charge(rank * rank * n_fit)?;
-    cholesky_f64(&mut gram, rank)?;
+    let chol = crate::dense_linalg::CholeskyFactor::from_row_major_f64(
+        &gram,
+        rank,
+        "Realignment normal-equation system is not numerically positive definite.",
+    )?;
 
     let mut residual_o = vec![0.0_f64; n_fit];
     let mut rhs = vec![0.0_f64; rank];
@@ -1448,7 +1348,7 @@ fn realign_b_step(
         for k in 0..rank {
             rhs[k] = dot_f64(&h_mat[k], &residual_o);
         }
-        solve_cholesky_in_place_f64(&gram, &mut rhs, rank);
+        chol.solve_in_place_f64(&mut rhs)?;
         for k in 0..rank {
             let updated = b_cols[k][o] + rhs[k];
             if !updated.is_finite() {
@@ -1487,7 +1387,7 @@ fn precompute_input_gram_spectrum(
         }
     }
     budget.charge(n_fit * n_fit * n_fit)?;
-    let (eig_x, q_x) = super::svd::jacobi_eigendecomp_f64(&mut g_x, n_fit)?;
+    let (eig_x, q_x) = crate::dense_linalg::symmetric_eigen_psd_f64(&g_x, n_fit)?;
     let x_tol = eig_x.first().copied().unwrap_or(0.0) * 1e-24;
     Ok(InputGramSpectrum { eig_x, q_x, x_tol })
 }
@@ -1514,7 +1414,7 @@ fn realign_a_step(
         }
     }
     budget.charge(rank * rank * out_features)?;
-    let (eig_b, q_b) = super::svd::jacobi_eigendecomp_f64(&mut g_b, rank)?;
+    let (eig_b, q_b) = crate::dense_linalg::symmetric_eigen_psd_f64(&g_b, rank)?;
 
     let h_mat = compute_hidden_activations(a_rows, fit_rows, budget)?;
     let mut c_mat = vec![vec![0.0_f64; n_fit]; rank];
@@ -2115,7 +2015,6 @@ mod tests {
     use super::{
         RealignRow, RealignSplit, WorkBudget, f32_le_sha256, precompute_input_gram_spectrum,
         realign_a_step, realign_b_step, run_fold_patch_with_dims, run_realign_factors_with_dims,
-        thin_qr_f64,
     };
     use crate::bounded_input::ScratchDir;
 
@@ -2188,7 +2087,7 @@ mod tests {
             vec![0.0, 1.0, 1.0, -2.0],
             vec![2.0, 4.0, -2.0, 1.0], // linearly dependent: 2 * col0
         ];
-        let qr = thin_qr_f64(&cols)?;
+        let qr = crate::dense_linalg::thin_qr_columns_f64(&cols, 1e-12)?;
         assert_eq!(qr.q_cols.len(), 2);
         // Orthonormality of Q
         for (i, qi) in qr.q_cols.iter().enumerate() {
@@ -2203,7 +2102,7 @@ mod tests {
             for (r, &expected) in col.iter().enumerate() {
                 let mut got = 0.0_f64;
                 for i in 0..qr.q_cols.len() {
-                    got += qr.q_cols[i][r] * qr.r_mat[i * cols.len() + j];
+                    got += qr.q_cols[i][r] * qr.r_row_major[i * cols.len() + j];
                 }
                 assert!((got - expected).abs() < 1e-12);
             }

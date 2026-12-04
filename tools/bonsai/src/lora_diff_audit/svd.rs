@@ -247,6 +247,13 @@ fn matmul_d_x(
     k: usize,
     workers: usize,
 ) -> crate::Result<Vec<f32>> {
+    let d_len = m.checked_mul(n).ok_or("Matmul left dimensions overflow.")?;
+    let x_len = n
+        .checked_mul(k)
+        .ok_or("Matmul right dimensions overflow.")?;
+    if d.len() != d_len || x.len() != x_len {
+        return Err("Matmul input shape mismatch.".into());
+    }
     let y_len = m
         .checked_mul(k)
         .ok_or("Matmul output dimensions overflow.")?;
@@ -256,156 +263,32 @@ fn matmul_d_x(
     }
     let worker_count = workers.clamp(1, m);
     let chunk_rows = m.div_ceil(worker_count);
-    std::thread::scope(|scope| {
+    let status: crate::Result<()> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(worker_count);
         for (chunk_idx, y_chunk) in y.chunks_mut(chunk_rows * k).enumerate() {
             let row_start = chunk_idx * chunk_rows;
             let row_count = y_chunk.len() / k;
             let d_chunk = &d[row_start * n..(row_start + row_count) * n];
-            scope.spawn(move || {
-                for r in 0..row_count {
-                    let d_row = &d_chunk[r * n..(r + 1) * n];
-                    let y_row = &mut y_chunk[r * k..(r + 1) * k];
-                    for (c, &d_val) in d_row.iter().enumerate() {
-                        if d_val == 0.0 {
-                            continue;
-                        }
-                        let x_row = &x[c * k..(c + 1) * k];
-                        for (acc, &xv) in y_row.iter_mut().zip(x_row) {
-                            *acc += d_val * xv;
-                        }
-                    }
-                }
-            });
-        }
-    });
-    Ok(y)
-}
-
-/// Computes `Z[n x k] = D^T[n x m] * Q[m x k]` accumulating in `f64`.
-fn matmul_dt_q_f64(
-    d: &[f32],
-    m: usize,
-    n: usize,
-    q: &[f32],
-    k: usize,
-    workers: usize,
-) -> crate::Result<Vec<f64>> {
-    let z_len = n
-        .checked_mul(k)
-        .ok_or("Transpose matmul output dimensions overflow.")?;
-    let mut z = vec![0.0_f64; z_len];
-    if m == 0 || n == 0 || k == 0 {
-        return Ok(z);
-    }
-    let worker_count = workers.clamp(1, m);
-    let chunk_rows = m.div_ceil(worker_count);
-    let partials: Vec<crate::Result<Vec<f64>>> = std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(worker_count);
-        for chunk_idx in 0..worker_count {
-            let row_start = chunk_idx * chunk_rows;
-            if row_start >= m {
-                break;
-            }
-            let row_end = (row_start + chunk_rows).min(m);
-            handles.push(scope.spawn(move || {
-                let mut local = Vec::new();
-                local
-                    .try_reserve_exact(z_len)
-                    .map_err(|error| format!("Cannot allocate transpose scratch: {error}"))?;
-                local.resize(z_len, 0.0_f64);
-                for r in row_start..row_end {
-                    let d_row = &d[r * n..(r + 1) * n];
-                    let q_row = &q[r * k..(r + 1) * k];
-                    for (c, &d_val) in d_row.iter().enumerate() {
-                        if d_val == 0.0 {
-                            continue;
-                        }
-                        let d_f64 = f64::from(d_val);
-                        let local_row = &mut local[c * k..(c + 1) * k];
-                        for (acc, &qv) in local_row.iter_mut().zip(q_row) {
-                            *acc += d_f64 * f64::from(qv);
-                        }
-                    }
-                }
-                Ok(local)
+            handles.push(scope.spawn(move || -> crate::Result<()> {
+                let part = crate::dense_linalg::matmul_row_major_f32(d_chunk, row_count, n, x, k)?;
+                y_chunk.copy_from_slice(&part);
+                Ok(())
             }));
         }
-        handles
-            .into_iter()
-            .map(|handle| {
-                handle
-                    .join()
-                    .unwrap_or_else(|_| Err("Transpose matmul worker panicked.".into()))
-            })
-            .collect()
-    });
-    for partial in partials {
-        let partial = partial?;
-        for (dst, src) in z.iter_mut().zip(partial) {
-            *dst += src;
+        for handle in handles {
+            handle
+                .join()
+                .unwrap_or_else(|_| Err("Matmul worker panicked.".into()))?;
         }
-    }
-    Ok(z)
+        Ok(())
+    });
+    status?;
+    Ok(y)
 }
 
 #[inline]
 fn dot_f64(left: &[f64], right: &[f64]) -> f64 {
     left.iter().zip(right).map(|(&a, &b)| a * b).sum()
-}
-
-/// Two-pass Modified Gram-Schmidt column orthonormalization in `f64`.
-///
-/// Accepts row-major `data[rows x cols]`, returning `(col_vectors_f64, effective_rank)`.
-fn orthonormalize_columns_f64(
-    rows: usize,
-    cols: usize,
-    get_val: impl Fn(usize, usize) -> f64,
-) -> crate::Result<Vec<Vec<f64>>> {
-    if rows == 0 || cols == 0 {
-        return Ok(Vec::new());
-    }
-    let mut columns = Vec::with_capacity(cols);
-    let mut max_norm = 0.0_f64;
-    for j in 0..cols {
-        let mut col = Vec::new();
-        col.try_reserve_exact(rows)
-            .map_err(|error| format!("Cannot allocate orthonormal basis column: {error}"))?;
-        let mut norm_sq = 0.0_f64;
-        for r in 0..rows {
-            let v = get_val(r, j);
-            if !v.is_finite() {
-                return Err("Nonfinite value encountered during orthonormalization.".into());
-            }
-            norm_sq += v * v;
-            col.push(v);
-        }
-        max_norm = max_norm.max(norm_sq.sqrt());
-        columns.push(col);
-    }
-    if max_norm == 0.0 {
-        return Ok(Vec::new());
-    }
-    let threshold = max_norm * 1e-12;
-    let mut basis: Vec<Vec<f64>> = Vec::with_capacity(cols);
-    for mut col in columns {
-        for _ in 0..2 {
-            for prev in &basis {
-                let proj = dot_f64(&col, prev);
-                for (dst, &p) in col.iter_mut().zip(prev) {
-                    *dst -= proj * p;
-                }
-            }
-        }
-        let norm = dot_f64(&col, &col).sqrt();
-        if norm.is_finite() && norm > threshold {
-            let inv = 1.0 / norm;
-            for v in &mut col {
-                *v *= inv;
-            }
-            basis.push(col);
-        }
-    }
-    Ok(basis)
 }
 
 fn basis_cols_to_row_major_f32(basis: &[Vec<f64>], rows: usize) -> crate::Result<Vec<f32>> {
@@ -422,114 +305,6 @@ fn basis_cols_to_row_major_f32(basis: &[Vec<f64>], rows: usize) -> crate::Result
         }
     }
     Ok(out)
-}
-
-/// Classical cyclic Jacobi symmetric eigendecomposition for `n x n` matrix (`n <= 256`).
-///
-/// Returns `(eigenvalues_descending, eigenvectors_as_columns)` where each column
-/// vector has unit Euclidean norm.
-pub(crate) fn jacobi_eigendecomp_f64(
-    matrix: &mut [f64],
-    n: usize,
-) -> crate::Result<(Vec<f64>, Vec<Vec<f64>>)> {
-    if n == 0 {
-        return Ok((Vec::new(), Vec::new()));
-    }
-    if matrix.len() != n.saturating_mul(n) {
-        return Err("Jacobi eigensolver input shape mismatch.".into());
-    }
-    let mut diag_scale = 0.0_f64;
-    for i in 0..n {
-        let d = matrix[i * n + i];
-        if !d.is_finite() {
-            return Err("Nonfinite diagonal in symmetric Gram matrix.".into());
-        }
-        diag_scale = diag_scale.max(d.abs());
-    }
-    let mut v = vec![0.0_f64; n * n];
-    for i in 0..n {
-        v[i * n + i] = 1.0;
-    }
-    if diag_scale == 0.0 {
-        let cols = (0..n)
-            .map(|col| (0..n).map(|row| v[row * n + col]).collect())
-            .collect();
-        return Ok((vec![0.0; n], cols));
-    }
-    let tol = diag_scale * 1e-14;
-    for _sweep in 0..120 {
-        let mut max_off = 0.0_f64;
-        for p in 0..n {
-            for q in (p + 1)..n {
-                max_off = max_off.max(matrix[p * n + q].abs());
-            }
-        }
-        if max_off <= tol {
-            break;
-        }
-        for p in 0..n {
-            for q in (p + 1)..n {
-                let a_pq = matrix[p * n + q];
-                if a_pq.abs() <= tol {
-                    continue;
-                }
-                let a_pp = matrix[p * n + p];
-                let a_qq = matrix[q * n + q];
-                let tau = (a_qq - a_pp) / (2.0 * a_pq);
-                let t = if tau >= 0.0 {
-                    1.0 / (tau + (1.0 + tau * tau).sqrt())
-                } else {
-                    -1.0 / (-tau + (1.0 + tau * tau).sqrt())
-                };
-                let c = 1.0 / (1.0 + t * t).sqrt();
-                let s = t * c;
-                let rho = s / (1.0 + c);
-
-                matrix[p * n + p] = a_pp - t * a_pq;
-                matrix[q * n + q] = a_qq + t * a_pq;
-                matrix[p * n + q] = 0.0;
-                matrix[q * n + p] = 0.0;
-
-                for r in 0..n {
-                    if r != p && r != q {
-                        let a_rp = matrix[r * n + p];
-                        let a_rq = matrix[r * n + q];
-                        let next_rp = a_rp - s * (a_rq + rho * a_rp);
-                        let next_rq = a_rq + s * (a_rp - rho * a_rq);
-                        matrix[r * n + p] = next_rp;
-                        matrix[p * n + r] = next_rp;
-                        matrix[r * n + q] = next_rq;
-                        matrix[q * n + r] = next_rq;
-                    }
-                    let v_rp = v[r * n + p];
-                    let v_rq = v[r * n + q];
-                    v[r * n + p] = c * v_rp - s * v_rq;
-                    v[r * n + q] = s * v_rp + c * v_rq;
-                }
-            }
-        }
-    }
-    let mut pairs: Vec<(f64, Vec<f64>)> = (0..n)
-        .map(|col| {
-            let lambda = matrix[col * n + col].max(0.0);
-            let vec_col = (0..n).map(|row| v[row * n + col]).collect();
-            (lambda, vec_col)
-        })
-        .collect();
-    pairs.sort_by(|left, right| right.0.total_cmp(&left.0));
-    let mut eigenvalues = Vec::with_capacity(n);
-    let mut eigvecs = Vec::with_capacity(n);
-    for (lambda, vec_col) in pairs {
-        eigenvalues.push(lambda);
-        eigvecs.push(vec_col);
-    }
-    Ok((eigenvalues, eigvecs))
-}
-
-/// Classical cyclic Jacobi symmetric eigenvalues for `n x n` matrix (`n <= 256`),
-/// returned nonnegative in descending order.
-pub(super) fn jacobi_eigenvalues_f64(matrix: &mut [f64], n: usize) -> crate::Result<Vec<f64>> {
-    Ok(jacobi_eigendecomp_f64(matrix, n)?.0)
 }
 
 /// Computes spike-deflated bulk edges and Gavish–Donoho shrunk spectral metrics.
@@ -869,7 +644,12 @@ fn subspace_decomposition(
 ) -> crate::Result<Option<SubspaceDecomposition>> {
     let omega = fill_gaussian_f32(name, n, k)?;
     let y = mul_d_x(&omega, k)?;
-    let mut basis_q = orthonormalize_columns_f64(m, k, |r, j| f64::from(y[r * k + j]))?;
+    let mut basis_q = crate::dense_linalg::orthonormalize_row_major_f64(
+        m,
+        k,
+        |r, j| f64::from(y[r * k + j]),
+        1e-12,
+    )?;
     if basis_q.is_empty() {
         return Ok(None);
     }
@@ -878,14 +658,24 @@ fn subspace_decomposition(
 
     for _ in 0..power_iterations {
         let z = mul_dt_q(&q, k_eff)?;
-        let z_basis = orthonormalize_columns_f64(n, k_eff, |r, j| z[r * k_eff + j])?;
+        let z_basis = crate::dense_linalg::orthonormalize_row_major_f64(
+            n,
+            k_eff,
+            |r, j| z[r * k_eff + j],
+            1e-12,
+        )?;
         if z_basis.is_empty() {
             return Ok(None);
         }
         let k_z = z_basis.len();
         let q_z = basis_cols_to_row_major_f32(&z_basis, n)?;
         let y_next = mul_d_x(&q_z, k_z)?;
-        basis_q = orthonormalize_columns_f64(m, k_z, |r, j| f64::from(y_next[r * k_z + j]))?;
+        basis_q = crate::dense_linalg::orthonormalize_row_major_f64(
+            m,
+            k_z,
+            |r, j| f64::from(y_next[r * k_z + j]),
+            1e-12,
+        )?;
         if basis_q.is_empty() {
             return Ok(None);
         }
@@ -934,7 +724,7 @@ pub(super) fn estimate_rademacher_null_edge(
         return Ok(0.0);
     }
     let sign_seed = DeterministicRng::from_name(&format!("{name}:rademacher-null")).state;
-    let Some(mut decomp) = subspace_decomposition(
+    let Some(decomp) = subspace_decomposition(
         &format!("{name}:null-omega"),
         m,
         n,
@@ -946,7 +736,8 @@ pub(super) fn estimate_rademacher_null_edge(
     else {
         return Ok(0.0);
     };
-    let eigenvalues = jacobi_eigenvalues_f64(&mut decomp.gram, decomp.k_eff)?;
+    let (eigenvalues, _) =
+        crate::dense_linalg::symmetric_eigen_psd_f64(&decomp.gram, decomp.k_eff)?;
     Ok(eigenvalues.first().copied().unwrap_or(0.0).sqrt())
 }
 
@@ -964,8 +755,8 @@ pub(super) fn exact_gram_svd(
     if total_energy == 0.0 {
         return Ok(SvdSpectrum::zero());
     }
-    let (dim, mut gram, _) = build_exact_gram_matrix_f64(d, m, n);
-    let eigenvalues = jacobi_eigenvalues_f64(&mut gram, dim)?;
+    let (dim, gram, _) = build_exact_gram_matrix_f64(d, m, n);
+    let (eigenvalues, _) = crate::dense_linalg::symmetric_eigen_psd_f64(&gram, dim)?;
     let top_singular_values: Vec<f64> = eigenvalues.iter().take(64).map(|&l| l.sqrt()).collect();
     let denoised = if include_denoising {
         let null_edge = estimate_rademacher_null_edge(name, d, m, n, workers)?;
@@ -1023,19 +814,20 @@ pub(super) fn randomized_subspace_svd(
         );
     }
 
-    let Some(mut decomp) = subspace_decomposition(
+    let Some(decomp) = subspace_decomposition(
         name,
         m,
         n,
         k,
         power_iterations,
         &|x, cols| matmul_d_x(d, m, n, x, cols, workers),
-        &|q, cols| matmul_dt_q_f64(d, m, n, q, cols, workers),
+        &|q, cols| crate::dense_linalg::matmul_dt_q_f32_to_f64(d, m, n, q, cols, workers),
     )?
     else {
         return Ok(SvdSpectrum::zero());
     };
-    let eigenvalues = jacobi_eigenvalues_f64(&mut decomp.gram, decomp.k_eff)?;
+    let (eigenvalues, _) =
+        crate::dense_linalg::symmetric_eigen_psd_f64(&decomp.gram, decomp.k_eff)?;
     let top_singular_values: Vec<f64> = eigenvalues.iter().take(64).map(|&l| l.sqrt()).collect();
     let denoised = if include_denoising {
         let null_edge = estimate_rademacher_null_edge(name, d, m, n, workers)?;
@@ -1150,8 +942,8 @@ pub(super) fn randomized_subspace_denoised_factors_with_mode(
     }
 
     if m.min(n) <= k {
-        let (dim, mut gram, row_gram) = build_exact_gram_matrix_f64(d, m, n);
-        let (eigenvalues, eigvecs) = jacobi_eigendecomp_f64(&mut gram, dim)?;
+        let (dim, gram, row_gram) = build_exact_gram_matrix_f64(d, m, n);
+        let (eigenvalues, eigvecs) = crate::dense_linalg::symmetric_eigen_psd_f64(&gram, dim)?;
         let top_singular_values: Vec<f64> =
             eigenvalues.iter().take(64).map(|&l| l.sqrt()).collect();
         let null_edge = estimate_rademacher_null_edge(name, d, m, n, workers)?;
@@ -1230,14 +1022,14 @@ pub(super) fn randomized_subspace_denoised_factors_with_mode(
         });
     }
 
-    let Some(mut decomp) = subspace_decomposition(
+    let Some(decomp) = subspace_decomposition(
         name,
         m,
         n,
         k,
         power_iterations,
         &|x, cols| matmul_d_x(d, m, n, x, cols, workers),
-        &|q, cols| matmul_dt_q_f64(d, m, n, q, cols, workers),
+        &|q, cols| crate::dense_linalg::matmul_dt_q_f32_to_f64(d, m, n, q, cols, workers),
     )?
     else {
         return Ok(DenoisedFactors {
@@ -1249,7 +1041,7 @@ pub(super) fn randomized_subspace_denoised_factors_with_mode(
         });
     };
     let k_eff = decomp.k_eff;
-    let (eigenvalues, eigvecs) = jacobi_eigendecomp_f64(&mut decomp.gram, k_eff)?;
+    let (eigenvalues, eigvecs) = crate::dense_linalg::symmetric_eigen_psd_f64(&decomp.gram, k_eff)?;
     let top_singular_values: Vec<f64> = eigenvalues.iter().take(64).map(|&l| l.sqrt()).collect();
     let null_edge = estimate_rademacher_null_edge(name, d, m, n, workers)?;
     let report_cap = export_max_rank.min(k_eff).min(64);
@@ -1501,7 +1293,12 @@ impl StreamingTwoSidedSketch {
         let n = self.n;
         let k = self.k;
         let l = self.l;
-        let basis_q = orthonormalize_columns_f64(m, k, |r, j| f64::from(self.y[r * k + j]))?;
+        let basis_q = crate::dense_linalg::orthonormalize_row_major_f64(
+            m,
+            k,
+            |r, j| f64::from(self.y[r * k + j]),
+            1e-12,
+        )?;
         drop(self.y);
         if basis_q.is_empty() {
             return Ok(SvdSpectrum::zero());
@@ -1563,62 +1360,15 @@ impl StreamingTwoSidedSketch {
             }
         }
 
-        // Thin QR of P[l x k_eff] = Q_p * R_p via two-pass Modified Gram-Schmidt.
-        let mut q_p_cols: Vec<Vec<f64>> = Vec::with_capacity(k_eff);
-        let mut r_p = vec![0.0_f64; k_eff * k_eff];
-        let mut max_diag = 0.0_f64;
-        for j in 0..k_eff {
-            let mut v: Vec<f64> = (0..l).map(|i| p[i * k_eff + j]).collect();
-            for _pass in 0..2 {
-                for (prev_idx, prev) in q_p_cols.iter().enumerate() {
-                    let dot = dot_f64(&v, prev);
-                    r_p[prev_idx * k_eff + j] += dot;
-                    for (dst, &pv) in v.iter_mut().zip(prev) {
-                        *dst -= dot * pv;
-                    }
-                }
-            }
-            let norm = dot_f64(&v, &v).sqrt();
-            max_diag = max_diag.max(norm);
-            if !norm.is_finite() || norm <= max_diag * 1e-12 {
-                return Err("Two-sided sketch projection P became rank-deficient.".into());
-            }
-            r_p[j * k_eff + j] = norm;
-            let inv = 1.0 / norm;
-            for x in &mut v {
-                *x *= inv;
-            }
-            q_p_cols.push(v);
-        }
-
-        // RHS[k_eff x n] = Q_p^T[k_eff x l] * W[l x n]
-        let mut rhs = vec![0.0_f64; k_eff * n];
-        for (row_idx, q_col) in q_p_cols.iter().enumerate() {
-            let dst_row = &mut rhs[row_idx * n..(row_idx + 1) * n];
-            for (i, &qv) in q_col.iter().enumerate() {
-                let w_row = &self.w[i * n..(i + 1) * n];
-                for (dst, &wv) in dst_row.iter_mut().zip(w_row) {
-                    *dst += qv * wv;
-                }
-            }
-        }
-
-        // Back-substitution: solve R_p * B = RHS in place for B[k_eff x n].
-        for i in (0..k_eff).rev() {
-            let inv_diag = 1.0 / r_p[i * k_eff + i];
-            for j in (i + 1)..k_eff {
-                let factor = r_p[i * k_eff + j];
-                let (head, tail) = rhs.split_at_mut(j * n);
-                let row_i = &mut head[i * n..(i + 1) * n];
-                let row_j = &tail[..n];
-                for (dst, &src) in row_i.iter_mut().zip(row_j) {
-                    *dst -= factor * src;
-                }
-            }
-            for dst in &mut rhs[i * n..(i + 1) * n] {
-                *dst *= inv_diag;
-            }
-        }
+        let rhs = crate::dense_linalg::solve_full_rank_qr_f64(
+            &p,
+            l,
+            k_eff,
+            &self.w,
+            n,
+            1e-12,
+            "Two-sided sketch projection P became rank-deficient.",
+        )?;
 
         // Form Gram matrix G = B * B^T [k_eff x k_eff] in f64.
         let mut gram = vec![0.0_f64; k_eff * k_eff];
@@ -1632,7 +1382,7 @@ impl StreamingTwoSidedSketch {
             }
         }
         let method = format!("single-pass-two-sided-sketch-k{k}-l{l}-f64");
-        let eigenvalues = jacobi_eigenvalues_f64(&mut gram, k_eff)?;
+        let (eigenvalues, _) = crate::dense_linalg::symmetric_eigen_psd_f64(&gram, k_eff)?;
         let top_singular_values: Vec<f64> =
             eigenvalues.iter().take(64).map(|&l| l.sqrt()).collect();
         let denoised = include_denoising.then(|| {

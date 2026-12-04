@@ -12,7 +12,7 @@ use super::gguf_adapter::{
 use super::safetensors::{FloatDtype, TensorCategory, decode_scalar_f32, swift_tensor_inventory};
 use super::svd::{
     StreamingTwoSidedSketch, exact_gram_svd, gavish_donoho_frobenius_shrink,
-    jacobi_eigendecomp_f64, randomized_subspace_denoised_factors, randomized_subspace_svd,
+    randomized_subspace_denoised_factors, randomized_subspace_svd,
 };
 use super::{DAISYROSE_REVISION, QWEN38_REVISION, Request, run, run_export_denoised_with_dims};
 use crate::bounded_input::ScratchDir;
@@ -672,7 +672,7 @@ fn jacobi_eigendecomp_and_f16_encoding_match_exact_identities() -> crate::Result
         }
     }
     let orig = gram.clone();
-    let (evals, evecs) = jacobi_eigendecomp_f64(&mut gram, n)?;
+    let (evals, evecs) = crate::dense_linalg::symmetric_eigen_psd_f64(&gram, n)?;
     assert_eq!(evals.len(), n);
     for w in evals.windows(2) {
         assert!(w[0] >= w[1]);

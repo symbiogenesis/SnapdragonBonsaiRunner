@@ -68,6 +68,7 @@ bonsai-audio.workspace = true
 bonsai-cpu-policy.workspace = true
 bonsai-gguf.workspace = true
 const-hex.workspace = true
+faer.workspace = true
 flate2.workspace = true
 httparse.workspace = true
 object.workspace = true
