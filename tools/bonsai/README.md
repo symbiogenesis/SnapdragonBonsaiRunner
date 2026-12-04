@@ -1182,7 +1182,10 @@ does not build the runtime or require Cargo.
 `provision` operation `inference` with `includeCapabilities: true` invokes
 `inference-capabilities` to verify the compiled release archive and every
 installed file, retaining their read handles through an owned ten-second,
-512 MiB model-free `--capabilities` probe. The exact v1 report is parsed with
+512 MiB model-free `--capabilities` probe and report admission. One 60-second
+admission deadline and the retained caller identity cover archive and file
+verification, inventory, probing and receipt publication. The Job is stopped
+on error or expiry. The exact v1 report is parsed with
 the shared CPU-policy contract and must match the pinned version and native
 Windows ARM64 target. Each output stream is limited to 16 KiB; stdout remains
 separate from stderr. The result adds `Capabilities` and `CapabilityVerification`,

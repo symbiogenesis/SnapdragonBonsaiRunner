@@ -1,9 +1,9 @@
 //! Native model-free probe regressions under the production headless policy.
 
 use std::fs;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bonsai_windows_process::ProcessSpec;
+use bonsai_windows_process::{ParentProcess, ProcessSpec, process_creation_file_time};
 
 use bonsai_tools::{Result, test_runtime_probe as runtime_probe};
 
@@ -34,6 +34,16 @@ fn probes_keep_streams_separate_and_reject_failure_limits_and_cancellation() -> 
     let spec = make_spec(&scratch, vec!["streams".into()], "streams");
     let limit_spec = make_spec(&scratch, vec!["streams".into()], "limit");
     let cancel_spec = make_spec(&scratch, vec!["streams".into()], "cancel");
+    let marker = scratch.join("running.json");
+    let running_spec = make_spec(
+        &scratch,
+        vec![
+            "supervision".into(),
+            marker.as_os_str().to_owned(),
+            "Timeout".into(),
+        ],
+        "running",
+    );
     let failed_spec = make_spec(&scratch, vec!["partial-failure".into()], "failed");
     std::thread::scope(|scope| -> Result<()> {
         let h_ok = scope.spawn(|| -> Result<()> {
@@ -60,6 +70,36 @@ fn probes_keep_streams_separate_and_reject_failure_limits_and_cancellation() -> 
             );
             Ok(())
         });
+        let h_cancel_running = scope.spawn(|| -> Result<()> {
+            let mut worker = None;
+            let result = runtime_probe::run(&running_spec, 1024, "Fixture", || {
+                let bytes = match fs::read(&marker) {
+                    Ok(bytes) => bytes,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                    Err(error) => return Err(error.to_string()),
+                };
+                // The marker may be visible before the fixture finishes its write.
+                let Ok(marker) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                    return Ok(());
+                };
+                let pid = marker["ProcessId"]
+                    .as_u64()
+                    .and_then(|pid| u32::try_from(pid).ok())
+                    .ok_or("Running fixture did not identify its process.")?;
+                let created = process_creation_file_time(pid).map_err(|error| error.to_string())?;
+                worker =
+                    Some(ParentProcess::open(pid, created).map_err(|error| error.to_string())?);
+                Err("Caller expired after launch.".into())
+            });
+            assert!(result.is_err_and(|error| error == "Caller expired after launch."));
+            assert!(
+                worker
+                    .ok_or("Running fixture was never observed.")?
+                    .wait_for_exit(Duration::ZERO)
+                    .map_err(|error| error.to_string())?
+            );
+            Ok(())
+        });
         let h_failed = scope.spawn(|| -> Result<()> {
             assert_eq!(
                 runtime_probe::run(&failed_spec, 1024, "Fixture", || Ok(()))
@@ -69,7 +109,7 @@ fn probes_keep_streams_separate_and_reject_failure_limits_and_cancellation() -> 
             );
             Ok(())
         });
-        for handle in [h_ok, h_limit, h_cancel, h_failed] {
+        for handle in [h_ok, h_limit, h_cancel, h_cancel_running, h_failed] {
             handle
                 .join()
                 .map_err(|_| "Runtime probe thread panicked.")??;

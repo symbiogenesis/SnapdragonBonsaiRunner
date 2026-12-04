@@ -231,14 +231,28 @@ pub(crate) fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Atomically creates a new file at `path` via a guarded `.partial` sibling and hard-link publication.
 pub(crate) fn write_new_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_new_atomic_bytes_checked(path, bytes, || Ok(()))
+}
+
+/// Rechecks admission before publication and after removing the synced staging file.
+pub(crate) fn write_new_atomic_bytes_checked(
+    path: &Path,
+    bytes: &[u8],
+    mut checkpoint: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
     publish_staged_bytes(
         path,
         bytes,
         "partial",
         &new_file_options(),
         |temporary, path| {
+            checkpoint()?;
             fs::hard_link(temporary, path)?;
-            remove_file_with_retry(temporary)
+            let mut pending = TempFileGuard::new(path.to_owned());
+            remove_file_with_retry(temporary)?;
+            checkpoint()?;
+            pending.disarm();
+            Ok(())
         },
     )
 }
