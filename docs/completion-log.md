@@ -5,6 +5,12 @@ work and links to the acceptance contracts.
 
 ## 2026-12-04
 
+- Retained the three Windows renderer backends and current archive layout under the [dependency policy's reconsideration criteria](dependency-audit.md#dependency-footprint-and-duplication).
+- Retained exact checkpoint reuse and suffix recomputation under the [research register's approximation criteria](research-register.md#approximation-quantization-theory-and-numerical-analysis).
+- Used one Foundation evaluator for job summaries and gate status, with four focused tests passing for missing, ambiguous and skipped evidence.
+- Rejected ambiguous release build evidence and rechecked both exact-source prerequisite attempts after artifact intake.
+- Bound completed Runner release readback to the authenticated workflow run, tag object, shipped digests and manifest smoke verdict.
+- Extended the broker startup regression to exercise a real occupied-port bind failure and assert worker stop before pipe teardown.
 - Bound creative review replay to separately retained hashes of exact answer bytes.
 - Added native evidence selection from reviewed consumer paths, with byte and digest pins rechecked at seal time.
 - Bound focused, shared and hosted model-free test verdicts to the selected libtest case.

@@ -115,10 +115,11 @@ checkers, fixtures and receipts under the
   runner images. Verify the independent orchestration job must pass even when
   no Windows lane is selected. Verify the merged native-reference integration
   inventory and sealed replay cases in the Tools lane. Compare the expected job
-  and named-case matrix with authenticated results. Verify the native acceptance
-  guard binds exact case results and the runner rejects duplicate Cargo test
-  executable records. Calculate timing comparisons from matched-image records
-  and keep timing and coverage verdicts separate.
+  and named-case matrix with authenticated results. Verify the shared Foundation
+  evaluator's missing, ambiguous and skipped verdicts in the hosted gate.
+  Verify the native acceptance guard binds exact case results and the runner
+  rejects duplicate Cargo test executable records. Calculate timing comparisons
+  from matched-image records and keep timing and coverage verdicts separate.
 - [ ] Qualify and activate exact-candidate admission on remote `main`. Publish
   the reviewed workflow and issuer, provision the isolated check App, and
   prove a blocked and an allowed fast-forward before requiring the App's check.
@@ -162,9 +163,12 @@ checkers, fixtures and receipts under the
   regression in the compiled owning lane, including cold Cargo host/target links.
 - [ ] Qualify coordinated publication in the next scheduled release. Verify the
   exact Prism crates run, Runner registry pins and exact-source Windows release.
-  Have the existing coordinator and prerequisite verifier report the original
-  operation/run identities and exact source, tag object, manifest, asset and
-  smoke-test matches from registry and GitHub readback.
+  Cross-check the coordinator and prerequisite reports against the exact
+  registry and GitHub records, including the original operation and run
+  identities, source, tag object, manifest and asset digests. Match the
+  published executable to the owning release run's retained smoke receipt.
+  Qualify rejection of ambiguous build artifacts and prerequisite attempts
+  that change during artifact intake.
   Exercise resumption after a partial crates.io upload and an existing release
   run without creating replacement publications. Cover same-run recovery from
   partial drafts and ambiguous API responses, verify exact completed releases
@@ -276,8 +280,8 @@ checkers, fixtures and receipts under the
   fixtures, visible child readiness diagnostics, exact root exit/capture summaries
   and pre-cleanup status/teardown receipts. Preserve a single cleanup allowance
   through explicit preparation stop and contained-process destruction, including
-  failure and unattempted-drop controls. Verify worker stop and pipe teardown
-  ordering after a real frontend bind or configuration failure. Keep raw
+  failure and unattempted-drop controls. Run the occupied-port worker-stop and
+  pipe-teardown ordering regression in the owning compiled lane. Keep raw
   compiler captures out of presentation. Close the focused compiled
   controls and owning-lane checks; the [local workload](docs/evidence/daily-use-readiness.md)
   supplied no passing Rust-test verdict.
@@ -2141,9 +2145,6 @@ before adoption.
   verification. After a useful fixed chain, consider scheduling, rejected-suffix
   conditioning or overlap only with required target features and independent hardware
   capacity under the [research scope](docs/research-register.md#research-catalog).
-- [ ] Reopen approximate checkpoint omission only if exact reuse and suffix
-  recomputation cannot meet a demonstrated need. Wide trees, SVD caches and sparse
-  indexes need a measured bottleneck and bounded native benefit.
 - [ ] Consider [learned corpus retrieval and clustered vector indexing](docs/research-register.md#conditional-learned-corpus-retrieval)
   (including KeyNet/SupportNet routing and native Rust SuperEMeans-style
   dimension-pruned EMA centroid clustering for IVF/partitioned indexes) only
@@ -2199,9 +2200,6 @@ before adoption.
   environment and schema support without unrelated SDK backends. Bind the exact
   release, compare Windows ARM64 dependency and build footprints, and verify
   existing sandbox and Job enforcement on X1 and X2 before changing the pin.
-- [ ] Reopen wgpu backend removal or archive splitting only for demonstrated
-  need and support/device/fallback/build-size acceptance under the
-  [dependency audit](docs/dependency-audit.md).
 
 ## Optional agents
 
