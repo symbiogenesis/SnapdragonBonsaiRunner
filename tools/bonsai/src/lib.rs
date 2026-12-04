@@ -315,4 +315,5 @@ mod startup_cache;
 mod startup_download;
 mod startup_process;
 mod strict_json;
+mod trial_linker;
 mod zip_entry;
