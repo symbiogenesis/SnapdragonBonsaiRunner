@@ -3273,8 +3273,10 @@ mod tests {
         let metrics =
             BTreeMap::from([(ArmKind::OriginalDense, (1000.0, 2_000_000_000, "a".into()))]);
         let mut runner = StubRunner::new(vec![connected_power()], metrics);
-        let error = run_execute_with_runner(request, &mut runner).unwrap_err();
-        assert!(error.contains("did not report its planned graph identity"));
+        assert!(
+            run_execute_with_runner(request, &mut runner)
+                .is_err_and(|error| error.contains("did not report its planned graph identity"))
+        );
         assert_eq!(runner.recorded_invocations.len(), 1);
         Ok(())
     }
