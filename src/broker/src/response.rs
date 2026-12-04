@@ -11,7 +11,14 @@ use crate::{
     trace::{DeliveryTrace, TraceId},
 };
 use serde::de::IgnoredAny;
-use std::{fmt::NumBuffer, future::poll_fn, io::IoSlice, pin::Pin, task::Poll, time::Duration};
+use std::{
+    fmt::NumBuffer,
+    future::poll_fn,
+    io::IoSlice,
+    pin::{Pin, pin},
+    task::Poll,
+    time::Duration,
+};
 use tokio::{
     io::{
         AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf,
@@ -320,20 +327,35 @@ async fn forward_sse_chunk<W: AsyncWrite + Unpin + ?Sized, R: AsyncRead + Unpin 
     // surplus byte in the same group could discard an otherwise usable prefix.
     let remaining = MAX_RESPONSE_BYTES - *sent;
     let bound = RESPONSE_BUFFER_BYTES.min(remaining.max(1));
-    let (count, status) = read_sse_group(
-        body,
-        &mut buffer[CHUNK_PREFIX_BYTES..CHUNK_PREFIX_BYTES + bound],
-        deadline,
-    )
-    .await?;
+    let payload = &mut buffer[CHUNK_PREFIX_BYTES..CHUNK_PREFIX_BYTES + bound];
+    let count = read_before(body, payload, deadline).await?;
     if count == 0 {
         return Ok(false);
     }
     if count > remaining {
         return Err(ResponseError::BodyLimit);
     }
+    let (count, status) = extend_sse_group(body, payload, count, deadline).await?;
+    write_sse_chunk(
+        client,
+        sse_frame(buffer, count),
+        pending_head,
+        deadline,
+        trace,
+    )
+    .await?;
+    *sent += count;
+    status.more()
+}
+
+async fn write_sse_chunk<W: AsyncWrite + Unpin + ?Sized>(
+    client: &mut W,
+    chunk: &[u8],
+    pending_head: &mut Option<&[u8]>,
+    deadline: RequestDeadline,
+    trace: &mut DeliveryTrace,
+) -> Result<(), ResponseError> {
     trace.ready();
-    let chunk = sse_frame(buffer, count);
     if let Some(head) = pending_head.take() {
         write_vectored_group(
             client,
@@ -346,12 +368,7 @@ async fn forward_sse_chunk<W: AsyncWrite + Unpin + ?Sized, R: AsyncRead + Unpin 
         write_group(client, &[chunk], deadline, false).await?;
     }
     trace.delivered();
-    *sent += count;
-    match status {
-        SseReadStatus::Open => Ok(true),
-        SseReadStatus::Complete => Ok(false),
-        SseReadStatus::Failed => Err(ResponseError::BackendIo),
-    }
+    Ok(())
 }
 
 async fn write_sse_response<W: AsyncWrite + Unpin + ?Sized, R: AsyncRead + Unpin + ?Sized>(
@@ -414,54 +431,45 @@ async fn write_buffered_sse_response<
     deadline: RequestDeadline,
     trace: &mut DeliveryTrace,
 ) -> Result<(), ResponseError> {
-    // When initial SSE payload bytes are already buffered, defer `SSE_HEAD` so
-    // response headers + initial chunk flush in one vectored write instead of two.
-    let initial_ready = poll_fn(|cx| {
-        Poll::Ready(match Pin::new(&mut *body).poll_fill_buf(cx) {
-            Poll::Ready(Ok(bytes)) => Ok(Some(!bytes.is_empty())),
-            Poll::Ready(Err(error)) => Err(error),
-            Poll::Pending => Ok(None),
-        })
-    })
-    .await
-    .map_err(|_| ResponseError::BackendIo)?;
-
-    let mut pending_head = match initial_ready {
-        Some(true) => Some(SSE_HEAD.as_bytes()),
-        Some(false) => {
-            return write_vectored_group(
-                client,
-                &mut [
-                    IoSlice::new(SSE_HEAD.as_bytes()),
-                    IoSlice::new(b"0\r\n\r\n"),
-                ],
-                deadline,
-                true,
-            )
-            .await;
-        }
-        None => {
-            write_group(client, &[SSE_HEAD.as_bytes()], deadline, false).await?;
-            None
-        }
-    };
-
+    let mut pending_head = Some(SSE_HEAD.as_bytes());
     let mut frame = [0; CHUNK_PREFIX_BYTES + RESPONSE_BUFFER_BYTES + 2];
     let mut sent = 0;
     loop {
         deadline.ensure(ResponseError::Deadline)?;
-        let available = deadline
-            .timeout(body.fill_buf())
-            .await
-            .map_err(|_| ResponseError::Deadline)?
-            .map_err(|_| ResponseError::BackendIo)?;
+        let available = {
+            let mut fill = pin!(body.fill_buf());
+            // Coalesce the head with an immediately ready first chunk. If
+            // the backend needs to wait, send the head before resuming the read.
+            let first_poll = if pending_head.is_some() {
+                match poll_fn(|cx| Poll::Ready(fill.as_mut().poll(cx))).await {
+                    Poll::Ready(result) => Some(result),
+                    Poll::Pending => {
+                        write_group(client, &[SSE_HEAD.as_bytes()], deadline, false).await?;
+                        pending_head = None;
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            match first_poll {
+                Some(result) => result,
+                None => deadline
+                    .timeout(fill)
+                    .await
+                    .map_err(|_| ResponseError::Deadline)?,
+            }
+            .map_err(|_| ResponseError::BackendIo)?
+        };
         deadline.ensure(ResponseError::Deadline)?;
         if available.is_empty() {
             break;
         }
-        if available.len() >= RESPONSE_BUFFER_BYTES
-            && MAX_RESPONSE_BYTES - sent >= RESPONSE_BUFFER_BYTES
-        {
+        let bound = RESPONSE_BUFFER_BYTES.min(MAX_RESPONSE_BYTES - sent);
+        if bound == 0 {
+            return Err(ResponseError::BodyLimit);
+        }
+        if available.len() >= RESPONSE_BUFFER_BYTES && bound == RESPONSE_BUFFER_BYTES {
             // A full ready span needs neither a payload copy nor a staging
             // read. Vectored output retains one socket write on the common path.
             trace.ready();
@@ -498,19 +506,23 @@ async fn write_buffered_sse_response<
             sent += RESPONSE_BUFFER_BYTES;
             continue;
         }
-        // Small/fragmented spans retain immediate-ready coalescing and one
-        // contiguous write. Never exchange saved copies for tiny socket writes.
-        if !forward_sse_chunk(
+        // Start small groups with the bytes already borrowed from the body.
+        // Additional immediately ready bytes still share the same wire frame.
+        let payload = &mut frame[CHUNK_PREFIX_BYTES..CHUNK_PREFIX_BYTES + bound];
+        let count = available.len().min(bound);
+        payload[..count].copy_from_slice(&available[..count]);
+        body.consume(count);
+        let (count, status) = extend_sse_group(body, payload, count, deadline).await?;
+        write_sse_chunk(
             client,
-            body,
-            &mut frame,
-            &mut sent,
+            sse_frame(&mut frame, count),
             &mut pending_head,
             deadline,
             trace,
         )
-        .await?
-        {
+        .await?;
+        sent += count;
+        if !status.more()? {
             break;
         }
     }
@@ -568,19 +580,26 @@ enum SseReadStatus {
     Failed,
 }
 
-// Wait only for the first payload. Coalesce subsequent immediately-ready reads
-// within the existing wire buffer, with a finite poll count and no delay timer.
+impl SseReadStatus {
+    fn more(self) -> Result<bool, ResponseError> {
+        match self {
+            Self::Open => Ok(true),
+            Self::Complete => Ok(false),
+            Self::Failed => Err(ResponseError::BackendIo),
+        }
+    }
+}
+
+// Coalesce immediately-ready reads after the first payload, with a finite poll
+// count and no delay timer.
 // If read-ahead discovers an error, deliver the valid prefix before reporting it;
 // the caller must omit successful terminal framing and close both endpoints.
-async fn read_sse_group<R: AsyncRead + Unpin + ?Sized>(
+async fn extend_sse_group<R: AsyncRead + Unpin + ?Sized>(
     body: &mut R,
     buffer: &mut [u8],
+    mut count: usize,
     deadline: RequestDeadline,
 ) -> Result<(usize, SseReadStatus), ResponseError> {
-    let mut count = read_before(body, buffer, deadline).await?;
-    if count == 0 {
-        return Ok((0, SseReadStatus::Complete));
-    }
     for _ in 1..MAX_SSE_READS_PER_GROUP {
         if count == buffer.len() {
             break;

@@ -264,6 +264,35 @@ impl AsyncWrite for VectoredClient {
     }
 }
 
+struct CountedBody<B> {
+    inner: B,
+    fills: usize,
+    reads: usize,
+}
+
+impl<B: AsyncBufRead + Unpin> AsyncRead for CountedBody<B> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        output: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.reads += 1;
+        Pin::new(&mut self.inner).poll_read(cx, output)
+    }
+}
+
+impl<B: AsyncBufRead + Unpin> AsyncBufRead for CountedBody<B> {
+    fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
+        let this = self.get_mut();
+        this.fills += 1;
+        Pin::new(&mut this.inner).poll_fill_buf(cx)
+    }
+
+    fn consume(mut self: Pin<&mut Self>, count: usize) {
+        Pin::new(&mut self.inner).consume(count);
+    }
+}
+
 #[test]
 fn borrowed_sse_spans_use_original_storage_and_finish_partial_vectored_writes() -> io::Result<()> {
     runtime()?.block_on(async {
@@ -434,10 +463,11 @@ fn borrowed_sse_preserves_exact_cap_probe_and_deadline_failure() -> io::Result<(
 fn buffered_sse_coalesces_head_and_initial_payload_into_one_vectored_flush() -> io::Result<()> {
     runtime()?.block_on(async {
         let small = b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n";
-        let mut reader = tokio::io::BufReader::with_capacity(
-            RESPONSE_BUFFER_BYTES,
-            io::Cursor::new(small.as_slice()),
-        );
+        let mut reader = CountedBody {
+            inner: io::Cursor::new(small.as_slice()),
+            fills: 0,
+            reads: 0,
+        };
         let mut client = VectoredClient::new(usize::MAX);
         write_buffered_sse_response(
             &mut client,
@@ -452,6 +482,8 @@ fn buffered_sse_coalesces_head_and_initial_payload_into_one_vectored_flush() -> 
         expected.extend_from_slice(small);
         expected.extend_from_slice(b"\r\n0\r\n\r\n");
         assert_eq!(client.bytes, expected);
+        assert_eq!(reader.fills, 1);
+        assert_eq!(reader.reads, 1, "the only read after the fill checks EOF");
         // 1 vectored write for (SSE_HEAD + first chunk) + 1 write for 0\r\n\r\n terminator.
         assert_eq!(client.vectored_calls, 1);
         assert_eq!(client.write_calls, 1);
