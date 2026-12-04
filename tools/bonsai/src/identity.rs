@@ -27,7 +27,7 @@ impl Hasher {
 }
 
 pub(super) fn hex(bytes: &[u8]) -> String {
-    hex::encode(bytes)
+    const_hex::encode(bytes)
 }
 
 pub(super) fn sha256(bytes: &[u8]) -> String {

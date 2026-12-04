@@ -120,7 +120,7 @@ pub(super) fn digest_until(
 }
 
 pub(super) fn hex(bytes: &[u8]) -> String {
-    hex::encode(bytes)
+    const_hex::encode(bytes)
 }
 
 pub(super) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {

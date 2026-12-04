@@ -21,7 +21,7 @@ doc = false
 
 [dependencies]
 bonsai-native-hash.workspace = true
-hex.workspace = true
+const-hex.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 toml.workspace = true

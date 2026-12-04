@@ -113,7 +113,7 @@ fn hash_paths(root: &Path, paths: Vec<&str>, buffer: &mut [u8]) -> Result<String
     }
     hasher
         .finish()
-        .map(hex::encode)
+        .map(const_hex::encode)
         .map_err(|error| error.to_string())
 }
 

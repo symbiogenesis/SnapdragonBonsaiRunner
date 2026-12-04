@@ -67,7 +67,7 @@ fn numerics(arguments: &[&str]) -> Result<Value> {
 fn sha256_bytes(bytes: &[u8]) -> Result<String> {
     Ok(ref_run(&json!({
         "operation": "hash-bytes",
-        "rawHex": hex::encode(bytes),
+        "rawHex": const_hex::encode(bytes),
     }))?["sha256"]
         .as_str()
         .ok_or("Missing sha256 field.")?
@@ -1067,8 +1067,10 @@ fn public_pack_safetensors_and_gguf_adapter_header_validation() -> Result<()> {
     let scratch = Scratch::new("public-pack-headers")?;
     for bad in ["{\"x\":1,\"x\":2}", "{\"x\":NaN}", "{\"x\":1e999}", "{}{}"] {
         assert!(
-            ref_run(&json!({ "operation": "decode-json", "rawHex": hex::encode(bad.as_bytes()) }))
-                .is_err()
+            ref_run(
+                &json!({ "operation": "decode-json", "rawHex": const_hex::encode(bad.as_bytes()) })
+            )
+            .is_err()
         );
     }
     assert!(ref_run(&json!({ "operation": "decode-json", "rawHex": "ff" })).is_err());
@@ -1272,16 +1274,16 @@ fn public_pack_metrics_config_transfer_directory_hosted_and_sealed_source() -> R
     // audit-metrics tolerance boundary
     let pass_m = ref_run(&json!({
         "operation": "audit-metrics",
-        "actualHex": hex::encode(0.000_009_f32.to_le_bytes()),
-        "referenceHex": hex::encode(0.0_f32.to_le_bytes()),
+        "actualHex": const_hex::encode(0.000_009_f32.to_le_bytes()),
+        "referenceHex": const_hex::encode(0.0_f32.to_le_bytes()),
         "count": 1,
         "absolute": 0.00001,
         "relative": 0.00001,
     }))?;
     let fail_m = ref_run(&json!({
         "operation": "audit-metrics",
-        "actualHex": hex::encode(0.000_011_f32.to_le_bytes()),
-        "referenceHex": hex::encode(0.0_f32.to_le_bytes()),
+        "actualHex": const_hex::encode(0.000_011_f32.to_le_bytes()),
+        "referenceHex": const_hex::encode(0.0_f32.to_le_bytes()),
         "count": 1,
         "absolute": 0.00001,
         "relative": 0.00001,
@@ -1312,7 +1314,7 @@ fn public_pack_metrics_config_transfer_directory_hosted_and_sealed_source() -> R
     });
     let cfg_bytes = serde_json::to_vec(&valid_cfg).map_err(|e| e.to_string())?;
     let sites =
-        ref_run(&json!({ "operation": "public-config", "rawHex": hex::encode(&cfg_bytes) }))?;
+        ref_run(&json!({ "operation": "public-config", "rawHex": const_hex::encode(&cfg_bytes) }))?;
     assert_eq!(sites.as_array().map(Vec::len), Some(48));
 
     for mode in ["layout", "schema", "missing", "duplicate", "transform"] {
@@ -1342,7 +1344,8 @@ fn public_pack_metrics_config_transfer_directory_hosted_and_sealed_source() -> R
         }
         let raw = serde_json::to_vec(&mutated).map_err(|e| e.to_string())?;
         assert!(
-            ref_run(&json!({ "operation": "public-config", "rawHex": hex::encode(raw) })).is_err(),
+            ref_run(&json!({ "operation": "public-config", "rawHex": const_hex::encode(raw) }))
+                .is_err(),
             "{mode}"
         );
     }
@@ -1395,7 +1398,9 @@ fn public_pack_metrics_config_transfer_directory_hosted_and_sealed_source() -> R
     // transfer-validate
     let raw = b"fixed synthetic input";
     let pin = json!({ "bytes": raw.len(), "sha256": sha256_bytes(raw)? });
-    ref_run(&json!({ "operation": "transfer-validate", "rawHex": hex::encode(raw), "pin": pin }))?;
+    ref_run(
+        &json!({ "operation": "transfer-validate", "rawHex": const_hex::encode(raw), "pin": pin }),
+    )?;
     for bad in [
         &raw[..raw.len() - 1],
         &[raw, &[1_u8][..]].concat(),
@@ -1403,7 +1408,7 @@ fn public_pack_metrics_config_transfer_directory_hosted_and_sealed_source() -> R
     ] {
         assert!(
             ref_run(
-                &json!({ "operation": "transfer-validate", "rawHex": hex::encode(bad), "pin": pin })
+                &json!({ "operation": "transfer-validate", "rawHex": const_hex::encode(bad), "pin": pin })
             )
             .is_err()
         );
@@ -1525,8 +1530,8 @@ fn public_pack_metrics_config_transfer_directory_hosted_and_sealed_source() -> R
             "exact": bytes,
             "sha256": sha,
         }))?;
-        let decoded =
-            hex::decode(raw_item["rawHex"].as_str().ok_or("rawHex")?).map_err(|e| e.to_string())?;
+        let decoded = const_hex::decode(raw_item["rawHex"].as_str().ok_or("rawHex")?)
+            .map_err(|e| e.to_string())?;
         assert_eq!(sha256_bytes(&decoded)?, sha256_file(&repo.join(rel))?);
     }
     assert!(

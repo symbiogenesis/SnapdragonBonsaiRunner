@@ -165,7 +165,7 @@ mod tests {
             "assets": [{
                 "name": EXE,
                 "bytes": PAYLOAD.len(),
-                "sha256": hex::encode(Sha256::digest(PAYLOAD))
+                "sha256": const_hex::encode(Sha256::digest(PAYLOAD))
             }]
         })
     }
@@ -176,8 +176,8 @@ mod tests {
             .map_err(|error| error.to_string())?;
         let checksums = format!(
             "{}  {EXE}\n{}  release-manifest.json\n",
-            hex::encode(Sha256::digest(PAYLOAD)),
-            hex::encode(Sha256::digest(&manifest_bytes))
+            const_hex::encode(Sha256::digest(PAYLOAD)),
+            const_hex::encode(Sha256::digest(&manifest_bytes))
         );
         fs::write(root.join("SHA256SUMS.txt"), checksums).map_err(|error| error.to_string())
     }

@@ -16,7 +16,7 @@ doctest = false
 [features]
 default = ["rust-service"]
 rust-service = ["dep:bonsai-speech-service", "dep:serde_json"]
-rust-qualification = ["rust-service", "dep:bonsai-artifacts", "dep:bonsai-cpu-policy", "dep:hex", "dep:serde"]
+rust-qualification = ["rust-service", "dep:bonsai-artifacts", "dep:bonsai-cpu-policy", "dep:const-hex", "dep:serde"]
 
 [[bin]]
 name = "bonsai-speech-asr"
@@ -46,8 +46,8 @@ bonsai-native-hash.workspace = true
 bonsai-neon-dot.workspace = true
 bonsai-speech-service = { workspace = true, optional = true }
 bonsai-ternary.workspace = true
+const-hex = { workspace = true, optional = true }
 fearless_simd.workspace = true
-hex = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }
 serde_json = { workspace = true, optional = true }
 

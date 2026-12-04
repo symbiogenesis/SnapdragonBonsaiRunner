@@ -174,7 +174,7 @@ fn compare(request: &Request, report: &mut Value) -> io::Result<()> {
         return Err(io::ErrorKind::Interrupted.into());
     }
     report["transcriptBytes"] = transcript.len().into();
-    report["transcriptSha256"] = hex::encode(hash_bytes(transcript.as_bytes())?).into();
+    report["transcriptSha256"] = const_hex::encode(hash_bytes(transcript.as_bytes())?).into();
     report["completeReplayPassed"] = true.into();
     report["phase"] = "completed".into();
     Ok(())

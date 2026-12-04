@@ -87,7 +87,7 @@ fn packaged_inference_lock_binds_all_source_fields_across_checkout_line_endings(
     use sha2::{Digest as _, Sha256};
 
     let source = crate::PRISM_INFERENCE_LOCK.replace("\r\n", "\n");
-    let expected = hex::encode(Sha256::digest(source.as_bytes()));
+    let expected = const_hex::encode(Sha256::digest(source.as_bytes()));
     let advertised = crate::version();
     verify_inference_lock(&advertised, &expected)?;
     assert_eq!(

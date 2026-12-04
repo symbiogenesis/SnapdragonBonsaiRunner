@@ -191,7 +191,7 @@ mod tests {
     use std::{fs, path::Path};
 
     fn clip(byte: u8, text: &str) -> Value {
-        json!({"pcmSha256": hex::encode([byte; 32]), "text": text})
+        json!({"pcmSha256": const_hex::encode([byte; 32]), "text": text})
     }
 
     fn pinned(path: &Path, role: &str, clips: &[Value]) -> Result<Value> {

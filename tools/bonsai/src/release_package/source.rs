@@ -365,7 +365,7 @@ mod tests {
         let blob = json!({
             "sha": BLOB, "encoding": "base64", "size": NOTICE.len(), "content": STANDARD.encode(NOTICE)
         });
-        let digest = hex::encode(Sha256::digest(NOTICE));
+        let digest = const_hex::encode(Sha256::digest(NOTICE));
         let example_tree = json!(["api", format!("repos/example/library/git/trees/{COMMIT}")]);
         let example_blob = json!(["api", format!("repos/example/library/git/blobs/{BLOB}")]);
         let egui_tree = json!(["api", format!("repos/emilk/egui/git/trees/{EGUI_REVIEWED}")]);

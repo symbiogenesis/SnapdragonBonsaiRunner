@@ -458,7 +458,7 @@ impl Release<'_> {
         )?;
         let bytes = u64::try_from(output.len()).map_err(|error| error.to_string())?;
         let sha256 = hash_bytes(output.as_bytes()).map_err(|error| error.to_string())?;
-        if bytes != asset.bytes || hex::encode(sha256) != asset.sha256 {
+        if bytes != asset.bytes || const_hex::encode(sha256) != asset.sha256 {
             return Err(format!(
                 "Runner release metadata asset {name} differs from its GitHub digest."
             ));

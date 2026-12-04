@@ -270,7 +270,7 @@ fn positive_number(value: &Value) -> bool {
 fn verify_receipt(pin: &RuntimePin, published: &PublishedAsset, bytes: &[u8]) -> Result<()> {
     let digest = hash_bytes(bytes).map_err(|error| error.to_string())?;
     if u64::try_from(bytes.len()).ok() != Some(published.size)
-        || format!("sha256:{}", hex::encode(digest)) != published.digest
+        || format!("sha256:{}", const_hex::encode(digest)) != published.digest
     {
         return Err("Downloaded Prism runtime receipt differs from its GitHub asset.".into());
     }
@@ -453,7 +453,7 @@ mod tests {
                 { "id": 1, "name": pin.asset.filename, "state": "uploaded", "size": pin.asset.bytes,
                   "digest": format!("sha256:{}", pin.asset.sha256), "browser_download_url": pin.asset.url },
                 { "id": 2, "name": receipt_name, "state": "uploaded", "size": bytes.len(),
-                  "digest": format!("sha256:{}", hex::encode(digest)), "browser_download_url": pin.download_url(&receipt_name) },
+                  "digest": format!("sha256:{}", const_hex::encode(digest)), "browser_download_url": pin.download_url(&receipt_name) },
             ]
         });
         let mut release: PublishedRelease =
@@ -468,7 +468,7 @@ mod tests {
         receipt["SourceRevision"] = json!("f".repeat(40));
         let other = serde_json::to_vec(&receipt).map_err(|error| error.to_string())?;
         let digest = hash_bytes(&other).map_err(|error| error.to_string())?;
-        release.assets[1].digest = format!("sha256:{}", hex::encode(digest));
+        release.assets[1].digest = format!("sha256:{}", const_hex::encode(digest));
         assert!(verify_receipt(&pin, release.verify_bundle(&pin, &receipt_name)?, &other).is_err());
         release.assets.pop();
         assert!(release.verify_bundle(&pin, &receipt_name).is_err());

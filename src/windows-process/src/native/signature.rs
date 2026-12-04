@@ -159,7 +159,7 @@ fn signer(data: &WINTRUST_DATA) -> io::Result<crate::AuthenticodeSigner> {
     if size != 20 {
         return Err(super::invalid("Signer thumbprint length changed."));
     }
-    let thumbprint = hex::encode(digest);
+    let thumbprint = const_hex::encode(digest);
     Ok(crate::AuthenticodeSigner {
         common_name,
         thumbprint,

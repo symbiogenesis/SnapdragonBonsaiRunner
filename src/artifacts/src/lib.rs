@@ -419,7 +419,7 @@ fn parse_sha256_hex(digest: &str) -> Result<[u8; 32], ArtifactError> {
         return Err(ArtifactError::Identity);
     }
     let mut decoded = [0_u8; 32];
-    hex::decode_to_slice(digest, &mut decoded).map_err(|_| ArtifactError::Identity)?;
+    const_hex::decode_to_slice(digest, &mut decoded).map_err(|_| ArtifactError::Identity)?;
     Ok(decoded)
 }
 
@@ -719,7 +719,7 @@ fn check_locked(
 }
 
 fn digest_hex(digest: [u8; 32]) -> String {
-    hex::encode(digest)
+    const_hex::encode(digest)
 }
 fn stream_and_hash_bounded<W: Write + ?Sized>(
     reader: &mut (impl Read + ?Sized),
@@ -1693,7 +1693,7 @@ mod tests {
         payload[0] = 0x11;
         payload[len - 1] = 0x99;
         fs::write(&file_path, &payload)?;
-        let expected_hash = hex::encode(Sha256::digest(&payload));
+        let expected_hash = const_hex::encode(Sha256::digest(&payload));
 
         let mut total_checks = 0_usize;
         let guard =

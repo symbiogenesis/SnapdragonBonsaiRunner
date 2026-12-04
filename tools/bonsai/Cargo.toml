@@ -67,8 +67,8 @@ bonsai-artifacts.workspace = true
 bonsai-audio.workspace = true
 bonsai-cpu-policy.workspace = true
 bonsai-gguf.workspace = true
+const-hex.workspace = true
 flate2.workspace = true
-hex.workspace = true
 httparse.workspace = true
 png.workspace = true
 serde = { workspace = true, features = ["derive"] }

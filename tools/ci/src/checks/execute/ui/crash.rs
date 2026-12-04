@@ -533,7 +533,7 @@ fn copy_bound(
         }
         Ok(())
     })
-    .map(hex::encode)
+    .map(const_hex::encode)
     .map_err(|error| error.to_string())?;
     Ok(json!({"Name": name, "Bytes": expected, "Sha256": sha256}))
 }

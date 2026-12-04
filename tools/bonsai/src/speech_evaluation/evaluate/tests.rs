@@ -220,7 +220,7 @@ fn listening_clip_identity_binds_original_wave_and_exact_pcm_geometry() -> crate
     use sha2::{Digest as _, Sha256};
     let bytes = fixture();
     let identity = clip_identity(&bytes)?;
-    let expected_sha256 = hex::encode(Sha256::digest(&bytes));
+    let expected_sha256 = const_hex::encode(Sha256::digest(&bytes));
     assert_eq!(identity["ClipSha256"], expected_sha256);
     assert_eq!(identity["ClipBytes"], 48);
     assert_eq!(identity["SampleRate"], 24_000);

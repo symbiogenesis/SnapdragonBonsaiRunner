@@ -61,7 +61,7 @@ impl Fixture {
 fn digest(bytes: &[u8]) -> String {
     let raw = bonsai_windows_credentials::Sha256::digest_bytes(bytes)
         .unwrap_or_else(|_| Sha256::digest(bytes).into());
-    hex::encode(raw)
+    const_hex::encode(raw)
 }
 
 fn image() -> Vec<u8> {

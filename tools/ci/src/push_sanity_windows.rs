@@ -2694,8 +2694,9 @@ mod tests {
         };
         work.git(&root, &["init", "--quiet"])?;
         work.git(&root, &["config", "core.autocrlf", "false"])?;
-        let old_hash =
-            hex::encode(bonsai_native_hash::hash_bytes(b"old").map_err(|error| error.to_string())?);
+        let old_hash = const_hex::encode(
+            bonsai_native_hash::hash_bytes(b"old").map_err(|error| error.to_string())?,
+        );
         let exclusions = [".git", ".worktrees", "target", "third_party"]
             .map(|path| serde_json::json!({"path": path, "reason": "outside owned source"}));
         let edges = ["first.rs", "second.yml"].map(|path| {

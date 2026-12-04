@@ -91,7 +91,7 @@ impl Fixture {
 }
 
 fn digest(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+    const_hex::encode(Sha256::digest(bytes))
 }
 
 fn assert_file_locked(path: &Path) {

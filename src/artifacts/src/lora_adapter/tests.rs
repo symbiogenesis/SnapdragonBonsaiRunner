@@ -147,7 +147,7 @@ fn valid_npu_friendly_f16_and_f32_adapters_verify_and_retain_lock()
         ],
     );
     fs::write(&f16_path, &f16_gguf)?;
-    let expected_sha = hex::encode(Sha256::digest(&f16_gguf));
+    let expected_sha = const_hex::encode(Sha256::digest(&f16_gguf));
 
     let verified = verify_multi_rank_lora_gguf(
         &f16_path,
@@ -505,7 +505,7 @@ fn mapped_single_pass_verifies_large_f16_and_f32_adapters_and_catches_tail_nan()
     );
     assert!(u64::try_from(gguf.len())? >= bonsai_windows_credentials::MIN_MAPPED_HASH_BYTES);
     fs::write(&path, &gguf)?;
-    let expected_sha = hex::encode(bonsai_windows_credentials::Sha256::digest_bytes(&gguf)?);
+    let expected_sha = const_hex::encode(bonsai_windows_credentials::Sha256::digest_bytes(&gguf)?);
     let verified =
         verify_multi_rank_lora_gguf(&path, 16, 64 * 1024 * 1024, MultiRankEnvelope::NpuFriendly)?;
     assert_eq!(verified.sha256(), expected_sha);
@@ -1061,7 +1061,7 @@ fn streaming_format_checks_preserve_hash_geometry_and_zero_padding()
     let mut file = fs::File::open(&path)?;
     let (sha256, plan) =
         verify_locked_file_stream(&mut file, len, 16, MultiRankEnvelope::NpuFriendly)?;
-    assert_eq!(sha256, hex::encode(Sha256::digest(&gguf)));
+    assert_eq!(sha256, const_hex::encode(Sha256::digest(&gguf)));
     assert_eq!(plan.max_rank, 2);
     assert_eq!(plan.target_count, 1);
     assert_eq!(plan.payload_bytes, 28);

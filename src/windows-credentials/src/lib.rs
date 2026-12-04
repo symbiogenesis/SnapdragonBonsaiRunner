@@ -478,11 +478,11 @@ fn create_key(path: &Path, security: &native::Security) -> io::Result<(Secret<64
 }
 
 fn hex(bytes: &[u8]) -> String {
-    hex::encode(bytes)
+    const_hex::encode(bytes)
 }
 
 fn encode_hex(bytes: &[u8; 32], encoded: &mut [u8; 64]) {
-    let _ = hex::encode_to_slice(bytes, encoded);
+    let _ = const_hex::encode_to_slice(bytes, encoded);
 }
 
 // Populate only after allocating: moving an owner then moves a pointer rather

@@ -68,7 +68,7 @@ pub(super) fn update_inventory(root: &Path, parent: &str, paths: &[String]) -> R
         }
         let bytes = u64::try_from(output.stdout.len()).map_err(|error| error.to_string())?;
         let digest = hash_bytes(&output.stdout).map_err(|error| error.to_string())?;
-        Ok((bytes, hex::encode(digest)))
+        Ok((bytes, const_hex::encode(digest)))
     })
     .map(str::to_owned)
 }
@@ -119,7 +119,7 @@ mod tests {
             "edges": [{
                 "path": "workflow.yml",
                 "bytes": expected.len(),
-                "sha256": hex::encode(hash),
+                "sha256": const_hex::encode(hash),
                 "family": "build",
             }]
         });

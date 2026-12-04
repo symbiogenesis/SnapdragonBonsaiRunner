@@ -44,7 +44,7 @@ fn runtime_stage_cli_rejects_bad_requests_and_returns_offline_receipt() -> TestR
     zip.write_all(&image)?;
     let bytes = zip.finish()?.into_inner();
     fs::write(&archive, &bytes)?;
-    let hash = hex::encode(Sha256::digest(&bytes));
+    let hash = const_hex::encode(Sha256::digest(&bytes));
     let request = json!({
         "schemaVersion": 1,
         "runtime": {"archivePath": archive, "runtimeDirectory": destination,

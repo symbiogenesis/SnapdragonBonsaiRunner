@@ -95,7 +95,7 @@ fn hash_file_bounded(path: &Path, max_bytes: u64) -> Result<(u64, String)> {
             .map_err(|error| error.to_string())?;
     }
     let digest = hasher.finish().map_err(|error| error.to_string())?;
-    Ok((total, hex::encode(digest)))
+    Ok((total, const_hex::encode(digest)))
 }
 
 #[cfg(test)]

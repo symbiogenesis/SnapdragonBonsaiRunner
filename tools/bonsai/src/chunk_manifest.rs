@@ -101,7 +101,7 @@ mod windows {
                 e.to_string()
             })?
         {
-            return Ok(hex::encode(digest));
+            return Ok(const_hex::encode(digest));
         }
         file.seek(SeekFrom::Start(0))
             .map_err(|error| error.to_string())?;
@@ -152,7 +152,7 @@ mod windows {
             chunk_remaining -= count_u64;
             if chunk_remaining == 0 {
                 let finished = hasher.finish().map_err(|error| error.to_string())?;
-                digests.push(hex::encode(finished));
+                digests.push(const_hex::encode(finished));
                 hasher = Sha256::new().map_err(|error| error.to_string())?;
                 chunk_remaining = chunk_bytes_u64;
             }
@@ -162,7 +162,7 @@ mod windows {
         }
         if chunk_remaining < chunk_bytes_u64 {
             let finished = hasher.finish().map_err(|error| error.to_string())?;
-            digests.push(hex::encode(finished));
+            digests.push(const_hex::encode(finished));
         }
         if digests.len() != expected_chunks {
             return Err("Computed chunk count differed from expected chunk count.".into());
@@ -181,7 +181,7 @@ mod windows {
             compute_mapped_chunk_digests(file, expected_bytes, chunk_bytes, workers, &cancel)
                 .map_err(|error| error.to_string())?
         {
-            return Ok(raw_digests.into_iter().map(hex::encode).collect());
+            return Ok(raw_digests.into_iter().map(const_hex::encode).collect());
         }
         compute_chunk_digests_buffered(file, expected_bytes, chunk_bytes)
     }

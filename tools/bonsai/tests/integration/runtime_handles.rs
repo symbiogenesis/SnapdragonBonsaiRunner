@@ -17,7 +17,7 @@ use windows::caller_identity;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn digest(bytes: &[u8]) -> Result<String> {
-    Ok(hex::encode(bonsai_native_hash::hash_bytes(bytes)?))
+    Ok(const_hex::encode(bonsai_native_hash::hash_bytes(bytes)?))
 }
 
 fn fixture() -> Result<(PathBuf, RuntimeSpec)> {

@@ -144,7 +144,7 @@ fn evidence_archive_roundtrips_through_packaged_cli() -> Result<(), Box<dyn std:
             }),
         )?)?;
         let no_go = b"{\"passed\":false}\r\n";
-        let report_digest = hex::encode(Sha256::digest(no_go));
+        let report_digest = const_hex::encode(Sha256::digest(no_go));
         let report_path = "receipts/no-go.json";
         let mut evidence = plan["evidenceTemplate"].clone();
         evidence["gates"] = json!([{
@@ -156,7 +156,7 @@ fn evidence_archive_roundtrips_through_packaged_cli() -> Result<(), Box<dyn std:
         }]);
         let mut evidence_bytes = b"\xef\xbb\xbf".to_vec();
         serde_json::to_writer(&mut evidence_bytes, &evidence)?;
-        let evidence_digest = hex::encode(Sha256::digest(&evidence_bytes));
+        let evidence_digest = const_hex::encode(Sha256::digest(&evidence_bytes));
         let score = |directory: &std::path::Path| {
             run_json(
                 "runtime-promotion",
@@ -206,7 +206,7 @@ fn evidence_archive_roundtrips_through_packaged_cli() -> Result<(), Box<dyn std:
             request_path.as_os_str(),
         )?)?;
         let manifest = fs::read(archive.join("evidence-manifest.json"))?;
-        let digest = hex::encode(Sha256::digest(&manifest));
+        let digest = const_hex::encode(Sha256::digest(&manifest));
         assert_eq!(receipt["manifestSha256"], digest);
         assert_eq!(receipt["integrityVerified"], true);
         assert_eq!(receipt["qualificationGranted"], false);
@@ -293,7 +293,7 @@ fn creative_review_scores_the_published_writing_prompts() -> Result<(), Box<dyn 
             .and_then(|row| row.split_once(" | "))
             .ok_or("Missing fixed creative prompt.")?
             .0;
-        let prompt_hash = hex::encode(Sha256::digest(prompt.as_bytes()));
+        let prompt_hash = const_hex::encode(Sha256::digest(prompt.as_bytes()));
         for (baseline_count, candidate_count) in [(minimum - 1, minimum), (maximum + 1, maximum)] {
             let request = json!({
                 "schemaVersion": 1, "task": task,
@@ -307,7 +307,7 @@ fn creative_review_scores_the_published_writing_prompts() -> Result<(), Box<dyn 
             assert_eq!(report["objectivePolicy"]["promptSha256"], prompt_hash);
             assert_eq!(
                 report["objectivePolicy"]["scorerSourceSha256"],
-                hex::encode(Sha256::digest(include_bytes!(
+                const_hex::encode(Sha256::digest(include_bytes!(
                     "../../src/creative_review.rs"
                 )))
             );
@@ -348,7 +348,7 @@ fn creative_review_dispatches_and_hashes_exact_final_answer_bytes()
         .ok_or("Missing fixed timed skill exchange prompt.")?;
     assert_eq!(
         score["objectivePolicy"]["promptSha256"],
-        hex::encode(Sha256::digest(prompt.as_bytes()))
+        const_hex::encode(Sha256::digest(prompt.as_bytes()))
     );
     assert_eq!(score["objectivePolicy"]["fencedScheduleMinutes"], 120);
     assert!(score["candidate"]["promptSha256"].is_null());
@@ -356,7 +356,7 @@ fn creative_review_dispatches_and_hashes_exact_final_answer_bytes()
     assert_eq!(score["candidate"]["schedule"]["totalMinutes"], 120);
     assert_eq!(
         score["candidate"]["answerSha256"],
-        hex::encode(Sha256::digest(answer.as_bytes()))
+        const_hex::encode(Sha256::digest(answer.as_bytes()))
     );
     assert_eq!(score["comparison"]["schedule"], "fixed");
     assert_eq!(
@@ -414,7 +414,7 @@ fn creative_review_preserves_denominators_for_unavailable_captures()
         }
         assert_eq!(
             report["candidate"]["answerSha256"],
-            hex::encode(Sha256::digest(partial.as_bytes())),
+            const_hex::encode(Sha256::digest(partial.as_bytes())),
         );
         assert!(report["candidate"]["wordCount"].is_null());
         assert!(report["candidate"]["schedule"].is_null());
@@ -605,7 +605,7 @@ fn large_legacy_in_memory_evidence_remains_accepted()
     let mut evidence = golden["scenarios"][0]["evidence"].clone();
     let mut review = golden["scenarios"][0]["review"].clone();
     let text = "x".repeat(750_000);
-    let digest = hex::encode(Sha256::digest(text.as_bytes()));
+    let digest = const_hex::encode(Sha256::digest(text.as_bytes()));
     for sample in evidence["samples"]
         .as_array_mut()
         .ok_or("Missing samples")?
@@ -662,8 +662,8 @@ fn qualification_file_score_binds_original_evidence_and_review_bytes()
     serde_json::to_writer(&mut evidence, &scenario["evidence"])?;
     let mut review = serde_json::to_vec(&scenario["review"])?;
     review.extend_from_slice(b"\r\n");
-    let evidence_digest = hex::encode(Sha256::digest(&evidence));
-    let review_digest = hex::encode(Sha256::digest(&review));
+    let evidence_digest = const_hex::encode(Sha256::digest(&evidence));
+    let review_digest = const_hex::encode(Sha256::digest(&review));
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let scratch = std::env::temp_dir().join(format!(
         "Bonsai-QualificationReplay-{}-{nonce}",
@@ -736,7 +736,7 @@ fn qualification_file_score_binds_original_evidence_and_review_bytes()
             ambiguous.extend_from_slice(suffix);
             fs::write(path, &ambiguous)?;
             let mut matching_request = request.clone();
-            matching_request[pin] = json!(hex::encode(Sha256::digest(&ambiguous)));
+            matching_request[pin] = json!(const_hex::encode(Sha256::digest(&ambiguous)));
             let rejected = run(&matching_request.to_string())?;
             assert!(!rejected.status.success());
             assert!(rejected.stdout.is_empty());

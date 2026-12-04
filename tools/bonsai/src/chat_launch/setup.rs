@@ -827,7 +827,7 @@ mod tests {
         let selected = ModelArtifact {
             path: data.join("model.gguf"),
             bytes: u64::try_from(model_bytes.len()).map_err(|error| error.to_string())?,
-            sha256: hex::encode(Sha256::digest(model_bytes)),
+            sha256: const_hex::encode(Sha256::digest(model_bytes)),
             url: "https://offline.invalid/model.gguf".into(),
         };
         fs::write(selected.path.with_added_extension("partial"), model_bytes)
@@ -837,7 +837,7 @@ mod tests {
         let mut promoted = DaisyRoseLoraArtifact {
             path: data.join("adapter.gguf"),
             bytes: u64::try_from(adapter_bytes.len()).map_err(|error| error.to_string())?,
-            sha256: hex::encode(Sha256::digest(&adapter_bytes)),
+            sha256: const_hex::encode(Sha256::digest(&adapter_bytes)),
             base_model_sha256: selected.sha256.clone(),
             envelope: "npu-friendly".into(),
             dtype: "f16".into(),
