@@ -1,5 +1,5 @@
 name: Windows Release
-run-name: Windows ARM64 release ${{ inputs.tag || 'workspace version' }}
+run-name: Windows ARM64 release ${{ inputs.tag || github.event.workflow_run.head_sha || 'workspace version' }}
 on:
   workflow_dispatch:
     inputs:
@@ -18,11 +18,15 @@ on:
         required: false
         type: string
         default: ''
+  workflow_run:
+    workflows: ['Foundation', 'Source checks']
+    types: [completed]
+    branches: [main]
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: windows-release-${{ inputs.tag || github.ref }}
+  group: windows-release-${{ inputs.tag || github.event.workflow_run.head_sha || github.sha }}
   cancel-in-progress: false
 env:
   CARGO_UNSTABLE_CHECKSUM_FRESHNESS: 'true'
@@ -33,47 +37,152 @@ defaults:
     shell: pwsh
 jobs:
   validate:
-    if: github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner'
-    runs-on: windows-11-arm
+    if: >-
+      github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' &&
+      (
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+        (
+          github.event_name == 'workflow_run' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.conclusion == 'success'
+        )
+      )
+    runs-on: ubuntu-24.04-arm
     outputs:
+      revision: ${{ steps.release.outputs.revision }}
       tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      foundation_run_id: ${{ steps.release.outputs.foundation_run_id }}
+      reuse_foundation_builds: ${{ steps.release.outputs.reuse_foundation_builds }}
+      should_release: ${{ steps.release.outputs.should_release }}
     steps:
-      - name: Bind the dispatch to the reviewed main commit
+      - name: Bind the dispatch or workflow_run to the exact main commit
+        id: target
         env:
+          EVENT_NAME: ${{ github.event_name }}
           EXPECTED_REVISION: ${{ inputs.expected_revision }}
+          WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          GITHUB_SHA_VALUE: ${{ github.sha }}
         run: |
-          if ($env:EXPECTED_REVISION -and ($env:EXPECTED_REVISION -cnotmatch '^[a-f0-9]{40}$' -or $env:GITHUB_SHA -cne $env:EXPECTED_REVISION)) {
-            throw 'Dispatched source differs from the reviewed release commit.'
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          if ($env:EVENT_NAME -ceq 'workflow_run') {
+            $rev = $env:WORKFLOW_RUN_SHA
+            if ($rev -cnotmatch '^[a-f0-9]{40}$') {
+              throw "Invalid workflow_run head SHA: '$rev'."
+            }
+          } else {
+            if ($env:EXPECTED_REVISION -and ($env:EXPECTED_REVISION -cnotmatch '^[a-f0-9]{40}$' -or $env:GITHUB_SHA_VALUE -cne $env:EXPECTED_REVISION)) {
+              throw 'Dispatched source differs from the reviewed release commit.'
+            }
+            $rev = $env:GITHUB_SHA_VALUE
           }
+          "revision=$rev" >> $env:GITHUB_OUTPUT
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ steps.target.outputs.revision }}
           persist-credentials: false
           fetch-depth: 0
-      - uses: $/.github/actions/ci-tool
-      - name: Require successful exact-source Foundation and Source checks before release work
+      - name: Gate auto-triggered workflow_run to release preparation commits
+        id: commit_gate
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-        working-directory: ${{ runner.temp }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_REVISION: ${{ steps.target.outputs.revision }}
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          & $env:BONSAI_CI_PATH release-prerequisites --revision $env:GITHUB_SHA
-      - name: Validate release version, source and description before building
+          if ($env:EVENT_NAME -ceq 'workflow_run') {
+            $subject = (git -C $env:GITHUB_WORKSPACE show -s --format=%s $env:RELEASE_REVISION | Out-String).Trim()
+            if ($subject -cnotmatch '^Prepare runner v[0-9]+\.[0-9]+\.[0-9]+$') {
+              "Skipping auto-release: commit $env:RELEASE_REVISION subject '$subject' is not a release preparation commit." >> $env:GITHUB_STEP_SUMMARY
+              'eligible=false' >> $env:GITHUB_OUTPUT
+              return
+            }
+          }
+          'eligible=true' >> $env:GITHUB_OUTPUT
+      - name: Select the external Linux CI build path
+        if: steps.commit_gate.outputs.eligible == 'true'
+        working-directory: ${{ runner.temp }}
+        run: '"CARGO_TARGET_DIR=$(Join-Path $env:RUNNER_TEMP ''Bonsai-CI'')" >> $env:GITHUB_ENV'
+      - name: Reuse the pinned Linux ARM64 Rust compiler
+        if: steps.commit_gate.outputs.eligible == 'true'
+        uses: $/.github/actions/rust-toolchain
+        id: compiler
+        with:
+          toolchain: nightly-2026-11-29-aarch64-unknown-linux-gnu
+          components: ''
+      - name: Reuse the planner compiled CI cache when available
+        if: steps.commit_gate.outputs.eligible == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ env.CARGO_TARGET_DIR }}
+          key: foundation-planner-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**') }}-${{ hashFiles('tools/ci/**') }}
+          restore-keys: |
+            foundation-planner-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**') }}-
+            foundation-planner-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-
+      - name: Require successful exact-source Foundation and Source checks and validate release identity
         id: release
+        if: steps.commit_gate.outputs.eligible == 'true'
         working-directory: ${{ runner.temp }}
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_REVISION: ${{ steps.target.outputs.revision }}
           RELEASE_TAG: ${{ inputs.tag }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          & cargo +nightly-2026-11-29 build --locked --manifest-path (Join-Path $env:GITHUB_WORKSPACE 'Cargo.toml') --package bonsai-ci --bin bonsai-ci
+          $bonsaiCi = Join-Path $env:CARGO_TARGET_DIR 'debug/bonsai-ci'
+
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $prereqsRaw = (& $bonsaiCi release-prerequisites --revision $env:RELEASE_REVISION --json 2>&1 | Out-String).Trim()
+          $prereqsExit = $LASTEXITCODE
+          if ($prereqsExit -ne 0) {
+            if ($env:EVENT_NAME -ceq 'workflow_run') {
+              "Deferring auto-release for $($env:RELEASE_REVISION): $prereqsRaw" >> $env:GITHUB_STEP_SUMMARY
+              'should_release=false' >> $env:GITHUB_OUTPUT
+              return
+            }
+            throw "Release prerequisites failed: $prereqsRaw"
+          }
+
           $tagArguments = @(if ($env:RELEASE_TAG) { '--tag', $env:RELEASE_TAG })
-          $identity = & $env:BONSAI_CI_PATH release-validate --root $env:GITHUB_WORKSPACE @tagArguments --expected-revision $env:GITHUB_SHA --check-remote | ConvertFrom-Json
-          Write-Host "Resolved release $($identity.tag) from workspace version $($identity.version)."
+          $identityRaw = (& $bonsaiCi release-validate --root $env:GITHUB_WORKSPACE @tagArguments --expected-revision $env:RELEASE_REVISION --check-remote 2>&1 | Out-String).Trim()
+          $validateExit = $LASTEXITCODE
+          if ($validateExit -ne 0) {
+            if ($env:EVENT_NAME -ceq 'workflow_run') {
+              "Skipping auto-release for $($env:RELEASE_REVISION): $identityRaw" >> $env:GITHUB_STEP_SUMMARY
+              'should_release=false' >> $env:GITHUB_OUTPUT
+              return
+            }
+            throw "Release validation failed: $identityRaw"
+          }
+
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $prereqs = $prereqsRaw | ConvertFrom-Json
+          $identity = $identityRaw | ConvertFrom-Json
+          $reuse = if ($prereqs.reuse_foundation_builds) { 'true' } else { 'false' }
+          Write-Host "Resolved release $($identity.tag) from workspace version $($identity.version) (reuse_foundation_builds=$reuse, foundation_run_id=$($prereqs.foundation_run_id))."
+          "revision=$($env:RELEASE_REVISION)" >> $env:GITHUB_OUTPUT
+          "tag=$($identity.tag)" >> $env:GITHUB_OUTPUT
+          "version=$($identity.version)" >> $env:GITHUB_OUTPUT
+          "foundation_run_id=$($prereqs.foundation_run_id)" >> $env:GITHUB_OUTPUT
+          "reuse_foundation_builds=$reuse" >> $env:GITHUB_OUTPUT
+          'should_release=true' >> $env:GITHUB_OUTPUT
+
   build:
     needs: validate
+    if: needs.validate.outputs.should_release == 'true' && needs.validate.outputs.reuse_foundation_builds != 'true'
     name: Build production / ${{ matrix.lane }}
     runs-on: windows-11-arm
     strategy:
@@ -98,6 +207,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.validate.outputs.revision }}
           persist-credentials: false
       - uses: $/.github/actions/check-rust
         with:
@@ -112,6 +222,7 @@ jobs:
         env:
           RELEASE_LANE: ${{ matrix.lane }}
           RELEASE_EXECUTABLE: ${{ matrix.executable }}
+          RELEASE_REVISION: ${{ needs.validate.outputs.revision }}
           GH_TOKEN: ${{ github.token }}
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
@@ -119,30 +230,21 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $directory = Join-Path $env:RUNNER_TEMP 'release-lane'
-          [void][IO.Directory]::CreateDirectory($directory)
-          $executable = Join-Path $directory $env:RELEASE_EXECUTABLE
+          $buildDir = Join-Path $env:CARGO_TARGET_DIR 'aarch64-pc-windows-msvc/release'
           $sourceName = if ($env:RELEASE_LANE -ceq 'maintenance') { 'bonsai-launcher.exe' } else { $env:RELEASE_EXECUTABLE }
-          Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "aarch64-pc-windows-msvc/release/$sourceName") -Destination $executable
-          @{
-            schemaVersion = 1; sourceRevision = $env:GITHUB_SHA
-            target = 'aarch64-pc-windows-msvc'; lane = $env:RELEASE_LANE
-            file = $env:RELEASE_EXECUTABLE
-            bytes = (Get-Item -LiteralPath $executable).Length
-            sha256 = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash.ToLowerInvariant()
-          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $directory 'build-manifest.json') -Encoding utf8NoBOM
+          $toolsPath = ''
           if ($env:RELEASE_LANE -ceq 'maintenance') {
             # Keep the actual maintenance CLI separate from the shipped launcher.
             # Packaging/publication consume this source-bound same-run build.
             $package = Join-Path $env:RUNNER_TEMP 'Bonsai-CheckedTools'
-            $source = Join-Path $env:CARGO_TARGET_DIR 'aarch64-pc-windows-msvc/release'
             . (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/maintenance_tools_package.ps1')
-            Write-MaintenanceToolsPackage $source $package @{
+            Write-MaintenanceToolsPackage $buildDir $package @{
               SchemaVersion = 3
-              Revision = $env:GITHUB_SHA
+              Revision = $env:RELEASE_REVISION
             }
-            $env:BONSAI_TOOLS_PATH = Join-Path $package 'bonsai-tools.exe'
-            & $env:BONSAI_TOOLS_PATH release-package --json (@{ operation = 'collect-notices'; repositoryRoot = $env:GITHUB_WORKSPACE; outputPath = (Join-Path $directory 'THIRD-PARTY-NOTICES.txt') } | ConvertTo-Json -Compress)
+            $toolsPath = Join-Path $package 'bonsai-tools.exe'
           }
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/stage_release_lane.ps1') -Lane $env:RELEASE_LANE -Executable $env:RELEASE_EXECUTABLE -SourceExecutable $sourceName -BuildDirectory $buildDir -OutputDirectory $directory -Revision $env:RELEASE_REVISION -ToolsPath $toolsPath -RepositoryRoot $env:GITHUB_WORKSPACE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-build-${{ matrix.lane }}
@@ -153,27 +255,78 @@ jobs:
         if: matrix.lane == 'maintenance'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: bonsai-tools-windows-arm64-${{ github.sha }}
+          name: bonsai-tools-windows-arm64-${{ needs.validate.outputs.revision }}
           path: ${{ runner.temp }}/Bonsai-CheckedTools
           if-no-files-found: error
           compression-level: 1
           retention-days: 30
+
   package:
     needs: [validate, build]
+    if: ${{ always() && needs.validate.result == 'success' && needs.validate.outputs.should_release == 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.validate.outputs.reuse_foundation_builds == 'true')) }}
     runs-on: windows-11-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.validate.outputs.revision }}
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Download release inputs from exact Foundation run
+        if: needs.validate.outputs.reuse_foundation_builds == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-build-*
+          run-id: ${{ needs.validate.outputs.foundation_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/release-inputs
+      - name: Download release inputs from fallback build job
+        if: needs.validate.outputs.reuse_foundation_builds != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-build-*
           path: ${{ runner.temp }}/release-inputs
-      - uses: $/.github/actions/use-bonsai-tools
+      - name: Download maintenance CLI from exact Foundation run
+        if: needs.validate.outputs.reuse_foundation_builds == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bonsai-tools-windows-arm64-${{ needs.validate.outputs.revision }}
+          run-id: ${{ needs.validate.outputs.foundation_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/Bonsai-CheckedTools
+      - name: Download maintenance CLI from fallback build job
+        if: needs.validate.outputs.reuse_foundation_builds != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bonsai-tools-windows-arm64-${{ needs.validate.outputs.revision }}
+          path: ${{ runner.temp }}/Bonsai-CheckedTools
+      - name: Verify maintenance CLI and release input manifests match the validated revision
+        working-directory: ${{ runner.temp }}
+        env:
+          RELEASE_REVISION: ${{ needs.validate.outputs.revision }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $package = Join-Path $env:RUNNER_TEMP 'Bonsai-CheckedTools'
+          . (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/maintenance_tools_package.ps1')
+          Use-MaintenanceToolsPackage $package @{
+            SchemaVersion = 3
+            Revision = $env:RELEASE_REVISION
+          } 'Source-bound maintenance CLI revision or digest differs.'
+          $manifests = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'release-inputs') -Recurse -Filter 'build-manifest.json')
+          if ($manifests.Count -ne 5) {
+            throw "Expected 5 staged build-manifest.json inputs, found $($manifests.Count)."
+          }
+          foreach ($manifestFile in $manifests) {
+            $manifest = Get-Content -LiteralPath $manifestFile.FullName -Raw | ConvertFrom-Json
+            if ($manifest.sourceRevision -cne $env:RELEASE_REVISION) {
+              throw "Staged release manifest $($manifestFile.FullName) revision $($manifest.sourceRevision) differs from $($env:RELEASE_REVISION)."
+            }
+          }
       - name: Assemble and verify the portable executable without model work
         working-directory: ${{ runner.temp }}
         env:
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          RELEASE_REVISION: ${{ needs.validate.outputs.revision }}
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           Set-StrictMode -Version Latest
@@ -184,7 +337,7 @@ jobs:
             inputDirectory = (Join-Path $env:RUNNER_TEMP 'release-inputs')
             outputDirectory = (Join-Path $env:RUNNER_TEMP 'release-assets')
             evidenceDirectory = (Join-Path $env:RUNNER_TEMP 'release-evidence')
-            tag = $env:RELEASE_TAG; sourceRevision = $env:GITHUB_SHA
+            tag = $env:RELEASE_TAG; sourceRevision = $env:RELEASE_REVISION
           } | ConvertTo-Json -Compress)
       - name: Retain portable executable smoke evidence
         if: always()
@@ -201,8 +354,9 @@ jobs:
           path: ${{ runner.temp }}/release-assets
           if-no-files-found: error
           retention-days: 90
+
   publish:
-    needs: [validate, build, package]
+    needs: [validate, package]
     runs-on: windows-11-arm
     permissions:
       contents: write
@@ -210,28 +364,58 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.validate.outputs.revision }}
           persist-credentials: false
           fetch-depth: 0
       - uses: $/.github/actions/ci-tool
       - name: Recheck exact-source CI prerequisites before publication
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_REVISION: ${{ needs.validate.outputs.revision }}
         working-directory: ${{ runner.temp }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          & $env:BONSAI_CI_PATH release-prerequisites --revision $env:GITHUB_SHA
+          & $env:BONSAI_CI_PATH release-prerequisites --revision $env:RELEASE_REVISION
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-release-assets
           path: ${{ runner.temp }}/release-assets
-      - uses: $/.github/actions/use-bonsai-tools
-      - name: Verify assets, create a draft, upload and publish this exact source
+      - name: Download maintenance CLI from exact Foundation run
+        if: needs.validate.outputs.reuse_foundation_builds == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bonsai-tools-windows-arm64-${{ needs.validate.outputs.revision }}
+          run-id: ${{ needs.validate.outputs.foundation_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/Bonsai-CheckedTools
+      - name: Download maintenance CLI from fallback build job
+        if: needs.validate.outputs.reuse_foundation_builds != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bonsai-tools-windows-arm64-${{ needs.validate.outputs.revision }}
+          path: ${{ runner.temp }}/Bonsai-CheckedTools
+      - name: Verify source-bound maintenance CLI before publication
+        working-directory: ${{ runner.temp }}
+        env:
+          RELEASE_REVISION: ${{ needs.validate.outputs.revision }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $package = Join-Path $env:RUNNER_TEMP 'Bonsai-CheckedTools'
+          . (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/maintenance_tools_package.ps1')
+          Use-MaintenanceToolsPackage $package @{
+            SchemaVersion = 3
+            Revision = $env:RELEASE_REVISION
+          } 'Source-bound maintenance CLI revision or digest differs.'
+      - name: Verify assets, create a draft, tag on green, upload and publish this exact source
         working-directory: ${{ runner.temp }}
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
-          RELEASE_PRERELEASE: ${{ inputs.prerelease }}
+          RELEASE_REVISION: ${{ needs.validate.outputs.revision }}
+          RELEASE_PRERELEASE: ${{ github.event_name != 'workflow_dispatch' || inputs.prerelease }}
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
@@ -240,12 +424,12 @@ jobs:
             operation = 'publish'; repositoryRoot = $env:GITHUB_WORKSPACE
             assetDirectory = (Join-Path $env:RUNNER_TEMP 'release-assets')
             repository = $env:GITHUB_REPOSITORY; tag = $env:RELEASE_TAG
-            sourceRevision = $env:GITHUB_SHA; prerelease = ($env:RELEASE_PRERELEASE -ceq 'true')
+            sourceRevision = $env:RELEASE_REVISION; prerelease = ($env:RELEASE_PRERELEASE -ceq 'true')
           } | ConvertTo-Json -Compress | & $env:BONSAI_TOOLS_PATH release-tool --request - | ConvertFrom-Json)
           @(
             "## Published $env:RELEASE_TAG"
             "[Download the Windows ARM64 executable]($release)"
-            "Source: $env:GITHUB_SHA"
+            "Source: $env:RELEASE_REVISION"
             ''
             'Exact-source Foundation and Source checks, all five production builds, portable packaging and model-free executable smoke checks passed.'
             'The release includes its manifest and SHA-256 inventory. Application qualification remains separate.'

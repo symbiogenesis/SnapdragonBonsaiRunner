@@ -1376,6 +1376,8 @@ pub(in crate::command) fn verify_foundation_handoff(
         tools_groups == ["integration", "release"].into(),
         "tools groups must equal {integration, release}.",
     )?;
+    let maint = jobs.get("maintenance").ok_or("missing maintenance job")?;
+    require_contains(maint, "checks-only: 'true'", "maintenance")?;
     for (job_name, lane) in [("speech", "asr"), ("speech-tts", "tts")] {
         let block = jobs.get(job_name).ok_or("missing speech job")?;
         for fragment in [
@@ -1389,11 +1391,42 @@ pub(in crate::command) fn verify_foundation_handoff(
             config_foundation[job_name] == format!("speech_{lane}"),
             format!("impact.json {job_name} mapping mismatch."),
         )?;
-        for forbidden in ["bonsai-tools", "strategy:", "build-only:", "profile:"] {
+        for forbidden in ["bonsai-tools", "strategy:"] {
             require(
                 !block.contains(forbidden),
                 format!("{job_name} cannot contain `{forbidden}`."),
             )?;
+        }
+        if job_name == "speech-tts" {
+            for forbidden in ["build-only:", "profile:"] {
+                require(
+                    !block.contains(forbidden),
+                    format!("{job_name} cannot contain `{forbidden}`."),
+                )?;
+            }
+        } else {
+            let first_check_rust = block
+                .split("uses: $/.github/actions/check-rust")
+                .nth(1)
+                .and_then(|rest| rest.split("\n      - ").next())
+                .ok_or("speech missing primary check-rust block")?;
+            for forbidden in ["build-only:", "profile:"] {
+                require(
+                    !first_check_rust.contains(forbidden),
+                    format!("primary speech check-rust cannot contain `{forbidden}`."),
+                )?;
+            }
+            if block.contains("build-only:") {
+                for required in [
+                    "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+                    "profile: Native",
+                    "github-release: 'true'",
+                    "build-only: 'true'",
+                    "release-build-asr",
+                ] {
+                    require_contains(block, required, "speech release export")?;
+                }
+            }
         }
     }
     require_contains(&check_rust, "'--full-tests', '--build'", "check-rust")?;
@@ -1434,12 +1467,31 @@ pub(in crate::command) fn verify_foundation_handoff(
             && !release_build.contains("uses: $/.github/actions/use-bonsai-tools"),
         "release build must not use bonsai-tools action.",
     )?;
+    let validate_job = release_jobs
+        .get("validate")
+        .ok_or("release missing validate job")?;
+    require_contains(
+        validate_job,
+        "release-prerequisites --revision $env:RELEASE_REVISION --json",
+        "release validate missing release-prerequisites check.",
+    )?;
+    let publish_job = release_jobs
+        .get("publish")
+        .ok_or("release missing publish job")?;
     require(
         has_exact_line(
-            &release,
-            "          & $env:BONSAI_CI_PATH release-prerequisites --revision $env:GITHUB_SHA",
+            publish_job,
+            "          & $env:BONSAI_CI_PATH release-prerequisites --revision $env:RELEASE_REVISION",
         ),
-        "release missing release-prerequisites check.",
+        "release publish missing release-prerequisites check.",
+    )?;
+    let package_job = release_jobs
+        .get("package")
+        .ok_or("release missing package job")?;
+    require_contains(
+        package_job,
+        "needs.validate.outputs.reuse_foundation_builds == 'true'",
+        "release package missing guarded foundation reuse condition",
     )?;
     assert_job_deps(&release_jobs, "build", &["validate"])?;
     if has_shared_tools_package {
@@ -1447,7 +1499,7 @@ pub(in crate::command) fn verify_foundation_handoff(
             tools_package_script,
             "Write-MaintenanceToolsPackage",
             "SchemaVersion = 3",
-            "Revision = $env:GITHUB_SHA",
+            "Revision = $env:RELEASE_REVISION",
         ] {
             require_contains(release_build, fragment, "release build tools package")?;
         }

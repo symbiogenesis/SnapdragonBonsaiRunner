@@ -530,6 +530,21 @@ jobs:
         with:
           lane: ${{ matrix.lane }}
           affected: ${{ needs.changes.outputs.packages }}
+      - name: Stage release executable on main push when affected
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && ((matrix.lane == 'core' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-broker')) || (matrix.lane == 'ui' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-chat'))) }}
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          $exe = if ('${{ matrix.lane }}' -ceq 'core') { 'bonsai-broker.exe' } else { 'bonsai-chat.exe' }
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/stage_release_lane.ps1') -Lane '${{ matrix.lane }}' -Executable $exe -BuildDirectory (Join-Path $env:CARGO_TARGET_DIR 'aarch64-pc-windows-msvc/release') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'release-lane') -Revision $env:GITHUB_SHA
+      - name: Upload release executable artifact on main push
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && ((matrix.lane == 'core' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-broker')) || (matrix.lane == 'ui' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-chat'))) }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-build-${{ matrix.lane }}
+          path: ${{ runner.temp }}/release-lane
+          if-no-files-found: error
+          retention-days: 30
   maintenance:
     if: needs.changes.outputs.maintenance == 'true'
     needs: changes
@@ -545,6 +560,7 @@ jobs:
         with:
           lane: maintenance
           affected: ${{ needs.changes.outputs.packages }}
+          checks-only: 'true'
   tools-package:
     # Package source-bound binaries first. Full CLI checks and consuming lanes
     # overlap; Foundation still requires every independent result before passing.
@@ -587,6 +603,20 @@ jobs:
           path: ${{ runner.temp }}/Bonsai-CheckedTools
           if-no-files-found: error
           compression-level: 1
+      - name: Stage release maintenance executable and notices on main push
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-tools') }}
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/stage_release_lane.ps1') -Lane 'maintenance' -Executable 'bonsai-tools.exe' -SourceExecutable 'bonsai-launcher.exe' -BuildDirectory (Join-Path $env:CARGO_TARGET_DIR 'aarch64-pc-windows-msvc/release') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'release-lane') -Revision $env:GITHUB_SHA -ToolsPath (Join-Path $env:RUNNER_TEMP 'Bonsai-CheckedTools/bonsai-tools.exe') -RepositoryRoot $env:GITHUB_WORKSPACE
+      - name: Upload release maintenance artifact on main push
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-tools') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-build-maintenance
+          path: ${{ runner.temp }}/release-lane
+          if-no-files-found: error
+          retention-days: 30
   checked-tools:
     if: needs.changes.outputs.tools == 'true'
     needs: changes
@@ -640,6 +670,29 @@ jobs:
         with:
           lane: asr
           affected: ${{ needs.changes.outputs.packages }}
+      - name: Build production ASR executable on main push when affected
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-speech-asr') }}
+        uses: $/.github/actions/check-rust
+        with:
+          lane: asr
+          affected: ${{ needs.changes.outputs.packages }}
+          profile: Native
+          github-release: 'true'
+          build-only: 'true'
+      - name: Stage release ASR executable on main push when affected
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-speech-asr') }}
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/stage_release_lane.ps1') -Lane 'asr' -Executable 'bonsai-speech-asr.exe' -BuildDirectory (Join-Path $env:CARGO_TARGET_DIR 'aarch64-pc-windows-msvc/release') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'release-lane') -Revision $env:GITHUB_SHA
+      - name: Upload release ASR artifact on main push
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-speech-asr') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-build-asr
+          path: ${{ runner.temp }}/release-lane
+          if-no-files-found: error
+          retention-days: 30
   speech-tts:
     # TTS is entirely Rust and can start while the maintenance CLI is checked.
     name: speech / tts
@@ -655,6 +708,20 @@ jobs:
         with:
           lane: tts
           affected: ${{ needs.changes.outputs.packages }}
+      - name: Stage release TTS executable on main push when affected
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-speech-tts') }}
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/stage_release_lane.ps1') -Lane 'tts' -Executable 'bonsai-speech-tts.exe' -BuildDirectory (Join-Path $env:CARGO_TARGET_DIR 'aarch64-pc-windows-msvc/release') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'release-lane') -Revision $env:GITHUB_SHA
+      - name: Upload release TTS artifact on main push
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-speech-tts') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-build-tts
+          path: ${{ runner.temp }}/release-lane
+          if-no-files-found: error
+          retention-days: 30
   # Preserve the required check name; only the planner may authorize skips.
   foundation:
     if: always() && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && !inputs.run_model_acceptance && !inputs.prepare_daisyrose_checker))
