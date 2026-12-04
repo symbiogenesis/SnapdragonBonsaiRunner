@@ -588,8 +588,10 @@ Follow the [startup preflight](#action-dependency-pins) before
 workflow changes and verify supported self-hosted runner versions.
 Include the [failure audit and latest ten-run follow-up](../../docs/evidence/ci-failure-audit.md), exact-source
 Release prerequisite/rerun admission, production-only lanes and same-run tool
-reuse; unrestricted main-push verdicts with unchanged scoped selection;
-immutable outgoing-tip push checks; public-input writer/identity handoff; and
+reuse. The release prerequisite report records both run attempts, rechecks
+them after artifact intake, and rejects repeated artifact IDs and ambiguous
+available build names. Verify unrestricted main-push verdicts with unchanged
+scoped selection; immutable outgoing-tip push checks; public-input writer/identity handoff; and
 narrow projection dependency builds. Local focused checks leave hosted gates
 pending. The audit records the historical linker-child identity as unknown.
 
