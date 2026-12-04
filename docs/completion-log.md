@@ -5,6 +5,7 @@ work and links to the acceptance contracts.
 
 ## 2026-12-04
 
+- Admitted the exact Prism 0.1.51 and post-release CPU collector file sets for source comparison preparation.
 - Native chat borrows complete single-line SSE payloads directly from the transport buffer.
 - Prism reuses causal prefill schedules across attention layers with identical work geometry.
 - Prism rotates packed attention queries and values directly in provisional scratch.

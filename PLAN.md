@@ -1663,8 +1663,12 @@ backend's existing acceptance sequence govern when to run them.
   records with matching digests. Verify producer provenance, native resource and
   cleanup supervision, and aggregate/per-arm power. Use the existing native
   plan, prepare, capture and evaluate commands to check comparable arms before
-  execution and score retained results against declared limits. Require separate
-  state, numerical and fallback evidence. Record ineligible timing or energy
+  execution and score retained results against declared limits. Verify the
+  reviewed scratch-reporting collector sets used by Prism 0.1.51 and subsequent
+  source, including rejection of different collector bytes across the arms.
+  The [comparison preparation](tools/cpu-bundle/README.md#current-source-preparation-and-capture)
+  names a same-collector baseline and candidate for the post-0.1.51 CPU changes.
+  Require separate state, numerical and fallback evidence. Record ineligible timing or energy
   comparisons. Equal power endpoints leave continuous stability unknown.
   Capture an eligible short-request comparison independently on each family,
   then record the promotion or hold decision. Update README measurements only

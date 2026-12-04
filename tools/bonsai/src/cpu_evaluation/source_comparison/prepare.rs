@@ -32,7 +32,7 @@ const COLLECTOR_PATHS: [&str; 3] = [
     "examples/cpu_bundle_check/collector.rs",
     "examples/cpu_bundle_check/candidate_tests.rs",
 ];
-const REVIEWED_COLLECTORS: [(&str, [&str; COLLECTOR_PATHS.len()]); 2] = [
+const REVIEWED_COLLECTORS: [(&str, [&str; COLLECTOR_PATHS.len()]); 4] = [
     (
         "e065309cde711e9037a23ec30e3f6fa8cb712357",
         [
@@ -47,6 +47,22 @@ const REVIEWED_COLLECTORS: [(&str, [&str; COLLECTOR_PATHS.len()]); 2] = [
             "6da322f4bf5edcab806b82c0f10868de199b30c4",
             "a86dc5b8b94e453b4bc02564f33e1b030e61e874",
             "bab5b4b07327276c88733f0f0be4a5603f5e71e1",
+        ],
+    ),
+    (
+        "6bcdc5253e5dfbae6c6fab61c18f1710577d8f7b",
+        [
+            "22626db51f0fb61eff0ade32f299a6a4a93df539",
+            "1a6bbb9e567fa70343508990d1fc3b4a7d916400",
+            "9e9ddf7a9c0bc8e0d4847c65a0279efb7ca73bd8",
+        ],
+    ),
+    (
+        "77ce1af2c615db49ca4a657ea325c805b83647cf",
+        [
+            "22626db51f0fb61eff0ade32f299a6a4a93df539",
+            "de3941edd4397ee45be1e0abf718673ad171d116",
+            "9e9ddf7a9c0bc8e0d4847c65a0279efb7ca73bd8",
         ],
     ),
 ];
@@ -463,19 +479,15 @@ mod tests {
 
     #[test]
     fn source_comparison_admits_only_complete_reviewed_collector_identities() -> Result<()> {
-        let [(original_revision, original), (current_revision, current)] = REVIEWED_COLLECTORS;
-        assert_eq!(
-            reviewed_collector_revision(&original.join("\n"))?,
-            original_revision
-        );
-        assert_eq!(
-            reviewed_collector_revision(&current.join("\n"))?,
-            current_revision
-        );
-        assert!(
-            reviewed_collector_revision(&[current[0], original[1], current[2]].join("\n")).is_err()
-        );
-        assert!(reviewed_collector_revision(&current[..2].join("\n")).is_err());
+        for (revision, blobs) in REVIEWED_COLLECTORS {
+            assert_eq!(reviewed_collector_revision(&blobs.join("\n"))?, revision);
+            assert!(reviewed_collector_revision(&blobs[..2].join("\n")).is_err());
+        }
+        let [(_, original), _, (_, scratch), (_, current)] = REVIEWED_COLLECTORS;
+        for shared_collector in [original[1], scratch[1], current[1]] {
+            let mixed = [current[0], shared_collector, original[2]].join("\n");
+            assert!(reviewed_collector_revision(&mixed).is_err());
+        }
         Ok(())
     }
 

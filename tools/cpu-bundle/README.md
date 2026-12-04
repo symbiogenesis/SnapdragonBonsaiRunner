@@ -26,8 +26,15 @@ All paths in the requests are absolute.
 1. Send `plan-source-comparison-build` with `sourceRoot` and `sourceRevision`
    for each exact clean Prism checkout. Both arms use the reviewed `--no-adapter`
    collector and matching collector files. The planner accepts the exact
-   collector file sets at Prism `e065309cde711e9037a23ec30e3f6fa8cb712357` and
-   `3121b2dd437bc037cdd8dde10d8d67a00622efab`. Prism 0.1.43 carries the latter.
+   collector file sets at these Prism revisions:
+
+   | Review revision | Collector identity |
+   | --- | --- |
+   | `e065309cde711e9037a23ec30e3f6fa8cb712357` | Adapter-free Bonsai 2.5 |
+   | `3121b2dd437bc037cdd8dde10d8d67a00622efab` | Collector carried by Prism 0.1.43 |
+   | `6bcdc5253e5dfbae6c6fab61c18f1710577d8f7b` | Final attention scratch observations, carried by Prism 0.1.51 |
+   | `77ce1af2c615db49ca4a657ea325c805b83647cf` | Same observations with the `const-hex` digest encoder |
+
    Use one file set for both arms. The plan emits its review revision, the
    checkout's pinned toolchain, required build inputs and helper source hashes,
    phase commands and expected controls. Execute the phases on the owning native
@@ -58,6 +65,14 @@ All paths in the requests are absolute.
    in native Jobs and stops on failed or infeasible work. It seals `owner.json`
    and the required arm proof. Keep any actionable failure evidence and replay
    a complete packet with the independently verified preparation and owner digests.
+
+The post-0.1.51 comparison candidate `1b9a33ee705e48e6ce80feec00459c9f8bf51bfa`
+and baseline `2cc525e0e0f71f10c64d21574e7d9da50ae197d5` share the last collector
+file set, Cargo manifest and lock, compiler pin and native-hash source. Review
+and build both arms with the checks above. The pair compares the cumulative
+runtime changes on the selected short CPU workload. Select explicit K4/V4 and
+16-token prefill to exercise packed attention and tiled scheduling. The fitted
+KV codec and the full desktop request path have independent qualification gates.
 
 ## Current-source offline admission
 
