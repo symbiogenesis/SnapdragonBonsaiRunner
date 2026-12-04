@@ -1420,12 +1420,15 @@ pub(in crate::command) fn verify_foundation_handoff(
                 for required in [
                     "github.event_name == 'push' && github.ref == 'refs/heads/main'",
                     "profile: Native",
-                    "github-release: 'true'",
                     "build-only: 'true'",
                     "release-build-asr",
                 ] {
                     require_contains(block, required, "speech release export")?;
                 }
+                require(
+                    !block.contains("github-release: 'true'"),
+                    "speech release export in Foundation cannot set `github-release: 'true'`.",
+                )?;
             }
         }
     }

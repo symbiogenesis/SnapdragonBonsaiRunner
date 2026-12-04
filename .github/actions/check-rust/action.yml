@@ -130,7 +130,7 @@ runs:
       if: always() && env.BROKER_CHECK_EVIDENCE != ''
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: broker-checks-${{ inputs.lane }}-${{ github.job }}-${{ github.run_id }}
+        name: broker-checks-${{ inputs.lane }}-${{ github.job }}-${{ github.run_id }}${{ inputs.build-only == 'true' && '-build' || '' }}
         path: ${{ env.BROKER_CHECK_EVIDENCE }}
         if-no-files-found: error
         compression-level: 1

@@ -219,7 +219,7 @@ $cases=[ordered]@{
     $firstRestore=([regex]::Match($action,'restore-keys: \|\r?\n          (.+)')).Groups[1].Value
     Assert-CiEqual $firstRestore $sameSource
     Assert-Ci ($action.Contains("steps.cargo-cache.outputs.cache-hit != 'true'"))
-    Assert-Ci ($action.Contains('name: broker-checks-${{ inputs.lane }}-${{ github.job }}-${{ github.run_id }}'))
+    Assert-Ci ($action.Contains('name: broker-checks-${{ inputs.lane }}-${{ github.job }}-${{ github.run_id }}${{ inputs.build-only == ''true'' && ''-build'' || '''' }}'))
  }
  lane_build_only_never_replaces_default_full_checks={
     $build=Invoke-LanePhaseFixture 'true'; Assert-Ci ('--phase' -cin $build); Assert-Ci ('build' -cin $build); Assert-Ci ('--full-tests' -cnotin $build)

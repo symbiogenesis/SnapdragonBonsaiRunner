@@ -607,6 +607,8 @@ jobs:
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-tools') }}
         shell: pwsh
         working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           & (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/stage_release_lane.ps1') -Lane 'maintenance' -Executable 'bonsai-tools.exe' -SourceExecutable 'bonsai-launcher.exe' -BuildDirectory (Join-Path $env:CARGO_TARGET_DIR 'aarch64-pc-windows-msvc/release') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'release-lane') -Revision $env:GITHUB_SHA -ToolsPath (Join-Path $env:RUNNER_TEMP 'Bonsai-CheckedTools/bonsai-tools.exe') -RepositoryRoot $env:GITHUB_WORKSPACE
       - name: Upload release maintenance artifact on main push
@@ -677,7 +679,6 @@ jobs:
           lane: asr
           affected: ${{ needs.changes.outputs.packages }}
           profile: Native
-          github-release: 'true'
           build-only: 'true'
       - name: Stage release ASR executable on main push when affected
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-speech-asr') }}
