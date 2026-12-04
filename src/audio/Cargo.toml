@@ -13,5 +13,8 @@ categories = ["multimedia::audio", "encoding"]
 [lib]
 doctest = false
 
+[dev-dependencies]
+ebur128.workspace = true
+
 [lints]
 workspace = true

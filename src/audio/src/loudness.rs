@@ -1199,4 +1199,252 @@ mod tests {
         );
         Ok(())
     }
+
+    struct EburOracle {
+        integrated_lufs: f64,
+        max_momentary_lufs: Option<f64>,
+        max_short_term_lufs: Option<f64>,
+        loudness_range_lu: f64,
+        sample_peak_dbfs: Option<f64>,
+        true_peak_dbtp: Option<f64>,
+    }
+
+    fn run_ebur128_oracle(samples: &[f32], rate: u32) -> Result<EburOracle, String> {
+        use ebur128::{EbuR128, Mode};
+
+        let mode = Mode::I | Mode::M | Mode::S | Mode::LRA | Mode::SAMPLE_PEAK | Mode::TRUE_PEAK;
+        let mut meter = EbuR128::new(1, rate, mode).map_err(|err| err.to_string())?;
+        let geometry = super::WindowGeometry::new(rate)
+            .ok_or_else(|| format!("invalid sample rate {rate}"))?;
+        let step = geometry.step_samples;
+        let mut fed = 0_usize;
+        let mut max_momentary: Option<f64> = None;
+        let mut max_short_term: Option<f64> = None;
+
+        for chunk in samples.chunks(step) {
+            meter.add_frames_f32(chunk).map_err(|err| err.to_string())?;
+            fed = fed.saturating_add(chunk.len());
+            if fed >= step * 4 {
+                let momentary = meter.loudness_momentary().map_err(|err| err.to_string())?;
+                if momentary.is_finite() {
+                    max_momentary =
+                        Some(max_momentary.map_or(momentary, |prev| prev.max(momentary)));
+                }
+            }
+            if fed >= step * 30 {
+                let short_term = meter.loudness_shortterm().map_err(|err| err.to_string())?;
+                if short_term.is_finite() {
+                    max_short_term =
+                        Some(max_short_term.map_or(short_term, |prev| prev.max(short_term)));
+                }
+            }
+        }
+
+        let integrated_lufs = meter.loudness_global().map_err(|err| err.to_string())?;
+        let loudness_range_lu = meter.loudness_range().map_err(|err| err.to_string())?;
+        let sample_peak = meter.sample_peak(0).map_err(|err| err.to_string())?;
+        let true_peak = meter.true_peak(0).map_err(|err| err.to_string())?;
+        Ok(EburOracle {
+            integrated_lufs,
+            max_momentary_lufs: max_momentary,
+            max_short_term_lufs: max_short_term,
+            loudness_range_lu,
+            sample_peak_dbfs: super::amplitude_to_db(sample_peak),
+            true_peak_dbtp: super::amplitude_to_db(true_peak),
+        })
+    }
+
+    fn check_close(
+        label: &str,
+        actual: Option<f64>,
+        expected: Option<f64>,
+        tol: f64,
+    ) -> Result<(), String> {
+        match (actual, expected) {
+            (Some(a), Some(e)) if (a - e).abs() <= tol => Ok(()),
+            (None, None) => Ok(()),
+            _ => Err(format!(
+                "{label}: actual={actual:?} expected={expected:?} tolerance={tol}"
+            )),
+        }
+    }
+
+    #[test]
+    fn ebur128_oracle_matches_1khz_sine_across_16_24_48khz() -> Result<(), String> {
+        let amp_minus_23_lufs = 10.0_f64.powf((-23.0 + 3.010_299_956_639_812) / 20.0);
+        for rate in [16_000_u32, 24_000_u32, 48_000_u32] {
+            let samples = sine_wave(1_000.0, amp_minus_23_lufs, rate, 4.0);
+            let obs = measure_loudness_f32(&samples, rate).map_err(|err| err.to_string())?;
+            let oracle = run_ebur128_oracle(&samples, rate)?;
+
+            let oracle_i = oracle
+                .integrated_lufs
+                .is_finite()
+                .then_some(oracle.integrated_lufs);
+            check_close(
+                &format!("rate={rate} integrated"),
+                obs.integrated_lufs,
+                oracle_i,
+                0.05,
+            )?;
+            check_close(
+                &format!("rate={rate} max_momentary"),
+                obs.max_momentary_lufs,
+                oracle.max_momentary_lufs,
+                0.05,
+            )?;
+            check_close(
+                &format!("rate={rate} max_short_term"),
+                obs.max_short_term_lufs,
+                oracle.max_short_term_lufs,
+                0.05,
+            )?;
+            check_close(
+                &format!("rate={rate} sample_peak"),
+                obs.sample_peak_dbfs,
+                oracle.sample_peak_dbfs,
+                1.0e-9,
+            )?;
+            check_close(
+                &format!("rate={rate} true_peak"),
+                obs.true_peak_dbtp,
+                oracle.true_peak_dbtp,
+                0.25,
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ebur128_oracle_matches_stepped_lra_across_16_24_48khz() -> Result<(), String> {
+        let high_amp = 10.0_f64.powf((-20.0 + 3.010_299_956_639_812) / 20.0);
+        let low_amp = 10.0_f64.powf((-30.0 + 3.010_299_956_639_812) / 20.0);
+        for rate in [16_000_u32, 24_000_u32, 48_000_u32] {
+            let mut samples = sine_wave(1_000.0, high_amp, rate, 5.0);
+            samples.extend(sine_wave(1_000.0, low_amp, rate, 5.0));
+
+            let obs = measure_loudness_f32(&samples, rate).map_err(|err| err.to_string())?;
+            let oracle = run_ebur128_oracle(&samples, rate)?;
+
+            let oracle_i = oracle
+                .integrated_lufs
+                .is_finite()
+                .then_some(oracle.integrated_lufs);
+            check_close(
+                &format!("rate={rate} stepped integrated"),
+                obs.integrated_lufs,
+                oracle_i,
+                0.05,
+            )?;
+            check_close(
+                &format!("rate={rate} stepped lra"),
+                obs.loudness_range_lu,
+                Some(oracle.loudness_range_lu),
+                0.35,
+            )?;
+            check_close(
+                &format!("rate={rate} stepped max_momentary"),
+                obs.max_momentary_lufs,
+                oracle.max_momentary_lufs,
+                0.05,
+            )?;
+            check_close(
+                &format!("rate={rate} stepped max_short_term"),
+                obs.max_short_term_lufs,
+                oracle.max_short_term_lufs,
+                0.05,
+            )?;
+            check_close(
+                &format!("rate={rate} stepped sample_peak"),
+                obs.sample_peak_dbfs,
+                oracle.sample_peak_dbfs,
+                1.0e-9,
+            )?;
+            check_close(
+                &format!("rate={rate} stepped true_peak"),
+                obs.true_peak_dbtp,
+                oracle.true_peak_dbtp,
+                0.25,
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ebur128_oracle_matches_intersample_peak_and_below_gate_across_16_24_48khz()
+    -> Result<(), String> {
+        let expected_tp_db = 20.0 * std::f64::consts::SQRT_2.log10();
+        for rate in [16_000_u32, 24_000_u32, 48_000_u32] {
+            // 45-degree fs/4 signal: [+1, +1, -1, -1] hits sqrt(2) (+3.01 dBTP) inter-sample peak.
+            let sample_count = usize::try_from(rate / 2).map_err(|err| err.to_string())?;
+            let mut intersample = Vec::with_capacity(sample_count);
+            for idx in 0..sample_count {
+                intersample.push(if idx % 4 < 2 { 1.0_f32 } else { -1.0_f32 });
+            }
+            let obs = measure_loudness_f32(&intersample, rate).map_err(|err| err.to_string())?;
+            let oracle = run_ebur128_oracle(&intersample, rate)?;
+            check_close(
+                &format!("rate={rate} fs/4 sample_peak"),
+                obs.sample_peak_dbfs,
+                oracle.sample_peak_dbfs,
+                1.0e-9,
+            )?;
+            check_close(
+                &format!("rate={rate} fs/4 true_peak vs oracle"),
+                obs.true_peak_dbtp,
+                oracle.true_peak_dbtp,
+                0.25,
+            )?;
+            check_close(
+                &format!("rate={rate} fs/4 true_peak vs +3.01 dBTP"),
+                obs.true_peak_dbtp,
+                Some(expected_tp_db),
+                0.25,
+            )?;
+
+            // Below -70 LUFS gate (-80 dBFS peak): ebur128 yields NEG_INFINITY, bonsai-audio yields None.
+            let quiet = sine_wave(1_000.0, 1.0e-4, rate, 4.0);
+            let quiet_obs = measure_loudness_f32(&quiet, rate).map_err(|err| err.to_string())?;
+            let quiet_oracle = run_ebur128_oracle(&quiet, rate)?;
+            if quiet_obs.integrated_lufs.is_some()
+                || quiet_oracle.integrated_lufs != f64::NEG_INFINITY
+            {
+                return Err(format!(
+                    "rate={rate} quiet gate mismatch: obs={:?} oracle={}",
+                    quiet_obs.integrated_lufs, quiet_oracle.integrated_lufs
+                ));
+            }
+            if quiet_obs.loudness_range_lu.is_some() || quiet_oracle.loudness_range_lu != 0.0 {
+                return Err(format!(
+                    "rate={rate} quiet LRA mismatch: obs={:?} oracle={}",
+                    quiet_obs.loudness_range_lu, quiet_oracle.loudness_range_lu
+                ));
+            }
+            check_close(
+                &format!("rate={rate} quiet max_momentary"),
+                quiet_obs.max_momentary_lufs,
+                quiet_oracle.max_momentary_lufs,
+                0.05,
+            )?;
+            check_close(
+                &format!("rate={rate} quiet max_short_term"),
+                quiet_obs.max_short_term_lufs,
+                quiet_oracle.max_short_term_lufs,
+                0.05,
+            )?;
+            check_close(
+                &format!("rate={rate} quiet sample_peak"),
+                quiet_obs.sample_peak_dbfs,
+                quiet_oracle.sample_peak_dbfs,
+                1.0e-9,
+            )?;
+            check_close(
+                &format!("rate={rate} quiet true_peak"),
+                quiet_obs.true_peak_dbtp,
+                quiet_oracle.true_peak_dbtp,
+                0.25,
+            )?;
+        }
+        Ok(())
+    }
 }
