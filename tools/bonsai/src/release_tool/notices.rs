@@ -278,6 +278,39 @@ fn collect(
     Ok(())
 }
 
+fn append_faer_notice(package: &Value, root: &Path, content: &mut String) -> Result<bool> {
+    const REPOSITORY: &str = "https://codeberg.org/sarah-quinones/faer";
+    let name = text(package, "name")?;
+    let revision = match (name, text(package, "version")?) {
+        ("faer", "0.24.4") => "0539947ffb757a739d7e703a7d2fa0c792a909c1",
+        ("faer-traits", "0.24.0") => "8dfcceee8eb3d81231366acc9d3f157ac5e7057a",
+        _ => return Ok(false),
+    };
+    let recorded = read_json(&root.join(".cargo_vcs_info.json"))?;
+    if package["repository"] != REPOSITORY
+        || package["source"] != "registry+https://github.com/rust-lang/crates.io-index"
+        || package["license"] != "MIT"
+        || recorded["git"]["sha1"] != revision
+        || recorded["path_in_vcs"] != name
+    {
+        return Err(format!(
+            "Unexpected provenance for the reviewed {name} license."
+        ));
+    }
+    // Both exact source trees contain this root LICENSE (Git blob 0c340871fdf57acdd040c835ad3e9d6b9be912fb).
+    let notice = include_str!("LICENSE-faer.txt");
+    let digest = crate::identity::sha256(notice.as_bytes());
+    if digest != "1f6b7e2a30afc2f5f253cb3535e041f91de1e1f9815b38714dfd94e53e61d972" {
+        return Err("Reviewed faer license bytes changed.".into());
+    }
+    writeln!(
+        content,
+        "\n--- {REPOSITORY}/src/commit/{revision}/LICENSE sha256={digest} ---\n{notice}"
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
 fn source(package: &Value) -> Result<Value> {
     let root = path(package, "manifest_path")?
         .parent()
@@ -318,8 +351,9 @@ fn source(package: &Value) -> Result<Value> {
         )
         .map_err(|error| error.to_string())?;
     }
+    let includes_faer_license = append_faer_notice(package, &root, &mut content)?;
     Ok(
-        json!({"label":format!("{} {} [{}] source={}",text(package,"name")?,text(package,"version")?,package["license"].as_str().unwrap_or(""),text(package,"source")?),"text":content,"upstreamRequired":files.is_empty(),"directory":root,"repository":package["repository"],"source":package["source"],"packageName":package["name"],"packageVersion":package["version"]}),
+        json!({"label":format!("{} {} [{}] source={}",text(package,"name")?,text(package,"version")?,package["license"].as_str().unwrap_or(""),text(package,"source")?),"text":content,"upstreamRequired":files.is_empty()&&!includes_faer_license,"directory":root,"repository":package["repository"],"source":package["source"],"packageName":package["name"],"packageVersion":package["version"]}),
     )
 }
 
@@ -384,6 +418,45 @@ pub(super) fn sources(value: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn release_notice_includes_exact_faer_root_license_with_archive_provenance() -> Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "release-notice-faer-{}",
+            crate::startup_process::unique()
+        ));
+        fs::create_dir(&root).map_err(|error| error.to_string())?;
+        let _guard = crate::fs_guard::TempDirGuard::new(root.clone());
+        for (name, version, revision) in [
+            ("faer", "0.24.4", "0539947ffb757a739d7e703a7d2fa0c792a909c1"),
+            (
+                "faer-traits",
+                "0.24.0",
+                "8dfcceee8eb3d81231366acc9d3f157ac5e7057a",
+            ),
+        ] {
+            let provenance = root.join(".cargo_vcs_info.json");
+            fs::write(
+                &provenance,
+                json!({"git":{"sha1":revision},"path_in_vcs":name}).to_string(),
+            )
+            .map_err(|error| error.to_string())?;
+            let package = json!({
+                "name":name,"version":version,"license":"MIT",
+                "source":"registry+https://github.com/rust-lang/crates.io-index",
+                "repository":"https://codeberg.org/sarah-quinones/faer",
+                "manifest_path":root.join("Cargo.toml")
+            });
+            let section = source(&package)?;
+            assert_eq!(section["upstreamRequired"], false);
+            let content = text(&section, "text")?;
+            assert!(content.contains(&format!("/src/commit/{revision}/LICENSE sha256=")));
+            assert!(content.contains(include_str!("LICENSE-faer.txt")));
+            fs::write(&provenance, b"{}").map_err(|error| error.to_string())?;
+            assert!(source(&package).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn release_notice_preserves_bom_decoding_and_deduplicates_declared_licenses() -> Result<()> {
         assert_eq!(decoded(&[0xff, 0xfe, 0, 0, b'b', 0, 0, 0])?, "b");

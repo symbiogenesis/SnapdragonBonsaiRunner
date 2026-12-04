@@ -13,6 +13,9 @@ tools/native-reference/fixtures/collector-abi-v1.provenance.json text eol=lf
 tools/native-reference/fixtures/LICENSE.llama-reference text eol=lf
 tools/native-reference/swift_ptq1_reference.rs text eol=lf
 
+# Preserve the immutable upstream faer license bytes in the release notices.
+tools/bonsai/src/release_tool/LICENSE-faer.txt text eol=lf
+
 # Preserve public QAIC observations, replay inputs and notices.
 docs/evidence/hexagon-public-qaic-41169481882/** -text -whitespace
 docs/evidence/hexagon-public-qaic-41171859264/** -text -whitespace
