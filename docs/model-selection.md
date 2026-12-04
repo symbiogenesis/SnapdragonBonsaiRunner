@@ -159,6 +159,45 @@ the [native UI boundary](ui-architecture.md). Colibri CUDA/Vulkan results establ
 neither Adreno/Hexagon behavior nor local disk latency; use the existing
 [qualification budgets and power observations](validation.md).
 
+### Bonsai 3 launch qualification
+
+Bind the publisher's immutable revision and reviewed license to the exact candidate
+inventory. Record each filename, byte length and SHA-256, including tokenizer and
+template sources supplied separately. Record the graph, packed types, tensor shapes,
+and which files or tensors supply the n-gram table, MTP, projector and any adapter.
+Resolve absent or unsupported required text components before admitting a load.
+Keep the candidate in a separate profile and cache from the Bonsai 2.5 lock.
+
+Establish CPU text correctness first. Freeze a short context, exact messages and
+expected prompt IDs from the candidate's reference, one prefill, one forced decode
+token and a replay after checkpoint restoration. Include literal delimiter-like
+message text. Compare logits and logical state to the reference under reviewed
+tolerances, then require deterministic replay for the same implementation and
+settings. Disable speculation and exclude optional projectors and adapters from this
+first workload. An auxiliary component needs its own identity and acceptance before
+it can enter a serving profile.
+
+Before selecting a device workload, account for verified weights and temporary disk
+space, mapped and resident weights, private commit, sparse and recurrent state,
+n-gram lookup costs, decode workspace, checkpoint copies and shared physical-memory
+headroom. Separate estimates from observations. Record peak private/Job commit,
+resident usage and physical availability independently. Test explicit admission and
+cleanup before considering expert placement. Preserve a no-go if an artifact,
+resource bound, completed workload or cleanup verdict is missing. Follow
+[the resource accounting contract](swift-memory.md#memory-selected-serving-context).
+
+Use the [actual-model acceptance controls](validation.md#actual-model-application-acceptance)
+for a prebuilt, source-bound owner workload on each of X1 and X2. Freeze setup,
+loading, requests, cleanup and evidence retention under one declared budget. Record
+observed AC, saver and charge conditions at the aggregate and per-arm endpoints.
+Verify authenticated readiness, output framing, Stop, Retry, acknowledged shutdown,
+empty Jobs and released listeners. The rollback arm explicitly selects the locked
+Bonsai 2.5 configuration and verifies readiness and a bounded request after the
+candidate is torn down. Keep one baseline representation and the same declared
+request and worker policy across comparable arms. Keep quality and complete-answer
+latency acceptance separate from replay and lifecycle checks. See the
+[promotion criteria](validation.md#promotion-criteria).
+
 ## Opt-in Qwen3.8-27B NariQ trellis representations
 
 [nariq-qwen38.lock.json](../config/nariq-qwen38.lock.json) pins the Apache-2.0
