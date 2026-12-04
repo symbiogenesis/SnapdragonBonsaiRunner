@@ -3090,25 +3090,50 @@ fn scrub_bytes_zeroes_secret_on_drop() {
 }
 
 #[test]
-fn failed_frontend_setup_stops_process_before_pipe_teardown() {
+fn failed_frontend_setup_stops_process_before_pipe_teardown() -> std::io::Result<()> {
+    use crate::{
+        pipe_transport::{PipeBackend, PipeTeardown},
+        service::{LocalChatService, ServiceError, bound_loopback_socket},
+    };
     use std::cell::RefCell;
-    use std::rc::Rc;
+    use std::io;
 
-    struct RecordDrop(Rc<RefCell<Vec<&'static str>>>);
-    impl Drop for RecordDrop {
+    struct RecordDrop<'a> {
+        events: &'a RefCell<Vec<&'static str>>,
+        _retained_pipe: Option<PipeTeardown>,
+    }
+    impl Drop for RecordDrop<'_> {
         fn drop(&mut self) {
-            self.0.borrow_mut().push("drop-pipe");
+            self.events.borrow_mut().push("drop-pipe");
         }
     }
 
-    let events = Rc::new(RefCell::new(Vec::new()));
+    const FRONTEND_KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const BACKEND_KEY: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    let events = RefCell::new(Vec::new());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let _runtime = runtime.enter();
+    let occupied = bound_loopback_socket(0)?.listen(1)?;
+    let port = occupied.local_addr()?.port();
+    let backend = PipeBackend::from_io(io::empty(), io::sink(), BACKEND_KEY)
+        .map_err(|error| io::Error::other(format!("Pipe fixture creation failed: {error:?}")))?;
+    let teardown = backend.retain_teardown();
+    let bound =
+        LocalChatService::bind_pipe_with_socket(port, None, FRONTEND_KEY, BACKEND_KEY, backend, 0);
+    assert!(matches!(&bound, Err(ServiceError::Io)));
     let err = super::finish_frontend_setup(
-        Err::<(), _>(LaunchError::Service),
+        bound.map_err(|_| LaunchError::Service),
         || {
             events.borrow_mut().push("stop");
             Ok(())
         },
-        Some(RecordDrop(Rc::clone(&events))),
+        Some(RecordDrop {
+            events: &events,
+            _retained_pipe: Some(teardown),
+        }),
     )
     .err();
     assert_eq!(err, Some(LaunchError::Service));
@@ -3121,7 +3146,10 @@ fn failed_frontend_setup_stops_process_before_pipe_teardown() {
             events.borrow_mut().push("stop");
             Err(std::io::Error::other("stop failed"))
         },
-        Some(RecordDrop(Rc::clone(&events))),
+        Some(RecordDrop {
+            events: &events,
+            _retained_pipe: None,
+        }),
     )
     .err();
     assert_eq!(stop_err, Some(LaunchError::Stop));
@@ -3134,10 +3162,14 @@ fn failed_frontend_setup_stops_process_before_pipe_teardown() {
             events.borrow_mut().push("stop");
             Ok(())
         },
-        Some(RecordDrop(Rc::clone(&events))),
+        Some(RecordDrop {
+            events: &events,
+            _retained_pipe: None,
+        }),
     );
     assert_eq!(success, Ok(42));
     assert_eq!(*events.borrow(), vec!["drop-pipe"]);
+    Ok(())
 }
 
 #[test]
