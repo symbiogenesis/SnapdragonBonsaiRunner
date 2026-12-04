@@ -134,19 +134,32 @@ fn ticks() -> Result<(u64, u64)> {
     bonsai_windows_process::monotonic_ticks().map_err(|error| error.to_string())
 }
 
+fn reviewed_workflow(hosted: bool, value: impl Fn(&str) -> String) -> bool {
+    let Some(repository) = crate::ci_context::repository() else {
+        return false;
+    };
+    let reference = value("GITHUB_REF");
+    let workflow = match reference.as_str() {
+        "refs/heads/main" => "linker-performance",
+        "refs/heads/codex/bald-runner-preparation" if !hosted => "sandbox-qualification",
+        _ => return false,
+    };
+    value("GITHUB_REPOSITORY") == repository
+        && value("GITHUB_ACTIONS") == "true"
+        && value("RUNNER_ARCH") == "ARM64"
+        && value("GITHUB_WORKFLOW_REF")
+            == format!("{repository}/.github/workflows/{workflow}.yml@{reference}")
+}
+
 fn context(hosted: bool) -> Result<Context> {
     let (job, runner) = if hosted {
         ("linker-performance-prepare", "github-hosted")
     } else {
         ("linker-performance-device", "self-hosted")
     };
-    let workflow = crate::ci_context::repository().map(|repository| {
-        format!("{repository}/.github/workflows/linker-performance.yml@refs/heads/main")
-    });
     require(
         cfg!(target_arch = "aarch64")
-            && crate::ci_context::is_main_arm64(|name| std::env::var(name).ok())
-            && Some(variable("GITHUB_WORKFLOW_REF")) == workflow
+            && reviewed_workflow(hosted, variable)
             && variable("GITHUB_EVENT_NAME") == "workflow_dispatch"
             && variable("GITHUB_JOB") == job
             && variable("RUNNER_ENVIRONMENT") == runner
@@ -1048,6 +1061,30 @@ pub(super) fn run(value: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linker_timing_accepts_only_the_reviewed_dispatch_workflow() {
+        let repository = crate::ci_context::repository().unwrap();
+        let matches = |reference: &str, workflow_name: &str, hosted| {
+            let workflow =
+                format!("{repository}/.github/workflows/{workflow_name}.yml@{reference}");
+            reviewed_workflow(hosted, |name| match name {
+                "GITHUB_REF" => reference.to_owned(),
+                "GITHUB_WORKFLOW_REF" => workflow.clone(),
+                "GITHUB_REPOSITORY" => repository.to_owned(),
+                "GITHUB_ACTIONS" => "true".to_owned(),
+                "RUNNER_ARCH" => "ARM64".to_owned(),
+                _ => String::new(),
+            })
+        };
+        let branch = "refs/heads/codex/bald-runner-preparation";
+        assert!(matches("refs/heads/main", "linker-performance", false));
+        assert!(matches(branch, "sandbox-qualification", false));
+        assert!(!matches(branch, "sandbox-qualification", true));
+        assert!(!matches(branch, "linker-performance", false));
+        assert!(!matches("refs/heads/main", "sandbox-qualification", false));
+        assert!(!matches("refs/heads/other", "sandbox-qualification", false));
+    }
 
     #[test]
     fn linker_timing_has_one_original_clock_and_a_fixed_order() -> Result<()> {

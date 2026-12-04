@@ -29,19 +29,44 @@ on:
         description: Fixed work, estimate basis and reason for the selected allowance
         required: true
         type: string
+  workflow_call:
+    inputs:
+      supervisor_sha256:
+        required: true
+        type: string
+      manifest_sha256:
+        required: true
+        type: string
+      budget_minutes:
+        required: true
+        type: string
+      estimate_seconds:
+        required: true
+        type: number
+      retention_seconds:
+        required: true
+        type: number
+      reason:
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   linker-performance-device:
-    if: github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' &&
+      github.event_name == 'workflow_dispatch' &&
+      (github.workflow_ref == 'symbiogenesis/SnapdragonBonsaiRunner/.github/workflows/linker-performance.yml@refs/heads/main' ||
+      github.workflow_ref == 'symbiogenesis/SnapdragonBonsaiRunner/.github/workflows/sandbox-qualification.yml@refs/heads/codex/bald-runner-preparation')
     runs-on: [self-hosted, Windows, ARM64, "linker-performance-${{ github.run_id }}"]
     timeout-minutes: ${{ fromJSON(inputs.budget_minutes) }}
     concurrency:
       group: swift-lora-snapdragon
       cancel-in-progress: false
     env:
+      RUNNER_ENVIRONMENT: ${{ runner.environment }}
       BONSAI_LINKER_TIMING_TOOL_SHA256: ${{ inputs.supervisor_sha256 }}
       BONSAI_LINKER_TIMING_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
       BONSAI_LINKER_BUDGET_MINUTES: ${{ inputs.budget_minutes }}

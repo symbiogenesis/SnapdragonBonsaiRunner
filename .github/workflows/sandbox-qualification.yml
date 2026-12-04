@@ -12,6 +12,26 @@ on:
         type: choice
         options: [authority-v1, inference-authority-v1, log-capture-v1, vulkan-serving-access-v1]
         default: authority-v1
+      supervisor_sha256:
+        description: Reviewed X2 timing supervisor SHA-256 (Bald preparation branch only)
+        type: string
+      manifest_sha256:
+        description: Reviewed X2 replay manifest SHA-256 (Bald preparation branch only)
+        type: string
+      budget_minutes:
+        description: Predeclared aggregate X2 allowance (Bald preparation branch only)
+        type: choice
+        options: ['5', '10', '15']
+        default: '5'
+      estimate_seconds:
+        description: Conservative total X2 trial estimate (Bald preparation branch only)
+        type: number
+      retention_seconds:
+        description: X2 cleanup and retention reserve (Bald preparation branch only)
+        type: number
+      reason:
+        description: Fixed X2 work, estimate basis and allowance reason (Bald preparation branch only)
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -19,6 +39,21 @@ concurrency:
   group: ${{ inputs.target == 'snapdragon' && 'swift-lora-snapdragon' || 'sandbox-qualification-hosted-arm64' }}
   cancel-in-progress: false
 jobs:
+  bald-x2-benchmark:
+    if: >-
+      github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' &&
+      github.ref == 'refs/heads/codex/bald-runner-preparation' &&
+      github.event_name == 'workflow_dispatch' &&
+      inputs.target == 'hosted-arm64' &&
+      inputs.supervisor_sha256 != '' && inputs.manifest_sha256 != ''
+    uses: $/.github/workflows/linker-performance.yml
+    with:
+      supervisor_sha256: ${{ inputs.supervisor_sha256 }}
+      manifest_sha256: ${{ inputs.manifest_sha256 }}
+      budget_minutes: ${{ inputs.budget_minutes }}
+      estimate_seconds: ${{ inputs.estimate_seconds }}
+      retention_seconds: ${{ inputs.retention_seconds }}
+      reason: ${{ inputs.reason }}
   prepare:
     if: github.ref == 'refs/heads/main'
     runs-on: windows-11-arm
