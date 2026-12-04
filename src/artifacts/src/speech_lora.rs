@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
-    fs::{self, OpenOptions},
+    fs,
     io::{self, Read as _},
     path::Path,
 };
@@ -508,16 +508,7 @@ pub fn load_from_file(
             "LoRA artifact path must refer to a regular non-reparse file.",
         ));
     }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        options
-            .share_mode(1)
-            .custom_flags(0x0020_0000 | 0x0800_0000);
-    }
-    let file = options.open(path)?;
+    let file = crate::open_locked_read_handle(path, true)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || crate::is_redirect(&metadata) || metadata.len() > MAX_ARTIFACT_BYTES {
         return Err(invalid_input(

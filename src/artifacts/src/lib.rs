@@ -581,6 +581,15 @@ fn open_locked_file_with_access(path: &Path, sequential: bool) -> Result<File, A
             return Err(ArtifactError::Path);
         }
     }
+    let file = open_locked_read_handle(path, sequential).map_err(|_| ArtifactError::Path)?;
+    let metadata = file.metadata().map_err(|_| ArtifactError::Path)?;
+    if !metadata.is_file() || is_redirect(&metadata) {
+        return Err(ArtifactError::Path);
+    }
+    Ok(file)
+}
+
+fn open_locked_read_handle(path: &Path, sequential: bool) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -593,12 +602,9 @@ fn open_locked_file_with_access(path: &Path, sequential: bool) -> Result<File, A
             .share_mode(1)
             .custom_flags(0x0020_0000 | if sequential { 0x0800_0000 } else { 0 });
     }
-    let file = options.open(path).map_err(|_| ArtifactError::Path)?;
-    let metadata = file.metadata().map_err(|_| ArtifactError::Path)?;
-    if !metadata.is_file() || is_redirect(&metadata) {
-        return Err(ArtifactError::Path);
-    }
-    Ok(file)
+    #[cfg(not(windows))]
+    let _ = sequential;
+    options.open(path)
 }
 
 fn hold_ancestors(
