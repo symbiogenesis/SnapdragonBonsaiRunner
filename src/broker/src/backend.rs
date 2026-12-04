@@ -121,11 +121,11 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let deadline = deadline.into();
-    let (status, body) =
+    let (status, mut body) =
         exchange(stream, &pending.body, false, COUNT_ROUTE, policy, deadline).await?;
     let context_rejected = status == BackendStatus::PayloadTooLarge;
     let bytes = read_bounded_body(
-        body,
+        &mut body,
         MAX_COUNT_BYTES,
         MAX_COUNT_BYTES + 1,
         BackendError::CountSchema,
@@ -196,7 +196,7 @@ pub(crate) async fn reset_backend<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let (_, body) = send_exchange::<_, &[u8]>(
+    let (_, mut body) = send_exchange::<_, &[u8]>(
         stream,
         RequestBody::Empty,
         false,
@@ -205,7 +205,7 @@ where
         deadline,
     )
     .await?;
-    let bytes = read_bounded_body(body, MAX_COUNT_BYTES, 64, BackendError::Metadata).await?;
+    let bytes = read_bounded_body(&mut body, MAX_COUNT_BYTES, 64, BackendError::Metadata).await?;
     let Object(ack): Object<ResetAck<'_>> =
         serde_json::from_slice(&bytes).map_err(|_| BackendError::Metadata)?;
     deadline.ensure(BackendError::Deadline)?;
@@ -284,26 +284,43 @@ enum RequestBody<B> {
 }
 
 async fn read_bounded_body<S: AsyncRead + Unpin>(
-    body: BackendBody<S>,
+    body: &mut BackendBody<S>,
     max_bytes: usize,
     initial_capacity: usize,
     oversize_error: BackendError,
-) -> Result<Vec<u8>, BackendError> {
+) -> Result<Cow<'_, [u8]>, BackendError> {
+    if let Framing::Length(length) = body.framing
+        && length <= max_bytes
+    {
+        // The native counter and reset replies fit in one small fixed-length
+        // span. Borrow it even when it arrived after the headers. Fragmented
+        // spans remain buffered for ordinary bounded collection.
+        let deadline = body.deadline;
+        let available = body.fill_buf().await.map_err(body_read_error)?;
+        if available.len() == length {
+            deadline.ensure(BackendError::Deadline)?;
+            return Ok(Cow::Borrowed(available));
+        }
+    }
     // Keep one sentinel byte past the limit without allowing unbounded read_to_end growth.
     let limit = u64::try_from(max_bytes + 1).map_err(|_| oversize_error)?;
     let mut body = body.take(limit);
     let mut bytes = Vec::with_capacity(initial_capacity);
-    body.read_to_end(&mut bytes).await.map_err(|error| {
-        if error.kind() == io::ErrorKind::TimedOut {
-            BackendError::Deadline
-        } else {
-            BackendError::Body
-        }
-    })?;
+    body.read_to_end(&mut bytes)
+        .await
+        .map_err(body_read_error)?;
     if bytes.len() > max_bytes {
         return Err(oversize_error);
     }
-    Ok(bytes)
+    Ok(Cow::Owned(bytes))
+}
+
+fn body_read_error(error: io::Error) -> BackendError {
+    if error.kind() == io::ErrorKind::TimedOut {
+        BackendError::Deadline
+    } else {
+        BackendError::Body
+    }
 }
 
 async fn exchange<S, B: AsRef<[u8]>>(
