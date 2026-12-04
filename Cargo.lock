@@ -209,7 +209,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
  "x11rb",
 ]
 
@@ -513,7 +513,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-artifacts"
-version = "0.3.37"
+version = "0.3.38"
 dependencies = [
  "bonsai-native-hash",
  "bonsai-windows-credentials",
@@ -527,14 +527,14 @@ dependencies = [
 
 [[package]]
 name = "bonsai-audio"
-version = "0.3.37"
+version = "0.3.38"
 dependencies = [
  "ebur128",
 ]
 
 [[package]]
 name = "bonsai-broker"
-version = "0.3.37"
+version = "0.3.38"
 dependencies = [
  "bonsai-artifacts",
  "bonsai-cpu-policy",
@@ -551,7 +551,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-chat"
-version = "0.3.37"
+version = "0.3.38"
 dependencies = [
  "base64 0.23.1",
  "bonsai-audio",
@@ -580,7 +580,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-ci"
-version = "0.3.37"
+version = "0.3.38"
 dependencies = [
  "bonsai-native-hash",
  "bonsai-windows-credentials",
@@ -598,7 +598,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-cpu-policy"
-version = "0.3.37"
+version = "0.3.38"
 dependencies = [
  "serde",
  "serde_json",
@@ -606,8 +606,8 @@ dependencies = [
 
 [[package]]
 name = "bonsai-gguf"
-version = "0.1.23"
-source = "git+https://github.com/symbiogenesis/prism-inference?rev=2cc525e0e0f71f10c64d21574e7d9da50ae197d5#2cc525e0e0f71f10c64d21574e7d9da50ae197d5"
+version = "0.1.24"
+source = "git+https://github.com/symbiogenesis/prism-inference?rev=2028bc15a37e559b1f67fc8f2a4a891906cb66c0#2028bc15a37e559b1f67fc8f2a4a891906cb66c0"
 dependencies = [
  "bonsai-native-hash",
  "const-hex",
@@ -615,7 +615,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-markdown"
-version = "0.3.37"
+version = "0.3.38"
 dependencies = [
  "bonsai-markdown-wire",
  "epaint_default_fonts",
@@ -625,12 +625,12 @@ dependencies = [
 
 [[package]]
 name = "bonsai-markdown-wire"
-version = "0.3.37"
+version = "0.3.38"
 
 [[package]]
 name = "bonsai-native-hash"
-version = "0.1.20"
-source = "git+https://github.com/symbiogenesis/prism-inference?rev=2cc525e0e0f71f10c64d21574e7d9da50ae197d5#2cc525e0e0f71f10c64d21574e7d9da50ae197d5"
+version = "0.1.21"
+source = "git+https://github.com/symbiogenesis/prism-inference?rev=2028bc15a37e559b1f67fc8f2a4a891906cb66c0#2028bc15a37e559b1f67fc8f2a4a891906cb66c0"
 dependencies = [
  "sha2",
  "windows-sys 0.61.2",
@@ -638,15 +638,15 @@ dependencies = [
 
 [[package]]
 name = "bonsai-neon-dot"
-version = "0.1.22"
-source = "git+https://github.com/symbiogenesis/prism-inference?rev=2cc525e0e0f71f10c64d21574e7d9da50ae197d5#2cc525e0e0f71f10c64d21574e7d9da50ae197d5"
+version = "0.1.23"
+source = "git+https://github.com/symbiogenesis/prism-inference?rev=2028bc15a37e559b1f67fc8f2a4a891906cb66c0#2028bc15a37e559b1f67fc8f2a4a891906cb66c0"
 dependencies = [
  "bonsai-ternary",
 ]
 
 [[package]]
 name = "bonsai-speech-asr"
-version = "0.3.37"
+version = "0.3.38"
 dependencies = [
  "bonsai-artifacts",
  "bonsai-cpu-policy",
@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-speech-service"
-version = "0.3.37"
+version = "0.3.38"
 dependencies = [
  "bonsai-artifacts",
  "bonsai-audio",
@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-speech-tts"
-version = "0.3.37"
+version = "0.3.38"
 dependencies = [
  "bonsai-artifacts",
  "bonsai-audio",
@@ -700,11 +700,11 @@ dependencies = [
 [[package]]
 name = "bonsai-ternary"
 version = "0.1.18"
-source = "git+https://github.com/symbiogenesis/prism-inference?rev=2cc525e0e0f71f10c64d21574e7d9da50ae197d5#2cc525e0e0f71f10c64d21574e7d9da50ae197d5"
+source = "git+https://github.com/symbiogenesis/prism-inference?rev=2028bc15a37e559b1f67fc8f2a4a891906cb66c0#2028bc15a37e559b1f67fc8f2a4a891906cb66c0"
 
 [[package]]
 name = "bonsai-tools"
-version = "0.3.37"
+version = "0.3.38"
 dependencies = [
  "base64 0.23.1",
  "bonsai-artifacts",
@@ -1508,7 +1508,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3859,7 +3859,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4381,7 +4381,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5299,7 +5299,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

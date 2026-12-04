@@ -18,7 +18,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.37"
+version = "0.3.38"
 edition = "2024"
 # The pinned nightly provides Polonius lending and the next-generation trait solver.
 rust-version = "1.101"
@@ -30,10 +30,10 @@ repository = "https://github.com/symbiogenesis/SnapdragonBonsaiRunner"
 ash = { version = "=0.38.0", default-features = false }
 base64 = { version = "=0.23.1", default-features = false, features = ["alloc"] }
 bonsai-artifacts = { path = "src/artifacts" }
-bonsai-gguf = { git = "https://github.com/symbiogenesis/prism-inference", rev = "2cc525e0e0f71f10c64d21574e7d9da50ae197d5", default-features = false }
-bonsai-native-hash = { git = "https://github.com/symbiogenesis/prism-inference", rev = "2cc525e0e0f71f10c64d21574e7d9da50ae197d5" }
-bonsai-neon-dot = { git = "https://github.com/symbiogenesis/prism-inference", rev = "2cc525e0e0f71f10c64d21574e7d9da50ae197d5" }
-bonsai-ternary = { git = "https://github.com/symbiogenesis/prism-inference", rev = "2cc525e0e0f71f10c64d21574e7d9da50ae197d5" }
+bonsai-gguf = { git = "https://github.com/symbiogenesis/prism-inference", rev = "2028bc15a37e559b1f67fc8f2a4a891906cb66c0", default-features = false }
+bonsai-native-hash = { git = "https://github.com/symbiogenesis/prism-inference", rev = "2028bc15a37e559b1f67fc8f2a4a891906cb66c0" }
+bonsai-neon-dot = { git = "https://github.com/symbiogenesis/prism-inference", rev = "2028bc15a37e559b1f67fc8f2a4a891906cb66c0" }
+bonsai-ternary = { git = "https://github.com/symbiogenesis/prism-inference", rev = "2028bc15a37e559b1f67fc8f2a4a891906cb66c0" }
 bonsai-audio = { path = "src/audio" }
 bonsai-cpu-policy = { path = "src/cpu-policy" }
 bonsai-markdown = { path = "src/markdown" }
@@ -178,7 +178,7 @@ multiple_unsafe_ops_per_block = "deny"
 allow_attributes_without_reason = "deny"
 
 [patch.crates-io]
-bonsai-gguf = { git = "https://github.com/symbiogenesis/prism-inference", rev = "2cc525e0e0f71f10c64d21574e7d9da50ae197d5" }
-bonsai-native-hash = { git = "https://github.com/symbiogenesis/prism-inference", rev = "2cc525e0e0f71f10c64d21574e7d9da50ae197d5" }
-bonsai-neon-dot = { git = "https://github.com/symbiogenesis/prism-inference", rev = "2cc525e0e0f71f10c64d21574e7d9da50ae197d5" }
-bonsai-ternary = { git = "https://github.com/symbiogenesis/prism-inference", rev = "2cc525e0e0f71f10c64d21574e7d9da50ae197d5" }
+bonsai-gguf = { git = "https://github.com/symbiogenesis/prism-inference", rev = "2028bc15a37e559b1f67fc8f2a4a891906cb66c0" }
+bonsai-native-hash = { git = "https://github.com/symbiogenesis/prism-inference", rev = "2028bc15a37e559b1f67fc8f2a4a891906cb66c0" }
+bonsai-neon-dot = { git = "https://github.com/symbiogenesis/prism-inference", rev = "2028bc15a37e559b1f67fc8f2a4a891906cb66c0" }
+bonsai-ternary = { git = "https://github.com/symbiogenesis/prism-inference", rev = "2028bc15a37e559b1f67fc8f2a4a891906cb66c0" }
