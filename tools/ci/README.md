@@ -1034,7 +1034,10 @@ Preparation and checker-only recovery synchronize the committed source
 under `<target>-source` (coordinated via an exclusive `.bonsai-source.lock` file lock)
 so Cargo paths and unchanged-file timestamps and fingerprints remain warm across runs;
 outgoing tip snapshots passed to `push-sanity` synchronize into `<target>-source`
-for the same content-fingerprint and incremental Cargo cache reuse. An empty
+for the same content-fingerprint reuse. Preparation, recovery and `push-sanity`
+isolate `CARGO_BUILD_BUILD_DIR` to `<target>` alongside
+`CARGO_BUILD_FINGERPRINT=content` so build-script and intermediate units never
+thrash against a developer's `shared-build` directory. An empty
 source cache can be checked out directly. Full Rust source mirrors compare
 disjoint subtrees across up to four threads and preserve timestamps for equal
 files. A change to any committed
@@ -1047,17 +1050,25 @@ generations above 10 GiB while preserving verified helper binaries, receipts and
 `.bonsai-source-blobs.json`. The first cache walk also counts the files that
 survive incremental pruning, avoiding a second walk when they fit below the
 hard limit.
-The native checker groups each tip's selected PowerShell calls into one supervised
-process, invoking each trusted script in a child scope and rejecting a failed call before
-starting another. Source-language scanning filters whole files with the existing
-expressions before entering per-line diagnostics; PowerShell AST checks and
-multiline Rust resolution checks still inspect their complete inputs.
-AST traversal uses a managed command-type predicate, preserving nested command
-inspection without entering PowerShell for every AST node.
+When an outgoing commit passes the fast in-process guards, `push-sanity` runs
+read-only pre-Cargo checks concurrently: workspace formatting, full-tree
+Markdown, target-cache pruning and a single supervised PowerShell process for
+owned-language, PowerShell-syntax, workflow-startup/syntax and static
+cache-closure checks. Candidate-executing adapter scripts only run after
+formatting passes. Within that PowerShell batch, each trusted script runs in a
+child scope and rejects a failed call before starting another. Source-language
+scanning filters whole files with the existing expressions before entering
+per-line diagnostics; PowerShell AST checks and multiline Rust resolution checks
+still inspect their complete inputs. AST traversal uses a managed command-type
+predicate, preserving nested command inspection without entering PowerShell for
+every AST node.
 
-Cargo still discovers the complete formatting target set, including local path
-dependencies. Its check-only Rustfmt invocation uses the outgoing source's
-dated compiler pin and at most four supervised native workers. External roots
+Cargo still discovers formatting targets from package boundaries, using the
+outgoing source's dated compiler pin and at most four supervised native workers.
+When an outgoing tip edits only workspace `.rs` files without touching
+`Cargo.toml`, `rust-toolchain.toml`, `.cargo/` or formatter configurations,
+`rustfmt` scopes checks to the affected packages; otherwise it falls back to
+`--all`. External roots
 or nested formatter configurations retain the original ordered single session.
 Every worker must pass before candidate adapter bodies can execute; all workers
 share the original process/output bounds and cleanup reserve.
@@ -1076,11 +1087,15 @@ Affected Rust packages (including embedded lock/asset inputs) also run Windows
 ARM64 Clippy across all targets (`--all-features` on standard crates and
 `rust-qualification` on `bonsai-speech-asr`) plus `aarch64-unknown-linux-gnu`
 Clippy across all targets on portable crates and `bonsai-ci` (`--no-default-features`).
-The hook reports local Linux coverage or a missing cross target. The hosted
+Changes affecting only `bonsai-ci` (without other non-ASR packages) scope
+Windows Clippy to `bonsai-ci` alone (`ci_clippy_only`). Analyzer (`clippy` and
+`check`) invocations disable incremental compilation (`CARGO_INCREMENTAL=0`) to
+avoid metadata cache bloat, while local test builds use `CARGO_INCREMENTAL=1`,
+`opt-level = 0` and no PDBs (`debug = 0`). The hook reports local Linux coverage
+or a missing cross target. The hosted
 candidate compiles the actual planner and CPU-bundle contexts on Linux ARM64.
-Clippy runs before the selected Rust regressions link test executables. The local
-test commands omit PDB generation and retain the repository's remaining test
-profile settings. The guard reports stage and cumulative Cargo times as each
+Clippy runs before the selected Rust regressions link test executables. The guard
+reports stage and cumulative Cargo times as each
 stage passes, under the same aggregate deadline.
 Trusted assertions and support come from committed checking policy; adapter
 inputs come from each immutable outgoing snapshot, including non-HEAD/historical
@@ -1130,7 +1145,8 @@ identity covers the root manifest, lockfile, compiler pin, `.cargo` and
 `src/windows-process`, so ordinary `tools/ci` changes can invalidate the checker
 without invalidating its recovery supervisor. Explicit preparation synchronizes
 `<target>-source` and makes two target-specific `cargo rustc` calls, one for
-each binary, with a fresh invocation metadata nonce and content-fingerprint
+each binary, with a fresh invocation metadata nonce, `CARGO_BUILD_BUILD_DIR`
+pinned to `<target>`, `opt-level = 0`, `debug = 0`, and content-fingerprint
 caching enabled, without duplicating workspace check builds that `push-sanity`
 runs per outgoing tip. This forces binary recompilation and relinking while
 preserving dependency, unchanged-source timestamp, and library artifacts.
@@ -1141,7 +1157,8 @@ A missing, stale or corrupt checker or checker receipt triggers one automatic
 recovery attempt. The hook removes the invalid checker receipt before verifying
 the independent recovery helper and snapshotting committed `HEAD`. The native
 supervisor owns one locked, offline `cargo rustc --bin bonsai-ci` invocation and
-its descendants. A fresh target-specific `-C metadata=<nonce>` argument forces
+its descendants with `opt-level = 0`, `debug = 0` and `CARGO_BUILD_BUILD_DIR`
+pinned to `<target>`. A fresh target-specific `-C metadata=<nonce>` argument forces
 the selected binary to recompile and relink, replacing its output aliases instead
 of accepting corrupted cached executable bytes as fresh. Dependency and library
 artifacts remain reusable; recovery neither cleans build directories nor marks
@@ -1194,7 +1211,8 @@ and again before it removes the private checker copy. The checker also samples
 at the start and end of native work. When a verified checker is available, both
 reports read Windows 11's `PowerManager.EnergySaverStatus2` directly when
 supported. Older Windows builds use the `GUID_ENERGY_SAVER_STATUS` notification.
-Standard and high savings both report as on, including on AC. Before a cold
+Standard and high savings both report as on, including on AC. power probe fallback loads `System.Windows.Forms` lazily only when a
+verified checker is unavailable or fails. Before a cold
 bootstrap, or when the probe cannot determine the state, Energy Saver is
 explicitly unknown. These endpoint observations accompany correctness checks.
 They do not qualify a performance comparison.
