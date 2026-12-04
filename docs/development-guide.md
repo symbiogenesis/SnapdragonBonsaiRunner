@@ -905,11 +905,7 @@ launch performs its own setup; users do not run this section before opening Bons
 
 Use an absolute local data directory outside Git on a hard-link-capable filesystem
 such as NTFS; junctions/device paths reject. The default folder is
-`%LOCALAPPDATA%\SnapdragonBonsai`, separate from the `SnapdragonBonsaiRunner` checkout;
-launching with that default folder automatically migrates persistent data
-(conversations, preferences, models, speech, adapters, downloads and updates)
-from legacy `%LOCALAPPDATA%\SwiftBonsai2`, clears transient `build`, `staging` and
-`application-bundles` caches, and removes the old directory once empty.
+`%LOCALAPPDATA%\SnapdragonBonsai`, separate from the `SnapdragonBonsaiRunner` checkout.
 
 ```powershell
 bonsai-tools doctor --json '{}'

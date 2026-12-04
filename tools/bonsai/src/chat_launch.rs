@@ -1831,24 +1831,6 @@ fn run_with_preparation(value: Value, packaged: bool) -> crate::Result<Value> {
                 "Message": "Snapdragon Bonsai is already starting or running. No second instance was opened."
             }));
         };
-        if crate::data_dir::is_default_data_directory(&request.data_directory, &default_directory)
-            && let Some(legacy_directory) = crate::data_dir::legacy_data_directory()
-            && crate::data_dir::legacy_dir_exists(&legacy_directory)?
-        {
-            let Some(legacy_guard) = instance::acquire(&legacy_directory)? else {
-                return Ok(json!({
-                    "Status": "already-running",
-                    "Message": "Snapdragon Bonsai is already starting or running. No second instance was opened."
-                }));
-            };
-            let exe = std::env::current_exe().ok();
-            crate::data_dir::migrate_directory_with_lock_release(
-                &legacy_directory,
-                &default_directory,
-                exe.as_deref(),
-                || drop(legacy_guard),
-            )?;
-        }
         Some(guard)
     };
     let plan = prepare_for_host(
