@@ -75,6 +75,7 @@ struct Capture {
     outcome: Outcome,
     answer: Option<String>,
     prompt_sha256: Option<String>,
+    expected_answer_sha256: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -162,6 +163,11 @@ fn score(capture: &Capture, policy: &Policy) -> crate::Result<Score> {
         return Err("A reasoning-only or missing capture cannot supply final answer bytes.".into());
     }
     let answer_sha256 = answer.map(|text| hash_bytes(text.as_bytes())).transpose()?;
+    if let Some(expected) = &capture.expected_answer_sha256
+        && answer_sha256.as_ref() != Some(expected)
+    {
+        return Err("Captured creative review answer differs from its expected SHA-256.".into());
+    }
     let mut result = Score {
         outcome: capture.outcome,
         prompt_sha256: capture.prompt_sha256.as_ref().map(|_| policy.prompt_sha256),

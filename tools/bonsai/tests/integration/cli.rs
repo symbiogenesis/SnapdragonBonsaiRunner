@@ -331,11 +331,12 @@ fn creative_review_scores_the_published_writing_prompts() -> Result<(), Box<dyn 
 fn creative_review_dispatches_and_hashes_exact_final_answer_bytes()
 -> Result<(), Box<dyn std::error::Error>> {
     let answer = "Prose alone gives no schedule.\r\n```schedule\r\n120 | Practiqué\r\n```\r\n";
+    let answer_hash = const_hex::encode(Sha256::digest(answer.as_bytes()));
     let request = json!({
         "schemaVersion": 1,
         "task": "timed-skill-exchange-v1",
         "baseline": {"outcome": "complete", "answer": "Total: 120 minutes."},
-        "candidate": {"outcome": "complete", "answer": answer},
+        "candidate": {"outcome": "complete", "answer": answer, "expectedAnswerSha256": answer_hash},
     });
     let output = creative_review(&serde_json::to_vec(&request)?)?;
     assert!(output.status.success(), "{:?}", output.stderr);
@@ -354,16 +355,25 @@ fn creative_review_dispatches_and_hashes_exact_final_answer_bytes()
     assert!(score["candidate"]["promptSha256"].is_null());
     assert_eq!(score["baseline"]["schedule"]["status"], "invalid-format");
     assert_eq!(score["candidate"]["schedule"]["totalMinutes"], 120);
-    assert_eq!(
-        score["candidate"]["answerSha256"],
-        const_hex::encode(Sha256::digest(answer.as_bytes()))
-    );
+    assert_eq!(score["candidate"]["answerSha256"], answer_hash);
     assert_eq!(score["comparison"]["schedule"], "fixed");
     assert_eq!(
         score["captureCounts"],
         json!({"planned": 2, "completed": 2, "scored": 2, "missing": 0})
     );
     assert!(!String::from_utf8(output.stdout)?.contains("Practiqué"));
+
+    for candidate in [
+        json!({"outcome": "complete", "answer": answer.replace("\r\n", "\n"), "expectedAnswerSha256": answer_hash}),
+        json!({"outcome": "truncated", "expectedAnswerSha256": answer_hash}),
+    ] {
+        let mut rejected = request.clone();
+        rejected["candidate"] = candidate;
+        let output = creative_review(&serde_json::to_vec(&rejected)?)?;
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8(output.stderr)?.contains("expected SHA-256"));
+    }
     Ok(())
 }
 

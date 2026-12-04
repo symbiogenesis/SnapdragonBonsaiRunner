@@ -309,6 +309,9 @@ When a capture records its user prompt, supply its `promptSha256` in that
 arm's capture object. Hash the exact UTF-8 user message, excluding Markdown
 table or quote delimiters. A supplied digest must match the fixed prompt. An
 omitted capture digest appears as `null` in the arm's report.
+When replaying a frozen capture, set `expectedAnswerSha256` from its separately
+retained lowercase digest for each arm with answer bytes. The scorer rejects
+the pair if any pinned answer is missing or its exact UTF-8 bytes differ.
 
 The word count uses Unicode whitespace across the complete answer, including the
 schedule and its fence delimiters. The schedule check reports `pass` for exactly
