@@ -34,7 +34,13 @@ impl OwnerControl {
             let confirmation_deadline = deadline
                 .checked_sub(OUTER_STOP_RESERVE)
                 .ok_or_else(expired)?;
-            self.wait_for_confirmation(broker, confirmation_deadline)
+            wait_for_confirmation(confirmation_deadline, Instant::now, || {
+                if broker.try_wait()?.is_none() {
+                    return Ok(false);
+                }
+                self.confirmed()?;
+                Ok(true)
+            })
         });
         // Even on absent acknowledgment, stop the outer broker tree within the
         // original deadline. Unknown PSEC release remains terminal, never Retry.
@@ -48,19 +54,6 @@ impl OwnerControl {
         Ok(())
     }
 
-    fn wait_for_confirmation(&self, broker: &OwnedProcess, deadline: Instant) -> io::Result<()> {
-        loop {
-            if broker.try_wait()?.is_some() {
-                return self.confirmed();
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(expired());
-            }
-            thread::sleep(remaining.min(super::IO_POLL));
-        }
-    }
-
     fn confirmed(&self) -> io::Result<()> {
         let path = self.path().join(CONFIRMED);
         validate_read_path(&path)?;
@@ -71,6 +64,27 @@ impl OwnerControl {
             ));
         }
         Ok(())
+    }
+}
+
+fn wait_for_confirmation(
+    deadline: Instant,
+    now: impl Fn() -> Instant,
+    mut observe: impl FnMut() -> io::Result<bool>,
+) -> io::Result<()> {
+    loop {
+        if now() >= deadline {
+            return Err(expired());
+        }
+        let observed = observe();
+        let remaining = deadline.saturating_duration_since(now());
+        if remaining.is_zero() {
+            return Err(expired());
+        }
+        if observed? {
+            return Ok(());
+        }
+        thread::sleep(remaining.min(super::IO_POLL));
     }
 }
 
@@ -102,6 +116,7 @@ fn expired() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     #[test]
     fn owned_broker_cleanup_acknowledgment_requires_exact_fresh_empty_file() -> io::Result<()> {
@@ -123,8 +138,52 @@ mod tests {
     }
 
     #[test]
+    fn owned_broker_confirmation_must_finish_before_the_outer_stop_reserve() {
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(1);
+        for observed_at in [deadline - Duration::from_millis(1), deadline] {
+            let clock = Cell::new(start);
+            let result = wait_for_confirmation(
+                deadline,
+                || clock.get(),
+                || {
+                    clock.set(observed_at);
+                    Ok(true)
+                },
+            );
+            if observed_at < deadline {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(
+                    result.err().map(|error| error.kind()),
+                    Some(io::ErrorKind::TimedOut)
+                );
+            }
+        }
+
+        let mut attempted = false;
+        let result = wait_for_confirmation(
+            deadline,
+            || deadline,
+            || {
+                attempted = true;
+                Ok(true)
+            },
+        );
+        assert_eq!(
+            result.err().map(|error| error.kind()),
+            Some(io::ErrorKind::TimedOut)
+        );
+        assert!(!attempted);
+    }
+
+    #[test]
     fn owned_broker_signal_failure_still_stops_outer_tree_inside_original_deadline() {
-        for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::NotFound] {
+        for kind in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::NotFound,
+            io::ErrorKind::TimedOut,
+        ] {
             let mut allowance = Duration::ZERO;
             let result = finish_shutdown(
                 Err(io::Error::from(kind)),
