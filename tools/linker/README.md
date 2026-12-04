@@ -3,9 +3,9 @@
 Compare the qualified, source-built `bald-pe.exe` with the `rust-lld.exe`
 shipped in Runner's pinned `aarch64-pc-windows-msvc` toolchain. Require the
 reviewed executable hash, native PE and PDB compatibility, static CRT closure
-and portable package acceptance before measuring adoption. The original
-two-build result remains a no-go until an independent rebuild produces the
-same executable bytes. [Bald build evidence](../../docs/evidence/bald-source-build.md)
+and portable package acceptance before measuring adoption. An independent
+rebuild with the corrected configuration reproduced the candidate bytes.
+[Bald build evidence](../../docs/evidence/bald-source-build.md)
 · [Bald trial entry points](../../docs/development-guide.md#bald-linker-trial)
 
 ## Prepare the same-input final link
@@ -61,6 +61,56 @@ The existing `native-link-verify` operation admits a separate explicit C/C++
 capture subset and cannot execute this Rust response file or cover its PDB work.
 [Native link verification contract](../bonsai/README.md#selected-native-link-and-package-capture)
 
+### Stage the reviewed replay
+
+The `bonsai-tools linker-timing --stdin-json` maintenance entry point requires
+the dispatched main-branch `.github/workflows/linker-performance.yml` and native
+Windows ARM64. Device replay accepts only the original CI attempt. Bind the
+current native supervisor and normalized manifest with `BONSAI_LINKER_TIMING_TOOL_SHA256` and
+`BONSAI_LINKER_TIMING_MANIFEST_SHA256`. The run root is
+`RUNNER_TEMP/Bonsai-LinkerTiming-<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>`.
+
+Place `manifest.json`, `compatibility.json`, `tools/rust-lld.exe`,
+`tools/bald-pe.exe` and the reviewed `fixture/` input tree in the run root.
+The manifest binds the replay inputs and ordered typed arguments.
+
+```json
+{
+  "schemaVersion": 1,
+  "revision": "<FULL RUNNER REVISION>",
+  "captureSha256": "<CAPTURE HASH>",
+  "compatibilityReceiptSha256": "<COMPATIBILITY RECEIPT HASH>",
+  "inputs": [{ "path": "broker.obj", "bytes": 1, "sha256": "<INPUT HASH>" }],
+  "arguments": [
+    { "kind": "flag", "value": "/machine:arm64" },
+    { "kind": "flag", "value": "/nodefaultlib" },
+    { "kind": "input", "path": "broker.obj" },
+    { "kind": "output" }
+  ],
+  "rustLld": { "path": "rust-lld.exe", "bytes": 1, "sha256": "<LLD HASH>" },
+  "bald": { "path": "bald-pe.exe", "bytes": 1, "sha256": "<BALD HASH>" },
+  "armTimeoutSeconds": 30
+}
+```
+
+This example omits application-specific flags and libraries. Every `fixture/`
+input must appear in the typed argument sequence. Use `whole-archive` and
+`natvis` argument entries for those file operands, `output` for the executable
+and `pdb` for the debug companion. File operands accept forward-slash relative
+paths. `/NODEFAULTLIB` suppresses default-library directives. Record each
+resolved archive in its reviewed resolution order and compare the normalized
+LLD output with the original LLD build, including imports, static CRT closure
+and PDB policy. Validate the verdict independently and bind that receipt's
+digest before device intake.
+
+The GitHub-hosted `linker-performance-prepare` job may pass
+`{"operation":"preflight","manifest":"<ABSOLUTE MANIFEST PATH>"}`. It performs
+one functional link per tool with the same admission rules, records
+`preflight.json` without elapsed times and stages only the PE and requested PDB
+under `preflight-outputs/<LINKER>/` for compatibility inspection. The workflow
+checks `status` and selects the evidence to retain. Hosted observations do not
+establish Snapdragon performance or promote a default.
+
 The pinned compiler's experimental `.rlink` is a fallback for a preparation
 environment that can reproduce every recorded path. `-Z no-link` serializes
 the compiled modules and output paths. `-Z link-only` uses the new session's
@@ -74,15 +124,15 @@ arm-specific output handling in hosted CI before relying on this route.
 · [Pinned linker selection](https://github.com/rust-lang/rust/blob/6181cc4f077f1a16ce605e297173b01c6ddff553/compiler/rustc_codegen_ssa/src/back/link.rs#L1838-L1859)
 · [Pinned object cleanup](https://github.com/rust-lang/rust/blob/6181cc4f077f1a16ce605e297173b01c6ddff553/compiler/rustc_codegen_ssa/src/back/link.rs#L409-L450)
 
-## Run two measurements on each Snapdragon family
+## Run two measurements on physical Snapdragon hardware
 
-Use the same prepared fixture on physical Snapdragon X Elite (X1) and
-Snapdragon X2 Elite Extreme (X2), with the exact CPU and native Windows ARM64
-build in each receipt. The hosted `windows-11-arm` Foundation build timings
-can estimate cost and calibrate noise. They do not select a physical X1 or X2
-runner. The documented X2 owner runner has been used for bounded device CI.
-Historical X1 inventory does not establish a currently available CI runner.
-Require the owner to identify the physical runner and authorize its work.
+Use the same prepared fixture on physical Snapdragon X2 Elite Extreme (X2),
+with the exact CPU and native Windows ARM64 build in each receipt. The hosted
+`windows-11-arm` Foundation build timings can estimate cost and calibrate
+noise. The documented X2 owner runner has been used for bounded device CI.
+The supervisor also accepts a reviewed physical Snapdragon X Elite (X1) lane.
+Record X1 as unmeasured while a native runner is unavailable. The owner must
+identify the physical runner and authorize its work.
 [Hosted build timing](../ci/README.md#hosted-build-timing) · [Recorded device inventories](../../docs/development-guide.md#x1x2-configuration-boundary)
 
 For the final-link sample, run the pinned `rust-lld.exe -flavor link @response.txt`
@@ -146,20 +196,31 @@ jobs use the existing non-cancelling `swift-lora-snapdragon` concurrency group.
 [Owner-device controls](../../AGENTS.md#owner-device-execution-budgets) · [CI ownership](../../AGENTS.md#ci-ownership-and-completion)
 
 Prepare a source-bound native supervisor in hosted CI before opening the owner
-clock. Use the existing strict Job supervision and the native `host-cpu --json '{}'`
-observation code. Record aggregate power before setup and after the workload,
-with separate before/after snapshots for every link and rebuild arm. Keep AC
-connection, battery saver, charge and observed policy changes. Unknown or
-mismatched power rejects the performance comparison. Matching endpoints do
-not establish continuous power stability. The current hosted Foundation timing
-job and native verification commands do not implement this paired device job.
+clock. The self-hosted `linker-performance-device` job starts that clock with
+`{"operation":"start","device":"x2","budgetSeconds":300,"estimateSeconds":240,"retentionSeconds":60,"reason":"<FIXED WORK AND ESTIMATE>"}`.
+Set `jobStartedTick` to the Windows monotonic tick captured at the first device
+workflow statement when the job must admit the helper before invoking `start`.
+The helper writes `start.json` and captures the first native power observation
+before its own digest check. Stage device fixture inputs after this step. Set
+the estimate, reserve and reason from the reviewed workload. Use
+`{"operation":"replay","manifest":"<ABSOLUTE MANIFEST PATH>"}`
+for its four final-link arms and check `receipt.json`. Use `{"operation":"finalize"}`
+after selected evidence retention and check `finalize.json` or its CI summary.
+`endpointPerformanceEligible` must be true in both receipts before comparing
+device times. The supervisor uses the same monotonic deadline across intake,
+native launches, cleanup and retention. It records AC status, battery saver and
+charge before setup, around every final-link arm and after cleanup and retention.
+Use the same rules for the separate edited-build timing. Unknown or mismatched
+power rejects the performance comparison. Matching endpoints do not establish
+continuous power stability.
 [Validation power rules](../../docs/validation.md#boundary-overhead-acceptance)
 
 Keep absolute wall times, paired differences and ratios, observed noise and
 order, accepted or rejected correctness checks, expiry and cleanup. Compare
-within each device and workload. Require an edited rebuild benefit outside the
-predeclared noise limit on both families before changing the default. Record
-the basis for that limit and both oppositely ordered paired differences. Two
+within each device and workload. Require an X2 edited rebuild benefit outside
+the predeclared noise limit before changing the default on X1 and X2. Review
+X1 applicability and report its performance as unmeasured. Record the basis
+for the noise limit and both oppositely ordered paired differences. Two
 pairs provide limited evidence about variability. A faster final link with
 overlapping end-to-end results leaves the build benefit inconclusive. Retain
 losing and no-go outcomes with the exact fixture, source revision, linker

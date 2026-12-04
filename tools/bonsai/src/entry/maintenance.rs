@@ -33,6 +33,7 @@ fn startup_command(command: &str, request: &Value) -> bool {
             | "artifact"
             | "doctor"
             | "release-package"
+            | "linker-timing"
     ) || (command == "speech-build"
         && matches!(request["operation"].as_str(), Some("models" | "build")))
         || (command == "speech-evaluation" && request["operation"] == "evaluate")
@@ -111,6 +112,7 @@ fn dispatch(command: &str, request: Value) -> bonsai_tools::Result<Value> {
         "hexagon-policy" => bonsai_tools::hexagon_policy::run(request),
         "pe-closure" => bonsai_tools::pe_closure::run(request),
         "native-link-verify" => bonsai_tools::native_link::run(request),
+        "linker-timing" => bonsai_tools::linker_timing::run(request),
         "native-coff-runtime-observe" => bonsai_tools::native_link::observe_coff_runtime(request),
         "release-tool" => bonsai_tools::release_tool::run(&request),
         "native-reference" => bonsai_tools::native_reference::run(&request),

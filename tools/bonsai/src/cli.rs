@@ -113,6 +113,7 @@ pub fn request(command: &str, arguments: &[OsString]) -> crate::Result<Value> {
         "cpu-evaluation"
             | "creative-review"
             | "evidence-archive"
+            | "linker-timing"
             | "native-reference"
             | "runtime-promotion"
             | "speech-lora"

@@ -31,6 +31,8 @@ pub(crate) struct ProcessOutput {
     pub(crate) stdout: String,
     pub(crate) stderr: String,
     pub(crate) code: u32,
+    #[cfg(windows)]
+    pub(crate) elapsed_through_owned_exit: Duration,
 }
 
 impl ProcessOutput {
@@ -574,6 +576,8 @@ fn run_owned_with_timeout(
         environment: environment.clone(),
     };
     #[cfg(windows)]
+    let before_launch = Instant::now();
+    #[cfg(windows)]
     let child = if removed.is_empty() {
         OwnedProcess::start_tool(&tool_spec)
     } else {
@@ -627,12 +631,26 @@ fn run_owned_with_timeout(
                 &stderr_path,
             );
         }
-        thread::sleep(poll_step(started.elapsed(), Duration::from_millis(20)));
+        let wait = poll_step(started.elapsed(), Duration::from_millis(20));
+        #[cfg(windows)]
+        if policy == ExitPolicy::RejectSurvivors {
+            if let Some(status) = guard
+                .child
+                .wait_for_exit(wait)
+                .map_err(|error| error.to_string())?
+            {
+                break status;
+            }
+            continue;
+        }
+        thread::sleep(wait);
     };
     let survivors = match guard.stop_after_exit(policy) {
         Ok(survivors) => survivors,
         Err(error) => return fail_owned(&mut guard, log, &error, &stdout_path, &stderr_path),
     };
+    #[cfg(windows)]
+    let elapsed_through_owned_exit = before_launch.elapsed();
     if let Err(error) = checkpoint() {
         return fail_owned(&mut guard, log, &error, &stdout_path, &stderr_path);
     }
@@ -640,6 +658,8 @@ fn run_owned_with_timeout(
         stdout: text(&stdout_path)?,
         stderr: text(&stderr_path)?,
         code: status,
+        #[cfg(windows)]
+        elapsed_through_owned_exit,
     };
     write_log(log, &output)?;
     reject_survivors(survivors, status, log)?;
@@ -732,6 +752,8 @@ mod tests {
             stdout: "\u{1f331}private-stdout".into(),
             stderr: " \r\n\t".into(),
             code: 0xc000_0142,
+            #[cfg(windows)]
+            elapsed_through_owned_exit: Duration::ZERO,
         };
         assert_eq!(
             output.failure_summary(),
@@ -845,6 +867,8 @@ mod tests {
             stdout: "\u{feff}caf\u{e9} \u{1f331}\0\r\n".into(),
             stderr: "diagnostic\u{fffd}\n\n".into(),
             code: 7,
+            #[cfg(windows)]
+            elapsed_through_owned_exit: Duration::ZERO,
         };
         write_log(&log, &output)?;
         let captured = text(&log)?;
@@ -859,6 +883,8 @@ mod tests {
                 stdout: String::new(),
                 stderr: String::new(),
                 code: 0,
+                #[cfg(windows)]
+                elapsed_through_owned_exit: Duration::ZERO,
             },
         )?;
         assert_eq!(

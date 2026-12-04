@@ -807,7 +807,8 @@ trial environment variables to use the usual `rust-lld` build.
 Record native loading, static CRT, PDB and bundle compatibility before timing.
 The [linker performance protocol](../tools/linker/README.md) binds the same
 native inputs for the final-link measurement and measures the edited rebuild
-separately on each Snapdragon family. The
+separately on physical X2. X1 performance stays unmeasured pending native
+hardware availability. The
 [qualification plan](../PLAN.md#deferred-dependency-experiments) tracks adoption.
 
 ### Runtime selection

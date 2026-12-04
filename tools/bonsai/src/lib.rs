@@ -72,6 +72,7 @@ pub const COMMANDS: &[&str] = &[
     "hexagon-policy",
     "pe-closure",
     "native-link-verify",
+    "linker-timing",
     "native-coff-runtime-observe",
     "release-package",
     "release-tool",
@@ -205,6 +206,8 @@ pub mod speech_evaluation;
 #[cfg(feature = "linalg")]
 pub mod speech_lora;
 
+/// CI-only fixed same-input Windows ARM64 linker replay.
+pub mod linker_timing;
 /// Checked source builds for the maintenance tool and native chat executables.
 pub mod source_build;
 
