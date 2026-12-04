@@ -1,16 +1,20 @@
 //! Exercise shared alert selection, exact copy payloads and modal isolation.
 use super::*;
-use egui_kittest::{Harness, kittest::Queryable as _};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT as _, Queryable as _},
+};
 
 struct AlertFixture {
     app: State,
     commands: Receiver<Command>,
+    events: client::EventSender,
     copied: Option<String>,
 }
 
 fn harness(size: [f32; 2], font_size: f32) -> Harness<'static, AlertFixture> {
     let (commands, incoming) = mpsc::channel();
-    let (_events, incoming_events) = client::event_channel();
+    let (events, incoming_events) = client::event_channel();
     let mut app = State::create(commands, incoming_events, None, None);
     app.preview = false;
     app.model = ModelLifecycle::Ready;
@@ -27,6 +31,7 @@ fn harness(size: [f32; 2], font_size: f32) -> Harness<'static, AlertFixture> {
         })
         .build_ui_state(
             |ui, fixture: &mut AlertFixture| {
+                fixture.app.drain_events();
                 fixture.app.handle_input_shortcuts(ui.ctx());
                 fixture.app.draw(ui);
                 ui.ctx().output(|output| {
@@ -40,6 +45,7 @@ fn harness(size: [f32; 2], font_size: f32) -> Harness<'static, AlertFixture> {
             AlertFixture {
                 app,
                 commands: incoming,
+                events,
                 copied: None,
             },
         )
@@ -489,6 +495,140 @@ fn intentional_stop_never_raises_model_alert_and_keeps_composer_ready_to_send() 
         chat.query_by_role_and_label(egui::Role::Button, "Send  ↑")
             .is_some()
     );
+}
+
+#[test]
+fn stop_recovery_keeps_retry_available_after_dismissing_the_model_alert() -> io::Result<()> {
+    fn deliver(
+        chat: &mut Harness<'_, AlertFixture>,
+        events: impl IntoIterator<Item = Event>,
+    ) -> io::Result<()> {
+        for event in events {
+            chat.state()
+                .events
+                .send(event)
+                .map_err(|()| io::Error::other("Model event receiver disconnected"))?;
+        }
+        chat.run();
+        Ok(())
+    }
+
+    for cleanup_confirmed in [true, false] {
+        let mut chat = harness([1080.0, 780.0], 16.0);
+        let history: Vec<_> = [("user", "Earlier prompt"), ("assistant", "Earlier answer")]
+            .into_iter()
+            .map(|(role, content)| client::Message {
+                role,
+                content: content.into(),
+                reasoning_content: None,
+                images: Default::default(),
+            })
+            .collect();
+        let app = &mut chat.state_mut().app;
+        app.context_tokens = Some(131_072);
+        app.transcript.push(Role::User, "Earlier prompt".into());
+        app.transcript
+            .push(Role::Assistant, "Earlier answer".into());
+        app.commit_history(history.clone());
+        app.input = "Interrupted prompt".into();
+        chat.run();
+        chat.get_by_role_and_label(egui::Role::Button, "Send  ↑")
+            .click();
+        chat.run();
+        assert!(matches!(
+            chat.state().commands.try_recv(),
+            Ok(Command::Send { text, .. }) if text == "Interrupted prompt"
+        ));
+        chat.state_mut().app.input = "Queued prompt".into();
+        chat.run();
+        chat.get_by_role_and_label(egui::Role::Button, "Queue  ↑")
+            .click();
+        chat.run();
+        chat.state_mut().app.input = "Newer draft 日本語".into();
+        chat.get_by_role_and_label(egui::Role::Button, "Stop")
+            .click();
+        chat.run();
+        assert!(matches!(
+            chat.state().commands.try_recv(),
+            Ok(Command::Stop)
+        ));
+
+        // A transport rejection already queued when Stop was clicked still
+        // needs a teardown verdict before the model can be retried.
+        deliver(
+            &mut chat,
+            [
+                Event::Rejected {
+                    message: "The broker disconnected".into(),
+                    text: "Interrupted prompt".into(),
+                    retry_required: true,
+                },
+                Event::Ready,
+            ],
+        )?;
+        assert_eq!(chat.state().app.model, ModelLifecycle::AwaitingTeardown);
+        assert!(
+            chat.query_by_role_and_label(egui::Role::Button, "Retry model")
+                .is_none()
+        );
+        assert!(
+            chat.get_by_role_and_label(egui::Role::Button, "Send  ↑")
+                .accesskit_node()
+                .is_disabled()
+        );
+
+        let verdict = if cleanup_confirmed {
+            Event::Retryable("Broker and model cleanup confirmed".into())
+        } else {
+            Event::Failed("Owned teardown could not be verified".into())
+        };
+        deliver(&mut chat, [verdict])?;
+        chat.get_by_role_and_label(egui::Role::Button, "Dismiss alert")
+            .click();
+        chat.run();
+        assert!(chat.query_by_label("Model needs attention").is_none());
+
+        if cleanup_confirmed {
+            chat.get_by_role_and_label(egui::Role::Button, "Retry model")
+                .click();
+            chat.run();
+            assert!(matches!(
+                chat.state().commands.try_recv(),
+                Ok(Command::Retry)
+            ));
+            assert_eq!(chat.state().app.model, ModelLifecycle::Restarting);
+            deliver(&mut chat, [Event::Ready])?;
+            assert_eq!(chat.state().app.model, ModelLifecycle::Restarting);
+            deliver(
+                &mut chat,
+                [
+                    Event::Starting,
+                    Event::ContextCapacity(65_536),
+                    Event::Ready,
+                ],
+            )?;
+            assert_eq!(chat.state().app.model, ModelLifecycle::Ready);
+            assert_eq!(chat.state().app.context_tokens, Some(65_536));
+        } else {
+            assert_eq!(chat.state().app.model, ModelLifecycle::Unavailable);
+            assert!(
+                chat.query_by_role_and_label(egui::Role::Button, "Retry model")
+                    .is_none()
+            );
+        }
+
+        let app = &chat.state().app;
+        assert_eq!(app.input, "Newer draft 日本語");
+        assert!(app.committed == history);
+        assert!(app.queue_paused);
+        assert_eq!(app.queued_messages.len(), 1);
+        assert_eq!(app.queued_messages[0].text, "Queued prompt");
+        assert!(matches!(
+            chat.state().commands.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+    Ok(())
 }
 
 #[test]

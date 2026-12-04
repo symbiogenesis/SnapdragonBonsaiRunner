@@ -167,6 +167,12 @@ impl State {
         }
     }
 
+    pub(super) fn model_alert_active(&self) -> bool {
+        (self.warning || self.model.can_retry())
+            && self.setup.error.is_none()
+            && !self.alerts.dismissed_model
+    }
+
     fn active_alert_list(&self) -> ActiveAlerts {
         let preparing =
             self.worker.is_none() && (self.startup_request.is_some() || self.startup.is_some());
@@ -177,12 +183,7 @@ impl State {
                     && !preparing
                     && self.alerts.dismissed_setup.as_deref() != self.setup.error.as_deref(),
             ),
-            (
-                AlertKind::Model,
-                (self.warning || self.model.can_retry())
-                    && self.setup.error.is_none()
-                    && !self.alerts.dismissed_model,
-            ),
+            (AlertKind::Model, self.model_alert_active()),
             (
                 AlertKind::Recovery,
                 self.recovery_notice.starts_with("Could not")

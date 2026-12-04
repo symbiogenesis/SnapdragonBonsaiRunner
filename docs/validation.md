@@ -709,7 +709,7 @@ passing verdict between paths, releases, adapters or devices.
 | [Native acceptance budget](../tools/bonsai/src/native_acceptance_budget.rs) | Preserve one original deadline, residual setup charge and cleanup reserves. Reusing the calculator never starts another allowance or removes an independent owner. |
 | [Power conditions](../src/cpu-policy/src/power.rs) | Retain aggregate and per-arm endpoints and explicit unknowns. Matching endpoints do not prove continuous stability or energy benefit. |
 | [Typed receipt guard](../tools/ci/src/native_acceptance_guard.rs) and [selected regression action](../.github/actions/native-regressions/action.yml) | Execute each selected control and bind fresh results to exact source/compiler/package identities. Compilation caches supply no prior check verdict. |
-| [Evidence archive](../tools/bonsai/README.md#command-boundary) and selected receipt staging | Preserve required replay bytes before temporary cleanup, then seal and retrieve the reviewed selection. Local staging is separate from durable storage deployment and independent review. |
+| [Evidence archive](../tools/bonsai/README.md#evidence-archive) and selected receipt staging | Preserve required replay bytes before temporary cleanup, then seal and retrieve the reviewed selection. Local staging is separate from durable storage deployment and independent review. |
 
 Keep path-specific numerical, adapter, ownership, resource, quality and benefit
 assertions alongside these shared controls. Reuse retained complete answers for
@@ -793,9 +793,11 @@ Do not expand upload selections to include credentials, private conversations,
 model weights or adapters. Run URLs and expired artifacts alone cannot reproduce
 evidence; unavailable evidence leaves the associated gate pending.
 
-The native [`evidence-archive` command](../tools/bonsai/README.md#command-boundary)
-seals reviewed files, lengths, SHA-256s and identities; verification/restore uses
-a separately retained manifest digest. It rejects missing, changed, extra,
+The native `evidence-archive select` operation derives file sizes and digests
+from an explicit reviewed consumer path inventory. Seal independently checks
+the selected bytes and retains their lengths, SHA-256s and identities.
+Verification and restore use a separately retained manifest digest.
+The command rejects missing, changed, extra,
 redirected or local-path-bearing entries (such as drive-letter paths, UNC paths
 with either slash spelling, `file://`, `/users/` or `/home/` strings in identities),
 omits raw `"directory"` paths from
@@ -803,6 +805,7 @@ receipts, redacts local paths in command errors, uses bounded JSON parse diagnos
 (`cli::bounded_json_error`), and never overwrites archives. Durable owner-managed
 storage and capture before expiry remain separate requirements. Integrity establishes
 neither execution, provenance, independent review nor promotion.
+[Evidence archive](../tools/bonsai/README.md#evidence-archive)
 
 Before trimming evidence, check links, replay consumers and integrity manifests.
 Preserve required claim/replay bytes in durable storage. Reconstructible scratch

@@ -7,11 +7,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use bonsai_artifacts::{VerifiedFile, open_locked_file, validate_external_path};
+use bonsai_artifacts::{
+    VerifiedFile, open_locked_file, open_locked_file_sequential, validate_external_path,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::identity::{is_lower_hex, sha256};
+use crate::identity::{hash_reader_checked, is_lower_hex, sha256};
 
 const MANIFEST: &str = "evidence-manifest.json";
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
@@ -22,6 +24,14 @@ const ENTRY_LIMIT: usize = 4096;
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 enum Request {
+    Select {
+        #[serde(rename = "sourceDirectory")]
+        source: PathBuf,
+        #[serde(rename = "credentialFreeSelectionReviewed")]
+        reviewed: bool,
+        identities: Value,
+        paths: Vec<String>,
+    },
     Seal {
         #[serde(rename = "sourceDirectory")]
         source: PathBuf,
@@ -185,48 +195,34 @@ fn safe_name(name: &str) -> bool {
         )
 }
 
-fn validate(manifest: &Manifest) -> crate::Result<u64> {
-    if manifest.schema_version != 1
-        || manifest.kind != "bonsai-qualification-evidence"
-        || !manifest.credential_free_selection_reviewed
-        || manifest
-            .identities
-            .as_object()
-            .is_none_or(serde_json::Map::is_empty)
-        || contains_local_path(&manifest.identities)
-        || manifest.files.is_empty()
-        || manifest.files.len() > ENTRY_LIMIT
+fn validate_review(reviewed: bool, identities: &Value) -> crate::Result<()> {
+    if !reviewed
+        || identities.as_object().is_none_or(serde_json::Map::is_empty)
+        || contains_local_path(identities)
     {
         return Err(
             "A reviewed credential-free selection and path-free capture identities are required."
                 .into(),
         );
     }
-    let mut paths = BTreeSet::new();
-    let mut total = 0_u64;
-    for entry in &manifest.files {
-        let key = entry.path.to_ascii_lowercase();
-        if !safe_name(&entry.path)
-            || !is_lower_hex(&entry.sha256, 64)
-            || entry.bytes > FILE_LIMIT
-            || !paths.insert(key)
-        {
-            return Err(
-                "Evidence selection contains an unsafe, duplicate or oversized file.".into(),
-            );
-        }
-        total = total
-            .checked_add(entry.bytes)
-            .ok_or("Evidence byte count overflow.")?;
+    Ok(())
+}
+
+fn validate_paths<'a>(names: impl ExactSizeIterator<Item = &'a str> + Clone) -> crate::Result<()> {
+    if !(1..=ENTRY_LIMIT).contains(&names.len()) {
+        return Err("Evidence selection requires a bounded nonempty path inventory.".into());
     }
-    if total > TOTAL_LIMIT {
-        return Err("Evidence selection exceeds the aggregate byte bound.".into());
+    let mut paths = BTreeSet::new();
+    for name in names.clone() {
+        if !safe_name(name) || !paths.insert(name.to_ascii_lowercase()) {
+            return Err("Evidence selection contains an unsafe or duplicate file path.".into());
+        }
     }
     // Directory components use one spelling across the complete selection.
     let mut directories = BTreeMap::new();
-    for entry in &manifest.files {
-        for (index, _) in entry.path.match_indices('/') {
-            let directory = &entry.path[..index];
+    for name in names {
+        for (index, _) in name.match_indices('/') {
+            let directory = &name[..index];
             let key = directory.to_ascii_lowercase();
             if paths.contains(&key) {
                 return Err("Evidence file and directory names conflict.".into());
@@ -239,7 +235,46 @@ fn validate(manifest: &Manifest) -> crate::Result<u64> {
             }
         }
     }
+    Ok(())
+}
+
+fn add_extent(total: u64, bytes: u64) -> crate::Result<u64> {
+    if bytes > FILE_LIMIT {
+        return Err("Evidence selection contains an oversized file.".into());
+    }
+    total
+        .checked_add(bytes)
+        .filter(|total| *total <= TOTAL_LIMIT)
+        .ok_or_else(|| "Evidence selection exceeds the aggregate byte bound.".into())
+}
+
+fn validate(manifest: &Manifest) -> crate::Result<u64> {
+    if manifest.schema_version != 1 || manifest.kind != "bonsai-qualification-evidence" {
+        return Err("Invalid evidence manifest schema or kind.".into());
+    }
+    validate_review(
+        manifest.credential_free_selection_reviewed,
+        &manifest.identities,
+    )?;
+    validate_paths(manifest.files.iter().map(|entry| entry.path.as_str()))?;
+    let mut total = 0;
+    for entry in &manifest.files {
+        if !is_lower_hex(&entry.sha256, 64) {
+            return Err("Evidence selection requires a lowercase SHA-256 for each file.".into());
+        }
+        total = add_extent(total, entry.bytes)?;
+    }
     Ok(total)
+}
+
+fn manifest_bytes(manifest: &Manifest) -> crate::Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(manifest).map_err(|error| error.to_string())?;
+    if u64::try_from(bytes.len()).map_err(|_| "Evidence manifest length overflow.")?
+        > MANIFEST_LIMIT
+    {
+        return Err("Evidence manifest exceeds its byte bound.".into());
+    }
+    Ok(bytes)
 }
 
 struct ManifestGuard {
@@ -372,6 +407,51 @@ fn hold_directories(path: &Path, handles: &mut BTreeMap<PathBuf, File>) -> crate
     Ok(())
 }
 
+fn select(
+    source: &Path,
+    reviewed: bool,
+    identities: Value,
+    paths: Vec<String>,
+) -> crate::Result<Value> {
+    validate_review(reviewed, &identities)?;
+    validate_paths(paths.iter().map(String::as_str))?;
+    let mut directories = BTreeMap::new();
+    hold_directories(source, &mut directories)?;
+    let mut files = Vec::with_capacity(paths.len());
+    let mut total = 0;
+    for path in paths {
+        let input = source.join(&path);
+        hold_directories(
+            input.parent().ok_or("Missing evidence parent.")?,
+            &mut directories,
+        )?;
+        let mut file = open_locked_file_sequential(&input).map_err(safe_error)?;
+        let bytes = file.metadata().map_err(safe_error)?.len();
+        total = add_extent(total, bytes)?;
+        let (_, sha256) = hash_reader_checked(&mut file, Some(bytes), None, &mut || Ok(()))
+            .map_err(safe_error)?;
+        files.push(Entry {
+            path,
+            bytes,
+            sha256,
+        });
+    }
+    let manifest = Manifest {
+        schema_version: 1,
+        kind: "bonsai-qualification-evidence".into(),
+        credential_free_selection_reviewed: reviewed,
+        identities,
+        files,
+    };
+    // Reject selections that would exceed the size bound when sealed.
+    manifest_bytes(&manifest)?;
+    Ok(
+        json!({"schemaVersion":1,"kind":"bonsai-qualification-evidence-selection",
+        "credentialFreeSelectionReviewed":reviewed,"identities":manifest.identities,
+        "files":manifest.files,"bytes":total}),
+    )
+}
+
 fn separate_trees(source: &Path, output: &Path) -> bool {
     let parts = |path: &Path| {
         path.components()
@@ -468,7 +548,7 @@ fn receipt(digest: &str, manifest: &Manifest) -> crate::Result<Value> {
     )
 }
 
-/// Seal, verify or restore an explicit credential-free qualification selection.
+/// Select, seal, verify or restore explicit credential-free qualification evidence.
 ///
 /// No capture is downloaded and no directory is selected recursively. Verification
 /// requires a separately retained manifest digest. Failed writes leave an unsealed
@@ -485,6 +565,12 @@ pub fn run(request: Value) -> crate::Result<Value> {
         return Err("Evidence selection requires an array of file objects.".into());
     }
     match serde_json::from_value(request).map_err(|error| crate::cli::bounded_json_error(&error))? {
+        Request::Select {
+            source,
+            reviewed,
+            identities,
+            paths,
+        } => select(&source, reviewed, identities, paths),
         Request::Seal {
             source,
             output,
@@ -500,12 +586,7 @@ pub fn run(request: Value) -> crate::Result<Value> {
                 files,
             };
             validate(&manifest)?;
-            let bytes = serde_json::to_vec(&manifest).map_err(|error| error.to_string())?;
-            if u64::try_from(bytes.len()).map_err(|_| "Evidence manifest length overflow.")?
-                > MANIFEST_LIMIT
-            {
-                return Err("Evidence manifest exceeds its byte bound.".into());
-            }
+            let bytes = manifest_bytes(&manifest)?;
             let selection = guards(&source, &manifest)?;
             let digest = sha256(&bytes);
             copy(&selection, &output, &bytes, &digest)?;

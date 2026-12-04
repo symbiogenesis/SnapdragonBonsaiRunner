@@ -549,7 +549,7 @@ fn focused_cases_reject_ambiguous_targets_suite_flags_and_filter_injection() -> 
 }
 
 #[test]
-fn focused_case_verdict_rejects_zero_ignored_duplicate_or_failed_summaries() -> Result<()> {
+fn focused_case_verdict_requires_the_exact_successful_case_and_summary() -> Result<()> {
     let mut check = Check {
         name: "package-test-1".into(),
         phase: "test".into(),
@@ -559,8 +559,18 @@ fn focused_case_verdict_rejects_zero_ignored_duplicate_or_failed_summaries() -> 
     };
     let passed = "running 1 test\ntest module::case ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s\n";
     assert_eq!(focused_test_result(&check, 0, passed)?, Some(1));
+    let timed = passed.replace("... ok", "... ok <0.000s>");
+    assert_eq!(focused_test_result(&check, 0, &timed)?, Some(1));
     for stdout in [
         String::new(),
+        passed.replace("test module::case ... ok\n", ""),
+        passed.replace("module::case", "module::other"),
+        passed.replace("... ok", "... FAILED"),
+        timed.replace("<0.000s>", "<NaNs>"),
+        format!("test module::other ... ok\n{passed}"),
+        format!("test module::case ... ok\n{passed}"),
+        format!("{passed}test module::case ... ok\n"),
+        passed.replace("test module::case ... ok\n", "") + "test module::case ... ok\n",
         passed.replace("1 passed", "0 passed"),
         passed.replace("1 passed", "2 passed"),
         passed.replace("0 ignored", "1 ignored"),

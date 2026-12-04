@@ -29,12 +29,19 @@ impl State {
     fn composer_send_controls(&mut self, ui: &mut egui::Ui) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if self.model == super::ModelLifecycle::Stopped {
-                let can_reload = !self.preview && !self.updates_installing();
+            let recovery_action = if self.model == super::ModelLifecycle::Stopped {
+                Some("Reload model")
+            } else if self.model.can_retry() && !self.model_alert_active() {
+                Some("Retry model")
+            } else {
+                None
+            };
+            if let Some(label) = recovery_action {
+                let can_recover = !self.preview && !self.updates_installing();
                 if ui
                     .add_enabled(
-                        can_reload,
-                        controls::primary_button(ui, "Reload model")
+                        can_recover,
+                        controls::primary_button(ui, label)
                             .corner_radius(18)
                             .min_size(egui::vec2(0.0, 36.0)),
                     )

@@ -144,6 +144,7 @@ fn evidence_archive_roundtrips_through_packaged_cli() -> Result<(), Box<dyn std:
             }),
         )?)?;
         let no_go = b"{\"passed\":false}\r\n";
+        let changed_report = b"{\"passed\":true }\r\n";
         let report_digest = const_hex::encode(Sha256::digest(no_go));
         let report_path = "receipts/no-go.json";
         let mut evidence = plan["evidenceTemplate"].clone();
@@ -170,6 +171,7 @@ fn evidence_archive_roundtrips_through_packaged_cli() -> Result<(), Box<dyn std:
         fs::create_dir_all(source.join("receipts"))?;
         fs::write(source.join(report_path), no_go)?;
         fs::write(source.join("promotion.json"), &evidence_bytes)?;
+        fs::write(source.join("unselected.log"), b"not required by the scorer")?;
         let original_score = read_receipt(score(&source)?)?;
         assert_eq!(original_score["status"], "rejected");
         assert_eq!(original_score["promotionReady"], false);
@@ -180,15 +182,32 @@ fn evidence_archive_roundtrips_through_packaged_cli() -> Result<(), Box<dyn std:
         );
 
         let request_path = scratch.join("seal.json");
-        let seal_request = json!({
-            "operation": "seal", "sourceDirectory": source, "outputDirectory": archive,
-            "credentialFreeSelectionReviewed": true,
-            "identities": {"result": "no-go", "repositoryRevision": revision, "fixture": "runtime-promotion"},
-            "files": [
+        let selection = read_receipt(run_json(
+            "evidence-archive",
+            &json!({
+                "operation": "select", "sourceDirectory": source,
+                "credentialFreeSelectionReviewed": true,
+                "identities": {"result": "no-go", "repositoryRevision": revision, "fixture": "runtime-promotion"},
+                "paths": ["promotion.json", report_path]
+            }),
+        )?)?;
+        assert_eq!(selection["kind"], "bonsai-qualification-evidence-selection");
+        assert_eq!(selection["bytes"], evidence_bytes.len() + no_go.len());
+        assert_eq!(
+            selection["files"],
+            json!([
                 {"path": "promotion.json", "bytes": evidence_bytes.len(), "sha256": evidence_digest},
                 {"path": report_path, "bytes": no_go.len(), "sha256": report_digest}
-            ]
-        }).to_string();
+            ])
+        );
+        assert!(!selection.to_string().contains("Bonsai-EvidenceCli-"));
+        assert!(!archive.exists());
+        let seal_request = json!({
+            "operation": "seal", "sourceDirectory": source, "outputDirectory": archive,
+            "credentialFreeSelectionReviewed": selection["credentialFreeSelectionReviewed"],
+            "identities": selection["identities"], "files": selection["files"]
+        })
+        .to_string();
         let ambiguous =
             seal_request.replace(r#""result":"no-go""#, r#""result":"go","result":"no-go""#);
         assert_ne!(ambiguous, seal_request);
@@ -200,6 +219,13 @@ fn evidence_archive_roundtrips_through_packaged_cli() -> Result<(), Box<dyn std:
         assert!(!archive.exists());
 
         fs::write(&request_path, seal_request)?;
+        fs::write(source.join(report_path), changed_report)?;
+        let rejected = run("evidence-archive", "--request", request_path.as_os_str())?;
+        assert!(!rejected.status.success());
+        assert!(rejected.stdout.is_empty());
+        assert!(String::from_utf8(rejected.stderr)?.contains("SHA-256 differs"));
+        assert!(!archive.exists());
+        fs::write(source.join(report_path), no_go)?;
         let receipt = read_receipt(run(
             "evidence-archive",
             "--request",
@@ -235,7 +261,7 @@ fn evidence_archive_roundtrips_through_packaged_cli() -> Result<(), Box<dyn std:
         );
         fs::write(restored.join("promotion.json"), &evidence_bytes)?;
 
-        fs::write(restored.join(report_path), b"{\"passed\":true }\r\n")?;
+        fs::write(restored.join(report_path), changed_report)?;
         let rejected_score = score(&restored)?;
         assert!(!rejected_score.status.success());
         assert!(rejected_score.stdout.is_empty());
