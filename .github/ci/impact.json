@@ -12,6 +12,7 @@
     ".github/workflows/candidate-sanity.yml",
     ".github/workflows/source-checks.yml",
     ".github/actions/rust-toolchain/**",
+    ".github/actions/planner-cache/**",
     ".github/actions/check-rust/**",
     "config/rust-packages.json",
     ".github/actions/ci-tool/**"

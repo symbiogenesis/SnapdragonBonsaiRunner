@@ -102,30 +102,9 @@ jobs:
             }
           }
           'eligible=true' >> $env:GITHUB_OUTPUT
-      - name: Select the external Linux CI build path
-        if: steps.commit_gate.outputs.eligible == 'true'
-        working-directory: ${{ runner.temp }}
-        run: '"CARGO_TARGET_DIR=$(Join-Path $env:RUNNER_TEMP ''Bonsai-CI'')" >> $env:GITHUB_ENV'
-      - name: Reuse the pinned Linux ARM64 Rust compiler
-        if: steps.commit_gate.outputs.eligible == 'true'
-        uses: $/.github/actions/rust-toolchain
-        id: compiler
-        with:
-          toolchain: nightly-2026-11-29-aarch64-unknown-linux-gnu
-          components: ''
       - name: Reuse the planner compiled CI cache when available
         if: steps.commit_gate.outputs.eligible == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            ${{ env.CARGO_TARGET_DIR }}
-          key: foundation-planner-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**') }}-${{ hashFiles('tools/ci/**') }}
-          restore-keys: |
-            foundation-planner-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**') }}-
-            foundation-planner-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-
+        uses: $/.github/actions/planner-cache
       - name: Require successful exact-source Foundation and Source checks and validate release identity
         id: release
         if: steps.commit_gate.outputs.eligible == 'true'

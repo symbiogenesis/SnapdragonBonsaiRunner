@@ -410,7 +410,14 @@ struct CompositeRuns {
 struct CompositeAction {
     #[serde(default)]
     inputs: BTreeMap<String, DispatchInput>,
+    #[serde(default)]
+    outputs: BTreeMap<String, CompositeOutput>,
     runs: CompositeRuns,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct CompositeOutput {
+    value: String,
 }
 
 fn deserialize_present_default<'de, D, T>(
@@ -1232,6 +1239,91 @@ fn check_foundation_planner_guard(job: &Job) -> Result<()> {
     Ok(())
 }
 
+const PLANNER_CACHE_ACTION: &str = "$/.github/actions/planner-cache";
+const PLANNER_CACHE_PATH: &str = ".github/actions/planner-cache/action.yml";
+const PLANNER_CACHE_KEY: &str = "foundation-planner-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}";
+const RELEASE_PLANNER_ELIGIBLE: &str = "steps.commit_gate.outputs.eligible == 'true'";
+
+fn check_planner_cache_action(action: &CompositeAction) -> Result<()> {
+    let [_, compiler, restore] = action.runs.steps.as_slice() else {
+        return Err("Planner cache must only select paths, set up Rust and restore.".into());
+    };
+    require(
+        compiler.uses_exact("$/.github/actions/rust-toolchain")
+            && compiler
+                .with_str("toolchain")
+                .is_some_and(|toolchain| toolchain.ends_with("-aarch64-unknown-linux-gnu"))
+            && restore.uses_prefix("actions/cache/restore@")
+            && restore.with_str("path") == Some("${{ steps.paths.outputs.cache-path }}")
+            && restore
+                .with_str("key")
+                .is_some_and(|key| key.starts_with(PLANNER_CACHE_KEY))
+            && restore.with_str("restore-keys").is_some_and(|keys| {
+                keys.lines().count() == 2
+                    && keys.lines().all(|key| key.starts_with(PLANNER_CACHE_KEY))
+            })
+            && action.runs.steps.iter().all(|step| step.if_cond.is_none()),
+        "Shared Linux ARM64 planner cache configuration mismatch.",
+    )?;
+    for (name, value) in [
+        ("cache-hit", "${{ steps.restore.outputs.cache-hit }}"),
+        (
+            "cache-primary-key",
+            "${{ steps.restore.outputs.cache-primary-key }}",
+        ),
+        ("cache-path", "${{ steps.paths.outputs.cache-path }}"),
+    ] {
+        require(
+            action.outputs.get(name).map(|output| output.value.as_str()) == Some(value),
+            format!("Planner cache must forward its `{name}` output."),
+        )?;
+    }
+    Ok(())
+}
+
+fn check_planner_cache_workflows(
+    root: &Path,
+    planner: &Job,
+    release: &Job,
+    candidate_mode: bool,
+) -> Result<()> {
+    let uses_shared_cache = |step: &Step| step.uses_exact(PLANNER_CACHE_ACTION);
+    let release_cache = release.steps.iter().find(|step| uses_shared_cache(step));
+    if candidate_mode
+        && !root.join(PLANNER_CACHE_PATH).is_file()
+        && !planner.steps.iter().any(uses_shared_cache)
+        && release_cache.is_none()
+    {
+        return require(
+            planner.steps.iter().any(|step| {
+                step.uses_prefix("actions/cache/restore@")
+                    && step
+                        .with_str("key")
+                        .is_some_and(|key| key.contains(PLANNER_CACHE_KEY))
+            }),
+            "Earlier Foundation planner is missing its Linux ARM64 cache.",
+        );
+    }
+
+    let action = read_yaml(root, PLANNER_CACHE_PATH)?;
+    check_planner_cache_action(&action)?;
+    require(
+        planner.steps.iter().any(|step| {
+            step.id.as_deref() == Some("cargo-cache") && step.uses_exact(PLANNER_CACHE_ACTION)
+        }),
+        "Foundation must restore via the shared planner cache action.",
+    )?;
+    require(
+        release_cache.and_then(|step| step.if_cond.as_ref().and_then(YamlScalar::as_str))
+            == Some(RELEASE_PLANNER_ELIGIBLE)
+            && !release
+                .steps
+                .iter()
+                .any(|step| step.uses_prefix("actions/cache/save@")),
+        "Release validation must use the shared restore only when eligible.",
+    )
+}
+
 fn check_foundation_linux_cache(job: &Job, cargo_step: &str, command: &str) -> Result<()> {
     let restore: Vec<&Step> = job
         .steps
@@ -1251,10 +1343,6 @@ fn check_foundation_linux_cache(job: &Job, cargo_step: &str, command: &str) -> R
     require(
         restore.len() == 1 && operations.len() == 1 && save.len() == 1,
         "Foundation Linux cache step counts differ.",
-    )?;
-    require(
-        restore[0].uses_prefix("actions/cache/restore@"),
-        "Foundation Linux cache restore must use actions/cache/restore.",
     )?;
     require_contains(
         operations[0].run.as_deref().unwrap_or_default(),
@@ -1288,9 +1376,17 @@ fn check_foundation_linux_cache(job: &Job, cargo_step: &str, command: &str) -> R
         save[0].with_str("key") == Some("${{ steps.cargo-cache.outputs.cache-primary-key }}"),
         "Foundation Linux cache save key mismatch.",
     )?;
-    let restore_paths = restore[0]
-        .with_str("path")
-        .ok_or("Foundation Linux cache restore step missing path.")?;
+    let restore_paths = if restore[0].uses_exact(PLANNER_CACHE_ACTION) && cargo_step == "impact" {
+        "${{ steps.cargo-cache.outputs.cache-path }}"
+    } else {
+        require(
+            restore[0].uses_prefix("actions/cache/restore@"),
+            "Foundation Linux cache restore must use actions/cache/restore.",
+        )?;
+        restore[0]
+            .with_str("path")
+            .ok_or("Foundation Linux cache restore step missing path.")?
+    };
     let save_paths = save[0]
         .with_str("path")
         .ok_or("Foundation Linux cache save step missing path.")?;
@@ -2137,12 +2233,6 @@ pub(in crate::command) fn verify_foundation_handoff(
         )?;
         require(
             planner.runs_on.as_ref().and_then(StringOrSeq::as_single) == Some("ubuntu-24.04-arm")
-                && planner.steps.iter().any(|step| {
-                    step.uses_prefix("actions/cache/restore@")
-                        && step.with_str("key").is_some_and(|key| {
-                            key.contains("foundation-planner-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}")
-                        })
-                })
                 && planner.any_step_run_contains("impact --workflow foundation.yml")
                 && planner.steps.iter().any(|step| {
                     step.uses_prefix("actions/upload-artifact@")
@@ -2154,6 +2244,7 @@ pub(in crate::command) fn verify_foundation_handoff(
             !planner.any_step_run_contains("cargo +nightly-2026-11-29 test"),
             "Foundation regressions must not delay the planner.",
         )?;
+        check_planner_cache_workflows(root, planner, validate_job, candidate_mode)?;
         check_foundation_linux_cache(planner, "impact", "cargo +nightly-2026-11-29 run --locked")?;
         orchestration
     } else {

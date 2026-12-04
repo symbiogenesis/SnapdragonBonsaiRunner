@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "8d74a76809e9757ce97fa3a6ca8194c8b7859292",
+  "sourceRevision": "0f3862bf77ecaed7a4d86fcdf0e29127e2e2bdfc",
   "exclusions": [
     {
       "path": ".git",
@@ -92,9 +92,15 @@
       "family": "compiler-provisioning"
     },
     {
+      "path": ".github/actions/planner-cache/action.yml",
+      "bytes": 2144,
+      "sha256": "60ff4a65357d46d5a0d9fa2a35d78fe1c74b41a27c4f112b063674cdc7a25597",
+      "family": "compiler-provisioning"
+    },
+    {
       "path": ".github/workflows/foundation.yml",
-      "bytes": 48131,
-      "sha256": "628c06a99e89e4fb7487d6bf964074eb3a73bdff948f0c8a9278ddc7f2b78858",
+      "bytes": 46723,
+      "sha256": "836d03343713d348b7b58c67a56ab1a13339ebe5bccd94aa7c1e5d4428565f62",
       "family": "compiler-provisioning"
     },
     {
@@ -105,8 +111,8 @@
     },
     {
       "path": ".github/workflows/release.yml",
-      "bytes": 22115,
-      "sha256": "51438b140f84746b258e2950b35eac8147c82a695f09b62e061cd0a3423473f1",
+      "bytes": 20614,
+      "sha256": "6840b802ad73c739e203a4dad8b0e9f126d8925e137bac0352a4d4e6a2602123",
       "family": "compiler-provisioning"
     },
     {

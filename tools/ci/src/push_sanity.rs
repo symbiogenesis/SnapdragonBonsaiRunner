@@ -192,6 +192,7 @@ fn select_checks(paths: &[String]) -> Selection {
                 ".github/ci/impact.json",
                 "config/rust-packages.json",
                 ".github/actions/check-rust/action.yml",
+                ".github/actions/planner-cache/action.yml",
                 ".github/actions/use-bonsai-tools/action.yml",
                 "tools/ci/maintenance_tools_package.ps1",
                 "tools/ci/src/checks/mod.rs",
@@ -468,6 +469,9 @@ mod tests {
         assert!(plan.workflows && plan.source_fixture);
         assert_eq!(plan.cache_actions, Vec::<&str>::new());
         assert!(select_checks(&[".github/workflows/foundation.yml".into()]).foundation_handoff);
+        assert!(
+            select_checks(&[".github/actions/planner-cache/action.yml".into()]).foundation_handoff
+        );
         assert!(
             select_checks(&[".github/workflows/sandbox-qualification.yml".into()])
                 .device_concurrency

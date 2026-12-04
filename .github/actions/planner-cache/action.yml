@@ -1,0 +1,38 @@
+name: Restore the Linux ARM64 planner cache
+description: Select the external Cargo build path, set up the pinned compiler and restore the Foundation planner cache.
+outputs:
+  cache-hit:
+    description: Whether the primary cache key matched.
+    value: ${{ steps.restore.outputs.cache-hit }}
+  cache-primary-key:
+    description: Exact key to use when saving updated compiler outputs.
+    value: ${{ steps.restore.outputs.cache-primary-key }}
+  cache-path:
+    description: Cargo paths covered by the planner cache.
+    value: ${{ steps.paths.outputs.cache-path }}
+runs:
+  using: composite
+  steps:
+    - name: Select external Cargo paths
+      id: paths
+      shell: pwsh
+      working-directory: ${{ runner.temp }}
+      run: |
+        $target = Join-Path $env:RUNNER_TEMP 'Bonsai-CI'
+        "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
+        @('cache-path<<BONSAI_CACHE_PATHS', '~/.cargo/registry/index', '~/.cargo/registry/cache',
+          '~/.cargo/git/db', $target, 'BONSAI_CACHE_PATHS') >> $env:GITHUB_OUTPUT
+    - uses: $/.github/actions/rust-toolchain
+      id: compiler
+      with:
+        toolchain: nightly-2026-11-29-aarch64-unknown-linux-gnu
+        components: ''
+    - name: Reuse the planner's compiled dependencies
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.paths.outputs.cache-path }}
+        key: foundation-planner-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**') }}-${{ hashFiles('tools/ci/**') }}
+        restore-keys: |
+          foundation-planner-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**') }}-
+          foundation-planner-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-
