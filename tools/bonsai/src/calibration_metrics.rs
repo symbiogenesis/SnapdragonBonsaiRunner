@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::Result;
 
 /// Summary across a sequence of candidate-versus-reference calibration rows.
@@ -1224,6 +1226,101 @@ pub fn fit_tempquant_top_p<T: AsRef<[f64]>>(
     })
 }
 
+/// Bounded `TempQuant` and mild `DRY` anti-repetition sampler preset derived for ternary
+/// quantized execution from calibrated `(temperature, top_p)` parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TernaryCalibrationPreset {
+    /// Uncalibrated baseline sampling temperature used as reference.
+    pub base_temperature: f64,
+    /// Uncalibrated baseline nucleus threshold (`top_p`) used as reference.
+    pub base_top_p: f64,
+    /// Recommended bounded sampling temperature in `[0.05, 2.00]`.
+    pub temperature: f64,
+    /// Recommended bounded nucleus threshold (`top_p`) in `[0.05, 1.00]`.
+    pub top_p: f64,
+    /// Dimensionless `TempQuant` temperature scale (`temperature / base_temperature`).
+    pub temperature_scale: f64,
+    /// Bounded top-k shortlist width aligned with `Precise`/`BalancedDry` presets.
+    pub top_k: u32,
+    /// Bounded minimum probability filter (`min_p`) in `[0.0, 1.0]`.
+    pub min_p: f64,
+    /// Mild `DRY` anti-repetition multiplier in `[0.40, 0.80]`.
+    pub dry_multiplier: f64,
+    /// `DRY` sequence-length exponential base (`1.75`, within `[1.0, 4.0]`).
+    pub dry_base: f64,
+    /// `DRY` minimum allowed repeat span before penalty (`2`, within `1..=64`).
+    pub dry_allowed_length: u32,
+    /// `DRY` trailing lookback window (`1024`, within `0..=8192`).
+    pub dry_penalty_last_n: u32,
+    /// Mild bounded presence penalty in `[0.10, 0.20]`.
+    pub presence_penalty: f64,
+    /// Mild bounded repeat penalty in `[1.03, 1.07]`.
+    pub repeat_penalty: f64,
+}
+
+/// Derives a bounded `TempQuant` + mild `DRY` anti-repetition sampler preset from baseline and
+/// calibrated `(temperature, top_p)` values without casts or panics.
+///
+/// # Errors
+/// Returns an error if any temperature is non-finite, `<= 0.0`, or if `base_temp > 2.0`,
+/// or if any `top_p` is non-finite or outside `(0.0, 1.0]`.
+pub fn recommend_ternary_sampler_preset(
+    base_temp: f64,
+    base_top_p: f64,
+    calibrated_temp: f64,
+    calibrated_top_p: f64,
+) -> Result<TernaryCalibrationPreset> {
+    validate_positive_finite_temperature(base_temp, "base_temp")?;
+    if base_temp > 2.0 {
+        return Err(format!("base_temp must be <= 2.0, got {base_temp}."));
+    }
+    validate_positive_finite_temperature(calibrated_temp, "calibrated_temp")?;
+    if !base_top_p.is_finite() || base_top_p <= 0.0 || base_top_p > 1.0 {
+        return Err(format!(
+            "base_top_p must be finite and in (0.0, 1.0], got {base_top_p}."
+        ));
+    }
+    if !calibrated_top_p.is_finite() || calibrated_top_p <= 0.0 || calibrated_top_p > 1.0 {
+        return Err(format!(
+            "calibrated_top_p must be finite and in (0.0, 1.0], got {calibrated_top_p}."
+        ));
+    }
+
+    let temperature = calibrated_temp.clamp(0.05, 2.0);
+    let top_p = calibrated_top_p.clamp(0.05, 1.0);
+    let temperature_scale = temperature / base_temp;
+    if !temperature_scale.is_finite() || temperature_scale <= 0.0 {
+        return Err("TempQuant temperature scale became non-finite or non-positive.".to_owned());
+    }
+
+    let cooling_factor = ((base_temp - temperature) / base_temp).clamp(0.0, 1.0);
+    let sharpening_factor = ((base_top_p - top_p) / base_top_p).clamp(0.0, 1.0);
+    let anti_rep_drive = (0.7 * cooling_factor + 0.3 * sharpening_factor).clamp(0.0, 1.0);
+
+    let top_k = if temperature <= 0.90 { 40 } else { 64 };
+    let min_p = if top_p <= 0.95 { 0.05 } else { 0.04 };
+    let dry_multiplier = (0.40 + 0.40 * anti_rep_drive).clamp(0.40, 0.80);
+    let presence_penalty = (0.10 + 0.10 * anti_rep_drive).clamp(0.10, 0.20);
+    let repeat_penalty = (1.03 + 0.04 * anti_rep_drive).clamp(1.03, 1.07);
+
+    Ok(TernaryCalibrationPreset {
+        base_temperature: base_temp,
+        base_top_p,
+        temperature,
+        top_p,
+        temperature_scale,
+        top_k,
+        min_p,
+        dry_multiplier,
+        dry_base: 1.75,
+        dry_allowed_length: 2,
+        dry_penalty_last_n: 1024,
+        presence_penalty,
+        repeat_penalty,
+    })
+}
+
 /// Computes `DeepConf` (`arXiv:2508.15260`) per-token confidence `-(1/k) * sum_{j=1}^k log P(j)`
 /// over the top `k` logits in `f64`.
 ///
@@ -1771,6 +1868,85 @@ mod tests {
         assert!(DeepConfWindowTracker::new(0).is_err());
         assert!(deepconf_warmup_threshold(&[], 0.5).is_err());
         assert!(deepconf_weighted_vote(&[("a", -0.1)], 0.5).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn ternary_sampler_preset_bounds_tempquant_and_mild_dry_parameters() -> Result<()> {
+        // Cooled & sharpened ternary calibration increases mild DRY anti-repetition within bounds.
+        let cooled = recommend_ternary_sampler_preset(1.0, 0.95, 0.70, 0.85)?;
+        assert!((cooled.temperature - 0.70).abs() < 1e-12);
+        assert!((cooled.top_p - 0.85).abs() < 1e-12);
+        assert!((cooled.temperature_scale - 0.70).abs() < 1e-12);
+        assert_eq!(cooled.top_k, 40);
+        assert!((cooled.min_p - 0.05).abs() < 1e-12);
+        assert!(cooled.dry_multiplier > 0.40 && cooled.dry_multiplier <= 0.80);
+        assert!((cooled.dry_base - 1.75).abs() < 1e-12);
+        assert_eq!(cooled.dry_allowed_length, 2);
+        assert_eq!(cooled.dry_penalty_last_n, 1024);
+        assert!(cooled.presence_penalty > 0.10 && cooled.presence_penalty <= 0.20);
+        assert!(cooled.repeat_penalty > 1.03 && cooled.repeat_penalty <= 1.07);
+
+        // Matched parameters stay at baseline mild DRY settings.
+        let matched = recommend_ternary_sampler_preset(0.85, 0.95, 0.85, 0.95)?;
+        assert!((matched.temperature_scale - 1.0).abs() < 1e-12);
+        assert!((matched.dry_multiplier - 0.40).abs() < 1e-12);
+        assert!((matched.presence_penalty - 0.10).abs() < 1e-12);
+        assert!((matched.repeat_penalty - 1.03).abs() < 1e-12);
+
+        // Extreme calibrated temperatures clamp cleanly into [0.05, 2.00] and top_p into [0.05, 1.00].
+        let extreme_low = recommend_ternary_sampler_preset(1.0, 0.90, 0.01, 0.01)?;
+        assert!((extreme_low.temperature - 0.05).abs() < 1e-12);
+        assert!((extreme_low.top_p - 0.05).abs() < 1e-12);
+        assert!(extreme_low.dry_multiplier <= 0.80);
+
+        let extreme_high = recommend_ternary_sampler_preset(1.0, 0.90, 3.50, 1.0)?;
+        assert!((extreme_high.temperature - 2.0).abs() < 1e-12);
+        assert_eq!(extreme_high.top_k, 64);
+        assert!((extreme_high.min_p - 0.04).abs() < 1e-12);
+
+        // Integration with fit_tempquant_temperature and fit_tempquant_top_p.
+        let teacher = [
+            vec![3.2_f64, 1.4, -0.5, -2.0],
+            vec![0.8, 0.7, -0.1, -1.2],
+            vec![5.0, 0.2, -1.0, -3.0],
+        ];
+        let student: Vec<Vec<f64>> = teacher
+            .iter()
+            .map(|row| row.iter().map(|&v| 0.7 * v + 1.0).collect())
+            .collect();
+        let temp_fit = fit_tempquant_temperature(&teacher, &student, 1.0, 0.25, 2.0, true)?;
+        let top_p_fit = fit_tempquant_top_p(
+            &teacher,
+            &student,
+            1.0,
+            0.95,
+            temp_fit.fitted_student_temperature,
+            4,
+        )?;
+        let derived = recommend_ternary_sampler_preset(
+            1.0,
+            0.95,
+            temp_fit.fitted_student_temperature,
+            top_p_fit.fitted_student_top_p,
+        )?;
+        assert!((derived.temperature - 0.70).abs() < 1e-6);
+        assert!((0.40..=0.80).contains(&derived.dry_multiplier));
+
+        // Reject invalid inputs cleanly without panics.
+        for bad in [
+            recommend_ternary_sampler_preset(0.0, 0.95, 0.7, 0.9),
+            recommend_ternary_sampler_preset(2.5, 0.95, 0.7, 0.9),
+            recommend_ternary_sampler_preset(f64::NAN, 0.95, 0.7, 0.9),
+            recommend_ternary_sampler_preset(1.0, 0.0, 0.7, 0.9),
+            recommend_ternary_sampler_preset(1.0, 1.1, 0.7, 0.9),
+            recommend_ternary_sampler_preset(1.0, 0.95, 0.0, 0.9),
+            recommend_ternary_sampler_preset(1.0, 0.95, f64::INFINITY, 0.9),
+            recommend_ternary_sampler_preset(1.0, 0.95, 0.7, 0.0),
+            recommend_ternary_sampler_preset(1.0, 0.95, 0.7, 1.05),
+        ] {
+            assert!(bad.is_err());
+        }
         Ok(())
     }
 }
