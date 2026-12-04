@@ -14,6 +14,7 @@ use serde_json::Value;
 
 mod checks;
 mod control_inventory;
+mod split;
 
 const REFERENCE: &str = include_str!("../../../config/runtime.lock.json");
 const SWIFT: &str = include_str!("../../../config/swift-assessment.lock.json");
@@ -24,6 +25,7 @@ const PRISM: &str = "Prism-73bfe6cc485554822f80c473a3c0c4f25e80f41b";
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 enum Request {
     Inspect(Inspect),
+    InspectSplit(split::Request),
     ExportPtq1(Export),
     ControlInventory(control_inventory::Request),
     Check(checks::Request),
@@ -114,11 +116,15 @@ fn artifact(
         }
         _ => return Err("Specify both expectedBytes and expectedSha256, or neither.".into()),
     };
-    if bytes == 0 || bytes > i64::MAX.unsigned_abs() || !crate::identity::is_lower_hex(&digest, 64)
-    {
+    validate_identity(bytes, &digest)?;
+    Ok((bytes, digest))
+}
+
+fn validate_identity(bytes: u64, digest: &str) -> crate::Result<()> {
+    if bytes == 0 || bytes > i64::MAX.unsigned_abs() || !crate::identity::is_lower_hex(digest, 64) {
         return Err("A positive artifact length and exact SHA-256 are required.".into());
     }
-    Ok((bytes, digest))
+    Ok(())
 }
 
 fn inspect_arguments(request: &Inspect) -> crate::Result<Vec<OsString>> {
@@ -295,8 +301,8 @@ fn execute(
     decode(&invoke(&tool.path, arguments, &work, seconds)?)
 }
 
-/// Inspect verified metadata, inventory locked control tokens, count pinned PQ2
-/// symbols, export the pinned Swift artifact or run hosted synthetic controls.
+/// Inspect verified GGUF files or shard sets, inventory locked control tokens,
+/// count pinned PQ2 symbols, export Swift or run hosted synthetic controls.
 ///
 /// # Errors
 /// Rejects incomplete identities, unsafe paths, unsupported dialects, existing
@@ -312,6 +318,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
                 request.timeout_seconds,
             )
         }
+        Request::InspectSplit(request) => split::run(request),
         Request::ExportPtq1(request) => {
             let arguments = export_arguments(&request)?;
             let mut result = execute(

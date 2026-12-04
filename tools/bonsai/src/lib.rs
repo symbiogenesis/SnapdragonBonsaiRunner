@@ -217,7 +217,7 @@ pub mod chat_package;
 /// Bounded application release discovery and explicit Windows Installer updates.
 pub mod app_update;
 
-/// Verified GGUF inspection, pinned Swift export and hosted integration fixtures.
+/// Verified GGUF file and shard-set inspection, pinned Swift export and hosted fixtures.
 pub mod gguf;
 
 /// Source-bound PTQ1 collector receipts and complete unsigned ABI comparisons.
