@@ -30,8 +30,7 @@ pub(super) struct Replacement {
     pub(super) previous_sha256: String,
     pub(super) version: String,
     pub(super) arguments: Vec<String>,
-    // Published v0.2.1 launchers do not supply this field when upgrading to a
-    // newer helper. New launchers always bind their confirmed release identity.
+    // Optional for backward compatibility; current launchers always bind their confirmed release identity.
     #[serde(default)]
     pub(super) release_identity: Option<String>,
     // Older launchers always reopened the application after replacement.
@@ -308,19 +307,17 @@ pub(super) fn replace(request: &Replacement) -> crate::Result<Value> {
         &mut crate::startup_cancel::checkpoint,
     )?;
     validate_restart_arguments(request)?;
-    let directory = super::staged_for_replacement(&request.version)?;
+    let directory = super::staged(&request.version)?;
     let _lock = crate::startup_cache::lock_file_waiting(
         &directory.join("update.lock"),
         Duration::from_secs(5),
     )?;
     let candidate = super::published_portable_release(&request.version, &directory)?;
     let published = super::verified_portable_release(&candidate, &directory)?;
-    let source = super::verify_portable_replacement_stage(
-        &directory,
-        &request.version,
-        &published,
-        request.release_identity.as_deref(),
-    )?;
+    if let Some(identity) = &request.release_identity {
+        published.verify_release_identity(identity)?;
+    }
+    let source = super::verify_stage(&directory, &request.version, &published)?;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let canonical_source = fs::canonicalize(source.path()).map_err(|error| error.to_string())?;
     if fs::canonicalize(&executable).map_err(|error| error.to_string())? != canonical_source

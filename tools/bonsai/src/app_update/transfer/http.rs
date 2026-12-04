@@ -576,15 +576,15 @@ mod tests {
         }
         assert!(slot(&format!("{api}releases?per_page=100&page=4")).is_err());
         assert!(
-            slot("https://api.github.com/repos/symbiogenesis/SwiftBonsai2Runner/releases?per_page=100&page=1")
+            slot("https://api.github.com/repos/other/repo/releases?per_page=100&page=1")
                 .is_err()
         );
         assert!(
-            slot("https://api.github.com/repos/symbiogenesis/SwiftBonsai2Runner/commits/v0.3.6")
+            slot("https://api.github.com/repos/other/repo/commits/v0.3.6")
                 .is_err()
         );
         assert!(
-            slot("https://github.com/symbiogenesis/SwiftBonsai2Runner/releases/download/v0.3.6/release-manifest.json")
+            slot("https://github.com/other/repo/releases/download/v0.3.6/release-manifest.json")
                 .is_err()
         );
         assert!(slot("https://evil.invalid/releases").is_err());

@@ -25,7 +25,6 @@ use policy::{Candidate, Version};
 use windows::{launch_installer, launch_portable};
 
 const REPOSITORY: &str = "symbiogenesis/SnapdragonBonsaiRunner";
-const LEGACY_REPOSITORY: &str = "symbiogenesis/SwiftBonsai2Runner";
 const TARGET: &str = "aarch64-pc-windows-msvc";
 const MAX_METADATA: u64 = 2 * 1024 * 1024;
 const MAX_INSTALLER: u64 = 512 * 1024 * 1024;
@@ -159,38 +158,6 @@ fn staged(version: &str) -> crate::Result<PathBuf> {
     let directory = cache_root()?.join(version);
     external(&directory)?;
     Ok(directory)
-}
-
-fn staged_for_replacement_in(
-    current_updates: &Path,
-    legacy_updates: Option<&Path>,
-    version: &str,
-) -> crate::Result<Option<PathBuf>> {
-    Version::parse(version)?;
-    let current = current_updates.join(version);
-    if external(&current).is_ok() && current.join("verified-release.json").is_file() {
-        return Ok(Some(current));
-    }
-    if let Some(legacy_updates) = legacy_updates {
-        let legacy = legacy_updates.join(version);
-        if external(&legacy).is_ok() && legacy.join("verified-release.json").is_file() {
-            return Ok(Some(legacy));
-        }
-    }
-    Ok(None)
-}
-
-fn staged_for_replacement(version: &str) -> crate::Result<PathBuf> {
-    Version::parse(version)?;
-    let current_updates = crate::data_dir::default_subpath("updates")
-        .map_err(|_| "LOCALAPPDATA is required for updates.".to_owned())?;
-    let legacy_updates = crate::data_dir::legacy_subpath("updates");
-    if let Some(existing) =
-        staged_for_replacement_in(&current_updates, legacy_updates.as_deref(), version)?
-    {
-        return Ok(existing);
-    }
-    staged(version)
 }
 
 fn discover(working: &Path, manual: bool) -> crate::Result<(bool, Option<Candidate>)> {
@@ -669,42 +636,6 @@ fn verify_stage(
         );
     }
     verify_asset(directory, &installer)
-}
-
-fn verify_portable_replacement_stage(
-    directory: &Path,
-    version: &str,
-    published: &policy::Installer,
-    release_identity: Option<&str>,
-) -> crate::Result<bonsai_artifacts::VerifiedFile> {
-    published.validate(version)?;
-    if published.distribution() != policy::Distribution::Portable {
-        return Err(
-            "Portable replacement requires a published portable executable release.".into(),
-        );
-    }
-    let expected = release_identity
-        .map(|identity| published.resolve_portable_replacement(identity))
-        .transpose()?;
-    let bytes = transfer::read_bounded(&directory.join("verified-release.json"), MAX_METADATA)?;
-    let staged: policy::Installer =
-        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    let matches = match expected {
-        Some(expected) => staged == expected,
-        None => {
-            staged == *published
-                || published
-                    .legacy_portable_handoff()
-                    .is_some_and(|legacy| staged == legacy)
-        }
-    };
-    if !matches {
-        return Err(
-            "The staged update differs from the published release; download and confirm it again."
-                .into(),
-        );
-    }
-    verify_asset(directory, &staged)
 }
 
 fn verify_asset(

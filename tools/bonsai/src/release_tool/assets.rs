@@ -126,7 +126,7 @@ mod tests {
 
     const EXE: &str = "SnapdragonBonsaiRunner-0.2.0-windows-arm64.exe";
     const MSI: &str = "SnapdragonBonsaiRunner-0.2.0-windows-arm64.msi";
-    const LEGACY: &str = "SwiftBonsai2Runner-0.2.0-windows-arm64.exe";
+    const OTHER_EXE: &str = "OtherRunner-0.2.0-windows-arm64.exe";
     const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const PAYLOAD: &[u8] = b"inert portable release fixture";
 
@@ -208,17 +208,17 @@ mod tests {
         for extra in [
             MSI,
             "SnapdragonBonsaiRunner-0.2.0-windows-arm64.zip",
-            LEGACY,
+            OTHER_EXE,
         ] {
             let path = root.join(extra);
             fs::write(&path, PAYLOAD).map_err(|error| error.to_string())?;
             assert_eq!(run(&request).err().as_deref(), Some(unexpected), "{extra}");
             fs::remove_file(path).map_err(|error| error.to_string())?;
         }
-        let legacy = root.join(LEGACY);
-        fs::rename(&executable, &legacy).map_err(|error| error.to_string())?;
+        let other = root.join(OTHER_EXE);
+        fs::rename(&executable, &other).map_err(|error| error.to_string())?;
         assert_eq!(run(&request).err().as_deref(), Some(unexpected));
-        fs::rename(legacy, &executable).map_err(|error| error.to_string())?;
+        fs::rename(other, &executable).map_err(|error| error.to_string())?;
 
         let bad_manifest = "Portable release manifest source, architecture or checks differ.";
         let bad_executable = "Portable executable identity disagrees with checksum record.";
@@ -227,7 +227,7 @@ mod tests {
             ("/distribution", json!("msi"), bad_manifest),
             ("/sourceRevision", json!("d".repeat(40)), bad_manifest),
             ("/assets/0/name", json!(MSI), bad_executable),
-            ("/assets/0/name", json!(LEGACY), bad_executable),
+            ("/assets/0/name", json!(OTHER_EXE), bad_executable),
             ("/assets/0/bytes", json!(PAYLOAD.len() + 1), bad_executable),
             ("/builds/0/sourceRevision", json!("e".repeat(40)), bad_build),
             ("/builds/0/lane", json!("Maintenance"), bad_build),

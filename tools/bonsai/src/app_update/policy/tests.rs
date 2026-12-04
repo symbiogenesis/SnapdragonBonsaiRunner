@@ -11,7 +11,7 @@ fn release(version: &str) -> Value {
         "published_at": "2026-11-12T00:00:00Z",
         "html_url": format!("https://github.com/{REPOSITORY}/releases/tag/v{version}"),
         "assets": [asset("release-manifest.json", 512), asset("SHA256SUMS.txt", 256),
-            asset(&format!("SwiftBonsai2Runner-{version}-windows-arm64.msi"), 4096)]})
+            asset(&format!("SnapdragonBonsaiRunner-{version}-windows-arm64.msi"), 4096)]})
 }
 
 fn selected(releases: &Value) -> crate::Result<(bool, Option<Candidate>)> {
@@ -34,25 +34,12 @@ fn manifest(candidate: &Candidate) -> Value {
         "assets": [{"name": candidate.msi.name, "bytes": candidate.msi.bytes, "sha256": candidate.msi.sha256}]})
 }
 
-fn named_portable_release(version: &str, name: &str) -> Value {
-    let mut value = release(version);
-    value["assets"][2]["name"] = name.into();
-    value["assets"][2]["browser_download_url"] = canonical_asset(version, name).into();
-    value
-}
-
 fn portable_release(version: &str) -> Value {
-    named_portable_release(
-        version,
-        &format!("SnapdragonBonsaiRunner-{version}-windows-arm64.exe"),
-    )
-}
-
-fn legacy_portable_release(version: &str) -> Value {
-    named_portable_release(
-        version,
-        &format!("SwiftBonsai2Runner-{version}-windows-arm64.exe"),
-    )
+    let name = format!("SnapdragonBonsaiRunner-{version}-windows-arm64.exe");
+    let mut value = release(version);
+    value["assets"][2]["name"] = name.clone().into();
+    value["assets"][2]["browser_download_url"] = canonical_asset(version, &name).into();
+    value
 }
 
 fn selected_portable(releases: &Value) -> crate::Result<(bool, Option<Candidate>)> {
@@ -130,81 +117,67 @@ fn portable_discovery_checks_publication_time_on_the_newest_non_draft_release() 
 }
 
 #[test]
-fn portable_discovery_accepts_both_asset_names_but_rejects_legacy_repo_and_dual_assets()
--> crate::Result<()> {
+fn portable_discovery_accepts_canonical_asset_and_rejects_foreign_repo_or_name() -> crate::Result<()>
+{
     assert_eq!(REPOSITORY, "symbiogenesis/SnapdragonBonsaiRunner");
-    for (release_entry, expected_name) in [
-        (
-            portable_release("0.3.7"),
-            "SnapdragonBonsaiRunner-0.3.7-windows-arm64.exe",
-        ),
-        (
-            legacy_portable_release("0.3.7"),
-            "SwiftBonsai2Runner-0.3.7-windows-arm64.exe",
-        ),
-    ] {
-        let candidate = selected_portable(&json!([release_entry]))?
-            .1
-            .ok_or("Missing portable release.")?;
-        assert_eq!(candidate.msi.name, expected_name);
-        let manifest_json = portable_manifest(&candidate);
-        let checksum = format!("{}  {}\n", candidate.msi.sha256, candidate.msi.name);
-        let verified = portable(
+    let candidate = selected_portable(&json!([portable_release("0.3.7")]))?
+        .1
+        .ok_or("Missing portable release.")?;
+    assert_eq!(
+        candidate.msi.name,
+        "SnapdragonBonsaiRunner-0.3.7-windows-arm64.exe"
+    );
+    let manifest_json = portable_manifest(&candidate);
+    let checksum = format!("{}  {}\n", candidate.msi.sha256, candidate.msi.name);
+    let verified = portable(
+        &candidate,
+        &serde_json::to_vec(&manifest_json).map_err(|error| error.to_string())?,
+        checksum.as_bytes(),
+    )?;
+    verified.validate(&candidate.version)?;
+
+    let other_name = "OtherRunner-0.3.7-windows-arm64.exe";
+    let mut wrong_manifest = manifest_json;
+    wrong_manifest["assets"][0]["name"] = other_name.into();
+    assert!(
+        portable(
             &candidate,
-            &serde_json::to_vec(&manifest_json).map_err(|error| error.to_string())?,
+            &serde_json::to_vec(&wrong_manifest).map_err(|error| error.to_string())?,
             checksum.as_bytes(),
-        )?;
-        verified.validate(&candidate.version)?;
+        )
+        .is_err()
+    );
+    let wrong_checksum = format!("{}  {other_name}\n", candidate.msi.sha256);
+    assert!(
+        portable(
+            &candidate,
+            &serde_json::to_vec(&portable_manifest(&candidate))
+                .map_err(|error| error.to_string())?,
+            wrong_checksum.as_bytes(),
+        )
+        .is_err()
+    );
 
-        let mut wrong_manifest = manifest_json;
-        let other_name = if expected_name.starts_with("Snapdragon") {
-            "SwiftBonsai2Runner-0.3.7-windows-arm64.exe"
-        } else {
-            "SnapdragonBonsaiRunner-0.3.7-windows-arm64.exe"
-        };
-        wrong_manifest["assets"][0]["name"] = other_name.into();
-        assert!(
-            portable(
-                &candidate,
-                &serde_json::to_vec(&wrong_manifest).map_err(|error| error.to_string())?,
-                checksum.as_bytes(),
-            )
-            .is_err()
-        );
-        let wrong_checksum = format!("{}  {other_name}\n", candidate.msi.sha256);
-        assert!(
-            portable(
-                &candidate,
-                &serde_json::to_vec(&portable_manifest(&candidate))
-                    .map_err(|error| error.to_string())?,
-                wrong_checksum.as_bytes(),
-            )
-            .is_err()
-        );
-    }
-
-    let mut dual = portable_release("0.3.7");
-    let legacy_asset = legacy_portable_release("0.3.7")["assets"][2].clone();
-    dual["assets"]
-        .as_array_mut()
-        .ok_or("Missing fixture assets.")?
-        .push(legacy_asset);
-    assert!(selected_portable(&json!([dual])).is_err());
+    let mut wrong_asset_release = portable_release("0.3.7");
+    wrong_asset_release["assets"][2]["name"] = other_name.into();
+    wrong_asset_release["assets"][2]["browser_download_url"] =
+        canonical_asset("0.3.7", other_name).into();
+    assert!(selected_portable(&json!([wrong_asset_release])).is_err());
 
     for mutation in 0..2 {
-        let mut legacy_url = portable_release("0.1.1");
-        let old_base = "https://github.com/symbiogenesis/SwiftBonsai2Runner/releases";
+        let mut foreign_url = portable_release("0.1.1");
+        let foreign_base = "https://github.com/other/repo/releases";
         if mutation == 0 {
-            legacy_url["html_url"] = format!("{old_base}/tag/v0.1.1").into();
+            foreign_url["html_url"] = format!("{foreign_base}/tag/v0.1.1").into();
         } else {
-            let name = legacy_url["assets"][2]["name"]
+            let name = foreign_url["assets"][2]["name"]
                 .as_str()
                 .ok_or("Missing fixture asset name.")?
                 .to_owned();
-            legacy_url["assets"][2]["browser_download_url"] =
-                format!("{old_base}/download/v0.1.1/{name}").into();
+            foreign_url["assets"][2]["browser_download_url"] =
+                format!("{foreign_base}/download/v0.1.1/{name}").into();
         }
-        assert!(selected_portable(&json!([legacy_url])).is_err());
+        assert!(selected_portable(&json!([foreign_url])).is_err());
     }
     Ok(())
 }
@@ -216,7 +189,7 @@ fn portable_discovery_rejects_wrong_arch_foreign_urls_missing_digests_and_duplic
         let mut value = portable_release("0.1.1");
         match mutation {
             0 => value["html_url"] = "https://github.com/other/repo/releases/tag/v0.1.1".into(),
-            1 => value["assets"][2]["name"] = "SwiftBonsai2Runner-0.1.1-windows-x64.exe".into(),
+            1 => value["assets"][2]["name"] = "SnapdragonBonsaiRunner-0.1.1-windows-x64.exe".into(),
             2 => value["assets"][2]["digest"] = Value::Null,
             3 => {
                 value["assets"][2]["browser_download_url"] =
@@ -360,116 +333,6 @@ fn confirmation_identity_binds_exact_source_and_executable_without_version_only_
 }
 
 #[test]
-fn portable_replacement_identity_admits_legacy_repo_handoff_only_for_legacy_portable_asset()
--> crate::Result<()> {
-    let candidate = selected_portable(&json!([legacy_portable_release("0.3.7")]))?
-        .1
-        .ok_or("Missing legacy portable fixture.")?;
-    let published = portable(
-        &candidate,
-        &serde_json::to_vec(&portable_manifest(&candidate)).map_err(|error| error.to_string())?,
-        format!("{}  {}\n", candidate.msi.sha256, candidate.msi.name).as_bytes(),
-    )?;
-    let legacy = published
-        .legacy_portable_handoff()
-        .ok_or("Expected legacy portable handoff.")?;
-    assert_eq!(
-        legacy.asset.url,
-        "https://github.com/symbiogenesis/SwiftBonsai2Runner/releases/download/v0.3.7/SwiftBonsai2Runner-0.3.7-windows-arm64.exe"
-    );
-    assert_eq!(legacy.version, published.version);
-    assert_eq!(legacy.source_revision, published.source_revision);
-    assert_eq!(legacy.target, published.target);
-    assert_eq!(legacy.asset.name, published.asset.name);
-    assert_eq!(legacy.asset.bytes, published.asset.bytes);
-    assert_eq!(legacy.asset.sha256, published.asset.sha256);
-    assert!(legacy.validate("0.3.7").is_err());
-
-    let canonical_id = published.release_identity()?;
-    let legacy_id = legacy.release_identity()?;
-    assert_ne!(canonical_id, legacy_id);
-    assert!(published.resolve_portable_replacement(&canonical_id)? == published);
-    assert!(published.resolve_portable_replacement(&legacy_id)? == legacy);
-    assert!(published.verify_release_identity(&legacy_id).is_err());
-
-    let encoded = serde_json::to_value(&legacy).map_err(|error| error.to_string())?;
-    for (pointer, replacement) in [
-        ("/sourceRevision", json!("d".repeat(40))),
-        ("/asset/sha256", json!("e".repeat(64))),
-        ("/asset/bytes", json!(4097)),
-        ("/version", json!("0.3.8")),
-        (
-            "/asset/url",
-            json!(
-                "https://github.com/symbiogenesis/SwiftBonsai2/releases/download/v0.3.7/SwiftBonsai2Runner-0.3.7-windows-arm64.exe"
-            ),
-        ),
-        (
-            "/asset/url",
-            json!(
-                "https://github.com/other/repo/releases/download/v0.3.7/SwiftBonsai2Runner-0.3.7-windows-arm64.exe"
-            ),
-        ),
-    ] {
-        let mut changed = encoded.clone();
-        *changed
-            .pointer_mut(pointer)
-            .ok_or("Missing fixture identity field.")? = replacement;
-        let changed: Installer =
-            serde_json::from_value(changed).map_err(|error| error.to_string())?;
-        let mutated_id = changed.release_identity()?;
-        assert!(published.resolve_portable_replacement(&mutated_id).is_err());
-    }
-    for invalid in [String::new(), "0".repeat(64), "A".repeat(64)] {
-        assert!(published.resolve_portable_replacement(&invalid).is_err());
-    }
-
-    let snapdragon_candidate = selected_portable(&json!([portable_release("0.3.7")]))?
-        .1
-        .ok_or("Missing Snapdragon portable fixture.")?;
-    let snapdragon_published = portable(
-        &snapdragon_candidate,
-        &serde_json::to_vec(&portable_manifest(&snapdragon_candidate))
-            .map_err(|error| error.to_string())?,
-        format!(
-            "{}  {}\n",
-            snapdragon_candidate.msi.sha256, snapdragon_candidate.msi.name
-        )
-        .as_bytes(),
-    )?;
-    assert!(snapdragon_published.legacy_portable_handoff().is_none());
-    let mut synthetic_snapdragon = snapdragon_published.clone();
-    synthetic_snapdragon.asset.url =
-        canonical_asset_for(LEGACY_REPOSITORY, "0.3.7", &snapdragon_published.asset.name);
-    let synthetic_snapdragon_id = synthetic_snapdragon.release_identity()?;
-    assert!(
-        snapdragon_published
-            .resolve_portable_replacement(&synthetic_snapdragon_id)
-            .is_err()
-    );
-
-    let msi_candidate = selected(&json!([release("0.3.7")]))?
-        .1
-        .ok_or("Missing MSI fixture.")?;
-    let msi_published = installer(
-        &msi_candidate,
-        &serde_json::to_vec(&manifest(&msi_candidate)).map_err(|error| error.to_string())?,
-        format!("{}  {}\n", msi_candidate.msi.sha256, msi_candidate.msi.name).as_bytes(),
-    )?;
-    assert!(msi_published.legacy_portable_handoff().is_none());
-    let mut synthetic_msi = msi_published.clone();
-    synthetic_msi.asset.url =
-        canonical_asset_for(LEGACY_REPOSITORY, "0.3.7", &msi_published.asset.name);
-    let synthetic_msi_id = synthetic_msi.release_identity()?;
-    assert!(
-        msi_published
-            .resolve_portable_replacement(&synthetic_msi_id)
-            .is_err()
-    );
-    Ok(())
-}
-
-#[test]
 fn versions_compare_numerically_and_reject_noncanonical_or_out_of_msi_bounds() -> crate::Result<()>
 {
     assert!(Version::parse("0.10.0")? > Version::parse("0.9.99")?);
@@ -530,7 +393,7 @@ fn discovery_rejects_foreign_urls_wrong_arch_missing_digests_and_duplicate_asset
         let mut value = release("0.1.1");
         match mutation {
             0 => value["html_url"] = "https://github.com/other/repo/releases/tag/v0.1.1".into(),
-            1 => value["assets"][2]["name"] = "SwiftBonsai2Runner-0.1.1-windows-x64.msi".into(),
+            1 => value["assets"][2]["name"] = "SnapdragonBonsaiRunner-0.1.1-windows-x64.msi".into(),
             2 => value["assets"][2]["digest"] = Value::Null,
             3 => {
                 value["assets"][2]["browser_download_url"] =

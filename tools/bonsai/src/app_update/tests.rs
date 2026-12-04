@@ -5,15 +5,15 @@ fn installer(version: &str) -> crate::Result<policy::Installer> {
         "schemaVersion": 1, "version": version, "sourceRevision": "a".repeat(40),
         "target": TARGET,
         "asset": {
-            "name": format!("SwiftBonsai2Runner-{version}-windows-arm64.msi"),
-            "url": format!("https://github.com/{REPOSITORY}/releases/download/v{version}/SwiftBonsai2Runner-{version}-windows-arm64.msi"),
+            "name": format!("SnapdragonBonsaiRunner-{version}-windows-arm64.msi"),
+            "url": format!("https://github.com/{REPOSITORY}/releases/download/v{version}/SnapdragonBonsaiRunner-{version}-windows-arm64.msi"),
             "bytes": 8, "sha256": crate::identity::sha256(b"original"),
         }
     }))
     .map_err(|error| error.to_string())
 }
 
-fn portable_fixture_named(prefix: &str) -> crate::Result<(PathBuf, String, policy::Installer)> {
+fn portable_fixture() -> crate::Result<(PathBuf, String, policy::Installer)> {
     let directory = std::env::temp_dir().join(format!(
         "Bonsai-Portable-Stage-{}",
         crate::startup_process::unique()
@@ -22,17 +22,13 @@ fn portable_fixture_named(prefix: &str) -> crate::Result<(PathBuf, String, polic
     fs::create_dir(&directory).map_err(|error| error.to_string())?;
     let version = Version::parse(env!("CARGO_PKG_VERSION"))?.next_for_test()?;
     let mut published = installer(&version)?;
-    published.asset.name = format!("{prefix}-{version}-windows-arm64.exe");
+    published.asset.name = format!("SnapdragonBonsaiRunner-{version}-windows-arm64.exe");
     published.asset.url = format!(
         "https://github.com/{REPOSITORY}/releases/download/v{version}/{}",
         published.asset.name
     );
     published.validate(&version)?;
     Ok((directory, version, published))
-}
-
-fn portable_fixture() -> crate::Result<(PathBuf, String, policy::Installer)> {
-    portable_fixture_named("SnapdragonBonsaiRunner")
 }
 
 #[test]
@@ -67,22 +63,19 @@ fn update_handoffs_reject_positional_records_and_duplicate_fields() -> crate::Re
 }
 
 #[test]
-fn portable_staging_accepts_snapdragon_and_legacy_executable_asset_names() -> crate::Result<()> {
-    for prefix in ["SnapdragonBonsaiRunner", "SwiftBonsai2Runner"] {
-        let (directory, version, published) = portable_fixture_named(prefix)?;
-        let path = directory.join(&published.asset.name);
-        let receipt = directory.join("verified-release.json");
-        let identity = stage_portable_with(&directory, &version, &published, |destination| {
-            fs::write(destination, b"original").map_err(|error| error.to_string())
-        })?;
-        assert_eq!(identity, published.release_identity()?);
-        drop(verify_stage(&directory, &version, &published)?);
-        fs::remove_file(path)
-            .and_then(|()| fs::remove_file(receipt))
-            .and_then(|()| fs::remove_dir(directory))
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(())
+fn portable_staging_accepts_snapdragon_executable_asset_name() -> crate::Result<()> {
+    let (directory, version, published) = portable_fixture()?;
+    let path = directory.join(&published.asset.name);
+    let receipt = directory.join("verified-release.json");
+    let identity = stage_portable_with(&directory, &version, &published, |destination| {
+        fs::write(destination, b"original").map_err(|error| error.to_string())
+    })?;
+    assert_eq!(identity, published.release_identity()?);
+    drop(verify_stage(&directory, &version, &published)?);
+    fs::remove_file(path)
+        .and_then(|()| fs::remove_file(receipt))
+        .and_then(|()| fs::remove_dir(directory))
+        .map_err(|error| error.to_string())
 }
 
 #[test]
@@ -258,132 +251,6 @@ fn final_stage_requires_published_identity_and_retains_immutable_ancestry() -> c
 }
 
 #[test]
-fn portable_replacement_stage_accepts_legacy_repo_handoff_and_rejects_mismatched_or_foreign_receipts()
--> crate::Result<()> {
-    let (directory, version, published) = portable_fixture_named("SwiftBonsai2Runner")?;
-    let path = directory.join(&published.asset.name);
-    let receipt = directory.join("verified-release.json");
-    fs::write(&path, b"original").map_err(|error| error.to_string())?;
-    let legacy = published
-        .legacy_portable_handoff()
-        .ok_or("Missing legacy portable handoff.")?;
-    let canonical_id = published.release_identity()?;
-    let legacy_id = legacy.release_identity()?;
-
-    let encoded_legacy = serde_json::to_vec(&legacy).map_err(|error| error.to_string())?;
-    fs::write(&receipt, &encoded_legacy).map_err(|error| error.to_string())?;
-    assert!(verify_stage(&directory, &version, &published).is_err());
-    drop(verify_portable_replacement_stage(
-        &directory,
-        &version,
-        &published,
-        Some(&legacy_id),
-    )?);
-    drop(verify_portable_replacement_stage(
-        &directory, &version, &published, None,
-    )?);
-    assert!(
-        verify_portable_replacement_stage(&directory, &version, &published, Some(&canonical_id))
-            .is_err()
-    );
-
-    let encoded_canonical = serde_json::to_vec(&published).map_err(|error| error.to_string())?;
-    fs::write(&receipt, &encoded_canonical).map_err(|error| error.to_string())?;
-    drop(verify_portable_replacement_stage(
-        &directory,
-        &version,
-        &published,
-        Some(&canonical_id),
-    )?);
-    drop(verify_portable_replacement_stage(
-        &directory, &version, &published, None,
-    )?);
-    assert!(
-        verify_portable_replacement_stage(&directory, &version, &published, Some(&legacy_id))
-            .is_err()
-    );
-
-    let mut foreign = legacy.clone();
-    foreign.asset.url = format!(
-        "https://github.com/symbiogenesis/SwiftBonsai2/releases/download/v{version}/{}",
-        foreign.asset.name
-    );
-    let foreign_id = foreign.release_identity()?;
-    fs::write(
-        &receipt,
-        serde_json::to_vec(&foreign).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    assert!(verify_portable_replacement_stage(&directory, &version, &published, None).is_err());
-    assert!(
-        verify_portable_replacement_stage(&directory, &version, &published, Some(&foreign_id))
-            .is_err()
-    );
-
-    let mut tampered_receipt = legacy;
-    tampered_receipt.asset.sha256 = "f".repeat(64);
-    let tampered_id = tampered_receipt.release_identity()?;
-    fs::write(
-        &receipt,
-        serde_json::to_vec(&tampered_receipt).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    assert!(verify_portable_replacement_stage(&directory, &version, &published, None).is_err());
-    assert!(
-        verify_portable_replacement_stage(&directory, &version, &published, Some(&tampered_id))
-            .is_err()
-    );
-
-    fs::write(&receipt, &encoded_legacy).map_err(|error| error.to_string())?;
-    fs::write(&path, b"tampered").map_err(|error| error.to_string())?;
-    assert!(verify_portable_replacement_stage(&directory, &version, &published, None).is_err());
-    assert!(
-        verify_portable_replacement_stage(&directory, &version, &published, Some(&legacy_id))
-            .is_err()
-    );
-
-    fs::remove_file(&path)
-        .and_then(|()| fs::remove_file(&receipt))
-        .and_then(|()| fs::remove_dir(&directory))
-        .map_err(|error| error.to_string())?;
-
-    let (directory, version, snapdragon_published) =
-        portable_fixture_named("SnapdragonBonsaiRunner")?;
-    let path = directory.join(&snapdragon_published.asset.name);
-    let receipt = directory.join("verified-release.json");
-    fs::write(&path, b"original").map_err(|error| error.to_string())?;
-    let mut synthetic = snapdragon_published.clone();
-    synthetic.asset.url = format!(
-        "https://github.com/{LEGACY_REPOSITORY}/releases/download/v{version}/{}",
-        synthetic.asset.name
-    );
-    let synthetic_id = synthetic.release_identity()?;
-    fs::write(
-        &receipt,
-        serde_json::to_vec(&synthetic).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    assert!(
-        verify_portable_replacement_stage(&directory, &version, &snapdragon_published, None)
-            .is_err()
-    );
-    assert!(
-        verify_portable_replacement_stage(
-            &directory,
-            &version,
-            &snapdragon_published,
-            Some(&synthetic_id),
-        )
-        .is_err()
-    );
-
-    fs::remove_file(path)
-        .and_then(|()| fs::remove_file(receipt))
-        .and_then(|()| fs::remove_dir(directory))
-        .map_err(|error| error.to_string())
-}
-
-#[test]
 fn missing_update_handoff_is_an_error() {
     let path = std::env::temp_dir().join(format!(
         "Bonsai-Missing-Update-{}.json",
@@ -433,45 +300,6 @@ fn release_catalog_requires_complete_pages_and_retains_later_newest_release() ->
         .is_err()
     );
     Ok(())
-}
-
-#[test]
-fn replacement_stage_lookup_prefers_current_dir_and_falls_back_to_legacy_updates()
--> crate::Result<()> {
-    let root = std::env::temp_dir().join(format!(
-        "Bonsai-Replace-Stage-{}",
-        crate::startup_process::unique()
-    ));
-    external(&root)?;
-    let current_updates = root.join("SnapdragonBonsai/updates");
-    let legacy_updates = root.join("SwiftBonsai2/updates");
-    let version = Version::parse(env!("CARGO_PKG_VERSION"))?.next_for_test()?;
-    let current_ver = current_updates.join(&version);
-    let legacy_ver = legacy_updates.join(&version);
-    fs::create_dir_all(&current_ver).map_err(|error| error.to_string())?;
-    fs::create_dir_all(&legacy_ver).map_err(|error| error.to_string())?;
-
-    assert!(staged_for_replacement_in(&current_updates, Some(&legacy_updates), "invalid").is_err());
-    assert_eq!(
-        staged_for_replacement_in(&current_updates, Some(&legacy_updates), &version)?,
-        None
-    );
-
-    fs::write(legacy_ver.join("verified-release.json"), b"{}")
-        .map_err(|error| error.to_string())?;
-    assert_eq!(
-        staged_for_replacement_in(&current_updates, Some(&legacy_updates), &version)?,
-        Some(legacy_ver.clone())
-    );
-
-    fs::write(current_ver.join("verified-release.json"), b"{}")
-        .map_err(|error| error.to_string())?;
-    assert_eq!(
-        staged_for_replacement_in(&current_updates, Some(&legacy_updates), &version)?,
-        Some(current_ver)
-    );
-
-    crate::fs_guard::remove_dir_all_with_retry(&root).map_err(|error| error.to_string())
 }
 
 #[test]

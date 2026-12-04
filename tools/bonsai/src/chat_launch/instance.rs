@@ -308,9 +308,7 @@ fn is_recognized_bonsai_executable(exe_path: &Path) -> bool {
     lower == "bonsai-launcher.exe"
         || lower == "bonsai-tools.exe"
         || lower == "bonsai-chat.exe"
-        || ((lower.starts_with("swiftbonsai2runner")
-            || lower.starts_with("snapdragonbonsairunner"))
-            && lower.ends_with(".exe"))
+        || (lower.starts_with("snapdragonbonsairunner") && lower.ends_with(".exe"))
 }
 
 #[cfg(windows)]
