@@ -165,76 +165,82 @@ try {
     $bald = Join-Path $scratch 'a/target/release/bald-pe.exe'
 
     $receipt.status = 'prepare-runner-compiler-and-fixture'
-    $runnerToolchain = Select-String -LiteralPath (Join-Path $PSScriptRoot '../../rust-toolchain.toml') -Pattern '^channel = "(nightly-\d{4}-\d{2}-\d{2})"$'
-    if ($null -eq $runnerToolchain) { throw 'Runner needs a dated Rust nightly pin.' }
-    $nightly = "$($runnerToolchain.Matches[0].Groups[1].Value)-$target"
-    Invoke-Checked $rustup @('toolchain', 'install', $nightly, '--profile', 'minimal')
-    $rustc = (Invoke-Checked $rustup @('which', '--toolchain', $nightly, 'rustc')).Trim()
-    $rustRoot = Split-Path -Parent (Split-Path -Parent $rustc)
-    $lld = (Get-Item -LiteralPath (Join-Path $rustRoot "lib/rustlib/$target/bin/rust-lld.exe")).FullName
-    $receipt.runnerRustc = @(Invoke-Checked $rustc @('-vV'))
-    $receipt.runnerRustcSha256 = Get-Sha256 $rustc
-    $receipt.runnerLldSha256 = Get-Sha256 $lld
-    $fixture = Join-Path $PSScriptRoot 'hosted-smoke.rs'
-    $support = Join-Path $PSScriptRoot 'hosted-smoke-support.rs'
-    $resourceSource = Join-Path $PSScriptRoot 'hosted-smoke.rc'
-    $resource = Join-Path $scratch 'shared.res'
-    $rlib = Join-Path $scratch 'libbald_smoke_support.rlib'
-    $rustFlags = @('--edition=2024', '--target', $target, '-C', 'target-feature=+crt-static', '-C', 'debuginfo=2', '-C', 'panic=unwind')
-    Invoke-Checked $rc @('/nologo', "/fo$resource", $resourceSource)
-    Invoke-Checked $rustc ($rustFlags + @('--crate-type=rlib', '--crate-name=bald_smoke_support', '-o', $rlib, $support))
-    $receipt.inputs = [ordered]@{
-        sourceSha256 = Get-Sha256 $fixture
-        archiveSourceSha256 = Get-Sha256 $support
-        resourceSourceSha256 = Get-Sha256 $resourceSource
-        archiveSha256 = Get-Sha256 $rlib
-        resourceSha256 = Get-Sha256 $resource
-    }
-    $env:BALD_CACHE = '0'
-    $env:BALD_INCREMENTAL = '0'
-    $linkFlags = @('-C', 'linker-flavor=lld-link', '-C', 'link-arg=/lldignoreenv', '-C', "link-arg=$resource")
-    foreach ($path in $libraries) { $linkFlags += @('-C', "link-arg=/libpath:$path") }
-    foreach ($arm in @('lld', 'bald')) {
-        $receipt.status = "link-and-run-fixture-$arm"
-        $destination = Join-Path $scratch $arm
-        $null = New-Item -ItemType Directory -Path $destination
-        $exe = Join-Path $destination 'bald_link_fixture.exe'
-        $pdb = Join-Path $destination 'bald_link_fixture.pdb'
-        $linker = $lld
-        $armFlags = @()
-        if ($arm -eq 'bald') {
-            $linker = $bald
-            $armFlags = @('-C', 'link-arg=--no-fork')
-            if ((Get-Sha256 $bald) -cne $receipt.builds.a.sha256) { throw 'Bald changed after verification.' }
+    # Keep any side files emitted by the standalone toolchain off the source tree.
+    Push-Location -LiteralPath $scratch
+    try {
+        $runnerToolchain = Select-String -LiteralPath (Join-Path $PSScriptRoot '../../rust-toolchain.toml') -Pattern '^channel = "(nightly-\d{4}-\d{2}-\d{2})"$'
+        if ($null -eq $runnerToolchain) { throw 'Runner needs a dated Rust nightly pin.' }
+        $nightly = "$($runnerToolchain.Matches[0].Groups[1].Value)-$target"
+        Invoke-Checked $rustup @('toolchain', 'install', $nightly, '--profile', 'minimal')
+        $rustc = (Invoke-Checked $rustup @('which', '--toolchain', $nightly, 'rustc')).Trim()
+        $rustRoot = Split-Path -Parent (Split-Path -Parent $rustc)
+        $lld = (Get-Item -LiteralPath (Join-Path $rustRoot "lib/rustlib/$target/bin/rust-lld.exe")).FullName
+        $receipt.runnerRustc = @(Invoke-Checked $rustc @('-vV'))
+        $receipt.runnerRustcSha256 = Get-Sha256 $rustc
+        $receipt.runnerLldSha256 = Get-Sha256 $lld
+        $fixture = Join-Path $PSScriptRoot 'hosted-smoke.rs'
+        $support = Join-Path $PSScriptRoot 'hosted-smoke-support.rs'
+        $resourceSource = Join-Path $PSScriptRoot 'hosted-smoke.rc'
+        $resource = Join-Path $scratch 'shared.res'
+        $rlib = Join-Path $scratch 'libbald_smoke_support.rlib'
+        $rustFlags = @('--edition=2024', '--target', $target, '-C', 'target-feature=+crt-static', '-C', 'debuginfo=2', '-C', 'panic=unwind')
+        Invoke-Checked $rc @('/nologo', "/fo$resource", $resourceSource)
+        Invoke-Checked $rustc ($rustFlags + @('--crate-type=rlib', '--crate-name=bald_smoke_support', '-o', $rlib, $support))
+        $receipt.inputs = [ordered]@{
+            sourceSha256 = Get-Sha256 $fixture
+            archiveSourceSha256 = Get-Sha256 $support
+            resourceSourceSha256 = Get-Sha256 $resourceSource
+            archiveSha256 = Get-Sha256 $rlib
+            resourceSha256 = Get-Sha256 $resource
         }
-        Invoke-Checked $rustc ($rustFlags + $linkFlags + $armFlags + @(
-            '--crate-name=bald_link_fixture', '--extern', "bald_smoke_support=$rlib", '-C', "linker=$linker", '-o', $exe, $fixture
-        ))
-        $headers = @(Test-Arm64Image $exe)
-        if (-not ($headers -match '\bIMAGE_DLL_CHARACTERISTICS_DYNAMIC_BASE\b') -or
-            -not ($headers -match '\bIMAGE_DLL_CHARACTERISTICS_NX_COMPAT\b')) {
-            throw 'The linked fixture is missing ASLR or DEP metadata.'
+        $env:BALD_CACHE = '0'
+        $env:BALD_INCREMENTAL = '0'
+        $linkFlags = @('-C', 'linker-flavor=lld-link', '-C', 'link-arg=/lldignoreenv', '-C', "link-arg=$resource")
+        foreach ($path in $libraries) { $linkFlags += @('-C', "link-arg=/libpath:$path") }
+        foreach ($arm in @('lld', 'bald')) {
+            $receipt.status = "link-and-run-fixture-$arm"
+            $destination = Join-Path $scratch $arm
+            $null = New-Item -ItemType Directory -Path $destination
+            $exe = Join-Path $destination 'bald_link_fixture.exe'
+            $pdb = Join-Path $destination 'bald_link_fixture.pdb'
+            $linker = $lld
+            $armFlags = @()
+            if ($arm -eq 'bald') {
+                $linker = $bald
+                $armFlags = @('-C', 'link-arg=--no-fork')
+                if ((Get-Sha256 $bald) -cne $receipt.builds.a.sha256) { throw 'Bald changed after verification.' }
+            }
+            Invoke-Checked $rustc ($rustFlags + $linkFlags + $armFlags + @(
+                '--crate-name=bald_link_fixture', '--extern', "bald_smoke_support=$rlib", '-C', "linker=$linker", '-o', $exe, $fixture
+            ))
+            $headers = @(Test-Arm64Image $exe)
+            if (-not ($headers -match '\bIMAGE_DLL_CHARACTERISTICS_DYNAMIC_BASE\b') -or
+                -not ($headers -match '\bIMAGE_DLL_CHARACTERISTICS_NX_COMPAT\b')) {
+                throw 'The linked fixture is missing ASLR or DEP metadata.'
+            }
+            $pdb = (Get-Item -LiteralPath $pdb).FullName
+            $symbols = @(Invoke-Checked $pdbutil @('dump', '-summary', $pdb))
+            if ((Get-UniqueField $headers 'PDBGUID') -cne (Get-UniqueField $symbols 'GUID') -or
+                (Get-UniqueField $headers 'PDBAge') -cne (Get-UniqueField $symbols 'Age') -or
+                (Get-UniqueField $headers 'PDBFileName') -cne 'bald_link_fixture.pdb' -or
+                (Get-UniqueField $symbols 'Has Debug Info') -cne 'true') {
+                throw 'The fixture PDB identity or debug stream differs from its executable.'
+            }
+            $output = @(Invoke-Checked $exe @())
+            if ($output.Count -ne 1 -or $output[0] -cne 'ARM64 fixture loaded its exact resource and unwound through its Rust archive') {
+                throw 'The native fixture did not produce its expected unwind and resource observation.'
+            }
+            $receipt.smoke[$arm] = [ordered]@{
+                imageSha256 = Get-Sha256 $exe
+                pdbSha256 = Get-Sha256 $pdb
+                loaderPassed = $true
+                unwindPassed = $true
+                resourcePassed = $true
+                pdbIdentityPassed = $true
+            }
         }
-        $pdb = (Get-Item -LiteralPath $pdb).FullName
-        $symbols = @(Invoke-Checked $pdbutil @('dump', '-summary', $pdb))
-        if ((Get-UniqueField $headers 'PDBGUID') -cne (Get-UniqueField $symbols 'GUID') -or
-            (Get-UniqueField $headers 'PDBAge') -cne (Get-UniqueField $symbols 'Age') -or
-            (Get-UniqueField $headers 'PDBFileName') -cne 'bald_link_fixture.pdb' -or
-            (Get-UniqueField $symbols 'Has Debug Info') -cne 'true') {
-            throw 'The fixture PDB identity or debug stream differs from its executable.'
-        }
-        $output = @(Invoke-Checked $exe @())
-        if ($output.Count -ne 1 -or $output[0] -cne 'ARM64 fixture loaded its exact resource and unwound through its Rust archive') {
-            throw 'The native fixture did not produce its expected unwind and resource observation.'
-        }
-        $receipt.smoke[$arm] = [ordered]@{
-            imageSha256 = Get-Sha256 $exe
-            pdbSha256 = Get-Sha256 $pdb
-            loaderPassed = $true
-            unwindPassed = $true
-            resourcePassed = $true
-            pdbIdentityPassed = $true
-        }
+    } finally {
+        Pop-Location
     }
     if ($RunnerSmoke) {
         Remove-Item Env:BALD_CACHE, Env:BALD_INCREMENTAL
@@ -256,4 +262,5 @@ try {
 } finally {
     # The disposable runner keeps raw tools, archives, executables and PDBs local.
     @('```json', ($receipt | ConvertTo-Json -Depth 8), '```') | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+    Write-Output ('Bald preparation receipt ' + ($receipt | ConvertTo-Json -Depth 8 -Compress))
 }

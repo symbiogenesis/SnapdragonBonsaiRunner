@@ -127,3 +127,12 @@ checkout. It stopped during dependency staging before either build. Hosted
 staging now uses the system directory and the explicit stable compiler,
 matching the offline recipe's separation from the Runner Cargo configuration.
 [Hosted Runner preparation run](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47446538426)
+
+A third hosted run completed both offline static-CRT builds with identical
+executable hashes and reached Runner smoke after both standalone ARM64
+resource, unwind and PDB checks. Runner smoke stopped at its clean-checkout
+admission before compiling either arm. The standalone fixture now runs in
+scratch and checkout admission reports the specific SHA or working-tree
+difference. Hosted logs retain the compact digest and compatibility
+receipts for machine-readable intake.
+[Hosted static candidate and fixture run](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47446949089)

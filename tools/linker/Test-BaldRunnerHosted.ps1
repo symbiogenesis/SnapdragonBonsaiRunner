@@ -71,8 +71,12 @@ try {
     $cargo = (Get-Command cargo.exe -CommandType Application | Select-Object -First 1).Source
     $rustup = (Get-Command rustup.exe -CommandType Application | Select-Object -First 1).Source
     $head = (Invoke-Checked $git @('-C', $root, 'rev-parse', 'HEAD')).Trim()
-    if ($head -cne $env:GITHUB_SHA -or @(Invoke-Checked $git @('-C', $root, 'status', '--porcelain')).Count) {
-        throw 'Runner source differs from the reviewed workflow revision.'
+    if ($head -cne $env:GITHUB_SHA) {
+        throw "Runner checkout $head differs from the workflow revision $env:GITHUB_SHA."
+    }
+    $changes = @(Invoke-Checked $git @('-C', $root, 'status', '--porcelain'))
+    if ($changes.Count) {
+        throw ('Runner checkout has local changes: ' + (($changes | Select-Object -First 5) -join ', '))
     }
     $target = 'aarch64-pc-windows-msvc'
     $rustc = (Invoke-Checked $rustup @('which', '--toolchain', $Toolchain, 'rustc')).Trim()
@@ -176,4 +180,5 @@ try {
     $env:BONSAI_TRIAL_BALD_PE_SHA256 = $null
     @('## Runner broker and portable smoke', '```json', ($receipt | ConvertTo-Json -Depth 12), '```') |
         Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+    Write-Output ('Runner linker compatibility receipt ' + ($receipt | ConvertTo-Json -Depth 12 -Compress))
 }
