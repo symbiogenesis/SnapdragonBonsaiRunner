@@ -155,6 +155,9 @@ checkers, fixtures and receipts under the
   `memchr` transport scans.
   Include the broker's single-poll forwarding of ready SSE prefixes, covering
   partial writes, immediate coalescing, exact byte caps and terminal framing.
+  Verify the broker's spare-capacity request intake (`3570283e`) through its
+  HTTP entry point. Cover independent byte and time limits, incomplete and
+  surplus input, authorization before body intake and cancellation.
   Exercise the broker's borrowed TCP halves through loopback disconnect and
   reset. Cover complete and fragmented SSE lines through native chat, including
   mixed line endings, multiline data, UTF-8 rejection and terminal framing.
@@ -695,6 +698,10 @@ checkers, fixtures and receipts under the
   skips an unused tile when the target logits are ready, with exact RNG and
   committed state. Cover both carried recurrent state and pending correction
   anchors, and reconcile target evaluation counts with executed work.
+  Include the exact suffix index without empirical continuation counts
+  (`ac14d8e`). Verify proposal source positions and cursor decisions across
+  extensions, branch switches and failed delivery, including multimodal history.
+  Attribute index setup and update cost separately from target verification.
   Qualify the later source's direct GDN and convolution commit for fully
   accepted tiles against deferred replay, including tiles after a carried
   prefix, mixed acceptance, Stop and cancellation. Compare the fused final
@@ -1680,6 +1687,9 @@ backend's existing acceptance sequence govern when to run them.
   geometry, late-group replay, native ARM64 and feature-disabled arithmetic,
   strict Release analysis/linking and full-model state/logit parity. Compare
   matched X2 complete requests for the selected prefill and decode profiles.
+  Include whole-head provisional GDN decode (`68b32ec`). Verify late dot or
+  scale overflow with zero operands, publication at the eight-row boundary and
+  replay from immutable state. Screen the exact path on both X1 and X2.
 - [ ] Qualify Prism's zero-state pinned WY prefill (`5c9766e`) and grouped FP16
   value scan (`adbb3bc`). Verify positive-zero state, nonfinite input rejection,
   resumed state, packed probability and output bits at cache boundaries, and
@@ -1712,6 +1722,9 @@ backend's existing acceptance sequence govern when to run them.
   controls. Qualify Runner hosted CI and X1/X2 parity and throughput for
   `#29`'s consumer-layout `[token][head]` FP16 probabilities and KV-group-aligned
   head and tile tail balancing. Preserve the FP16 boundary and reduction order.
+  Include final-layer parallel packed K/V append (`1b57099`) with one-worker
+  controls, odd tails, page crossings, state-only and final-logit parity, and
+  cancellation before publication. Attribute cache encoding separately.
 - [ ] Qualify [scan-owned values and joined prompt projections](docs/cpu-kernels.md#scan-owned-packed-values-and-joined-prompt-projections).
 - [ ] Qualify [joined BF16 recurrent projections and four-bit KV lookup](docs/cpu-kernels.md#joined-bf16-recurrent-projections-and-four-bit-kv-lookup):
   native ARM64 strict Release analysis, exact arithmetic/failure and disabled-feature
