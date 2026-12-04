@@ -805,10 +805,10 @@ candidate before use and partition the Cargo target by its digest. Remove both
 trial environment variables to use the usual `rust-lld` build.
 
 Record native loading, static CRT, PDB and bundle compatibility before timing.
-Use the same checkout, compiler, SDK and input objects for the link comparison.
-Measure total rebuild time separately under the
-[CI timing and device controls](validation.md). The [qualification plan](../PLAN.md#deferred-dependency-experiments)
-tracks adoption.
+The [linker performance protocol](../tools/linker/README.md) binds the same
+native inputs for the final-link measurement and measures the edited rebuild
+separately on each Snapdragon family. The
+[qualification plan](../PLAN.md#deferred-dependency-experiments) tracks adoption.
 
 ### Runtime selection
 
