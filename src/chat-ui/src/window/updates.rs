@@ -295,20 +295,9 @@ impl Drop for UpdateScratch {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("Application update process cleanup could not be confirmed. {0}")]
 struct UnconfirmedCleanup(String);
-
-impl std::fmt::Display for UnconfirmedCleanup {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "Application update process cleanup could not be confirmed. {}",
-            self.0
-        )
-    }
-}
-
-impl std::error::Error for UnconfirmedCleanup {}
 
 fn unconfirmed_cleanup(detail: impl Into<String>) -> io::Error {
     io::Error::other(UnconfirmedCleanup(detail.into()))

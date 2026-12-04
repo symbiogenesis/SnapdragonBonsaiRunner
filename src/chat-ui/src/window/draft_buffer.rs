@@ -11,6 +11,7 @@ use std::{
     ops::Range,
     sync::{Arc, Mutex},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 type TextEditUndoer = egui::util::undoer::Undoer<(CCursorRange, String)>;
 
@@ -44,6 +45,81 @@ fn apply_delete(target: &mut String, byte_idx: usize, byte_len: usize) -> bool {
     } else {
         false
     }
+}
+
+fn prev_grapheme_boundary(text: &str, byte_idx: usize) -> usize {
+    if byte_idx == 0 {
+        return 0;
+    }
+    if byte_idx >= text.len() {
+        return text.len();
+    }
+    let mut last = 0_usize;
+    for (idx, _) in text.grapheme_indices(true) {
+        if idx > byte_idx {
+            break;
+        }
+        last = idx;
+    }
+    last
+}
+
+fn next_grapheme_boundary(text: &str, byte_idx: usize) -> usize {
+    if byte_idx == 0 {
+        return 0;
+    }
+    if byte_idx >= text.len() {
+        return text.len();
+    }
+    for (idx, _) in text.grapheme_indices(true) {
+        if idx >= byte_idx {
+            return idx;
+        }
+    }
+    text.len()
+}
+
+fn snap_diff_bounds_to_graphemes(
+    old: &str,
+    new: &str,
+    mut prefix: usize,
+    old_mid_end: usize,
+    new_mid_end: usize,
+) -> (usize, usize, usize) {
+    loop {
+        let old_prev = prev_grapheme_boundary(old, prefix);
+        let new_prev = prev_grapheme_boundary(new, prefix);
+        let next_prefix = old_prev.min(new_prev);
+        if next_prefix == prefix {
+            break;
+        }
+        prefix = next_prefix;
+    }
+
+    let mut suffix = old
+        .len()
+        .saturating_sub(old_mid_end)
+        .min(new.len().saturating_sub(new_mid_end));
+    loop {
+        let old_end = old.len().saturating_sub(suffix);
+        let new_end = new.len().saturating_sub(suffix);
+        let snapped_old_end = next_grapheme_boundary(old, old_end);
+        let snapped_new_end = next_grapheme_boundary(new, new_end);
+        let next_suffix = old
+            .len()
+            .saturating_sub(snapped_old_end)
+            .min(new.len().saturating_sub(snapped_new_end));
+        if next_suffix == suffix {
+            break;
+        }
+        suffix = next_suffix;
+    }
+
+    (
+        prefix,
+        old.len().saturating_sub(suffix),
+        new.len().saturating_sub(suffix),
+    )
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -931,6 +1007,8 @@ impl TextBuffer for Buffer<'_> {
         }
 
         let (prefix, old_mid_end, new_mid_end) = crate::context::utf8_diff_bounds(self.text, text);
+        let (prefix, old_mid_end, new_mid_end) =
+            snap_diff_bounds_to_graphemes(self.text, text, prefix, old_mid_end, new_mid_end);
         let inserted = &text[prefix..new_mid_end];
         let retained = (inserted.len() <= MAX_RETAINED_UNDO_BYTES).then_some(inserted);
         // Rollback may replay only operations that reached the draft. Admit both
@@ -1601,5 +1679,69 @@ mod tests {
                 .data(|d| d.get_temp::<Arc<Mutex<DraftHistory>>>(id.with("draft_history")))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn replace_with_snaps_undo_ops_to_grapheme_boundaries_for_undo_and_redo() -> std::io::Result<()>
+    {
+        let cases = [
+            ("e\u{0301}", "e\u{0302}", "e\u{0301}", "e\u{0302}"),
+            ("hi e\u{0301}!", "hi e\u{0302}!", "e\u{0301}", "e\u{0302}"),
+            ("a\u{0301}!", "b\u{0301}!", "a\u{0301}", "b\u{0301}"),
+            ("👨‍👩‍👧", "👨‍👩‍👦", "👨‍👩‍👧", "👨‍👩‍👦"),
+            ("hi 👨‍👩‍👧!", "hi 👨‍👩‍👦!", "👨‍👩‍👧", "👨‍👩‍👦"),
+        ];
+        for (idx, (before, after, expected_deleted, expected_inserted)) in
+            cases.into_iter().enumerate()
+        {
+            let ctx = egui::Context::default();
+            let id = egui::Id::unique(("grapheme-replace-with", idx));
+            ctx.memory_mut(|memory| memory.request_focus(id));
+
+            let mut text = before.to_owned();
+            {
+                let mut buffer = Buffer::new(&mut text, &ctx, id, 100);
+                buffer.replace_with(after);
+                assert!(!buffer.rejected);
+                assert_eq!(buffer.text.as_str(), after);
+
+                let history = Arc::clone(&buffer.history);
+                let mut guard = history
+                    .lock()
+                    .map_err(|_| std::io::Error::other("Draft undo state poisoned"))?;
+                buffer.commit_to_history(&mut guard, None, None);
+                guard.fingerprint =
+                    Some(TextFingerprint::from_text(buffer.text, buffer.char_count));
+                let last = guard
+                    .undo_stack
+                    .back()
+                    .ok_or_else(|| std::io::Error::other("Missing committed undo group"))?;
+                assert_eq!(
+                    last.ops,
+                    vec![
+                        EditOp::Delete {
+                            byte_idx: before
+                                .find(expected_deleted)
+                                .ok_or_else(|| std::io::Error::other("Missing deleted span"))?,
+                            text: expected_deleted.to_owned(),
+                        },
+                        EditOp::Insert {
+                            byte_idx: after
+                                .find(expected_inserted)
+                                .ok_or_else(|| std::io::Error::other("Missing inserted span"))?,
+                            text: expected_inserted.to_owned(),
+                        },
+                    ]
+                );
+            }
+
+            assert!(!edit_history(&ctx, id, &mut text, 100, egui::Modifiers::COMMAND).0);
+            assert_eq!(text, before);
+
+            let redo = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+            assert!(!edit_history(&ctx, id, &mut text, 100, redo).0);
+            assert_eq!(text, after);
+        }
+        Ok(())
     }
 }

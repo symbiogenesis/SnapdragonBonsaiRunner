@@ -1,8 +1,7 @@
 //! Cancellable, bounded Myers O(ND) diff over Unicode token spans on a background thread.
 
 use std::{
-    error::Error,
-    fmt, io,
+    io,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -10,6 +9,7 @@ use std::{
     },
     thread::{self, JoinHandle},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Hard byte ceiling per comparison input (`4 * INPUT_LIMIT` = 4 MiB of UTF-8 text).
 pub(super) const MAX_DIFF_INPUT_BYTES: usize = super::INPUT_LIMIT * 4;
@@ -146,30 +146,21 @@ impl UnicodeDiff {
 }
 
 /// Bounded failure modes returned by [`diff_unicode_spans`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(super) enum DiffError {
     /// Cooperative cancellation was requested via the shared `AtomicBool`.
+    #[error("Branch comparison was cancelled.")]
     Cancelled,
     /// Either input exceeded [`MAX_DIFF_INPUT_BYTES`].
+    #[error("Comparison input exceeds the 4 MiB draft diff limit.")]
     InputTooLarge,
     /// The Myers edit distance exceeded [`MAX_EDIT_DISTANCE`].
+    #[error("Texts differ too extensively for inline token comparison.")]
     EditLimitExceeded,
     /// Background worker failed to produce a lossless comparison.
+    #[error("Branch comparison stopped unexpectedly.")]
     WorkerFailed,
 }
-
-impl fmt::Display for DiffError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Cancelled => "Branch comparison was cancelled.",
-            Self::InputTooLarge => "Comparison input exceeds the 4 MiB draft diff limit.",
-            Self::EditLimitExceeded => "Texts differ too extensively for inline token comparison.",
-            Self::WorkerFailed => "Branch comparison stopped unexpectedly.",
-        })
-    }
-}
-
-impl Error for DiffError {}
 
 /// Immutable origin identity for a snapshot participating in branch/draft diffing.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -358,34 +349,6 @@ const fn is_line_break(ch: char) -> bool {
     matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')
 }
 
-const fn is_combining_or_joiner(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{0300}'..='\u{036F}'
-            | '\u{0483}'..='\u{0489}'
-            | '\u{0591}'..='\u{05BD}'
-            | '\u{05BF}'
-            | '\u{05C1}'..='\u{05C2}'
-            | '\u{05C4}'..='\u{05C5}'
-            | '\u{05C7}'
-            | '\u{0610}'..='\u{061A}'
-            | '\u{064B}'..='\u{065F}'
-            | '\u{0670}'
-            | '\u{06D6}'..='\u{06DC}'
-            | '\u{06DF}'..='\u{06E4}'
-            | '\u{06E7}'..='\u{06E8}'
-            | '\u{06EA}'..='\u{06ED}'
-            | '\u{1AB0}'..='\u{1AFF}'
-            | '\u{1DC0}'..='\u{1DFF}'
-            | '\u{200C}'..='\u{200D}'
-            | '\u{20D0}'..='\u{20FF}'
-            | '\u{3099}'..='\u{309C}'
-            | '\u{FE00}'..='\u{FE0F}'
-            | '\u{FE20}'..='\u{FE2F}'
-            | '\u{1F3FB}'..='\u{1F3FF}'
-    )
-}
-
 const fn is_cjk_or_kana(ch: char) -> bool {
     matches!(
         ch,
@@ -399,90 +362,73 @@ const fn is_cjk_or_kana(ch: char) -> bool {
     )
 }
 
-/// Splits `text` into contiguous `char_indices`-aligned Unicode word, horizontal
-/// whitespace, newline (keeping `\r\n` atomic), and symbol/CJK tokens.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum GraphemeKind {
+    LineBreak,
+    HorizontalWhitespace,
+    Word,
+    Atomic,
+}
+
+fn classify_grapheme(grapheme: &str) -> GraphemeKind {
+    let Some(first) = grapheme.chars().next() else {
+        return GraphemeKind::Atomic;
+    };
+    if is_line_break(first) {
+        GraphemeKind::LineBreak
+    } else if first.is_whitespace() {
+        GraphemeKind::HorizontalWhitespace
+    } else if (first.is_alphanumeric() || first == '_') && !is_cjk_or_kana(first) {
+        GraphemeKind::Word
+    } else {
+        GraphemeKind::Atomic
+    }
+}
+
+/// Splits `text` into contiguous UAX #29 grapheme-aligned Unicode word, horizontal
+/// whitespace, newline (keeping `\r\n` atomic), and symbol/CJK/emoji tokens.
 fn tokenize_unicode_spans<'a>(
     text: &'a str,
     cancel: &AtomicBool,
 ) -> Result<Vec<&'a str>, DiffError> {
     let mut tokens = Vec::new();
-    let mut pos = 0_usize;
-    let bytes_len = text.len();
+    let mut active_run: Option<(GraphemeKind, usize, usize)> = None;
 
-    while pos < bytes_len {
-        if tokens.len().is_multiple_of(CANCEL_TOKEN_INTERVAL) {
+    for (idx, (start, grapheme)) in text.grapheme_indices(true).enumerate() {
+        if idx.is_multiple_of(CANCEL_TOKEN_INTERVAL) {
             check_cancel(cancel)?;
         }
-        let rest = &text[pos..];
-        if rest.starts_with("\r\n") {
-            tokens.push(&text[pos..pos + 2]);
-            pos += 2;
-            continue;
-        }
-        let mut chars = rest.char_indices();
-        let Some((_, first)) = chars.next() else {
-            break;
-        };
-        let remaining = chars.enumerate().map(|(index, entry)| {
-            if (index + 1).is_multiple_of(CANCEL_TOKEN_INTERVAL) {
-                check_cancel(cancel)?;
+        let end = start + grapheme.len();
+        let kind = classify_grapheme(grapheme);
+        match (active_run, kind) {
+            (
+                Some((run_kind, run_start, _)),
+                GraphemeKind::HorizontalWhitespace | GraphemeKind::Word,
+            ) if run_kind == kind => {
+                active_run = Some((run_kind, run_start, end));
             }
-            Ok(entry)
-        });
-        let mut end = pos + first.len_utf8();
-
-        if is_line_break(first) {
-            tokens.push(&text[pos..end]);
-            pos = end;
-            continue;
-        }
-
-        if first.is_whitespace() {
-            for entry in remaining {
-                let (rel_idx, ch) = entry?;
-                if !ch.is_whitespace() || is_line_break(ch) {
-                    break;
-                }
-                end = pos + rel_idx + ch.len_utf8();
+            (
+                Some((_, run_start, run_end)),
+                GraphemeKind::HorizontalWhitespace | GraphemeKind::Word,
+            ) => {
+                tokens.push(&text[run_start..run_end]);
+                active_run = Some((kind, start, end));
             }
-            tokens.push(&text[pos..end]);
-            pos = end;
-            continue;
-        }
-
-        if (first.is_alphanumeric() || first == '_') && !is_cjk_or_kana(first) {
-            for entry in remaining {
-                let (rel_idx, ch) = entry?;
-                if !((ch.is_alphanumeric() || ch == '_' || is_combining_or_joiner(ch))
-                    && !is_cjk_or_kana(ch))
-                {
-                    break;
-                }
-                end = pos + rel_idx + ch.len_utf8();
+            (None, GraphemeKind::HorizontalWhitespace | GraphemeKind::Word) => {
+                active_run = Some((kind, start, end));
             }
-            tokens.push(&text[pos..end]);
-            pos = end;
-            continue;
-        }
-
-        // Single symbol, punctuation, CJK/Kana, or emoji (keeping ZWJ/combining clusters intact).
-        let mut expect_zwj_next = false;
-        for entry in remaining {
-            let (rel_idx, ch) = entry?;
-            if expect_zwj_next {
-                expect_zwj_next = false;
-                end = pos + rel_idx + ch.len_utf8();
-                continue;
+            (Some((_, run_start, run_end)), GraphemeKind::LineBreak | GraphemeKind::Atomic) => {
+                tokens.push(&text[run_start..run_end]);
+                active_run = None;
+                tokens.push(grapheme);
             }
-            if is_combining_or_joiner(ch) {
-                end = pos + rel_idx + ch.len_utf8();
-                expect_zwj_next = ch == '\u{200D}';
-            } else {
-                break;
+            (None, GraphemeKind::LineBreak | GraphemeKind::Atomic) => {
+                tokens.push(grapheme);
             }
         }
-        tokens.push(&text[pos..end]);
-        pos = end;
+    }
+    if let Some((_, run_start, run_end)) = active_run {
+        tokens.push(&text[run_start..run_end]);
     }
 
     Ok(tokens)
@@ -888,7 +834,8 @@ mod tests {
 
     #[test]
     fn tokenizer_never_splits_crlf_utf8_emoji_zwj_or_combining_marks() -> Result<(), DiffError> {
-        let sample = "Hello\r\n日本語テスト\r\nمرحبا بِكُمْ\r\ne\u{0301} 👨‍👩‍👧‍👦 🌱!";
+        let sample =
+            "Hello\r\n日本語テスト\r\nمرحبا بِكُمْ\r\ne\u{0301} 👨‍👩‍👧‍👦 🌱 🇺🇸 1️⃣ नमस्ते क\u{094D}ष\u{093F}!";
         let cancel = AtomicBool::new(false);
         let tokens = tokenize_unicode_spans(sample, &cancel)?;
         assert_eq!(tokens.concat(), sample);
@@ -898,11 +845,45 @@ mod tests {
         assert!(tokens.contains(&"👨‍👩‍👧‍👦"));
         assert!(tokens.contains(&"e\u{0301}"));
         assert!(tokens.contains(&"بِكُمْ"));
+        assert!(tokens.contains(&"🇺🇸"));
+        assert!(!tokens.contains(&"🇺"));
+        assert!(!tokens.contains(&"🇸"));
+        assert!(tokens.contains(&"1️⃣"));
+        assert!(!tokens.contains(&"1"));
+        assert!(tokens.contains(&"नमस्ते"));
+        assert!(tokens.contains(&"क\u{094D}ष\u{093F}"));
         let precancel = AtomicBool::new(true);
         assert_eq!(
             tokenize_unicode_spans(sample, &precancel),
             Err(DiffError::Cancelled)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn diff_keeps_flags_keycaps_and_indic_clusters_intact() -> Result<(), DiffError> {
+        let cases = [
+            ("🇺🇸 1️⃣", "🇨🇦 2️⃣"),
+            ("क\u{094D}ष\u{093F} नमस्ते", "क\u{094D}ष\u{0940} नमस्ते"),
+            ("👩🏽‍🔬 🇺🇸", "👩🏽‍🚀 🇯🇵"),
+        ];
+        let cancel = AtomicBool::new(false);
+        for (left, right) in cases {
+            let diff = diff_unicode_spans(left, right, &cancel)?;
+            assert_eq!(diff.reconstruct_left(), left);
+            assert_eq!(diff.reconstruct_right(), right);
+            for span in &diff.spans {
+                assert!(
+                    left.contains(&span.text) || right.contains(&span.text),
+                    "unexpected span {:?}",
+                    span.text
+                );
+                assert_ne!(span.text, "🇺");
+                assert_ne!(span.text, "🇸");
+                assert_ne!(span.text, "1");
+                assert_ne!(span.text, "\u{094D}ष\u{093F}");
+            }
+        }
         Ok(())
     }
 

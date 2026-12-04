@@ -3,8 +3,6 @@
 use super::{AtomicU64, Command, Envelope, MAX_TEXT, Ordering};
 use std::{
     collections::VecDeque,
-    error::Error,
-    fmt,
     sync::{Arc, Condvar, Mutex, mpsc},
     time::Duration,
 };
@@ -17,27 +15,18 @@ const COALESCE_BYTES: usize = 16 * 1024;
 pub(super) const OVERFLOW_MESSAGE: &str = "Read aloud stopped because its queued text or speech input exceeded the local limit. Text chat remains available.";
 
 /// Typed rejection reasons when submitting a command to the speech worker queue.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum SendError {
     /// The speech worker channel has disconnected or been closed.
+    #[error("speech command channel disconnected")]
     Disconnected,
     /// The command payload exceeded the queue's maximum byte limit.
+    #[error("speech command payload exceeded the queue limit")]
     PayloadTooLarge,
     /// The bounded command queue is temporarily full.
+    #[error("speech command queue is full")]
     QueueFull,
 }
-
-impl fmt::Display for SendError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Disconnected => "speech command channel disconnected",
-            Self::PayloadTooLarge => "speech command payload exceeded the queue limit",
-            Self::QueueFull => "speech command queue is full",
-        })
-    }
-}
-
-impl Error for SendError {}
 
 #[derive(Default)]
 enum StreamState {

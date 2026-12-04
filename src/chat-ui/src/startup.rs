@@ -27,24 +27,9 @@ const MAX_OUTPUT: u64 = 1024 * 1024;
 const OUTPUT_EXCEEDED: &str = "Native startup output exceeded its bound.";
 pub(crate) const CLEANUP_UNCONFIRMED: &str = "Setup process cleanup could not be confirmed.";
 
-#[derive(Debug)]
-struct UnconfirmedCleanup(io::Error);
-
-impl std::fmt::Display for UnconfirmedCleanup {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "{CLEANUP_UNCONFIRMED} Close Bonsai before trying again. {}",
-            self.0
-        )
-    }
-}
-
-impl std::error::Error for UnconfirmedCleanup {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.0)
-    }
-}
+#[derive(Debug, thiserror::Error)]
+#[error("{CLEANUP_UNCONFIRMED} Close Bonsai before trying again. {0}")]
+struct UnconfirmedCleanup(#[source] io::Error);
 
 fn unconfirmed_cleanup(error: io::Error) -> io::Error {
     io::Error::other(UnconfirmedCleanup(error))
