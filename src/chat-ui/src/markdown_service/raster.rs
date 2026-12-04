@@ -1,15 +1,10 @@
 //! Trusted validation for untrusted offline `BMG1` SVG rasterization packets.
 #![forbid(unsafe_code)]
 
-const RASTER_MAGIC: &[u8; 4] = b"BMG1";
-const RASTER_HEADER_BYTES: usize = 13;
-
-/// Maximum rasterized edge length accepted from the offline worker.
-pub(crate) const MAX_RASTER_DIMENSION: u32 = 2_560;
-/// Maximum total rasterized pixel count (`2048 x 2048`).
-pub(crate) const MAX_RASTER_PIXELS: usize = 4_194_304;
-/// Maximum bounded `BSMR0001` payload length for a `BMG1` bitmap packet.
-pub(super) const MAX_RASTER_OUTPUT_BYTES: usize = RASTER_HEADER_BYTES + MAX_RASTER_PIXELS * 4;
+use bonsai_markdown_wire::{
+    BITMAP_HEADER_BYTES as RASTER_HEADER_BYTES, BITMAP_MAGIC as RASTER_MAGIC, MAX_RASTER_DIMENSION,
+    MAX_RASTER_PIXELS,
+};
 
 /// Validated premultiplied RGBA8 bitmap decoded from an untrusted `BMG1` packet.
 pub(crate) struct DecodedRaster<'a> {

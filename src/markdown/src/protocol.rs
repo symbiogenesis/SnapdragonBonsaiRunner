@@ -1,16 +1,9 @@
 //! Fixed binary framing for the persistent offline parser and SVG rasterizer worker.
+use bonsai_markdown_wire::{
+    FrameKind, Header, MAX_MARKDOWN_BYTES, MAX_MARKDOWN_RESPONSE_BYTES, MAX_RASTER_REQUEST_BYTES,
+    MAX_RASTER_RESPONSE_BYTES, RASTER_REQUEST_PREFIX_BYTES, SCRATCH_LIMIT_BYTES, Writer,
+};
 use std::io::{self, Read, Write};
-
-const MARKDOWN_MAGIC: &[u8; 8] = b"BSMD0001";
-const RASTER_MAGIC: &[u8; 8] = b"BSMG0001";
-const RESPONSE_MAGIC: &[u8; 8] = b"BSMR0001";
-const HEADER_BYTES: usize = 20;
-const SCRATCH_LIMIT_BYTES: usize = 64 * 1024;
-const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
-const MAX_RASTER_REQUEST_BYTES: usize = 8 + super::svg::MAX_SVG_BYTES;
-// Four bytes per pixel (premultiplied RGBA8) plus the 13-byte BMG1 header.
-const MAX_RASTER_OUTPUT_BYTES: usize =
-    super::svg::RASTER_HEADER_BYTES + super::svg::MAX_RASTER_PIXELS * 4;
 
 enum RequestKind<'a> {
     Markdown(&'a str),
@@ -21,76 +14,30 @@ enum RequestKind<'a> {
     },
 }
 
-fn write_frame(
-    output: &mut (impl Write + ?Sized),
-    ticket: u64,
-    bytes: &[u8],
-    scratch: &mut Vec<u8>,
-) -> io::Result<()> {
-    let length = u32::try_from(bytes.len()).map_err(io::Error::other)?;
-    if bytes.len() > SCRATCH_LIMIT_BYTES {
-        if scratch.capacity() > HEADER_BYTES + SCRATCH_LIMIT_BYTES {
-            scratch.shrink_to(HEADER_BYTES + SCRATCH_LIMIT_BYTES);
-        }
-        let mut header = [0_u8; HEADER_BYTES];
-        header[..8].copy_from_slice(RESPONSE_MAGIC);
-        header[8..16].copy_from_slice(&ticket.to_le_bytes());
-        header[16..20].copy_from_slice(&length.to_le_bytes());
-        output.write_all(&header)?;
-        output.write_all(bytes)?;
-        return output.flush();
-    }
-    scratch.clear();
-    scratch.reserve(HEADER_BYTES + bytes.len());
-    scratch.extend_from_slice(RESPONSE_MAGIC);
-    scratch.extend_from_slice(&ticket.to_le_bytes());
-    scratch.extend_from_slice(&length.to_le_bytes());
-    scratch.extend_from_slice(bytes);
-    output.write_all(scratch)?;
-    output.flush()
-}
-
 fn read_frame<'a>(
     input: &mut (impl Read + ?Sized),
     scratch: &'a mut Vec<u8>,
 ) -> io::Result<(u64, RequestKind<'a>)> {
-    let mut header = [0; HEADER_BYTES];
-    input.read_exact(&mut header)?;
-    let Some((magic, rest)) = header.split_first_chunk::<8>() else {
-        return Err(io::Error::other("Invalid Markdown frame identity"));
+    let header = Header::read(input)?;
+    let limit = match header.kind {
+        FrameKind::Markdown => MAX_MARKDOWN_BYTES,
+        FrameKind::Raster => MAX_RASTER_REQUEST_BYTES,
+        FrameKind::Response => return Err(io::Error::other("Invalid Markdown frame identity")),
     };
-    let is_markdown = magic[..] == MARKDOWN_MAGIC[..];
-    let is_raster = !is_markdown && magic[..] == RASTER_MAGIC[..];
-    if !is_markdown && !is_raster {
-        return Err(io::Error::other("Invalid Markdown frame identity"));
-    }
-    let Some((identity, rest)) = rest.split_first_chunk::<8>() else {
-        return Err(io::Error::other("Invalid Markdown frame identity"));
-    };
-    let ticket = u64::from_le_bytes(*identity);
-    if ticket == 0 {
+    if header.ticket == 0 {
         return Err(io::Error::other("Invalid Markdown request identity"));
     }
-    let Some((length, &[])) = rest.split_first_chunk::<4>() else {
-        return Err(io::Error::other("Invalid Markdown frame length"));
-    };
-    let length = usize::try_from(u32::from_le_bytes(*length)).map_err(io::Error::other)?;
-    let limit = if is_markdown {
-        super::MAX_MARKDOWN_BYTES
-    } else {
-        MAX_RASTER_REQUEST_BYTES
-    };
-    if length > limit || (is_raster && length < 8) {
+    if header.kind == FrameKind::Raster && header.payload_bytes < RASTER_REQUEST_PREFIX_BYTES {
         return Err(io::Error::other("Oversized Markdown frame"));
     }
-    scratch.clear();
-    scratch.resize(length, 0);
-    input.read_exact(scratch)?;
-    if is_markdown {
+    header.read_payload(input, limit, scratch)?;
+    if header.kind == FrameKind::Markdown {
         let source = std::str::from_utf8(scratch).map_err(io::Error::other)?;
-        Ok((ticket, RequestKind::Markdown(source)))
+        Ok((header.ticket, RequestKind::Markdown(source)))
     } else {
-        let Some((dimensions, svg_bytes)) = scratch.split_first_chunk::<8>() else {
+        let Some((dimensions, svg_bytes)) =
+            scratch.split_first_chunk::<RASTER_REQUEST_PREFIX_BYTES>()
+        else {
             return Err(io::Error::other("Invalid SVG raster frame"));
         };
         let Some((width_bytes, rest)) = dimensions.split_first_chunk::<4>() else {
@@ -103,7 +50,7 @@ fn read_frame<'a>(
         let max_height = u32::from_le_bytes(*height_bytes);
         let svg = std::str::from_utf8(svg_bytes).map_err(io::Error::other)?;
         Ok((
-            ticket,
+            header.ticket,
             RequestKind::Rasterize {
                 max_width,
                 max_height,
@@ -127,17 +74,17 @@ pub fn serve(
     output: &mut (impl Write + ?Sized),
 ) -> io::Result<()> {
     let mut read_scratch = Vec::new();
-    let mut write_scratch = Vec::with_capacity(HEADER_BYTES);
-    write_frame(output, 0, &[], &mut write_scratch)?;
+    let mut writer = Writer::default();
+    writer.frame(output, FrameKind::Response, 0, &[])?;
     loop {
         let (ticket, request) = read_frame(input, &mut read_scratch)?;
         match request {
             RequestKind::Markdown(source) => {
                 let rendered = super::parse(source);
-                if rendered.len() > MAX_OUTPUT_BYTES {
+                if rendered.len() > MAX_MARKDOWN_RESPONSE_BYTES {
                     return Err(io::Error::other("Oversized Markdown result"));
                 }
-                write_frame(output, ticket, &rendered, &mut write_scratch)?;
+                writer.frame(output, FrameKind::Response, ticket, &rendered)?;
             }
             RequestKind::Rasterize {
                 max_width,
@@ -145,10 +92,10 @@ pub fn serve(
                 svg,
             } => {
                 let raster = super::svg::rasterize(svg, max_width, max_height);
-                if raster.len() > MAX_RASTER_OUTPUT_BYTES {
+                if raster.len() > MAX_RASTER_RESPONSE_BYTES {
                     return Err(io::Error::other("Oversized SVG raster result"));
                 }
-                write_frame(output, ticket, &raster, &mut write_scratch)?;
+                writer.frame(output, FrameKind::Response, ticket, &raster)?;
             }
         }
         read_scratch.clear();

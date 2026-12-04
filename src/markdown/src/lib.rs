@@ -1,6 +1,7 @@
 //! Bounded inert Markdown packets and offline SVG rasterization without UI or OS APIs.
 #![forbid(unsafe_code)]
 
+use bonsai_markdown_wire::MAX_MARKDOWN_BYTES;
 use std::ops::Range;
 
 mod markdown;
@@ -14,7 +15,6 @@ mod tests;
 pub use protocol::serve;
 pub use svg::{MAX_RASTER_DIMENSION, MAX_RASTER_PIXELS, MAX_SVG_BYTES, MAX_SVG_IMAGES, rasterize};
 
-const MAX_MARKDOWN_BYTES: usize = 256 * 1024;
 const MAX_STYLE_SPANS: usize = 16_384;
 const MAX_RENDERED_BYTES: usize = 4 * MAX_MARKDOWN_BYTES;
 

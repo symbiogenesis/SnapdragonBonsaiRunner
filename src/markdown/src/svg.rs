@@ -5,24 +5,18 @@ mod policy;
 #[cfg(test)]
 pub(crate) use policy::{ALLOWED_ATTRIBUTES, ALLOWED_ELEMENTS};
 
+pub(crate) use bonsai_markdown_wire::{
+    BITMAP_HEADER_BYTES as RASTER_HEADER_BYTES, BITMAP_MAGIC as RASTER_MAGIC,
+};
+pub use bonsai_markdown_wire::{MAX_RASTER_DIMENSION, MAX_RASTER_PIXELS, MAX_SVG_BYTES};
 use std::{
     collections::VecDeque,
     hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, LazyLock, Mutex},
 };
 
-/// Maximum UTF-8 byte length accepted for a single inline SVG document.
-pub const MAX_SVG_BYTES: usize = 256 * 1024;
 /// Maximum number of inline SVG images extracted per assistant message.
 pub const MAX_SVG_IMAGES: usize = 8;
-/// Maximum rasterized pixel width or height supported per request.
-pub const MAX_RASTER_DIMENSION: u32 = 2560;
-/// Maximum total pixels (16 MiB premultiplied RGBA8) per rasterization.
-pub const MAX_RASTER_PIXELS: usize = 4_194_304;
-/// Response magic identifying a bounded raster packet (`[magic][ok:u8][w:u32][h:u32][rgba...]`).
-pub(crate) const RASTER_MAGIC: &[u8; 4] = b"BMG1";
-/// Byte length of the raster header (`BMG1` + `ok:u8` + `width:u32` + `height:u32`).
-pub(crate) const RASTER_HEADER_BYTES: usize = 13;
 const MIN_INTRINSIC_DIM: f32 = 1.0e-3;
 const MAX_INTRINSIC_DIM: f32 = 1.0e7;
 const PARSE_TREE_CACHE_CAPACITY: usize = MAX_SVG_IMAGES;

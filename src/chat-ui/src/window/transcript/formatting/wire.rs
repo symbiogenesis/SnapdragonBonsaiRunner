@@ -2,11 +2,12 @@
 //! Every field is checked again in the trusted process before egui sees it.
 use super::{MAX_MARKDOWN_BYTES, MAX_RENDERED_BYTES, MAX_STYLE_SPANS, Mapping, SourceMap};
 use crate::window::image_cache::PrehashedSvg;
+use bonsai_markdown_wire::{
+    MARKDOWN_SEGMENTED_MAGIC as MAGIC_SEGMENTED, MARKDOWN_TEXT_MAGIC as MAGIC,
+    MAX_MARKDOWN_RESPONSE_BYTES as MAX_FRAME_BYTES,
+};
 use std::{ops::Range, sync::Arc};
 
-const MAGIC: &[u8; 4] = b"BMD1";
-const MAGIC_SEGMENTED: &[u8; 4] = b"BMD2";
-const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SVG_IMAGES: usize = 8;
 const MAX_SEGMENTS: usize = 2 * MAX_SVG_IMAGES + 1;
 const SECTION_BYTES: usize = 10;

@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 use super::{egui, search};
 use crate::window::image_cache::PrehashedSvg;
+use bonsai_markdown_wire::MAX_MARKDOWN_BYTES;
 use std::{ops::Range, sync::Arc};
 
 mod pending;
@@ -11,7 +12,6 @@ pub(super) use pending::Pending;
 #[cfg(test)]
 mod tests;
 
-const MAX_MARKDOWN_BYTES: usize = 256 * 1024;
 const MAX_STYLE_SPANS: usize = 16_384;
 const MAX_RENDERED_BYTES: usize = 4 * MAX_MARKDOWN_BYTES;
 

@@ -143,6 +143,7 @@ mod tests {
             "src/speech-asr/model.lock.json",
             "tools/native-reference/reference_numerics.rs",
             "src/markdown/src/lib.rs",
+            "src/markdown-wire/src/lib.rs",
             "src/windows-process/src/lib.rs",
         ]
         .into_iter()
@@ -167,6 +168,12 @@ mod tests {
                 sources.contains(&"config/prism-inference.lock.json"),
                 "{lane:?}"
             );
+            if lane.contains(&"bonsai-chat") || lane.contains(&"bonsai-markdown") {
+                assert!(
+                    sources.contains(&"src/markdown-wire/src/lib.rs"),
+                    "{lane:?}"
+                );
+            }
             if lane == ["bonsai-tools"] {
                 for path in [
                     "tools/native-reference/reference_numerics.rs",

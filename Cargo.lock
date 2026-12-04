@@ -557,6 +557,7 @@ dependencies = [
  "bonsai-audio",
  "bonsai-cpu-policy",
  "bonsai-markdown",
+ "bonsai-markdown-wire",
  "bonsai-windows-credentials",
  "bonsai-windows-process",
  "eframe",
@@ -616,10 +617,15 @@ dependencies = [
 name = "bonsai-markdown"
 version = "0.3.37"
 dependencies = [
+ "bonsai-markdown-wire",
  "epaint_default_fonts",
  "markdown-syntax",
  "resvg",
 ]
+
+[[package]]
+name = "bonsai-markdown-wire"
+version = "0.3.37"
 
 [[package]]
 name = "bonsai-native-hash"

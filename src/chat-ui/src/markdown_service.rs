@@ -10,6 +10,7 @@
 
 use crate::isolated_worker::WorkerSlot;
 use crate::window::transcript::formatting::wire;
+use bonsai_markdown_wire::{MAX_MARKDOWN_BYTES, MAX_SVG_BYTES};
 use bonsai_windows_process::OwnedProcess;
 use eframe::egui;
 use std::{
@@ -28,11 +29,9 @@ mod ownership;
 mod protocol;
 mod raster;
 
-pub(crate) use raster::{DecodedRaster, MAX_RASTER_DIMENSION, decode_raster};
+pub(crate) use bonsai_markdown_wire::MAX_RASTER_DIMENSION;
+pub(crate) use raster::{DecodedRaster, decode_raster};
 
-const MAX_SOURCE_BYTES: usize = 256 * 1024;
-const MAX_SVG_BYTES: usize = 256 * 1024;
-const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REQUESTS: usize = 32;
 const POLL: Duration = Duration::from_millis(25);
 const STARTUP_LIMIT: Duration = Duration::from_secs(10);
@@ -391,7 +390,7 @@ impl Service {
     /// Admits a bounded Markdown parse request without blocking the event loop.
     #[cfg(test)]
     pub(crate) fn request(&self, source: Arc<str>) -> Admission {
-        if source.len() > MAX_SOURCE_BYTES {
+        if source.len() > MAX_MARKDOWN_BYTES {
             return Admission::InvalidInput;
         }
         self.admit(RequestKind::Markdown {
@@ -403,7 +402,7 @@ impl Service {
     /// Admits a bounded Markdown parse request whose strict parent-side decoding
     /// runs on the supervisor worker thread before notifying the UI.
     pub(crate) fn request_decoded(&self, source: Arc<str>) -> Admission {
-        if source.len() > MAX_SOURCE_BYTES {
+        if source.len() > MAX_MARKDOWN_BYTES {
             return Admission::InvalidInput;
         }
         self.admit(RequestKind::Markdown {
@@ -831,7 +830,7 @@ mod tests {
             worker: Mutex::new(None),
         };
         assert_eq!(
-            service.request(Arc::from("x".repeat(MAX_SOURCE_BYTES + 1))),
+            service.request(Arc::from("x".repeat(MAX_MARKDOWN_BYTES + 1))),
             Admission::InvalidInput
         );
         assert!(!service.unavailable());

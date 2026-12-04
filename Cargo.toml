@@ -4,6 +4,7 @@ members = [
     "src/broker",
     "src/chat-ui",
     "src/markdown",
+    "src/markdown-wire",
     "src/speech-asr",
     "src/speech-tts",
     "src/speech-service",
@@ -36,6 +37,7 @@ bonsai-ternary = { git = "https://github.com/symbiogenesis/prism-inference", rev
 bonsai-audio = { path = "src/audio" }
 bonsai-cpu-policy = { path = "src/cpu-policy" }
 bonsai-markdown = { path = "src/markdown" }
+bonsai-markdown-wire = { path = "src/markdown-wire" }
 bonsai-speech-service = { path = "src/speech-service" }
 bonsai-windows-credentials = { version = "=0.1.14", path = "src/windows-credentials" }
 bonsai-windows-process = { version = "=0.1.12", path = "src/windows-process" }

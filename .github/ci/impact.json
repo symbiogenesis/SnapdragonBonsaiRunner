@@ -96,6 +96,7 @@
       "packages": [
         "bonsai-broker",
         "bonsai-markdown",
+        "bonsai-markdown-wire",
         "bonsai-speech-service"
       ]
     },
@@ -133,6 +134,7 @@
       "exclude_packages": [
         "bonsai-broker",
         "bonsai-markdown",
+        "bonsai-markdown-wire",
         "bonsai-chat",
         "bonsai-speech-asr",
         "bonsai-speech-tts",

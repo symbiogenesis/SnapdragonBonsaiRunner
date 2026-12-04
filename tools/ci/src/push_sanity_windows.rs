@@ -1980,12 +1980,13 @@ impl PushCheckSession {
     }
 }
 
-const PORTABLE_LINUX_CRATES: [&str; 6] = [
+const PORTABLE_LINUX_CRATES: [&str; 7] = [
     "bonsai-artifacts",
     "bonsai-audio",
     "bonsai-cpu-policy",
     "bonsai-broker",
     "bonsai-markdown",
+    "bonsai-markdown-wire",
     "bonsai-speech-service",
 ];
 

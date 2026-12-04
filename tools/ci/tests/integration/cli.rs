@@ -28,7 +28,12 @@ fn rust_lane_policy_preserves_complete_and_affected_selection() -> Result<(), Bo
     let cases: [(&str, &[&str]); 6] = [
         (
             "core",
-            &["bonsai-broker", "bonsai-markdown", "bonsai-speech-service"],
+            &[
+                "bonsai-broker",
+                "bonsai-markdown",
+                "bonsai-markdown-wire",
+                "bonsai-speech-service",
+            ],
         ),
         ("ui", &["bonsai-chat"]),
         ("asr", &["bonsai-speech-asr"]),

@@ -3,13 +3,14 @@ use super::{
     DocumentLayout, ImageBlock, Layout, MAX_MARKDOWN_BYTES, MAX_RENDERED_BYTES, MAX_STYLE_SPANS,
     Segment, svg,
 };
+use bonsai_markdown_wire::{
+    MARKDOWN_SEGMENTED_MAGIC as MAGIC_SEGMENTED, MARKDOWN_TEXT_MAGIC as MAGIC,
+    MAX_MARKDOWN_RESPONSE_BYTES as MAX_FRAME_BYTES,
+};
 use std::ops::Range;
 
-const MAGIC: &[u8; 4] = b"BMD1";
-const MAGIC_SEGMENTED: &[u8; 4] = b"BMD2";
 const SEGMENT_TEXT: u8 = 0;
 const SEGMENT_IMAGE: u8 = 1;
-const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SEGMENTS: usize = 2 * svg::MAX_SVG_IMAGES + 1;
 const SECTION_BYTES: usize = 10;
 const MAPPING_BYTES: usize = 17;
