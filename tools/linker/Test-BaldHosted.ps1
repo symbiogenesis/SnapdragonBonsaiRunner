@@ -48,10 +48,6 @@ $lockHash = '1de9a71885a838bc2bd5e3731ecc2c4b6ef372963d52a2e40615a6848bb2f79d'
 $scratch = Join-Path ([System.IO.Path]::GetTempPath()) "Bald-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 $upstream = Join-Path $scratch 'upstream'
 $registry = Join-Path $scratch 'registry-home'
-$env:GIT_CONFIG_NOSYSTEM = '1'
-$env:GIT_CONFIG_GLOBAL = 'NUL'
-$env:GIT_ATTR_NOSYSTEM = '1'
-$env:GIT_NO_REPLACE_OBJECTS = '1'
 
 $receipt = [ordered]@{
     schemaVersion = 1
@@ -103,12 +99,33 @@ try {
 
     $receipt.status = 'stage-source-and-crates'
     $null = New-Item -ItemType Directory -Path $scratch
-    Invoke-Checked $git @('init', '--quiet', $upstream)
-    Invoke-Checked $git @('-C', $upstream, 'fetch', '--no-tags', '--depth=1', 'https://github.com/kevinheavey/bald.git', $commit)
-    if ((Invoke-Checked $git @('-C', $upstream, 'rev-parse', 'FETCH_HEAD^{tree}')).Trim() -cne $tree) {
-        throw 'Bald Git tree differs from the reviewed pin.'
+    $isolatedGit = @{
+        GIT_CONFIG_NOSYSTEM = '1'
+        GIT_CONFIG_GLOBAL = 'NUL'
+        GIT_ATTR_NOSYSTEM = '1'
+        GIT_NO_REPLACE_OBJECTS = '1'
     }
-    Invoke-Checked $git @('-C', $upstream, '-c', 'core.autocrlf=false', 'checkout', '--detach', $commit)
+    $savedGit = @{}
+    try {
+        foreach ($name in $isolatedGit.Keys) {
+            $savedGit[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            [Environment]::SetEnvironmentVariable($name, $isolatedGit[$name], 'Process')
+        }
+        Invoke-Checked $git @('init', '--quiet', '--template=', $upstream)
+        Invoke-Checked $git @('-C', $upstream, 'fetch', '--no-tags', '--depth=1', 'https://github.com/kevinheavey/bald.git', $commit)
+        if ((Invoke-Checked $git @('-C', $upstream, 'rev-parse', 'FETCH_HEAD^{tree}')).Trim() -cne $tree) {
+            throw 'Bald Git tree differs from the reviewed pin.'
+        }
+        Invoke-Checked $git @('-C', $upstream, '-c', 'core.autocrlf=false', 'checkout', '--detach', $commit)
+    } finally {
+        foreach ($name in $savedGit.Keys) {
+            if ($null -eq $savedGit[$name]) {
+                [Environment]::SetEnvironmentVariable($name, [NullString]::Value, 'Process')
+            } else {
+                [Environment]::SetEnvironmentVariable($name, $savedGit[$name], 'Process')
+            }
+        }
+    }
     if ((Get-Sha256 (Join-Path $upstream 'Cargo.lock')) -cne $lockHash) {
         throw 'Bald Cargo.lock differs from the reviewed hash.'
     }
