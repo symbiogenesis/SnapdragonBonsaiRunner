@@ -1,16 +1,16 @@
 {
-  "schemaVersion": 1,
   "nativeSource": {
-    "commit": "73bfe6cc485554822f80c473a3c0c4f25e80f41b",
-    "url": "https://github.com/PrismML-Eng/llama.cpp/archive/73bfe6cc485554822f80c473a3c0c4f25e80f41b.zip",
     "bytes": 39423279,
+    "commit": "73bfe6cc485554822f80c473a3c0c4f25e80f41b",
+    "headerSha256": "50d9375b080df279b9a5d93df9e489f18785b0b9fa98a51045a7c637433e0d9c",
     "sha256": "5ee8738706229e84e85db7051d7a40797c91e22a7ffa8f4bfb8fea4bf2cb0293",
-    "headerSha256": "50d9375b080df279b9a5d93df9e489f18785b0b9fa98a51045a7c637433e0d9c"
+    "url": "https://github.com/PrismML-Eng/llama.cpp/archive/73bfe6cc485554822f80c473a3c0c4f25e80f41b.zip"
   },
   "rustSource": {
-    "commit": "1a294b88969dc120e4a5402588a4319140e12198",
-    "url": "https://github.com/symbiogenesis/prism-inference/archive/1a294b88969dc120e4a5402588a4319140e12198.zip",
-    "bytes": 6815063,
-    "sha256": "e2be9e1f5f2a0f80b96d244345106cd15e46b10f5429032f5ff45504cf9639a1"
-  }
+    "bytes": 6861781,
+    "commit": "de1940a4aa953d426232f9d59d4409bcf24df702",
+    "sha256": "c2ff9086fb6032dd06d539de19c111e5ed39b6a087732b2f43dd27091c8b1f86",
+    "url": "https://github.com/symbiogenesis/prism-inference/archive/de1940a4aa953d426232f9d59d4409bcf24df702.zip"
+  },
+  "schemaVersion": 1
 }

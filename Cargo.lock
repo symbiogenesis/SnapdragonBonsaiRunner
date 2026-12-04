@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-artifacts"
-version = "0.3.30"
+version = "0.3.31"
 dependencies = [
  "bonsai-native-hash",
  "bonsai-windows-credentials",
@@ -503,11 +503,11 @@ dependencies = [
 
 [[package]]
 name = "bonsai-audio"
-version = "0.3.30"
+version = "0.3.31"
 
 [[package]]
 name = "bonsai-broker"
-version = "0.3.30"
+version = "0.3.31"
 dependencies = [
  "bonsai-artifacts",
  "bonsai-cpu-policy",
@@ -525,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-chat"
-version = "0.3.30"
+version = "0.3.31"
 dependencies = [
  "base64 0.23.1",
  "bonsai-audio",
@@ -551,7 +551,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-ci"
-version = "0.3.30"
+version = "0.3.31"
 dependencies = [
  "bonsai-native-hash",
  "bonsai-windows-credentials",
@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-cpu-policy"
-version = "0.3.30"
+version = "0.3.31"
 dependencies = [
  "serde",
  "serde_json",
@@ -576,9 +576,9 @@ dependencies = [
 
 [[package]]
 name = "bonsai-gguf"
-version = "0.1.21"
+version = "0.1.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3352c16f20344a7ee26ee129ea356c173069e183d5e21fade87b9c6ec2db52e"
+checksum = "47d976b25481f2be481d9f026e9ee4fcdaf0a4a9f4e811f0c3923d3fff733fa4"
 dependencies = [
  "bonsai-native-hash",
  "hex",
@@ -586,7 +586,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-markdown"
-version = "0.3.30"
+version = "0.3.31"
 dependencies = [
  "epaint_default_fonts",
  "markdown-syntax",
@@ -595,9 +595,9 @@ dependencies = [
 
 [[package]]
 name = "bonsai-native-hash"
-version = "0.1.18"
+version = "0.1.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c84219901de5476563c73a86342c9713abf9d9782b185ed47588c319d34191dd"
+checksum = "a81c5312e102ddf78e07679ba162acf48d7b5a89a5cedab2b2a8446fe7cc492a"
 dependencies = [
  "sha2",
  "windows-sys 0.61.2",
@@ -605,16 +605,16 @@ dependencies = [
 
 [[package]]
 name = "bonsai-neon-dot"
-version = "0.1.21"
+version = "0.1.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "19c27ccf102e375d850a2df5bad868c48dd9ffc84ee85789f43a543e0737b212"
+checksum = "e1e43a3b4952c70a7ce3ad8ab54cbf5a7c7ed0b06eaeef7cd351ca4bd6fec841"
 dependencies = [
  "bonsai-ternary",
 ]
 
 [[package]]
 name = "bonsai-speech-asr"
-version = "0.3.30"
+version = "0.3.31"
 dependencies = [
  "bonsai-artifacts",
  "bonsai-cpu-policy",
@@ -633,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-speech-service"
-version = "0.3.30"
+version = "0.3.31"
 dependencies = [
  "bonsai-artifacts",
  "bonsai-audio",
@@ -648,7 +648,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-speech-tts"
-version = "0.3.30"
+version = "0.3.31"
 dependencies = [
  "bonsai-artifacts",
  "bonsai-audio",
@@ -668,13 +668,13 @@ dependencies = [
 
 [[package]]
 name = "bonsai-ternary"
-version = "0.1.17"
+version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1efa6a1444f5fe7b641be0f1d87b7933cedf3b926aead896efdb2c1d8110212c"
+checksum = "912373e8c3b003cd34cda8eb11d764ef566753c5b43d501b3aea78e7d975b94c"
 
 [[package]]
 name = "bonsai-tools"
-version = "0.3.30"
+version = "0.3.31"
 dependencies = [
  "base64 0.23.1",
  "bonsai-artifacts",

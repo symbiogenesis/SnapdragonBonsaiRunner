@@ -16,8 +16,8 @@ doctest = false
 [target.'cfg(windows)'.dependencies]
 ash = { workspace = true, optional = true }
 # Let consumers share their locked kernel versions across compatible patch releases.
-bonsai-neon-dot = { version = "0.1.21", optional = true }
-bonsai-ternary = { version = "0.1.17", optional = true }
+bonsai-neon-dot = { version = "0.1.22", optional = true }
+bonsai-ternary = { version = "0.1.18", optional = true }
 flatbuffers = { version = "=25.12.19", optional = true }
 hex.workspace = true
 mxc-sdk = { version = "=1.1.0", default-features = false, optional = true }
