@@ -777,9 +777,12 @@ codecs are not automatically FP16 or already-compressed K4/V4 codecs.
 | [QuIP#](https://arxiv.org/abs/2402.04396v2), [CoS-VQ](https://arxiv.org/abs/2610.37336v1), [YAQA](https://arxiv.org/abs/2505.22988v3) | New codebooks/rounding optimize stated objectives under assumptions. They are new-artifact research, not lossless PQ2/PTQ1 conversion or creative-quality guarantees. |
 | [Goldberg](https://docs.oracle.com/cd/E19957-01/806-3568/ncg_goldberg.html), [Higham](https://nhigham.com/wp-content/uploads/2023/10/high93s.pdf) | Reduction order, precision, FMA and range assumptions determine error bounds. Small logit error does not guarantee identical tokens near ties. |
 
-Low-rank/SVD caches, omitted checkpoint heads and learned sparse indexes remain
-conditional capacity research. They need an actual bottleneck, bounded native
-cost and full quality/state qualification; they cannot claim exact dense restoration.
+Keep exact checkpoint reuse and suffix recomputation as the baseline. Revisit
+approximate checkpoint omission only for a demonstrated need beyond the
+capabilities of both exact paths on X1 or X2. Wide trees, low-rank/SVD caches and
+learned sparse indexes require an attributed bottleneck and bounded native
+benefit. Qualify the full quality and state behavior of each approximation
+against exact restoration.
 
 ### 2026 mobile acceleration and speech
 

@@ -38,16 +38,21 @@ closure still includes full Tokio, URL/ICU, and ureq's bundled TLS roots. Runner
 own HTTPS client continues to select Windows system trust. A narrower upstream
 ProcessContainer feature needs the same suspended launch and Job membership,
 handle, network and teardown semantics on X1 and X2.
-A separate supervisor or archive crate split needs demonstrated build/size benefit,
-reviewed ownership/IPC and unchanged containment. Native speech remains in separate
-executables with independently qualified model, cancellation and resource contracts.
+Keep the current archive crate layout. Revisit a split only for a demonstrated
+need, with measured build or binary-size benefit and qualification of Windows
+ARM64 support, X1/X2 behavior and fallback. A separate supervisor or archive
+split also requires reviewed ownership and IPC and preservation of containment.
+Native speech remains in separate executables with independently qualified model,
+cancellation and resource contracts.
 
 ### Renderer features
 
 `wgpu_no_default_features` plus the direct wgpu edge selects Windows DX12, Vulkan and
 GLES support. Native chat retains upstream adapter selection and `WGPU_BACKEND`;
 source launches can explicitly select a backend with `--graphics-backend`.
-Removing a Windows backend requires a separate support and qualification decision.
+Retain all three backends. Revisit removing one only for a demonstrated need,
+with a separate Windows ARM64 support decision, X1/X2 device and fallback
+qualification, and measured build or binary-size benefit.
 Font parsers, color-font rendering and accessibility serve the native UI; they are
 not evidence of a browser frontend.
 
