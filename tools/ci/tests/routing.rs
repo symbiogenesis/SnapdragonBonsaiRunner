@@ -535,7 +535,7 @@ fn runner_ci_gate_requires_independent_maintenance_cli_and_speech_results() -> T
     for job in jobs.as_object().ok_or("Missing Foundation job map")?.keys() {
         needs[job] = json!({"result": "success"});
     }
-    assert_eq!(gate::failures(&needs, jobs), Vec::<String>::new());
+    assert_eq!(gate_failures(&needs, jobs), Vec::<String>::new());
     for job in [
         "maintenance",
         "tools-package",
@@ -546,7 +546,7 @@ fn runner_ci_gate_requires_independent_maintenance_cli_and_speech_results() -> T
     ] {
         for result in ["skipped", "failure", "cancelled"] {
             needs[job]["result"] = json!(result);
-            assert!(!gate::failures(&needs, jobs).is_empty(), "{job}: {result}");
+            assert!(!gate_failures(&needs, jobs).is_empty(), "{job}: {result}");
         }
         needs[job]["result"] = json!("success");
     }
@@ -831,10 +831,14 @@ fn needs(selected: bool, result: &str) -> Value {
     })
 }
 
+fn gate_failures(needs: &Value, jobs: &Value) -> Vec<String> {
+    gate::evaluate("foundation", Some(&needs.to_string()), jobs).failures
+}
+
 #[test]
 fn selected_job_must_succeed() {
     for result in ["success", "skipped", "failure", "cancelled"] {
-        let errors = gate::failures(&needs(true, result), &json!({"build": "rust"}));
+        let errors = gate_failures(&needs(true, result), &json!({"build": "rust"}));
         assert_eq!(errors.is_empty(), result == "success", "{result}");
     }
 }
@@ -842,7 +846,7 @@ fn selected_job_must_succeed() {
 #[test]
 fn only_unselected_skips_are_allowed() {
     for result in ["success", "skipped", "failure", "cancelled"] {
-        let errors = gate::failures(&needs(false, result), &json!({"build": "rust"}));
+        let errors = gate_failures(&needs(false, result), &json!({"build": "rust"}));
         assert_eq!(
             errors.is_empty(),
             matches!(result, "success" | "skipped"),
@@ -882,7 +886,7 @@ fn failed_planner_and_malformed_results_cannot_pass() -> TestResult {
     }
     for (index, needs) in cases.iter().enumerate() {
         assert!(
-            !gate::failures(needs, &json!({"build": "rust"})).is_empty(),
+            !gate_failures(needs, &json!({"build": "rust"})).is_empty(),
             "case {index}"
         );
     }
@@ -893,7 +897,7 @@ fn failed_planner_and_malformed_results_cannot_pass() -> TestResult {
 fn malformed_gate_shapes_and_unknown_groups_fail_closed() {
     let jobs = json!({"build": "rust"});
     for needs in [Value::Null, json!([]), json!(true)] {
-        assert_ne!(gate::failures(&needs, &jobs), Vec::<String>::new());
+        assert_ne!(gate_failures(&needs, &jobs), Vec::<String>::new());
     }
     for jobs in [
         Value::Null,
@@ -902,13 +906,13 @@ fn malformed_gate_shapes_and_unknown_groups_fail_closed() {
         json!({"build": "unknown"}),
     ] {
         assert_ne!(
-            gate::failures(&needs(true, "success"), &jobs),
+            gate_failures(&needs(true, "success"), &jobs),
             Vec::<String>::new()
         );
     }
     for result in [Value::Null, json!(false), json!({})] {
         let mut malformed = needs(false, "success");
         malformed["build"]["result"] = result;
-        assert_ne!(gate::failures(&malformed, &jobs), Vec::<String>::new());
+        assert_ne!(gate_failures(&malformed, &jobs), Vec::<String>::new());
     }
 }
