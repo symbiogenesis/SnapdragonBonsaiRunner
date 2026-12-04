@@ -59,10 +59,17 @@ not evidence of a browser frontend.
 | `httparse` | Bounded wire parsing paired with crate-local broker head/response types and no general web framework or direct `http` crate dependency. |
 | `subtle` | Constant-time comparisons for bearer tokens, credential provisioning and mapped chunk digests. Preserve disabled release debug assertions. |
 | `sha2`, `zip` | Artifact verification and minimal deflate extraction at ZIP 9.9.0; custom extraction policy remains necessary. |
-| `windows-sys` | Selected process/credential APIs in `bonsai-windows-process` and `bonsai-windows-credentials`. Broker pre-bind options use Tokio's `TcpSocket` and the native exclusive-address helper; `socket2` is transitive through Tokio. |
+| `windows-sys` | Retained at `=0.61.2` for process/credential APIs in `bonsai-windows-process` and `bonsai-windows-credentials` (and Prism helpers): `windows-sys = "=0.101.0"` pulls `windows-link 0.101.0` alongside `windows-link 0.2.1` still required by `tokio`, `mio`, and `socket2`, failing Prism's `multiple_crate_versions` check without reducing `Cargo.lock` duplicates; reopen after upstream runtime crates migrate off `0.61.2`. Broker pre-bind options use Tokio's `TcpSocket` and the native exclusive-address helper; `socket2` is transitive through Tokio. |
 | `windows`, `windows-future` | Win32, COM, and WinRT APIs in `bonsai-chat` (consolidated off `windows-sys`), including microphone permission/capture, clipboard/shell dialogs, contrast palette, and window placement. Retain `windows-future` 0.3.2 with `windows` 0.62.2; 0.100 is incompatible. |
 | `eframe`, `wgpu` | Native UI, accessibility, clipboard, fallback/system fonts and all three explicit Windows backends. |
-| `markdown-syntax` | Exact `=0.8.0`, default features disabled: dependency-free Markdown AST parsing for native response rendering. No HTML renderer or web frontend. See [Markdown parsing](#native-markdown-parsing) for the reviewed scope and limits. |
+| `markdown-syntax` | Exact `=0.8.0`, default features disabled: shared dependency-free Markdown AST parser for `bonsai-markdown` (native response rendering; no HTML renderer or web frontend) and `bonsai-ci` (`push_markdown` AST walker replacing hand-rolled fence/link scanning, with explicit container-safe unclosed-fence checks). See [Markdown parsing](#native-markdown-parsing) for the reviewed scope and limits. |
+| `faer` | Exact `=0.24.4`, `default-features = false`, `features = ["std", "linalg"]`: pure-Rust (AArch64 NEON via `pulp`) dense linear algebra backend in offline `bonsai-tools` (`dense_linalg`), consolidating custom MGS/QR, Jacobi SVD/eigen, Cholesky, and GEMM helpers across `lora_diff_audit`, `speech_lora`, `steering_extract`, `weight_patch`, and `ffn_surrogate` with deterministic `Par::Seq`, bounded `f32->f64` panels, explicit non-finite checks, and preserved work/deadline accounting. |
+| `serde-saphyr` | Exact `=2.2.0`, `default-features = false`, `features = ["deserialize"]`: panic-free YAML 1.2 deserializer in CI-only `bonsai-ci` (`workflow_contracts`) with `strict_booleans: true` and duplicate-key rejection, replacing fragile indentation/line slicing. |
+| `object` | Exact `=0.41.0`, `default-features = false`, `features = ["read_core", "pe"]`: zero-alloc PE32+ POD header/section/directory/descriptor decoding in `bonsai-tools` (`pe_format`) and Prism `prism-release-check`, wrapped by explicit fail-closed bounds, section non-overlap, RVA/header/tail checks, terminating descriptor checks, and `SeekSource` streaming caps without `ReadCache`. |
+| `const-hex` | Exact `=1.20.0`, `default-features = false`, `features = ["alloc"]`: actively maintained drop-in replacement for `hex 0.4.3` across `bonsai-artifacts`, `bonsai-speech-asr`, `bonsai-windows-credentials`, `bonsai-windows-process`, `bonsai-tools`, `bonsai-ci`, and Prism (`alloc` + `core-error`). Uses NEON SIMD internally; strict raw-hex parsers (`parse_sha256_hex`) retain explicit length/character pre-checks so `0x` prefixes remain rejected. |
+| `unicase` | Exact `=2.10.0`: zero-dependency Unicode 18.0.0 full case-folding (`UniCase::unicode(...).to_folded_case()`) in standalone `tools/hexagon/sdk-reader`, replacing unmaintained `caseless` and dropping `unicode-normalization`/`tinyvec`. |
+| `thiserror`, `unicode-segmentation` | Exact `=2.0.21` and `=1.13.3` (already in `Cargo.lock` via `wgpu`/`egui`): used in `bonsai-chat` for concrete `Display`/`Error` derives (`DiffError`, `SendError`, `UnconfirmedCleanup`) without relaxing value-free boundaries, UAX #29 grapheme tokenization in `branch_diff`, and grapheme-aligned undo diff bounds in `draft_buffer::Buffer::replace_with` (keeping `egui::TextBuffer` `CharIndex` scalar math intact). |
+| `ebur128` | Exact `=0.1.11`, `default-features = false`: `[dev-dependencies]` BS.1770-4 / EBU Tech 3341 differential oracle in `bonsai-audio` (`loudness.rs`), keeping `bonsai-audio` runtime zero-dependency. |
 | `resvg` | Exact `=0.50.0`, defaults disabled, `text` feature only (no `svgz`, `raster-images`, `system-fonts` or `memmap-fonts`): dual MIT/Apache-2.0 pure Rust SVG rasterization inside the offline `--markdown-worker` container, using bundled `epaint_default_fonts` with external/data `href` resolvers disabled. |
 | `png` | Exact `=0.18.1`, `default-features = false`: dual MIT/Apache-2.0 pure Rust PNG encoder already in `Cargo.lock`, used in `bonsai-chat` for user-initiated `IFileSaveDialog` PNG export of rasterized generated SVGs. |
 | `egui_kittest`, `egui_system_font_provider` | Test harness/font checks; capture-only splitting offers little while production needs graphics. |
@@ -104,6 +111,22 @@ remain independently necessary. Removing curl removes an installed
 executable requirement, but no binary-size, latency or throughput improvement is
 claimed without a matching measurement. [PLAN.md](../PLAN.md) owns live-network
 and device qualification.
+
+A screen to replace `ureq` with `windows-sys` WinHTTP on `cfg(windows)` is
+deferred: while `mxc-sdk` 1.1.0 remains in `bonsai-tools`, all 15 crates in
+`ureq`'s Windows closure remain linked via MXC (yielding zero crate savings in
+`bonsai-tools` or `Cargo.lock` and keeping `syn v2` via `zeroize_derive` /
+`windows-core`), and Microsoft forbids cross-thread `WinHttpCloseHandle` on
+synchronous handles (requiring `WINHTTP_FLAG_ASYNC` callback state with heap
+buffers and raw-pointer lifetimes inside a new `unsafe`-boundary crate plus dual
+Linux/Windows HTTP stacks). Reopen only if MXC drops `ureq` or live-network
+qualification demonstrates an unfixable `ureq`/Schannel or PAC/WPAD proxy gap.
+Similarly deferred: `png = "=0.18.1"` in Prism vision decode (pulls
+`miniz_oxide 0.8` beside `flate2`'s `0.9` and relaxes strict `tRNS`/zlib-trailer
+rejections), `earshot` neural VAD (gated in [PLAN.md](../PLAN.md#deferred-dependency-experiments)),
+`lexopt` (conflicts with strict linear `ArgCursor` and `--`-prefixed `cli.rs`
+token rules), and `similar`/`imara-diff` (lack mid-search `AtomicBool`
+cancellation and `MAX_EDIT_DISTANCE` error enforcement).
 
 ### Native Markdown parsing
 
