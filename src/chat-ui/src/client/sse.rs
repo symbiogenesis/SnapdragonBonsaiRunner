@@ -344,6 +344,13 @@ impl LendingFrames for Framer {
                     if self.line.len() + plain_len > MAX_EVENT {
                         return Err(Failure::Message("A streaming line exceeded its limit."));
                     }
+                    if self.line.is_empty() && plain_len < bytes.len() {
+                        let (line, ending) = bytes.split_at(plain_len);
+                        self.after_cr = ending[0] == b'\r';
+                        *bytes = &ending[1..];
+                        Self::process_line(line, &mut self.data, &mut self.event)?;
+                        continue;
+                    }
                     self.line.extend_from_slice(&bytes[..plain_len]);
                     *bytes = &bytes[plain_len..];
                     if bytes.is_empty() {
@@ -416,7 +423,7 @@ impl Framer {
                     return Ok(true);
                 }
             } else {
-                self.process_line()?;
+                Self::process_line(&self.line, &mut self.data, &mut self.event)?;
                 clear_and_shrink(
                     &mut self.line,
                     LINE_DATA_HIGH_WATER_BYTES,
@@ -432,35 +439,25 @@ impl Framer {
         Ok(false)
     }
 
-    fn process_line(&mut self) -> Result<()> {
-        if self.line.first() == Some(&b':') {
+    fn process_line(line: &[u8], data: &mut Vec<u8>, event: &mut Vec<u8>) -> Result<()> {
+        if line.first() == Some(&b':') {
             return Ok(());
         }
-        let (field, value) = memchr::memchr(b':', &self.line).map_or(
-            (self.line.as_slice(), b"".as_slice()),
-            |colon| {
-                let value = &self.line[colon + 1..];
-                (
-                    &self.line[..colon],
-                    value.strip_prefix(b" ").unwrap_or(value),
-                )
-            },
-        );
+        let (field, value) = memchr::memchr(b':', line).map_or((line, b"".as_slice()), |colon| {
+            let value = &line[colon + 1..];
+            (&line[..colon], value.strip_prefix(b" ").unwrap_or(value))
+        });
         match field {
             b"data" => {
-                if self.data.len() + value.len() + 1 > MAX_EVENT {
+                if data.len() + value.len() + 1 > MAX_EVENT {
                     return Err(Failure::Message("A streaming event exceeded its limit."));
                 }
-                self.data.extend_from_slice(value);
-                self.data.push(b'\n');
+                data.extend_from_slice(value);
+                data.push(b'\n');
             }
             b"event" => {
-                clear_and_shrink(
-                    &mut self.event,
-                    EVENT_HIGH_WATER_BYTES,
-                    EVENT_RETAINED_BYTES,
-                );
-                self.event.extend_from_slice(value);
+                clear_and_shrink(event, EVENT_HIGH_WATER_BYTES, EVENT_RETAINED_BYTES);
+                event.extend_from_slice(value);
             }
             // id/retry affect reconnection only. Requests are never replayed:
             // interruption cancels the owned broker generation.
@@ -737,6 +734,33 @@ mod tests {
             .ok_or(Failure::Message("Missing second frame"))?;
         assert_eq!(frame.data, b"second");
         assert_eq!(frame.event, b"");
+        assert!(framer.next_frame(&mut bytes)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn framer_skips_line_storage_for_complete_lines() -> Result<()> {
+        let mut framer = Framer::default();
+        let mut bytes =
+            b"\xef\xbb\xbf: ignored\nevent: message\rdata: first\r\ndata: second\n\n".as_slice();
+        let frame = framer
+            .next_frame(&mut bytes)?
+            .ok_or(Failure::Message("Missing coalesced frame"))?;
+        assert_eq!(frame.data, b"first\nsecond");
+        assert_eq!(frame.event, b"message");
+        assert!(bytes.is_empty());
+        assert_eq!(framer.line.capacity(), 0);
+
+        let mut bytes = b"data: par".as_slice();
+        assert!(framer.next_frame(&mut bytes)?.is_none());
+        assert_eq!(framer.line, b"data: par");
+        let mut bytes = b"tial\r\n\r\n".as_slice();
+        let frame = framer
+            .next_frame(&mut bytes)?
+            .ok_or(Failure::Message("Missing fragmented frame"))?;
+        assert_eq!(frame.data, b"partial");
+        assert!(frame.event.is_empty());
+        assert_eq!(bytes, b"\n");
         assert!(framer.next_frame(&mut bytes)?.is_none());
         Ok(())
     }
