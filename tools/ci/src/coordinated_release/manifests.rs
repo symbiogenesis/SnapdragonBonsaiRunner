@@ -448,12 +448,7 @@ struct Edit {
     value: String,
 }
 
-fn edit_value(
-    item: &Spanned<DeValue<'_>>,
-    current: &str,
-    version: &str,
-    edits: &mut Vec<Edit>,
-) {
+fn edit_value(item: &Spanned<DeValue<'_>>, current: &str, version: &str, edits: &mut Vec<Edit>) {
     if current != version {
         edits.push(Edit {
             span: item.span(),

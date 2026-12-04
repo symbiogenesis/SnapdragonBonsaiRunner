@@ -47,11 +47,13 @@ fn prism_pinned_version(prism_cargo_toml: &str, crate_name: &str) -> Result<Opti
         .and_then(|item| item.get_ref().as_table())
         .and_then(|ws| ws.get("dependencies"))
         .and_then(|item| item.get_ref().as_table());
-    let item = workspace_deps.and_then(|deps| deps.get(crate_name)).or_else(|| {
-        root.get("dependencies")
-            .and_then(|item| item.get_ref().as_table())
-            .and_then(|deps| deps.get(crate_name))
-    });
+    let item = workspace_deps
+        .and_then(|deps| deps.get(crate_name))
+        .or_else(|| {
+            root.get("dependencies")
+                .and_then(|item| item.get_ref().as_table())
+                .and_then(|deps| deps.get(crate_name))
+        });
     let Some(item) = item else {
         return Ok(None);
     };
