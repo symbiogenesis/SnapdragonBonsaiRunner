@@ -796,8 +796,10 @@ fn orca_residual_projection_settings_default_off_and_reach_next_turn() {
     // When threshold_supported is false, even if a threshold is stored, effective_residual_projection omits it.
     chat.state_mut().app.residual_projection.threshold = Some(0.25);
     assert!(
-        chat.query_by_label("Half-space threshold requires Prism v0.1.49+")
-            .is_some()
+        chat.query_by_label(
+            "Half-space threshold requires Prism v0.1.49+ on non-Vulkan placement."
+        )
+        .is_some()
     );
 
     chat.state_mut().app.show_settings = false;
@@ -872,8 +874,10 @@ fn orca_residual_projection_settings_default_off_and_reach_next_turn() {
     assert_eq!(chat.state().app.residual_projection.layer_min, Some(30));
     assert_eq!(chat.state().app.residual_projection.layer_max, Some(30));
     assert!(
-        chat.query_by_label("Half-space threshold requires Prism v0.1.49+")
-            .is_none()
+        chat.query_by_label(
+            "Half-space threshold requires Prism v0.1.49+ on non-Vulkan placement."
+        )
+        .is_none()
     );
 
     // Explicit Half-space rectification checkbox cleanly toggles between None (unrectified) and Some(0.0).
@@ -922,8 +926,10 @@ fn orca_residual_projection_settings_default_off_and_reach_next_turn() {
         .is_some()
     );
     assert!(
-        chat.query_by_label("Half-space threshold requires Prism v0.1.49+")
-            .is_none()
+        chat.query_by_label(
+            "Half-space threshold requires Prism v0.1.49+ on non-Vulkan placement."
+        )
+        .is_none()
     );
     chat.get_by_role_and_label(egui::Role::CheckBox, "Half-space rectification")
         .click();

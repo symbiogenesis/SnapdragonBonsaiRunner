@@ -1262,7 +1262,10 @@ mod tests {
                 .enable_residual_projection(true, 10, false, false, true)
                 .map_err(|error| io::Error::other(format!("enable failed: {error:?}")))?;
             assert!(!service.residual_projection_is_v2());
-            assert!(!service.residual_projection_threshold_supported());
+            assert_eq!(
+                service.residual_projection_threshold_supported(),
+                crate::inference::supports_v0_1_50_features()
+            );
             Ok::<(), io::Error>(())
         })
     }

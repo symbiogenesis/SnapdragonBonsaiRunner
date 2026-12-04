@@ -2145,14 +2145,19 @@ fn session_options_0_1_32_validate_reserves_vision_suppression_and_child_argumen
         ]
         .map(OsString::from),
     );
-    let spec = LaunchConfig::parse(spec_args)?;
+    let spec = LaunchConfig::parse(spec_args.clone())?;
     assert_eq!(spec.spec_type, Some(SpeculationType::Suffix));
     assert_eq!(spec.draft_max, Some(6));
     assert_eq!(spec.effective_speculation_tokens(), Some(6));
     assert_eq!(spec.native_row_workers, 4);
+    assert_eq!(
+        spec.runtime_supports_vision(),
+        crate::inference::supports_v0_1_50_features()
+    );
+    let legacy_spec = LaunchConfig::parse_with_v0_1_50_capabilities(spec_args, false)?;
     assert!(
-        !spec.runtime_supports_vision(),
-        "suffix speculation must automatically suppress optional mmproj"
+        !legacy_spec.runtime_supports_vision(),
+        "pre-0.1.50 suffix speculation must automatically suppress optional mmproj"
     );
     let calibrated_spec = spec.calibrated_context_plan(24 * gib, false)?;
     let mut spec_plan = super::LaunchPlan::for_bonsai25(
@@ -2233,16 +2238,6 @@ fn session_options_0_1_32_validate_reserves_vision_suppression_and_child_argumen
         vec!["--draft-max", "4"],
         vec!["--spec-type", "none", "--draft-max", "4"],
         vec!["--spec-type", "suffix"],
-        vec![
-            "--cpu-prefill-tokens",
-            "16",
-            "--kv-cache",
-            "f16",
-            "--cpu-prefill-gdn",
-            "wy-f32",
-            "--spec-type",
-            "suffix",
-        ],
         vec!["--cpu-family", "x3"],
     ] {
         let mut rejected = native.clone();
@@ -2252,6 +2247,28 @@ fn session_options_0_1_32_validate_reserves_vision_suppression_and_child_argumen
             Some(LaunchError::Arguments)
         );
     }
+    let mut coexist = native.clone();
+    coexist.extend(
+        [
+            "--cpu-prefill-tokens",
+            "16",
+            "--kv-cache",
+            "f16",
+            "--cpu-prefill-gdn",
+            "wy-f32",
+            "--spec-type",
+            "suffix",
+        ]
+        .map(OsString::from),
+    );
+    assert_eq!(
+        LaunchConfig::parse_with_v0_1_50_capabilities(coexist.clone(), false).err(),
+        Some(LaunchError::Arguments)
+    );
+    assert_eq!(
+        LaunchConfig::parse(coexist).is_ok(),
+        crate::inference::supports_v0_1_50_features()
+    );
     for admitted in [
         vec!["--cpu-prefill-tokens", "16", "--cpu-prefill-gdn", "wy-f32"],
         vec![
@@ -2840,7 +2857,10 @@ fn daisyrose_stacks_with_vulkan_and_with_composite_suffix_speculation() -> std::
             LaunchConfig::parse(args).map_err(|e| std::io::Error::other(format!("{e:?}")))?;
         cfg.data = temp.path().to_path_buf();
         cfg.evidence_parent = temp.path().to_path_buf();
-        assert!(!cfg.runtime_supports_vision());
+        assert_eq!(
+            cfg.runtime_supports_vision(),
+            expects_hexagon && crate::inference::supports_v0_1_50_features()
+        );
 
         let (calibrated, admitted) = cfg
             .resolve_calibrated_daisyrose_admission(

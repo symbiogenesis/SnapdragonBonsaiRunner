@@ -544,7 +544,11 @@ mod tests {
             (None, true, false),
             (Some(SpeculationType::None), false, true),
             (Some(SpeculationType::None), true, false),
-            (Some(SpeculationType::Suffix), false, false),
+            (
+                Some(SpeculationType::Suffix),
+                false,
+                crate::chat_launch::pinned_prism_version_supports_v0_1_50(),
+            ),
             (Some(SpeculationType::Suffix), true, false),
         ] {
             let mut request = request()?;

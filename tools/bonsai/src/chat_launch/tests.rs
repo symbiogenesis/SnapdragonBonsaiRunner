@@ -1880,7 +1880,6 @@ fn session_options_0_1_32_validate_and_forward_in_chat_launch() -> crate::Result
         json!({"NativeEngine": true, "DraftMax": 4}),
         json!({"NativeEngine": true, "SpecType": "none", "DraftMax": 4}),
         json!({"NativeEngine": true, "SpecType": "suffix"}),
-        json!({"NativeEngine": true, "CpuPrefillTokens": 16, "KvCache": "f16", "CpuPrefillGdn": "wy-f32", "SpecType": "suffix"}),
         json!({"NativeEngine": true, "CpuFamily": "x3"}),
         json!({"NativeEngine": false, "CpuFamily": "x2"}),
     ] {
@@ -1892,6 +1891,22 @@ fn session_options_0_1_32_validate_and_forward_in_chat_launch() -> crate::Result
         }
         assert!(plan(request).is_err(), "expected rejection for {patch}");
     }
+    let mut coexist_request = bad_fixture.request.clone();
+    if let Some(target) = coexist_request.as_object_mut() {
+        for (k, v) in [
+            ("NativeEngine", json!(true)),
+            ("CpuPrefillTokens", json!(16)),
+            ("KvCache", json!("f16")),
+            ("CpuPrefillGdn", json!("wy-f32")),
+            ("SpecType", json!("suffix")),
+        ] {
+            target.insert(k.to_owned(), v);
+        }
+    }
+    assert_eq!(
+        plan(coexist_request).is_ok(),
+        crate::chat_launch::pinned_prism_version_supports_v0_1_50()
+    );
     Ok(())
 }
 

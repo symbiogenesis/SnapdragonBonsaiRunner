@@ -1295,7 +1295,16 @@ mod tests {
             vec!["--draft-max", "4"],
             vec!["--spec-type", "none", "--draft-max", "4"],
             vec!["--spec-type", "suffix"],
-            vec![
+            vec!["--cpu-family", "x3"],
+            vec!["--publisher-engine", "--cpu-family", "x2"],
+        ] {
+            let mut rejected = args.to_vec();
+            rejected.extend(invalid.into_iter().map(OsString::from));
+            assert!(configuration(rejected).is_err());
+        }
+        let mut coexist = args.to_vec();
+        coexist.extend(
+            [
                 "--cpu-prefill-tokens",
                 "16",
                 "--kv-cache",
@@ -1304,14 +1313,13 @@ mod tests {
                 "wy-f32",
                 "--spec-type",
                 "suffix",
-            ],
-            vec!["--cpu-family", "x3"],
-            vec!["--publisher-engine", "--cpu-family", "x2"],
-        ] {
-            let mut rejected = args.to_vec();
-            rejected.extend(invalid.into_iter().map(OsString::from));
-            assert!(configuration(rejected).is_err());
-        }
+            ]
+            .map(OsString::from),
+        );
+        assert_eq!(
+            configuration(coexist).is_ok(),
+            bonsai_cpu_policy::chat_startup::pinned_prism_version_supports_v0_1_50()
+        );
         let mut publisher = args.to_vec();
         publisher.push("--publisher-engine".into());
         assert!(configuration(publisher).is_err_and(|error| error.contains("has been retired")));
