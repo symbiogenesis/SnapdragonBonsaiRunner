@@ -1,6 +1,7 @@
 //! Quiet composer guidance; estimates never participate in request admission.
 use super::{ModelLifecycle, OUTPUT_TOKENS, RichText, State, controls, egui};
 use crate::context::{self, Estimate, Pressure};
+use bonsai_cpu_policy::context::MultiRankAdapterBudget;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -752,17 +753,9 @@ impl WeightPacking {
     }
 }
 
-const DAISYROSE_NPU_FRIENDLY_BYTES_PER_RANK_F16: u64 = 4_194_304;
-const DAISYROSE_SCRATCH_HEADROOM_BYTES: u64 = 16 * 1024 * 1024;
-
 /// Conservative `NpuFriendly` `F16` adapter payload and scratch reserve for `max_rank` (`1..=64`).
-///
-/// Mirrors `bonsai_cpu_policy::context::MultiRankAdapterBudget::for_npu_friendly_rank(max_rank, false).total_bytes()`.
 fn npu_friendly_daisyrose_adapter_bytes(max_rank: u16) -> Option<u64> {
-    (1..=64).contains(&max_rank).then(|| {
-        u64::from(max_rank) * DAISYROSE_NPU_FRIENDLY_BYTES_PER_RANK_F16
-            + DAISYROSE_SCRATCH_HEADROOM_BYTES
-    })
+    MultiRankAdapterBudget::for_npu_friendly_f16(max_rank)?.total_bytes()
 }
 
 /// Computed steady-state physical RAM and private Windows Job commit estimates.
