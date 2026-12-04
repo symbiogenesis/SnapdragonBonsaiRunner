@@ -457,7 +457,7 @@ fn kv_cache_survives_deferred_preparation_and_rejects_unsupported_selection() ->
     let serialized = serde_json::to_vec(&default.request).map_err(|error| error.to_string())?;
     let restored: Request =
         serde_json::from_slice(&serialized).map_err(|error| error.to_string())?;
-    assert!(restored.kv_cache.is_none());
+    assert_eq!(restored.kv_cache, Some(KvCache::Rsq4Kvf));
     for value in ["f16", "rsq4", "rsq4kvf", "rsq4k3v"] {
         fixture.request["KvCache"] = json!(value);
         let prepared = plan(fixture.request.clone())?;
@@ -2378,4 +2378,139 @@ fn staged_model_with_prebuilt_binaries_enters_inference_and_artifacts() -> crate
     assert_eq!(spy.runtime_and_build_calls, 0);
     assert_eq!(spy.inference_and_artifacts_calls, vec![(true, true)]);
     fs::remove_dir_all(prebuilt.root).map_err(|error| error.to_string())
+}
+
+#[test]
+fn best_defaults_wire_rsq4kvf_checkpoints_hexagon_poll_and_v0_1_50_coexistence()
+-> crate::Result<()> {
+    let fixture = fixture("best-defaults")?;
+    let gib = 1024_u64 * 1024 * 1024;
+    let ample = bonsai_cpu_policy::Bonsai25MemorySnapshot {
+        total_physical_bytes: 32 * gib,
+        available_physical_bytes: 32 * gib,
+    };
+
+    // 1. Pinned v0.1.49 baseline defaults: Rsq4Kvf, PromptEndAndLatest (2 checkpoints),
+    //    hexagon_poll_ms = 2, tile=16, wy-f32, without auto suffix.
+    let mut base: Request =
+        serde_json::from_value(fixture.request.clone()).map_err(|e| e.to_string())?;
+    base.native_engine = true;
+    base.validate_native_runtime_with_capabilities(None, Some(ample), true, false)?;
+    assert_eq!(base.kv_cache, Some(KvCache::Rsq4Kvf));
+    assert_eq!(base.prompt_reuse, Some(PromptReuse::PromptEndAndLatest));
+    assert_eq!(base.prompt_reuse_checkpoints, Some(2));
+    assert_eq!(base.hexagon_poll_ms, Some(2));
+    assert_eq!(base.cpu_prefill_tokens, Some(16));
+    assert_eq!(base.cpu_prefill_gdn, Some(CpuPrefillGdn::WyF32));
+    assert_eq!(base.spec_type, None);
+    assert_eq!(base.draft_max, None);
+
+    // Non-NariQ Cpu/Vulkan/NariQ suppress hexagon_poll_ms default.
+    let mut cpu_req: Request =
+        serde_json::from_value(fixture.request.clone()).map_err(|e| e.to_string())?;
+    cpu_req.native_engine = true;
+    cpu_req.placement = Some(Placement::Cpu);
+    cpu_req.validate_native_runtime_with_capabilities(None, Some(ample), true, false)?;
+    assert_eq!(cpu_req.hexagon_poll_ms, None);
+
+    let mut nariq_req: Request =
+        serde_json::from_value(fixture.request.clone()).map_err(|e| e.to_string())?;
+    nariq_req.native_engine = true;
+    nariq_req.nariq_variant = Some(bonsai_cpu_policy::NariqVariant::Bpw2_5);
+    nariq_req.validate_native_runtime_with_capabilities(None, Some(ample), true, false)?;
+    assert_eq!(nariq_req.hexagon_poll_ms, None);
+    assert_eq!(nariq_req.kv_cache, Some(KvCache::Rsq4Kvf));
+
+    // 2. Prompt-reuse checkpoint fallback from 2 -> 1 when calibrated CoW memory admits 1 but not 2.
+    let mut tight_probe: Request =
+        serde_json::from_value(fixture.request.clone()).map_err(|e| e.to_string())?;
+    tight_probe.native_engine = true;
+    tight_probe.bonsai25_variant = Some(bonsai_cpu_policy::Bonsai25Variant::Ptq1);
+    tight_probe.kv_cache = Some(KvCache::Rsq4Kvf);
+    tight_probe.prompt_reuse = Some(PromptReuse::PromptEndAndLatest);
+    tight_probe.cpu_prefill_tokens = Some(16);
+    tight_probe.cpu_prefill_gdn = Some(CpuPrefillGdn::WyF32);
+    tight_probe.prompt_reuse_checkpoints = Some(1);
+    let (profile, mut opts1) = tight_probe.calibrated_pq2_profile_and_options_with_coexistence(false);
+    opts1.weight_packing = bonsai_cpu_policy::context::BonsaiWeightPacking::Bonsai25Ptq1;
+    let plan1 = bonsai_cpu_policy::context::BonsaiContextPlan::for_calibrated_execution(
+        32 * gib,
+        profile,
+        opts1,
+    )
+    .map_err(|e| e.to_string())?;
+    // Find exact minimum RAM for 1 checkpoint and ensure 2 checkpoints needs strictly more.
+    let mut lo = 4 * gib;
+    let mut hi = 32 * gib;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if bonsai_cpu_policy::context::BonsaiContextPlan::for_calibrated_execution(
+            mid, profile, opts1,
+        )
+        .is_ok()
+        {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let _ = plan1;
+    let tight_mem = bonsai_cpu_policy::Bonsai25MemorySnapshot {
+        total_physical_bytes: 16 * gib,
+        available_physical_bytes: lo,
+    };
+    let mut fallback_req: Request =
+        serde_json::from_value(fixture.request.clone()).map_err(|e| e.to_string())?;
+    fallback_req.native_engine = true;
+    fallback_req.bonsai25_variant = Some(bonsai_cpu_policy::Bonsai25Variant::Ptq1);
+    fallback_req.validate_native_runtime_with_capabilities(None, Some(tight_mem), true, false)?;
+    assert_eq!(fallback_req.prompt_reuse_checkpoints, Some(1));
+
+    // 3. v0.1.50 coexistence auto-activates suffix (draft_max=4) alongside wy-f32 + mmproj,
+    //    and forwards ExtraLoras + CompactedFfnPlan + FfnCompensation.
+    let mut v50: Request =
+        serde_json::from_value(fixture.request.clone()).map_err(|e| e.to_string())?;
+    v50.native_engine = true;
+    v50.extra_loras = vec![fixture.root.join("extra-1.gguf")];
+    v50.compacted_ffn_plan = Some(fixture.root.join("plan.json"));
+    v50.ffn_compensation = Some(fixture.root.join("comp.json"));
+    let mut v50_rejected: Request =
+        serde_json::from_value(fixture.request.clone()).map_err(|e| e.to_string())?;
+    v50_rejected.native_engine = true;
+    v50_rejected.extra_loras = v50.extra_loras.clone();
+    v50_rejected.compacted_ffn_plan = v50.compacted_ffn_plan.clone();
+    v50_rejected.ffn_compensation = v50.ffn_compensation.clone();
+    assert!(
+        v50_rejected
+            .validate_native_runtime_with_capabilities(None, Some(ample), true, false)
+            .is_err()
+    );
+    v50.validate_native_runtime_with_capabilities(None, Some(ample), true, true)?;
+    assert_eq!(v50.spec_type, Some(SpeculationType::Suffix));
+    assert_eq!(v50.draft_max, Some(4));
+    assert_eq!(v50.cpu_prefill_tokens, Some(16));
+    assert_eq!(v50.cpu_prefill_gdn, Some(CpuPrefillGdn::WyF32));
+    assert!(!v50.no_mmproj);
+    assert!(v50.requests_vision_with_coexistence(true));
+
+    let prepared = prepared_configuration(&v50, None, false, false, &fixture.working)?;
+    assert_eq!(prepared.configuration_v1.extra_loras, v50.extra_loras);
+    assert_eq!(
+        prepared.configuration_v1.compacted_ffn_plan,
+        v50.compacted_ffn_plan
+    );
+    assert_eq!(
+        prepared.configuration_v1.ffn_compensation,
+        v50.ffn_compensation
+    );
+    let args = legacy_arguments(&prepared.configuration_v1)?;
+    assert!(args.windows(2).any(|w| w[0] == "--extra-lora"));
+    assert!(args.windows(2).any(|w| w[0] == "--compacted-ffn-plan"));
+    assert!(args.windows(2).any(|w| w[0] == "--ffn-compensation"));
+    assert!(args.windows(2).any(|w| w == ["--kv-cache", "rsq4kvf"]));
+    assert!(args.windows(2).any(|w| w == ["--hexagon-poll-ms", "2"]));
+    assert!(args.windows(2).any(|w| w == ["--spec-type", "suffix"]));
+    assert!(args.windows(2).any(|w| w == ["--draft-max", "4"]));
+
+    fs::remove_dir_all(fixture.root).map_err(|error| error.to_string())
 }

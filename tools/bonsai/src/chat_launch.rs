@@ -17,9 +17,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bonsai_artifacts::validate_external_path;
 use bonsai_cpu_policy::chat_startup::{
-    CpuFamily, CpuPrefillGdn, KvCache, Placement, PrefillOptionError, PreparedChat, PreparedOutput,
-    PreparedResponse, PromptReuse, Recognition, SpeculationType, Speech, Synthesis,
-    validate_prefill_options,
+    CpuFamily, CpuPrefillGdn, KvCache, MAX_EXTRA_LORAS, Placement, PrefillOptionError, PreparedChat,
+    PreparedOutput, PreparedResponse, PromptReuse, Recognition, SpeculationType, Speech, Synthesis,
+    pinned_prism_version_supports_hexagon_poll_ms, pinned_prism_version_supports_v0_1_50,
+    validate_prefill_options_with_coexistence,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -88,6 +89,12 @@ struct Request {
     residual_direction: Option<PathBuf>,
     #[serde(default, rename = "NoResidualDirection")]
     no_residual_direction: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    extra_loras: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    compacted_ffn_plan: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ffn_compensation: Option<PathBuf>,
     #[serde(default)]
     no_mmproj: bool,
     #[serde(default, rename = "NariqVariant")]
@@ -304,8 +311,9 @@ impl Request {
         }
     }
 
-    fn calibrated_pq2_profile_and_options(
+    fn calibrated_pq2_profile_and_options_with_coexistence(
         &self,
+        allow_coexistence: bool,
     ) -> (
         bonsai_cpu_policy::context::BonsaiContextProfile,
         bonsai_cpu_policy::context::BonsaiCalibratedOptions,
@@ -338,7 +346,7 @@ impl Request {
             profile,
             BonsaiCalibratedOptions {
                 weight_packing: BonsaiWeightPacking::Bonsai25Pq2,
-                request_vision: self.requests_vision(),
+                request_vision: self.requests_vision_with_coexistence(allow_coexistence),
                 prefill_tokens: self.cpu_prefill_tokens.map(usize::from),
                 chunkwise_gdn_wy_f32: self.cpu_prefill_gdn == Some(CpuPrefillGdn::WyF32),
                 speculation_tokens,
@@ -347,10 +355,62 @@ impl Request {
         )
     }
 
-    fn requests_vision(&self) -> bool {
+    fn requests_vision_with_coexistence(&self, allow_coexistence: bool) -> bool {
         !self.no_mmproj
             && self.nariq_variant.is_none()
-            && self.spec_type != Some(SpeculationType::Suffix)
+            && (allow_coexistence || self.spec_type != Some(SpeculationType::Suffix))
+    }
+
+    fn requests_vision(&self) -> bool {
+        self.requests_vision_with_coexistence(pinned_prism_version_supports_v0_1_50())
+    }
+
+    fn calibrated_cow_admits(
+        &self,
+        memory: bonsai_cpu_policy::Bonsai25MemorySnapshot,
+        allow_coexistence: bool,
+    ) -> bool {
+        use bonsai_cpu_policy::context::{BonsaiContextPlan, BonsaiWeightPacking};
+        let (profile, mut options) =
+            self.calibrated_pq2_profile_and_options_with_coexistence(allow_coexistence);
+        if let Some(variant) = self.nariq_variant {
+            options.weight_packing = BonsaiWeightPacking::from_nariq(variant);
+            return BonsaiContextPlan::for_calibrated_execution_with_coexistence(
+                memory.available_physical_bytes,
+                profile,
+                options,
+                allow_coexistence,
+            )
+            .is_ok();
+        }
+        if let Some(variant) = self.bonsai25_variant {
+            options.weight_packing = BonsaiWeightPacking::from_bonsai25(variant);
+            return BonsaiContextPlan::for_calibrated_execution_with_coexistence(
+                memory.available_physical_bytes,
+                profile,
+                options,
+                allow_coexistence,
+            )
+            .is_ok();
+        }
+        if BonsaiContextPlan::for_calibrated_execution_with_coexistence(
+            memory.available_physical_bytes,
+            profile,
+            options,
+            allow_coexistence,
+        )
+        .is_ok()
+        {
+            return true;
+        }
+        options.weight_packing = BonsaiWeightPacking::Bonsai25Ptq1;
+        BonsaiContextPlan::for_calibrated_execution_with_coexistence(
+            memory.available_physical_bytes,
+            profile,
+            options,
+            allow_coexistence,
+        )
+        .is_ok()
     }
 
     const fn native_row_workers(&self) -> u8 {
@@ -372,9 +432,25 @@ impl Request {
         }
     }
 
+    #[cfg(test)]
     fn validate_native_runtime(
         &mut self,
         family: Option<bonsai_cpu_policy::hardware::SnapdragonFamily>,
+    ) -> crate::Result<()> {
+        self.validate_native_runtime_with_capabilities(
+            family,
+            None,
+            pinned_prism_version_supports_hexagon_poll_ms(),
+            pinned_prism_version_supports_v0_1_50(),
+        )
+    }
+
+    fn validate_native_runtime_with_capabilities(
+        &mut self,
+        family: Option<bonsai_cpu_policy::hardware::SnapdragonFamily>,
+        memory: Option<bonsai_cpu_policy::Bonsai25MemorySnapshot>,
+        hexagon_poll_supported: bool,
+        v0_1_50_supported: bool,
     ) -> crate::Result<()> {
         if !self.native_engine {
             return Err(PUBLISHER_ENGINE_RETIRED.into());
@@ -397,11 +473,12 @@ impl Request {
         {
             return Err("CpuPrefillTokens must be 8, 16, 32 or 64.".into());
         }
-        validate_prefill_options(
+        validate_prefill_options_with_coexistence(
             self.cpu_prefill_tokens,
             self.cpu_prefill_gdn,
             self.spec_type,
             self.draft_max,
+            v0_1_50_supported,
         )
         .map_err(|error| match error {
             PrefillOptionError::GdnRequiresPrefill => "CpuPrefillGdn requires CpuPrefillTokens.",
@@ -418,6 +495,31 @@ impl Request {
         }
         if let Some(path) = &self.daisyrose_lora {
             external(path)?;
+        }
+        if self.extra_loras.len() > MAX_EXTRA_LORAS {
+            return Err("At most 3 ExtraLoras are supported.".into());
+        }
+        for path in &self.extra_loras {
+            external(path)?;
+        }
+        if self.ffn_compensation.is_some() && self.compacted_ffn_plan.is_none() {
+            return Err("FfnCompensation requires CompactedFfnPlan.".into());
+        }
+        if let Some(path) = &self.compacted_ffn_plan {
+            external(path)?;
+        }
+        if let Some(path) = &self.ffn_compensation {
+            external(path)?;
+        }
+        if (!self.extra_loras.is_empty()
+            || self.compacted_ffn_plan.is_some()
+            || self.ffn_compensation.is_some())
+            && !v0_1_50_supported
+        {
+            return Err(
+                "ExtraLoras, CompactedFfnPlan, and FfnCompensation require prism-inference >= 0.1.50."
+                    .into(),
+            );
         }
         if self.no_residual_direction && self.residual_direction.is_some() {
             return Err("NoResidualDirection cannot be combined with ResidualDirection.".into());
@@ -457,6 +559,18 @@ impl Request {
             }
             self.kv_cache = Some(KvCache::F16);
             self.no_mmproj = true;
+        } else if self.kv_cache.is_none() {
+            self.kv_cache = Some(KvCache::Rsq4Kvf);
+        }
+        if self.hexagon_poll_ms.is_none()
+            && hexagon_poll_supported
+            && self.nariq_variant.is_none()
+            && matches!(
+                self.placement,
+                None | Some(Placement::Auto | Placement::Composite)
+            )
+        {
+            self.hexagon_poll_ms = Some(2);
         }
         if self.spec_type != Some(SpeculationType::Suffix) {
             if self.prompt_reuse.is_none() {
@@ -465,6 +579,26 @@ impl Request {
             if !vulkan {
                 self.cpu_prefill_tokens.get_or_insert(16);
                 self.cpu_prefill_gdn.get_or_insert(CpuPrefillGdn::WyF32);
+            }
+        }
+        if self
+            .prompt_reuse
+            .is_some_and(|mode| mode != PromptReuse::Disabled)
+            && self.prompt_reuse_checkpoints.is_none()
+        {
+            self.prompt_reuse_checkpoints = Some(2);
+            if let Some(mem) = memory
+                && !self.calibrated_cow_admits(mem, v0_1_50_supported)
+            {
+                self.prompt_reuse_checkpoints = Some(1);
+            }
+        }
+        if v0_1_50_supported && !vulkan && self.spec_type.is_none() {
+            self.spec_type = Some(SpeculationType::Suffix);
+            self.draft_max = Some(4);
+            if !memory.is_some_and(|mem| self.calibrated_cow_admits(mem, true)) {
+                self.spec_type = None;
+                self.draft_max = None;
             }
         }
         self.native_row_workers = Some(workers);
@@ -651,12 +785,35 @@ fn prepare_for_family(
 }
 
 fn prepare_for_host(
-    mut request: Request,
+    request: Request,
     native_host: bool,
     family: Option<bonsai_cpu_policy::hardware::SnapdragonFamily>,
     memory: Option<bonsai_cpu_policy::Bonsai25MemorySnapshot>,
 ) -> crate::Result<Plan> {
-    request.validate_native_runtime(family)?;
+    prepare_for_host_with_capabilities(
+        request,
+        native_host,
+        family,
+        memory,
+        pinned_prism_version_supports_hexagon_poll_ms(),
+        pinned_prism_version_supports_v0_1_50(),
+    )
+}
+
+fn prepare_for_host_with_capabilities(
+    mut request: Request,
+    native_host: bool,
+    family: Option<bonsai_cpu_policy::hardware::SnapdragonFamily>,
+    memory: Option<bonsai_cpu_policy::Bonsai25MemorySnapshot>,
+    hexagon_poll_supported: bool,
+    v0_1_50_supported: bool,
+) -> crate::Result<Plan> {
+    request.validate_native_runtime_with_capabilities(
+        family,
+        memory,
+        hexagon_poll_supported,
+        v0_1_50_supported,
+    )?;
     if !request.speech_models_only && !native_host {
         return Err("Run chat in the native ARM64 executable on Windows ARM64.".into());
     }
@@ -666,6 +823,8 @@ fn prepare_for_host(
         &mut request.asr_path,
         &mut request.tts_path,
         &mut request.daisyrose_lora,
+        &mut request.compacted_ffn_plan,
+        &mut request.ffn_compensation,
         &mut request.residual_direction,
         &mut request.canary_key_file,
         &mut request.tts_key_file,
@@ -705,11 +864,18 @@ fn prepare_for_host(
     }
     validate_paths(&request)?;
     if request.nariq_variant.is_none() && request.bonsai25_variant.is_none() {
-        let (profile, options) = request.calibrated_pq2_profile_and_options();
+        let (profile, options) =
+            request.calibrated_pq2_profile_and_options_with_coexistence(v0_1_50_supported);
         let cached = cached_bonsai25_variants(&request.data_directory);
-        request.bonsai25_variant = Some(bonsai_cpu_policy::select_default_bonsai25_variant(
-            memory, cached, profile, options,
-        ));
+        request.bonsai25_variant = Some(
+            bonsai_cpu_policy::select_default_bonsai25_variant_with_coexistence(
+                memory,
+                cached,
+                profile,
+                options,
+                v0_1_50_supported,
+            ),
+        );
     }
     let own_canary = request.canary_key_file.is_none() && !request.no_speech_models;
     let own_tts = request.tts_key_file.is_none() && !request.no_tts && !request.no_speech_models;
@@ -1173,6 +1339,15 @@ fn legacy_arguments(prepared: &PreparedChat) -> crate::Result<Vec<String>> {
     } else if let Some(path) = &prepared.daisyrose_lora {
         argument(&mut arguments, "--daisyrose-lora", path);
     }
+    for path in &prepared.extra_loras {
+        argument(&mut arguments, "--extra-lora", path);
+    }
+    if let Some(path) = &prepared.compacted_ffn_plan {
+        argument(&mut arguments, "--compacted-ffn-plan", path);
+    }
+    if let Some(path) = &prepared.ffn_compensation {
+        argument(&mut arguments, "--ffn-compensation", path);
+    }
     if prepared.no_residual_direction {
         arguments.push("--no-residual-direction".into());
     } else if let Some(path) = &prepared.residual_direction {
@@ -1345,6 +1520,9 @@ fn prepared_configuration(
             cpu_family: request.cpu_family.map(|value| value.as_str().into()),
             placement: request.placement.map(|value| value.as_str().into()),
             hexagon_poll_ms: request.hexagon_poll_ms,
+            extra_loras: request.extra_loras.clone(),
+            compacted_ffn_plan: request.compacted_ffn_plan.clone(),
+            ffn_compensation: request.ffn_compensation.clone(),
             canary: request.canary_key_file.clone().map(|key_file| Speech {
                 port: request.canary_port,
                 key_file,
