@@ -1,5 +1,7 @@
 #Requires -Version 7.6
 
+param([switch]$RunnerSmoke)
+
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $PSNativeCommandUseErrorActionPreference = $false
@@ -63,6 +65,7 @@ $receipt = [ordered]@{
     msvcVersion = $msvcVersion
     windowsSdkVersion = $sdkVersion
     status = 'preflight'
+    runnerSmokeRequested = [bool]$RunnerSmoke
     builds = [ordered]@{}
     smoke = [ordered]@{}
 }
@@ -224,6 +227,18 @@ try {
             resourcePassed = $true
             pdbIdentityPassed = $true
         }
+    }
+    if ($RunnerSmoke) {
+        Remove-Item Env:BALD_CACHE, Env:BALD_INCREMENTAL
+        $receipt.status = 'runner-functional-smoke'
+        $runnerInputs = @{
+            Toolchain = $nightly
+            CandidatePath = $bald
+            CandidateSha256 = $receipt.builds.a.sha256
+            BundledLldSha256 = $receipt.runnerLldSha256
+            Scratch = Join-Path $env:RUNNER_TEMP 'BaldRunner'
+        }
+        & (Join-Path $PSScriptRoot 'Test-BaldRunnerHosted.ps1') @runnerInputs
     }
     $receipt.status = 'passed'
 } catch {

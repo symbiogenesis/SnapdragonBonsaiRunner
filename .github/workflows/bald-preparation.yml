@@ -2,15 +2,20 @@ name: Bald ARM64 preparation
 
 on:
   push:
-    branches: [codex/bald-preparation]
+    branches: [codex/bald-preparation, codex/bald-runner-preparation]
   workflow_dispatch:
+    inputs:
+      runner_smoke:
+        description: Build and inspect real Runner broker and portable bundles with both linkers
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   bald-preparation:
-    if: github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && ((github.event_name == 'push' && github.ref == 'refs/heads/codex/bald-preparation') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    if: github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && ((github.event_name == 'push' && (github.ref == 'refs/heads/codex/bald-preparation' || github.ref == 'refs/heads/codex/bald-runner-preparation')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     runs-on: windows-11-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -18,4 +23,6 @@ jobs:
           persist-credentials: false
       - name: Rebuild the pinned linker twice and run matched ARM64 smoke cases
         shell: pwsh
-        run: ./tools/linker/Test-BaldHosted.ps1
+        env:
+          BONSAI_BALD_RUNNER_SMOKE: ${{ github.ref == 'refs/heads/codex/bald-runner-preparation' || inputs.runner_smoke == true }}
+        run: ./tools/linker/Test-BaldHosted.ps1 -RunnerSmoke:($env:BONSAI_BALD_RUNNER_SMOKE -eq 'true')
