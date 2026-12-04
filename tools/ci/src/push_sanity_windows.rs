@@ -2004,25 +2004,36 @@ struct CargoCheckScope {
 
 fn normalize_version_only_toml_line(line: &str) -> Option<String> {
     let line = line.strip_suffix('\r').unwrap_or(line);
-    let document = toml_edit::Document::parse(line).ok()?;
-    let table = document.as_table();
+    if line.trim_start().starts_with('[') {
+        return None;
+    }
+    let parsed = toml::de::DeTable::parse(line).ok()?;
+    let table = parsed.get_ref();
     if table.len() != 1 {
         return None;
     }
     let (key, item) = table.iter().next()?;
-    let value = item.as_value()?;
+    let key = key.get_ref().as_ref();
+    let value = item.get_ref();
     let span = if key == "version" {
         let version = value.as_str()?;
         if !super::is_exact_semver_core(version) {
             return None;
         }
-        value.span()?
+        item.span()
     } else if key != "rust-version" {
         let (req, span) = if let Some(req) = value.as_str() {
-            (req, value.span()?)
-        } else if let Some(inline) = value.as_inline_table() {
+            (req, item.span())
+        } else if let Some(inline) = value.as_table() {
+            // Reject dotted keys (e.g. `foo.version = "1.0.0"`) so only inline tables match.
+            if !line
+                .get(item.span())
+                .is_some_and(|raw| raw.starts_with('{') && raw.ends_with('}'))
+            {
+                return None;
+            }
             let ver = inline.get("version")?;
-            (ver.as_str()?, ver.span()?)
+            (ver.get_ref().as_str()?, ver.span())
         } else {
             return None;
         };
@@ -4307,6 +4318,12 @@ index 3333333..4444444 100644
 @@ -33 +33 @@
 -bonsai-native-hash = \"=0.1.18\"
 +other-crate = \"=0.1.19\"
+",
+            // Dotted table key edit rather than string or inline table pin
+            "\
+@@ -33 +33 @@
+-bonsai-native-hash.version = \"=0.1.18\"
++bonsai-native-hash.version = \"=0.1.19\"
 ",
         ] {
             assert!(

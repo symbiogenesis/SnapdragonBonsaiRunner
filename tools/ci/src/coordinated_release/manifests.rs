@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use serde::Deserialize;
-use toml_edit::{Document, Item, TableLike};
+use toml::Spanned;
+use toml::de::{DeTable, DeValue};
 
 use super::{
     CrateVersionChange, ReleasePlan, RunnerCrateChange, RunnerSha2Change, capture, runner_crates,
@@ -288,8 +289,9 @@ fn ordered_crates(prism: &Path, metadata: &Metadata) -> Result<Vec<CrateVersionC
 }
 
 pub(super) fn current_prism_version(prism: &Path) -> Result<String, String> {
-    let document = read_manifest(&prism.join(ROOT_MANIFEST))?;
-    Ok(required_version(&document, false)?.1.to_owned())
+    let source = read_manifest_source(&prism.join(ROOT_MANIFEST))?;
+    let document = parse_manifest(&source, ROOT_MANIFEST)?;
+    Ok(required_version(document.get_ref(), false)?.1.to_owned())
 }
 
 pub(super) fn plan(
@@ -342,37 +344,43 @@ pub(super) fn plan(
 }
 
 pub(super) fn next_runner_version(root: &Path) -> Result<String, String> {
-    let manifest = read_manifest(&root.join(ROOT_MANIFEST))?;
-    let version = next_patch(required_version(&manifest, true)?.1)?;
+    let source = read_manifest_source(&root.join(ROOT_MANIFEST))?;
+    let document = parse_manifest(&source, ROOT_MANIFEST)?;
+    let version = next_patch(required_version(document.get_ref(), true)?.1)?;
     validate_runner_version(&version)?;
     Ok(version)
 }
 
-fn read_manifest(path: &Path) -> Result<Document<String>, String> {
+fn read_manifest_source(path: &Path) -> Result<String, String> {
     let source =
         fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    Document::parse(source).map_err(|error| format!("{}: {error}", path.display()))
+    parse_manifest(&source, &path.display().to_string())?;
+    Ok(source)
 }
 
-fn table<'a>(parent: &'a dyn TableLike, name: &str) -> Option<&'a dyn TableLike> {
-    parent.get(name)?.as_table_like()
+fn parse_manifest<'a>(source: &'a str, label: &str) -> Result<Spanned<DeTable<'a>>, String> {
+    DeTable::parse(source).map_err(|error| format!("{label}: {error}"))
 }
 
-fn runner_sha2_item(document: &Document<String>) -> Option<&Item> {
-    let workspace = table(document.as_table(), "workspace")?;
+fn table<'a, 'src>(parent: &'a DeTable<'src>, name: &str) -> Option<&'a DeTable<'src>> {
+    parent.get(name)?.get_ref().as_table()
+}
+
+fn runner_sha2_item<'a, 'src>(root: &'a DeTable<'src>) -> Option<&'a Spanned<DeValue<'src>>> {
+    let workspace = table(root, "workspace")?;
     let dependency = table(workspace, "dependencies")?.get("sha2")?;
-    let Some(settings) = dependency.as_table_like() else {
+    let Some(settings) = dependency.get_ref().as_table() else {
         return Some(dependency);
     };
     if settings.get("path").is_some()
         || settings.get("git").is_some()
         || settings
             .get("package")
-            .and_then(Item::as_str)
+            .and_then(|item| item.get_ref().as_str())
             .is_some_and(|package| package != "sha2")
         || settings
             .get("registry")
-            .and_then(Item::as_str)
+            .and_then(|item| item.get_ref().as_str())
             .is_some_and(|registry| registry != "crates-io")
     {
         return None;
@@ -397,9 +405,10 @@ fn plan_runner_sha2(runner: &Path, prism: &Metadata) -> Result<Option<RunnerSha2
         return Ok(None);
     };
     version_numbers(new)?;
-    let manifest = read_manifest(&runner.join(ROOT_MANIFEST))?;
-    let old = runner_sha2_item(&manifest)
-        .and_then(Item::as_str)
+    let source = read_manifest_source(&runner.join(ROOT_MANIFEST))?;
+    let manifest = parse_manifest(&source, ROOT_MANIFEST)?;
+    let old = runner_sha2_item(manifest.get_ref())
+        .and_then(|item| item.get_ref().as_str())
         .and_then(|requirement| requirement.strip_prefix('='))
         .ok_or("Expected an exact Runner workspace sha2 pin from crates.io")?;
     version_numbers(old)?;
@@ -409,17 +418,23 @@ fn plan_runner_sha2(runner: &Path, prism: &Metadata) -> Result<Option<RunnerSha2
     }))
 }
 
-fn package_version(document: &Document<String>, workspace: bool) -> Option<&Item> {
-    let mut root: &dyn TableLike = document.as_table();
+fn package_version<'a, 'src>(
+    root: &'a DeTable<'src>,
+    workspace: bool,
+) -> Option<&'a Spanned<DeValue<'src>>> {
+    let mut scope = root;
     if workspace {
-        root = table(root, "workspace")?;
+        scope = table(scope, "workspace")?;
     }
-    table(root, "package")?.get("version")
+    table(scope, "package")?.get("version")
 }
 
-fn required_version(document: &Document<String>, workspace: bool) -> Result<(&Item, &str), String> {
-    package_version(document, workspace)
-        .and_then(|item| item.as_str().map(|value| (item, value)))
+fn required_version<'a, 'src>(
+    root: &'a DeTable<'src>,
+    workspace: bool,
+) -> Result<(&'a Spanned<DeValue<'src>>, &'a str), String> {
+    package_version(root, workspace)
+        .and_then(|item| item.get_ref().as_str().map(|value| (item, value)))
         .ok_or_else(|| {
             format!(
                 "Missing {}package.version string",
@@ -434,43 +449,43 @@ struct Edit {
 }
 
 fn edit_value(
-    item: &Item,
+    item: &Spanned<DeValue<'_>>,
     current: &str,
     version: &str,
     edits: &mut Vec<Edit>,
-) -> Result<(), String> {
+) {
     if current != version {
         edits.push(Edit {
-            span: item.span().ok_or("TOML value has no source span")?,
+            span: item.span(),
             value: version.to_owned(),
         });
     }
-    Ok(())
 }
 
 fn edit_package(
-    document: &Document<String>,
+    root: &DeTable<'_>,
     workspace: bool,
     old: &str,
     new: &str,
     edits: &mut Vec<Edit>,
 ) -> Result<(), String> {
-    let (item, current) = required_version(document, workspace)?;
+    let (item, current) = required_version(root, workspace)?;
     if current != old && current != new {
         return Err(format!("Expected version {old} or {new}, found {current}"));
     }
-    edit_value(item, current, new, edits)
+    edit_value(item, current, new, edits);
+    Ok(())
 }
 
 fn edit_runner_sha2(
-    document: &Document<String>,
+    root: &DeTable<'_>,
     change: &RunnerSha2Change,
     edits: &mut Vec<Edit>,
 ) -> Result<(), String> {
     version_numbers(&change.old)?;
     version_numbers(&change.new)?;
-    let (item, current) = runner_sha2_item(document)
-        .and_then(|item| item.as_str().map(|value| (item, value)))
+    let (item, current) = runner_sha2_item(root)
+        .and_then(|item| item.get_ref().as_str().map(|value| (item, value)))
         .ok_or("Missing Runner workspace sha2 pin")?;
     let old = format!("={}", change.old);
     let new = format!("={}", change.new);
@@ -479,11 +494,11 @@ fn edit_runner_sha2(
             "Expected Runner sha2 pin {old} or {new}, found {current}"
         ));
     }
-    edit_value(item, current, &new, edits)
+    edit_value(item, current, &new, edits);
+    Ok(())
 }
 
-fn rewrite(document: Document<String>, mut edits: Vec<Edit>) -> Result<String, String> {
-    let mut source = document.raw().to_owned();
+fn rewrite(mut source: String, mut edits: Vec<Edit>) -> Result<String, String> {
     edits.sort_unstable_by_key(|edit| std::cmp::Reverse(edit.span.start));
     for Edit { span, value } in edits {
         let raw = source.get(span.clone()).ok_or("Invalid TOML value span")?;
@@ -494,22 +509,26 @@ fn rewrite(document: Document<String>, mut edits: Vec<Edit>) -> Result<String, S
         source.replace_range(span, &format!("{delimiter}{value}{delimiter}"));
     }
     // Validate the resulting manifest even when it used less common TOML string forms.
-    Document::parse(&source).map_err(|error| error.to_string())?;
+    DeTable::parse(&source).map_err(|error| error.to_string())?;
     Ok(source)
 }
 
 fn edit_dependency_group(
-    group: &dyn TableLike,
+    group: &DeTable<'_>,
     versions: &BTreeMap<&str, &str>,
     include_paths: bool,
     preserve_caret: bool,
     edits: &mut Vec<Edit>,
-) -> Result<(), String> {
-    for (name, item) in group.iter() {
-        let settings = item.as_table_like();
+) {
+    for (name, item) in group {
+        let settings = item.get_ref().as_table();
         let actual_name = settings
-            .and_then(|settings| settings.get("package").and_then(Item::as_str))
-            .unwrap_or(name);
+            .and_then(|settings| {
+                settings
+                    .get("package")
+                    .and_then(|pkg| pkg.get_ref().as_str())
+            })
+            .unwrap_or_else(|| name.get_ref().as_ref());
         let Some(new) = versions.get(actual_name) else {
             continue;
         };
@@ -518,7 +537,7 @@ fn edit_dependency_group(
                 || (!include_paths && settings.get("path").is_some())
                 || settings
                     .get("registry")
-                    .and_then(Item::as_str)
+                    .and_then(|reg| reg.get_ref().as_str())
                     .is_some_and(|registry| registry != "crates-io")
             {
                 continue;
@@ -528,44 +547,41 @@ fn edit_dependency_group(
             Some(item)
         };
         if let Some((item, current)) =
-            version.and_then(|item| item.as_str().map(|value| (item, value)))
+            version.and_then(|item| item.get_ref().as_str().map(|value| (item, value)))
         {
             let replacement = if preserve_caret && !current.starts_with('=') {
                 (*new).to_owned()
             } else {
                 format!("={new}")
             };
-            edit_value(item, current, &replacement, edits)?;
+            edit_value(item, current, &replacement, edits);
         }
     }
-    Ok(())
 }
 
 fn edit_dependencies(
-    document: &Document<String>,
+    root: &DeTable<'_>,
     versions: &BTreeMap<&str, &str>,
     include_paths: bool,
     preserve_caret: bool,
     edits: &mut Vec<Edit>,
-) -> Result<(), String> {
-    let root: &dyn TableLike = document.as_table();
+) {
     let targets = table(root, "target")
         .into_iter()
-        .flat_map(TableLike::iter)
-        .filter_map(|(_, target)| target.as_table_like());
+        .flat_map(|target_map| target_map.iter())
+        .filter_map(|(_, target)| target.get_ref().as_table());
     for scope in std::iter::once(root).chain(targets) {
         for group in DEPENDENCY_GROUPS {
             if let Some(group) = table(scope, group) {
-                edit_dependency_group(group, versions, include_paths, preserve_caret, edits)?;
+                edit_dependency_group(group, versions, include_paths, preserve_caret, edits);
             }
         }
     }
     for (section, name) in [("workspace", "dependencies"), ("patch", "crates-io")] {
         if let Some(group) = table(root, section).and_then(|section| table(section, name)) {
-            edit_dependency_group(group, versions, include_paths, preserve_caret, edits)?;
+            edit_dependency_group(group, versions, include_paths, preserve_caret, edits);
         }
     }
-    Ok(())
 }
 
 fn versions(plan: &ReleasePlan) -> BTreeMap<&str, &str> {
@@ -608,11 +624,12 @@ fn prism_updates(
                 package.name, package.version
             ));
         }
-        let document = read_manifest(&root.join(&actual))?;
-        if package_version(&document, false)
-            .and_then(Item::as_table_like)
+        let source = read_manifest_source(&root.join(&actual))?;
+        let document = parse_manifest(&source, &actual)?;
+        if package_version(document.get_ref(), false)
+            .and_then(|version| version.get_ref().as_table())
             .and_then(|version| version.get("workspace"))
-            .and_then(Item::as_bool)
+            .and_then(|workspace| workspace.get_ref().as_bool())
             == Some(true)
         {
             let bump = (
@@ -656,20 +673,22 @@ fn prism_updates(
     let versions = prism_versions(plan);
     let mut updates = BTreeMap::new();
     for manifest in metadata.manifests()? {
-        let document = read_manifest(&root.join(&manifest))?;
+        let source = read_manifest_source(&root.join(&manifest))?;
+        let document = parse_manifest(&source, &manifest)?;
+        let root_table = document.get_ref();
         let mut edits = Vec::new();
         if let Some((old, new)) = packages.get(&manifest) {
-            edit_package(&document, false, old, new, &mut edits)?;
+            edit_package(root_table, false, old, new, &mut edits)?;
         }
         if manifest == ROOT_MANIFEST
             && let Some((old, new)) = workspace_release
         {
-            edit_package(&document, true, old, new, &mut edits)?;
+            edit_package(root_table, true, old, new, &mut edits)?;
         }
-        edit_dependencies(&document, &versions, true, false, &mut edits)?;
+        edit_dependencies(root_table, &versions, true, false, &mut edits);
         if manifest == ROOT_MANIFEST {
             edit_git_rev_pins(
-                &document,
+                root_table,
                 "symbiogenesis/SnapdragonBonsaiRunner",
                 &PRISM_WINDOWS_CRATES,
                 &plan.runner_base_commit,
@@ -677,14 +696,14 @@ fn prism_updates(
             )?;
         }
         if !edits.is_empty() {
-            updates.insert(manifest, rewrite(document, edits)?);
+            updates.insert(manifest, rewrite(source, edits)?);
         }
     }
     Ok(updates)
 }
 
 fn edit_git_rev_pins_in_group(
-    group: &dyn TableLike,
+    group: &DeTable<'_>,
     repo_needle: &str,
     packages: &[&str],
     new_rev: &str,
@@ -695,18 +714,18 @@ fn edit_git_rev_pins_in_group(
             "Expected 40-hex git rev for {repo_needle}, got {new_rev}"
         ));
     }
-    for (name, item) in group.iter() {
-        let Some(settings) = item.as_table_like() else {
+    for (name, item) in group {
+        let Some(settings) = item.get_ref().as_table() else {
             continue;
         };
         let actual_name = settings
             .get("package")
-            .and_then(Item::as_str)
-            .unwrap_or(name);
+            .and_then(|pkg| pkg.get_ref().as_str())
+            .unwrap_or_else(|| name.get_ref().as_ref());
         if !packages.contains(&actual_name) {
             continue;
         }
-        let Some(git_url) = settings.get("git").and_then(Item::as_str) else {
+        let Some(git_url) = settings.get("git").and_then(|git| git.get_ref().as_str()) else {
             continue;
         };
         if !git_url.contains(repo_needle) {
@@ -714,25 +733,24 @@ fn edit_git_rev_pins_in_group(
         }
         let Some((rev_item, current)) = settings
             .get("rev")
-            .and_then(|item| item.as_str().map(|value| (item, value)))
+            .and_then(|item| item.get_ref().as_str().map(|value| (item, value)))
         else {
             return Err(format!(
                 "Git dependency {actual_name} on {git_url} must pin an explicit rev."
             ));
         };
-        edit_value(rev_item, current, new_rev, edits)?;
+        edit_value(rev_item, current, new_rev, edits);
     }
     Ok(())
 }
 
 fn edit_git_rev_pins(
-    document: &Document<String>,
+    root: &DeTable<'_>,
     repo_needle: &str,
     packages: &[&str],
     new_rev: &str,
     edits: &mut Vec<Edit>,
 ) -> Result<(), String> {
-    let root: &dyn TableLike = document.as_table();
     for group in DEPENDENCY_GROUPS {
         if let Some(group) = table(root, group) {
             edit_git_rev_pins_in_group(group, repo_needle, packages, new_rev, edits)?;
@@ -747,8 +765,9 @@ fn edit_git_rev_pins(
 }
 
 pub(super) fn runner_prism_git_rev_uniform(runner: &Path) -> Result<Option<String>, String> {
-    let document = read_manifest(&runner.join(ROOT_MANIFEST))?;
-    let root: &dyn TableLike = document.as_table();
+    let source = read_manifest_source(&runner.join(ROOT_MANIFEST))?;
+    let document = parse_manifest(&source, ROOT_MANIFEST)?;
+    let root = document.get_ref();
     let Some(workspace_deps) =
         table(root, "workspace").and_then(|section| table(section, "dependencies"))
     else {
@@ -756,16 +775,19 @@ pub(super) fn runner_prism_git_rev_uniform(runner: &Path) -> Result<Option<Strin
     };
     let mut observed: Option<String> = None;
     for crate_name in RUNNER_PRISM_CRATES {
-        let Some(settings) = workspace_deps.get(crate_name).and_then(Item::as_table_like) else {
+        let Some(settings) = workspace_deps
+            .get(crate_name)
+            .and_then(|item| item.get_ref().as_table())
+        else {
             return Ok(None);
         };
-        let Some(git_url) = settings.get("git").and_then(Item::as_str) else {
+        let Some(git_url) = settings.get("git").and_then(|git| git.get_ref().as_str()) else {
             return Ok(None);
         };
         if !git_url.contains("symbiogenesis/prism-inference") {
             return Ok(None);
         }
-        let Some(rev) = settings.get("rev").and_then(Item::as_str) else {
+        let Some(rev) = settings.get("rev").and_then(|rev| rev.get_ref().as_str()) else {
             return Ok(None);
         };
         if !super::is_lower_hex(rev, 40) {
@@ -787,19 +809,23 @@ pub(super) fn edit_runner_prism_pins(
     prism_revision: &str,
 ) -> Result<Vec<String>, String> {
     let manifest_path = runner.join(ROOT_MANIFEST);
-    let document = read_manifest(&manifest_path)?;
-    let mut edits = Vec::new();
-    edit_git_rev_pins(
-        &document,
-        "symbiogenesis/prism-inference",
-        &RUNNER_PRISM_CRATES,
-        prism_revision,
-        &mut edits,
-    )?;
-    if edits.is_empty() {
-        return Ok(Vec::new());
-    }
-    let updated = rewrite(document, edits)?;
+    let source = read_manifest_source(&manifest_path)?;
+    let updated = {
+        let document = parse_manifest(&source, ROOT_MANIFEST)?;
+        let mut edits = Vec::new();
+        edit_git_rev_pins(
+            document.get_ref(),
+            "symbiogenesis/prism-inference",
+            &RUNNER_PRISM_CRATES,
+            prism_revision,
+            &mut edits,
+        )?;
+        if edits.is_empty() {
+            return Ok(Vec::new());
+        }
+        drop(document);
+        rewrite(source, edits)?
+    };
     fs::write(&manifest_path, updated)
         .map_err(|error| format!("{}: {error}", manifest_path.display()))?;
     Ok(vec![ROOT_MANIFEST.to_owned()])
@@ -814,27 +840,29 @@ fn runner_updates(
     let versions = prism_versions(plan);
     let mut updates = BTreeMap::new();
     for manifest in metadata.manifests()? {
-        let document = read_manifest(&root.join(&manifest))?;
+        let source = read_manifest_source(&root.join(&manifest))?;
+        let document = parse_manifest(&source, &manifest)?;
+        let root_table = document.get_ref();
         let mut edits = Vec::new();
         if manifest == ROOT_MANIFEST {
-            let (item, current) = required_version(&document, true)?;
+            let (item, current) = required_version(root_table, true)?;
             if current != plan.runner_version && next_patch(current)? != plan.runner_version {
                 return Err(format!("Unexpected Runner workspace version {current}"));
             }
-            edit_value(item, current, &plan.runner_version, &mut edits)?;
+            edit_value(item, current, &plan.runner_version, &mut edits);
             if let Some(sha2) = &plan.runner_sha2 {
-                edit_runner_sha2(&document, sha2, &mut edits)?;
+                edit_runner_sha2(root_table, sha2, &mut edits)?;
             }
         }
         edit_dependencies(
-            &document,
+            root_table,
             &versions,
             false,
             manifest != ROOT_MANIFEST,
             &mut edits,
-        )?;
+        );
         if !edits.is_empty() {
-            updates.insert(manifest, rewrite(document, edits)?);
+            updates.insert(manifest, rewrite(source, edits)?);
         }
     }
     Ok(updates)
@@ -881,28 +909,31 @@ pub(super) fn edit_runner_crates(
     }
     let mut updates = BTreeMap::new();
     for manifest in metadata.manifests()? {
-        let document = read_manifest(&root.join(&manifest))?;
+        let source = read_manifest_source(&root.join(&manifest))?;
+        let document = parse_manifest(&source, &manifest)?;
+        let root_table = document.get_ref();
         let mut edits = Vec::new();
         if let Some((old, new)) = packages.get(manifest.as_str()) {
-            edit_package(&document, false, old, new, &mut edits)?;
+            edit_package(root_table, false, old, new, &mut edits)?;
         }
         edit_dependencies(
-            &document,
+            root_table,
             &versions,
             manifest == ROOT_MANIFEST,
             manifest != ROOT_MANIFEST,
             &mut edits,
-        )?;
+        );
         if !edits.is_empty() {
-            updates.insert(manifest, rewrite(document, edits)?);
+            updates.insert(manifest, rewrite(source, edits)?);
         }
     }
     write_updates(root, updates)
 }
 
 pub(super) fn verify_runner_source(root: &Path, plan: &ReleasePlan) -> Result<(), String> {
-    let document = read_manifest(&root.join(ROOT_MANIFEST))?;
-    let (_, current) = required_version(&document, true)?;
+    let source = read_manifest_source(&root.join(ROOT_MANIFEST))?;
+    let document = parse_manifest(&source, ROOT_MANIFEST)?;
+    let (_, current) = required_version(document.get_ref(), true)?;
     if next_patch(current)? != plan.runner_version {
         return Err(format!("Unexpected Runner workspace version {current}"));
     }
@@ -922,20 +953,20 @@ mod tests {
             "[dev-dependencies]\n",
             "sha2 = '=0.11.2'\n",
         );
-        let document = Document::parse(input.to_owned()).map_err(|error| error.to_string())?;
+        let document = parse_manifest(input, "test")?;
         let change = RunnerSha2Change {
             old: "0.11.2".into(),
             new: "0.11.1".into(),
         };
         let mut edits = Vec::new();
-        edit_runner_sha2(&document, &change, &mut edits)?;
+        edit_runner_sha2(document.get_ref(), &change, &mut edits)?;
         assert_eq!(
-            rewrite(document, edits)?,
+            rewrite(input.to_owned(), edits)?,
             input.replacen("0.11.2", "0.11.1", 1)
         );
-        let unrelated = Document::parse(input.replace("0.11.2", "0.11.3"))
-            .map_err(|error| error.to_string())?;
-        assert!(edit_runner_sha2(&unrelated, &change, &mut Vec::new()).is_err());
+        let unrelated_src = input.replace("0.11.2", "0.11.3");
+        let unrelated = parse_manifest(&unrelated_src, "test")?;
+        assert!(edit_runner_sha2(unrelated.get_ref(), &change, &mut Vec::new()).is_err());
         Ok(())
     }
 
@@ -951,19 +982,19 @@ mod tests {
             "[dev-dependencies]\r\nbonsai-ternary.workspace = true\r\n",
             "[patch.crates-io]\r\nbonsai-ternary = { path = 'tools/ternary' }\r\n",
         );
-        let document = Document::parse(original.to_owned()).map_err(|error| error.to_string())?;
+        let document = parse_manifest(original, "test")?;
         let mut edits = Vec::new();
-        edit_package(&document, false, "0.1.9", "0.1.10", &mut edits)?;
+        edit_package(document.get_ref(), false, "0.1.9", "0.1.10", &mut edits)?;
         edit_dependencies(
-            &document,
+            document.get_ref(),
             &BTreeMap::from([("bonsai-ternary", "0.1.10")]),
             true,
             false,
             &mut edits,
-        )?;
+        );
         assert_eq!(edits.len(), 3);
         assert_eq!(
-            rewrite(document, edits)?,
+            rewrite(original.to_owned(), edits)?,
             original
                 .replace("'0.1.9' # release", "'0.1.10' # release")
                 .replace("\"=0.1.9\"", "\"=0.1.10\"")
@@ -979,18 +1010,18 @@ mod tests {
             "bonsai-ternary = '=0.1.9'\n",
             "fork = { package = 'bonsai-ternary', path = 'fork', version = '=0.1.9' }\n",
         );
-        let document = Document::parse(original.to_owned()).map_err(|error| error.to_string())?;
+        let document = parse_manifest(original, "test")?;
         let mut edits = Vec::new();
         edit_dependencies(
-            &document,
+            document.get_ref(),
             &BTreeMap::from([("bonsai-ternary", "0.1.10")]),
             false,
             false,
             &mut edits,
-        )?;
+        );
         assert_eq!(edits.len(), 1);
         assert_eq!(
-            rewrite(document, edits)?,
+            rewrite(original.to_owned(), edits)?,
             original.replace("bonsai-ternary = '=0.1.9'", "bonsai-ternary = '=0.1.10'")
         );
         Ok(())
@@ -1003,10 +1034,10 @@ mod tests {
             "bonsai-native-hash = \"0.1.17\"\n",
             "bonsai-ternary = \"=0.1.9\"\n",
         );
-        let document = Document::parse(original.to_owned()).map_err(|error| error.to_string())?;
+        let document = parse_manifest(original, "test")?;
         let mut edits = Vec::new();
         edit_dependencies(
-            &document,
+            document.get_ref(),
             &BTreeMap::from([
                 ("bonsai-native-hash", "0.1.18"),
                 ("bonsai-ternary", "0.1.10"),
@@ -1014,10 +1045,10 @@ mod tests {
             false,
             true,
             &mut edits,
-        )?;
+        );
         assert_eq!(edits.len(), 2);
         assert_eq!(
-            rewrite(document, edits)?,
+            rewrite(original.to_owned(), edits)?,
             original
                 .replace("\"0.1.17\"", "\"0.1.18\"")
                 .replace("\"=0.1.9\"", "\"=0.1.10\"")
@@ -1085,11 +1116,11 @@ mod tests {
             "[workspace.dependencies]\n",
             "bonsai-windows-credentials = \"=0.1.13\"\n",
         );
-        let doc = Document::parse(prism_toml.to_owned()).map_err(|e| e.to_string())?;
+        let doc = parse_manifest(prism_toml, "test")?;
         let mut edits = Vec::new();
-        edit_dependencies(&doc, &prism_map, true, false, &mut edits)?;
+        edit_dependencies(doc.get_ref(), &prism_map, true, false, &mut edits);
         assert_eq!(
-            rewrite(doc, edits)?,
+            rewrite(prism_toml.to_owned(), edits)?,
             "[workspace.dependencies]\nbonsai-windows-credentials = \"=0.1.14\"\n"
         );
         Ok(())
@@ -1106,17 +1137,17 @@ mod tests {
              [patch.crates-io]\n\
              bonsai-ternary = {{ git = \"https://github.com/symbiogenesis/prism-inference\", rev = \"{rev1}\" }}\n"
         );
-        let doc = Document::parse(manifest).map_err(|e| e.to_string())?;
+        let doc = parse_manifest(&manifest, "test")?;
         let mut edits = Vec::new();
         edit_git_rev_pins(
-            &doc,
+            doc.get_ref(),
             "symbiogenesis/prism-inference",
             &RUNNER_PRISM_CRATES,
             &rev2,
             &mut edits,
         )?;
         assert_eq!(edits.len(), 3);
-        let updated = rewrite(doc, edits)?;
+        let updated = rewrite(manifest, edits)?;
         assert!(!updated.contains(&rev1));
         assert_eq!(updated.matches(&rev2).count(), 3);
         Ok(())

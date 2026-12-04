@@ -4,7 +4,7 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use toml_edit::{Document, Item, TableLike};
+use toml::de::DeTable;
 
 use super::github::{Workflow, note};
 use super::manifests::version_numbers;
@@ -27,40 +27,38 @@ const INDEX_POLL_BUDGET: Duration = Duration::from_secs(120);
 const INDEX_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 fn package_version_from_toml(source: &str, label: &str) -> Result<String> {
-    let document = Document::parse(source).map_err(|error| format!("{label}: {error}"))?;
+    let document = DeTable::parse(source).map_err(|error| format!("{label}: {error}"))?;
     document
-        .as_table()
+        .get_ref()
         .get("package")
-        .and_then(Item::as_table_like)
+        .and_then(|item| item.get_ref().as_table())
         .and_then(|pkg| pkg.get("version"))
-        .and_then(Item::as_str)
+        .and_then(|item| item.get_ref().as_str())
         .map(str::to_owned)
         .ok_or_else(|| format!("{label}: missing [package].version string."))
 }
 
 fn prism_pinned_version(prism_cargo_toml: &str, crate_name: &str) -> Result<Option<[u64; 3]>> {
     let document =
-        Document::parse(prism_cargo_toml).map_err(|error| format!("Prism Cargo.toml: {error}"))?;
-    let root: &dyn TableLike = document.as_table();
+        DeTable::parse(prism_cargo_toml).map_err(|error| format!("Prism Cargo.toml: {error}"))?;
+    let root = document.get_ref();
     let workspace_deps = root
         .get("workspace")
-        .and_then(Item::as_table_like)
+        .and_then(|item| item.get_ref().as_table())
         .and_then(|ws| ws.get("dependencies"))
-        .and_then(Item::as_table_like);
-    let item = workspace_deps
-        .and_then(|deps| deps.get(crate_name))
-        .or_else(|| {
-            root.get("dependencies")
-                .and_then(Item::as_table_like)
-                .and_then(|deps| deps.get(crate_name))
-        });
+        .and_then(|item| item.get_ref().as_table());
+    let item = workspace_deps.and_then(|deps| deps.get(crate_name)).or_else(|| {
+        root.get("dependencies")
+            .and_then(|item| item.get_ref().as_table())
+            .and_then(|deps| deps.get(crate_name))
+    });
     let Some(item) = item else {
         return Ok(None);
     };
-    let req = if let Some(table) = item.as_table_like() {
-        table.get("version").and_then(Item::as_str)
+    let req = if let Some(table) = item.get_ref().as_table() {
+        table.get("version").and_then(|v| v.get_ref().as_str())
     } else {
-        item.as_str()
+        item.get_ref().as_str()
     };
     let Some(req) = req else {
         return Ok(None);
