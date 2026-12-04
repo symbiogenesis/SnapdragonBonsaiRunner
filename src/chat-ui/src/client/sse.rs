@@ -116,7 +116,10 @@ trait LendingFrames {
     where
         Self: 'a;
 
-    fn next_frame(&mut self, bytes: &mut &[u8]) -> Result<Option<Self::Frame<'_>>>;
+    fn next_frame<'frame, 'input: 'frame>(
+        &'frame mut self,
+        bytes: &mut &'input [u8],
+    ) -> Result<Option<Self::Frame<'frame>>>;
 }
 
 fn drain_frames<S: LendingFrames + ?Sized>(
@@ -321,9 +324,12 @@ impl Sse {
 impl LendingFrames for Framer {
     type Frame<'a> = Frame<'a>;
 
-    // A frame borrows only framing storage. Consumers can validate, accumulate
-    // or enqueue its text before the next call recycles that storage.
-    fn next_frame(&mut self, bytes: &mut &[u8]) -> Result<Option<Self::Frame<'_>>> {
+    // A frame can borrow either the input or framing storage until the
+    // consumer validates and delivers it.
+    fn next_frame<'frame, 'input: 'frame>(
+        &'frame mut self,
+        bytes: &mut &'input [u8],
+    ) -> Result<Option<Self::Frame<'frame>>> {
         if self.dispatched {
             clear_and_shrink(
                 &mut self.data,
@@ -345,7 +351,21 @@ impl LendingFrames for Framer {
                         return Err(Failure::Message("A streaming line exceeded its limit."));
                     }
                     if self.line.is_empty() && plain_len < bytes.len() {
-                        let (line, ending) = bytes.split_at(plain_len);
+                        let input = *bytes;
+                        let (line, ending) = input.split_at(plain_len);
+                        // Prism emits one data line and two LF bytes per event.
+                        // The line bound also covers its shorter data value.
+                        if self.data.is_empty()
+                            && let Some(rest) = ending.strip_prefix(b"\n\n")
+                            && let Some(value) = line.strip_prefix(b"data:")
+                        {
+                            *bytes = rest;
+                            self.dispatched = true;
+                            return Ok(Some(Frame {
+                                data: value.strip_prefix(b" ").unwrap_or(value),
+                                event: &self.event,
+                            }));
+                        }
                         self.after_cr = ending[0] == b'\r';
                         *bytes = &ending[1..];
                         Self::process_line(line, &mut self.data, &mut self.event)?;
@@ -568,7 +588,7 @@ mod tests {
                 .ok_or(Failure::Message("Missing invalid UTF-8 fixture marker"))?;
             for invalid in [b"\xff".as_slice(), b"\xc0\xaf", b"\xf0\x9f"] {
                 let wire = [
-                    b"data: ",
+                    b": ignored\ndata: ",
                     prefix.as_bytes(),
                     invalid,
                     suffix.as_bytes(),
@@ -735,6 +755,39 @@ mod tests {
         assert_eq!(frame.data, b"second");
         assert_eq!(frame.event, b"");
         assert!(framer.next_frame(&mut bytes)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn framer_borrows_complete_single_line_payloads() -> Result<()> {
+        let mut framer = Framer::default();
+        let payload = b"first";
+        let prefix = b"event: message\ndata: ";
+        let wire = [prefix.as_slice(), payload, b"\n\ndata:second\n\n"].concat();
+        let mut bytes = wire.as_slice();
+        let frame = framer
+            .next_frame(&mut bytes)?
+            .ok_or(Failure::Message("Missing event frame"))?;
+        assert_eq!(frame.data, payload);
+        assert!(std::ptr::eq(
+            frame.data,
+            &wire[prefix.len()..][..payload.len()]
+        ));
+        assert_eq!(frame.event, b"message");
+
+        let event = bytes;
+        let frame = framer
+            .next_frame(&mut bytes)?
+            .ok_or(Failure::Message("Missing next event frame"))?;
+        let payload = b"second";
+        assert_eq!(frame.data, payload);
+        assert!(std::ptr::eq(
+            frame.data,
+            &event[b"data:".len()..][..payload.len()]
+        ));
+        assert!(frame.event.is_empty());
+        assert!(bytes.is_empty());
+        assert_eq!(framer.data.capacity(), 0);
         Ok(())
     }
 
