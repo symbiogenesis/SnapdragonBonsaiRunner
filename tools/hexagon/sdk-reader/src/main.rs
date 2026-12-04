@@ -232,7 +232,7 @@ where
             Some(name.to_lowercase())
         };
         if let Some(lower) = &lower
-            && !names.insert(caseless::default_case_fold_str(lower))
+            && !names.insert(unicase::UniCase::unicode(lower).to_folded_case())
         {
             return Err("SDK archive contains duplicate file identities".into());
         }
@@ -422,6 +422,10 @@ mod tests {
             vec![
                 ("sdk/straße", tar::EntryType::Regular, b"a".as_slice()),
                 ("sdk/STRASSE", tar::EntryType::Regular, b"b".as_slice()),
+            ],
+            vec![
+                ("sdk/ﬃ", tar::EntryType::Regular, b"a".as_slice()),
+                ("sdk/FFI", tar::EntryType::Regular, b"b".as_slice()),
             ],
         ] {
             let bytes = archive(&entries)?;
