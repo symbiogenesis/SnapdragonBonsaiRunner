@@ -66,7 +66,6 @@ jobs:
       group: swift-lora-snapdragon
       cancel-in-progress: false
     env:
-      RUNNER_ENVIRONMENT: ${{ runner.environment }}
       BONSAI_LINKER_TIMING_TOOL_SHA256: ${{ inputs.supervisor_sha256 }}
       BONSAI_LINKER_TIMING_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
       BONSAI_LINKER_BUDGET_MINUTES: ${{ inputs.budget_minutes }}
@@ -74,9 +73,11 @@ jobs:
       BONSAI_LINKER_RETENTION_SECONDS: ${{ inputs.retention_seconds }}
       BONSAI_LINKER_BUDGET_REASON: ${{ inputs.reason }}
     steps:
-      - name: Admit, run and retain the fixed same-input linker comparison
+      - name: Admit, run and retain the fixed linker comparison
         shell: pwsh
         working-directory: ${{ runner.temp }}
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           $started = [Diagnostics.Stopwatch]::GetTimestamp()
           Set-StrictMode -Version Latest
@@ -172,7 +173,19 @@ jobs:
               $root.Parent.FullName -ine $ownerScratch.FullName) {
             throw 'Unexpected native linker timing work directory.'
           }
+          $sourceManifest = Get-Item -LiteralPath (Join-Path $intake 'manifest.json')
+          if ($sourceManifest -isnot [IO.FileInfo] -or ($sourceManifest.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              $sourceManifest.Length -le 0 -or $sourceManifest.Length -gt 1048576 -or
+              (Get-FileHash -LiteralPath $sourceManifest.FullName).Hash.ToLowerInvariant() -cne $env:BONSAI_LINKER_TIMING_MANIFEST_SHA256) {
+            throw 'Linker timing manifest does not match its reviewed identity.'
+          }
+          $declared = Get-Content -LiteralPath $sourceManifest.FullName -Raw | ConvertFrom-Json -AsHashtable
+          $operation = 'replay'
           $stagedNames = @('manifest.json', 'compatibility.json', 'fixture', 'tools')
+          if ($declared['kind'] -ceq 'runner-broker-build-timing') {
+            $operation = 'measure-build'
+            $stagedNames = @('manifest.json', 'compatibility.json')
+          }
           try {
             foreach ($name in $stagedNames) {
               Assert-WorkTime
@@ -185,7 +198,7 @@ jobs:
             }
             Assert-WorkTime
             $result = Invoke-LinkerTiming @{
-              operation = 'replay'
+              operation = $operation
               manifest = Join-Path $root.FullName 'manifest.json'
             } | ConvertFrom-Json
           } finally {

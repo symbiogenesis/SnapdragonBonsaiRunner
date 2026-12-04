@@ -421,16 +421,18 @@ fn read_manifest<T: for<'a> Deserialize<'a>>(path: &Path, context: &Context) -> 
     parse(&manifest)
 }
 
-fn compatibility_receipt(root: &Path, sha256: &str) -> Result<()> {
+fn compatibility_receipt(root: &Path, sha256: &str) -> Result<Value> {
     let compatibility = bounded_input::read_regular_file(
         &root.join("compatibility.json"),
         1024 * 1024,
         "Oversized compatibility receipt.",
     )?;
+    let receipt: Value = parse(&compatibility)?;
     require(
-        identity::sha256(&compatibility) == sha256 && parse::<Value>(&compatibility)?.is_object(),
+        identity::sha256(&compatibility) == sha256 && receipt.is_object(),
         "The independently reviewed compatibility receipt differs.",
-    )
+    )?;
+    Ok(receipt)
 }
 
 fn relative(path: &Path) -> Result<String> {

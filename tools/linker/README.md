@@ -205,8 +205,9 @@ library search paths. Bind `cargo`, `rustc`, `rustLld` and `bald` as objects wit
 absolute `path`, `bytes` and lowercase `sha256`. The first three come from the
 same pinned native compiler installation. If Git is absent from the runner's
 PATH, bind its installed executable with an optional `git` identity using the
-same fields. Bind the privately staged and
-independently reviewed compatibility receipt with `compatibilityReceiptSha256`.
+same fields. Bind the privately staged passing hosted Runner smoke receipt
+with `compatibilityReceiptSha256`. Its source revision, Cargo inputs,
+compiler, both linkers, broker checks and portable acceptance must match.
 
 Set `armTimeoutSeconds` for each measured arm. When the two target lanes need
 preparation, set `prewarmTimeoutSeconds` to the cap for each of two Release
@@ -265,9 +266,10 @@ Use the dedicated runner label
 original deadline. Include runner registration, intake, startup, teardown and
 selected evidence retention in that allowance.
 
-Stage `bonsai-tools.exe`, `manifest.json`, `compatibility.json`, `fixture/` and
-`tools/` in `<scratchRoot>/Bonsai-LinkerTiming-Intake-<revision>` through private
-storage. Keep this root outside the runner installation and work tree.
+Stage `bonsai-tools.exe`, `manifest.json` and `compatibility.json` in
+`<scratchRoot>/Bonsai-LinkerTiming-Intake-<revision>` through private storage.
+The same-input replay also needs `fixture/` and `tools/`. Keep this root
+outside the runner installation and work tree.
 GitHub Actions clears its own temp directory at job startup and teardown.
 The workflow checks the original clock and the first workflow-step AC status
 before helper admission, verifies the helper and reads native power before
@@ -278,9 +280,9 @@ The self-hosted `linker-performance-device` job starts the native replay with
 `{"operation":"start","device":"x2","jobStartedTick":<QPC TICK>,"budgetSeconds":300,"estimateSeconds":240,"retentionSeconds":60,"reason":"<FIXED WORK AND ESTIMATE>"}`.
 The first workflow statement captures `jobStartedTick`. The helper writes
 `start.json` with both owner and workflow power observations before copying
-inputs. Set the estimate, reserve and reason from the reviewed workload. Use
-`{"operation":"replay","manifest":"<ABSOLUTE MANIFEST PATH>"}`
-for its four final-link arms and check `receipt.json`. Use `{"operation":"finalize"}`
+inputs. Set the estimate, reserve and reason from the reviewed workload. The
+workflow selects `measure-build` for the broker manifest and `replay` for the
+same-input manifest. Check `receipt.json` for either four-arm result. Use `{"operation":"finalize"}`
 after selected evidence retention and check `finalize.json` or its CI summary.
 After listener exit and teardown, pass
 `{"operation":"owner-finish","listenerExitCode":0}` to the verified supervisor

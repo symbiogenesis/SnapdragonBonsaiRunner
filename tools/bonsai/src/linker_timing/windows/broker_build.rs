@@ -195,7 +195,24 @@ impl Build {
                 && manifest.bald.sha256 != manifest.rust_lld.sha256,
             "Invalid or foreign broker build timing manifest.",
         )?;
-        compatibility_receipt(&context.root, &manifest.compatibility_receipt_sha256)?;
+        let compatibility =
+            compatibility_receipt(&context.root, &manifest.compatibility_receipt_sha256)?;
+        require(
+            compatibility["status"] == "passed"
+                && compatibility["runnerRevision"] == manifest.revision
+                && compatibility["rustcSha256"] == manifest.rustc.sha256
+                && compatibility["bundledLldSha256"] == manifest.rust_lld.sha256
+                && compatibility["baldSha256"] == manifest.bald.sha256
+                && compatibility["runnerLockSha256"] == manifest.cargo_lock_sha256
+                && compatibility["runnerCargoConfigSha256"] == manifest.cargo_config_sha256
+                && compatibility["brokerComparison"]["passed"] == true
+                && compatibility["brokerHelpMatched"] == true
+                && ["lld", "bald"].into_iter().all(|name| {
+                    compatibility["portable"][name]["maintenanceExecutableStarted"] == true
+                        && compatibility["portable"][name]["inventoryVerified"] == true
+                }),
+            "The broker trial requires matching passed hosted Runner compatibility evidence.",
+        )?;
         bounded_input::validate_plain_absolute(&manifest.repository_root)?;
         for path in [&manifest.cargo_home, &manifest.target_directory] {
             external(path)?;
