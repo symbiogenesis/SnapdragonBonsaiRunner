@@ -1488,6 +1488,11 @@ pub(in crate::command) fn verify_foundation_handoff(
         ),
         "release publish missing release-prerequisites check.",
     )?;
+    require_contains(
+        publish_job,
+        "always() && needs.validate.result == 'success' && needs.package.result == 'success' && needs.validate.outputs.should_release == 'true'",
+        "release publish missing guarded condition for skipped fallback build",
+    )?;
     let package_job = release_jobs
         .get("package")
         .ok_or("release missing package job")?;

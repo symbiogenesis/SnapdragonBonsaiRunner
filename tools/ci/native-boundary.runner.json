@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "17fd25c874e7d716f7a4585ffb59c0a8081c5b11",
+  "sourceRevision": "85b45fe9e7e81fd20b616090ea40fad57578acad",
   "exclusions": [
     {
       "path": ".git",
@@ -105,8 +105,8 @@
     },
     {
       "path": ".github/workflows/release.yml",
-      "bytes": 21965,
-      "sha256": "ceecfcb4027a83ff6db242bc90214473aed1b235fc06a013b0cc2ca02cd767be",
+      "bytes": 22115,
+      "sha256": "51438b140f84746b258e2950b35eac8147c82a695f09b62e061cd0a3423473f1",
       "family": "compiler-provisioning"
     },
     {

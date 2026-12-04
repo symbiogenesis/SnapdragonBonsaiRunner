@@ -357,6 +357,7 @@ jobs:
 
   publish:
     needs: [validate, package]
+    if: ${{ always() && needs.validate.result == 'success' && needs.package.result == 'success' && needs.validate.outputs.should_release == 'true' }}
     runs-on: windows-11-arm
     permissions:
       contents: write
