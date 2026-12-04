@@ -315,7 +315,7 @@ impl RequestPolicy {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn validated_image_cache_len(&self) -> usize {
         self.image_cache.len()
     }
@@ -1551,7 +1551,7 @@ struct ChatTemplateKwargs {
 #[cfg(test)]
 mod abliteration_tests;
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) mod test_util {
     static TEMP_DIR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
