@@ -83,7 +83,7 @@ impl Publication {
         &self,
         transport: &mut (impl FnMut(&str, &[String], u64) -> Result<String> + ?Sized),
         require_existing: bool,
-    ) -> Result<bool> {
+    ) -> Result<Option<String>> {
         let tag_name = self.tag()?;
         let expected_ref = format!("refs/tags/{tag_name}");
         let raw = transport(
@@ -97,12 +97,15 @@ impl Publication {
         let mut object = super::tag(
             &json!({"text":raw,"tag":tag_name,"sourceRevision":self.revision()?,"requireExisting":require_existing}),
         )?;
-        let tag_present = serde_json::from_str::<Vec<Value>>(&raw)
-            .map(|refs| refs.iter().any(|item| item["ref"] == expected_ref))
-            .unwrap_or(false);
+        let tag_identity = serde_json::from_str::<Vec<Value>>(&raw)
+            .map_err(|error| error.to_string())?
+            .iter()
+            .find(|reference| reference["ref"] == expected_ref)
+            .map(|reference| text(&reference["object"], "sha").map(str::to_owned))
+            .transpose()?;
         for depth in 1..=8 {
             if object.is_null() {
-                return Ok(tag_present);
+                return Ok(tag_identity);
             }
             let sha = text(&object, "sha")?;
             let annotation = response(&transport(
@@ -120,7 +123,7 @@ impl Publication {
             )?;
         }
         if object.is_null() {
-            Ok(tag_present)
+            Ok(tag_identity)
         } else {
             Err("Release tag nesting exceeds bound.".into())
         }
@@ -131,21 +134,30 @@ impl Publication {
     ) -> Result<()> {
         self.confirm_tag_mode(transport, true).map(|_| ())
     }
-    fn confirm_tag_optional(
+    fn recheck_tag(
         &self,
         transport: &mut (impl FnMut(&str, &[String], u64) -> Result<String> + ?Sized),
-    ) -> Result<bool> {
-        self.confirm_tag_mode(transport, false)
+        expected: &mut Option<String>,
+    ) -> Result<()> {
+        // An initially absent tag can be created at finalization. Once observed,
+        // the ref must continue to name the same object through publication.
+        let current = self.confirm_tag_mode(transport, expected.is_some())?;
+        if expected.is_some() && *expected != current {
+            return Err("Remote release tag changed during publication.".into());
+        }
+        *expected = current;
+        Ok(())
     }
     fn ensure_tag(
         &self,
         transport: &mut (impl FnMut(&str, &[String], u64) -> Result<String> + ?Sized),
         working: &Path,
+        tag_identity: &mut Option<String>,
     ) -> Result<()> {
-        if self.confirm_tag_optional(transport)? {
+        self.confirm_mutation_source(transport, tag_identity)?;
+        if tag_identity.is_some() {
             return Ok(());
         }
-        self.main_matches(transport)?;
         let input = working.join("release-tag.json");
         write_json(
             &input,
@@ -164,7 +176,8 @@ impl Publication {
             180,
         )
         .err();
-        self.confirm_tag(transport)
+        *tag_identity = self.confirm_tag_mode(transport, true)?;
+        self.main_matches(transport)
     }
     fn main_matches(
         &self,
@@ -188,8 +201,9 @@ impl Publication {
     fn confirm_mutation_source(
         &self,
         transport: &mut (impl FnMut(&str, &[String], u64) -> Result<String> + ?Sized),
+        tag_identity: &mut Option<String>,
     ) -> Result<()> {
-        let _ = self.confirm_tag_optional(transport)?;
+        self.recheck_tag(transport, tag_identity)?;
         self.main_matches(transport)
     }
     fn existing(
@@ -211,11 +225,12 @@ impl Publication {
         &self,
         transport: &mut (impl FnMut(&str, &[String], u64) -> Result<String> + ?Sized),
         working: &Path,
+        tag_identity: &mut Option<String>,
     ) -> Result<Value> {
         let body = json!({"tag_name":self.tag()?,"target_commitish":self.revision()?,"name":format!("Snapdragon Bonsai Runner {}",self.tag()?),"body":self.policy["notes"],"draft":true,"prerelease":self.policy["prerelease"]});
         let input = working.join("release-create.json");
         write_json(&input, &body)?;
-        self.confirm_mutation_source(transport)?;
+        self.confirm_mutation_source(transport, tag_identity)?;
         let created = transport(
             "gh",
             &[
@@ -252,6 +267,7 @@ impl Publication {
         &self,
         transport: &mut (impl FnMut(&str, &[String], u64) -> Result<String> + ?Sized),
         id: u64,
+        tag_identity: &mut Option<String>,
     ) -> Result<()> {
         let assets = self.policy["assets"].as_object().ok_or("Missing assets.")?;
         for (name, asset) in assets {
@@ -267,7 +283,7 @@ impl Publication {
             {
                 return Err("Release upload bytes changed.".into());
             }
-            self.confirm_mutation_source(transport)?;
+            self.confirm_mutation_source(transport, tag_identity)?;
             let failure = transport(
                 "gh",
                 &[
@@ -302,6 +318,7 @@ impl Publication {
         transport: &mut (impl FnMut(&str, &[String], u64) -> Result<String> + ?Sized),
         id: u64,
         working: &Path,
+        tag_identity: &mut Option<String>,
     ) -> Result<Value> {
         let release = self.get(transport, id)?;
         self.check(&release, true, id, true)?;
@@ -310,8 +327,7 @@ impl Publication {
             &input,
             &json!({"draft":false,"prerelease":self.policy["prerelease"],"make_latest":if self.policy["prerelease"]==true { "false" } else { "true" }}),
         )?;
-        self.confirm_mutation_source(transport)?;
-        self.ensure_tag(transport, working)?;
+        self.ensure_tag(transport, working, tag_identity)?;
         let _failure = transport(
             "gh",
             &[
@@ -326,7 +342,7 @@ impl Publication {
         )
         .err();
         self.check(&self.get(transport, id)?, false, id, true)?;
-        self.confirm_tag(transport)?;
+        self.recheck_tag(transport, tag_identity)?;
         Ok(json!(self.url()?))
     }
     fn execute(
@@ -341,7 +357,8 @@ impl Publication {
         {
             return self.existing(transport, release);
         }
-        self.confirm_mutation_source(transport)?;
+        let mut tag_identity = None;
+        self.confirm_mutation_source(transport, &mut tag_identity)?;
         let root = self.repository_root.to_string_lossy().into_owned();
         let tag = self.tag()?.to_owned();
         if !transport(
@@ -376,11 +393,11 @@ impl Publication {
             self.check(&release, true, 0, false)?;
             release
         } else {
-            self.create(transport, working)?
+            self.create(transport, working, &mut tag_identity)?
         };
         let id = super::id(&release["id"])?;
-        self.upload(transport, id)?;
-        self.finish(transport, id, working)
+        self.upload(transport, id, &mut tag_identity)?;
+        self.finish(transport, id, working, &mut tag_identity)
     }
 }
 
@@ -567,6 +584,7 @@ mod tests {
                 Ok(draft.to_string())
             },
             &publication.repository_root,
+            &mut None,
         )?;
         assert_eq!(created, draft);
         assert_eq!(calls, ["tag", "main", "POST", "GET by ID"]);
@@ -612,6 +630,7 @@ mod tests {
                         .ok_or_else(|| "Authoritative readback unavailable".into())
                 },
                 &publication.repository_root,
+                &mut None,
             );
             assert!(
                 result.is_err(),
@@ -653,6 +672,7 @@ mod tests {
                     Ok(draft.to_string())
                 },
                 &publication.repository_root,
+                &mut None,
             )?;
             assert_eq!(created, draft);
             assert_eq!(calls, ["tag", "main", "POST", "catalog", "GET by ID"]);
@@ -731,7 +751,9 @@ mod tests {
             "advance",
             "advance-before-upload",
             "wrong-tag",
+            "missing-before-upload",
             "retarget-before-upload",
+            "reannotate-before-upload",
         ] {
             rejected_stage(stage)?;
         }
@@ -881,13 +903,19 @@ mod tests {
                 }
                 if args[1].contains("matching-refs") {
                     tag_reads += 1;
-                    if stage == "wrong-tag" {
-                        return Ok(matching_tag("v1.0.0", &"b".repeat(40)));
-                    }
-                    if stage == "retarget-before-upload" && tag_reads > 1 {
-                        return Ok(matching_tag("v1.0.0", &"b".repeat(40)));
-                    }
-                    return Ok(matching_tag("v1.0.0", &revision));
+                    return Ok(match (stage, tag_reads > 1) {
+                        ("wrong-tag", _) | ("retarget-before-upload", true) => {
+                            matching_tag("v1.0.0", &"b".repeat(40))
+                        }
+                        ("missing-before-upload", true) => "[]".into(),
+                        ("reannotate-before-upload", true) => {
+                            json!([{"ref":"refs/tags/v1.0.0","object":{"type":"tag","sha":"b".repeat(40)}}]).to_string()
+                        }
+                        _ => matching_tag("v1.0.0", &revision),
+                    });
+                }
+                if args[1].contains("git/tags/") && stage == "reannotate-before-upload" {
+                    return Ok(json!({"sha":"b".repeat(40),"object":{"type":"commit","sha":revision}}).to_string());
                 }
                 if args[1].ends_with("?per_page=100") {
                     return Ok(if release.is_null() {
@@ -903,12 +931,23 @@ mod tests {
             },
             &root,
         );
-        assert!(result.is_err(), "Accepted incomplete {stage}");
+        let error = result
+            .err()
+            .ok_or_else(|| format!("Accepted incomplete {stage}"))?;
+        if stage == "missing-before-upload" {
+            assert_eq!(error, "Published release tag missing or duplicated.");
+        }
+        if stage == "reannotate-before-upload" {
+            assert_eq!(error, "Remote release tag changed during publication.");
+        }
         let expected = match stage {
             "publish" => vec!["PATCH"],
-            "advance" | "advance-before-upload" | "wrong-tag" | "retarget-before-upload" => {
-                vec![]
-            }
+            "advance"
+            | "advance-before-upload"
+            | "wrong-tag"
+            | "missing-before-upload"
+            | "retarget-before-upload"
+            | "reannotate-before-upload" => vec![],
             _ => vec!["POST"],
         };
         assert_eq!(mutations, expected);

@@ -195,6 +195,9 @@ preparation commit (`Prepare runner vMAJOR.MINOR.PATCH`), Windows Release
    or updates the draft release, uploads assets, creates `refs/tags/v<version>`
    at `sourceRevision` on green right before finalizing the prerelease, and
    verifies canonical readback. Existing finalized releases are never replaced.
+   When the tag already exists, the publisher binds its exact object SHA and
+   rejects removal or replacement later in the same attempt. It checks the
+   reviewed `main` before each publication mutation.
 
 To recover an interrupted publication, rerun the failed job from the same run:
 
