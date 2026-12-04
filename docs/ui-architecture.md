@@ -298,6 +298,10 @@ quote that evidence. A context or request-size rejection introduced by search
 lets the original request proceed without the added context.
 | Alerts | One shared native panel selects among setup/model/saving/speech/audio/update failures. Each has a two-line summary, an `×` dismiss control and source-specific actions. Details provides a bounded scrollable modal; Copy error copies the complete message. Successful progress stays separate. Offline or no-internet update failures are excluded from this shared panel and appear only as a small inline notice inside the Settings update area. |
 
+When confirmed teardown makes a model failure retryable, **Retry model** remains
+in the composer after dismissing the model alert. Retry preserves the current
+draft and queued prompts for explicit submission.
+
 Markdown parsing and offline SVG rasterization use the same persistent [offline native sandbox worker](sandboxing.md#markdown-parser-worker),
 with bounded background pipe I/O and trusted-parent validation (`BMD2` segmented
 parse responses and `BSMG0001`/`BMG1` premultiplied RGBA8 raster packets). The
