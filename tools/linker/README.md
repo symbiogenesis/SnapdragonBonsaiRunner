@@ -196,7 +196,18 @@ jobs use the existing non-cancelling `swift-lora-snapdragon` concurrency group.
 [Owner-device controls](../../AGENTS.md#owner-device-execution-budgets) · [CI ownership](../../AGENTS.md#ci-ownership-and-completion)
 
 Prepare a source-bound native supervisor in hosted CI before opening the owner
-clock. The self-hosted `linker-performance-device` job starts that clock with
+clock. Dispatch [Bald X2 linker performance](../../.github/workflows/linker-performance.yml)
+from the reviewed `main` commit and use the ephemeral Windows ARM64 runner
+label `linker-performance-<run-id>`. The owner stages the reviewed
+`bonsai-tools.exe`, `manifest.json`, `compatibility.json`, `fixture/` and
+`tools/` in `RUNNER_TEMP/Bonsai-LinkerTiming-Intake-<revision>` on that
+runner through private storage. Enter the exact supervisor and manifest
+SHA-256s and the fixed work estimate, allowance and retention reserve.
+The workflow takes the original monotonic reading before helper admission,
+verifies the helper and reads native power before copying the fixture.
+It retains JSON receipts and removes the copied fixture and tools.
+
+The self-hosted `linker-performance-device` job starts the native replay with
 `{"operation":"start","device":"x2","budgetSeconds":300,"estimateSeconds":240,"retentionSeconds":60,"reason":"<FIXED WORK AND ESTIMATE>"}`.
 Set `jobStartedTick` to the Windows monotonic tick captured at the first device
 workflow statement when the job must admit the helper before invoking `start`.
