@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use crate::identity::{Hasher, is_lower_hex};
 
 const MODEL_REPRESENTATION: &str = "Bonsai-2.5-PQ2_0";
+pub(crate) const BONSAI_25_MODEL_LOCK: &str =
+    include_str!("../../../config/bonsai-2-5-27b.lock.json");
 const EXECUTION_PROFILE: &str = "experimental-ffn-cpu-scalar-unfused-v1";
 const STUDENT_PROFILE: &str = "experimental-ffn-group-omission-cpu-scalar-unfused-v1";
 const INPUT_BASIS: &str = "original-ffn-normalized-input";
@@ -174,14 +176,25 @@ impl Identify {
     }
 }
 
+pub(crate) fn current_model_matches(representation: &str, sha256: &str) -> bool {
+    let variant = match representation {
+        "Bonsai-2.5-PQ2_0" => "pq2",
+        "Bonsai-2.5-PTQ1_0" => "ptq1",
+        _ => return false,
+    };
+    serde_json::from_str::<Value>(BONSAI_25_MODEL_LOCK)
+        .ok()
+        .is_some_and(|lock| {
+            let entry = &lock["variants"][variant];
+            entry["representation"] == representation && entry["sha256"] == sha256
+        })
+}
+
 impl Plan {
     fn validate_source(&self) -> crate::Result<()> {
         let source = &self.source;
         if self.schema_version != 1
-            || !crate::ffn_surrogate::current_model_matches(
-                MODEL_REPRESENTATION,
-                &source.model_sha256,
-            )
+            || !current_model_matches(MODEL_REPRESENTATION, &source.model_sha256)
             || source.adapter_sha256.is_some()
             || source.adapter_scale_bits != "00000000"
             || source.execution_profile != EXECUTION_PROFILE

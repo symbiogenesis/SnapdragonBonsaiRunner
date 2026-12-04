@@ -169,6 +169,7 @@ fn build_with(plan: &Plan, mut execute: impl FnMut(&str, Value) -> Result<Value>
             plan.repository.join("Cargo.toml"),
             "--package",
             "bonsai-tools",
+            "--no-default-features",
             "--bin",
             "bonsai-launcher",
             "--target",
@@ -539,6 +540,7 @@ mod tests {
                     arguments
                         .array_windows::<2>()
                         .any(|pair| pair[0] == "--config" && pair[1] == config)
+                        && arguments.iter().any(|arg| arg == "--no-default-features")
                         && arguments.array_windows::<2>().any(|pair| {
                             pair[0] == "--target" && pair[1] == "aarch64-pc-windows-msvc"
                         })

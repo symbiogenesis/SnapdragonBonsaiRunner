@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 use super::super::require;
 use super::basis::{MAX_ADAPTER_BYTES, TargetExpectation};
 use crate::identity::{hash_reader_checked, is_lower_hex};
-use crate::lora_diff_audit::safetensors::{FloatDtype, ShardSource, swift_tensor_inventory};
-use crate::lora_diff_audit::{
-    DAISYROSE_REPO, DAISYROSE_REVISION, HUGGINGFACE_BASE_URL, QWEN38_REPO, QWEN38_REVISION,
+use crate::safetensors::{
+    DAISYROSE_REPO, DAISYROSE_REVISION, FloatDtype, HUGGINGFACE_BASE_URL, QWEN38_REPO,
+    QWEN38_REVISION, ShardSource, swift_tensor_inventory,
 };
 
 const DEFAULT_TIME_BUDGET_SECONDS: u64 = 60;
@@ -178,7 +178,7 @@ fn verify_edit_parent(path: &std::path::Path, expected_sha256: &str) -> crate::R
 
 fn verify_target_descriptor(
     source: &ShardSource,
-    index: &crate::lora_diff_audit::safetensors::SafetensorsIndex,
+    index: &crate::safetensors::SafetensorsIndex,
     hf_name: &str,
     target: &TargetExpectation,
     label: &str,

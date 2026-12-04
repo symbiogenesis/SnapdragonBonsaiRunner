@@ -17,6 +17,7 @@ doctest = false
 [[bin]]
 name = "bonsai-tools"
 path = "src/main.rs"
+required-features = ["linalg"]
 # Exercise the CLI through integration tests without linking an empty harness.
 test = false
 doc = false
@@ -40,6 +41,8 @@ test = false
 doc = false
 
 [features]
+default = ["linalg"]
+linalg = ["dep:faer"]
 test-probe = []
 
 [[bin]]
@@ -57,9 +60,14 @@ test = false
 doc = false
 
 [[test]]
+name = "integration"
+path = "tests/integration.rs"
+required-features = ["linalg"]
+
+[[test]]
 name = "native"
 path = "tests/native.rs"
-required-features = ["test-probe"]
+required-features = ["linalg", "test-probe"]
 
 [dependencies]
 base64.workspace = true
@@ -68,7 +76,7 @@ bonsai-audio.workspace = true
 bonsai-cpu-policy.workspace = true
 bonsai-gguf.workspace = true
 const-hex.workspace = true
-faer.workspace = true
+faer = { workspace = true, optional = true }
 flate2.workspace = true
 httparse.workspace = true
 object.workspace = true

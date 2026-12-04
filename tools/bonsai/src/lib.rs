@@ -135,6 +135,7 @@ pub mod creative_review;
 pub mod qualification;
 
 /// Offline, source-bound research fitting for independent rank-one FFN patches.
+#[cfg(feature = "linalg")]
 pub mod weight_patch;
 
 /// Offline intake and split admission for a bounded Bonsai 2.5 calibration capture.
@@ -143,6 +144,7 @@ pub mod calibration_manifest;
 pub mod calibration_metrics;
 
 /// Offline bounded low-rank fitting of a complete FFN branch replacement.
+#[cfg(feature = "linalg")]
 pub mod ffn_surrogate;
 
 /// Model-free heterogeneous FFN omission payload and factor accounting.
@@ -152,12 +154,15 @@ pub mod ffn_plan;
 pub mod adapter_edit;
 
 /// Pure-Rust multi-rank `LoRA` adapter stack auditing, orthogonalization, and calibrated planning.
+#[cfg(feature = "linalg")]
 pub mod adapter_stack;
 
 /// Read-only BF16 weight-diff and SVD spectrum audit for Gate 1 (`DR1`).
+#[cfg(feature = "linalg")]
 pub mod lora_diff_audit;
 
 /// Pure-Rust `SB2CAP01`/`SB2STR02` surgical steering vector extraction, inspection, and AC X2 planning.
+#[cfg(feature = "linalg")]
 pub mod steering_extract;
 
 /// Native W2/W3/W5/W8 three-arm weight-edit evaluator (`plan` and `score`).
@@ -197,6 +202,7 @@ pub mod speech_build;
 pub mod speech_evaluation;
 
 /// Offline inspection, authoring, and magnitude pruning for TTS/ASR speech `LoRA` artifacts.
+#[cfg(feature = "linalg")]
 pub mod speech_lora;
 
 /// Checked source builds for the maintenance tool and native chat executables.
@@ -287,6 +293,7 @@ pub mod assets;
 mod bounded_input;
 mod ci_context;
 mod data_dir;
+#[cfg(feature = "linalg")]
 mod dense_linalg;
 mod fs_guard;
 mod https_transfer;
@@ -295,6 +302,7 @@ mod native_startup;
 mod pe_format;
 #[cfg(windows)]
 mod runtime_probe;
+mod safetensors;
 
 /// Runtime probe entry points for model-free native integration tests.
 #[cfg(all(windows, feature = "test-probe"))]

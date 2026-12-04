@@ -1,10 +1,14 @@
 //! Strict safetensors index/header parsing, HF-to-GGUF mapping, and bounded range I/O.
 
 use std::collections::BTreeMap;
-use std::io::{Read as _, Seek as _, SeekFrom};
+use std::io::Read as _;
+#[cfg(feature = "linalg")]
+use std::io::{Seek as _, SeekFrom};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(any(test, feature = "linalg"))]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use serde::Deserialize;
@@ -12,19 +16,27 @@ use serde_json::Value;
 
 const MAX_INDEX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_HEADER_BYTES: u64 = 16 * 1024 * 1024;
+#[cfg(feature = "linalg")]
 const MAX_RANGE_CHUNK_BYTES: u64 = 32 * 1024 * 1024;
+
+pub(crate) const DAISYROSE_REPO: &str = "RadixArk/DaisyRose-27B";
+pub(crate) const DAISYROSE_REVISION: &str = "64a4ec665091bb0c1931babce4e97e686eef3c5c";
+pub(crate) const QWEN38_REPO: &str = "Qwen/Qwen3.8-27B";
+pub(crate) const QWEN38_REVISION: &str = "37561816e66b5b9153b1b64c10968c18c1e6f4a0";
+pub(crate) const HUGGINGFACE_BASE_URL: &str = "https://huggingface.co";
 
 /// High-level parameter role used for Gate 1 admissibility classification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum TensorCategory {
+pub(crate) enum TensorCategory {
     NonMatrix,
     GdnSmallMatrix,
     LinearMatrix,
     VocabMatrix,
 }
 
+#[cfg(feature = "linalg")]
 impl TensorCategory {
-    pub(super) const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::NonMatrix => "non-matrix",
             Self::GdnSmallMatrix => "gdn-small-matrix",
@@ -39,9 +51,21 @@ impl TensorCategory {
 pub(crate) struct TensorSpec {
     pub(crate) hf_name: String,
     pub(crate) gguf_name: String,
-    pub(super) layer: Option<u32>,
+    #[cfg_attr(
+        not(feature = "linalg"),
+        expect(dead_code, reason = "Read when the linalg feature is enabled.")
+    )]
+    pub(crate) layer: Option<u32>,
+    #[cfg_attr(
+        not(feature = "linalg"),
+        expect(dead_code, reason = "Read when the linalg feature is enabled.")
+    )]
     pub(crate) family: &'static str,
-    pub(super) category: TensorCategory,
+    #[cfg_attr(
+        not(feature = "linalg"),
+        expect(dead_code, reason = "Read when the linalg feature is enabled.")
+    )]
+    pub(crate) category: TensorCategory,
 }
 
 /// Generates the exact 851-tensor language-model mapping for Qwen3.8 / Swift-Bonsai-2 (`qwen35`).
@@ -214,15 +238,19 @@ pub(crate) enum FloatDtype {
     F32,
 }
 
+#[cfg(feature = "linalg")]
 impl FloatDtype {
-    pub(super) const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Bf16 => "BF16",
             Self::F16 => "F16",
             Self::F32 => "F32",
         }
     }
+}
 
+impl FloatDtype {
+    #[cfg(feature = "linalg")]
     pub(crate) const fn byte_width(self) -> usize {
         match self {
             Self::Bf16 | Self::F16 => 2,
@@ -232,6 +260,7 @@ impl FloatDtype {
 }
 
 /// Decodes one IEEE-754 binary16 scalar into `f32`.
+#[cfg(feature = "linalg")]
 #[inline]
 fn decode_f16(bits: u16) -> f32 {
     let sign = u32::from(bits & 0x8000) << 16;
@@ -252,6 +281,7 @@ fn decode_f16(bits: u16) -> f32 {
 }
 
 /// Decodes one scalar element at `bytes[..dtype.byte_width()]` and validates finiteness.
+#[cfg(feature = "linalg")]
 #[inline]
 pub(crate) fn decode_scalar_f32(dtype: FloatDtype, bytes: &[u8]) -> crate::Result<f32> {
     let value = match dtype {
@@ -287,6 +317,7 @@ impl TensorDescriptor {
         }
     }
 
+    #[cfg(feature = "linalg")]
     pub(crate) fn element_count(&self) -> crate::Result<usize> {
         self.shape
             .iter()
@@ -296,8 +327,8 @@ impl TensorDescriptor {
 }
 
 #[derive(Debug)]
-pub(super) struct ShardHeader {
-    pub(super) tensors: BTreeMap<String, TensorDescriptor>,
+pub(crate) struct ShardHeader {
+    pub(crate) tensors: BTreeMap<String, TensorDescriptor>,
 }
 
 #[derive(Debug)]
@@ -350,7 +381,12 @@ fn dtype_width(dtype: &str) -> crate::Result<u64> {
     }
 }
 
-pub(super) fn parse_shard_header(raw_json: &[u8], file_bytes: u64) -> crate::Result<ShardHeader> {
+#[cfg(feature = "linalg")]
+pub(crate) fn parse_shard_header(raw_json: &[u8], file_bytes: u64) -> crate::Result<ShardHeader> {
+    parse_shard_header_impl(raw_json, file_bytes)
+}
+
+fn parse_shard_header_impl(raw_json: &[u8], file_bytes: u64) -> crate::Result<ShardHeader> {
     let header_len = u64::try_from(raw_json.len()).map_err(|e| e.to_string())?;
     let base = header_len
         .checked_add(8)
@@ -437,6 +473,7 @@ enum SourceKind {
         base_url: String,
         repo: String,
         revision: String,
+        #[cfg(feature = "linalg")]
         http_concurrency: usize,
     },
 }
@@ -470,11 +507,14 @@ impl ShardSource {
         let index_uri =
             format!("{base_url}/{repo}/resolve/{revision}/model.safetensors.index.json");
         crate::https_transfer::validate_uri(&index_uri)?;
+        #[cfg(not(feature = "linalg"))]
+        let _ = http_concurrency;
         Ok(Self {
             kind: SourceKind::Https {
                 base_url,
                 repo,
                 revision,
+                #[cfg(feature = "linalg")]
                 http_concurrency: http_concurrency.clamp(1, 4),
             },
             transferred_bytes: AtomicU64::new(0),
@@ -566,7 +606,7 @@ impl ShardSource {
                 file.read_exact(&mut raw).map_err(|e| e.to_string())?;
                 self.transferred_bytes
                     .fetch_add(8 + hdr_len, Ordering::AcqRel);
-                parse_shard_header(&raw, file_bytes)?
+                parse_shard_header_impl(&raw, file_bytes)?
             }
             SourceKind::Https { .. } => {
                 let uri = self.shard_uri(shard)?;
@@ -601,7 +641,7 @@ impl ShardSource {
                 }
                 self.transferred_bytes
                     .fetch_add(8 + hdr_len, Ordering::AcqRel);
-                parse_shard_header(&raw, file_bytes)?
+                parse_shard_header_impl(&raw, file_bytes)?
             }
         };
         let mut guard = self
@@ -631,7 +671,8 @@ impl ShardSource {
             .ok_or_else(|| format!("Tensor '{tensor_name}' missing from shard '{shard}'."))
     }
 
-    pub(super) fn fetch_slice(
+    #[cfg(feature = "linalg")]
+    pub(crate) fn fetch_slice(
         &self,
         shard: &str,
         abs_begin: u64,
@@ -717,6 +758,7 @@ impl ShardSource {
     }
 }
 
+#[cfg(any(test, feature = "linalg"))]
 fn run_parallel_chunks<F>(
     byte_len: u64,
     chunk_bytes: u64,
@@ -818,15 +860,17 @@ where
 }
 
 /// A coalesced contiguous byte span covering one or more tensors in a shard.
-pub(super) struct CoalescedSpan {
-    pub(super) shard: String,
-    pub(super) abs_begin: u64,
-    pub(super) abs_end: u64,
-    pub(super) entries: Vec<(usize, u64, u64)>,
+#[cfg(feature = "linalg")]
+pub(crate) struct CoalescedSpan {
+    pub(crate) shard: String,
+    pub(crate) abs_begin: u64,
+    pub(crate) abs_end: u64,
+    pub(crate) entries: Vec<(usize, u64, u64)>,
 }
 
 /// Groups small tensors in the same shard with gap `<= 64 KiB` and span `<= 32 MiB`.
-pub(super) fn coalesce_small_spans(items: &[(usize, &str, u64, u64)]) -> Vec<CoalescedSpan> {
+#[cfg(feature = "linalg")]
+pub(crate) fn coalesce_small_spans(items: &[(usize, &str, u64, u64)]) -> Vec<CoalescedSpan> {
     const MAX_GAP_BYTES: u64 = 64 * 1024;
     let mut by_shard: BTreeMap<&str, Vec<(usize, u64, u64)>> = BTreeMap::new();
     for &(idx, shard, begin, end) in items {

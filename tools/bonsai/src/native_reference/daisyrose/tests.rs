@@ -857,19 +857,19 @@ fn daisyrose_writer_basis_verifies_local_donor_provenance_and_edit_parent() -> c
     let extra_meta = [
         (
             "bonsai.composition.candidate_repo",
-            crate::lora_diff_audit::DAISYROSE_REPO,
+            crate::safetensors::DAISYROSE_REPO,
         ),
         (
             "bonsai.composition.candidate_revision",
-            crate::lora_diff_audit::DAISYROSE_REVISION,
+            crate::safetensors::DAISYROSE_REVISION,
         ),
         (
             "bonsai.composition.base_repo",
-            crate::lora_diff_audit::QWEN38_REPO,
+            crate::safetensors::QWEN38_REPO,
         ),
         (
             "bonsai.composition.base_revision",
-            crate::lora_diff_audit::QWEN38_REVISION,
+            crate::safetensors::QWEN38_REVISION,
         ),
         ("bonsai.composition.candidate_index_sha256", &cand_idx_sha),
         ("bonsai.composition.base_index_sha256", &qwen_idx_sha),
@@ -947,19 +947,19 @@ fn daisyrose_writer_basis_rejects_bad_donor_index_shape_dtype_and_edit_parent() 
     let extra_meta = [
         (
             "bonsai.composition.candidate_repo",
-            crate::lora_diff_audit::DAISYROSE_REPO,
+            crate::safetensors::DAISYROSE_REPO,
         ),
         (
             "bonsai.composition.candidate_revision",
-            crate::lora_diff_audit::DAISYROSE_REVISION,
+            crate::safetensors::DAISYROSE_REVISION,
         ),
         (
             "bonsai.composition.base_repo",
-            crate::lora_diff_audit::QWEN38_REPO,
+            crate::safetensors::QWEN38_REPO,
         ),
         (
             "bonsai.composition.base_revision",
-            crate::lora_diff_audit::QWEN38_REVISION,
+            crate::safetensors::QWEN38_REVISION,
         ),
         ("bonsai.composition.candidate_index_sha256", &cand_idx_sha),
         ("bonsai.composition.base_index_sha256", &qwen_idx_sha),
@@ -1020,19 +1020,19 @@ fn daisyrose_writer_basis_rejects_bad_donor_index_shape_dtype_and_edit_parent() 
     let bad_shape_meta = [
         (
             "bonsai.composition.candidate_repo",
-            crate::lora_diff_audit::DAISYROSE_REPO,
+            crate::safetensors::DAISYROSE_REPO,
         ),
         (
             "bonsai.composition.candidate_revision",
-            crate::lora_diff_audit::DAISYROSE_REVISION,
+            crate::safetensors::DAISYROSE_REVISION,
         ),
         (
             "bonsai.composition.base_repo",
-            crate::lora_diff_audit::QWEN38_REPO,
+            crate::safetensors::QWEN38_REPO,
         ),
         (
             "bonsai.composition.base_revision",
-            crate::lora_diff_audit::QWEN38_REVISION,
+            crate::safetensors::QWEN38_REVISION,
         ),
         ("bonsai.composition.candidate_index_sha256", &bad_shape_idx),
         ("bonsai.composition.base_index_sha256", &qwen_idx_sha),
@@ -1079,19 +1079,19 @@ fn daisyrose_writer_basis_rejects_bad_donor_index_shape_dtype_and_edit_parent() 
     let bad_dtype_meta = [
         (
             "bonsai.composition.candidate_repo",
-            crate::lora_diff_audit::DAISYROSE_REPO,
+            crate::safetensors::DAISYROSE_REPO,
         ),
         (
             "bonsai.composition.candidate_revision",
-            crate::lora_diff_audit::DAISYROSE_REVISION,
+            crate::safetensors::DAISYROSE_REVISION,
         ),
         (
             "bonsai.composition.base_repo",
-            crate::lora_diff_audit::QWEN38_REPO,
+            crate::safetensors::QWEN38_REPO,
         ),
         (
             "bonsai.composition.base_revision",
-            crate::lora_diff_audit::QWEN38_REVISION,
+            crate::safetensors::QWEN38_REVISION,
         ),
         ("bonsai.composition.candidate_index_sha256", &bad_dtype_idx),
         ("bonsai.composition.base_index_sha256", &qwen_idx_sha),
