@@ -337,9 +337,7 @@ fn take_unicode_list<'a>(
 /// strength values, and missing required options.
 pub fn adapter_stack(arguments: &[OsString]) -> crate::Result<Value> {
     let Some((subcommand, rest)) = arguments.split_first() else {
-        return Err(
-            "adapter-stack requires a subcommand: audit, orthogonalize, or plan.".into(),
-        );
+        return Err("adapter-stack requires a subcommand: audit, orthogonalize, or plan.".into());
     };
     let subcommand = subcommand
         .to_str()
@@ -963,7 +961,10 @@ mod tests {
             ],
         )?;
         assert_eq!(audit_req["operation"], "audit");
-        assert_eq!(audit_req["adapters"], serde_json::json!(["C:\\a.gguf", "C:\\b.gguf"]));
+        assert_eq!(
+            audit_req["adapters"],
+            serde_json::json!(["C:\\a.gguf", "C:\\b.gguf"])
+        );
         assert_eq!(audit_req["json"], true);
 
         let ortho_req = request(

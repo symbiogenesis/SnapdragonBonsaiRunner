@@ -1131,7 +1131,11 @@ fn adapter_stack_cli_roundtrips_audit_orthogonalize_and_plan()
         };
         for (p, rank) in [(&a_path, 2_usize), (&b_path, 2_usize)] {
             let gen_out = Command::new(env!("CARGO_BIN_EXE_bonsai-tools"))
-                .args(["lora-diff-audit", "--json", &make_req(p, 3, rank).to_string()])
+                .args([
+                    "lora-diff-audit",
+                    "--json",
+                    &make_req(p, 3, rank).to_string(),
+                ])
                 .output()?;
             assert!(
                 gen_out.status.success(),
@@ -1181,7 +1185,12 @@ fn adapter_stack_cli_roundtrips_audit_orthogonalize_and_plan()
         );
         let ortho_json: Value = serde_json::from_slice(&ortho_out.stdout)?;
         assert_eq!(ortho_json["published"], true);
-        assert!(ortho_json["meanPostFrobeniusOverlap"].as_f64().unwrap_or(1.0) < 1e-2);
+        assert!(
+            ortho_json["meanPostFrobeniusOverlap"]
+                .as_f64()
+                .unwrap_or(1.0)
+                < 1e-2
+        );
 
         let plan_out = Command::new(env!("CARGO_BIN_EXE_bonsai-tools"))
             .args([

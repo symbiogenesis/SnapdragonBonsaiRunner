@@ -1066,11 +1066,7 @@ fn runtime_arguments(config: &Config) -> Vec<String> {
     {
         arguments.extend(["--compacted-ffn-plan".into(), path.to_owned()]);
     }
-    if let Some(path) = config
-        .ffn_compensation
-        .as_deref()
-        .and_then(|p| p.to_str())
-    {
+    if let Some(path) = config.ffn_compensation.as_deref().and_then(|p| p.to_str()) {
         arguments.extend(["--ffn-compensation".into(), path.to_owned()]);
     }
     if config.no_residual_direction {
@@ -1913,8 +1909,9 @@ fn extra_lora_adapters_status(output: &[u8]) -> Result<Option<Vec<ExtraAdapterRe
                 let Some(sha_str) = tokens.next() else {
                     return Err(ERR);
                 };
-                let Some(sha256_prefix) =
-                    (sha_str.len() <= 64).then(|| valid_daisyrose_sha256_prefix(sha_str)).flatten()
+                let Some(sha256_prefix) = (sha_str.len() <= 64)
+                    .then(|| valid_daisyrose_sha256_prefix(sha_str))
+                    .flatten()
                 else {
                     return Err(ERR);
                 };

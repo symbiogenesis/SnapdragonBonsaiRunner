@@ -2381,8 +2381,8 @@ fn staged_model_with_prebuilt_binaries_enters_inference_and_artifacts() -> crate
 }
 
 #[test]
-fn best_defaults_wire_rsq4kvf_checkpoints_hexagon_poll_and_v0_1_50_coexistence()
--> crate::Result<()> {
+fn best_defaults_wire_rsq4kvf_checkpoints_hexagon_poll_and_v0_1_50_coexistence() -> crate::Result<()>
+{
     let fixture = fixture("best-defaults")?;
     let gib = 1024_u64 * 1024 * 1024;
     let ample = bonsai_cpu_policy::Bonsai25MemorySnapshot {
@@ -2431,7 +2431,8 @@ fn best_defaults_wire_rsq4kvf_checkpoints_hexagon_poll_and_v0_1_50_coexistence()
     tight_probe.cpu_prefill_tokens = Some(16);
     tight_probe.cpu_prefill_gdn = Some(CpuPrefillGdn::WyF32);
     tight_probe.prompt_reuse_checkpoints = Some(1);
-    let (profile, mut opts1) = tight_probe.calibrated_pq2_profile_and_options_with_coexistence(false);
+    let (profile, mut opts1) =
+        tight_probe.calibrated_pq2_profile_and_options_with_coexistence(false);
     opts1.weight_packing = bonsai_cpu_policy::context::BonsaiWeightPacking::Bonsai25Ptq1;
     let plan1 = bonsai_cpu_policy::context::BonsaiContextPlan::for_calibrated_execution(
         32 * gib,

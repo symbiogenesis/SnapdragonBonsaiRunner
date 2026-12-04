@@ -2079,7 +2079,8 @@ mod tests {
             serde_json::json!([{"id": 0, "scale": 0.5}, {"id": 2, "scale": 1.25}])
         );
 
-        let fallback_slot0 = br#"{"messages":[{"role":"user","content":"hi"}],"lora":[{"id":1,"scale":1.5}]}"#;
+        let fallback_slot0 =
+            br#"{"messages":[{"role":"user","content":"hi"}],"lora":[{"id":1,"scale":1.5}]}"#;
         let prepared = policy
             .check_head(&head(fallback_slot0.len())?)?
             .prepare(fallback_slot0)?;

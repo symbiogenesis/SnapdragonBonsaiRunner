@@ -415,14 +415,14 @@ fn parse_lora_adapter_gguf(path: &Path, label: &str) -> Result<ParsedAdapter> {
 
         let (layer, family, category) = classify_target_family(&base_name)?;
         let (in_features, out_features, rank) = if base_name == "token_embd.weight" {
-            let r_a = usize::try_from(a_desc.dimensions[0])
-                .map_err(|_| "Dimension exceeds usize.")?;
-            let r_b = usize::try_from(b_desc.dimensions[0])
-                .map_err(|_| "Dimension exceeds usize.")?;
-            let out_dim = usize::try_from(a_desc.dimensions[1])
-                .map_err(|_| "Dimension exceeds usize.")?;
-            let in_dim = usize::try_from(b_desc.dimensions[1])
-                .map_err(|_| "Dimension exceeds usize.")?;
+            let r_a =
+                usize::try_from(a_desc.dimensions[0]).map_err(|_| "Dimension exceeds usize.")?;
+            let r_b =
+                usize::try_from(b_desc.dimensions[0]).map_err(|_| "Dimension exceeds usize.")?;
+            let out_dim =
+                usize::try_from(a_desc.dimensions[1]).map_err(|_| "Dimension exceeds usize.")?;
+            let in_dim =
+                usize::try_from(b_desc.dimensions[1]).map_err(|_| "Dimension exceeds usize.")?;
             if r_a != r_b {
                 return Err(format!(
                     "Rank mismatch on '{base_name}' in {label}: A={:?}, B={:?}.",
@@ -431,14 +431,14 @@ fn parse_lora_adapter_gguf(path: &Path, label: &str) -> Result<ParsedAdapter> {
             }
             (in_dim, out_dim, r_a)
         } else {
-            let in_dim = usize::try_from(a_desc.dimensions[0])
-                .map_err(|_| "Dimension exceeds usize.")?;
-            let r_a = usize::try_from(a_desc.dimensions[1])
-                .map_err(|_| "Dimension exceeds usize.")?;
-            let r_b = usize::try_from(b_desc.dimensions[0])
-                .map_err(|_| "Dimension exceeds usize.")?;
-            let out_dim = usize::try_from(b_desc.dimensions[1])
-                .map_err(|_| "Dimension exceeds usize.")?;
+            let in_dim =
+                usize::try_from(a_desc.dimensions[0]).map_err(|_| "Dimension exceeds usize.")?;
+            let r_a =
+                usize::try_from(a_desc.dimensions[1]).map_err(|_| "Dimension exceeds usize.")?;
+            let r_b =
+                usize::try_from(b_desc.dimensions[0]).map_err(|_| "Dimension exceeds usize.")?;
+            let out_dim =
+                usize::try_from(b_desc.dimensions[1]).map_err(|_| "Dimension exceeds usize.")?;
             if r_a != r_b {
                 return Err(format!(
                     "Rank mismatch on '{base_name}' in {label}: A={:?}, B={:?}.",
@@ -474,8 +474,8 @@ fn parse_lora_adapter_gguf(path: &Path, label: &str) -> Result<ParsedAdapter> {
             Some(_) => mixed_dtype = true,
         }
 
-        let width_u64 = u64::try_from(pair_dtype.byte_width())
-            .map_err(|_| "Byte width conversion failed.")?;
+        let width_u64 =
+            u64::try_from(pair_dtype.byte_width()).map_err(|_| "Byte width conversion failed.")?;
         let a_dense_bytes = u64::try_from(lora_a_f32.len())
             .map_err(|_| "A count overflow.")?
             .checked_mul(width_u64)
@@ -993,10 +993,7 @@ fn run_audit(req: &AuditRequest) -> Result<Value> {
 
     let mut parsed_adapters = Vec::with_capacity(req.adapters.len());
     for (idx, path) in req.adapters.iter().enumerate() {
-        parsed_adapters.push(parse_lora_adapter_gguf(
-            path,
-            &format!("--adapter[{idx}]"),
-        )?);
+        parsed_adapters.push(parse_lora_adapter_gguf(path, &format!("--adapter[{idx}]"))?);
     }
 
     let overlap = compute_stack_interference(&parsed_adapters)?;
@@ -1011,8 +1008,8 @@ fn run_audit(req: &AuditRequest) -> Result<Value> {
         let report = adapter_audit_json(idx, adapter);
         all_npu_friendly &= report["envelope"]["npuFriendly"] == true;
         all_any_linear &= report["envelope"]["anyLinear"] == true;
-        total_dense_bytes = total_dense_bytes
-            .saturating_add(report["denseFactorBytes"].as_u64().unwrap_or(0));
+        total_dense_bytes =
+            total_dense_bytes.saturating_add(report["denseFactorBytes"].as_u64().unwrap_or(0));
         total_compacted_bytes = total_compacted_bytes
             .saturating_add(report["compactedFactorBytes"].as_u64().unwrap_or(0));
         total_sparse_a_savings_bytes = total_sparse_a_savings_bytes
@@ -1048,7 +1045,8 @@ fn project_b_onto_orthogonal_complement(
     strength: f64,
     out_dtype: ExportDtype,
 ) -> Result<(Vec<f32>, f64, f64, f64)> {
-    if primary.out_features != secondary.out_features || primary.in_features != secondary.in_features
+    if primary.out_features != secondary.out_features
+        || primary.in_features != secondary.in_features
     {
         return Err(format!(
             "Overlapping target '{}' has mismatched dimensions: primary=[{}, {}], secondary=[{}, {}].",
@@ -1136,13 +1134,8 @@ fn project_b_onto_orthogonal_complement(
         projected_b_f32.push(quantized);
     }
 
-    let post_overlap_b = normalized_b_frobenius_overlap(
-        &primary.lora_b_f32,
-        r_1,
-        &projected_b_f32,
-        r_2,
-        out_dim,
-    )?;
+    let post_overlap_b =
+        normalized_b_frobenius_overlap(&primary.lora_b_f32, r_1, &projected_b_f32, r_2, out_dim)?;
     let post_norm = frobenius_norm_f64_from_f32(&projected_b_f32)?;
     let post_energy = post_norm * post_norm;
     let retained_energy_ratio = if pre_energy == 0.0 {
@@ -1175,9 +1168,9 @@ fn run_orthogonalize(req: &OrthogonalizeRequest) -> Result<Value> {
 
     let primary = parse_lora_adapter_gguf(&req.primary_path, "--primary")?;
     let secondary = parse_lora_adapter_gguf(&req.secondary_path, "--secondary")?;
-    let out_dtype = secondary.uniform_dtype.ok_or(
-        "orthogonalize requires --secondary to use a uniform F16 or F32 tensor dtype.",
-    )?;
+    let out_dtype = secondary
+        .uniform_dtype
+        .ok_or("orthogonalize requires --secondary to use a uniform F16 or F32 tensor dtype.")?;
 
     if primary
         .targets
@@ -1346,8 +1339,9 @@ fn read_json_file_checked(path: &Path, label: &str) -> Result<(u64, String, Valu
             "{label} length {file_len} outside 1..={MAX_JSON_FILE_BYTES} bytes."
         ));
     }
-    let bytes = crate::bounded_input::read(&mut file, MAX_JSON_FILE_BYTES)
-        .map_err(|err| err.into_message(&format!("{label} exceeds {MAX_JSON_FILE_BYTES} bytes.")))?;
+    let bytes = crate::bounded_input::read(&mut file, MAX_JSON_FILE_BYTES).map_err(|err| {
+        err.into_message(&format!("{label} exceeds {MAX_JSON_FILE_BYTES} bytes."))
+    })?;
     let sha256 = crate::identity::sha256(&bytes);
     let parsed = crate::strict_json::decode(&bytes)
         .map_err(|err| format!("{label}: {}", crate::cli::bounded_json_error(&err)))?;
@@ -1555,19 +1549,18 @@ fn compensation_entry_factor_bytes(entry: &Value) -> Result<u64> {
 
 fn summarize_ffn_compensation(path: &Path) -> Result<FfnCompensationSummary> {
     let (file_bytes, sha256, val) = read_json_file_checked(path, "--ffn-compensation")?;
-    let (site_count, factor_payload_bytes) = if let Some(sites) =
-        val.get("sites").and_then(Value::as_array)
-    {
-        let mut total = 0_u64;
-        for site in sites {
-            total = total
-                .checked_add(compensation_entry_factor_bytes(site)?)
-                .ok_or("Total compensation factor bytes overflow.")?;
-        }
-        (sites.len(), total)
-    } else {
-        (1_usize, compensation_entry_factor_bytes(&val)?)
-    };
+    let (site_count, factor_payload_bytes) =
+        if let Some(sites) = val.get("sites").and_then(Value::as_array) {
+            let mut total = 0_u64;
+            for site in sites {
+                total = total
+                    .checked_add(compensation_entry_factor_bytes(site)?)
+                    .ok_or("Total compensation factor bytes overflow.")?;
+            }
+            (sites.len(), total)
+        } else {
+            (1_usize, compensation_entry_factor_bytes(&val)?)
+        };
 
     Ok(FfnCompensationSummary {
         file_bytes,
@@ -1623,8 +1616,7 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
         extra_dense_bytes = extra_dense_bytes.saturating_add(summary.dense_factor_bytes);
         extra_compacted_bytes =
             extra_compacted_bytes.saturating_add(summary.compacted_factor_bytes);
-        extra_sparse_savings =
-            extra_sparse_savings.saturating_add(summary.sparse_a_savings_bytes);
+        extra_sparse_savings = extra_sparse_savings.saturating_add(summary.sparse_a_savings_bytes);
         extra_reports.push(adapter_audit_json(report_index, &parsed));
         all_adapters.push(parsed);
     }
@@ -1978,9 +1970,7 @@ mod tests {
                 lora_a_f32: vec![
                     1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0,
                 ],
-                lora_b_f32: vec![
-                    1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                ],
+                lora_b_f32: vec![1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             }],
         )?;
 
@@ -2190,7 +2180,10 @@ mod tests {
 
         let ledger = &plan["memoryLedger"];
         assert_eq!(ledger["sparseACompactedSavingsBytes"], 250);
-        assert_eq!(ledger["scratchHeadroomBytes"], DAISYROSE_SCRATCH_HEADROOM_BYTES);
+        assert_eq!(
+            ledger["scratchHeadroomBytes"],
+            DAISYROSE_SCRATCH_HEADROOM_BYTES
+        );
         assert_eq!(ledger["grossOmittedFfnBytes"], 12_533_760);
         assert_eq!(ledger["compensationFactorBytes"], 32);
         assert_eq!(ledger["compactedFfnNetRamSavingsBytes"], 12_533_760 - 32);

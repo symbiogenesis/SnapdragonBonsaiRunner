@@ -3697,10 +3697,16 @@ fn v0_1_50_coexistence_extra_loras_compacted_ffn_and_vulkan_steering_gate_cleanl
     );
 
     let child_args = parsed_v50.native_arguments(&plan, None);
-    assert!(child_args.windows(2).any(|w| {
-        w[0] == "--verified-sections" && w[1] == std::ffi::OsStr::new("2")
-    }));
-    assert!(child_args.windows(2).any(|w| w[0] == "--extra-lora" && w[1] == lora_a));
+    assert!(
+        child_args
+            .windows(2)
+            .any(|w| { w[0] == "--verified-sections" && w[1] == std::ffi::OsStr::new("2") })
+    );
+    assert!(
+        child_args
+            .windows(2)
+            .any(|w| w[0] == "--extra-lora" && w[1] == lora_a)
+    );
     assert!(
         child_args
             .windows(2)
@@ -3713,12 +3719,16 @@ fn v0_1_50_coexistence_extra_loras_compacted_ffn_and_vulkan_steering_gate_cleanl
     );
 
     // Vulkan threshold & v2 steering gate: blocked when v0_1_50_supported=false, allowed when true.
-    assert!(!LocalChatService::residual_projection_threshold_supported_with_vulkan(
-        true, false, true, false
-    ));
-    assert!(LocalChatService::residual_projection_threshold_supported_with_vulkan(
-        true, false, true, true
-    ));
+    assert!(
+        !LocalChatService::residual_projection_threshold_supported_with_vulkan(
+            true, false, true, false
+        )
+    );
+    assert!(
+        LocalChatService::residual_projection_threshold_supported_with_vulkan(
+            true, false, true, true
+        )
+    );
     let _ = Placement::Vulkan;
     let _ = std::fs::remove_dir_all(&temp);
     Ok(())

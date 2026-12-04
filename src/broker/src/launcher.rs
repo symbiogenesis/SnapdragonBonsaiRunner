@@ -358,14 +358,7 @@ impl LaunchConfig {
         args: impl IntoIterator<Item = OsString>,
         v0_1_50_supported: bool,
     ) -> Result<Self, LaunchError> {
-        Self::parse_for_host_with_all_capabilities(
-            args,
-            None,
-            None,
-            true,
-            true,
-            v0_1_50_supported,
-        )
+        Self::parse_for_host_with_all_capabilities(args, None, None, true, true, v0_1_50_supported)
     }
 
     fn parse_for_host_with_all_capabilities(
@@ -974,14 +967,13 @@ impl LaunchConfig {
         match self.calibrated_context_plan_with_daisyrose(available_bytes, request_vision, combined)
         {
             Ok(plan) => Ok((plan, daisyrose_reserve_bytes > 0)),
-            Err(LaunchError::Memory) if daisyrose_sheddable && daisyrose_reserve_bytes > 0 => {
-                self.calibrated_context_plan_with_daisyrose(
+            Err(LaunchError::Memory) if daisyrose_sheddable && daisyrose_reserve_bytes > 0 => self
+                .calibrated_context_plan_with_daisyrose(
                     available_bytes,
                     request_vision,
                     mandatory_extra_reserve_bytes,
                 )
-                .map(|plan| (plan, false))
-            }
+                .map(|plan| (plan, false)),
             Err(error) => Err(error),
         }
     }
@@ -1049,10 +1041,9 @@ impl LaunchConfig {
             )
             .map_err(|_| LaunchError::Policy)?;
         let guards = self.verify_launch_artifacts(&plan)?;
-        let extra_lora_reserve: u64 = guards
-            .extra_loras
-            .iter()
-            .fold(0_u64, |acc, extra| acc.saturating_add(extra.reserve_bytes()));
+        let extra_lora_reserve: u64 = guards.extra_loras.iter().fold(0_u64, |acc, extra| {
+            acc.saturating_add(extra.reserve_bytes())
+        });
         let daisyrose_reserve = guards
             .daisyrose
             .as_ref()
@@ -1215,9 +1206,8 @@ impl LaunchConfig {
         {
             return Err(LaunchError::Adapter);
         }
-        let mut bytes = Vec::with_capacity(
-            usize::try_from(metadata.len()).map_err(|_| LaunchError::Adapter)?,
-        );
+        let mut bytes =
+            Vec::with_capacity(usize::try_from(metadata.len()).map_err(|_| LaunchError::Adapter)?);
         std::fs::File::open(path)
             .map_err(|_| LaunchError::Adapter)?
             .take(Self::MAX_COMPACTED_FFN_JSON_BYTES + 1)
@@ -2072,8 +2062,7 @@ impl LaunchConfig {
             Self::classify_sandbox_start_error(error)
         };
         if broker_pipe {
-            let mut section_files: Vec<&std::fs::File> =
-                Vec::with_capacity(3 + extra_loras.len());
+            let mut section_files: Vec<&std::fs::File> = Vec::with_capacity(3 + extra_loras.len());
             let mut section_digests: Vec<[u8; 32]> = Vec::with_capacity(3 + extra_loras.len());
             let model_hash = if let Some(variant) = self.nariq_variant() {
                 variant.sha256()
@@ -2183,9 +2172,9 @@ impl LaunchConfig {
             mmproj,
         } = self.verify_launch_artifacts(&preliminary)?;
         startup_timing.finish();
-        let extra_lora_reserve_bytes: u64 = extra_loras
-            .iter()
-            .fold(0_u64, |acc, extra| acc.saturating_add(extra.reserve_bytes()));
+        let extra_lora_reserve_bytes: u64 = extra_loras.iter().fold(0_u64, |acc, extra| {
+            acc.saturating_add(extra.reserve_bytes())
+        });
         let daisyrose_reserve_bytes = daisyrose
             .as_ref()
             .map_or(0, VerifiedDaisyRose::reserve_bytes);
@@ -2486,7 +2475,8 @@ impl LaunchConfig {
                 !self.uses_native_engine() || identity::native_supports_cognitive_controls(&models);
             startup_timing.phase(StartupPhase::FrontendBinding);
             let daisyrose_default_scale_tenths = active_daisyrose.map(|d| d.default_scale_tenths);
-            let extra_lora_count = u8::try_from(extra_loras.len()).map_err(|_| LaunchError::Policy)?;
+            let extra_lora_count =
+                u8::try_from(extra_loras.len()).map_err(|_| LaunchError::Policy)?;
             let compacted_ffn_active = compacted_ffn_plan.is_some();
             let residual_defaults = residual_projection.as_ref().map(|rp| {
                 (

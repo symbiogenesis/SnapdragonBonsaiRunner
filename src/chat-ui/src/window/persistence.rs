@@ -853,14 +853,19 @@ impl SavedWorkspace {
 fn valid_snapshot(saved: &ConversationSnapshot) -> bool {
     let valid_extra_loras = saved.extra_lora_states.len()
         <= bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS
-        && saved.extra_lora_states.iter().enumerate().all(|(idx, entry)| {
-            entry.slot_id >= 1
-                && usize::from(entry.slot_id) <= bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS
-                && client::valid_adapter_scale(entry.scale)
-                && saved.extra_lora_states[..idx]
-                    .iter()
-                    .all(|prior| prior.slot_id != entry.slot_id)
-        });
+        && saved
+            .extra_lora_states
+            .iter()
+            .enumerate()
+            .all(|(idx, entry)| {
+                entry.slot_id >= 1
+                    && usize::from(entry.slot_id)
+                        <= bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS
+                    && client::valid_adapter_scale(entry.scale)
+                    && saved.extra_lora_states[..idx]
+                        .iter()
+                        .all(|prior| prior.slot_id != entry.slot_id)
+            });
     client::valid_daisyrose_scale(saved.daisyrose_scale)
         && valid_extra_loras
         && client::valid_residual_projection_scale(saved.residual_projection_scale)
@@ -1236,7 +1241,9 @@ fn salvage_snapshot(
         .unwrap_or(default_daisyrose_scale);
     let mut extra_lora_states: Vec<client::ExtraLoraSlotState> = object
         .get("extra_lora_states")
-        .and_then(|value| serde_json::from_value::<Vec<client::ExtraLoraSlotState>>(value.clone()).ok())
+        .and_then(|value| {
+            serde_json::from_value::<Vec<client::ExtraLoraSlotState>>(value.clone()).ok()
+        })
         .map(|entries| {
             entries
                 .into_iter()

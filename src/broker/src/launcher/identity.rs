@@ -517,13 +517,15 @@ pub(super) fn validate_native_identity_for_representation(
             .iter()
             .zip(workers.extra_loras.iter())
             .enumerate()
-            .all(|(index, (crate::Object(entry), (expected_sha, expected_rank)))| {
-                u32::try_from(index + 1).is_ok_and(|expected_id| {
-                    entry.id == expected_id
-                        && &*entry.sha256 == *expected_sha
-                        && entry.max_rank == *expected_rank
-                })
-            })
+            .all(
+                |(index, (crate::Object(entry), (expected_sha, expected_rank)))| {
+                    u32::try_from(index + 1).is_ok_and(|expected_id| {
+                        entry.id == expected_id
+                            && &*entry.sha256 == *expected_sha
+                            && entry.max_rank == *expected_rank
+                    })
+                },
+            )
     } else {
         false
     };
