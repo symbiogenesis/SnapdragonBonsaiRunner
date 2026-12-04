@@ -47,6 +47,8 @@ mod install;
 pub use install::{RuntimeStagingError, stage_runtime, stage_runtime_cleaned};
 pub mod lora_adapter;
 pub use lora_adapter::{MultiRankEnvelope, VerifiedMultiRankAdapter, verify_multi_rank_lora_gguf};
+#[cfg(feature = "speech-lora")]
+pub mod speech_lora;
 
 /// Value-free artifact rejection; no filesystem contents enter diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

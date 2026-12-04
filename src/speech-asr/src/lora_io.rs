@@ -1,379 +1,67 @@
-//! Pure-Rust loader and validator for `bonsai-speech-lora-v1` ASR `LoRA` JSON artifacts.
+//! Load the shared speech LoRA artifact into the ASR inference types.
 #![forbid(unsafe_code)]
 
-use std::{
-    collections::HashMap,
-    fs::{self, OpenOptions},
-    io::{self, Read as _},
-    path::Path,
-};
+use std::{io, path::Path};
 
-use serde_json::Value;
+use bonsai_artifacts::speech_lora::{self, SpeechLoraA, SpeechLoraArtifact, SpeechTarget};
 
 use crate::lora::{AsrLoraAdapter, AsrLoraDownStorage, AsrLoraProjectionPatch, SparseLoraRow};
 
-const SCHEMA_VERSION: u64 = 1;
-const ARTIFACT_KIND: &str = "bonsai-speech-lora-v1";
-const EXPECTED_TARGET: &str = "asr";
-const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_RANK: usize = 256;
-
-fn invalid_input(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
+fn into_adapter(artifact: SpeechLoraArtifact) -> io::Result<AsrLoraAdapter> {
+    let patches = artifact
+        .patches
+        .into_iter()
+        .map(|(site, patch)| {
+            let lora_a = match patch.lora_a {
+                SpeechLoraA::Dense { values } => AsrLoraDownStorage::Dense(values),
+                SpeechLoraA::Sparse { rows } => AsrLoraDownStorage::Sparse(
+                    rows.into_iter()
+                        .map(|row| SparseLoraRow {
+                            indices: row.indices,
+                            values: row.values,
+                        })
+                        .collect(),
+                ),
+            };
+            (
+                site,
+                AsrLoraProjectionPatch {
+                    in_dim: patch.in_dim,
+                    out_dim: patch.out_dim,
+                    rank: patch.rank,
+                    alpha_over_rank: patch.alpha_over_rank,
+                    scale: patch.scale,
+                    lora_a,
+                    lora_b: patch.lora_b,
+                },
+            )
+        })
+        .collect();
+    AsrLoraAdapter::new(artifact.name, patches)
 }
 
-fn invalid_data(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-#[expect(
-    clippy::as_conversions,
-    reason = "Checked finite f64 JSON number narrows cleanly to finite f32."
-)]
-fn f64_to_f32_checked(value: f64, label: &str) -> io::Result<f32> {
-    if !value.is_finite() {
-        return Err(invalid_data(&format!("{label} must be finite.")));
-    }
-    let narrowed = value as f32;
-    if !narrowed.is_finite() {
-        return Err(invalid_data(&format!("{label} overflows f32.")));
-    }
-    Ok(narrowed)
-}
-
-fn value_f32(value: &Value, label: &str) -> io::Result<f32> {
-    let num = value
-        .as_f64()
-        .ok_or_else(|| invalid_data(&format!("{label} must be a finite JSON number.")))?;
-    f64_to_f32_checked(num, label)
-}
-
-fn value_usize(value: &Value, label: &str) -> io::Result<usize> {
-    let raw = value
-        .as_u64()
-        .ok_or_else(|| invalid_data(&format!("{label} must be a non-negative integer.")))?;
-    usize::try_from(raw).map_err(|_| invalid_data(&format!("{label} exceeds usize bounds.")))
-}
-
-fn value_u16(value: &Value, label: &str) -> io::Result<u16> {
-    let raw = value
-        .as_u64()
-        .ok_or_else(|| invalid_data(&format!("{label} must be a u16 integer.")))?;
-    u16::try_from(raw).map_err(|_| invalid_data(&format!("{label} exceeds u16 bounds.")))
-}
-
-fn parse_f32_vec(value: &Value, label: &str) -> io::Result<Vec<f32>> {
-    let arr = value
-        .as_array()
-        .ok_or_else(|| invalid_data(&format!("{label} must be a JSON array.")))?;
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        out.push(value_f32(item, label)?);
-    }
-    Ok(out)
-}
-
-fn validate_object_keys(
-    obj: &serde_json::Map<String, Value>,
-    allowed: &[&str],
-    context: &str,
-) -> io::Result<()> {
-    for key in obj.keys() {
-        if !allowed.contains(&key.as_str()) {
-            return Err(invalid_data(&format!(
-                "Unexpected field '{key}' in {context}."
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn require_field<'a>(
-    obj: &'a serde_json::Map<String, Value>,
-    key: &str,
-    context: &str,
-) -> io::Result<&'a Value> {
-    obj.get(key)
-        .ok_or_else(|| invalid_data(&format!("Missing '{key}' in {context}.")))
-}
-
-fn validate_site_name(site: &str) -> io::Result<()> {
-    if site.trim().is_empty()
-        || site.len() > 256
-        || site.chars().any(|ch| ch.is_control() || ch.is_whitespace())
-    {
-        return Err(invalid_input("Invalid speech LoRA site name."));
-    }
-    Ok(())
-}
-
-fn parse_lora_a(value: &Value, in_dim: usize, rank: usize) -> io::Result<AsrLoraDownStorage> {
-    let obj = value
-        .as_object()
-        .ok_or_else(|| invalid_data("loraA must be a JSON object."))?;
-    let format = require_field(obj, "format", "loraA")?
-        .as_str()
-        .ok_or_else(|| invalid_data("loraA.format must be a string."))?;
-    match format {
-        "dense" => {
-            validate_object_keys(obj, &["format", "values"], "dense loraA")?;
-            let values =
-                parse_f32_vec(require_field(obj, "values", "dense loraA")?, "loraA.values")?;
-            let expected = rank
-                .checked_mul(in_dim)
-                .ok_or_else(|| invalid_input("Dense loraA dimensions overflowed."))?;
-            if values.len() != expected {
-                return Err(invalid_input(
-                    "Dense loraA length does not match rank * inDim.",
-                ));
-            }
-            Ok(AsrLoraDownStorage::Dense(values))
-        }
-        "sparse" => {
-            validate_object_keys(obj, &["format", "rows"], "sparse loraA")?;
-            let rows_val = require_field(obj, "rows", "sparse loraA")?
-                .as_array()
-                .ok_or_else(|| invalid_data("loraA.rows must be a JSON array."))?;
-            if rows_val.len() != rank {
-                return Err(invalid_input("Sparse loraA row count must equal rank."));
-            }
-            let mut rows = Vec::with_capacity(rank);
-            for row_val in rows_val {
-                let row_obj = row_val
-                    .as_object()
-                    .ok_or_else(|| invalid_data("Sparse loraA row must be a JSON object."))?;
-                validate_object_keys(row_obj, &["indices", "values"], "sparse loraA row")?;
-                let idx_arr = require_field(row_obj, "indices", "sparse loraA row")?
-                    .as_array()
-                    .ok_or_else(|| invalid_data("Sparse row indices must be a JSON array."))?;
-                let mut indices = Vec::with_capacity(idx_arr.len());
-                for item in idx_arr {
-                    indices.push(value_u16(item, "sparse loraA index")?);
-                }
-                let values = parse_f32_vec(
-                    require_field(row_obj, "values", "sparse loraA row")?,
-                    "sparse loraA values",
-                )?;
-                let row = SparseLoraRow { indices, values };
-                row.validate(in_dim)?;
-                rows.push(row);
-            }
-            Ok(AsrLoraDownStorage::Sparse(rows))
-        }
-        _ => Err(invalid_data("Unsupported loraA format.")),
-    }
-}
-
-fn parse_patch(site: &str, value: &Value) -> io::Result<AsrLoraProjectionPatch> {
-    validate_site_name(site)?;
-    let obj = value
-        .as_object()
-        .ok_or_else(|| invalid_data("LoRA patch must be a JSON object."))?;
-    validate_object_keys(
-        obj,
-        &[
-            "inDim",
-            "outDim",
-            "rank",
-            "alphaOverRank",
-            "scale",
-            "loraA",
-            "loraB",
-        ],
-        "LoRA patch",
-    )?;
-    let in_dim = value_usize(require_field(obj, "inDim", "LoRA patch")?, "inDim")?;
-    let out_dim = value_usize(require_field(obj, "outDim", "LoRA patch")?, "outDim")?;
-    let rank = value_usize(require_field(obj, "rank", "LoRA patch")?, "rank")?;
-    if in_dim == 0 || out_dim == 0 || !(1..=MAX_RANK).contains(&rank) {
-        return Err(invalid_input(
-            "LoRA patch dimensions must be positive and rank in 1..=256.",
-        ));
-    }
-    let alpha_over_rank = value_f32(
-        require_field(obj, "alphaOverRank", "LoRA patch")?,
-        "alphaOverRank",
-    )?;
-    let scale = value_f32(require_field(obj, "scale", "LoRA patch")?, "scale")?;
-    if !(0.0_f32..=2.0_f32).contains(&scale) {
-        return Err(invalid_input(
-            "ASR LoRA scale must be finite and in 0.0..=2.0.",
-        ));
-    }
-    let lora_a = parse_lora_a(require_field(obj, "loraA", "LoRA patch")?, in_dim, rank)?;
-    let lora_b = parse_f32_vec(require_field(obj, "loraB", "LoRA patch")?, "loraB")?;
-    let patch = AsrLoraProjectionPatch {
-        in_dim,
-        out_dim,
-        rank,
-        alpha_over_rank,
-        scale,
-        lora_a,
-        lora_b,
-    };
-    patch.validate()?;
-    Ok(patch)
-}
-
-fn parse_artifact_value(root: &Value) -> io::Result<AsrLoraAdapter> {
-    let obj = root
-        .as_object()
-        .ok_or_else(|| invalid_data("Speech LoRA artifact must be a JSON object."))?;
-    validate_object_keys(
-        obj,
-        &["schemaVersion", "kind", "target", "name", "patches"],
-        "speech LoRA artifact",
-    )?;
-    let schema_version = require_field(obj, "schemaVersion", "speech LoRA artifact")?
-        .as_u64()
-        .ok_or_else(|| invalid_data("schemaVersion must be an integer."))?;
-    if schema_version != SCHEMA_VERSION {
-        return Err(invalid_data("Unsupported speech LoRA schemaVersion."));
-    }
-    let kind = require_field(obj, "kind", "speech LoRA artifact")?
-        .as_str()
-        .ok_or_else(|| invalid_data("kind must be a string."))?;
-    if kind != ARTIFACT_KIND {
-        return Err(invalid_data(
-            "Speech LoRA artifact kind must be 'bonsai-speech-lora-v1'.",
-        ));
-    }
-    let target = require_field(obj, "target", "speech LoRA artifact")?
-        .as_str()
-        .ok_or_else(|| invalid_data("target must be a string."))?;
-    if target != EXPECTED_TARGET {
-        return Err(invalid_data("ASR LoRA loader requires target 'asr'."));
-    }
-    let name = require_field(obj, "name", "speech LoRA artifact")?
-        .as_str()
-        .ok_or_else(|| invalid_data("name must be a string."))?;
-    if name.trim().is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
-        return Err(invalid_input(
-            "Speech LoRA artifact name must be a concise non-empty string.",
-        ));
-    }
-    let patches_obj = require_field(obj, "patches", "speech LoRA artifact")?
-        .as_object()
-        .ok_or_else(|| invalid_data("patches must be a JSON object."))?;
-    if patches_obj.is_empty() {
-        return Err(invalid_input(
-            "Speech LoRA artifact must contain at least one patch.",
-        ));
-    }
-    let mut patches = HashMap::with_capacity(patches_obj.len());
-    for (site, patch_val) in patches_obj {
-        let patch = parse_patch(site, patch_val)?;
-        patches.insert(site.clone(), patch);
-    }
-    AsrLoraAdapter::new(name, patches)
-}
-
-fn is_lower_sha256_hex(hash: &str) -> bool {
-    hash.len() == 64
-        && hash
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-fn sha256_lower_hex(bytes: &[u8]) -> io::Result<String> {
-    let digest = bonsai_native_hash::hash_bytes(bytes)?;
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{byte:02x}");
-    }
-    Ok(out)
-}
-
-/// Parse and validate a `bonsai-speech-lora-v1` ASR `LoRA` JSON string.
+/// Parses a speech LoRA JSON string for the ASR runtime.
 ///
 /// # Errors
-/// Rejects malformed JSON, wrong schema/kind/target, invalid dimensions or rank,
-/// nonfinite coefficients, and unsorted or out-of-bounds sparse indices.
+/// Rejects malformed JSON, invalid artifacts and artifacts for another target.
 pub fn from_json_str(json: &str) -> io::Result<AsrLoraAdapter> {
-    if u64::try_from(json.len()).is_ok_and(|n| n > MAX_ARTIFACT_BYTES) {
-        return Err(invalid_input("Speech LoRA JSON exceeds 64 MiB limit."));
-    }
-    let root: Value = serde_json::from_str(json).map_err(|err| invalid_data(&err.to_string()))?;
-    parse_artifact_value(&root)
+    into_adapter(speech_lora::from_json_str(json, SpeechTarget::Asr)?)
 }
 
-/// Load and validate a `bonsai-speech-lora-v1` ASR `LoRA` JSON file from an
-/// existing absolute regular non-reparse path, optionally verifying its SHA-256 digest.
+/// Reads an ASR LoRA artifact from an absolute path with an optional SHA-256 pin.
 ///
 /// # Errors
-/// Rejects non-absolute or reparse/symlink paths, oversized files (`> 64 MiB`),
-/// SHA-256 mismatches, and any validation failure from [`from_json_str`].
+/// Rejects non-absolute or redirected leaf paths, oversized files, digest mismatches,
+/// and invalid artifacts.
 pub fn load_asr_lora_from_file(
     path: &Path,
     expected_sha256: Option<&str>,
 ) -> io::Result<AsrLoraAdapter> {
-    if !path.is_absolute() {
-        return Err(invalid_input("LoRA artifact path must be absolute."));
-    }
-    if let Some(expected) = expected_sha256
-        && !is_lower_sha256_hex(expected)
-    {
-        return Err(invalid_input(
-            "Expected SHA-256 must be 64 lowercase hexadecimal characters.",
-        ));
-    }
-    let leaf = fs::symlink_metadata(path)?;
-    if !leaf.is_file() || leaf.file_type().is_symlink() {
-        return Err(invalid_input(
-            "LoRA artifact path must refer to a regular non-symlink file.",
-        ));
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        if leaf.file_attributes() & 0x400 != 0 {
-            return Err(invalid_input(
-                "LoRA artifact path must not use Windows reparse points.",
-            ));
-        }
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        options
-            .share_mode(1)
-            .custom_flags(0x0020_0000 | 0x0800_0000);
-    }
-    let file = options.open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() > MAX_ARTIFACT_BYTES {
-        return Err(invalid_input(
-            "LoRA artifact must be a regular file within 64 MiB.",
-        ));
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        if meta.file_attributes() & 0x400 != 0 {
-            return Err(invalid_input(
-                "LoRA artifact path must not use Windows reparse points.",
-            ));
-        }
-    }
-    let capacity = usize::try_from(meta.len())
-        .map_err(|_| invalid_input("LoRA artifact length exceeds usize bounds."))?;
-    let mut bytes = Vec::with_capacity(capacity);
-    file.take(MAX_ARTIFACT_BYTES + 1).read_to_end(&mut bytes)?;
-    if u64::try_from(bytes.len()).is_ok_and(|n| n > MAX_ARTIFACT_BYTES) {
-        return Err(invalid_input("LoRA artifact exceeds 64 MiB limit."));
-    }
-    if let Some(expected) = expected_sha256 {
-        let actual = sha256_lower_hex(&bytes)?;
-        if actual != expected {
-            return Err(invalid_data("LoRA artifact SHA-256 mismatch."));
-        }
-    }
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| invalid_data("LoRA artifact must be valid UTF-8 JSON."))?;
-    from_json_str(text)
+    into_adapter(speech_lora::load_from_file(
+        path,
+        expected_sha256,
+        SpeechTarget::Asr,
+    )?)
 }
 
 #[cfg(test)]
@@ -381,8 +69,21 @@ mod tests {
     use super::*;
     use crate::decoder::{Block, CachePrecision, Config, Model, Projection};
     use crate::protocol::PromptTokens;
-    use std::sync::Arc;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::{
+        fs,
+        sync::Arc,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    fn sha256_lower_hex(bytes: &[u8]) -> io::Result<String> {
+        let digest = bonsai_native_hash::hash_bytes(bytes)?;
+        let mut out = String::with_capacity(64);
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02x}");
+        }
+        Ok(out)
+    }
 
     fn dense_json(scale: f32) -> String {
         serde_json::json!({

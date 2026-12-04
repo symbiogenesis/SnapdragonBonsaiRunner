@@ -71,7 +71,7 @@ required-features = ["linalg", "test-probe"]
 
 [dependencies]
 base64.workspace = true
-bonsai-artifacts = { workspace = true, features = ["archive"] }
+bonsai-artifacts = { workspace = true, features = ["archive", "speech-lora"] }
 bonsai-audio.workspace = true
 bonsai-cpu-policy.workspace = true
 bonsai-gguf.workspace = true

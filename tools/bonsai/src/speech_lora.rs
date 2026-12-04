@@ -10,8 +10,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use bonsai_artifacts::speech_lora::{
+    ARTIFACT_KIND, MAX_ARTIFACT_BYTES, MAX_RANK, SCHEMA_VERSION as ARTIFACT_SCHEMA_VERSION,
+    validate_scale, validate_site_name,
+};
+pub use bonsai_artifacts::speech_lora::{
+    SparseRow, SpeechLoraA, SpeechLoraArtifact, SpeechLoraPatch, SpeechTarget,
+};
 use bonsai_gguf::{IndexPolicy, IndexValue, MetadataValue, ParsedIndex};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
@@ -20,11 +27,8 @@ use crate::{
 };
 
 const SCHEMA_VERSION: u32 = 1;
-const ARTIFACT_KIND: &str = "bonsai-speech-lora-v1";
-const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_GGUF_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 const MAX_GGUF_METADATA_BUDGET: usize = 128 * 1024 * 1024;
-const MAX_RANK: usize = 256;
 const MAX_DENOMINATOR: usize = 1024;
 
 #[derive(Deserialize)]
@@ -35,78 +39,6 @@ enum Request {
     Prune(Box<PruneRequest>),
     InspectGguf(Box<InspectGgufRequest>),
     DiffExtract(Box<DiffExtractRequest>),
-}
-
-/// Target speech runtime family for a `LoRA` artifact.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum SpeechTarget {
-    /// Qwen3-TTS Talker `LoRA` adapter (`talker.blk.*`).
-    Tts,
-    /// Qwen3-ASR decoder `LoRA` adapter (`dec.blocks.*`).
-    Asr,
-}
-
-/// One row of a coefficient-sparse down-projection `A` (`[in_dim]`).
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SparseRow {
-    /// Strictly ascending `u16` column indices (`< in_dim`).
-    pub indices: Vec<u16>,
-    /// Finite `f32` coefficient values matching `indices`.
-    pub values: Vec<f32>,
-}
-
-/// Down-projection storage layout for a speech `LoRA` patch.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(tag = "format", rename_all = "kebab-case")]
-pub enum SpeechLoraA {
-    /// Dense row-major `F32` matrix `[rank * in_dim]`.
-    Dense {
-        /// Row-major `F32` coefficients `[rank * in_dim]`.
-        values: Vec<f32>,
-    },
-    /// Coefficient-sparse rows (`rank` rows of ascending `u16` indices and `f32` values).
-    Sparse {
-        /// `rank` sparse rows.
-        rows: Vec<SparseRow>,
-    },
-}
-
-/// Validated speech `LoRA` patch for a single linear projection site.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SpeechLoraPatch {
-    /// Input feature width.
-    pub in_dim: usize,
-    /// Output feature width.
-    pub out_dim: usize,
-    /// Adapter rank (`1..=256`).
-    pub rank: usize,
-    /// Scaling factor `alpha / rank`.
-    pub alpha_over_rank: f32,
-    /// Runtime adapter strength (`0.0` guarantees bit-exact base identity).
-    pub scale: f32,
-    /// Down-projection `A` (`[rank, in_dim]`).
-    pub lora_a: SpeechLoraA,
-    /// Dense row-major `F32` up-projection `B` (`[out_dim * rank]`).
-    pub lora_b: Vec<f32>,
-}
-
-/// Canonical serialized speech `LoRA` JSON artifact.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SpeechLoraArtifact {
-    /// Artifact schema version (`1`).
-    pub schema_version: u32,
-    /// Artifact kind (`"bonsai-speech-lora-v1"`).
-    pub kind: String,
-    /// Target speech family (`"tts"` or `"asr"`).
-    pub target: SpeechTarget,
-    /// Profile identifier.
-    pub name: String,
-    /// Sorted map from tensor site name to validated patch.
-    pub patches: BTreeMap<String, SpeechLoraPatch>,
 }
 
 #[derive(Deserialize)]
@@ -216,137 +148,10 @@ fn sha256_hex(bytes: &[u8]) -> Result<String> {
     hasher.finalize_hex()
 }
 
-fn validate_site_name(site: &str) -> Result<()> {
-    if site.trim().is_empty()
-        || site.len() > 256
-        || site.chars().any(|ch| ch.is_control() || ch.is_whitespace())
-    {
-        return Err(format!("Invalid speech LoRA site name: '{site}'."));
-    }
-    Ok(())
-}
-
-fn ensure_f32_slice_finite(values: &[f32], label: &str) -> Result<()> {
-    if values.iter().any(|v| !v.is_finite()) {
-        return Err(format!("{label} contains nonfinite f32 value."));
-    }
-    Ok(())
-}
-
 fn count_as_f64(count: usize) -> Result<f64> {
     u32::try_from(count)
         .map(f64::from)
         .map_err(|_| "Coefficient count exceeds u32 bounds.".into())
-}
-
-fn validate_patch(site: &str, patch: &SpeechLoraPatch) -> Result<()> {
-    validate_site_name(site)?;
-    if patch.in_dim == 0 || patch.out_dim == 0 || !(1..=MAX_RANK).contains(&patch.rank) {
-        return Err(format!(
-            "Site '{site}' must have positive dimensions and rank in 1..={MAX_RANK}."
-        ));
-    }
-    if !patch.alpha_over_rank.is_finite() || !patch.scale.is_finite() {
-        return Err(format!(
-            "Site '{site}' alphaOverRank and scale must be finite."
-        ));
-    }
-    let expected_b = patch
-        .out_dim
-        .checked_mul(patch.rank)
-        .ok_or("LoRA B dimension overflowed.")?;
-    if patch.lora_b.len() != expected_b {
-        return Err(format!(
-            "Site '{site}' loraB length {} does not match outDim * rank ({expected_b}).",
-            patch.lora_b.len()
-        ));
-    }
-    ensure_f32_slice_finite(&patch.lora_b, &format!("Site '{site}' loraB"))?;
-
-    match &patch.lora_a {
-        SpeechLoraA::Dense { values } => {
-            let expected_a = patch
-                .rank
-                .checked_mul(patch.in_dim)
-                .ok_or("LoRA A dimension overflowed.")?;
-            if values.len() != expected_a {
-                return Err(format!(
-                    "Site '{site}' dense loraA length {} does not match rank * inDim ({expected_a}).",
-                    values.len()
-                ));
-            }
-            ensure_f32_slice_finite(values, &format!("Site '{site}' loraA"))?;
-        }
-        SpeechLoraA::Sparse { rows } => {
-            if patch.in_dim > usize::from(u16::MAX) + 1 {
-                return Err(format!(
-                    "Site '{site}' inDim {} exceeds sparse u16 index limit (65536).",
-                    patch.in_dim
-                ));
-            }
-            if rows.len() != patch.rank {
-                return Err(format!(
-                    "Site '{site}' sparse loraA row count {} does not match rank {}.",
-                    rows.len(),
-                    patch.rank
-                ));
-            }
-            for (r, row) in rows.iter().enumerate() {
-                if row.indices.len() != row.values.len() {
-                    return Err(format!(
-                        "Site '{site}' sparse row {r} indices and values lengths differ."
-                    ));
-                }
-                let mut prev: Option<u16> = None;
-                for (&idx, &val) in row.indices.iter().zip(&row.values) {
-                    if usize::from(idx) >= patch.in_dim {
-                        return Err(format!(
-                            "Site '{site}' sparse row {r} index {idx} >= inDim {}.",
-                            patch.in_dim
-                        ));
-                    }
-                    if let Some(last) = prev
-                        && idx <= last
-                    {
-                        return Err(format!(
-                            "Site '{site}' sparse row {r} indices must be strictly ascending."
-                        ));
-                    }
-                    prev = Some(idx);
-                    if !val.is_finite() {
-                        return Err(format!(
-                            "Site '{site}' sparse row {r} contains nonfinite value."
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn validate_artifact(artifact: &SpeechLoraArtifact) -> Result<()> {
-    if artifact.schema_version != SCHEMA_VERSION {
-        return Err("Speech LoRA artifact requires schemaVersion 1.".into());
-    }
-    if artifact.kind != ARTIFACT_KIND {
-        return Err(format!(
-            "Speech LoRA artifact kind must be '{ARTIFACT_KIND}'."
-        ));
-    }
-    if artifact.name.trim().is_empty()
-        || artifact.name.len() > 128
-        || artifact.name.chars().any(char::is_control)
-    {
-        return Err("Speech LoRA artifact name must be a concise non-empty string.".into());
-    }
-    if artifact.patches.is_empty() {
-        return Err("Speech LoRA artifact must contain at least one patch.".into());
-    }
-    for (site, patch) in &artifact.patches {
-        validate_patch(site, patch)?;
-    }
-    Ok(())
 }
 
 fn read_artifact_file(path: &Path) -> Result<(SpeechLoraArtifact, Vec<u8>)> {
@@ -375,7 +180,7 @@ fn read_artifact_file(path: &Path) -> Result<(SpeechLoraArtifact, Vec<u8>)> {
     let val = crate::strict_json::decode(&bytes).map_err(|err| err.to_string())?;
     let artifact: SpeechLoraArtifact =
         serde_json::from_value(val).map_err(|err| err.to_string())?;
-    validate_artifact(&artifact)?;
+    artifact.validate().map_err(|error| error.to_string())?;
     Ok((artifact, bytes))
 }
 
@@ -385,7 +190,7 @@ fn resolve_artifact_source(
 ) -> Result<(SpeechLoraArtifact, Vec<u8>)> {
     match (inline, path) {
         (Some(artifact), None) => {
-            validate_artifact(&artifact)?;
+            artifact.validate().map_err(|error| error.to_string())?;
             let bytes = serde_json::to_vec(&artifact).map_err(|err| err.to_string())?;
             Ok((artifact, bytes))
         }
@@ -714,13 +519,13 @@ fn run_build(request: BuildRequest) -> Result<Value> {
     }
 
     let artifact = SpeechLoraArtifact {
-        schema_version: SCHEMA_VERSION,
+        schema_version: ARTIFACT_SCHEMA_VERSION,
         kind: ARTIFACT_KIND.into(),
         target: request.target,
         name: request.name,
         patches,
     };
-    validate_artifact(&artifact)?;
+    artifact.validate().map_err(|error| error.to_string())?;
     let bytes = serde_json::to_vec(&artifact).map_err(|err| err.to_string())?;
     let sha256 = sha256_hex(&bytes)?;
     let (summary, _sites) = inspect_artifact_summary(&artifact)?;
@@ -933,7 +738,9 @@ fn prune_patch(
         lora_a: pruned_a,
         lora_b: patch.lora_b.clone(),
     };
-    validate_patch(site, &pruned_patch)?;
+    pruned_patch
+        .validate(site)
+        .map_err(|error| error.to_string())?;
     let (_, _, _, actual_bytes, dense_bytes) = patch_storage_bytes(&pruned_patch);
     let savings = i64::try_from(dense_bytes).unwrap_or(i64::MAX)
         - i64::try_from(actual_bytes).unwrap_or(i64::MAX);
@@ -996,13 +803,15 @@ fn run_prune(request: PruneRequest) -> Result<Value> {
     }
 
     let candidate_artifact = SpeechLoraArtifact {
-        schema_version: SCHEMA_VERSION,
+        schema_version: ARTIFACT_SCHEMA_VERSION,
         kind: ARTIFACT_KIND.into(),
         target: source_artifact.target,
         name: source_artifact.name.clone(),
         patches: pruned_patches,
     };
-    validate_artifact(&candidate_artifact)?;
+    candidate_artifact
+        .validate()
+        .map_err(|error| error.to_string())?;
     let candidate_bytes = serde_json::to_vec(&candidate_artifact).map_err(|err| err.to_string())?;
     let candidate_sha256 = sha256_hex(&candidate_bytes)?;
     let _ = is_lower_hex(&candidate_sha256, 64);
@@ -1777,7 +1586,7 @@ fn extract_rank_r_factors(
         lora_a,
         lora_b,
     };
-    validate_patch(site, &patch)?;
+    patch.validate(site).map_err(|error| error.to_string())?;
 
     let residual_energy = (total_energy - explained_energy).max(0.0);
     let rel_err = if delta_frob > 0.0 {
@@ -1807,9 +1616,7 @@ fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
     if !alpha_over_rank.is_finite() || alpha_over_rank == 0.0_f32 {
         return Err("alphaOverRank must be finite and nonzero for diff-extract.".into());
     }
-    if !request.scale.is_finite() {
-        return Err("scale must be finite.".into());
-    }
+    validate_scale(request.scale).map_err(|error| error.to_string())?;
     let prune_rule = if request.keep_numerator.is_some()
         || request.keep_denominator.is_some()
         || request.target_sparsity.is_some()
@@ -1851,7 +1658,7 @@ fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
         }
         let mut unique = BTreeSet::new();
         for site in explicit {
-            validate_site_name(site)?;
+            validate_site_name(site).map_err(|error| error.to_string())?;
             unique.insert(site.clone());
         }
         unique.into_iter().collect()
@@ -1932,13 +1739,13 @@ fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
     }
 
     let artifact = SpeechLoraArtifact {
-        schema_version: SCHEMA_VERSION,
+        schema_version: ARTIFACT_SCHEMA_VERSION,
         kind: ARTIFACT_KIND.into(),
         target: request.target,
         name: request.name,
         patches,
     };
-    validate_artifact(&artifact)?;
+    artifact.validate().map_err(|error| error.to_string())?;
     let bytes = serde_json::to_vec(&artifact).map_err(|err| err.to_string())?;
     let sha256 = sha256_hex(&bytes)?;
     let (summary, _sites) = inspect_artifact_summary(&artifact)?;
@@ -2020,6 +1827,10 @@ mod tests {
                 }
             }
         });
+        let mut invalid_build = build_req.clone();
+        invalid_build["patches"]["dec.blocks.0.attn.q.weight"]["scale"] = json!(3.0);
+        assert!(run(invalid_build).is_err_and(|error| error.contains("0.0..=2.0")));
+
         let built = run(build_req)?;
         assert_eq!(built["published"], false);
         assert_eq!(built["target"], "asr");
@@ -2027,6 +1838,12 @@ mod tests {
             built["artifactSha256"].as_str().unwrap_or(""),
             64
         ));
+        let runtime_artifact = bonsai_artifacts::speech_lora::from_json_str(
+            &built["artifact"].to_string(),
+            SpeechTarget::Asr,
+        )
+        .map_err(|error| error.to_string())?;
+        assert_eq!(runtime_artifact.target, SpeechTarget::Asr);
 
         let inspected = run(json!({
             "operation": "inspect",

@@ -15,7 +15,7 @@ description = "Owned native Qwen VoiceDesign speech inference for Bonsai"
 doctest = false
 
 [features]
-rust-qualification = ["dep:bonsai-artifacts", "dep:bonsai-cpu-policy", "dep:serde"]
+rust-qualification = ["dep:bonsai-cpu-policy", "dep:serde"]
 
 [[bin]]
 name = "bonsai-speech-tts"
@@ -31,7 +31,7 @@ test = false
 doc = false
 
 [dependencies]
-bonsai-artifacts = { workspace = true, optional = true }
+bonsai-artifacts = { workspace = true, features = ["speech-lora"] }
 bonsai-audio.workspace = true
 bonsai-cpu-policy = { workspace = true, optional = true }
 bonsai-gguf.workspace = true
