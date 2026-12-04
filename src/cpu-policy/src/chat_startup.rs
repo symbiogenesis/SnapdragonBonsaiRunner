@@ -164,6 +164,55 @@ pub enum PrefillOptionError {
     WyWithSuffix,
 }
 
+/// Maximum number of extra stacked `MultiRankLora` adapters allowed alongside the optional
+/// primary `DaisyRose` adapter.
+pub const MAX_EXTRA_LORAS: usize = 3;
+
+const PRISM_INFERENCE_LOCK_JSON: &str = include_str!("../../../config/prism-inference.lock.json");
+
+#[derive(Deserialize)]
+struct PrismLockVersion {
+    version: String,
+}
+
+/// Reports whether a strict `MAJOR.MINOR.PATCH` version string satisfies `>= min`.
+#[must_use]
+pub fn version_at_least(version: &str, min: (u32, u32, u32)) -> bool {
+    let mut parts = version.split('.');
+    let Some(major) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+        return false;
+    };
+    let Some(minor) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+        return false;
+    };
+    let Some(patch) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+        return false;
+    };
+    parts.next().is_none() && (major, minor, patch) >= min
+}
+
+/// Returns the compiled pinned `prism-inference` semantic version string when valid.
+#[must_use]
+pub fn pinned_prism_version() -> Option<String> {
+    serde_json::from_str::<PrismLockVersion>(PRISM_INFERENCE_LOCK_JSON)
+        .ok()
+        .map(|pin| pin.version)
+}
+
+/// Reports whether the compiled pinned `prism-inference` runtime (`>= 0.1.49`) supports
+/// `--hexagon-poll-ms`.
+#[must_use]
+pub fn pinned_prism_version_supports_hexagon_poll_ms() -> bool {
+    pinned_prism_version().is_some_and(|version| version_at_least(&version, (0, 1, 49)))
+}
+
+/// Reports whether the compiled pinned `prism-inference` runtime (`>= 0.1.50`) supports
+/// `v0.1.50` coexistence, multi-LoRA stacking, compacted FFN, and Vulkan residual v2 features.
+#[must_use]
+pub fn pinned_prism_version_supports_v0_1_50() -> bool {
+    pinned_prism_version().is_some_and(|version| version_at_least(&version, (0, 1, 50)))
+}
+
 /// Checks the prefill and speculation rules common to each startup boundary.
 ///
 /// # Errors
@@ -175,6 +224,21 @@ pub const fn validate_prefill_options(
     speculation: Option<SpeculationType>,
     draft_max: Option<u8>,
 ) -> Result<(), PrefillOptionError> {
+    validate_prefill_options_with_coexistence(tokens, gdn, speculation, draft_max, false)
+}
+
+/// Checks prefill and speculation rules while optionally permitting `wy-f32` + `suffix` coexistence.
+///
+/// # Errors
+///
+/// Returns the first conflicting option pair in CLI diagnostic order.
+pub const fn validate_prefill_options_with_coexistence(
+    tokens: Option<u8>,
+    gdn: Option<CpuPrefillGdn>,
+    speculation: Option<SpeculationType>,
+    draft_max: Option<u8>,
+    allow_wy_with_suffix: bool,
+) -> Result<(), PrefillOptionError> {
     let suffix = matches!(speculation, Some(SpeculationType::Suffix));
     if gdn.is_some() && tokens.is_none() {
         return Err(PrefillOptionError::GdnRequiresPrefill);
@@ -185,7 +249,7 @@ pub const fn validate_prefill_options(
     if suffix && tokens.is_none() {
         return Err(PrefillOptionError::SuffixRequiresPrefill);
     }
-    if suffix && matches!(gdn, Some(CpuPrefillGdn::WyF32)) {
+    if !allow_wy_with_suffix && suffix && matches!(gdn, Some(CpuPrefillGdn::WyF32)) {
         return Err(PrefillOptionError::WyWithSuffix);
     }
     Ok(())
@@ -268,6 +332,15 @@ pub struct PreparedChat {
     /// Optional Hexagon FastRPC completion poll timeout in milliseconds (`0..=500`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hexagon_poll_ms: Option<u32>,
+    /// Optional extra stacked `MultiRankLora` `GGUF` adapter paths (`0..=3`), in slot order starting at ID `1`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_loras: Vec<PathBuf>,
+    /// Optional compacted FFN pruning plan JSON path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacted_ffn_plan: Option<PathBuf>,
+    /// Optional compacted FFN compensation JSON path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ffn_compensation: Option<PathBuf>,
     /// Optional authenticated recognition service.
     pub canary: Option<Speech<Recognition>>,
     /// Optional authenticated synthesis service.

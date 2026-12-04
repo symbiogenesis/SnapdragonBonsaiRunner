@@ -134,13 +134,25 @@ impl Bonsai25MemorySnapshot {
     pub fn prefers_ptq1(
         self,
         profile: crate::context::BonsaiContextProfile,
+        pq2_options: crate::context::BonsaiCalibratedOptions,
+    ) -> bool {
+        self.prefers_ptq1_with_coexistence(profile, pq2_options, false)
+    }
+
+    /// Coexistence-aware variant of [`Self::prefers_ptq1`].
+    #[must_use]
+    pub fn prefers_ptq1_with_coexistence(
+        self,
+        profile: crate::context::BonsaiContextProfile,
         mut pq2_options: crate::context::BonsaiCalibratedOptions,
+        allow_coexistence: bool,
     ) -> bool {
         pq2_options.weight_packing = crate::context::BonsaiWeightPacking::Bonsai25Pq2;
-        if crate::context::BonsaiContextPlan::for_calibrated_execution(
+        if crate::context::BonsaiContextPlan::for_calibrated_execution_with_coexistence(
             u64::MAX / 2,
             profile,
             pq2_options,
+            allow_coexistence,
         )
         .is_err()
         {
@@ -149,10 +161,11 @@ impl Bonsai25MemorySnapshot {
         if self.total_physical_bytes <= BONSAI25_PTQ1_AUTO_TOTAL_PHYSICAL_MAX_BYTES {
             return true;
         }
-        crate::context::BonsaiContextPlan::for_calibrated_execution(
+        crate::context::BonsaiContextPlan::for_calibrated_execution_with_coexistence(
             self.available_physical_bytes,
             profile,
             pq2_options,
+            allow_coexistence,
         )
         .is_err()
     }
@@ -190,11 +203,25 @@ pub fn select_default_bonsai25_variant(
     profile: crate::context::BonsaiContextProfile,
     pq2_options: crate::context::BonsaiCalibratedOptions,
 ) -> Bonsai25Variant {
+    select_default_bonsai25_variant_with_coexistence(memory, cached, profile, pq2_options, false)
+}
+
+/// Coexistence-aware variant of [`select_default_bonsai25_variant`].
+#[must_use]
+pub fn select_default_bonsai25_variant_with_coexistence(
+    memory: Option<Bonsai25MemorySnapshot>,
+    cached: Bonsai25CachedVariants,
+    profile: crate::context::BonsaiContextProfile,
+    pq2_options: crate::context::BonsaiCalibratedOptions,
+    allow_coexistence: bool,
+) -> Bonsai25Variant {
     match (cached.pq2_present, cached.ptq1_present) {
         (true, false) => Bonsai25Variant::Pq2,
         (false, true) => Bonsai25Variant::Ptq1,
         (false, false) | (true, true) => {
-            if memory.is_some_and(|snapshot| snapshot.prefers_ptq1(profile, pq2_options)) {
+            if memory.is_some_and(|snapshot| {
+                snapshot.prefers_ptq1_with_coexistence(profile, pq2_options, allow_coexistence)
+            }) {
                 Bonsai25Variant::Ptq1
             } else {
                 Bonsai25Variant::Pq2

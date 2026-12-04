@@ -1275,3 +1275,99 @@ fn compiled_model_mmproj_and_adapter_locks_validate_optional_chunk_manifests() -
     }
     Ok(())
 }
+
+#[test]
+fn prefill_coexistence_validation_and_prepared_chat_backwards_compatibility() -> Result<(), String>
+{
+    assert_eq!(
+        chat_startup::validate_prefill_options(
+            Some(16),
+            Some(chat_startup::CpuPrefillGdn::WyF32),
+            Some(chat_startup::SpeculationType::Suffix),
+            Some(4),
+        ),
+        Err(chat_startup::PrefillOptionError::WyWithSuffix)
+    );
+    assert_eq!(
+        chat_startup::validate_prefill_options_with_coexistence(
+            Some(16),
+            Some(chat_startup::CpuPrefillGdn::WyF32),
+            Some(chat_startup::SpeculationType::Suffix),
+            Some(4),
+            true,
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        chat_startup::validate_prefill_options_with_coexistence(
+            None,
+            Some(chat_startup::CpuPrefillGdn::WyF32),
+            Some(chat_startup::SpeculationType::Suffix),
+            Some(4),
+            true,
+        ),
+        Err(chat_startup::PrefillOptionError::GdnRequiresPrefill)
+    );
+
+    let legacy_json = json!({
+        "Broker": "C:\\bin\\bonsai-broker.exe",
+        "Data": "C:\\data",
+        "Evidence": "C:\\evidence",
+        "FrontendPort": 8080,
+        "BackendPort": 8081,
+        "RequireBrokerPipe": true,
+        "DaisyroseLora": null,
+        "NoDaisyroseLora": false,
+        "ResidualDirection": null,
+        "NoResidualDirection": false,
+        "NoMmproj": false,
+        "Bonsai25Variant": null,
+        "NariqVariant": null,
+        "NativeRowWorkers": 4,
+        "PromptReuse": "prompt-end-and-latest",
+        "PromptReuseCheckpoints": 2,
+        "PromptReuseCheckpointBytes": null,
+        "KvCache": "rsq4kvf",
+        "CpuPrefillTokens": 16,
+        "CpuPrefillGdn": "wy-f32",
+        "SpecType": null,
+        "DraftMax": null,
+        "CpuFamily": null,
+        "Placement": null,
+        "Canary": null,
+        "Tts": null
+    });
+    let decoded: chat_startup::PreparedChat =
+        serde_json::from_value(legacy_json).map_err(|error| error.to_string())?;
+    assert!(decoded.extra_loras.is_empty());
+    assert!(decoded.compacted_ffn_plan.is_none());
+    assert!(decoded.ffn_compensation.is_none());
+
+    let gib = 1024_u64 * 1024 * 1024;
+    let coexist_options = context::BonsaiCalibratedOptions {
+        weight_packing: context::BonsaiWeightPacking::Bonsai25Pq2,
+        prefill_tokens: Some(16),
+        chunkwise_gdn_wy_f32: true,
+        speculation_tokens: Some(4),
+        request_vision: true,
+        prompt_reuse: context::BonsaiCalibratedReuse::Disabled,
+    };
+    assert!(
+        context::BonsaiContextPlan::for_calibrated_execution(
+            32 * gib,
+            context::BonsaiContextProfile::NativeRsq4Full,
+            coexist_options,
+        )
+        .is_err()
+    );
+    let plan = context::BonsaiContextPlan::for_calibrated_execution_with_coexistence(
+        32 * gib,
+        context::BonsaiContextProfile::NativeRsq4Full,
+        coexist_options,
+        true,
+    )?;
+    assert!(plan.vision_admitted);
+    assert!(plan.prefill_scratch_bytes.is_some());
+    assert!(chat_startup::pinned_prism_version_supports_hexagon_poll_ms());
+    Ok(())
+}

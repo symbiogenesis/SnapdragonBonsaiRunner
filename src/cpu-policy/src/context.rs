@@ -1287,6 +1287,21 @@ impl BonsaiContextPlan {
         profile: BonsaiContextProfile,
         options: BonsaiCalibratedOptions,
     ) -> Result<BonsaiCalibratedPlan, String> {
+        Self::for_calibrated_execution_with_coexistence(available_bytes, profile, options, false)
+    }
+
+    /// Derive a calibrated CoW context plan while optionally allowing `wy-f32`, suffix
+    /// speculation, and multimodal vision projection to coexist.
+    ///
+    /// # Errors
+    /// Rejects non-native profiles, invalid tile/speculation/GDN combinations,
+    /// undersized explicit checkpoint reserves, insufficient RAM, or overflow.
+    pub fn for_calibrated_execution_with_coexistence(
+        available_bytes: u64,
+        profile: BonsaiContextProfile,
+        options: BonsaiCalibratedOptions,
+        allow_coexistence: bool,
+    ) -> Result<BonsaiCalibratedPlan, String> {
         if profile == BonsaiContextProfile::PublisherF16 {
             return Err(insufficient());
         }
@@ -1299,14 +1314,14 @@ impl BonsaiContextPlan {
         if options.chunkwise_gdn_wy_f32
             && (options.prefill_tokens.is_none()
                 || !kv_format.supports_chunkwise_gdn_wy_f32()
-                || options.speculation_tokens.is_some())
+                || (!allow_coexistence && options.speculation_tokens.is_some()))
         {
             return Err(insufficient());
         }
         if let Some(spec_tokens) = options.speculation_tokens
             && (!(1..=8).contains(&spec_tokens)
                 || options.prefill_tokens.is_none()
-                || options.chunkwise_gdn_wy_f32)
+                || (!allow_coexistence && options.chunkwise_gdn_wy_f32))
         {
             return Err(insufficient());
         }
@@ -1355,7 +1370,8 @@ impl BonsaiContextPlan {
             Some(best)
         };
 
-        let try_vision = options.request_vision && options.speculation_tokens.is_none();
+        let try_vision =
+            options.request_vision && (allow_coexistence || options.speculation_tokens.is_none());
         if try_vision && let Some(plan) = search(true) {
             return Ok(plan);
         }
@@ -1374,13 +1390,45 @@ impl BonsaiContextPlan {
         options: BonsaiCalibratedOptions,
         extra_adapter_bytes: u64,
     ) -> Result<BonsaiCalibratedPlan, String> {
+        Self::for_calibrated_execution_with_adapter_reserve_and_coexistence(
+            available_bytes,
+            profile,
+            options,
+            extra_adapter_bytes,
+            false,
+        )
+    }
+
+    /// Derive a calibrated CoW context plan while charging `extra_adapter_bytes` and optionally
+    /// allowing `wy-f32`, suffix speculation, and vision projection coexistence.
+    ///
+    /// # Errors
+    /// Returns an error if `available_bytes` cannot cover `extra_adapter_bytes` plus the
+    /// minimum calibrated execution profile, or on arithmetic overflow.
+    pub fn for_calibrated_execution_with_adapter_reserve_and_coexistence(
+        available_bytes: u64,
+        profile: BonsaiContextProfile,
+        options: BonsaiCalibratedOptions,
+        extra_adapter_bytes: u64,
+        allow_coexistence: bool,
+    ) -> Result<BonsaiCalibratedPlan, String> {
         if extra_adapter_bytes == 0 {
-            return Self::for_calibrated_execution(available_bytes, profile, options);
+            return Self::for_calibrated_execution_with_coexistence(
+                available_bytes,
+                profile,
+                options,
+                allow_coexistence,
+            );
         }
         let remaining = available_bytes
             .checked_sub(extra_adapter_bytes)
             .ok_or_else(insufficient)?;
-        let mut plan = Self::for_calibrated_execution(remaining, profile, options)?;
+        let mut plan = Self::for_calibrated_execution_with_coexistence(
+            remaining,
+            profile,
+            options,
+            allow_coexistence,
+        )?;
         let extra_usize = usize::try_from(extra_adapter_bytes).map_err(|_| insufficient())?;
         plan.context_plan.memory_limit_bytes = plan
             .context_plan
