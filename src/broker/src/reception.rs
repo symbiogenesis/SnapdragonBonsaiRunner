@@ -8,7 +8,7 @@ use crate::{
     AuthorizedHead, MAX_HEADER_BYTES, MAX_HEADERS, PendingChat, Rejection, RequestPolicy,
     service::BurstBudget, wire,
 };
-use std::{io, time::Duration};
+use std::time::Duration;
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     time::{Instant, timeout_at},
@@ -230,7 +230,7 @@ fn body_buffer(mut raw: Vec<u8>, head_end: usize, length: usize) -> Result<Vec<u
 }
 
 async fn read_before(
-    read: impl Future<Output = io::Result<usize>>,
+    read: impl Future<Output = std::io::Result<usize>>,
     deadline: Instant,
 ) -> Result<usize, ReceiveError> {
     ensure_time(deadline)?;
