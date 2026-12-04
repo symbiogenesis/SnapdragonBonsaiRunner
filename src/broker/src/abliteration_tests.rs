@@ -1,7 +1,6 @@
 //! The only caller-controlled adapter value is a bounded scale for pinned DaisyRose slot 0.
 
-use super::{PendingChat, Rejection, RequestPolicy};
-use http::Request;
+use super::{PendingChat, Rejection, RequestHead, RequestPolicy};
 use serde_json::{Value, json};
 
 const CHAT: &[u8] = br#"{"messages":[{"role":"user","content":"Write a scene."}]}"#;
@@ -20,16 +19,12 @@ fn prepare_with_default(
     // Production can set this only inside the owned launcher's verified service.
     policy.daisyrose_lora = daisyrose_enabled;
     policy.daisyrose_default_scale_tenths = daisyrose_default_scale_tenths;
-    let request = Request::builder()
-        .method("POST")
-        .uri("/v1/chat/completions")
-        .header("host", "127.0.0.1:8080")
-        .header("authorization", format!("Bearer {key}"))
-        .header("content-type", "application/json")
-        .header("content-length", body.len())
-        .body(())
-        .map_err(|_| Rejection::Configuration)?;
-    policy.check_head(&request.into_parts().0)?.prepare(body)
+    let head = RequestHead::post("/v1/chat/completions")
+        .with_header("host", "127.0.0.1:8080")
+        .with_header("authorization", format!("Bearer {key}"))
+        .with_header("content-type", "application/json")
+        .with_header("content-length", body.len().to_string());
+    policy.check_head(&head)?.prepare(body)
 }
 
 fn body_with(scale: &str) -> String {
@@ -184,16 +179,12 @@ fn residual_projection_policy_validates_defaults_overrides_bands_and_coexists_wi
         policy.daisyrose_lora = daisyrose_enabled;
         policy.daisyrose_default_scale_tenths = 10;
         policy.residual_projection = rp;
-        let request = Request::builder()
-            .method("POST")
-            .uri("/v1/chat/completions")
-            .header("host", "127.0.0.1:8080")
-            .header("authorization", format!("Bearer {key}"))
-            .header("content-type", "application/json")
-            .header("content-length", body.len())
-            .body(())
-            .map_err(|_| Rejection::Configuration)?;
-        let pending = policy.check_head(&request.into_parts().0)?.prepare(body)?;
+        let head = RequestHead::post("/v1/chat/completions")
+            .with_header("host", "127.0.0.1:8080")
+            .with_header("authorization", format!("Bearer {key}"))
+            .with_header("content-type", "application/json")
+            .with_header("content-length", body.len().to_string());
+        let pending = policy.check_head(&head)?.prepare(body)?;
         let admitted = pending.admit(|_| Ok(1))?;
         serde_json::from_slice(admitted.backend_body()).map_err(|_| Rejection::ChatSchema)
     }

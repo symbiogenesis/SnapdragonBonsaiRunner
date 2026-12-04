@@ -514,7 +514,6 @@ dependencies = [
  "bonsai-markdown",
  "bonsai-windows-credentials",
  "bonsai-windows-process",
- "http",
  "httparse",
  "memchr",
  "serde",

@@ -8,10 +8,8 @@
 use crate::{
     AdmittedChat, Object,
     deadline::RequestDeadline,
-    singleton,
     trace::{DeliveryTrace, TraceId},
 };
-use http::{Response, StatusCode};
 use serde::de::IgnoredAny;
 use std::{fmt::NumBuffer, future::poll_fn, io::IoSlice, pin::Pin, task::Poll, time::Duration};
 use tokio::{
@@ -154,6 +152,74 @@ fn rejection_head<'a>(storage: &'a mut [u8], prefix: &[u8], length: usize) -> &'
     &storage[..end + 4]
 }
 
+/// Bounded backend response metadata and decoded body reader.
+pub struct BackendResponse<R> {
+    status: u16,
+    headers: Vec<(String, Vec<u8>)>,
+    body: R,
+}
+
+impl<R> BackendResponse<R> {
+    /// Construct a backend response with an HTTP status code and decoded body reader.
+    #[must_use]
+    pub fn new(status: u16, body: R) -> Self {
+        Self {
+            status,
+            headers: Vec::new(),
+            body,
+        }
+    }
+
+    /// Append a header entry and return `self` for builder-style setup.
+    #[must_use]
+    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<Vec<u8>>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    /// Return the HTTP status code.
+    #[must_use]
+    pub const fn status(&self) -> u16 {
+        self.status
+    }
+
+    /// Update the HTTP status code.
+    pub fn set_status(&mut self, status: u16) {
+        self.status = status;
+    }
+
+    /// Return the ordered header name/value pairs.
+    #[must_use]
+    pub fn headers(&self) -> &[(String, Vec<u8>)] {
+        &self.headers
+    }
+
+    /// Replace all headers matching `name` ASCII-case-insensitively with one entry.
+    pub fn set_header(&mut self, name: impl Into<String>, value: impl Into<Vec<u8>>) {
+        let name = name.into();
+        self.headers
+            .retain(|(existing, _)| !existing.eq_ignore_ascii_case(&name));
+        self.headers.push((name, value.into()));
+    }
+
+    /// Append a header entry without removing existing entries of the same name.
+    pub fn append_header(&mut self, name: impl Into<String>, value: impl Into<Vec<u8>>) {
+        self.headers.push((name.into(), value.into()));
+    }
+
+    /// Remove all headers matching `name` ASCII-case-insensitively.
+    pub fn remove_header(&mut self, name: &str) {
+        self.headers
+            .retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
+    }
+
+    /// Consume the response metadata and return the inner decoded body reader.
+    #[must_use]
+    pub fn into_body(self) -> R {
+        self.body
+    }
+}
+
 /// Send one HTTP/1.1 response, then drop both owned endpoints.
 ///
 /// Requires a Tokio time driver and endpoints whose Drop closes their connection.
@@ -178,7 +244,7 @@ fn rejection_head<'a>(storage: &'a mut [u8], prefix: &[u8], length: usize) -> &'
 /// may already be partial; callers must close the endpoints without retrying.
 pub async fn send_chat_response<W, R>(
     client: W,
-    backend: Response<R>,
+    backend: BackendResponse<R>,
     chat: &AdmittedChat,
     supervisor_deadline: impl Into<RequestDeadline>,
 ) -> Result<(), ResponseError>
@@ -197,7 +263,7 @@ where
 
 pub(crate) async fn send_chat_response_mode<W, R>(
     mut client: W,
-    backend: Response<R>,
+    backend: BackendResponse<R>,
     streaming: bool,
     supervisor_deadline: RequestDeadline,
 ) -> Result<(), ResponseError>
@@ -570,14 +636,25 @@ async fn write_json_response<W: AsyncWrite + Unpin + ?Sized, R: AsyncRead + Unpi
     Ok(())
 }
 
-fn validate_metadata<R>(backend: &Response<R>, streaming: bool) -> Result<(), ResponseError> {
-    if backend.status() != StatusCode::OK || backend.headers().contains_key("content-encoding") {
+fn validate_metadata<R>(
+    backend: &BackendResponse<R>,
+    streaming: bool,
+) -> Result<(), ResponseError> {
+    if backend.status() != 200
+        || backend
+            .headers()
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("content-encoding"))
+    {
         return Err(ResponseError::BackendMetadata);
     }
-    let content_type = singleton(backend.headers(), "content-type")
-        .map_err(|_| ResponseError::BackendMetadata)?
-        .ok_or(ResponseError::BackendMetadata)?;
-    if !valid_content_type(content_type, streaming) {
+    let mut content_types = backend
+        .headers()
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.as_slice());
+    let content_type = content_types.next().ok_or(ResponseError::BackendMetadata)?;
+    if content_types.next().is_some() || !valid_content_type(content_type, streaming) {
         return Err(ResponseError::BackendMetadata);
     }
     Ok(())

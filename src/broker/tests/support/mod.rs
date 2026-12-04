@@ -7,8 +7,9 @@
     reason = "shared helpers are used selectively across independent integration test targets"
 )]
 
-use bonsai_broker::{AdmittedChat, PendingChat, RequestPolicy, backend::BackendPolicy};
-use http::{Request, Version, request::Parts};
+use bonsai_broker::{
+    AdmittedChat, PendingChat, RequestHead, RequestPolicy, backend::BackendPolicy,
+};
 use std::{
     cell::RefCell,
     io,
@@ -61,20 +62,13 @@ pub(crate) fn backend_policy() -> BackendPolicy {
     BackendPolicy::new(8081, BACKEND_KEY).unwrap()
 }
 
-pub(crate) fn chat_head(size: usize) -> Parts {
-    Request::builder()
-        .method("POST")
-        .uri("/v1/chat/completions")
-        .version(Version::HTTP_11)
-        .header("host", "127.0.0.1:8080")
-        .header("origin", "http://127.0.0.1:8080")
-        .header("authorization", format!("Bearer {CLIENT_KEY}"))
-        .header("content-type", "application/json")
-        .header("content-length", size.to_string())
-        .body(())
-        .unwrap()
-        .into_parts()
-        .0
+pub(crate) fn chat_head(size: usize) -> RequestHead {
+    RequestHead::post("/v1/chat/completions")
+        .with_header("host", "127.0.0.1:8080")
+        .with_header("origin", "http://127.0.0.1:8080")
+        .with_header("authorization", format!("Bearer {CLIENT_KEY}"))
+        .with_header("content-type", "application/json")
+        .with_header("content-length", size.to_string())
 }
 
 pub(crate) fn pending_chat(body: &[u8]) -> PendingChat {

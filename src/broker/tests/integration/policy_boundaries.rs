@@ -1,26 +1,19 @@
 //! Small boundary and metamorphic fixtures for strict request policy.
 
 use bonsai_broker::{
-    CONTEXT_TOKENS, MAX_COMPLETION_TOKENS, MAX_HEADER_BYTES, MAX_HEADERS, Rejection, RequestPolicy,
-    TEMPLATE_MARGIN_TOKENS,
+    CONTEXT_TOKENS, MAX_COMPLETION_TOKENS, MAX_HEADER_BYTES, MAX_HEADERS, Rejection, RequestHead,
+    RequestPolicy, TEMPLATE_MARGIN_TOKENS,
 };
-use http::{HeaderValue, Request, request::Parts};
 
 use crate::support::CLIENT_KEY as KEY;
 const CHAT: &[u8] = br#"{"messages":[{"role":"user","content":"hi"}]}"#;
 
-fn head(length: usize) -> Parts {
-    Request::builder()
-        .method("POST")
-        .uri("/v1/chat/completions")
-        .header("host", "127.0.0.1:8080")
-        .header("authorization", format!("Bearer {KEY}"))
-        .header("content-type", "application/json")
-        .header("content-length", length.to_string())
-        .body(())
-        .unwrap()
-        .into_parts()
-        .0
+fn head(length: usize) -> RequestHead {
+    RequestHead::post("/v1/chat/completions")
+        .with_header("host", "127.0.0.1:8080")
+        .with_header("authorization", format!("Bearer {KEY}"))
+        .with_header("content-type", "application/json")
+        .with_header("content-length", length.to_string())
 }
 
 #[test]
@@ -30,14 +23,10 @@ fn header_count_accepts_the_exact_limit_and_rejects_one_more() {
     while parts.headers.len() < MAX_HEADERS {
         // Repeated extension headers must count as separate values, while
         // remaining legal because they do not change request framing.
-        parts
-            .headers
-            .append("x-extension", HeaderValue::from_static("x"));
+        parts.append_header("x-extension", b"x");
     }
     assert!(policy.check_head(&parts).is_ok());
-    parts
-        .headers
-        .append("x-extension", HeaderValue::from_static("x"));
+    parts.append_header("x-extension", b"x");
     assert!(matches!(policy.check_head(&parts), Err(Rejection::Headers)));
 }
 
@@ -48,18 +37,12 @@ fn header_bytes_include_delimiters_at_the_exact_limit() {
     let used: usize = parts
         .headers
         .iter()
-        .map(|(name, value)| name.as_str().len() + value.as_bytes().len() + 4)
+        .map(|(name, value)| name.len() + value.len() + 4)
         .sum();
     let padding = MAX_HEADER_BYTES - used - "x-padding: \r\n".len();
-    parts.headers.insert(
-        "x-padding",
-        HeaderValue::from_str(&"x".repeat(padding)).unwrap(),
-    );
+    parts.set_header("x-padding", "x".repeat(padding).into_bytes());
     assert!(policy.check_head(&parts).is_ok());
-    parts.headers.insert(
-        "x-padding",
-        HeaderValue::from_str(&"x".repeat(padding + 1)).unwrap(),
-    );
+    parts.set_header("x-padding", "x".repeat(padding + 1).into_bytes());
     assert!(matches!(policy.check_head(&parts), Err(Rejection::Headers)));
 }
 
@@ -67,7 +50,7 @@ fn header_bytes_include_delimiters_at_the_exact_limit() {
 fn every_credential_position_is_checked_including_the_last_byte() {
     let policy = RequestPolicy::new(8080, KEY).unwrap();
     let mut parts = head(CHAT.len());
-    let original = parts.headers["authorization"].as_bytes().to_vec();
+    let original = parts.header_value("authorization").unwrap().to_vec();
     assert!(policy.check_head(&parts).is_ok());
     for position in 0..original.len() {
         let mut changed = original.clone();
@@ -76,17 +59,13 @@ fn every_credential_position_is_checked_including_the_last_byte() {
         } else {
             b'a'
         };
-        parts
-            .headers
-            .insert("authorization", HeaderValue::from_bytes(&changed).unwrap());
+        parts.set_header("authorization", changed);
         assert!(
             matches!(policy.check_head(&parts), Err(Rejection::Unauthorized)),
             "credential byte {position}"
         );
     }
-    parts
-        .headers
-        .insert("authorization", HeaderValue::from_bytes(&original).unwrap());
+    parts.set_header("authorization", original);
     assert!(policy.check_head(&parts).is_ok());
 }
 

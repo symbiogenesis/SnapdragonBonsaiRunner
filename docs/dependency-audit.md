@@ -56,7 +56,7 @@ not evidence of a browser frontend.
 | Dependency | Decision |
 | --- | --- |
 | `serde`, `serde_json`, `tokio` | Retain: [JSON](#json-selection)/[runtime](#runtime-screening) screens did not qualify replacements. Tokio explicitly enables io-util/net/rt/signal/sync/time; test-util is dev-only, while MXC broadens features. |
-| `http`, `httparse` | Complementary typed policy and bounded wire parsing; no general web framework needed. |
+| `httparse` | Bounded wire parsing paired with crate-local broker head/response types and no general web framework or direct `http` crate dependency. |
 | `subtle` | Constant-time comparisons for bearer tokens, credential provisioning and mapped chunk digests. Preserve disabled release debug assertions. |
 | `sha2`, `zip` | Artifact verification and minimal deflate extraction at ZIP 9.9.0; custom extraction policy remains necessary. |
 | `windows-sys` | Selected process/credential APIs in `bonsai-windows-process` and `bonsai-windows-credentials`. Broker pre-bind options use Tokio's `TcpSocket` and the native exclusive-address helper; `socket2` is transitive through Tokio. |

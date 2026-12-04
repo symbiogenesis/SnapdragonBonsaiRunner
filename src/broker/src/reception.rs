@@ -287,7 +287,7 @@ fn parse_head(policy: &RequestPolicy, raw: &[u8]) -> Result<AuthorizedHead, Rece
     if parsed.version != Some(1) {
         return Err(ReceiveError::WireSyntax);
     }
-    // http::Uri can discard a fragment. Check the original target before any
+    // Normalized URI parsers can discard a fragment. Check the original target before any
     // normalization so an unsupported wire route cannot become the allowed one.
     if parsed.method != Some("POST") || parsed.path != Some(CHAT_ROUTE) {
         return Err(ReceiveError::Policy(Rejection::Route));

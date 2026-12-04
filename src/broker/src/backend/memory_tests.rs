@@ -132,7 +132,7 @@ fn header_fast_path_and_fragmented_fallback_preserve_coalesced_payload() -> io::
             )
             .await
             .map_err(|_| io::Error::other("Fixture head was rejected."))?;
-            assert_eq!(status, 200);
+            assert_eq!(status, super::BackendStatus::Ok);
             assert!(matches!(framing, Framing::Length(2)));
             let mut payload = Vec::new();
             reader.read_to_end(&mut payload).await?;

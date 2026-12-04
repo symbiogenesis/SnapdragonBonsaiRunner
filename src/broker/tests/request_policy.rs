@@ -6,11 +6,10 @@
 )]
 
 use bonsai_broker::{
-    CONTEXT_TOKENS, MAX_BODY_BYTES, MAX_COMPLETION_TOKENS, MAX_CONTENT_PARTS, MAX_MESSAGES,
-    MAX_MULTIMODAL_BODY_BYTES, MAX_REQUEST_IMAGES, MODEL_ALIAS, PendingChat, Rejection,
-    RequestPolicy, TEMPLATE_MARGIN_TOKENS,
+    CONTEXT_TOKENS, HttpVersion, MAX_BODY_BYTES, MAX_COMPLETION_TOKENS, MAX_CONTENT_PARTS,
+    MAX_MESSAGES, MAX_MULTIMODAL_BODY_BYTES, MAX_REQUEST_IMAGES, MODEL_ALIAS, PendingChat,
+    Rejection, RequestHead, RequestPolicy, TEMPLATE_MARGIN_TOKENS,
 };
-use http::{HeaderValue, Method, Version, request::Parts};
 
 mod support;
 use support::{CLIENT_KEY as KEY, chat_head as head, chat_policy as policy};
@@ -22,7 +21,7 @@ fn prepare(body: &[u8]) -> Result<PendingChat, Rejection> {
     authorized.prepare(body)
 }
 
-fn rejected_head(parts: &Parts, expected: Rejection) {
+fn rejected_head(parts: &RequestHead, expected: Rejection) {
     assert!(matches!(policy().check_head(parts), Err(e) if e == expected));
 }
 
@@ -55,11 +54,11 @@ fn rejects_ambiguous_headers() {
         "connection",
     ] {
         let mut h = head(CHAT.len());
-        if !h.headers.contains_key(name) {
-            h.headers.insert(name, HeaderValue::from_static("close"));
+        if !h.has_header(name) {
+            h.set_header(name, b"close");
         }
-        let value = h.headers[name].clone();
-        h.headers.append(name, value);
+        let value = h.header_value(name).unwrap().to_vec();
+        h.append_header(name, value);
         rejected_head(&h, Rejection::Headers);
     }
     for name in [
@@ -69,8 +68,7 @@ fn rejects_ambiguous_headers() {
         "x-forwarded-proto",
     ] {
         let mut h = head(CHAT.len());
-        h.headers
-            .insert(name, HeaderValue::from_static("attacker.invalid"));
+        h.set_header(name, b"attacker.invalid");
         rejected_head(&h, Rejection::Headers);
     }
 }
@@ -78,17 +76,16 @@ fn rejects_ambiguous_headers() {
 #[test]
 fn native_clients_still_require_authentication() {
     let mut h = head(CHAT.len());
-    h.headers.remove("origin");
+    h.remove_header("origin");
     assert!(policy().check_head(&h).is_ok());
-    h.headers.remove("authorization");
+    h.remove_header("authorization");
     rejected_head(&h, Rejection::Unauthorized);
     for auth in [
         format!("Bearer {}", "f".repeat(64)),
         format!("Basic {KEY}"),
         KEY.to_string(),
     ] {
-        h.headers
-            .insert("authorization", HeaderValue::from_str(&auth).unwrap());
+        h.set_header("authorization", auth.as_bytes());
         rejected_head(&h, Rejection::Unauthorized);
     }
 }
@@ -103,8 +100,7 @@ fn rejects_alternate_hosts_and_browser_origins() {
         "attacker.invalid:8080",
     ] {
         let mut h = head(CHAT.len());
-        h.headers
-            .insert("host", HeaderValue::from_str(host).unwrap());
+        h.set_header("host", host.as_bytes());
         rejected_head(&h, Rejection::Host);
     }
     for origin in [
@@ -116,8 +112,7 @@ fn rejects_alternate_hosts_and_browser_origins() {
         "http://127.0.0.1:8080.attacker.invalid",
     ] {
         let mut h = head(CHAT.len());
-        h.headers
-            .insert("origin", HeaderValue::from_str(origin).unwrap());
+        h.set_header("origin", origin.as_bytes());
         rejected_head(&h, Rejection::Origin);
     }
 }
@@ -137,21 +132,16 @@ fn only_exact_chat_route_is_public() {
         "http://127.0.0.1:8080/v1/chat/completions",
     ] {
         let mut h = head(CHAT.len());
-        h.uri = uri.parse().unwrap();
+        h.target = uri.to_owned();
         rejected_head(&h, Rejection::Route);
     }
-    for method in [
-        Method::GET,
-        Method::OPTIONS,
-        Method::CONNECT,
-        Method::DELETE,
-    ] {
+    for method in ["GET", "OPTIONS", "CONNECT", "DELETE"] {
         let mut h = head(CHAT.len());
-        h.method = method;
+        h.method = method.to_owned();
         rejected_head(&h, Rejection::Route);
     }
     let mut h = head(CHAT.len());
-    h.version = Version::HTTP_2;
+    h.version = HttpVersion::Http2;
     rejected_head(&h, Rejection::Route);
 }
 
@@ -166,17 +156,16 @@ fn rejects_unreviewed_framing_and_compression() {
         ("connection", "content-length"),
     ] {
         let mut h = head(CHAT.len());
-        h.headers.insert(name, HeaderValue::from_static(value));
+        h.set_header(name, value.as_bytes());
         rejected_head(&h, Rejection::Framing);
     }
     for length in ["-1", "+1", "1, 1", "1 1", "", "1.0"] {
         let mut h = head(CHAT.len());
-        h.headers
-            .insert("content-length", HeaderValue::from_str(length).unwrap());
+        h.set_header("content-length", length.as_bytes());
         rejected_head(&h, Rejection::Framing);
     }
     let mut h = head(CHAT.len());
-    h.headers.remove("content-length");
+    h.remove_header("content-length");
     rejected_head(&h, Rejection::Framing);
 }
 
@@ -188,8 +177,7 @@ fn bounds_both_advertised_and_actual_body_bytes() {
         "9".repeat(128),
     ] {
         let mut h = head(CHAT.len());
-        h.headers
-            .insert("content-length", HeaderValue::from_str(&length).unwrap());
+        h.set_header("content-length", length.as_bytes());
         rejected_head(&h, Rejection::BodySize);
     }
     let authorized = policy().check_head(&head(CHAT.len())).unwrap();
@@ -207,24 +195,21 @@ fn bounds_both_advertised_and_actual_body_bytes() {
 #[test]
 fn content_length_preserves_syntax_precedence_and_leading_zeroes() {
     let mut h = head(CHAT.len());
-    h.headers.insert(
+    h.set_header(
         "content-length",
-        HeaderValue::from_str(&format!("{}{}", "0".repeat(128), CHAT.len())).unwrap(),
+        format!("{}{}", "0".repeat(128), CHAT.len()).into_bytes(),
     );
     assert!(policy().check_head(&h).is_ok());
     // A malformed field is a framing error even if its numeric prefix would
     // overflow. A syntactically decimal overflow remains a body-size error.
     for suffix in ["x", ", 1", ".0"] {
-        h.headers.insert(
+        h.set_header(
             "content-length",
-            HeaderValue::from_str(&format!("{}{suffix}", "9".repeat(128))).unwrap(),
+            format!("{}{suffix}", "9".repeat(128)).into_bytes(),
         );
         rejected_head(&h, Rejection::Framing);
     }
-    h.headers.insert(
-        "content-length",
-        HeaderValue::from_str(&"9".repeat(128)).unwrap(),
-    );
+    h.set_header("content-length", "9".repeat(128).into_bytes());
     rejected_head(&h, Rejection::BodySize);
 }
 
@@ -270,15 +255,11 @@ fn json_media_type_is_required() {
         "multipart/form-data",
     ] {
         let mut h = head(CHAT.len());
-        h.headers
-            .insert("content-type", HeaderValue::from_str(media).unwrap());
+        h.set_header("content-type", media.as_bytes());
         rejected_head(&h, Rejection::ContentType);
     }
     let mut h = head(CHAT.len());
-    h.headers.insert(
-        "content-type",
-        HeaderValue::from_static("application/json; charset=utf-8"),
-    );
+    h.set_header("content-type", b"application/json; charset=utf-8");
     assert!(policy().check_head(&h).is_ok());
 }
 

@@ -1070,17 +1070,11 @@ mod tests {
                 .map_err(|error| io::Error::other(format!("bind failed: {error:?}")))?;
             service.enable_vision();
             let body = br#"{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,AAAA"}}]}]}"#;
-            let head = http::Request::builder()
-                .method(http::Method::POST)
-                .uri("/v1/chat/completions")
-                .header("host", format!("127.0.0.1:{}", service.port()))
-                .header("authorization", format!("Bearer {}", "a".repeat(64)))
-                .header("content-type", "application/json")
-                .header("content-length", body.len().to_string())
-                .body(())
-                .map_err(io::Error::other)?
-                .into_parts()
-                .0;
+            let head = crate::RequestHead::post("/v1/chat/completions")
+                .with_header("host", format!("127.0.0.1:{}", service.port()))
+                .with_header("authorization", format!("Bearer {}", "a".repeat(64)))
+                .with_header("content-type", "application/json")
+                .with_header("content-length", body.len().to_string());
             service
                 .policy
                 .check_head(&head)

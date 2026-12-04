@@ -21,7 +21,6 @@ doc = false
 [dependencies]
 bonsai-artifacts.workspace = true
 bonsai-cpu-policy.workspace = true
-http = "=1.6.0"
 httparse.workspace = true
 memchr.workspace = true
 serde = { workspace = true, features = ["derive"] }

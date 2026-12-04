@@ -7,10 +7,9 @@
 use crate::{
     AdmittedChat, MAX_HEADER_BYTES, MAX_HEADERS, Object, PendingChat, Rejection,
     deadline::RequestDeadline,
-    response::{MAX_RESPONSE_BYTES, valid_content_type},
+    response::{BackendResponse, MAX_RESPONSE_BYTES, valid_content_type},
     wire,
 };
-use http::{Response, StatusCode, Version};
 use serde::Deserialize;
 use std::{
     borrow::Cow,
@@ -35,6 +34,12 @@ pub const MAX_CHUNK_LINE_BYTES: usize = 32;
 pub const MAX_CHUNK_METADATA_BYTES: usize = 64 * 1024;
 const COUNT_ROUTE: &str = "/v1/chat/completions/input_tokens";
 const RESET_ROUTE: &str = "/reset";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BackendStatus {
+    Ok,
+    PayloadTooLarge,
+}
 
 /// Contains no private header, body, credential or native I/O diagnostic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,7 +123,7 @@ where
     let deadline = deadline.into();
     let (status, body) =
         exchange(stream, &pending.body, false, COUNT_ROUTE, policy, deadline).await?;
-    let context_rejected = status == StatusCode::PAYLOAD_TOO_LARGE;
+    let context_rejected = status == BackendStatus::PayloadTooLarge;
     let bytes = read_bounded_body(
         body,
         MAX_COUNT_BYTES,
@@ -223,7 +228,7 @@ pub async fn request_chat<S>(
     chat: &AdmittedChat,
     policy: &BackendPolicy,
     deadline: impl Into<RequestDeadline>,
-) -> Result<Response<BackendBody<S>>, BackendError>
+) -> Result<BackendResponse<BackendBody<S>>, BackendError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -237,19 +242,17 @@ where
         deadline,
     )
     .await?;
-    Response::builder()
-        .version(Version::HTTP_11)
-        .status(status)
-        .header(
-            http::header::CONTENT_TYPE,
-            if chat.streams_response() {
-                "text/event-stream"
-            } else {
-                "application/json"
-            },
-        )
-        .body(body)
-        .map_err(|_| BackendError::Metadata)
+    if status != BackendStatus::Ok {
+        return Err(BackendError::Metadata);
+    }
+    Ok(BackendResponse::new(200, body).with_header(
+        "content-type",
+        if chat.streams_response() {
+            b"text/event-stream".as_slice()
+        } else {
+            b"application/json".as_slice()
+        },
+    ))
 }
 
 // Production transfers the body into the exchange so it can be released before
@@ -310,7 +313,7 @@ async fn exchange<S, B: AsRef<[u8]>>(
     route: &str,
     policy: &BackendPolicy,
     deadline: RequestDeadline,
-) -> Result<(StatusCode, BackendBody<S>), BackendError>
+) -> Result<(BackendStatus, BackendBody<S>), BackendError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -332,7 +335,7 @@ async fn send_exchange<S, B: AsRef<[u8]>>(
     route: &str,
     policy: &BackendPolicy,
     deadline: RequestDeadline,
-) -> Result<(StatusCode, BackendBody<S>), BackendError>
+) -> Result<(BackendStatus, BackendBody<S>), BackendError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -409,7 +412,7 @@ async fn read_head<S: AsyncRead + Unpin>(
     streaming: bool,
     counting: bool,
     deadline: RequestDeadline,
-) -> Result<(StatusCode, Framing), BackendError> {
+) -> Result<(BackendStatus, Framing), BackendError> {
     let available = fill_head_buf(reader, deadline).await?;
     let available = &available[..available.len().min(MAX_HEADER_BYTES)];
     if let Some(end) = wire::head_end(available, 0) {
@@ -447,7 +450,7 @@ fn parse_head(
     raw: &[u8],
     streaming: bool,
     counting: bool,
-) -> Result<(StatusCode, Framing), BackendError> {
+) -> Result<(BackendStatus, Framing), BackendError> {
     if !raw.starts_with(b"HTTP/1.1 ") || !wire::valid_line_endings(raw) {
         return Err(BackendError::WireSyntax);
     }
@@ -459,8 +462,8 @@ fn parse_head(
         _ => return Err(BackendError::WireSyntax),
     }
     let status = match parsed.code {
-        Some(200) => StatusCode::OK,
-        Some(413) if counting => StatusCode::PAYLOAD_TOO_LARGE,
+        Some(200) => BackendStatus::Ok,
+        Some(413) if counting => BackendStatus::PayloadTooLarge,
         _ => return Err(BackendError::Metadata),
     };
     if parsed.version != Some(1) {
@@ -470,7 +473,7 @@ fn parse_head(
     if !wire::valid_header_syntax(headers) {
         return Err(BackendError::WireSyntax);
     }
-    if status == StatusCode::PAYLOAD_TOO_LARGE {
+    if status == BackendStatus::PayloadTooLarge {
         validate_count_rejection_metadata(headers)?;
     } else {
         validate_wire_content_metadata(headers, streaming)?;

@@ -165,15 +165,11 @@ fn context_probe_reaches_exact_count_within_canonical_cap() {
     let policy =
         bonsai_broker::RequestPolicy::with_context_tokens(PORT, &key, MODEL_CONTEXT_TOKENS)
             .unwrap();
-    let (head, ()) = http::Request::post("/v1/chat/completions")
-        .version(http::Version::HTTP_11)
-        .header("host", format!("127.0.0.1:{PORT}"))
-        .header("authorization", format!("Bearer {key}"))
-        .header("content-type", "application/json")
-        .header("content-length", body.len())
-        .body(())
-        .unwrap()
-        .into_parts();
+    let head = bonsai_broker::RequestHead::post("/v1/chat/completions")
+        .with_header("host", format!("127.0.0.1:{PORT}"))
+        .with_header("authorization", format!("Bearer {key}"))
+        .with_header("content-type", "application/json")
+        .with_header("content-length", body.len().to_string());
     let pending = policy.check_head(&head).unwrap().prepare(&body).unwrap();
     assert!(matches!(
         pending.admit(|_| Ok(MODEL_CONTEXT_TOKENS)),

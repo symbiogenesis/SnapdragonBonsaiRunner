@@ -1,24 +1,17 @@
 //! Exact content-control rejection before canonical counting or generation.
 
-use bonsai_broker::{PendingChat, Rejection, RequestPolicy};
-use http::{Request, Version};
+use bonsai_broker::{PendingChat, Rejection, RequestHead, RequestPolicy};
 use serde_json::{Value, json};
 
 use crate::support::CLIENT_KEY as KEY;
 
 fn prepare(body: &[u8]) -> Result<PendingChat, Rejection> {
-    let request = Request::builder()
-        .method("POST")
-        .uri("/v1/chat/completions")
-        .version(Version::HTTP_11)
-        .header("host", "127.0.0.1:8080")
-        .header("authorization", format!("Bearer {KEY}"))
-        .header("content-type", "application/json")
-        .header("content-length", body.len())
-        .body(())
-        .unwrap();
+    let head = RequestHead::post("/v1/chat/completions")
+        .with_header("host", "127.0.0.1:8080")
+        .with_header("authorization", format!("Bearer {KEY}"))
+        .with_header("content-type", "application/json")
+        .with_header("content-length", body.len().to_string());
     let policy = RequestPolicy::new(8080, KEY)?;
-    let head = request.into_parts().0;
     policy.check_head(&head)?.prepare(body)
 }
 

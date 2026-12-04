@@ -4,11 +4,10 @@ use bonsai_broker::{
     AdmittedChat,
     deadline::RequestDeadline,
     response::{
-        CLIENT_WRITE_TIMEOUT, MAX_RESPONSE_BYTES, RESPONSE_BUFFER_BYTES, ResponseError,
-        send_chat_response,
+        BackendResponse, CLIENT_WRITE_TIMEOUT, MAX_RESPONSE_BYTES, RESPONSE_BUFFER_BYTES,
+        ResponseError, send_chat_response,
     },
 };
-use http::{HeaderValue, Response};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -35,19 +34,15 @@ fn client(fragment: usize) -> Backend {
     Backend::writer(fragment)
 }
 
-fn response(body: Backend, stream: bool) -> Response<Backend> {
-    Response::builder()
-        .status(200)
-        .header(
-            "content-type",
-            if stream {
-                "text/event-stream"
-            } else {
-                "application/json"
-            },
-        )
-        .body(body)
-        .unwrap()
+fn response(body: Backend, stream: bool) -> BackendResponse<Backend> {
+    BackendResponse::new(200, body).with_header(
+        "content-type",
+        if stream {
+            b"text/event-stream".as_slice()
+        } else {
+            b"application/json".as_slice()
+        },
+    )
 }
 
 fn wire_parts(bytes: &[u8]) -> (BTreeMap<String, String>, &[u8], usize) {
@@ -160,9 +155,7 @@ fn json_is_validated_then_sent_unchanged_with_fresh_headers_and_partial_writes()
             ("content-length", "0"),
             ("transfer-encoding", "chunked"),
         ] {
-            backend
-                .headers_mut()
-                .insert(name, HeaderValue::from_static(value));
+            backend.set_header(name, value.as_bytes());
         }
         Box::pin(send_chat_response(
             client,
@@ -192,53 +185,39 @@ fn backend_status_media_type_and_compression_fail_before_any_io() {
                 let client_state = client.state.clone();
                 let mut backend = response(backend, stream);
                 match case {
-                    0 => *backend.status_mut() = http::StatusCode::CREATED,
-                    1 => *backend.status_mut() = http::StatusCode::NO_CONTENT,
-                    2 => *backend.status_mut() = http::StatusCode::INTERNAL_SERVER_ERROR,
+                    0 => backend.set_status(201),
+                    1 => backend.set_status(204),
+                    2 => backend.set_status(500),
                     3 => {
-                        backend.headers_mut().remove("content-type");
+                        backend.remove_header("content-type");
                     }
                     4 => {
-                        backend
-                            .headers_mut()
-                            .append("content-type", HeaderValue::from_static("application/json"));
+                        backend.append_header("content-type", b"application/json");
                     }
                     5 => {
-                        backend
-                            .headers_mut()
-                            .insert("content-type", HeaderValue::from_static("text/plain"));
+                        backend.set_header("content-type", b"text/plain");
                     }
                     6 => {
-                        backend.headers_mut().insert(
+                        backend.set_header(
                             "content-type",
-                            HeaderValue::from_static(if stream {
-                                "application/json"
+                            if stream {
+                                b"application/json".as_slice()
                             } else {
-                                "text/event-stream"
-                            }),
+                                b"text/event-stream".as_slice()
+                            },
                         );
                     }
                     7 => {
-                        backend.headers_mut().insert(
-                            "content-type",
-                            HeaderValue::from_static("application/json; charset=latin1"),
-                        );
+                        backend.set_header("content-type", b"application/json; charset=latin1");
                     }
                     8 => {
-                        backend
-                            .headers_mut()
-                            .insert("content-encoding", HeaderValue::from_static("identity"));
+                        backend.set_header("content-encoding", b"identity");
                     }
                     9 => {
-                        backend
-                            .headers_mut()
-                            .insert("content-encoding", HeaderValue::from_static(""));
+                        backend.set_header("content-encoding", b"");
                     }
                     10 => {
-                        backend.headers_mut().insert(
-                            "content-type",
-                            HeaderValue::from_static("application/json, application/json"),
-                        );
+                        backend.set_header("content-type", b"application/json, application/json");
                     }
                     _ => unreachable!(),
                 }
@@ -273,9 +252,7 @@ fn validated_media_types_accept_case_and_optional_utf8_charset() {
             let client = client(usize::MAX);
             let state = client.state.clone();
             let mut backend = response(Backend::new(b"{}".to_vec(), usize::MAX), stream);
-            backend
-                .headers_mut()
-                .insert("content-type", HeaderValue::from_static(media));
+            backend.set_header("content-type", media.as_bytes());
             Box::pin(send_chat_response(
                 client,
                 backend,
@@ -540,13 +517,14 @@ fn sse_coalescing_finishes_after_the_first_framed_eof() {
         let backend_state = backend.state.clone();
         let client = client(usize::MAX);
         let client_state = client.state.clone();
-        let response = Response::builder()
-            .header("content-type", "text/event-stream")
-            .body(SingleEof {
+        let response = BackendResponse::new(
+            200,
+            SingleEof {
                 backend,
                 completed: false,
-            })
-            .unwrap();
+            },
+        )
+        .with_header("content-type", b"text/event-stream");
         Box::pin(send_chat_response(
             client,
             response,

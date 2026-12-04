@@ -37,7 +37,6 @@ mod trace;
 pub mod transport;
 mod wire;
 
-use http::{HeaderMap, HeaderValue, Method, Version, request::Parts, uri::PathAndQuery};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::{
     borrow::Cow,
@@ -374,14 +373,19 @@ impl RequestPolicy {
     /// # Errors
     /// Returns a value-free [`Rejection`] for invalid credentials, headers, route,
     /// content type, framing or body length.
-    pub fn check_head(&self, head: &Parts) -> Result<AuthorizedHead, Rejection> {
-        self.check_headers(&head.headers, || {
-            if head.method != Method::POST
-                || head.version != Version::HTTP_11
-                || head.uri.scheme().is_some()
-                || head.uri.authority().is_some()
-                || head.uri.path_and_query().map(PathAndQuery::as_str)
-                    != Some("/v1/chat/completions")
+    pub fn check_head(&self, head: &RequestHead) -> Result<AuthorizedHead, Rejection> {
+        if head.headers.len() > MAX_HEADERS {
+            return Err(Rejection::Headers);
+        }
+        let mut wire_headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
+        for (slot, (name, value)) in wire_headers.iter_mut().zip(&head.headers) {
+            slot.name = name.as_str();
+            slot.value = value.as_slice();
+        }
+        self.check_wire_headers_with(&wire_headers[..head.headers.len()], || {
+            if head.method != "POST"
+                || head.version != HttpVersion::Http11
+                || head.target != "/v1/chat/completions"
             {
                 return Err(Rejection::Route);
             }
@@ -393,29 +397,28 @@ impl RequestPolicy {
         &self,
         headers: &[httparse::Header<'_>],
     ) -> Result<AuthorizedHead, Rejection> {
-        self.check_headers(headers, || Ok(()))
+        self.check_wire_headers_with(headers, || Ok(()))
     }
 
-    fn check_headers<H: HeaderSource + ?Sized>(
+    fn check_wire_headers_with(
         &self,
-        headers: &H,
+        headers: &[httparse::Header<'_>],
         check_request_line: impl FnOnce() -> Result<(), Rejection>,
     ) -> Result<AuthorizedHead, Rejection> {
-        if headers.count() > MAX_HEADERS
-            || headers.encoded_bytes().is_none_or(|n| n > MAX_HEADER_BYTES)
+        if headers.len() > MAX_HEADERS
+            || encoded_header_bytes(headers).is_none_or(|n| n > MAX_HEADER_BYTES)
         {
             return Err(Rejection::Headers);
         }
-        let auth = headers
-            .singleton("authorization")?
-            .ok_or(Rejection::Unauthorized)?;
+        let auth =
+            wire::singleton_slice(headers, "authorization")?.ok_or(Rejection::Unauthorized)?;
         if !bool::from(auth.ct_eq(self.authorization.as_slice())) {
             return Err(Rejection::Unauthorized);
         }
-        if headers.singleton("host")? != Some(self.authority.as_bytes()) {
+        if wire::singleton_slice(headers, "host")? != Some(self.authority.as_bytes()) {
             return Err(Rejection::Host);
         }
-        if let Some(origin) = headers.singleton("origin")?
+        if let Some(origin) = wire::singleton_slice(headers, "origin")?
             && origin != self.origin.as_bytes()
         {
             return Err(Rejection::Origin);
@@ -428,30 +431,27 @@ impl RequestPolicy {
             "expect",
             "upgrade",
         ] {
-            if headers.contains(name) {
+            if wire::has_header(headers, name) {
                 return Err(Rejection::Framing);
             }
         }
-        if headers.has_forwarded() {
+        if has_forwarded_header(headers) {
             return Err(Rejection::Headers);
         }
-        if let Some(connection) = headers.singleton("connection")?
+        if let Some(connection) = wire::singleton_slice(headers, "connection")?
             && !connection.eq_ignore_ascii_case(b"close")
             && !connection.eq_ignore_ascii_case(b"keep-alive")
         {
             return Err(Rejection::Framing);
         }
-        let content_type = headers
-            .singleton("content-type")?
-            .ok_or(Rejection::ContentType)?;
+        let content_type =
+            wire::singleton_slice(headers, "content-type")?.ok_or(Rejection::ContentType)?;
         if !content_type.eq_ignore_ascii_case(b"application/json")
             && !content_type.eq_ignore_ascii_case(b"application/json; charset=utf-8")
         {
             return Err(Rejection::ContentType);
         }
-        let length = headers
-            .singleton("content-length")?
-            .ok_or(Rejection::Framing)?;
+        let length = wire::singleton_slice(headers, "content-length")?.ok_or(Rejection::Framing)?;
         let length = wire::content_length(length).map_err(|error| match error {
             wire::LengthError::Syntax => Rejection::Framing,
             wire::LengthError::Overflow => Rejection::BodySize,
@@ -474,12 +474,84 @@ impl RequestPolicy {
     }
 }
 
-trait HeaderSource {
-    fn count(&self) -> usize;
-    fn encoded_bytes(&self) -> Option<usize>;
-    fn singleton(&self, name: &'static str) -> Result<Option<&[u8]>, Rejection>;
-    fn contains(&self, name: &'static str) -> bool;
-    fn has_forwarded(&self) -> bool;
+/// HTTP protocol version carried by a [`RequestHead`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HttpVersion {
+    /// HTTP/1.0.
+    Http10,
+    /// HTTP/1.1.
+    Http11,
+    /// HTTP/2.
+    Http2,
+}
+
+/// Owned HTTP request head for direct [`RequestPolicy::check_head`] validation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestHead {
+    /// Raw HTTP request method (for example `"POST"`).
+    pub method: String,
+    /// Raw request target before any URI normalization.
+    pub target: String,
+    /// Protocol version.
+    pub version: HttpVersion,
+    /// Ordered header name/value pairs preserving duplicates.
+    pub headers: Vec<(String, Vec<u8>)>,
+}
+
+impl RequestHead {
+    /// Construct an HTTP/1.1 `POST` request head for `target` with no headers.
+    #[must_use]
+    pub fn post(target: impl Into<String>) -> Self {
+        Self {
+            method: "POST".to_owned(),
+            target: target.into(),
+            version: HttpVersion::Http11,
+            headers: Vec::new(),
+        }
+    }
+
+    /// Append a header entry and return `self` for builder-style setup.
+    #[must_use]
+    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<Vec<u8>>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    /// Replace all headers matching `name` ASCII-case-insensitively with one entry.
+    pub fn set_header(&mut self, name: impl Into<String>, value: impl Into<Vec<u8>>) {
+        let name = name.into();
+        self.headers
+            .retain(|(existing, _)| !existing.eq_ignore_ascii_case(&name));
+        self.headers.push((name, value.into()));
+    }
+
+    /// Append a header entry without removing existing entries of the same name.
+    pub fn append_header(&mut self, name: impl Into<String>, value: impl Into<Vec<u8>>) {
+        self.headers.push((name.into(), value.into()));
+    }
+
+    /// Remove all headers matching `name` ASCII-case-insensitively.
+    pub fn remove_header(&mut self, name: &str) {
+        self.headers
+            .retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
+    }
+
+    /// Return whether any header matches `name` ASCII-case-insensitively.
+    #[must_use]
+    pub fn has_header(&self, name: &str) -> bool {
+        self.headers
+            .iter()
+            .any(|(existing, _)| existing.eq_ignore_ascii_case(name))
+    }
+
+    /// Return the first header value matching `name` ASCII-case-insensitively.
+    #[must_use]
+    pub fn header_value(&self, name: &str) -> Option<&[u8]> {
+        self.headers
+            .iter()
+            .find(|(existing, _)| existing.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_slice())
+    }
 }
 
 fn add_header_bytes(total: usize, name_len: usize, value_len: usize) -> Option<usize> {
@@ -489,69 +561,21 @@ fn add_header_bytes(total: usize, name_len: usize, value_len: usize) -> Option<u
         .and_then(|entry| total.checked_add(entry))
 }
 
-impl HeaderSource for HeaderMap {
-    fn count(&self) -> usize {
-        self.len()
-    }
-
-    fn encoded_bytes(&self) -> Option<usize> {
-        self.iter().try_fold(0usize, |total, (name, value)| {
-            add_header_bytes(total, name.as_str().len(), value.as_bytes().len())
-        })
-    }
-
-    fn singleton(&self, name: &'static str) -> Result<Option<&[u8]>, Rejection> {
-        singleton(self, name)
-    }
-
-    fn contains(&self, name: &'static str) -> bool {
-        self.contains_key(name)
-    }
-
-    fn has_forwarded(&self) -> bool {
-        self.keys()
-            .any(|name| name.as_str() == "forwarded" || name.as_str().starts_with("x-forwarded-"))
-    }
+fn encoded_header_bytes(headers: &[httparse::Header<'_>]) -> Option<usize> {
+    headers.iter().try_fold(0usize, |total, header| {
+        add_header_bytes(total, header.name.len(), header.value.len())
+    })
 }
 
-impl HeaderSource for [httparse::Header<'_>] {
-    fn count(&self) -> usize {
-        self.len()
-    }
-
-    fn encoded_bytes(&self) -> Option<usize> {
-        self.iter().try_fold(0usize, |total, header| {
-            add_header_bytes(total, header.name.len(), header.value.len())
-        })
-    }
-
-    fn singleton(&self, name: &'static str) -> Result<Option<&[u8]>, Rejection> {
-        wire::singleton_slice(self, name)
-    }
-
-    fn contains(&self, name: &'static str) -> bool {
-        wire::has_header(self, name)
-    }
-
-    fn has_forwarded(&self) -> bool {
-        self.iter().any(|header| {
-            header.name.eq_ignore_ascii_case("forwarded")
-                || header
-                    .name
-                    .as_bytes()
-                    .split_first_chunk::<12>()
-                    .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case(b"x-forwarded-"))
-        })
-    }
-}
-
-fn singleton<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a [u8]>, Rejection> {
-    let mut values = headers.get_all(name).iter();
-    let first = values.next().map(HeaderValue::as_bytes);
-    if values.next().is_some() {
-        return Err(Rejection::Headers);
-    }
-    Ok(first)
+fn has_forwarded_header(headers: &[httparse::Header<'_>]) -> bool {
+    headers.iter().any(|header| {
+        header.name.eq_ignore_ascii_case("forwarded")
+            || header
+                .name
+                .as_bytes()
+                .split_first_chunk::<12>()
+                .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case(b"x-forwarded-"))
+    })
 }
 
 /// Constructed only by successful head validation; does not retain the key.
@@ -1778,17 +1802,11 @@ mod tests {
             &format!("Bearer {key}0"),
             &format!("Bearer {}b", "a".repeat(63)),
         ] {
-            let head = http::Request::builder()
-                .method(http::Method::POST)
-                .uri("/v1/chat/completions")
-                .header("host", "127.0.0.1:8080")
-                .header("authorization", bad_auth)
-                .header("content-type", "application/json")
-                .header("content-length", "2")
-                .body(())
-                .map_err(|_| Rejection::Configuration)?
-                .into_parts()
-                .0;
+            let head = super::RequestHead::post("/v1/chat/completions")
+                .with_header("host", "127.0.0.1:8080")
+                .with_header("authorization", bad_auth.as_bytes())
+                .with_header("content-type", "application/json")
+                .with_header("content-length", "2");
             assert_eq!(
                 policy.check_head(&head).err(),
                 Some(Rejection::Unauthorized)
@@ -1835,18 +1853,13 @@ mod tests {
         enabled_policy.cognitive_controls = true;
         let plain = br#"{"messages":[{"role":"user","content":"rain"}]}"#;
         let default_head = |len: usize| {
-            let head = http::Request::builder()
-                .method(http::Method::POST)
-                .uri("/v1/chat/completions")
-                .header("host", "127.0.0.1:8080")
-                .header("authorization", format!("Bearer {key}"))
-                .header("content-type", "application/json")
-                .header("content-length", len.to_string())
-                .body(())
-                .map_err(|_| Rejection::Configuration)?
-                .into_parts()
-                .0;
-            Ok::<_, Rejection>(head)
+            Ok::<_, Rejection>(
+                super::RequestHead::post("/v1/chat/completions")
+                    .with_header("host", "127.0.0.1:8080")
+                    .with_header("authorization", format!("Bearer {key}"))
+                    .with_header("content-type", "application/json")
+                    .with_header("content-length", len.to_string()),
+            )
         };
         let legacy_bytes = default_policy
             .check_head(&default_head(plain.len())?)?
@@ -1919,17 +1932,11 @@ mod tests {
         let mut enabled = RequestPolicy::new(8080, &key)?;
         enabled.suffix_speculation = true;
         let prepare = |policy: &RequestPolicy, body: &[u8]| {
-            let head = http::Request::builder()
-                .method(http::Method::POST)
-                .uri("/v1/chat/completions")
-                .header("host", "127.0.0.1:8080")
-                .header("authorization", format!("Bearer {key}"))
-                .header("content-type", "application/json")
-                .header("content-length", body.len().to_string())
-                .body(())
-                .map_err(|_| Rejection::Configuration)?
-                .into_parts()
-                .0;
+            let head = super::RequestHead::post("/v1/chat/completions")
+                .with_header("host", "127.0.0.1:8080")
+                .with_header("authorization", format!("Bearer {key}"))
+                .with_header("content-type", "application/json")
+                .with_header("content-length", body.len().to_string());
             policy.check_head(&head)?.prepare(body)
         };
         let plain = br#"{"messages":[{"role":"user","content":"Copy this."}]}"#;
@@ -2019,16 +2026,13 @@ mod tests {
         let valid_turn2 = br#"{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,eA=="}}]},{"role":"assistant","content":"ok"},{"role":"user","content":"next"}]}"#;
         let invalid_turn = br#"{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AAA!"}}]}]}"#;
         let head = |len: usize| {
-            http::Request::builder()
-                .method(http::Method::POST)
-                .uri("/v1/chat/completions")
-                .header("host", "127.0.0.1:8080")
-                .header("authorization", format!("Bearer {key}"))
-                .header("content-type", "application/json")
-                .header("content-length", len.to_string())
-                .body(())
-                .map_err(|_| Rejection::Configuration)
-                .map(|request| request.into_parts().0)
+            Ok::<_, Rejection>(
+                super::RequestHead::post("/v1/chat/completions")
+                    .with_header("host", "127.0.0.1:8080")
+                    .with_header("authorization", format!("Bearer {key}"))
+                    .with_header("content-type", "application/json")
+                    .with_header("content-length", len.to_string()),
+            )
         };
         policy
             .check_head(&head(valid_turn1.len())?)?
@@ -2058,16 +2062,13 @@ mod tests {
         policy.extra_lora_slots = 2;
 
         let head = |len: usize| {
-            http::Request::builder()
-                .method(http::Method::POST)
-                .uri("/v1/chat/completions")
-                .header("host", "127.0.0.1:8080")
-                .header("authorization", format!("Bearer {key}"))
-                .header("content-type", "application/json")
-                .header("content-length", len.to_string())
-                .body(())
-                .map_err(|_| Rejection::Configuration)
-                .map(|request| request.into_parts().0)
+            Ok::<_, Rejection>(
+                super::RequestHead::post("/v1/chat/completions")
+                    .with_header("host", "127.0.0.1:8080")
+                    .with_header("authorization", format!("Bearer {key}"))
+                    .with_header("content-type", "application/json")
+                    .with_header("content-length", len.to_string()),
+            )
         };
 
         let stacked = br#"{"messages":[{"role":"user","content":"hi"}],"lora":[{"id":2,"scale":1.25},{"id":0,"scale":0.5}]}"#;
