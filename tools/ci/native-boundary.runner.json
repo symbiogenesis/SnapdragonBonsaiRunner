@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "dd98454815017f8fbdb940d8d683c35c05cf5624",
+  "sourceRevision": "705f5f1411695c83dc73a1abc9d6f9ea7aed9f48",
   "exclusions": [
     {
       "path": ".git",
@@ -231,8 +231,8 @@
     },
     {
       "path": "tools/bonsai/src/native_startup.rs",
-      "bytes": 17238,
-      "sha256": "339f0f5e789556859da57b72f2f11b8b06acbec6e4aafc2b5ef7bf49e3bd0622",
+      "bytes": 17558,
+      "sha256": "6120feb717d616584a417cb6e2bf3cd647f1051dfb8f2a9845ec1f8f7d175eaa",
       "family": "compiler-provisioning"
     },
     {
