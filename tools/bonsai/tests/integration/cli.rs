@@ -387,6 +387,11 @@ fn creative_review_preserves_denominators_for_unavailable_captures()
             json!({"outcome": "interrupted", "answer": partial}),
             json!({"planned": 2, "completed": 0, "scored": 0, "missing": 0}),
         ),
+        (
+            json!({"outcome": "model-failure"}),
+            json!({"outcome": "infrastructure-failure", "answer": partial}),
+            json!({"planned": 2, "completed": 0, "scored": 0, "missing": 0}),
+        ),
     ] {
         let request = json!({
             "schemaVersion": 1,

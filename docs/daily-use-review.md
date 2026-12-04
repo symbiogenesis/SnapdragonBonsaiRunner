@@ -298,11 +298,13 @@ $utf8 = [Text.UTF8Encoding]::new($false, $true)
 ```
 
 Set each `outcome` from the capture record. Supported values are `complete`,
-`truncated`, `interrupted`, `reasoning-only`, `infrastructure-failure` and
-`missing`. Supply final-answer bytes for `complete`. For `truncated`,
-`interrupted` or `infrastructure-failure`, include partial answer bytes when
+`truncated`, `interrupted`, `reasoning-only`, `model-failure`,
+`infrastructure-failure` and `missing`. Use `model-failure` when the capture
+attributes a failure to the model and the failure prevents a complete answer.
+Supply final-answer bytes for `complete`. For `truncated`, `interrupted`,
+`model-failure` or `infrastructure-failure`, include partial answer bytes when
 available. Omit `answer` for `reasoning-only` and `missing`. The scorer caps each
-answer at 768 KiB, and emits SHA-256 for the supplied bytes without echoing them.
+answer at 768 KiB and emits SHA-256 for the supplied bytes without echoing them.
 When a capture records its user prompt, supply its `promptSha256` in that
 arm's capture object. Hash the exact UTF-8 user message, excluding Markdown
 table or quote delimiters. A supplied digest must match the fixed prompt. An

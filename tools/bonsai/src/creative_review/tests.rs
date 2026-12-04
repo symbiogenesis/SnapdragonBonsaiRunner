@@ -64,6 +64,7 @@ fn incomplete_and_unavailable_outcomes_are_never_scored() -> crate::Result<()> {
         "truncated",
         "interrupted",
         "reasoning-only",
+        "model-failure",
         "infrastructure-failure",
         "missing",
     ] {

@@ -64,6 +64,7 @@ enum Outcome {
     Truncated,
     Interrupted,
     ReasoningOnly,
+    ModelFailure,
     InfrastructureFailure,
     Missing,
 }
