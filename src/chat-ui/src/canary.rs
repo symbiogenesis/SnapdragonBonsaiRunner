@@ -26,7 +26,7 @@ const SAMPLE_RATE: u32 = 16000;
 const CLIP_SECONDS: u32 = 30;
 const MAX_REQUEST: usize = 1024 * 1024;
 const MAX_RESPONSE: usize = 64 * 1024;
-const MAX_WAVE_RESPONSE: usize = 5_760_044;
+const MAX_WAVE_RESPONSE: usize = bonsai_audio::synthesis::MAX_WAV_BYTES;
 #[cfg(test)]
 const MAX_HEAD: usize = crate::http::MAX_HEAD;
 const MAX_TEXT: usize = 32768;

@@ -12,6 +12,7 @@
 pub(crate) use crate::canary::Failure;
 use crate::canary::{self, Call, Media};
 use crate::native_speech::{DiagnosticSink, Launch, Service};
+use bonsai_audio::{MONO_PCM16_WAV_HEADER_BYTES, synthesis};
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
@@ -43,7 +44,13 @@ impl Client {
             key_file: config.key_file.clone(),
             launch: None,
         })
-        .map(|client| Self(client, AtomicBool::new(false), AtomicU32::new(24_000)))
+        .map(|client| {
+            Self(
+                client,
+                AtomicBool::new(false),
+                AtomicU32::new(synthesis::STANDARD_RATE),
+            )
+        })
         .map_err(
             |_| "Speech setup is unavailable. Open Settings > Voice and use Retry speech setup.",
         )
@@ -84,7 +91,7 @@ impl Client {
                 if health.model != MODEL
                     || !health.ready
                     || !health.voice_design
-                    || (health.sample_rate != 24_000 && health.sample_rate != 48_000)
+                    || synthesis::max_samples_for_rate(health.sample_rate).is_none()
                     || health.max_text_characters != MAX_TEXT
                     || health.max_voice_characters != MAX_VOICE
                 {
@@ -174,7 +181,7 @@ impl Client {
                 .stream_pcm_with(&body, &call, map_tts_transport, &mut sink)
         } else {
             let wav = self.synthesize_clip(text, voice, &call)?;
-            for chunk in wav[44..].chunks(16_384) {
+            for chunk in wav[MONO_PCM16_WAV_HEADER_BYTES..].chunks(16_384) {
                 call.check()?;
                 sink(chunk)?;
             }
@@ -301,10 +308,7 @@ fn validate_wav(wav: &[u8]) -> Result<(), Failure> {
     let invalid = Failure::Message(
         "Qwen TTS must return a mono 24 kHz or 48 kHz 16-bit PCM WAV clip of at most 120 seconds.",
     );
-    bonsai_audio::mono_pcm16_data(wav, 24_000, 24_000 * 120)
-        .or_else(|| bonsai_audio::mono_pcm16_data(wav, 48_000, 48_000 * 120))
-        .map(|_| ())
-        .ok_or(invalid)
+    synthesis::wav_pcm(wav).map(|_| ()).ok_or(invalid)
 }
 
 #[cfg(test)]
@@ -393,10 +397,15 @@ mod tests {
                     assert_eq!(json["language"], "Auto");
                     assert_eq!(json["response_format"], "wav");
                     assert_eq!(json.as_object().map(serde_json::Map::len), Some(5));
-                    wav()
+                    const SAMPLES: usize = 5_760_000;
+                    let header = bonsai_audio::mono_pcm16_header(48_000, SAMPLES)
+                        .ok_or_else(|| io::Error::other("Could not frame 48 kHz WAV fixture"))?;
+                    let mut wav = vec![0; header.len() + SAMPLES * 2];
+                    wav[..header.len()].copy_from_slice(&header);
+                    wav
                 } else {
                     assert!(head.starts_with(b"GET /health HTTP/1.1\r\n"));
-                    br#"{"model":"Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign","ready":true,"voice_design":true,"sample_rate":24000,"max_text_characters":2048,"max_voice_characters":1024,"consistent_voice":true}"#.to_vec()
+                    br#"{"model":"Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign","ready":true,"voice_design":true,"sample_rate":48000,"max_text_characters":2048,"max_voice_characters":1024,"consistent_voice":true}"#.to_vec()
                 };
                 let media = if synthesis {
                     "audio/wav"
@@ -413,7 +422,7 @@ mod tests {
             Ok(())
         });
         client.ready().map_err(io::Error::other)?;
-        assert_eq!(client.sample_rate(), 24_000);
+        assert_eq!(client.sample_rate(), 48_000);
         let result = client
             .synthesize(
                 "Read this sample.",
@@ -422,7 +431,8 @@ mod tests {
                 &AtomicU64::new(1),
             )
             .map_err(|_| io::Error::other("Synthesis protocol failed"))?;
-        assert_eq!(result, wav());
+        assert_eq!(result.len(), 11_520_044);
+        assert_eq!(&result[24..28], &48_000_u32.to_le_bytes());
         server
             .join()
             .map_err(|_| io::Error::other("Fake TTS companion failed"))??;

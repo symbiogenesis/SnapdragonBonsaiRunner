@@ -2,9 +2,9 @@
 
 use super::{Failure, Result};
 use crate::http::{AllowedFraming, BodyPolicy, BodyReader, HeadPolicy, TransportError};
+use bonsai_audio::synthesis::MAX_PCM_BYTES;
 use std::io;
 
-const MAX_PCM: usize = 48_000 * 2 * 120;
 #[cfg(test)]
 const INVALID: Failure = Failure::Message("The local speech stream was incomplete or invalid.");
 
@@ -76,7 +76,7 @@ pub(super) fn decode(
     };
     let body_policy = BodyPolicy {
         chunk_line_limit: 10,
-        max_body: MAX_PCM,
+        max_body: MAX_PCM_BYTES,
         require_even_chunks: true,
         require_non_empty: true,
     };
@@ -93,7 +93,7 @@ pub(super) fn decode(
         head_policy,
         |code| {
             if code == 200 {
-                Ok(MAX_PCM)
+                Ok(MAX_PCM_BYTES)
             } else {
                 Err(TransportError::Status(code))
             }
@@ -153,7 +153,7 @@ pub(super) fn decode(
 
 #[cfg(test)]
 mod tests {
-    use super::{Failure, INVALID, MAX_PCM};
+    use super::{Failure, INVALID, MAX_PCM_BYTES};
     use crate::canary::map_asr_transport;
     use std::{cell::Cell, io::Read};
 
@@ -391,7 +391,7 @@ mod tests {
             b"4\r\nxxx".as_slice(),
             b"2\r\nxxX\n0\r\n\r\n".as_slice(),
             b"2\r\nxx\r\n0\r\n\r\nextra".as_slice(),
-            format!("{:x}\r\n", MAX_PCM + 2).as_bytes(),
+            format!("{:x}\r\n", MAX_PCM_BYTES + 2).as_bytes(),
         ] {
             let bytes = [HEAD, body].concat();
             let mut reader = bytes.as_slice();

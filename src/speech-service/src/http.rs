@@ -789,7 +789,7 @@ mod pcm_tests {
                 1 => vec![0.0, f32::NAN],
                 2 => vec![0.0, f32::INFINITY],
                 3 => vec![],
-                4 => vec![0.0; wave::MAX_SAMPLES + 1],
+                4 => vec![0.0; 2_880_001],
                 _ => vec![-1.0, 0.0, 0.5, 1.0],
             };
             let storage = samples.as_ptr();

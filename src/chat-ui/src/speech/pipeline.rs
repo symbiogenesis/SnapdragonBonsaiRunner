@@ -19,9 +19,9 @@ const AUDIO_FAILURE: tts::Failure =
     tts::Failure::Message("Audio playback failed. Check the Windows audio output device.");
 const POLL: Duration = Duration::from_millis(5);
 /// Default 24 kHz mono output sample rate.
-pub(super) const SAMPLE_RATE: u32 = 24_000;
+pub(super) const SAMPLE_RATE: u32 = bonsai_audio::synthesis::STANDARD_RATE;
 /// Upgraded 48 kHz mono output sample rate (`takuma104/Qwen3-TTS-Tokenizer-12Hz-48kHz`).
-pub(super) const SAMPLE_RATE_48K: u32 = 48_000;
+pub(super) const SAMPLE_RATE_48K: u32 = bonsai_audio::synthesis::HIGH_RATE;
 // Normalize callbacks into 100 ms of mono PCM16 (4,800 bytes at 24 kHz; 9,600 bytes
 // at 48 kHz), so queue bounds describe audio duration even when chunks are tiny.
 const PACKET_BYTES: usize = 4_800;
@@ -38,7 +38,7 @@ const RECYCLED_PACKETS: usize = PLAYBACK_PACKETS;
 // intervals before starting, retaining four packets to absorb callback jitter.
 const PREROLL_PACKETS: usize = 4;
 const CODEC_BURST: Duration = Duration::from_millis(80);
-const MAX_BUFFER_BYTES: usize = 48_000 * 120;
+const MAX_BUFFER_BYTES: usize = bonsai_audio::synthesis::STANDARD_PCM_BYTES;
 
 pub(super) const fn packet_bytes_for_rate(sample_rate: u32) -> usize {
     if sample_rate == SAMPLE_RATE_48K {
@@ -723,7 +723,7 @@ impl Buffered {
         };
         self.packet_bytes = max_packet;
         let max_buffer = if max_packet == PACKET_BYTES_48K {
-            MAX_BUFFER_BYTES * 2
+            bonsai_audio::synthesis::MAX_PCM_BYTES
         } else {
             MAX_BUFFER_BYTES
         };

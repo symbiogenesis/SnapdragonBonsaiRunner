@@ -1,7 +1,7 @@
 //! Complete canonical PCM input and output; never opens an audio device.
 
 use crate::http::Error;
-use bonsai_audio::WavError;
+use bonsai_audio::{MONO_PCM16_WAV_HEADER_BYTES, WavError, synthesis};
 use std::io;
 
 pub(super) fn decode<'a>(bytes: &[u8], samples: &'a mut Vec<f32>) -> Result<&'a [f32], Error> {
@@ -18,24 +18,20 @@ pub(super) fn decode<'a>(bytes: &[u8], samples: &'a mut Vec<f32>) -> Result<&'a 
 pub(super) const PCM_SAMPLES: usize = 16_384;
 pub(super) const PCM_BYTES: usize = PCM_SAMPLES * 2;
 
-pub(super) const MAX_SAMPLES: usize = 2_880_000;
-pub(super) const MAX_SAMPLES_48K: usize = 5_760_000;
-
-pub(super) const fn max_samples_for_rate(sample_rate: u32) -> Option<usize> {
-    match sample_rate {
-        24_000 => Some(MAX_SAMPLES),
-        48_000 => Some(MAX_SAMPLES_48K),
-        _ => None,
-    }
-}
-
 // Validate all output before a caller can commit successful response headers.
-pub(super) fn header(samples: &[f32], sample_rate: u32) -> Result<[u8; 44], Error> {
+pub(super) fn header(
+    samples: &[f32],
+    sample_rate: u32,
+) -> Result<[u8; MONO_PCM16_WAV_HEADER_BYTES], Error> {
     let Some(max_samples) = max_samples_for_rate(sample_rate) else {
         return Err(Error::new(502, "invalid_audio_output"));
     };
     bonsai_audio::mono_pcm16_header_checked(samples, sample_rate, max_samples)
         .map_err(|_| Error::new(502, "invalid_audio_output"))
+}
+
+pub(super) fn max_samples_for_rate(sample_rate: u32) -> Option<usize> {
+    usize::try_from(synthesis::max_samples_for_rate(sample_rate)?).ok()
 }
 
 // Callers provide at most PCM_SAMPLES samples and a PCM_BYTES output buffer.

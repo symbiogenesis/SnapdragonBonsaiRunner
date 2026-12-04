@@ -101,7 +101,7 @@ pub trait Engine {
     fn infer(&mut self, request: Request<'_>) -> io::Result<Output<Self::Waveform>>;
     /// Output sample rate for TTS synthesis (defaults to 24,000 Hz; 48,000 Hz when the 48 kHz decoder is loaded).
     fn sample_rate(&self) -> u32 {
-        24_000
+        bonsai_audio::synthesis::STANDARD_RATE
     }
     /// Whether this engine implements bounded incremental mono PCM output.
     fn streaming_pcm(&self) -> bool {

@@ -10,6 +10,7 @@ use std::{error::Error, fmt};
 
 mod loudness;
 mod segmentation;
+pub mod synthesis;
 mod vad;
 
 pub use loudness::{
@@ -18,6 +19,9 @@ pub use loudness::{
     measure_loudness_mono_pcm16_wav,
 };
 pub use segmentation::pcm16_pause_boundary_adaptive;
+
+/// Length of the canonical WAV header that precedes mono PCM16 data.
+pub const MONO_PCM16_WAV_HEADER_BYTES: usize = 44;
 
 /// Descriptive error returned by checked WAV framing and PCM16 conversion helpers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -294,7 +298,7 @@ pub fn mono_pcm16_header_checked(
     samples: &[f32],
     sample_rate: u32,
     maximum_samples: usize,
-) -> Result<[u8; 44], WavError> {
+) -> Result<[u8; MONO_PCM16_WAV_HEADER_BYTES], WavError> {
     if finite_sample_count(samples, 0, maximum_samples).is_none() {
         return Err(WavError::InvalidSamples);
     }
@@ -385,14 +389,17 @@ pub fn encode_pcm16le_into<'a>(samples: &[f32], bytes: &'a mut [u8]) -> Result<&
 /// whose RIFF length cannot fit the format's 32-bit field. The caller owns
 /// duration admission and validation of sample values before sending the header.
 #[must_use]
-pub fn mono_pcm16_header(sample_rate: u32, samples: usize) -> Option<[u8; 44]> {
+pub fn mono_pcm16_header(
+    sample_rate: u32,
+    samples: usize,
+) -> Option<[u8; MONO_PCM16_WAV_HEADER_BYTES]> {
     if sample_rate == 0 || samples == 0 {
         return None;
     }
     let byte_rate = sample_rate.checked_mul(2)?;
     let length = u32::try_from(samples).ok()?.checked_mul(2)?;
     let riff_length = length.checked_add(36)?;
-    let mut bytes = [0; 44];
+    let mut bytes = [0; MONO_PCM16_WAV_HEADER_BYTES];
     bytes[..4].copy_from_slice(b"RIFF");
     bytes[4..8].copy_from_slice(&riff_length.to_le_bytes());
     bytes[8..16].copy_from_slice(b"WAVEfmt ");
