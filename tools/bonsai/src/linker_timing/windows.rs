@@ -851,7 +851,8 @@ fn run_replay(context: &Context, manifest: &Path) -> Result<Value> {
         fs::create_dir(&work).map_err(|error| error.to_string())?;
         created_work = true;
         for (index, use_bald) in ORDER.into_iter().enumerate() {
-            let arms_left = (ORDER.len() - index) as u64;
+            let arms_left =
+                u64::try_from(ORDER.len() - index).map_err(|error| error.to_string())?;
             require(
                 start.work()?
                     >= Duration::from_secs(arms_left * replay.fixture.arm_timeout_seconds),
