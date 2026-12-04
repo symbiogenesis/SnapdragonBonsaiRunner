@@ -109,26 +109,56 @@ fn deadline() -> Instant {
 #[test]
 fn authorized_body_storage_reuses_header_capacity_and_keeps_only_received_payload() -> io::Result<()>
 {
-    let mut raw = vec![b'h'; MAX_HEADER_BYTES].into_boxed_slice();
-    let allocation = raw.as_ptr();
     let prefix = "rain\n雪🌱".as_bytes();
     let end = 333;
-    let used = end + prefix.len();
-    raw[end..used].copy_from_slice(prefix);
+    let mut raw = Vec::with_capacity(MAX_HEADER_BYTES);
+    raw.resize(end, b'h');
+    raw.extend_from_slice(prefix);
+    let allocation = raw.as_ptr();
     // This body outgrows the space beside its head but fits the same allocation
     // after compaction. No second allocation or whole-body initialization.
     let length = MAX_HEADER_BYTES - end + 1;
-    let bytes = body_buffer(raw, end, used, length)
+    let bytes = body_buffer(raw, end, length)
         .map_err(|_| io::Error::other("Fixture body storage was rejected."))?;
     assert_eq!(bytes.as_ptr(), allocation);
     assert_eq!(bytes, prefix);
     assert_eq!(bytes.capacity(), MAX_HEADER_BYTES);
     // Capacity overflow is deterministic and returns a value-free error.
     assert_eq!(
-        body_buffer(vec![0; 16].into_boxed_slice(), 8, 16, usize::MAX),
+        body_buffer(vec![0; 16], 8, usize::MAX),
         Err(ReceiveError::Storage)
     );
     Ok(())
+}
+
+#[test]
+fn fragmented_small_request_appends_in_one_bounded_allocation() -> io::Result<()> {
+    runtime()?.block_on(async {
+        let length = 4096;
+        let mut bytes = wire(length);
+        let request_length = bytes.len();
+        bytes.extend_from_slice(b"GET /admin HTTP/1.1\r\n\r\n");
+        let received = receive_chat(Source::new(bytes, 31), &policy()?, deadline())
+            .await
+            .map_err(|_| io::Error::other("Fixture request was rejected."))?;
+        let (source, pending) = received.into_parts();
+        let admitted = pending
+            .admit(|_| Ok(100))
+            .map_err(|_| io::Error::other("Fixture token admission failed."))?;
+        let canonical: serde_json::Value = serde_json::from_slice(admitted.backend_body())?;
+        assert_eq!(canonical["messages"][0]["content"], "Keep the rain.");
+        let state = source.state.borrow();
+        assert_eq!(state.consumed, request_length);
+        let first = &state.reads[0];
+        for read in &state.reads {
+            assert_eq!(read.initialized, 0);
+            assert_eq!(
+                read.destination,
+                first.destination.wrapping_add(read.position)
+            );
+        }
+        Ok(())
+    })
 }
 
 #[test]
@@ -161,10 +191,11 @@ fn large_request_reads_final_spare_capacity_without_initializing_or_overreading(
                 let state = source.state.borrow();
                 assert_eq!(state.consumed, request_length);
                 assert!(state.reads.len() > 1);
-                assert_eq!(state.reads[0].initialized, MAX_HEADER_BYTES);
                 let first = &state.reads[1];
-                for read in &state.reads[1..] {
+                for read in &state.reads {
                     assert_eq!(read.initialized, 0);
+                }
+                for read in &state.reads[1..] {
                     assert_eq!(
                         read.destination,
                         first

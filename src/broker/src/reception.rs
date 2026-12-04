@@ -8,7 +8,7 @@ use crate::{
     AuthorizedHead, MAX_HEADER_BYTES, MAX_HEADERS, PendingChat, Rejection, RequestPolicy,
     service::BurstBudget, wire,
 };
-use std::time::Duration;
+use std::{io, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     time::{Instant, timeout_at},
@@ -27,7 +27,7 @@ pub enum ReceiveError {
     Deadline,
     /// The supplied stream failed during reception.
     Io,
-    /// Storage for an authorized, bounded request could not be reserved.
+    /// Storage for a bounded request could not be reserved.
     Storage,
     /// The stream ended before the complete request arrived.
     Incomplete,
@@ -60,8 +60,7 @@ pub(crate) enum BudgetedChat<R> {
 struct ReceivedHead<R> {
     stream: R,
     authorized: AuthorizedHead,
-    raw: Box<[u8]>,
-    used: usize,
+    raw: Vec<u8>,
     head_end: usize,
     intake_deadline: Instant,
 }
@@ -114,7 +113,7 @@ pub(crate) async fn receive_chat_with_budget<R: AsyncRead + Unpin>(
     if budget.is_some_and(|budget| budget.take(Instant::now()).is_err()) {
         return Ok(BudgetedChat::RateLimited {
             stream: head.stream,
-            remaining: head.authorized.length - (head.used - head.head_end),
+            remaining: head.authorized.length - (head.raw.len() - head.head_end),
             intake_deadline: head.intake_deadline,
         });
     }
@@ -135,7 +134,7 @@ pub(crate) async fn discard_rate_body<R: AsyncRead + Unpin + ?Sized>(
     let mut scratch = [0u8; 4096];
     while remaining != 0 {
         let limit = remaining.min(scratch.len());
-        match read_before(stream, &mut scratch[..limit], intake_deadline).await {
+        match read_before(stream.read(&mut scratch[..limit]), intake_deadline).await {
             Ok(count) => remaining -= count,
             // A client which read the denial/FIN may close without sending its
             // body. No accepted request or backend work depends on those bytes.
@@ -156,15 +155,20 @@ async fn receive_head<R: AsyncRead + Unpin>(
     let header_deadline = intake_deadline.min(start + HEADER_TIMEOUT);
     ensure_time(header_deadline)?;
 
-    let mut raw = vec![0u8; MAX_HEADER_BYTES].into_boxed_slice();
-    let mut used = 0;
+    // Fill spare capacity directly and limit reads independently of the
+    // allocation, which can have more space than was requested.
+    let mut raw = Vec::new();
+    raw.try_reserve_exact(MAX_HEADER_BYTES)
+        .map_err(|_| ReceiveError::Storage)?;
+    let limit = u64::try_from(MAX_HEADER_BYTES).map_err(|_| ReceiveError::Storage)?;
+    let mut bounded = (&mut stream).take(limit);
     let head_end = loop {
-        if used == raw.len() {
+        if raw.len() == MAX_HEADER_BYTES {
             return Err(ReceiveError::HeadLimit);
         }
-        let previous = used;
-        used += read_before(&mut stream, &mut raw[used..], header_deadline).await?;
-        if let Some(end) = wire::head_end(&raw[..used], previous) {
+        let previous = raw.len();
+        read_before(bounded.read_buf(&mut raw), header_deadline).await?;
+        if let Some(end) = wire::head_end(&raw, previous) {
             break end;
         }
     };
@@ -172,7 +176,7 @@ async fn receive_head<R: AsyncRead + Unpin>(
     ensure_time(header_deadline)?;
 
     let length = authorized.length;
-    let prefix_length = used - head_end;
+    let prefix_length = raw.len() - head_end;
     if prefix_length > length {
         return Err(ReceiveError::SurplusBytes);
     }
@@ -180,7 +184,6 @@ async fn receive_head<R: AsyncRead + Unpin>(
         stream,
         authorized,
         raw,
-        used,
         head_end,
         intake_deadline,
     })
@@ -192,71 +195,46 @@ async fn receive_body<R: AsyncRead + Unpin>(
     let ReceivedHead {
         mut stream,
         authorized,
-        mut raw,
-        mut used,
+        raw,
         head_end,
         intake_deadline,
     } = head;
     let length = authorized.length;
-    let chat = if length <= raw.len() - head_end {
-        // Reuse the head buffer for small bodies, even when fragmented across
-        // reads. Its coalesced prefix is already in place, so no body allocation
-        // or prefix copy is needed. Never read beyond the declared body.
-        let body_end = head_end + length;
-        while used < body_end {
-            used += read_before(&mut stream, &mut raw[used..body_end], intake_deadline).await?;
-        }
-        ensure_time(intake_deadline)?;
-        authorized.prepare(&raw[head_end..body_end])
+    let (mut raw, body_start) = if length <= MAX_HEADER_BYTES - head_end {
+        // Small bodies already have reserved space alongside the header.
+        (raw, head_end)
     } else {
-        let mut body = body_buffer(raw, head_end, used, length)?;
-        while body.len() < length {
-            ensure_time(intake_deadline)?;
-            // Capacity can exceed the requested length. Bound read_buf so an
-            // allocator's spare capacity never admits bytes of a next request.
-            let remaining =
-                u64::try_from(length - body.len()).map_err(|_| ReceiveError::Storage)?;
-            let mut bounded = (&mut stream).take(remaining);
-            let count = timeout_at(intake_deadline, bounded.read_buf(&mut body))
-                .await
-                .map_err(|_| ReceiveError::Deadline)?
-                .map_err(|_| ReceiveError::Io)?;
-            ensure_time(intake_deadline)?;
-            if count == 0 {
-                return Err(ReceiveError::Incomplete);
-            }
-        }
-        ensure_time(intake_deadline)?;
-        authorized.prepare(&body)
+        (body_buffer(raw, head_end, length)?, 0)
     };
+    let body_end = body_start + length;
+    // Allocator capacity can exceed the reservation. Keep the reader bounded by
+    // the declared body regardless of spare capacity or socket fragmentation.
+    let remaining = u64::try_from(body_end - raw.len()).map_err(|_| ReceiveError::Storage)?;
+    let mut bounded = (&mut stream).take(remaining);
+    while raw.len() < body_end {
+        read_before(bounded.read_buf(&mut raw), intake_deadline).await?;
+    }
+    ensure_time(intake_deadline)?;
+    let chat = authorized.prepare(&raw[body_start..]);
     ensure_time(intake_deadline)?;
     Ok((stream, chat))
 }
 
-fn body_buffer(
-    raw: Box<[u8]>,
-    head_end: usize,
-    used: usize,
-    length: usize,
-) -> Result<Vec<u8>, ReceiveError> {
-    // Keep the authorized header allocation, compact only its received body
-    // prefix, and read directly into final spare capacity. Do not initialize a
-    // separate whole body only for the reader to overwrite it.
-    let mut body = raw.into_vec();
-    body.copy_within(head_end..used, 0);
-    body.truncate(used - head_end);
-    body.try_reserve_exact(length - body.len())
+fn body_buffer(mut raw: Vec<u8>, head_end: usize, length: usize) -> Result<Vec<u8>, ReceiveError> {
+    // Compact only the received body prefix before reserving the final space.
+    raw.copy_within(head_end.., 0);
+    raw.truncate(raw.len() - head_end);
+    raw.try_reserve_exact(length - raw.len())
         .map_err(|_| ReceiveError::Storage)?;
-    Ok(body)
+    Ok(raw)
 }
 
-async fn read_before<R: AsyncRead + Unpin + ?Sized>(
-    stream: &mut R,
-    buffer: &mut [u8],
+async fn read_before(
+    read: impl Future<Output = io::Result<usize>>,
     deadline: Instant,
 ) -> Result<usize, ReceiveError> {
     ensure_time(deadline)?;
-    let count = timeout_at(deadline, stream.read(buffer))
+    let count = timeout_at(deadline, read)
         .await
         .map_err(|_| ReceiveError::Deadline)?
         .map_err(|_| ReceiveError::Io)?;
