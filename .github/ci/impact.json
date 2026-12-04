@@ -45,7 +45,8 @@
       "config/bonsai-2-5-27b.lock.json",
       "config/daisyrose-lora.lock.json",
       "config/swift.ptq1-export.json",
-      "config/profiles/reference-cpu.json"
+      "config/profiles/reference-cpu.json",
+      "config/prism-inference.lock.json"
     ],
     "bonsai-broker": [
       "config/runtime.lock.json",
