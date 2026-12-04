@@ -250,7 +250,6 @@ fn reject_linker_overrides(has: impl Fn(&str) -> bool) -> crate::Result<()> {
         "CARGO_BUILD_RUSTC",
         "CARGO_BUILD_RUSTC_WRAPPER",
         "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
-        "BALD_LTO_ADAPTER",
         "LLD_REPRODUCE",
         "LINK",
         "_LINK_",
@@ -442,6 +441,9 @@ fn cached_build_with(
         }
     }
     let mut environment = prepare()?;
+    if linker.is_some() {
+        crate::trial_linker::reject_bald_environment(environment.keys())?;
+    }
     let build_environment = portable_build_environment_with_linker(
         &config,
         |name| {
