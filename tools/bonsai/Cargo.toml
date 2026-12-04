@@ -70,6 +70,7 @@ bonsai-gguf.workspace = true
 const-hex.workspace = true
 flate2.workspace = true
 httparse.workspace = true
+object.workspace = true
 png.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

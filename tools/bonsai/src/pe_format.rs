@@ -1,16 +1,30 @@
 //! Hardened little-endian slice readers and PE32+ ARM64 layout primitives.
 
 use std::io::{self, Read, Seek, SeekFrom};
+use std::mem::offset_of;
 
-pub(crate) const PE_SIGNATURE: u32 = 0x0000_4550;
-pub(crate) const MACHINE_ARM64: u16 = 0xaa64;
-pub(crate) const PE32_PLUS_MAGIC: u16 = 0x020b;
-pub(crate) const SUBSYSTEM_WINDOWS_GUI: u16 = 2;
-pub(crate) const MAX_SECTIONS: usize = 96;
-pub(crate) const MAX_DIRECTORIES: usize = 16;
-pub(crate) const DATA_DIR_EXPORT: usize = 0;
-pub(crate) const DATA_DIR_IMPORT: usize = 1;
-pub(crate) const DATA_DIR_DELAY_IMPORT: usize = 13;
+use object::pe::{
+    IMAGE_DELAYLOAD_RVA_BASED, IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT, IMAGE_DIRECTORY_ENTRY_EXPORT,
+    IMAGE_DIRECTORY_ENTRY_IMPORT, IMAGE_DOS_SIGNATURE, IMAGE_FILE_MACHINE_ARM64,
+    IMAGE_NT_OPTIONAL_HDR64_MAGIC, IMAGE_NT_SIGNATURE, IMAGE_NUMBEROF_DIRECTORY_ENTRIES,
+    IMAGE_SUBSYSTEM_WINDOWS_GUI, ImageDataDirectory, ImageDelayloadDescriptor, ImageDosHeader,
+    ImageExportDirectory, ImageFileHeader, ImageImportDescriptor, ImageNtHeaders64,
+    ImageOptionalHeader64, ImageSectionHeader,
+};
+use object::{LittleEndian as LE, U16, U32, pod};
+
+pub(crate) const MACHINE_ARM64: u16 = IMAGE_FILE_MACHINE_ARM64.0;
+const MAX_SECTIONS: usize = 96;
+const MAX_DIRECTORIES: usize = IMAGE_NUMBEROF_DIRECTORY_ENTRIES;
+pub(crate) const DATA_DIR_EXPORT: usize = IMAGE_DIRECTORY_ENTRY_EXPORT;
+const DOS_HEADER_SIZE: usize = size_of::<ImageDosHeader>();
+const NT_FILE_HEADER_SIZE: usize = size_of::<U32<LE>>() + size_of::<ImageFileHeader>();
+const OPTIONAL64_SIZE: usize = size_of::<ImageOptionalHeader64>();
+const DATA_DIRECTORY_SIZE: usize = size_of::<ImageDataDirectory>();
+const SECTION_HEADER_SIZE: usize = size_of::<ImageSectionHeader>();
+const IMPORT_DESCRIPTOR_SIZE: usize = size_of::<ImageImportDescriptor>();
+const DELAYLOAD_DESCRIPTOR_SIZE: usize = size_of::<ImageDelayloadDescriptor>();
+pub(crate) const EXPORT_DIRECTORY_SIZE: usize = size_of::<ImageExportDirectory>();
 
 pub(crate) fn extent<'a>(data: &'a [u8], offset: usize, size: usize) -> crate::Result<&'a [u8]> {
     let end = offset.checked_add(size).ok_or("Binary extent overflow.")?;
@@ -82,10 +96,6 @@ impl<'a> LeCursor<'a> {
         Ok(slice)
     }
 
-    pub(crate) fn skip(&mut self, size: usize) -> crate::Result<()> {
-        self.take(size).map(|_| ())
-    }
-
     pub(crate) fn read_array<const N: usize>(&mut self) -> crate::Result<[u8; N]> {
         self.take(N)?
             .try_into()
@@ -94,14 +104,6 @@ impl<'a> LeCursor<'a> {
 
     pub(crate) fn read_u8(&mut self) -> crate::Result<u8> {
         Ok(self.read_array::<1>()?[0])
-    }
-
-    pub(crate) fn read_u16(&mut self) -> crate::Result<u16> {
-        Ok(u16::from_le_bytes(self.read_array::<2>()?))
-    }
-
-    pub(crate) fn read_u32(&mut self) -> crate::Result<u32> {
-        Ok(u32::from_le_bytes(self.read_array::<4>()?))
     }
 }
 
@@ -115,15 +117,19 @@ pub(crate) enum PeProbeError {
 }
 
 pub(crate) fn parse_dos_pe_offset(
-    dos: &[u8; 64],
+    dos: &[u8; DOS_HEADER_SIZE],
     length: u64,
     min_pe_bytes: u64,
 ) -> Result<u64, PeProbeError> {
-    let [b'M', b'Z', .., o0, o1, o2, o3] = *dos else {
+    let Ok((header, _)) = pod::from_bytes::<ImageDosHeader>(dos) else {
         return Err(PeProbeError::DosSignature);
     };
-    let offset = u64::from(u32::from_le_bytes([o0, o1, o2, o3]));
-    if offset < 64
+    if header.e_magic.get(LE) != IMAGE_DOS_SIGNATURE {
+        return Err(PeProbeError::DosSignature);
+    }
+    let offset = u64::from(header.e_lfanew.get(LE));
+    let min_offset = u64::try_from(DOS_HEADER_SIZE).unwrap_or(u64::MAX);
+    if offset < min_offset
         || offset
             .checked_add(min_pe_bytes)
             .is_none_or(|end| end > length)
@@ -137,18 +143,28 @@ pub(crate) fn read_pe_machine(
     reader: &mut (impl Read + Seek + ?Sized),
     length: u64,
 ) -> Result<u16, PeProbeError> {
-    let mut dos = [0; 64];
+    let mut dos = [0; DOS_HEADER_SIZE];
     reader.read_exact(&mut dos).map_err(PeProbeError::DosRead)?;
-    let offset = parse_dos_pe_offset(&dos, length, 24)?;
+    let offset = parse_dos_pe_offset(
+        &dos,
+        length,
+        u64::try_from(NT_FILE_HEADER_SIZE).unwrap_or(u64::MAX),
+    )?;
     reader
         .seek(SeekFrom::Start(offset))
         .map_err(PeProbeError::Io)?;
-    let mut pe = [0; 6];
+    let mut pe = [0; size_of::<U32<LE>>() + size_of::<U16<LE>>()];
     reader.read_exact(&mut pe).map_err(PeProbeError::Io)?;
-    let [b'P', b'E', 0, 0, m0, m1] = pe else {
+    let Ok((signature, tail)) = pod::from_bytes::<U32<LE>>(&pe) else {
         return Err(PeProbeError::PeSignature);
     };
-    Ok(u16::from_le_bytes([m0, m1]))
+    if signature.get(LE) != IMAGE_NT_SIGNATURE {
+        return Err(PeProbeError::PeSignature);
+    }
+    let Ok((machine, _)) = pod::from_bytes::<U16<LE>>(tail) else {
+        return Err(PeProbeError::PeSignature);
+    };
+    Ok(machine.get(LE))
 }
 
 #[cfg(test)]
@@ -157,27 +173,38 @@ mod machine_tests;
 pub(crate) fn require_arm64_gui_subsystem(
     reader: &mut (impl Read + Seek + ?Sized),
 ) -> crate::Result<()> {
+    const MIN_GUI_OPTIONAL_SIZE: usize =
+        offset_of!(ImageOptionalHeader64, subsystem) + size_of::<U16<LE>>();
+    const GUI_HEADER_READ_LEN: usize = NT_FILE_HEADER_SIZE + MIN_GUI_OPTIONAL_SIZE;
+
     reader.rewind().map_err(|error| error.to_string())?;
-    let mut dos = [0; 64];
+    let mut dos_buf = [0; DOS_HEADER_SIZE];
     reader
-        .read_exact(&mut dos)
+        .read_exact(&mut dos_buf)
         .map_err(|error| error.to_string())?;
-    let offset = u64::from(u32_at(&dos, 60)?);
-    if dos[..2] != *b"MZ" || offset < 64 {
+    let (dos, _) =
+        pod::from_bytes::<ImageDosHeader>(&dos_buf).map_err(|()| "Invalid launcher DOS header.")?;
+    let offset = u64::from(dos.e_lfanew.get(LE));
+    let min_offset = u64::try_from(DOS_HEADER_SIZE).unwrap_or(u64::MAX);
+    if dos.e_magic.get(LE) != IMAGE_DOS_SIGNATURE || offset < min_offset {
         return Err("Invalid launcher DOS header.".into());
     }
     reader
         .seek(SeekFrom::Start(offset))
         .map_err(|error| error.to_string())?;
-    let mut pe = [0; 94];
+    let mut pe = [0; GUI_HEADER_READ_LEN];
     reader
         .read_exact(&mut pe)
         .map_err(|error| error.to_string())?;
-    if u32_at(&pe, 0)? != PE_SIGNATURE
-        || u16_at(&pe, 4)? != MACHINE_ARM64
-        || u16_at(&pe, 20)? < 70
-        || u16_at(&pe, 24)? != PE32_PLUS_MAGIC
-        || u16_at(&pe, 92)? != SUBSYSTEM_WINDOWS_GUI
+    let mut nt_buf = [0; size_of::<ImageNtHeaders64>()];
+    nt_buf[..pe.len()].copy_from_slice(&pe);
+    let (nt, _) = pod::from_bytes::<ImageNtHeaders64>(&nt_buf)
+        .map_err(|()| "Bundling requires the Windows GUI-subsystem bonsai-launcher image.")?;
+    if nt.signature.get(LE) != IMAGE_NT_SIGNATURE
+        || nt.file_header.machine.get(LE) != IMAGE_FILE_MACHINE_ARM64
+        || usize::from(nt.file_header.size_of_optional_header.get(LE)) < MIN_GUI_OPTIONAL_SIZE
+        || nt.optional_header.magic.get(LE) != IMAGE_NT_OPTIONAL_HDR64_MAGIC
+        || nt.optional_header.subsystem.get(LE) != IMAGE_SUBSYSTEM_WINDOWS_GUI
     {
         return Err("Bundling requires the Windows GUI-subsystem bonsai-launcher image.".into());
     }
@@ -276,6 +303,30 @@ impl PeSection {
     }
 }
 
+pub(crate) struct ExportDirectory {
+    pub(crate) base: u32,
+    pub(crate) number_of_functions: usize,
+    pub(crate) number_of_names: usize,
+    pub(crate) address_of_functions: u32,
+    pub(crate) address_of_names: u32,
+    pub(crate) address_of_name_ordinals: u32,
+}
+
+pub(crate) fn parse_export_directory(data: &[u8]) -> crate::Result<ExportDirectory> {
+    let (directory, _) = pod::from_bytes::<ImageExportDirectory>(data)
+        .map_err(|()| "Invalid PE export directory extent")?;
+    Ok(ExportDirectory {
+        base: directory.base.get(LE),
+        number_of_functions: usize::try_from(directory.number_of_functions.get(LE))
+            .map_err(|error| error.to_string())?,
+        number_of_names: usize::try_from(directory.number_of_names.get(LE))
+            .map_err(|error| error.to_string())?,
+        address_of_functions: directory.address_of_functions.get(LE),
+        address_of_names: directory.address_of_names.get(LE),
+        address_of_name_ordinals: directory.address_of_name_ordinals.get(LE),
+    })
+}
+
 pub(crate) struct ImportDescriptor {
     pub(crate) attributes: u32,
     pub(crate) timestamp: u32,
@@ -316,52 +367,72 @@ impl PeLayout {
         policy: &PePolicy,
     ) -> crate::Result<Self> {
         let total = source.byte_len();
-        let mut dos = [0_u8; 64];
+        let mut dos = [0_u8; DOS_HEADER_SIZE];
         source.read_exact_at(0, &mut dos)?;
-        let pe_offset = parse_dos_pe_offset(&dos, total, 24).map_err(|error| match error {
+        let pe_offset = parse_dos_pe_offset(
+            &dos,
+            total,
+            u64::try_from(NT_FILE_HEADER_SIZE).unwrap_or(u64::MAX),
+        )
+        .map_err(|error| match error {
             PeProbeError::DosSignature => "Missing DOS signature",
             _ => "PE extent outside file",
         })?;
 
-        let mut coff = [0_u8; 24];
+        let mut coff = [0_u8; NT_FILE_HEADER_SIZE];
         source.read_exact_at(pe_offset, &mut coff)?;
-        let mut coff_cursor = LeCursor::new(&coff);
-        if coff_cursor.read_u32()? != PE_SIGNATURE || coff_cursor.read_u16()? != MACHINE_ARM64 {
+        let (signature, coff_tail) =
+            pod::from_bytes::<U32<LE>>(&coff).map_err(|()| "Expected native ARM64 PE")?;
+        let (file_header, _) = pod::from_bytes::<ImageFileHeader>(coff_tail)
+            .map_err(|()| "Expected native ARM64 PE")?;
+        if signature.get(LE) != IMAGE_NT_SIGNATURE
+            || file_header.machine.get(LE) != IMAGE_FILE_MACHINE_ARM64
+        {
             return Err("Expected native ARM64 PE".into());
         }
-        let section_count = usize::from(coff_cursor.read_u16()?);
-        coff_cursor.skip(12)?;
-        let optional_size = usize::from(coff_cursor.read_u16()?);
+        let section_count = usize::from(file_header.number_of_sections.get(LE));
+        let optional_size = usize::from(file_header.size_of_optional_header.get(LE));
         if section_count > MAX_SECTIONS {
             return Err("Too many PE sections".into());
         }
-        if optional_size < 112 || optional_size > policy.max_optional_size {
+        let mut optional_buf = [0_u8; 4096];
+        let max_optional_size = policy.max_optional_size.min(optional_buf.len());
+        if optional_size < OPTIONAL64_SIZE || optional_size > max_optional_size {
             return Err("Truncated PE32+ optional header".into());
         }
 
-        let mut optional_buf = [0_u8; 4096];
+        let optional_offset = pe_offset
+            .checked_add(u64::try_from(NT_FILE_HEADER_SIZE).unwrap_or(u64::MAX))
+            .ok_or("PE extent outside file")?;
         let optional = &mut optional_buf[..optional_size];
-        source.read_exact_at(pe_offset + 24, optional)?;
-        if u16_at(optional, 0)? != PE32_PLUS_MAGIC {
+        source.read_exact_at(optional_offset, optional)?;
+        let (optional_header, directory_bytes) = pod::from_bytes::<ImageOptionalHeader64>(optional)
+            .map_err(|()| "Truncated PE32+ optional header")?;
+        if optional_header.magic.get(LE) != IMAGE_NT_OPTIONAL_HDR64_MAGIC {
             return Err("Expected PE32+".into());
         }
-        let base_address = u64_at(optional, 24)?;
-        let headers_size = u32_at(optional, 60)?;
-        let directory_count = usize_at(optional, 108)?;
-        let max_directories = ((optional_size - 112) / 8).min(policy.max_directories);
+        let base_address = optional_header.image_base.get(LE);
+        let headers_size = optional_header.size_of_headers.get(LE);
+        let directory_count = usize::try_from(optional_header.number_of_rva_and_sizes.get(LE))
+            .map_err(|error| error.to_string())?;
+        let max_directories =
+            (directory_bytes.len() / DATA_DIRECTORY_SIZE).min(policy.max_directories);
         if !(policy.min_directories..=max_directories).contains(&directory_count) {
             return Err("PE directory count exceeds optional header or omits import tables".into());
         }
+        let (raw_directories, _) =
+            pod::slice_from_bytes::<ImageDataDirectory>(directory_bytes, directory_count).map_err(
+                |()| "PE directory count exceeds optional header or omits import tables",
+            )?;
         let mut directories = [(0_u32, 0_u32); MAX_DIRECTORIES];
-        for (index, slot) in directories.iter_mut().take(directory_count).enumerate() {
-            *slot = (
-                u32_at(optional, 112 + index * 8)?,
-                u32_at(optional, 116 + index * 8)?,
-            );
+        for (slot, directory) in directories.iter_mut().zip(raw_directories) {
+            *slot = (directory.virtual_address.get(LE), directory.size.get(LE));
         }
 
-        let sections_offset = pe_offset + 24 + u64::try_from(optional_size).unwrap_or(u64::MAX);
-        let sections_bytes = section_count * 40;
+        let sections_offset = optional_offset
+            .checked_add(u64::try_from(optional_size).unwrap_or(u64::MAX))
+            .ok_or("PE extent outside file")?;
+        let sections_bytes = section_count * SECTION_HEADER_SIZE;
         let sections_end = sections_offset
             .checked_add(u64::try_from(sections_bytes).unwrap_or(u64::MAX))
             .ok_or("PE extent outside file")?;
@@ -371,18 +442,18 @@ impl PeLayout {
             return Err("PE headers extent outside file".into());
         }
 
-        let mut sections_buf = [0_u8; MAX_SECTIONS * 40];
+        let mut sections_buf = [0_u8; MAX_SECTIONS * SECTION_HEADER_SIZE];
         let sections_raw = &mut sections_buf[..sections_bytes];
         source.read_exact_at(sections_offset, sections_raw)?;
-        let mut sections_cursor = LeCursor::new(sections_raw);
+        let (raw_sections, _) =
+            pod::slice_from_bytes::<ImageSectionHeader>(sections_raw, section_count)
+                .map_err(|()| "PE extent outside file")?;
         let mut sections = Vec::with_capacity(section_count);
-        for _ in 0..section_count {
-            let name = sections_cursor.read_array::<8>()?;
-            let virtual_size_u32 = sections_cursor.read_u32()?;
-            let virtual_address_u32 = sections_cursor.read_u32()?;
-            let raw_size_u32 = sections_cursor.read_u32()?;
-            let raw_offset_u32 = sections_cursor.read_u32()?;
-            sections_cursor.skip(16)?;
+        for raw in raw_sections {
+            let virtual_size_u32 = raw.virtual_size.get(LE);
+            let virtual_address_u32 = raw.virtual_address.get(LE);
+            let raw_size_u32 = raw.size_of_raw_data.get(LE);
+            let raw_offset_u32 = raw.pointer_to_raw_data.get(LE);
 
             if u64::from(raw_offset_u32)
                 .checked_add(u64::from(raw_size_u32))
@@ -391,7 +462,7 @@ impl PeLayout {
                 return Err("PE extent outside file".into());
             }
             let entry = PeSection {
-                name,
+                name: raw.name,
                 virtual_size: u64::from(virtual_size_u32),
                 virtual_address: u64::from(virtual_address_u32),
                 raw_size: usize::try_from(raw_size_u32).map_err(|error| error.to_string())?,
@@ -470,10 +541,10 @@ impl PeLayout {
     ) -> crate::Result<u64> {
         let mut rva = u64::from(name_raw);
         if delayed {
-            if strict_delay_attributes && attributes & !1 != 0 {
+            if strict_delay_attributes && attributes & !IMAGE_DELAYLOAD_RVA_BASED != 0 {
                 return Err("Unsupported delay-import descriptor attributes".into());
             }
-            if attributes & 1 == 0 {
+            if attributes & IMAGE_DELAYLOAD_RVA_BASED == 0 {
                 rva = rva
                     .checked_sub(self.base_address)
                     .ok_or("Unmapped PE RVA")?;
@@ -514,44 +585,55 @@ impl PeLayout {
         mut visitor: impl FnMut(&mut S, ImportDescriptor) -> Result<(), E>,
     ) -> Result<(), E> {
         let directory_index = if delayed {
-            DATA_DIR_DELAY_IMPORT
+            IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT
         } else {
-            DATA_DIR_IMPORT
+            IMAGE_DIRECTORY_ENTRY_IMPORT
         };
         let (rva, size_u32) = self.directory(directory_index);
         let size = usize::try_from(size_u32).map_err(|error| error.to_string())?;
         if rva == 0 && size == 0 {
             return Ok(());
         }
-        let width = if delayed { 32 } else { 20 };
+        let width = if delayed {
+            DELAYLOAD_DESCRIPTOR_SIZE
+        } else {
+            IMPORT_DESCRIPTOR_SIZE
+        };
         if rva == 0 || !(width..=max_import_bytes).contains(&size) {
             return Err(String::from("Invalid import directory extent").into());
         }
         let (start, _) = self.map_rva(u64::from(rva), size, allow_header_rvas)?;
-        let mut record = [0_u8; 32];
+        let mut record = [0_u8; DELAYLOAD_DESCRIPTOR_SIZE];
         for index in 0..(size / width).min(max_descriptors) {
             let offset = start
                 .checked_add(u64::try_from(index * width).map_err(|error| error.to_string())?)
                 .ok_or_else(|| String::from("PE extent outside file"))?;
             source.read_exact_at(offset, &mut record[..width])?;
-            if record[..width].iter().all(|byte| *byte == 0) {
-                return Ok(());
-            }
             let descriptor = if delayed {
+                let (raw, _) = pod::from_bytes::<ImageDelayloadDescriptor>(&record[..width])
+                    .map_err(|()| String::from("Invalid import directory extent"))?;
+                if raw.is_null() {
+                    return Ok(());
+                }
                 ImportDescriptor {
-                    attributes: u32_at(&record, 0)?,
+                    attributes: raw.attributes.get(LE),
                     timestamp: 0,
-                    name_raw: u32_at(&record, 4)?,
-                    iat_rva: u32_at(&record, 12)?,
-                    ilt_rva: u32_at(&record, 16)?,
+                    name_raw: raw.dll_name_rva.get(LE),
+                    iat_rva: raw.import_address_table_rva.get(LE),
+                    ilt_rva: raw.import_name_table_rva.get(LE),
                 }
             } else {
+                let (raw, _) = pod::from_bytes::<ImageImportDescriptor>(&record[..width])
+                    .map_err(|()| String::from("Invalid import directory extent"))?;
+                if raw.is_null() {
+                    return Ok(());
+                }
                 ImportDescriptor {
                     attributes: 0,
-                    ilt_rva: u32_at(&record, 0)?,
-                    timestamp: u32_at(&record, 4)?,
-                    name_raw: u32_at(&record, 12)?,
-                    iat_rva: u32_at(&record, 16)?,
+                    ilt_rva: raw.original_first_thunk.get(LE),
+                    timestamp: raw.time_date_stamp.get(LE),
+                    name_raw: raw.name.get(LE),
+                    iat_rva: raw.first_thunk.get(LE),
                 }
             };
             visitor(source, descriptor)?;

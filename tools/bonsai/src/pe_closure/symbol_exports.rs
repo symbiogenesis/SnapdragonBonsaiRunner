@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 
 use super::{Image, Result, mapped};
-use crate::pe_format::{DATA_DIR_EXPORT, c_bytes, extent, u16_at, u32_at, usize_at as offset_at};
+use crate::pe_format::{
+    DATA_DIR_EXPORT, EXPORT_DIRECTORY_SIZE, c_bytes, extent, parse_export_directory, u16_at, u32_at,
+};
 
 const EXPORT_LIMIT: usize = 65_536;
 const TEXT_LIMIT: usize = 4096;
@@ -54,7 +56,7 @@ pub(crate) fn inspect(image: &Image) -> Result<Table> {
     if rva == 0 && size == 0 {
         return Ok(Table::default());
     }
-    if rva == 0 || size < 40 {
+    if rva == 0 || size < EXPORT_DIRECTORY_SIZE {
         return Err("Invalid PE export directory extent".into());
     }
     let end = u64::from(rva)
@@ -62,20 +64,17 @@ pub(crate) fn inspect(image: &Image) -> Result<Table> {
         .filter(|end| *end <= u64::from(u32::MAX) + 1)
         .ok_or("PE export directory RVA overflows")?;
     let (header, _) = mapped(image, u64::from(rva), size)?;
-    let base = u32_at(&image.data, header + 16)?;
-    let functions = offset_at(&image.data, header + 20)?;
-    let names = offset_at(&image.data, header + 24)?;
+    let export = parse_export_directory(extent(&image.data, header, EXPORT_DIRECTORY_SIZE)?)?;
+    let base = export.base;
+    let functions = export.number_of_functions;
+    let names = export.number_of_names;
     if functions > EXPORT_LIMIT || names > EXPORT_LIMIT || (functions == 0 && names != 0) {
         return Err("PE export counts exceed their bounds".into());
     }
     if functions == 0 {
         return Ok(Table::default());
     }
-    let (addresses, _) = mapped(
-        image,
-        u64::from(u32_at(&image.data, header + 28)?),
-        functions * 4,
-    )?;
+    let (addresses, _) = mapped(image, u64::from(export.address_of_functions), functions * 4)?;
     let mut result = Table::default();
     let mut total_text = 0;
     for index in 0..functions {
@@ -109,16 +108,8 @@ pub(crate) fn inspect(image: &Image) -> Result<Table> {
     if names == 0 {
         return Ok(result);
     }
-    let (pointers, _) = mapped(
-        image,
-        u64::from(u32_at(&image.data, header + 32)?),
-        names * 4,
-    )?;
-    let (indices, _) = mapped(
-        image,
-        u64::from(u32_at(&image.data, header + 36)?),
-        names * 2,
-    )?;
+    let (pointers, _) = mapped(image, u64::from(export.address_of_names), names * 4)?;
+    let (indices, _) = mapped(image, u64::from(export.address_of_name_ordinals), names * 2)?;
     for index in 0..names {
         let name = text(
             image,

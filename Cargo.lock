@@ -711,6 +711,7 @@ dependencies = [
  "const-hex",
  "flate2",
  "httparse",
+ "object",
  "png",
  "serde",
  "serde_json",
@@ -2846,6 +2847,15 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-core-location",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "object"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11dbdb66876026054e4ffc8d757d862bdf5df5aebd5c0b95a41f17832a94f7d2"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]
