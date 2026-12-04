@@ -35,10 +35,11 @@ adoption decisions without displacing native daily-use acceptance.
 
 ## Daily-use decision order
 
-1. Review and publish the exact candidate, then obtain the owner-operated C1/L1
-   source verdicts and bind the pinned Prism package under R1.
-2. Use A1's prepared standalone PQ2 broker case. Qualify the actual native UI
-   Stop/Retry flow and B25-1 recovery independently.
+1. Prepare the exact candidate and surface the required checks and unresolved
+   decisions for review before owner publication. Collect the owner-operated
+   C1/L1 source verdicts and bind the pinned Prism package under R1.
+2. Use A1's prepared standalone PQ2 broker case. Automate objective assertions
+   for the actual native UI Stop/Retry flow. Qualify B25-1 recovery independently.
 3. Qualify D1 fresh setup and updates, the DaisyRose composition
    (DR-G2/DR-C1/DR-C2), and explicit PTQ1 (P2–P5) through their own gates.
 4. Use qualified complete-request observations to choose optimization work.
@@ -47,11 +48,44 @@ adoption decisions without displacing native daily-use acceptance.
 The entries below own pending decisions. Their linked contracts own the cases,
 commands and evidence required to close them.
 
+## Automate qualification and review
+
+Apply these tasks as the owning gates come up. Reuse the existing native
+checkers, fixtures and receipts under the
+[qualification controls](docs/validation.md#reusing-qualification-controls).
+
+- [ ] **Derive and verify the required verdicts.** Start with C1/L1/R2, then
+  reuse the checks for R1, device, desktop and quality handoffs. Derive the
+  expected lanes, scenarios, comparison arms, tolerances and permitted skips
+  from reviewed policy independent of the evidence producer. Extend the owning
+  Rust tools to verify authenticated provenance and exact applicable source,
+  run attempt, build, tool, artifact, model/profile and device identities. Bind
+  independent controls and replay inputs to their original consumers. Emit each
+  required verdict, including failures, measured no-go outcomes, invalid or
+  missing evidence and permitted skips. Reject duplicate, ambiguous or mismatched
+  evidence. Enforce the gate's freshness rules even on build or cache hits.
+  Reuse prior accepted evidence only where the owning contract permits its exact
+  scope and identities. Produce a read-only report with failed or pending checks
+  and the specific decisions still needed. Keep owner authorization for dispatch,
+  publication and promotion under [AGENTS.md](AGENTS.md#ci-ownership-and-completion).
+- [ ] **Prove coverage before retiring a manual assertion.** Match its scope,
+  inputs, thresholds, applicable independent oracle and expected failure outcomes.
+  Compare old and new verdicts on representative passes and counterexamples,
+  including missing, stale and mutated evidence. Resolve disagreements before
+  relying on automation. Keep changes to check selection, fixtures, tolerances,
+  trust and reviewer rubrics independently reviewable so a candidate cannot
+  loosen its own gate. Keep required direct accessibility observations,
+  independent creative judgments and listening, and owner comfort and
+  responsiveness decisions.
+  Automate packet preparation, applicable blinding, completeness checks and
+  application of existing thresholds to submitted observations.
+
 ## Publication and qualification prerequisites
 
-- [ ] **L1 — Qualify the Rust/PowerShell tooling migration.** Have the owner
-  qualify published source in Source checks/Foundation, migrated fixture
-  inventories, exact native helper/cache handoffs and separate SDK/ABI controls.
+- [ ] **L1 — Qualify the Rust/PowerShell tooling migration.** Collect the
+  owner-operated Source checks/Foundation results for published source. Check
+  migrated fixture inventories, exact native helper/cache handoffs and separate
+  SDK/ABI verdicts against their reviewed inventories and typed receipts.
   Include native CPU packet/evaluator and retained scalar replay identities;
   SDK, wire, Windows ABI and source-ledger controls; Rust icon,
   release/publication and notice tools; native report/fixture admission; and
@@ -79,15 +113,22 @@ commands and evidence required to close them.
   Compare Foundation's Windows lane start times and final gate time on matching
   runner images. Verify the independent orchestration job must pass even when
   no Windows lane is selected. Verify the merged native-reference integration
-  inventory and sealed replay cases in the Tools lane.
+  inventory and sealed replay cases in the Tools lane. Compare the expected job
+  and named-case matrix with authenticated results and use the native acceptance
+  guard for per-case summaries. Calculate timing comparisons from matched-image
+  records and keep timing and coverage verdicts separate.
 - [ ] Qualify and activate exact-candidate admission on remote `main`. Publish
   the reviewed workflow and issuer, provision the isolated check App, and
   prove a blocked and an allowed fast-forward before requiring the App's check.
   Include actual Linux target/feature and Rustdoc mutations, Markdown inbound
   links, the three-lock audit, Hexagon input routing, hosted Windows cold and
   in-job toolchain reuse, native UI crash evidence and ASR worker controls.
-  Verify stale attempts and bases refuse promotion and the release reservation
-  survives an interruption. [Candidate admission](tools/ci/README.md#admit-a-candidate-before-updating-main)
+  Automate controlled-branch rejection and acceptance checks, including stale
+  attempts, bases and audit verdicts and an interrupted release reservation.
+  Verify the enabled ruleset and required-check issuer by readback, including
+  the expected App and absence of bypass. Verify credential isolation in the
+  issuer and workflow controls.
+  [Candidate admission](tools/ci/README.md#admit-a-candidate-before-updating-main)
 - [ ] Complete owning-lane compiler/analyzer and focused regression acceptance
   for centralized UI bounded reads, atomic settings publication and transcript
   insertion and popup shortcut ownership; speech synthesis object-only intake;
@@ -119,6 +160,9 @@ commands and evidence required to close them.
   regression in the compiled owning lane, including cold Cargo host/target links.
 - [ ] Qualify coordinated publication in the next scheduled release. Verify the
   exact Prism crates run, Runner registry pins and exact-source Windows release.
+  Have the existing coordinator and prerequisite verifier report the original
+  operation/run identities and exact source, tag object, manifest, asset and
+  smoke-test matches from registry and GitHub readback.
   Exercise resumption after a partial crates.io upload and an existing release
   run without creating replacement publications. Cover same-run recovery from
   partial drafts and ambiguous API responses, verify exact completed releases
@@ -162,6 +206,9 @@ commands and evidence required to close them.
   and removing unpublished sibling files. Synchronous native I/O remains
   nonpreemptible. Verify failed-start process cleanup gating for model and speech
   Retry, and explicit/deferred update gating after unconfirmed speech cleanup.
+  Drive repeatable cases through the released entry points and assert receipt
+  identity, original bytes, preserved settings, approved replacement and teardown
+  directly. Use clean-device runs for the installation and replacement claims.
 - [ ] Qualify the shared native Rust HTTPS replacement in its owning compiler,
   analyzer and regression lanes, then exercise Windows Schannel/system trust,
   proxies, CI baseline lookup with Windows system trust, patched-client address
@@ -213,6 +260,11 @@ commands and evidence required to close them.
   fractional expiry and a shorter inherited allowance. Qualify UI Stop/Retry
   and the [verified DaisyRose broker case](docs/validation.md#verified-daisyrose-broker-service)
   separately. Qualify the recovery options under B25-1.
+  Reuse the prebuilt case driver and typed receipts to check required events,
+  exact case identity, readiness, recovery and terminal cleanup. Use prebuilt
+  helpers within the original aggregate allowance, including power and cleanup.
+  Check both clocks and aggregate/per-arm power, keep unknown power explicit and
+  retain failed cleanup receipts. Block the next owner on unconfirmed teardown.
 - [ ] Qualify native startup descendant-cancellation and bounded failure/output
   fixtures, visible child readiness diagnostics, exact root exit/capture summaries
   and pre-cleanup status/teardown receipts. Preserve a single cleanup allowance
@@ -236,7 +288,12 @@ commands and evidence required to close them.
   [application guide](docs/development-guide.md#native-chat-app). Run the
   [reference-guided controls](docs/validation.md#candidate-reference-guided-controls)
   for process-bound Settings focus and backward multilingual selection through
-  Delete, Undo and Redo. Complete manual Narrator, IME and bidirectional review.
+  Delete, Undo and Redo. Extend the native desktop fixture to drive the shipped
+  entry points and check UI Automation roles, names, focus, state and input
+  ownership, real IME composition/commit/cancel, bidi selection and clipboard,
+  and the measurable layout and contrast checks. Keep preview and packaged
+  verdicts scoped to their entry points. Use fixed scripts for direct Narrator,
+  system IME and bidirectional review of what the user hears, sees and can do.
   Complete final-source native UI analysis and named ergonomics, appearance,
   profile, reader-size, Settings, deletion, context/Thinking and iteration controls.
   Verify first-frame shortcut and Escape ownership in audio setup help and
@@ -409,6 +466,8 @@ commands and evidence required to close them.
   containing spaces or tabs, in owning checks and actual-model use.
 - [ ] Complete signed-distribution acceptance: binary provenance, dependency and
   license notices, clean-machine prerequisites, installation, upgrades and rollback.
+  Compare signatures, artifact and dependency locks, and shipped notice inventories
+  automatically. Surface changes in trust or license obligations for review.
 
 ### Native application improvements
 
@@ -467,6 +526,9 @@ commands and evidence required to close them.
   (`0.1.35`), and `inference-authority-v1` fixture/tooling support are wired
   end-to-end. Qualify `inference-authority-v1` in sandbox CI and verify actual-model
   X1/MXC loading, atomic Job limits and exact identity without weaker fallback.
+  Evaluate typed effective-policy, case and teardown receipts against the reviewed
+  authority matrix. Require the matching sandbox and actual-model verdicts and
+  surface changed permissions or unexplained results for review.
 - [ ] Qualify trusted-host artifact ancestor sharing and nested rename/DELETE
   regressions through native/AppContainer integration; host guards must outlive
   contained readers and preserve their narrower rights. Exercise successful
@@ -497,8 +559,9 @@ commands and evidence required to close them.
   segmentation, in owning compiled checks and actual-model use.
 - [ ] Generate and independently review exact-artifact Bonsai 2.5 and NariQ
   inventories with [`gguf` control-inventory](tools/bonsai/README.md#control-token-inventory).
-  Verify the compiled exact-set comparison and review both directions of the
-  reported differences against the broker's fixture-bound guard. Qualify native
+  Use the compiled exact-set comparison to verify both directions against the
+  broker's independently pinned guard fixture. Review new or reclassified
+  spellings and bind the reviewed decisions to regression cases. Qualify native
   count/generation sessions for escaped and
   split text, history and reasoning, accepted lookalikes, fixed-400 recovery and
   canonical request parity. Retain the existing 33-spelling Swift fixture for
@@ -519,8 +582,9 @@ commands and evidence required to close them.
   pins for Swift/Orca and PTQ1 evidence and human reviews and the runtime-promotion
   manifest. Include rejection of duplicate fields in pinned evidence and reviews,
   positional promotion provenance and BOM-only completed-gate reports.
-  Preserve the current-source X1/X2 comparison and its
-  independent replay controls.
+  Script the offline retrieval, digest checks, original invocation and
+  changed-input rejection with the exact retained evaluator. Preserve the
+  current-source X1/X2 comparison and its independent replay controls.
 - [ ] Deploy native `evidence-archive` selection/seal/restore to durable owner
   storage, finish CLI/analyzer/guard acceptance, capture selected required bytes
   before artifact expiry and rehearse digest-verified retrieval without the
@@ -529,6 +593,11 @@ commands and evidence required to close them.
   rejection replay, ambiguous archive input, slash-form UNC path rejection and
   scorer/restore tamper controls in owning CI. Use the original evaluator and
   authentic packet for the independent offline handoff.
+  Generate the exact retention selection from reviewed per-consumer inventories
+  and validate typed records against that selection before sealing. Route
+  unstructured output and uncertain sensitivity for review before retention.
+  Verify retrieval and independent replay with the separately retained manifest
+  digest. Keep required raw bytes, including review inputs and losing outcomes.
 
 ## Runtime and correctness
 
@@ -539,7 +608,10 @@ commands and evidence required to close them.
   including mapped/buffered reads and truncation rejection.
   Verify Foundation scheduling and source-package/Hexagon caches on matching
   hosted images, preserving complete correctness, input mutation, packaging
-  and independent ABI/SDK obligations.
+  and independent ABI/SDK obligations. Compare named reference cases, inputs,
+  geometry and order, numerical tolerances, exclusions and unsupported outcomes
+  with independently pinned inventories. Keep review on changed coverage and
+  assumptions and preserve the linked gates' independent execution and replay.
 - [ ] Qualify released private HTTP and internal-worker counting, adapter
   readiness/scales, active-graph cancellation, reset/rollback and stale-state
   rejection, with independently retained Prism-owned receipts.
@@ -773,7 +845,11 @@ commands and evidence required to close them.
   output settings and Extra effort. Reuse applicable retained captures without
   transferring their verdicts to changed source. Apply the
   [separate prose and whole-story rubrics](docs/performance-expectations.md#creative-review-packets)
-  to held-out tasks with independent human review.
+  to held-out tasks with independent human review. Use U5's qualified scorers to
+  verify packet eligibility, prepare blinded complete outputs, score deterministic
+  criteria and apply per-dimension thresholds to frozen independent reviews.
+  Pre-screen objective failures where the contract permits and retain all
+  incomplete and losing outcomes in the original denominators.
   Include opt-in equal-resource comparisons of [DeepConf](docs/research-register.md#decoding-samplers-and-test-time-scaling)
   (online sliding-window logprob confidence stopping and RSA Multi-Draft Synthesis now wired across
   `prism-inference`, `prism-inference-server` opt-in SSE `logprobs`, and `bonsai-chat` `client/sse.rs`
@@ -787,6 +863,10 @@ commands and evidence required to close them.
 - [ ] Qualify Q8/Q4 speech and thread choices, punctuation/live read-aloud,
   sampling/accent/reference changes and boundary smoothing. Distinguish retained
   PCM continuity from audible continuity under [speech measurement](docs/performance-expectations.md).
+  Automate sample, packet and timing checks, and prepare reproducible listening
+  copies tied to the original audio. Keep independent listening for intelligibility,
+  pronunciation, prosody and audible continuity. Use S3's separately pinned human
+  reference transcripts for automated ASR word-error scoring where applicable.
   Include clause-aware hard cuts, preserved live paragraph separators and 5 ms
   segment-edge fades, with first/last and exact-packet endings, under real-device
   listening and synthesis-gap acceptance.
@@ -934,8 +1014,9 @@ held-out complete answers, composition, state and resources before serving.
   same compensated graph without it. Include an equal-resource comparison that
   spends saved work on useful reasoning while retaining absolute useful-answer
   latency and memory gates; shorter answers alone cannot establish ability.
-  Retain all no-go outcomes, per-category
-  review, source-bound resources and matched power; promote only after existing
+  Use the native planning and timing evaluators to flag objective screening
+  failures before expanding the workload. Retain all no-go outcomes, per-category
+  review, source-bound resources and matched power. Promote only after existing
   release/application gates.
 
 #### Secondary: adapter compression, refitting and qualification
@@ -1076,17 +1157,20 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
 - [ ] **DR-G2 — Independently review active PQ2 + DaisyRose.** Use the
   [sealed X2 Bonsai 2.5 screen](docs/evidence/bonsai-2-5-x2-vet.md) for independent
   human review if an authenticated archive supplies the capture, responses,
-  packet and key missing from local staging. Verify all four independent pins
-  in the reblinding request and use a fresh private salt. Preserve the
-  losing creative screen and the original runtime identity of both screens.
+  packet and key missing from local staging. Use the native reblinding tool to
+  verify all four independent pins with a fresh private salt and restrict access
+  to the key until review is frozen. Preserve the losing creative screen and
+  the original runtime identity of both screens.
   If the replay inputs cannot be recovered, obtain the authenticated exclusions
   and the source-bound helper for the prepared bounded replacement capture.
   Bind exact runtime, base, adapter, launch profile, prompts, resource use and
-  absent/loaded-zero controls. Freeze completed human scores and verify their
-  digest with the capture and fresh key before unblinding. Score capability gain,
-  reasoning/loop behavior, creative nonregression and zero-scale identity. Retain
-  the independently pinned review application receipt and exact scored evidence
-  for enabled-lock generation.
+  absent/loaded-zero controls. Freeze completed human scores and use the native
+  review application to verify their digest with the capture and fresh key
+  before unblinding.
+  Score capability gain, reasoning/loop behavior, creative nonregression and
+  zero-scale identity using the contract's distinct objective and human gates.
+  Retain the independently pinned review application receipt and exact scored
+  evidence for enabled-lock generation.
   Follow the [DR-G2 review and replacement capture contract](docs/daisyrose-composition.md#active-pq2-review-and-replacement-capture).
 - [ ] **DR-W1 — Consider a new factor edit after a diagnosed DR-G2 loss.**
   Keep the packed base and NPU-friendly envelope fixed. Bind one measured
@@ -1150,7 +1234,9 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   Verify both adapter opt-outs and reuse of the existing data directory in
   the compiled parser and packaged launch. Verify that a previous portable
   release with its exact pinned runtime and model can serve with the existing
-  data directory after an engine regression. Use P2–P5 for PTQ1 and
+  data directory after an engine regression. Automate comparison of requested
+  selection, authenticated readiness, fallback or refusal, data preservation and
+  teardown through the documented launch paths. Use P2–P5 for PTQ1 and
   DR-G2/DR-C1/DR-C2 for DaisyRose.
 - [ ] **B25-2 — Screen reserved Bonsai 2.5 MTP on PQ2 first.** Establish
   source-bound native support for the single `nextn_predict_layers` draft block
@@ -1190,7 +1276,9 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
 - [ ] **P5 — Qualify Bonsai 2.5 PTQ1 for daily use.** Close independent human
   quality and comfort, cache/reuse/full context and output, resources, isolation,
   recovery and clean installation before changing automatic selection policy.
-  Keep X1/X2 and historical Swift evidence distinct.
+  Assemble objective service, recovery and resource verdicts with the exact
+  PTQ1 device and profile identities. Keep X1/X2 and historical Swift evidence
+  distinct.
 - [ ] Qualify [source request timing](docs/validation.md#bounded-source-request-attribution)
   for explicit adapter-free Bonsai 2.5 PQ2 and PTQ1. Qualify Runner's
   prebuilt-checker intake, arguments and started/final receipt verification in
@@ -1269,12 +1357,15 @@ schedule calibration after native daily-use acceptance.
   and the W1/W2 and W8 contracts to bind rendered inputs, token and template
   identities, effective
   Thinking/effort, activation basis, graph/profile and the selected token positions.
-  Independently review the tokenization and semantic split boundaries for dialogue,
-  creative prose, instructions, Unicode and selected history lengths across fit,
-  development and untouched complete-answer groups. After daily-use acceptance,
-  freeze one bounded adapter-free PQ2 capture with the reviewed inputs and a
-  selected consumer. Retain finite second moments/counts, coverage, outliers and
-  explicit missing observations only where that consumer needs them.
+  Use independently reviewed tokenization fixtures to check rendered inputs,
+  token IDs and positions. Check manifest membership and overlap across fit,
+  development and untouched complete-answer groups. Independently review
+  tokenization changes and semantic separation and representativeness for
+  dialogue, creative prose, instructions, Unicode and selected history lengths.
+  After daily-use acceptance, freeze one bounded adapter-free PQ2 capture with
+  the reviewed inputs and a selected consumer. Retain finite second moments/counts,
+  coverage, outliers and explicit missing observations only where that consumer
+  needs them.
 - [ ] **U2 — Allocate approximation and recovery by measured sensitivity.** Qualify
   the `ffn-plan` schema-2 screening controls in owner-operated CI. Use the bounded
   one-site-at-a-time screen in W8.1 with U1's disjoint splits and the same normalized
@@ -1328,8 +1419,10 @@ schedule calibration after native daily-use acceptance.
   model failures, incomplete outputs and invalid infrastructure. For every
   selected scorer, bind extraction/tokenization, reference answers/rubrics and
   scorer source. Retain original responses for required independent replay and
-  cross-check frozen outputs before trusting a score change. Preserve losing
-  candidates and original owner-device trial boundaries.
+  cross-check frozen outputs before trusting a score change. Validate review-packet
+  generation, answer-to-score binding, label secrecy and rejection of missing or
+  changed frozen scores wherever those controls apply. Preserve losing candidates
+  and original owner-device trial boundaries.
 - [ ] **U6 — Evaluate reasoning and sampling on unchanged Bonsai 2.5.** (`TempQuant` + mild
   DRY calibrated preset `SamplingPreset::TempQuantDry` and `recommend_ternary_sampler_preset`
   now wired opt-in in `bonsai-tools` and `bonsai-chat`; canonical default remains pending
@@ -1346,6 +1439,9 @@ schedule calibration after native daily-use acceptance.
   lower measured KV storage, 128 MiB lower near-full peak private bytes and no
   more than 10% latency regression where timing is qualified. Retain explicit
   fresh-session FP16 recovery; qualify larger windows separately under M1–M3.
+  Use `kv-promotion` to freeze the paired plan and score retained objective results
+  and blind reviews. Keep the owner's responsiveness decision for capacity-only
+  qualification where timing is unavailable.
 - [ ] Close selected-profile packed-attention, scalar/NEON, exact quantized
   checkpoint, prefix/adapter/cancellation and discovery-inventory gates. Charge
   scales, rotations, scratch and retained copies; preserve FP32 GDN/conv state.
@@ -1542,11 +1638,15 @@ backend's existing acceptance sequence govern when to run them.
   controls, including admission of Prism 0.1.43's exact collector files and
   rejection of mixed file sets, duplicate request pins and positional replay
   records with matching digests. Verify producer provenance, native resource and
-  cleanup supervision, and aggregate/per-arm power. Capture an eligible
-  short-request comparison independently on each family, then record the
-  promotion or hold decision. Update README measurements only after a freshly
-  declared, source-bound capture with aggregate and per-arm power and cleanup
-  observations. Qualify long prefill and daily-use adapters independently.
+  cleanup supervision, and aggregate/per-arm power. Use the existing native
+  plan, prepare, capture and evaluate commands to check comparable arms before
+  execution and score retained results against declared limits. Require separate
+  state, numerical and fallback evidence. Record ineligible timing or energy
+  comparisons. Equal power endpoints leave continuous stability unknown.
+  Capture an eligible short-request comparison independently on each family,
+  then record the promotion or hold decision. Update README measurements only
+  after a freshly declared, source-bound capture with aggregate and per-arm power
+  and cleanup observations. Qualify long prefill and daily-use adapters independently.
 - [ ] Qualify Prism's retained I8MM activation panels (`05ccb6a`) and grouped
   provisional GDN decode admission (`439e713`). Cover growing, shrinking and
   odd prefill tiles, active-prefix identity and scratch bounds, malformed GDN
@@ -1824,8 +1924,10 @@ backend's existing acceptance sequence govern when to run them.
   drivers/runtime, upgrades, pressure and Bonsai 2.5 PQ2 CPU rollback.
 - [ ] **NPU-7 — Independently review and promote the scoped release.** Score all
   correctness, adapter, lifecycle, resource, quality, benefit, packaging/isolation
-  and rollback gates against one settled source/release/device tuple. Retain
-  numerical/human review, supported subsets and no-go cases; requalify after
+  and rollback gates against one settled source/release/device tuple. Automate
+  exact signed-artifact, loaded-DSP and placement checks, independent oracle
+  replay, state/lifetime/teardown checks and eligible benefit scoring. Retain
+  numerical and human review, supported subsets and no-go cases. Requalify after
   relevant identity changes.
 - [ ] **NPU-8 — Qualify later expansion separately.** Add common-evidence
   request-boundary CPU/GPU/NPU selection only after backend/resource/fallback
@@ -1855,6 +1957,12 @@ independent actual-model and X1/X2 gates within the predeclared power-logged
 allowance in [the owner-device rules](AGENTS.md#owner-device-execution-budgets).
 
 ### Conditional screening items deferred pending bottleneck or prerequisite evidence
+
+Use existing native planners and evaluators to check each item's trigger before
+scheduling work. Record the measured bottleneck or prerequisite artifact, X1/X2
+capability, bounded work and applicable controls. Keep the item deferred when a
+required input is missing. Review new trust, license and approximation assumptions
+before adoption.
 
 #### Memory, loading and approximate cache
 
@@ -1996,8 +2104,10 @@ allowance in [the owner-device rules](AGENTS.md#owner-device-execution-budgets).
   GDN intermediates under a separate numerical profile with a small-token
   CPU/HVX fallback. Require a `T15` Crouzeix
   [numerical-range error certificate](docs/open-math-conjectures.md#gated-deltanet-non-normal-stability-and-recurrent-state-capacity)
-  for any truncated-Neumann chunkwise approximation. (Source ABI parameter
-  builders `HtpHmxW8A8Params` and `HtpGdnKernelParams` landed in Prism
+  for any truncated-Neumann chunkwise approximation. Verify its conservative
+  bound reproducibly against the declared tolerance before admitting the
+  approximation. (Source ABI parameter builders `HtpHmxW8A8Params` and
+  `HtpGdnKernelParams` landed in Prism
   `707d652`; physical qualification remains open.)
 - [ ] **#43 — Device-side explicit async storage fences.** Extend implicit-storage
   dependency tracking and terminal-completion transfer batching to Adreno/Hexagon
