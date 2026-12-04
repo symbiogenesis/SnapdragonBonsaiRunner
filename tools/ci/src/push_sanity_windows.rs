@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bonsai_windows_process::{OwnedProcess, ToolProcessSpec};
@@ -61,7 +62,7 @@ fn command_output_tail(path: &Path) -> Option<String> {
 struct PushCheckSession {
     directory: PathBuf,
     started: Instant,
-    sequence: usize,
+    sequence: AtomicUsize,
     #[cfg_attr(
         test,
         expect(
@@ -85,7 +86,7 @@ impl Drop for PushCheckSession {
 
 impl PushCheckSession {
     fn command(
-        &mut self,
+        &self,
         root: &Path,
         program: &str,
         arguments: &[OsString],
@@ -101,7 +102,7 @@ impl PushCheckSession {
     }
 
     fn bounded_command(
-        &mut self,
+        &self,
         root: &Path,
         program: &str,
         arguments: &[OsString],
@@ -134,7 +135,8 @@ impl PushCheckSession {
                     Ok(format!("\"{}\"", text.replace('%', "%%")))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let batch = self.directory.join(format!("shell-{}.cmd", self.sequence));
+            let batch_id = self.sequence.fetch_add(1, Ordering::Relaxed);
+            let batch = self.directory.join(format!("shell-{batch_id}.cmd"));
             fs::write(
                 &batch,
                 format!(
@@ -164,8 +166,7 @@ impl PushCheckSession {
                 executable.display()
             ));
         }
-        let name = self.sequence;
-        self.sequence += 1;
+        let name = self.sequence.fetch_add(1, Ordering::Relaxed);
         let stdout = self.directory.join(format!("{name}.stdout"));
         let stderr = self.directory.join(format!("{name}.stderr"));
         let streams = [("stdout", &stdout), ("stderr", &stderr)];
@@ -271,7 +272,7 @@ impl PushCheckSession {
         Ok(output)
     }
 
-    fn git(&mut self, root: &Path, arguments: &[&str]) -> Result<Vec<u8>> {
+    fn git(&self, root: &Path, arguments: &[&str]) -> Result<Vec<u8>> {
         self.command(
             root,
             "git.exe",
@@ -280,7 +281,7 @@ impl PushCheckSession {
         )
     }
 
-    fn peel_commit(&mut self, root: &Path, object: &str) -> Result<String> {
+    fn peel_commit(&self, root: &Path, object: &str) -> Result<String> {
         let raw = self.git(
             root,
             &["rev-parse", "--verify", &format!("{object}^{{commit}}")],
@@ -379,7 +380,7 @@ impl PushCheckSession {
     }
 
     fn script(
-        &mut self,
+        &self,
         source: &Path,
         policy: &Path,
         name: &str,
@@ -398,7 +399,7 @@ impl PushCheckSession {
     }
 
     fn checkout(
-        &mut self,
+        &self,
         root: &Path,
         commit: &str,
         number: usize,
@@ -434,13 +435,13 @@ impl PushCheckSession {
         Ok(())
     }
 
-    fn snapshot(&mut self, root: &Path, commit: &str, number: usize) -> Result<PathBuf> {
+    fn snapshot(&self, root: &Path, commit: &str, number: usize) -> Result<PathBuf> {
         let source = self.directory.join(format!("source-{number}"));
         self.checkout(root, commit, number, &source, &[])?;
         Ok(source)
     }
 
-    fn refresh_native_boundary(&mut self, root: &Path, commit: &str, patch: &str) -> Result<()> {
+    fn refresh_native_boundary(&self, root: &Path, commit: &str, patch: &str) -> Result<()> {
         let patch_path = self.directory.with_extension("native-boundary.patch");
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -544,12 +545,9 @@ impl PushCheckSession {
         if !plan.markdown.is_empty() {
             super::super::push_markdown::check(source, &plan.markdown)?;
         }
-        if !plan.markdown.is_empty()
+        let run_markdown = !plan.markdown.is_empty()
             || plan.markdown_policy
-            || paths.iter().any(|path| !source.join(path).exists())
-        {
-            self.markdown_check(source)?;
-        }
+            || paths.iter().any(|path| !source.join(path).exists());
         if plan.workspace_registry
             && (source.join("config/rust-packages.json").exists()
                 || paths.iter().any(|path| {
@@ -562,7 +560,7 @@ impl PushCheckSession {
             verify_hexagon_locks(source, paths)?;
         }
         Self::native_adapter_checks(source, &plan)?;
-        let mut calls = vec![ScriptCall {
+        let mut read_only_calls = vec![ScriptCall {
             script: "check_owned_languages.ps1",
             parameters: BTreeMap::from([("Root", serde_json::json!(source))]),
         }];
@@ -579,7 +577,7 @@ impl PushCheckSession {
                 serde_json::to_vec(&powershell).map_err(|error| error.to_string())?,
             )
             .map_err(|error| error.to_string())?;
-            calls.push(ScriptCall {
+            read_only_calls.push(ScriptCall {
                 script: "check_powershell_syntax.ps1",
                 parameters: BTreeMap::from([
                     ("Root", serde_json::json!(source)),
@@ -588,7 +586,7 @@ impl PushCheckSession {
             });
         }
         if plan.workflows {
-            calls.push(ScriptCall {
+            read_only_calls.push(ScriptCall {
                 script: "check_workflow_startup.ps1",
                 parameters: BTreeMap::from([("Root", serde_json::json!(source))]),
             });
@@ -599,18 +597,78 @@ impl PushCheckSession {
                     .map_err(|_| "Push sanity actionlint path must be UTF-8.")?;
                 parameters.insert("ActionlintPath", serde_json::json!(path));
             }
-            calls.push(ScriptCall {
+            read_only_calls.push(ScriptCall {
                 script: "check_workflow_syntax.ps1",
                 parameters,
             });
         }
-        calls.extend(Self::adapter_calls(source, &plan));
-        // Adapter controls execute candidate bodies. Inspect Rust formatting
-        // before those bodies can modify the materialized committed snapshot.
-        if plan.rust {
-            self.format_check(source)?;
+        read_only_calls.extend(Self::static_closure_calls(source, &plan));
+        let candidate_calls = Self::candidate_adapter_calls(source, &plan);
+        #[cfg(not(test))]
+        let prune_dir = if !self.pruned_target_cache {
+            std::env::var_os("BONSAI_PUSH_CARGO_TARGET_DIR")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        } else {
+            None
+        };
+        // Candidate adapter bodies may mutate the materialized committed snapshot;
+        // run only read-only checks concurrently and block candidate execution
+        // until Rust formatting has passed.
+        let (format_result, markdown_result, scripts_result, prune_result) =
+            std::thread::scope(|scope| {
+                let format_handle = plan
+                    .rust
+                    .then(|| scope.spawn(|| self.format_check(source, paths)));
+                let markdown_handle =
+                    run_markdown.then(|| scope.spawn(|| self.markdown_check(source)));
+                #[cfg(not(test))]
+                let prune_handle = prune_dir.as_ref().map(|dir| {
+                    scope.spawn(|| {
+                        if dir.is_dir() {
+                            let canonical = super::canonical_path(dir.clone())?;
+                            Self::prune_target_cache(
+                                &canonical,
+                                PUSH_CACHE_INCREMENTAL_LIMIT_BYTES,
+                                PUSH_CACHE_HARD_LIMIT_BYTES,
+                            )?;
+                        }
+                        Ok(())
+                    })
+                });
+                let scripts_result = self.script_calls(policy, source, &read_only_calls);
+                let join = |handle: Option<std::thread::ScopedJoinHandle<'_, Result<()>>>,
+                            name: &str|
+                 -> Result<()> {
+                    match handle {
+                        Some(handle) => handle
+                            .join()
+                            .unwrap_or_else(|_| Err(format!("Push {name} worker panicked."))),
+                        None => Ok(()),
+                    }
+                };
+                #[cfg(not(test))]
+                let prune_result = join(prune_handle, "cache prune");
+                #[cfg(test)]
+                let prune_result: Result<()> = Ok(());
+                (
+                    join(format_handle, "format"),
+                    join(markdown_handle, "markdown"),
+                    scripts_result,
+                    prune_result,
+                )
+            });
+        format_result?;
+        markdown_result?;
+        scripts_result?;
+        prune_result?;
+        #[cfg(not(test))]
+        if prune_dir.is_some() {
+            self.pruned_target_cache = true;
         }
-        self.script_calls(policy, source, &calls)?;
+        if !candidate_calls.is_empty() {
+            self.script_calls(policy, source, &candidate_calls)?;
+        }
         #[cfg(not(test))]
         self.cargo_checks(root, commit, bases, source, paths, &plan)?;
         #[cfg(test)]
@@ -618,7 +676,7 @@ impl PushCheckSession {
         Ok(())
     }
 
-    fn markdown_check(&mut self, source: &Path) -> Result<()> {
+    fn markdown_check(&self, source: &Path) -> Result<()> {
         const PIN: &str = "rumdl 0.3.2";
         let search = std::env::var_os("PATH").unwrap_or_default();
         let available = std::env::split_paths(&search)
@@ -1292,7 +1350,13 @@ impl PushCheckSession {
         Ok(())
     }
 
-    fn format_check(&mut self, source: &Path) -> Result<()> {
+    fn format_check(&self, source: &Path, paths: &[String]) -> Result<()> {
+        let scoped = format_packages(source, paths);
+        if let Some(packages) = &scoped
+            && packages.is_empty()
+        {
+            return Ok(());
+        }
         let toolchain = super::super::push_format::toolchain(source)?;
         #[cfg(test)]
         let environment = BTreeMap::new();
@@ -1343,25 +1407,24 @@ impl PushCheckSession {
                 ),
             ])
         };
-        self.command(
-            source,
-            "cargo.exe",
-            &[
-                format!("+{toolchain}").into(),
-                "fmt".into(),
-                "--all".into(),
-                "--".into(),
-                "--check".into(),
-            ],
-            environment,
-        )?;
+        let mut arguments: Vec<OsString> = vec![format!("+{toolchain}").into(), "fmt".into()];
+        match &scoped {
+            Some(packages) => {
+                for package in packages {
+                    arguments.push("-p".into());
+                    arguments.push(package.into());
+                }
+            }
+            None => arguments.push("--all".into()),
+        }
+        arguments.extend(["--".into(), "--check".into()]);
+        self.command(source, "cargo.exe", &arguments, environment)?;
         Ok(())
     }
 
-    fn script_calls(&mut self, policy: &Path, source: &Path, calls: &[ScriptCall]) -> Result<()> {
-        let calls_file = self
-            .directory
-            .join(format!("script-calls-{}.json", self.sequence));
+    fn script_calls(&self, policy: &Path, source: &Path, calls: &[ScriptCall]) -> Result<()> {
+        let calls_id = self.sequence.fetch_add(1, Ordering::Relaxed);
+        let calls_file = self.directory.join(format!("script-calls-{calls_id}.json"));
         fs::write(
             &calls_file,
             serde_json::to_vec(calls).map_err(|error| error.to_string())?,
@@ -1375,7 +1438,46 @@ impl PushCheckSession {
         )
     }
 
-    fn adapter_calls(source: &Path, plan: &Selection) -> Vec<ScriptCall> {
+    fn static_closure_calls(source: &Path, plan: &Selection) -> Vec<ScriptCall> {
+        let mut calls = Vec::new();
+        let has_files = |paths: &[&str]| paths.iter().all(|path| source.join(path).is_file());
+        let cache_test = "test_tools_cache_inputs.ps1";
+        let ci_tool = ".github/actions/ci-tool/action.yml";
+        if plan.cache_closures && source.join("Cargo.lock").is_file() {
+            if has_files(&[
+                ".github/actions/check-rust/action.yml",
+                ".github/actions/bonsai-tools/action.yml",
+            ]) {
+                for case in [
+                    "lane_dependency_and_embedded_closures_hashed",
+                    "real_dependency_embedded_closure_hashed",
+                ] {
+                    calls.push(ScriptCall {
+                        script: cache_test,
+                        parameters: BTreeMap::from([
+                            ("Case", serde_json::json!(case)),
+                            ("CandidateRoot", serde_json::json!(source)),
+                        ]),
+                    });
+                }
+            }
+            if source.join(ci_tool).is_file() {
+                calls.push(ScriptCall {
+                    script: cache_test,
+                    parameters: BTreeMap::from([
+                        (
+                            "Case",
+                            serde_json::json!("ci_tool_dependency_and_embedded_closure_hashed"),
+                        ),
+                        ("CandidateRoot", serde_json::json!(source)),
+                    ]),
+                });
+            }
+        }
+        calls
+    }
+
+    fn candidate_adapter_calls(source: &Path, plan: &Selection) -> Vec<ScriptCall> {
         // Assertions and support come from the committed checking policy. Inputs
         // come from this outgoing snapshot even when it is not checking HEAD.
         // Candidate fixture scripts are never used, so later controls can also
@@ -1389,34 +1491,13 @@ impl PushCheckSession {
             parameters.insert("CandidateRoot", serde_json::json!(source));
             calls.push(ScriptCall { script, parameters });
         };
-        let has_files = |paths: &[&str]| paths.iter().all(|path| source.join(path).is_file());
         let cache_test = "test_tools_cache_inputs.ps1";
-        let ci_tool = ".github/actions/ci-tool/action.yml";
         for action in &plan.cache_actions {
             for case in [
                 "mixed_case_names_have_same_build_identity",
                 "environment_fixture_preserves_absent_and_empty_values",
             ] {
                 add(cache_test, &[("Case", case), ("EnvironmentAction", action)]);
-            }
-        }
-        if plan.cache_closures && source.join("Cargo.lock").is_file() {
-            if has_files(&[
-                ".github/actions/check-rust/action.yml",
-                ".github/actions/bonsai-tools/action.yml",
-            ]) {
-                for case in [
-                    "lane_dependency_and_embedded_closures_hashed",
-                    "real_dependency_embedded_closure_hashed",
-                ] {
-                    add(cache_test, &[("Case", case)]);
-                }
-            }
-            if source.join(ci_tool).is_file() {
-                add(
-                    cache_test,
-                    &[("Case", "ci_tool_dependency_and_embedded_closure_hashed")],
-                );
             }
         }
         if plan.source_fixture {
@@ -1432,6 +1513,13 @@ impl PushCheckSession {
         {
             add("test_rust_toolchain.ps1", &[]);
         }
+        calls
+    }
+
+    #[cfg(test)]
+    fn adapter_calls(source: &Path, plan: &Selection) -> Vec<ScriptCall> {
+        let mut calls = Self::static_closure_calls(source, plan);
+        calls.extend(Self::candidate_adapter_calls(source, plan));
         calls
     }
 
@@ -1474,7 +1562,7 @@ impl PushCheckSession {
 
     #[cfg(not(test))]
     fn cargo_stage(
-        &mut self,
+        &self,
         source: &Path,
         stage: &str,
         arguments: &[OsString],
@@ -1492,7 +1580,7 @@ impl PushCheckSession {
     }
 
     #[cfg(not(test))]
-    fn commit_subject(&mut self, root: &Path, commit: &str) -> Result<String> {
+    fn commit_subject(&self, root: &Path, commit: &str) -> Result<String> {
         let raw = self.git(root, &["log", "-1", "--format=%s", commit])?;
         Ok(std::str::from_utf8(&raw)
             .map_err(|error| error.to_string())?
@@ -1502,7 +1590,7 @@ impl PushCheckSession {
 
     #[cfg(not(test))]
     fn is_version_only_cargo_toml_diff(
-        &mut self,
+        &self,
         root: &Path,
         bases: &[String],
         commit: &str,
@@ -2002,6 +2090,57 @@ fn is_version_only_cargo_toml_diff_text(diff: &str) -> bool {
     flush_version_only_hunk(&mut removed, &mut added)
 }
 
+fn format_packages(source: &Path, paths: &[String]) -> Option<Vec<String>> {
+    if paths.is_empty() {
+        return None;
+    }
+    let mut rs_paths = Vec::new();
+    for path in paths {
+        if path.starts_with("third_party/") {
+            continue;
+        }
+        let file_name = Path::new(path).file_name().and_then(|name| name.to_str());
+        if path == "rust-toolchain.toml"
+            || path.ends_with("Cargo.toml")
+            || path.starts_with(".cargo/")
+            || matches!(file_name, Some("rustfmt.toml" | ".rustfmt.toml"))
+        {
+            return None;
+        }
+        if super::extension(path, "rs") && source.join(path).is_file() {
+            rs_paths.push(path.as_str());
+        }
+    }
+    if rs_paths.is_empty() {
+        return Some(Vec::new());
+    }
+    let workspace = crate::impact::workspace::read(source).ok()?;
+    let mut packages = BTreeSet::new();
+    for path in rs_paths {
+        let matched = workspace
+            .packages
+            .iter()
+            .filter(|(_, pkg)| {
+                if pkg.directory == "." {
+                    true
+                } else {
+                    path.strip_prefix(&pkg.directory)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+                }
+            })
+            .max_by_key(|(_, pkg)| {
+                if pkg.directory == "." {
+                    0
+                } else {
+                    pkg.directory.len()
+                }
+            })
+            .map(|(name, _)| name)?;
+        packages.insert(matched.clone());
+    }
+    Some(packages.into_iter().collect())
+}
+
 fn is_hexagon_tools_path(path: &str) -> bool {
     path.starts_with("tools/bonsai/") && path.contains("hexagon")
 }
@@ -2038,13 +2177,17 @@ fn cargo_check_scope(
             run_release: false,
         };
     }
+    let non_asr_affected: Vec<&str> = affected
+        .iter()
+        .map(String::as_str)
+        .filter(|package| *package != "bonsai-speech-asr")
+        .collect();
+    let ci_only = has_ci && non_asr_affected.as_slice() == ["bonsai-ci"];
     CargoCheckScope {
-        workspace_clippy: affected
-            .iter()
-            .any(|package| package.as_str() != "bonsai-speech-asr"),
+        workspace_clippy: !non_asr_affected.is_empty() && !ci_only,
         workspace_check: false,
         asr_clippy: affected.contains("bonsai-speech-asr"),
-        ci_clippy_only: false,
+        ci_clippy_only: ci_only,
         linux_portable_clippy: affected
             .iter()
             .any(|package| PORTABLE_LINUX_CRATES.contains(&package.as_str())),
@@ -2236,10 +2379,10 @@ pub(super) fn prepare_prism(root: &Path, revision: &str) -> Result<String> {
         std::process::id()
     ));
     fs::create_dir(&directory).map_err(|error| error.to_string())?;
-    let mut work = PushCheckSession {
+    let work = PushCheckSession {
         directory,
         started,
-        sequence: 0,
+        sequence: AtomicUsize::new(0),
         pruned_target_cache: false,
     };
     let result = (|| {
@@ -2294,10 +2437,10 @@ pub(super) fn check_prism_release(root: &Path, cache: &Path) -> Result<String> {
     ));
     fs::create_dir(&directory).map_err(|error| error.to_string())?;
     let before = power_snapshot();
-    let mut work = PushCheckSession {
+    let work = PushCheckSession {
         directory,
         started,
-        sequence: 0,
+        sequence: AtomicUsize::new(0),
         pruned_target_cache: false,
     };
     let result = (|| {
@@ -2417,7 +2560,7 @@ pub(super) fn check(
     let mut work = PushCheckSession {
         directory,
         started,
-        sequence: 0,
+        sequence: AtomicUsize::new(0),
         pruned_target_cache: false,
     };
     let result = (|| {
@@ -2499,10 +2642,10 @@ mod tests {
         let directory = scratch.join("check");
         fs::create_dir_all(root.join("tools/ci")).map_err(|error| error.to_string())?;
         fs::create_dir(&directory).map_err(|error| error.to_string())?;
-        let mut work = PushCheckSession {
+        let work = PushCheckSession {
             directory,
             started: Instant::now(),
-            sequence: 0,
+            sequence: AtomicUsize::new(0),
             pruned_target_cache: false,
         };
         work.git(&root, &["init", "--quiet"])?;
@@ -2674,10 +2817,10 @@ mod tests {
                             let shard_dir = scratch.join(format!("shard-{index}"));
                             fs::create_dir(&shard_dir).map_err(|error| error.to_string())?;
                             let report_path = shard_dir.join("report.json");
-                            let mut work = PushCheckSession {
+                            let work = PushCheckSession {
                                 directory: shard_dir,
                                 started: Instant::now(),
-                                sequence: 0,
+                                sequence: AtomicUsize::new(0),
                                 pruned_target_cache: false,
                             };
                             let script_result = work.script(
@@ -2903,10 +3046,10 @@ mod tests {
             .as_nanos();
         let scratch = temporary.join(format!("bonsai-push-script-batch-{nonce}"));
         fs::create_dir(&scratch).map_err(|error| error.to_string())?;
-        let mut work = PushCheckSession {
+        let work = PushCheckSession {
             directory: scratch.clone(),
             started: Instant::now(),
-            sequence: 0,
+            sequence: AtomicUsize::new(0),
             pruned_target_cache: false,
         };
         let policy = super::super::canonical_path(crate::command::test_workspace_root())?;
@@ -2930,7 +3073,7 @@ mod tests {
         let mut work = PushCheckSession {
             directory: scratch.clone(),
             started: Instant::now(),
-            sequence: 0,
+            sequence: AtomicUsize::new(0),
             pruned_target_cache: false,
         };
         let result = (|| {
@@ -3028,10 +3171,10 @@ mod tests {
             .as_nanos();
         let scratch = temporary.join(format!("bonsai-push-adapters-{nonce}"));
         fs::create_dir(&scratch).map_err(|error| error.to_string())?;
-        let mut work = PushCheckSession {
+        let work = PushCheckSession {
             directory: scratch.clone(),
             started: Instant::now(),
-            sequence: 0,
+            sequence: AtomicUsize::new(0),
             pruned_target_cache: false,
         };
         let result = (|| {
@@ -3135,7 +3278,7 @@ mod tests {
                             let mut sub_work = PushCheckSession {
                                 directory: dir,
                                 started: Instant::now(),
-                                sequence: 0,
+                                sequence: AtomicUsize::new(0),
                                 pruned_target_cache: false,
                             };
                             sub_work.adapter_checks(
@@ -3151,7 +3294,7 @@ mod tests {
                 let mut repaired_work = PushCheckSession {
                     directory: repaired_dir,
                     started: Instant::now(),
-                    sequence: 0,
+                    sequence: AtomicUsize::new(0),
                     pruned_target_cache: false,
                 };
                 let repaired_res = repaired_work.adapter_checks(
@@ -3187,10 +3330,10 @@ mod tests {
             .as_nanos();
         let scratch = temporary.join(format!("bonsai-push-fixture-{nonce}"));
         fs::create_dir(&scratch).map_err(|error| error.to_string())?;
-        let mut work = PushCheckSession {
+        let work = PushCheckSession {
             directory: scratch.clone(),
             started: Instant::now(),
-            sequence: 0,
+            sequence: AtomicUsize::new(0),
             pruned_target_cache: false,
         };
         let result = (|| {
@@ -3257,7 +3400,7 @@ mod tests {
         let mut work = PushCheckSession {
             directory: scratch,
             started: Instant::now(),
-            sequence: 0,
+            sequence: AtomicUsize::new(0),
             pruned_target_cache: false,
         };
         work.git(&root, &["init", "--quiet"])?;
@@ -3305,10 +3448,10 @@ mod tests {
             make_update(&tip, &"0".repeat(tip.len())),
             make_update(&tip, &tip),
         ];
-        let before = work.sequence;
+        let before = work.sequence.load(Ordering::Relaxed);
         let outgoing = work.outgoing_tips(&root, &updates, true)?;
         assert_eq!(
-            work.sequence - before,
+            work.sequence.load(Ordering::Relaxed) - before,
             6,
             "four peels, one diff and one tree"
         );
@@ -3574,7 +3717,7 @@ mod tests {
             let _work = PushCheckSession {
                 directory: scratch.clone(),
                 started: Instant::now(),
-                sequence: 0,
+                sequence: AtomicUsize::new(0),
                 pruned_target_cache: false,
             };
         }
@@ -3618,7 +3761,7 @@ mod tests {
         drop(PushCheckSession {
             directory: outside,
             started: Instant::now(),
-            sequence: 0,
+            sequence: AtomicUsize::new(0),
             pruned_target_cache: false,
         });
 
@@ -3705,7 +3848,7 @@ mod tests {
         let mut work = PushCheckSession {
             directory: work_dir,
             started: Instant::now(),
-            sequence: 0,
+            sequence: AtomicUsize::new(0),
             pruned_target_cache: false,
         };
         let blobs = work.commit_tree_blobs(&repo, &commit1)?;
@@ -3740,9 +3883,13 @@ mod tests {
         assert!(nested.join("d.txt").is_file());
         assert!(!nested.join("stale.txt").exists());
 
-        let before = work.sequence;
+        let before = work.sequence.load(Ordering::Relaxed);
         work.sync_commit(&repo, &commit2, 3, &target_dir, &stable_source, &blobs)?;
-        assert_eq!(work.sequence, before, "warm sync needs no checkout");
+        assert_eq!(
+            work.sequence.load(Ordering::Relaxed),
+            before,
+            "warm sync needs no checkout"
+        );
 
         fs::write(repo.join(".gitattributes"), "*.txt text eol=lf\n")
             .map_err(|error| error.to_string())?;
@@ -3788,7 +3935,7 @@ mod tests {
         let mut work = PushCheckSession {
             directory: scratch.clone(),
             started: Instant::now(),
-            sequence: 0,
+            sequence: AtomicUsize::new(0),
             pruned_target_cache: false,
         };
         let result = (|| {
@@ -3849,10 +3996,10 @@ mod tests {
                 },
             ];
 
-            let before = work.sequence;
+            let before = work.sequence.load(Ordering::Relaxed);
             let no_cache = work.outgoing_tips(&root, &updates, false)?;
             assert_eq!(
-                work.sequence - before,
+                work.sequence.load(Ordering::Relaxed) - before,
                 4,
                 "three peels and one diff; no ls-tree when known base exists"
             );
@@ -3860,10 +4007,10 @@ mod tests {
             assert_eq!(plan.paths, ["Cargo.toml", "removed.ps1"]);
             assert!(plan.blobs.is_none());
 
-            let before = work.sequence;
+            let before = work.sequence.load(Ordering::Relaxed);
             let with_cache = work.outgoing_tips(&root, &updates, true)?;
             assert_eq!(
-                work.sequence - before,
+                work.sequence.load(Ordering::Relaxed) - before,
                 5,
                 "three peels, one diff, and one tree blob scan for sync"
             );
@@ -4101,5 +4248,87 @@ index 3333333..4444444 100644
                 "expected rejection for:\n{invalid}"
             );
         }
+    }
+
+    #[test]
+    fn push_sanity_cargo_check_scope_uses_ci_clippy_only_for_ci_only_edits() -> Result<()> {
+        let root = crate::command::test_workspace_root()
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        let workspace = crate::impact::workspace::read(&root)?;
+
+        let ci_paths = vec!["tools/ci/src/push_sanity.rs".into()];
+        let ci_plan = select_checks(&ci_paths);
+        let ci_affected = BTreeSet::from(["bonsai-ci".to_owned()]);
+        let ci_scoped = cargo_check_scope(false, &ci_affected, &ci_plan, &ci_paths, &workspace);
+        assert!(!ci_scoped.workspace_clippy);
+        assert!(!ci_scoped.workspace_check);
+        assert!(ci_scoped.ci_clippy_only);
+        assert!(!ci_scoped.asr_clippy);
+        assert!(ci_scoped.linux_ci_clippy);
+        assert!(ci_scoped.ci_tests);
+
+        let mixed_paths = vec![
+            "tools/ci/src/push_sanity.rs".into(),
+            "src/broker/src/lib.rs".into(),
+        ];
+        let mixed_plan = select_checks(&mixed_paths);
+        let mixed_affected = BTreeSet::from(["bonsai-ci".to_owned(), "bonsai-broker".to_owned()]);
+        let mixed_scoped = cargo_check_scope(
+            false,
+            &mixed_affected,
+            &mixed_plan,
+            &mixed_paths,
+            &workspace,
+        );
+        assert!(mixed_scoped.workspace_clippy);
+        assert!(!mixed_scoped.ci_clippy_only);
+        assert!(mixed_scoped.ci_tests);
+        Ok(())
+    }
+
+    #[test]
+    fn push_sanity_format_packages_scopes_rs_edits_and_falls_back_for_config() -> Result<()> {
+        let root = crate::command::test_workspace_root()
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+
+        assert_eq!(
+            format_packages(&root, &["src/broker/src/launcher.rs".into()]),
+            Some(vec!["bonsai-broker".into()])
+        );
+        assert_eq!(
+            format_packages(
+                &root,
+                &[
+                    "tools/ci/src/push_sanity.rs".into(),
+                    "src/broker/src/lib.rs".into(),
+                    "src/broker/src/launcher.rs".into(),
+                ]
+            ),
+            Some(vec!["bonsai-broker".into(), "bonsai-ci".into()])
+        );
+        assert_eq!(
+            format_packages(&root, &["src/broker/src/does_not_exist_deleted.rs".into()]),
+            Some(Vec::new())
+        );
+
+        for fallback in [
+            vec![],
+            vec!["rustfmt.toml".into()],
+            vec!["src/audio/.rustfmt.toml".into()],
+            vec!["Cargo.toml".into()],
+            vec!["src/broker/Cargo.toml".into()],
+            vec!["rust-toolchain.toml".into()],
+            vec![".cargo/config.toml".into()],
+            vec!["tools/native-reference/reference_numerics.rs".into()],
+        ] {
+            assert_eq!(
+                format_packages(&root, &fallback),
+                None,
+                "expected full format fallback for {fallback:?}"
+            );
+        }
+        Ok(())
     }
 }
