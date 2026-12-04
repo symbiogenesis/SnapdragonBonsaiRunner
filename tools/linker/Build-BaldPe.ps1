@@ -74,13 +74,36 @@ $git = Resolve-BaldBuildPath $GitPath file
 $toolchain = Resolve-BaldBuildPath $ToolchainRoot directory
 $cargoBin = Resolve-BaldBuildPath (Join-Path $toolchain 'bin/cargo.exe') file
 $rustc = Resolve-BaldBuildPath (Join-Path $toolchain 'bin/rustc.exe') file
+$rustcDriver = Resolve-BaldBuildPath (Join-Path $toolchain 'bin/rustc_driver-871bbe00b4ea3ef9.dll') file
 $linker = Resolve-BaldBuildPath (Join-Path $toolchain "lib/rustlib/$target/bin/rust-lld.exe") file
+$rustToolHashes = [ordered]@{
+    rustc = Get-BaldBuildHash $rustc
+    rustcDriver = Get-BaldBuildHash $rustcDriver
+    cargo = Get-BaldBuildHash $cargoBin
+    rustLld = Get-BaldBuildHash $linker
+}
+$expectedRustToolHashes = @{
+    rustc = '56d3fac1fdfc982e64b910f3031cc86c53ed7a2a8f6b6c6c1dc0674a665571c2'
+    rustcDriver = '079624b14e6b2ca881c299ba50c87530bde7d10270ac988f0d25001098de6b9f'
+    cargo = '39c6765d046481ce3246d2c1d97faedf01289ccc39df554485217c87289df746'
+    rustLld = '0145d1bce419152b4cdb182ad6062c6916de60923fc486433eb9c843659ed92f'
+}
+foreach ($name in $expectedRustToolHashes.Keys) {
+    if ($rustToolHashes[$name] -cne $expectedRustToolHashes[$name]) {
+        throw "Unexpected $name SHA-256 for the Rust 1.100.0 ARM64 builder."
+    }
+}
 $sdk = Resolve-BaldBuildPath $WindowsSdkRoot directory
 $libraryPaths = @(
     Resolve-BaldBuildPath $MsvcLibDirectory directory
     Resolve-BaldBuildPath (Join-Path $sdk "Lib/$WindowsSdkVersion/ucrt/arm64") directory
     Resolve-BaldBuildPath (Join-Path $sdk "Lib/$WindowsSdkVersion/um/arm64") directory
 )
+$staticLibraries = [ordered]@{
+    'libcmt.lib' = Get-BaldBuildHash (Join-Path $libraryPaths[0] 'libcmt.lib')
+    'libvcruntime.lib' = Get-BaldBuildHash (Join-Path $libraryPaths[0] 'libvcruntime.lib')
+    'libucrt.lib' = Get-BaldBuildHash (Join-Path $libraryPaths[1] 'libucrt.lib')
+}
 $cache = Resolve-BaldBuildPath $DependencyCache directory
 $cachedArchives = Resolve-BaldBuildPath (Join-Path $cache "registry/cache/$registry") directory
 $cachedIndex = Resolve-BaldBuildPath (Join-Path $cache "registry/index/$registry") directory
@@ -142,6 +165,8 @@ if ($verifiedArchives.Count -eq 0) {
 $compilerFlags = @(
     '-C', "linker=$linker",
     '-C', 'linker-flavor=lld-link',
+    # Keep the build helper independent of an app-local Visual C++ runtime DLL.
+    '-C', 'target-feature=+crt-static',
     '-C', 'link-arg=/Brepro',
     # Suppress the candidate's CodeView/PDB record, which varied across builds.
     '-C', 'link-arg=/DEBUG:NONE',
@@ -251,12 +276,14 @@ try {
         crateArchives = $verifiedArchives
         target = $target
         rustc = $rustIdentity
-        rustcSha256 = Get-BaldBuildHash $rustc
+        rustcSha256 = $rustToolHashes.rustc
+        rustcDriverSha256 = $rustToolHashes.rustcDriver
         cargo = $cargoIdentity
-        cargoSha256 = Get-BaldBuildHash $cargoBin
-        rustLldSha256 = Get-BaldBuildHash $linker
+        cargoSha256 = $rustToolHashes.cargo
+        rustLldSha256 = $rustToolHashes.rustLld
         windowsSdkVersion = $WindowsSdkVersion
         libraryPaths = $libraryPaths
+        staticCrtLibraries = $staticLibraries
         cargoArguments = $cargoArguments
         compilerFlags = $compilerFlags
         candidatePath = $candidate

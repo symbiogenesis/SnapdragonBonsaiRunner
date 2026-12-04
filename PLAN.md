@@ -2248,14 +2248,15 @@ before adoption.
   applicable redistribution notices for the pinned dependency closure.
   The corrected [offline build recipe](tools/linker/Build-BaldPe.ps1)
   [reproduced byte for byte](docs/evidence/bald-source-build.md#corrected-recipe)
-  on X2. Resolve the candidate's CRT loading policy and reproduce any changed
-  recipe before distribution.
-  Verify native loading, static CRT,
-  PDBs and packaging against `rust-lld`. Compare final-link and end-to-end
-  rebuild time on X1 and X2 under [source, power and budget controls](docs/validation.md).
-  Check in and use the Runner-built executable only after those checks show
-  a build-time benefit. Verify its digest before use and bind it to build
-  and cache identity.
+  on X2 with the dynamic CRT recipe. Reproduce the static CRT recipe and
+  verify the candidate's imports before distribution. Finish native loading,
+  static CRT, PDB and packaging checks against `rust-lld`, then compare
+  final-link and end-to-end rebuild time on X2 under
+  [source, power and budget controls](docs/validation.md). Use Bald by default
+  on both native ARM64 families only after those checks establish a build-time
+  benefit on X2. X1 measurements remain pending access to hardware. Verify the
+  chosen executable's digest before use and bind it to build and cache
+  identity. Resolve redistribution rights before checking in the binary.
 - [ ] Re-evaluate [Wild linker](https://github.com/wild-linker/wild) only after
   an upstream release provides full Windows support, including native
   `aarch64-pc-windows-msvc` linking. Verify MSVC/PE-COFF, static CRT and debug-symbol

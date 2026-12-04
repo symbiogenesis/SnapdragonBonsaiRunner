@@ -47,8 +47,9 @@ Snapdragon X2 Elite Extreme X2E94100 (Windows build 28000) exited 0 and
 produced byte-identical ARM64 executables. Both were 17,735,680 bytes,
 with SHA-256 `8bd0d2d91c95c90aa8aacd04bcdcd5127d71b2228d577871794d25b06f80b6fe`.
 Native DUMPBIN found a reproducibility debug entry, no CodeView entry, and
-imports of `VCRUNTIME140.dll` and the Windows UCRT API sets. Resolve the
-candidate's CRT loading policy before distributing it.
+imports of `VCRUNTIME140.dll` and the Windows UCRT API sets. The next recipe
+sets `target-feature=+crt-static`. Its reproducibility and import closure
+remain to be checked before distributing it.
 
 The corrected recipe SHA-256 was
 `5e5e7fdc6c110094a5630a19eea9e45b16434022c3130a6f7974d52590709bae`.
@@ -62,6 +63,20 @@ They used the same MSVC and SDK versions with explicit library search paths.
 | Rust 1.100.0 compiler | `56d3fac1fdfc982e64b910f3031cc86c53ed7a2a8f6b6c6c1dc0674a665571c2` |
 | Cargo 1.100.0 | `39c6765d046481ce3246d2c1d97faedf01289ccc39df554485217c87289df746` |
 | Bundled LLVM 23.1.5 `rust-lld` | `0145d1bce419152b4cdb182ad6062c6916de60923fc486433eb9c843659ed92f` |
+
+For the static recipe, the tool hashes are checked before running the compiler
+or Cargo, including `rustc_driver-871bbe00b4ea3ef9.dll`
+(`079624b14e6b2ca881c299ba50c87530bde7d10270ac988f0d25001098de6b9f`).
+The official Rust 1.100.0 channel manifest matched its published SHA-256
+`3051e859570f64a8c5acb9d09e87425db52c7d97287c67e8f6d57d7d34ef9258`.
+Its Windows ARM64 XZ archive digests are
+`6aed8eb1e9dc4fb1bd6e294a6ccb9d9fb74ca0e73fb9b9f2d8fc4f497be7abd5`
+for Cargo,
+`c002385afb94f49cbf0be6fc0da0cc563b509c675ef79cb429601beba418a5dd` for
+rustc, and
+`685fe68603036a9726d42ddc287ea8d15a42b50e538018efdd1b4a39dd427fd6`
+for Rust std. The manifest check does not independently verify the installed
+standard-library files. [Rust 1.100.0 manifest](https://static.rust-lang.org/dist/channel-rust-1.100.0.toml)
 
 The fixed corrected-recipe workload included two offline release builds in
 separate trees and Cargo homes, exact byte comparison, power observations and
@@ -80,3 +95,20 @@ for compatibility checks.
 Battery Saver was off at each observation. The power transition does not
 affect the byte comparison. No build-time comparison or sustained power
 condition was established.
+
+## Native fixture intake
+
+The selected image was held open and its SHA-256 matched before compiling a
+model-free ARM64 Rust fixture. The planned paired check used a single
+resource and Rust object build, followed by `rust-lld` and Bald links,
+static CRT and CodeView inspection, and native resource lookup and panic
+unwind checks. The predeclared estimate was 45 seconds and the allowance
+90 seconds for intake, both arms and cleanup.
+
+The SDK resource compiler exited 0. The Rust compiler exited 1 with
+`E0433` because the standalone invocation omitted the edition required
+by the fixture's `core` import. Both Jobs were empty. Neither linker arm
+started, so there were no per-arm power observations or linker results.
+The driver removed its work directory and closed the workload after 0.72
+seconds. AC was connected, Battery Saver was off, and the charge was 27%
+at both aggregate observations. The trial was closed without retry.
