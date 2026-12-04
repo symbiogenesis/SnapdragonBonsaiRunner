@@ -9,7 +9,9 @@
 
 use crate::Result;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(any(windows, test))]
+use serde_json::json;
 use std::path::PathBuf;
 
 #[cfg(windows)]

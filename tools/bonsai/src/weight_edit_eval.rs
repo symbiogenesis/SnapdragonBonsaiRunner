@@ -1933,12 +1933,9 @@ fn run_swift_process(
     if remaining_budget.is_zero() {
         return Err("Aggregate weight-edit evaluation budget exhausted before arm launch.".into());
     }
-    let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SwiftForward")?;
-    let stdout_path = scratch.join("stdout.txt");
-    let stderr_path = scratch.join("stderr.txt");
-    let stdout_file = File::create(&stdout_path)
+    let stdout_file = File::create(invocation.stdout_path)
         .map_err(|err| format!("Failed to create arm stdout file: {err}"))?;
-    let stderr_file = File::create(&stderr_path)
+    let stderr_file = File::create(invocation.stderr_path)
         .map_err(|err| format!("Failed to create arm stderr file: {err}"))?;
 
     let started = Instant::now();
@@ -1982,7 +1979,7 @@ fn run_swift_process(
             invocation.arm.as_str()
         ));
     }
-    let stdout = read_bounded_utf8(&stdout_path, MAX_STDOUT_BYTES, "arm stdout")?;
+    let stdout = read_bounded_utf8(invocation.stdout_path, MAX_STDOUT_BYTES, "arm stdout")?;
     parse_forward_stdout(&stdout, invocation.expected_tokens, wall_ms)
 }
 
