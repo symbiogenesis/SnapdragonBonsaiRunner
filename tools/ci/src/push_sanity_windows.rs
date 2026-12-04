@@ -2535,6 +2535,13 @@ pub(super) fn power_snapshot() -> String {
     format!("AC={ac}; charge={charge}; Energy Saver={saver}")
 }
 
+fn main_related_updates(updates: &[RefUpdate]) -> impl Iterator<Item = (&str, &str)> {
+    updates
+        .iter()
+        .filter(|update| update.remote_ref != "refs/heads/main")
+        .map(|update| (update.remote_ref.as_str(), update.local_oid.as_str()))
+}
+
 pub(super) fn check(
     root: &Path,
     policy: &Path,
@@ -2581,9 +2588,7 @@ pub(super) fn check(
                 Path::new(common.trim_end()),
                 &main.remote_oid,
                 &main.local_oid,
-                updates
-                    .iter()
-                    .map(|update| (update.remote_ref.as_str(), update.local_oid.as_str())),
+                main_related_updates(updates),
             )?;
         }
         let commits = work.outgoing_tips(root, updates, cache_target.is_some())?;
@@ -2635,6 +2640,44 @@ pub(super) fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_related_updates_excludes_main_and_preserves_other_refs() {
+        let candidate = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let base = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let other = "cccccccccccccccccccccccccccccccccccccccc";
+        let main_only = [RefUpdate {
+            local_oid: candidate.into(),
+            remote_ref: "refs/heads/main".into(),
+            remote_oid: base.into(),
+        }];
+        assert_eq!(main_related_updates(&main_only).count(), 0);
+
+        let mixed = [
+            RefUpdate {
+                local_oid: candidate.into(),
+                remote_ref: "refs/heads/main".into(),
+                remote_oid: base.into(),
+            },
+            RefUpdate {
+                local_oid: candidate.into(),
+                remote_ref: "refs/tags/v0.3.35".into(),
+                remote_oid: "0000000000000000000000000000000000000000".into(),
+            },
+            RefUpdate {
+                local_oid: other.into(),
+                remote_ref: "refs/heads/other".into(),
+                remote_oid: base.into(),
+            },
+        ];
+        assert_eq!(
+            main_related_updates(&mixed).collect::<Vec<_>>(),
+            vec![
+                ("refs/tags/v0.3.35", candidate),
+                ("refs/heads/other", other)
+            ]
+        );
+    }
 
     #[test]
     fn push_sanity_refreshes_stale_boundary_only_in_clean_current_checkout() -> Result<()> {
