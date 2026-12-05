@@ -5,6 +5,7 @@ work and links to the acceptance contracts.
 
 ## 2026-12-05
 
+- Standardized Runner and Prism's owned Windows ARM64 host, target, test and external build links on bundled Rust LLD, including the independent C ABI and speech fixture paths; hosted qualification remains pending.
 - Prism shortened ARM64 PQ2 dot dependencies, fused four KV rotation stages, reused decayed GDN state, reduced sibling dispatch and join work, and reused speculative logits ownership in the local runtime source.
 - Prism reuses warm parallel prefill outputs, keeps the last two packed-KV Hadamard stages in NEON registers, and reduces paired GDN decode rows together.
 - Runner sizes the canonical chat buffer from message content and broker defaults. Prism reuses caller score buffers in packed prefill and prunes empty ARM64 sampler blocks before building lane masks.
