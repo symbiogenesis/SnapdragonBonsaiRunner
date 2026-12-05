@@ -6,7 +6,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::Result;
@@ -181,6 +181,29 @@ mod symbol_imports;
 pub(crate) mod symbol_exports;
 
 mod linker_outputs;
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct LinkerArtifact {
+    pub(crate) path: PathBuf,
+    pub(crate) bytes: u64,
+    pub(crate) sha256: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct LinkerOutput {
+    pub(crate) image: LinkerArtifact,
+    pub(crate) pdb: Option<LinkerArtifact>,
+}
+
+/// Bind the published Cargo release executable and its actual CodeView companion.
+pub(crate) fn bind_cargo_linker_output(
+    image: LinkerArtifact,
+    checkpoint: impl FnMut() -> Result<()>,
+) -> Result<LinkerOutput> {
+    linker_outputs::bind_cargo(image, checkpoint)
+}
 
 fn api_text(data: &[u8], offset: usize, length: usize) -> Result<String> {
     if !length.is_multiple_of(2) {
@@ -513,7 +536,7 @@ fn self_check() -> Result<Value> {
 pub fn run(request: Value) -> Result<Value> {
     match request.get("operation").and_then(Value::as_str) {
         Some("self-check") => self_check(),
-        Some("compare-linker-outputs") => linker_outputs::run(request),
+        Some("compare-linker-outputs" | "bind-cargo-linker-output") => linker_outputs::run(request),
         _ => audit(serde_json::from_value(request).map_err(|error| error.to_string())?),
     }
 }

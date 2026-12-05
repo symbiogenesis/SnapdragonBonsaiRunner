@@ -4,7 +4,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{Read as _, Seek as _},
-    path::PathBuf,
     time::Instant,
 };
 
@@ -19,7 +18,10 @@ use object::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Budget, Image, ImportSymbol, mapped, visit_import_symbols};
+use super::{
+    Budget, Image, ImportSymbol, LinkerArtifact, LinkerOutput, bind_cargo_linker_output, mapped,
+    visit_import_symbols,
+};
 use crate::{
     Result,
     pe_format::{PeLayout, PePolicy, extent, u32_at, u64_at, usize_at},
@@ -34,32 +36,27 @@ const MAX_RESOURCE_ENTRIES: usize = 4096;
 const MAX_RESOURCE_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Artifact {
-    path: PathBuf,
-    bytes: u64,
-    sha256: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Output {
-    image: Artifact,
-    pdb: Option<Artifact>,
-}
-
-#[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 enum Request {
-    CompareLinkerOutputs { baseline: Output, candidate: Output },
+    BindCargoLinkerOutput {
+        image: LinkerArtifact,
+    },
+    CompareLinkerOutputs {
+        baseline: LinkerOutput,
+        candidate: LinkerOutput,
+    },
 }
 
-fn open(artifact: &Artifact, limit: u64, budget: &Budget) -> Result<(VerifiedFile, File)> {
+fn open(
+    artifact: &LinkerArtifact,
+    limit: u64,
+    mut checkpoint: impl FnMut() -> Result<()>,
+) -> Result<(VerifiedFile, File)> {
     if artifact.bytes == 0 || artifact.bytes > limit {
         return Err("Linker comparison input exceeds its size bound or is empty.".into());
     }
     let guard = VerifiedFile::verify_with(&artifact.path, artifact.bytes, &artifact.sha256, || {
-        budget.checkpoint().map_err(|_| ArtifactError::Cancelled)
+        checkpoint().map_err(|_| ArtifactError::Cancelled)
     })
     .map_err(|error| error.to_string())?;
     let mut file = guard
@@ -276,21 +273,44 @@ struct Observation {
     pdb: Option<([u8; 16], u32)>,
 }
 
-fn observe(output: &Output, budget: &Budget) -> Result<Observation> {
-    let (_guard, file) = open(&output.image, MAX_IMAGE_BYTES, budget)?;
+fn read_image(
+    artifact: &LinkerArtifact,
+    mut checkpoint: impl FnMut() -> Result<()>,
+) -> Result<(VerifiedFile, Image)> {
+    let (guard, file) = open(artifact, MAX_IMAGE_BYTES, &mut checkpoint)?;
     let mut bytes = Vec::new();
-    file.take(output.image.bytes + 1)
+    file.take(artifact.bytes + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
-    budget.checkpoint()?;
-    if u64::try_from(bytes.len()).map_err(|error| error.to_string())? != output.image.bytes {
+    checkpoint()?;
+    if u64::try_from(bytes.len()).map_err(|error| error.to_string())? != artifact.bytes {
         return Err("Linker output extent changed during verification.".into());
     }
     let layout = PeLayout::parse(&mut bytes.as_slice(), &PePolicy::PORTABLE)?;
-    let image = Image {
-        data: bytes,
-        layout,
-    };
+    Ok((
+        guard,
+        Image {
+            data: bytes,
+            layout,
+        },
+    ))
+}
+
+pub(super) fn bind_cargo(
+    image: LinkerArtifact,
+    mut checkpoint: impl FnMut() -> Result<()>,
+) -> Result<LinkerOutput> {
+    let (_guard, executable) = read_image(&image, &mut checkpoint)?;
+    let pe = PeFile64::parse(executable.data.as_slice()).map_err(|error| error.to_string())?;
+    if pe.nt_headers().file_header.characteristics.get(LE).0 & pe::IMAGE_FILE_DLL.0 != 0 {
+        return Err("Expected a Cargo release executable.".into());
+    }
+    let pdb = pdb::bind_cargo(&image.path, &pe, &mut checkpoint)?;
+    Ok(LinkerOutput { image, pdb })
+}
+
+fn observe(output: &LinkerOutput, budget: &Budget) -> Result<Observation> {
+    let (_guard, image) = read_image(&output.image, || budget.checkpoint())?;
     let pe = PeFile64::parse(image.data.as_slice()).map_err(|error| error.to_string())?;
     let header = pe.nt_headers();
     let dll_flags = header.optional_header.dll_characteristics.get(LE).0;
@@ -315,7 +335,7 @@ fn observe(output: &Output, budget: &Budget) -> Result<Observation> {
     })
 }
 
-fn report(output: &Output, observation: &Observation) -> Value {
+fn report(output: &LinkerOutput, observation: &Observation) -> Value {
     json!({
         "imageSha256": output.image.sha256,
         "pdbSha256": output.pdb.as_ref().map(|file| &file.sha256),
@@ -330,15 +350,24 @@ fn report(output: &Output, observation: &Observation) -> Value {
 }
 
 pub(super) fn run(request: Value) -> Result<Value> {
-    let Request::CompareLinkerOutputs {
-        baseline,
-        candidate,
-    } = serde_json::from_value(request).map_err(|error| error.to_string())?;
     let budget = Budget(Instant::now());
+    match serde_json::from_value(request).map_err(|error| error.to_string())? {
+        Request::BindCargoLinkerOutput { image } => {
+            serde_json::to_value(bind_cargo_linker_output(image, || budget.checkpoint())?)
+                .map_err(|error| error.to_string())
+        }
+        Request::CompareLinkerOutputs {
+            baseline,
+            candidate,
+        } => compare(&baseline, &candidate, &budget),
+    }
+}
+
+fn compare(baseline: &LinkerOutput, candidate: &LinkerOutput, budget: &Budget) -> Result<Value> {
     let reference =
-        observe(&baseline, &budget).map_err(|error| format!("Baseline linker output: {error}"))?;
-    let trial = observe(&candidate, &budget)
-        .map_err(|error| format!("Candidate linker output: {error}"))?;
+        observe(baseline, budget).map_err(|error| format!("Baseline linker output: {error}"))?;
+    let trial =
+        observe(candidate, budget).map_err(|error| format!("Candidate linker output: {error}"))?;
     let subsystem = reference.subsystem == trial.subsystem;
     let hardening =
         reference.dll_flags == trial.dll_flags && reference.load_config == trial.load_config;
@@ -349,8 +378,8 @@ pub(super) fn run(request: Value) -> Result<Value> {
         "schemaVersion": 1,
         "kind": "runner-arm64-linker-output-comparison",
         "passed": subsystem && hardening && imports && resources && debug_symbols,
-        "baseline": report(&baseline, &reference),
-        "candidate": report(&candidate, &trial),
+        "baseline": report(baseline, &reference),
+        "candidate": report(candidate, &trial),
         "subsystemMatched": subsystem,
         "hardeningMatched": hardening,
         "importsMatched": imports,
