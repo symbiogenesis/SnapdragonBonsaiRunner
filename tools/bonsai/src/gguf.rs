@@ -14,6 +14,7 @@ use serde_json::Value;
 
 mod checks;
 mod control_inventory;
+mod mtp;
 mod split;
 
 const REFERENCE: &str = include_str!("../../../config/runtime.lock.json");
@@ -27,6 +28,7 @@ enum Request {
     Inspect(Inspect),
     InspectIndex(split::SingleRequest),
     InspectSplit(split::Request),
+    InspectBonsai25Mtp(mtp::Request),
     ExportPtq1(Export),
     ControlInventory(control_inventory::Request),
     Check(checks::Request),
@@ -321,6 +323,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
         }
         Request::InspectIndex(request) => split::run_single(request),
         Request::InspectSplit(request) => split::run(request),
+        Request::InspectBonsai25Mtp(request) => mtp::run(request),
         Request::ExportPtq1(request) => {
             let arguments = export_arguments(&request)?;
             let mut result = execute(

@@ -1272,8 +1272,9 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   source-bound native support for the single `nextn_predict_layers` draft block
   and validate the [reserved artifact](config/bonsai-2-5-27b.lock.json) against
   standard PQ2. The publisher's pinned response headers match the locked PQ2
-  MTP size and digest. Use the digest-pinned `gguf inspect-index` path to
-  verify the actual bytes and bind `blk.64` tensor layouts and shared weights
+  MTP size and digest. Run the `gguf inspect-bonsai25-mtp` source-bound pair
+  check to verify the actual bytes through the digest-pinned index reader and
+  bind `blk.64` tensor layouts and the shared embedding and vocabulary head
   before admitting the draft. In native Prism, feed committed pre-head hidden
   rows and next-token embeddings into the draft's separate causal state.
   Charge extra weights, staging, KV/recurrent/sampler checkpoints and rejected

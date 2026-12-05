@@ -120,14 +120,14 @@ fn validate(shards: &mut [ShardPin], dialect: &str, timeout_seconds: u64) -> cra
     Ok(total_bytes)
 }
 
-fn checkpoint(deadline: Instant) -> crate::Result<()> {
+pub(super) fn checkpoint(deadline: Instant) -> crate::Result<()> {
     if Instant::now() >= deadline {
         return Err("GGUF index inspection exceeded its aggregate deadline.".into());
     }
     crate::startup_cancel::checkpoint()
 }
 
-fn index_policy(
+pub(super) fn index_policy(
     dialect: &str,
     metadata_only_shard: bool,
     max_tensors: u64,
@@ -150,6 +150,28 @@ fn index_policy(
 
 fn metadata<'a>(index: &'a ParsedIndex, key: &str) -> Option<&'a MetadataValue> {
     index.metadata.get(key)?.as_metadata()
+}
+
+pub(super) fn read_verified_index(
+    path: &Path,
+    bytes: u64,
+    sha256: &str,
+    policy: &IndexPolicy<'_>,
+    deadline: Instant,
+) -> crate::Result<(VerifiedFile, ParsedIndex)> {
+    let verified = VerifiedFile::verify_with(path, bytes, sha256, || {
+        checkpoint(deadline).map_err(|_| ArtifactError::Cancelled)
+    });
+    checkpoint(deadline)?;
+    let verified = verified.map_err(|error| error.to_string())?;
+    let mut file = verified
+        .file()
+        .ok_or("Missing verified GGUF file handle.")?;
+    let index = read_index_cancellable(&mut file, bytes, policy, &mut || {
+        checkpoint(deadline).is_err()
+    });
+    checkpoint(deadline)?;
+    Ok((verified, index.map_err(|error| error.to_string())?))
 }
 
 fn metadata_field(name: &str, entry: IndexValue) -> crate::Result<MetadataField> {
@@ -340,35 +362,24 @@ fn inspect(
     };
     let mut guards = Vec::with_capacity(shard_count);
     for (position, pin) in shards.into_iter().enumerate() {
-        let verified = VerifiedFile::verify_with(
-            &pin.model_path,
-            pin.expected_bytes,
-            &pin.expected_sha256,
-            || checkpoint(deadline).map_err(|_| ArtifactError::Cancelled),
-        );
-        checkpoint(deadline)?;
-        let verified = verified.map_err(|error| format!("GGUF shard {position}: {error}"))?;
-        let mut file = verified
-            .file()
-            .ok_or("Missing verified GGUF file handle.")?;
         let max_tensors = if position == 0 {
             MAX_TENSORS
         } else {
             u64::try_from(inventory.tensor_count - inventory.tensors.len())
                 .map_err(|error| error.to_string())?
         };
-        let result = read_index_cancellable(
-            &mut file,
+        let (verified, index) = read_verified_index(
+            &pin.model_path,
             pin.expected_bytes,
+            &pin.expected_sha256,
             &index_policy(
                 &inventory.dialect,
                 position == 0 && shard_count > 1,
                 max_tensors,
             ),
-            &mut || checkpoint(deadline).is_err(),
-        );
-        checkpoint(deadline)?;
-        let index = result.map_err(|error| format!("GGUF shard {position}: {error}"))?;
+            deadline,
+        )
+        .map_err(|error| format!("GGUF shard {position}: {error}"))?;
         inventory.append(index, pin, shard_count, deadline)?;
         guards.push(verified);
     }

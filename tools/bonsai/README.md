@@ -1174,6 +1174,22 @@ Both operations open verified files read-only and use the built-in index parser.
 The report covers file structure and leaves loading and consolidation to the
 owning runtime.
 
+#### Bonsai 2.5 MTP intake
+
+`gguf` operation `inspect-bonsai25-mtp` accepts absolute `baseModelPath`
+and `mtpModelPath` for the standard Bonsai 2.5 PQ2 GGUF and its reserved
+PQ2 MTP GGUF. The compiled model lock supplies both byte lengths and digests.
+The check uses the same verified index reader as `inspect-index`. It compares
+tokenizer and shared graph metadata, the shared Hadamard bindings and signs,
+all 851 trunk tensor layouts, and the bytes of the shared embedding and
+vocabulary-head tensors. Its report binds the 15 `blk.64` layouts and shared
+tensor offsets to the two artifact identities. One `timeoutSeconds` allowance
+(1 to 3,600, default 300) covers the entire pair, including the payload
+comparison. Serving requires the subsequent B25-2 runtime and qualification
+gates.
+
+#### Independent GGUF fixtures
+
 `gguf` operation `check` runs independent GGUF/PQ2/PTQ1 fixtures. It requires `ggufToolPath` matching the exact
 compiled release digest and a new `evidenceDirectory`. `case` defaults to `all`;
 individual cases are `parser`, `strings`, `arrays`, `descriptors`, `artifact`,

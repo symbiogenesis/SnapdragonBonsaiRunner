@@ -1,0 +1,175 @@
+use std::io::Cursor;
+
+use bonsai_gguf::IndexValue;
+
+use super::*;
+
+fn tensor_with_shape(dimensions: &[u64], type_id: u32) -> IndexedTensor {
+    IndexedTensor {
+        dimensions: dimensions.to_vec(),
+        type_id,
+        relative_offset: 0,
+        offset: 32,
+        bytes: 32,
+        elements: dimensions.iter().product(),
+    }
+}
+
+fn model_index() -> ParsedIndex {
+    let metadata = [
+        (
+            "general.architecture",
+            MetadataValue::String("qwen35".into()),
+        ),
+        (FILE_TYPE, MetadataValue::U32(141)),
+        (BLOCKS, MetadataValue::U32(64)),
+        ("qwen35.embedding_length", MetadataValue::U32(5120)),
+        ("qwen35.feed_forward_length", MetadataValue::U32(17408)),
+        ("qwen35.attention.head_count", MetadataValue::U32(24)),
+        ("qwen35.attention.head_count_kv", MetadataValue::U32(4)),
+        ("qwen35.attention.key_length", MetadataValue::U32(256)),
+        ("qwen35.attention.value_length", MetadataValue::U32(256)),
+        (
+            "tokenizer.ggml.tokens",
+            MetadataValue::Array(MetadataArray::String(vec!["abc".into()])),
+        ),
+    ];
+    ParsedIndex {
+        version: 3,
+        alignment: 32,
+        data_offset: 32,
+        remaining_budget: 0,
+        metadata: metadata
+            .into_iter()
+            .map(|(name, value)| (name.into(), IndexValue::Metadata(value)))
+            .collect(),
+        tensors: BTreeMap::from([(TOKEN_EMBEDDING.into(), tensor_with_shape(&[5120, 1], 142))]),
+    }
+}
+
+fn with_mtp(base: &ParsedIndex) -> ParsedIndex {
+    let mut draft = base.clone();
+    draft
+        .metadata
+        .insert(BLOCKS.into(), IndexValue::Metadata(MetadataValue::U32(65)));
+    draft
+        .metadata
+        .insert(NEXTN.into(), IndexValue::Metadata(MetadataValue::U32(1)));
+    for (name, shape) in [
+        ("attn_k.weight", &[5120, 1024][..]),
+        ("attn_k_norm.weight", &[256]),
+        ("attn_norm.weight", &[5120]),
+        ("attn_output.weight", &[6144, 5120]),
+        ("attn_q.weight", &[5120, 12288]),
+        ("attn_q_norm.weight", &[256]),
+        ("attn_v.weight", &[5120, 1024]),
+        ("ffn_down.weight", &[17408, 5120]),
+        ("ffn_gate.weight", &[5120, 17408]),
+        ("ffn_up.weight", &[5120, 17408]),
+        ("nextn.eh_proj.weight", &[10240, 5120]),
+        ("nextn.enorm.weight", &[5120]),
+        ("nextn.hnorm.weight", &[5120]),
+        ("nextn.shared_head_norm.weight", &[5120]),
+        ("post_attention_norm.weight", &[5120]),
+    ] {
+        draft
+            .tensors
+            .insert(format!("blk.64.{name}"), tensor_with_shape(shape, 0));
+    }
+    draft
+}
+
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(5)
+}
+
+#[test]
+fn inspect_bonsai25_mtp_checks_exact_head_layouts_and_missing_bindings() -> crate::Result<()> {
+    let base = model_index();
+    let mut draft = with_mtp(&base);
+    check_header(&base, 141, 1, 0)?;
+    check_header(&draft, 141, 16, 1)?;
+    compare_metadata(&base, &draft, deadline())?;
+    compare_trunk(&base, &draft, deadline())?;
+    assert_eq!(draft_layout(&draft)?.len(), 15);
+    draft.tensors.insert(
+        "blk.64.attn_q_norm.weight".into(),
+        tensor_with_shape(&[256], 142),
+    );
+    assert!(draft_layout(&draft).is_err());
+    draft.tensors.remove("blk.64.nextn.eh_proj.weight");
+    assert!(draft_layout(&draft).is_err());
+    draft
+        .tensors
+        .insert(TOKEN_EMBEDDING.into(), tensor_with_shape(&[1, 5120], 142));
+    assert!(compare_trunk(&base, &draft, deadline()).is_err());
+    Ok(())
+}
+
+#[test]
+fn inspect_bonsai25_mtp_rejects_changed_tokenizers_and_signs() -> crate::Result<()> {
+    let mut base = model_index();
+    let mut draft = with_mtp(&base);
+    draft.metadata.insert(
+        "tokenizer.ggml.tokens".into(),
+        IndexValue::Metadata(MetadataValue::Array(MetadataArray::String(vec![
+            "xyz".into(),
+        ]))),
+    );
+    assert!(compare_metadata(&base, &draft, deadline()).is_err());
+    for (index, signs) in [(&mut base, vec![1, 1]), (&mut draft, vec![1, -1])] {
+        index.metadata.insert(
+            SIGN_WIDTHS.into(),
+            IndexValue::Metadata(MetadataValue::Array(MetadataArray::U32(vec![2]))),
+        );
+        index.metadata.insert(
+            SIGN_VALUES.into(),
+            IndexValue::Metadata(MetadataValue::Array(MetadataArray::I32(signs))),
+        );
+    }
+    assert!(compare_transforms(&base, &draft).is_err());
+    Ok(())
+}
+
+#[test]
+fn inspect_bonsai25_mtp_checks_shared_bytes_and_expiry() -> crate::Result<()> {
+    let bytes = vec![42; 64 * 1024 + 1];
+    compare_payloads(
+        &mut Cursor::new(&bytes),
+        &mut Cursor::new(&bytes),
+        u64::try_from(bytes.len()).map_err(|error| error.to_string())?,
+        deadline(),
+    )?;
+    for draft in [&b""[..], &b"!"[..]] {
+        assert!(
+            compare_payloads(
+                &mut Cursor::new(b"*"),
+                &mut Cursor::new(draft),
+                1,
+                deadline()
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        compare_payloads(
+            &mut Cursor::new(b"*"),
+            &mut Cursor::new(b"*"),
+            1,
+            Instant::now()
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn inspect_bonsai25_mtp_rejects_caller_digest_override() {
+    let report = super::super::run(json!({
+        "operation": "inspect-bonsai25-mtp",
+        "baseModelPath": "invalid.ignored",
+        "mtpModelPath": "invalid.ignored",
+        "expectedSha256": "0".repeat(64)
+    }));
+    assert!(report.is_err_and(|error| error.contains("unknown field")));
+}
