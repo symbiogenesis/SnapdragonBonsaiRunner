@@ -1911,28 +1911,31 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   queue wait, submissions and transfer time. Compare range-scoped dependencies
   for overlapping reads/writes, including scratch and split-K, with the current
   synchronized graph. Preserve visibility and terminal buffer ownership under
-  cancellation, loss and scratch reuse. Evaluate early queue submission while
-  recording later work. Extend cached decode replay to eligible GQA-3 shapes
-  where recording dominates. Prism `3f6202f` scopes cached command barriers to
-  one backing buffer where shader bindings and byte ranges prove the dependency.
-  Validate physical parity and dispatch cost. See
+  cancellation, loss and scratch reuse. Qualify the shared GQA-3 cached decode
+  path and the early cold-cache submissions in Prism `9aa8f89`. Compare host
+  recording, submission, fence wait and mapped transfer using Prism `f976d9c`.
+  Prism `3f6202f` scopes cached barriers to one backing buffer where shader
+  bindings and byte ranges prove the dependency. Validate physical parity and
+  dispatch cost. See
   [PrismML Vulkan queueing][prism-llama-vk-queue] and
   [range dependencies][prism-llama-vk-ranges].
 - [ ] **Tune packed Adreno geometry in the active graph.** Screen 4/8-output
   rows, coalesced packed loads, PTQ1 short-column scheduling and a packed-weight
   FP32-activation alternative when quantization dominates. Compare bounded
   scalar attention tiles for head dimensions above `128` when spills or TDR
-  limit throughput. Qualify signed and mixed-dot capabilities independently,
+  limit throughput. Qualify signed and mixed-dot capabilities independently
+  using Runner's separate packed-dot properties (`16640ebf`),
   check packed byte extraction for X1/X2 compiler errata, and isolate skinny
   F16/cooperative-matrix numerics. Reuse existing OpenCL row variants and Vulkan
   kernels. Preserve active PQ2/PTQ1 layouts and reference arithmetic. See
   Qualcomm's [row tiling][llama-adreno-rows], [attention spill bound][llama-adreno-attn]
   and [packed byte lowering][llama-adreno-bytes] and PrismML's [PTQ1 scheduling][prism-llama-vk-ptq1],
   [FP32 activation path][prism-llama-vk-f32] and [integer dot admission][prism-llama-vk-dot].
-- [ ] **Reduce recurrent and KV traffic.** Check compatible GDN gate fusion,
-  indexed FP32 state and narrowed state copies against sequential and verifier
-  replay. Screen one gate calculation per value head/token in the fused
-  Conv1D/SiLU/L2 epilogue against the current concurrent gate launch. Verify
+- [ ] **Reduce recurrent and KV traffic.** Check indexed FP32 state and narrowed
+  state copies against sequential and verifier replay where multiple owners
+  share storage. Qualify Prism's opt-in gate calculation per value head/token
+  in the fused Conv1D/SiLU/L2 epilogue (`aa7d18d`) against the separate gate
+  launch. Verify
   bit parity for the alpha/beta outputs and complete rollback across exp/log
   and divide lowering on X1/X2. Preserve independent owners and exact
   checkpoint bytes. Keep BF16 state under its separate numerical gate.
@@ -1998,9 +2001,10 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   change. Invalidate on remap, release, shape change or fault. Check late
   failures leave descriptor, cache and queue state clean. Compare RPCs,
   staging bytes and complete requests against existing resident FFN and
-  sibling paths. Prism `5360b47` and `7859bd0` reuse FFN stage preparation and
-  bind resident descriptors once. Signed replay and request comparisons remain
-  open. See [PrismML graph reuse][prism-llama-htp-cache] and
+  sibling paths. Prism `5360b47`, `7859bd0` and `50af60c` reuse FFN stage
+  preparation and resident MulMat descriptor geometry. Prism `738bc1b` admits
+  every member before arena import. Signed replay, shared prepared RHS and
+  request comparisons remain open. See [PrismML graph reuse][prism-llama-htp-cache] and
   [same-input fusion][prism-llama-htp-fusion].
 - [ ] Qualify Prism's checked-input reuse for resident FFN packets (`1fd73c4`).
   Verify one- and two-token packet descriptors, pre-import nonfinite rejection,
@@ -2280,10 +2284,12 @@ before adoption.
   dependency tracking and terminal-completion transfer batching to Adreno/Hexagon
   async arenas. (Source `MappedArenaStack`/`MappedArenaExtent` lifetime guards
   and `CompletionPollPolicy` landed in Prism `707d652`/`71cea03`; async arena
-  qualification remains open.) Batch typed transfer ranges, check packed DMA
-  stride widths and large offsets, and preserve terminal completion before
-  reusing or releasing imported arenas. Test alias, partial submission, timeout
-  and cancellation with device-specific lifetime accounting.
+  qualification remains open.) Prism `3405b34` binds recorded Adreno copies to
+  checked byte ranges and `b547105` gates mapped access and release on queue
+  completion with separate graph staging banks. Prism `94faad7` checks aligned
+  F32 DMA32 strides before encoding. Extend range batching to admitted signed
+  asynchronous transfers and qualify large offsets, aliasing, partial
+  submission, timeout and cancellation with device-specific lifetime accounting.
 - [ ] **#44 — Sustained versus burst accelerator DCVS/HMX power policy.** Compare
   sustained versus burst clock/power modes on X1/X2 using complete-answer latency,
   energy/charge delta and thermal comfort rather than peak microbenchmark clocks.

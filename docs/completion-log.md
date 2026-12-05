@@ -5,6 +5,13 @@ work and links to the acceptance contracts.
 
 ## 2026-12-04
 
+- Prism starts queuing cold cached Adreno command buffers while recording later buffers, with descriptor preflight and cancellation at command-buffer boundaries.
+- Prism reports Vulkan recording, queue submission, fence wait and mapped transfer time separately for each request.
+- Prism adds an opt-in Adreno Conv1D/SiLU/L2 epilogue that computes each recurrent alpha/beta gate once per value head and token.
+- Runner reports the Adreno signed and mixed-signedness packed-dot capabilities independently.
+- Prism binds batched Adreno graph copies to checked byte ranges and protects mapped access and release with queue completion.
+- Prism rejects overflowing or over-width aligned Hexagon F32 DMA32 strides before descriptor encoding.
+- Prism checks all Hexagon resident siblings before arena import and reuses resident MulMat descriptor geometry across single, sibling and FFN packets.
 - Added capability-gated Vulkan serving with compact readback for explicit `top_k: 1` requests.
 - Added opt-in Vulkan all-row verification and sampled suffix timing, and reused append-only token history on round rollback.
 - Scoped provable cached Adreno command dependencies to the affected buffer range.
