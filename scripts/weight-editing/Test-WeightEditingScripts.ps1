@@ -449,6 +449,7 @@ Invoke-TestCase -Name 'Merge-ArmObservations and Invoke-ThreeArmEval.ps1 (zero d
     Assert-True ($res.score.command -ceq 'weight-edit-eval') 'Expected weight-edit-eval score.'
     Assert-True ($res.score.request.operation -ceq 'score') 'Expected score operation.'
     Assert-True ($null -ne $res.score.request.aggregatePower) 'Expected score aggregatePower.'
+    Assert-True ($res.score.request.aggregatePower.before.acStatus -ceq 'unknown' -and $res.score.request.aggregatePower.after.acStatus -ceq 'unknown') 'A missing historical power record must stay unknown.'
     Assert-True ($res.score.request.arms.Count -eq 3) "Expected 3 unique arms in score request, got $($res.score.request.arms.Count)."
     $uniqueArmNames = @($res.score.request.arms | ForEach-Object { $_.arm } | Select-Object -Unique)
     Assert-True ($uniqueArmNames.Count -eq 3) 'Expected zero duplicate arm names in score request.'

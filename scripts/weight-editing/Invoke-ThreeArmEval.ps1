@@ -51,6 +51,7 @@ param(
     [string]$ExecuteRequestPath,
     [string]$PairsPath,
     [string]$ArmObservationsPath,
+    [string]$AggregatePowerPath,
     [Nullable[bool]]$InfrastructureValid,
 
     [string[]]$FitPrompts = @(),
@@ -717,7 +718,7 @@ $powerAfter = Get-HostPowerSnapshot
 $powerSnapshots.Add($powerAfter)
 $powerEligibility = Test-PowerEligibility -Snapshots @($powerSnapshots)
 
-if (-not $PrintRequestOnly -and -not $powerEligibility.eligible -and -not $AllowIneligiblePower) {
+if ($rawArmExecutions.Count -gt 0 -and -not $PrintRequestOnly -and -not $powerEligibility.eligible -and -not $AllowIneligiblePower) {
     throw "Power eligibility failed: $($powerEligibility.reason)"
 }
 
@@ -794,14 +795,15 @@ if ($null -eq $scoreRequest) {
         )
     }
 
+    $capturePower = Read-OptionalJson -Path $AggregatePowerPath -Label 'CapturedAggregatePower'
+    if ($null -eq $capturePower) {
+        $capturePower = [ordered]@{ before = @{ acStatus = 'unknown' }; after = @{ acStatus = 'unknown' } }
+    }
     $scoreRequest = [ordered]@{
         schemaVersion    = 1
         operation        = 'score'
         comparisonFamily = $ComparisonFamily
-        aggregatePower   = [ordered]@{
-            before = ConvertTo-EvalPowerSnapshot -Snapshot $powerBefore
-            after  = ConvertTo-EvalPowerSnapshot -Snapshot $powerAfter
-        }
+        aggregatePower   = $capturePower
         arms             = @($scoreArms)
         pairs            = @($scorePairs)
     }
