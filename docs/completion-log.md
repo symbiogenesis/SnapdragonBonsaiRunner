@@ -3,6 +3,10 @@
 This log summarizes retired entries. [PLAN.md](../PLAN.md) tracks the remaining
 work and links to the acceptance contracts.
 
+## 2026-12-05
+
+- Runner sizes the canonical chat buffer from message content and broker defaults. Prism reuses caller score buffers in packed prefill and prunes empty ARM64 sampler blocks before building lane masks.
+
 ## 2026-12-04
 
 - Passed X2-90's source-bound synthetic F16 fused/decomposed attention-vs-CPU and short-verifier all-row/state/rollback cases on Prism v0.1.53; no performance or actual-model promotion.

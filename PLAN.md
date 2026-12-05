@@ -533,7 +533,9 @@ checkers, fixtures and receipts under the
   qualify Prism's direct large private request intake (`13fbb30`) for count,
   generation and warm requests. Verify fragmented and coalesced bodies, declared
   lengths, truncation, trailing bytes, deadlines and exact canonical parity over
-  the broker pipe. Measure long-request intake on X2 with matched power.
+  the broker pipe. Include the broker's content-based canonical buffer reservation
+  for compact, escaped and whitespace-padded prompts in long-request intake timing.
+  Measure long-request intake on X2 with matched power.
 - [ ] Establish [restricted inference authority](docs/sandboxing.md#worker-authority):
   approved read-only artifacts, bounded private cache/temp, denied unrelated
   files/credentials and egress, broker-only communication and no same-user bypass.
@@ -656,7 +658,8 @@ checkers, fixtures and receipts under the
   with one fewer snapshot. Verify the joined Swift top-p cutoff and draw-weight
   sum against the separate steps, including retained and discarded probability
   bits, singleton draws, reset and fallback. Attribute any complete-request
-  benefit separately.
+  benefit separately. Include Prism's ARM64 block-maximum filter (`063d330`)
+  in top-k and greedy sampling comparisons with sparse and dense contenders.
 - [ ] Qualify tiled CPU prefill (8/16/32/64 tokens), spin-then-park workers,
   grouped packed-KV attention, `--cpu-prefill-gdn wy-f32` and mixed placement
   with resident Hexagon decode. Bind the runtime, packing, cache, worker policy
@@ -1791,7 +1794,9 @@ backend's existing acceptance sequence govern when to run them.
   serial/tiled causal logits and complete-state parity, sealed-page boundaries,
   raw-row identity, cancellation/late-failure rollback, strict Release analysis,
   worker/score-scratch bounds and matched X2 complete-request benefit. Preserve
-  the explicit tiled-prefill opt-in and published runtime rollback.
+  the explicit tiled-prefill opt-in and published runtime rollback. Include
+  reuse of all complete caller score slices (`2f0c2dd`) in scratch accounting
+  across tile sizes and context lengths.
 - [ ] Qualify [zero-weight packed values, temporal GDN heads and joined Q8 tiles](docs/cpu-kernels.md#zero-weight-packed-values-temporal-gdn-heads-and-joined-q8-tiles):
   exact native/portable and feature-disabled controls, strict ARM64 Release
   analysis/linking, codegen/stack and resource review, complete-model
