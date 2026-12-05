@@ -173,3 +173,45 @@ fn inspect_bonsai25_mtp_rejects_caller_digest_override() {
     }));
     assert!(report.is_err_and(|error| error.contains("unknown field")));
 }
+
+#[test]
+fn inspect_bonsai25_mtp_preflights_reserved_file_before_base_digest() -> crate::Result<()> {
+    let path = std::env::temp_dir().join(format!(
+        "Bonsai-MtpGguf-{}",
+        crate::startup_process::unique()
+    ));
+    fs::create_dir(&path).map_err(|error| error.to_string())?;
+    let directory = crate::fs_guard::TempDirGuard::new(path);
+    let base = directory.join("base.gguf");
+    let draft = directory.join("reserved.gguf");
+    let input = json!({
+        "operation": "inspect-bonsai25-mtp",
+        "baseModelPath": base,
+        "mtpModelPath": draft,
+        "timeoutSeconds": 5
+    });
+    // Both are absent. A draft-specific rejection proves the baseline digest
+    // reader was not invoked before the reserved artifact's preflight.
+    assert!(crate::gguf::run(input.clone()).is_err_and(|error| error.contains("reserved.gguf")));
+    fs::write(&draft, b"bad length").map_err(|error| error.to_string())?;
+    let lock = pin(bonsai_cpu_policy::BONSAI_2_5_LOCK)?;
+    let expected = count(&lock["mtpReserved"]["pq2-mtp"], "bytes")?;
+    assert!(crate::gguf::run(input).is_err_and(|error| {
+        error.contains("reserved.gguf")
+            && error.contains(&format!("expected {expected} GGUF bytes"))
+    }));
+    // Matching length is never a positive admission verdict. It permits only
+    // the subsequent locked-file digest/index verification.
+    let small_pin = json!({"bytes": 10, "sha256": "0".repeat(64)});
+    preflight(&draft, &small_pin, deadline())?;
+    assert!(preflight(&draft, &small_pin, Instant::now()).is_err());
+    assert!(
+        inspect(
+            &draft,
+            &json!({"bytes": 10, "sha256": "0".repeat(64), "tensorCount": 15}),
+            deadline()
+        )
+        .is_err()
+    );
+    Ok(())
+}
