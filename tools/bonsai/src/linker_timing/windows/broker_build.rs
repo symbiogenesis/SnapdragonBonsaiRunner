@@ -1,7 +1,7 @@
 //! Actual pinned Rust final-link and Cargo time in a warm broker rebuild.
 
 use super::{
-    Context, FileIdentity, IMAGE, PDB, Result, Start, bounded_input, check_machine,
+    Context, FileIdentity, IMAGE, Result, Start, bounded_input, check_machine,
     compatibility_receipt, external, host_cpu, identity, json, linked_output, ordinary_file,
     path_text, power, read_manifest, require, startup_process, verify,
 };
@@ -16,12 +16,17 @@ use std::{
     time::Duration,
 };
 
-use crate::{source_build, trial_linker::TrialLinker};
+use crate::{
+    pe_closure::{self, LinkerArtifact, LinkerOutput},
+    source_build,
+    trial_linker::TrialLinker,
+};
 
 pub(super) const KIND: &str = "runner-broker-build-timing";
 const TARGET: &str = "aarch64-pc-windows-msvc";
 const PACKAGE: &str = "bonsai-broker";
 const PINNED_RUSTC: &str = "6181cc4f077f1a16ce605e297173b01c6ddff553";
+const LINK_COMMAND: &str = "linker-command.txt";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -54,12 +59,78 @@ pub(super) struct Build {
     removed: Vec<String>,
     library_paths: String,
     search_path: String,
-    latest: [Option<Value>; 2],
+    latest: [Option<LinkerOutput>; 2],
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {
     let left = left.to_string_lossy().replace('/', "\\");
     left.eq_ignore_ascii_case(&right.to_string_lossy().replace('/', "\\"))
+}
+
+fn common_rustflags(encoded: &str) -> Result<String> {
+    // Cargo may append global target flags after the final unit's extra args.
+    // Put the common LLD choice in Cargo's target-linker setting instead.
+    let mut flags: Vec<_> = encoded.split('\u{1f}').collect();
+    let baseline = flags
+        .windows(2)
+        .position(|pair| pair == ["-C", "linker=rust-lld"])
+        .ok_or("Broker timing requires the checkout's rust-lld baseline.")?;
+    flags.drain(baseline..baseline + 2);
+    require(
+        flags.iter().all(|arg| {
+            let setting = arg
+                .trim_start_matches("-C")
+                .trim_start_matches("--codegen=");
+            !setting.starts_with("linker=")
+        }) && flags
+            .windows(2)
+            .any(|pair| pair == ["-C", "linker-flavor=lld-link"]),
+        "Broker timing requires one production linker and the lld-link flavor.",
+    )?;
+    Ok(flags.join("\u{1f}"))
+}
+
+fn verify_link_command(command: &str, expected: &Path, use_bald: bool) -> Result<()> {
+    // Pinned rustc prints Windows Command's Debug form before executing the linker.
+    // Its first tokens are the program and the lld driver selector.
+    let prefix = format!("{:?} \"-flavor\" \"link\" ", expected.as_os_str());
+    require(
+        command.lines().count() == 1
+            && command.starts_with(&prefix)
+            && command.contains(" \"--no-fork\"") == use_bald,
+        "The compiler-selected linker and flags differ from the reviewed broker arm.",
+    )
+}
+
+fn copy_artifact(input: LinkerArtifact, directory: &Path, start: &Start) -> Result<LinkerArtifact> {
+    let path = directory.join(
+        input
+            .path
+            .file_name()
+            .ok_or("Missing Cargo output filename.")?,
+    );
+    external(&path)?;
+    require(
+        !path.exists(),
+        "Broker arm outputs must have independent names and scratch paths.",
+    )?;
+    let spec = FileIdentity {
+        path: input.path,
+        bytes: input.bytes,
+        sha256: input.sha256,
+    };
+    let source = verify(&spec, &spec.path, &|| start.work())?;
+    let count = fs::copy(source.path(), &path).map_err(|error| error.to_string())?;
+    require(
+        count == spec.bytes,
+        "Broker arm output extent changed during the owned copy.",
+    )?;
+    start.work()?;
+    Ok(LinkerArtifact {
+        path,
+        bytes: spec.bytes,
+        sha256: spec.sha256,
+    })
 }
 
 fn library_paths(paths: &[PathBuf]) -> Result<String> {
@@ -191,7 +262,7 @@ impl Build {
                 && (1..=start.budget_seconds / 4).contains(&manifest.arm_timeout_seconds)
                 && manifest
                     .prewarm_timeout_seconds
-                    .is_none_or(|seconds| (1..=start.budget_seconds / 2).contains(&seconds))
+                    .is_none_or(|seconds| (1..=start.budget_seconds).contains(&seconds))
                 && manifest.bald.sha256 != manifest.rust_lld.sha256,
             "Invalid or foreign broker build timing manifest.",
         )?;
@@ -337,7 +408,7 @@ impl Build {
 
     pub(super) const fn setup_allowance(&self) -> u64 {
         match self.manifest.prewarm_timeout_seconds {
-            Some(seconds) => 2 * seconds,
+            Some(seconds) => seconds,
             None => 0,
         }
     }
@@ -395,12 +466,15 @@ impl Build {
         Ok(())
     }
 
-    fn target(&self, use_bald: bool) -> PathBuf {
+    fn target(&self) -> PathBuf {
+        self.manifest.target_directory.join("rust-lld")
+    }
+
+    fn selected_linker(&self, use_bald: bool) -> &Path {
         if use_bald {
-            self.linker
-                .target_directory(&self.manifest.target_directory.join("bald"))
+            self.linker.path()
         } else {
-            self.manifest.target_directory.join("rust-lld")
+            &self.manifest.rust_lld.path
         }
     }
 
@@ -410,18 +484,36 @@ impl Build {
         work: &Path,
         use_bald: bool,
     ) -> Result<BTreeMap<String, String>> {
+        let config = self
+            .manifest
+            .repository_root
+            .join(source_build::CARGO_CONFIG);
         let mut environment = source_build::portable_build_environment_with_linker(
-            &self
-                .manifest
-                .repository_root
-                .join(source_build::CARGO_CONFIG),
+            &config,
             |_| None,
             use_bald.then_some(&self.linker),
             target,
         )?;
+        if use_bald {
+            // Keep the existing trial's Bald cache/process environment, then restore
+            // the common production flags for all Cargo dependency units.
+            environment.extend(source_build::portable_build_environment(&config, |_| None)?);
+        }
+        let encoded = environment
+            .get_mut("CARGO_ENCODED_RUSTFLAGS")
+            .ok_or("Missing production target Rust flags.")?;
+        *encoded = common_rustflags(encoded)?;
+        let temp = work
+            .parent()
+            .ok_or("Missing broker timing scratch root.")?
+            .join("tmp");
         environment.extend([
             ("RUSTC".into(), path_text(&self.manifest.rustc.path)?),
             ("CARGO_HOME".into(), path_text(&self.manifest.cargo_home)?),
+            (
+                "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER".into(),
+                path_text(&self.manifest.rust_lld.path)?,
+            ),
             ("CARGO_BUILD_BUILD_DIR".into(), path_text(target)?),
             (
                 "CARGO_BUILD_JOBS".into(),
@@ -433,13 +525,19 @@ impl Build {
             ("CARGO_CACHE_AUTO_CLEAN_FREQUENCY".into(), "never".into()),
             ("PATH".into(), self.search_path.clone()),
             ("LIB".into(), self.library_paths.clone()),
-            ("TMP".into(), path_text(work)?),
-            ("TEMP".into(), path_text(work)?),
+            ("TMP".into(), path_text(&temp)?),
+            ("TEMP".into(), path_text(&temp)?),
         ]);
         Ok(environment)
     }
 
-    fn cargo_args(&self, target: &Path, metadata: Option<&str>) -> Vec<OsString> {
+    fn cargo_args(
+        &self,
+        target: &Path,
+        work: &Path,
+        use_bald: bool,
+        metadata: Option<&str>,
+    ) -> Result<Vec<OsString>> {
         let subcommand = if metadata.is_some() { "rustc" } else { "build" };
         let mut args = vec![
             subcommand.into(),
@@ -470,13 +568,20 @@ impl Build {
                 "--".into(),
                 "-C".into(),
                 format!("metadata={metadata}").into(),
+                "-C".into(),
+                format!("linker={}", path_text(self.selected_linker(use_bald))?).into(),
                 "-Z".into(),
                 "time-passes".into(),
                 "-Z".into(),
                 "time-passes-format=json".into(),
+                "--print".into(),
+                format!("link-args={}", path_text(&work.join(LINK_COMMAND))?).into(),
             ]);
+            if use_bald {
+                args.extend(["-C".into(), "link-arg=--no-fork".into()]);
+            }
         }
-        args
+        Ok(args)
     }
 
     fn cargo(
@@ -488,12 +593,12 @@ impl Build {
         timeout: u64,
     ) -> Result<startup_process::ProcessOutput> {
         fs::create_dir(work).map_err(|error| error.to_string())?;
-        let target = self.target(use_bald);
+        let target = self.target();
         external(&target)?;
         let environment = self.environment(&target, work, use_bald)?;
         let output = startup_process::run_strict_with_removed(
             self.manifest.cargo.path.as_os_str(),
-            &self.cargo_args(&target, metadata),
+            &self.cargo_args(&target, work, use_bald, metadata)?,
             work,
             &environment,
             &self.removed,
@@ -511,6 +616,7 @@ impl Build {
     }
 
     pub(super) fn setup(&self, start: &Start, work: &Path, record: &mut Value) -> Result<()> {
+        fs::create_dir(work.join("tmp")).map_err(|error| error.to_string())?;
         record["compatibilityReceiptSha256"] = json!(self.manifest.compatibility_receipt_sha256);
         record["cargoLockSha256"] = json!(self.manifest.cargo_lock_sha256);
         record["cargoConfigSha256"] = json!(self.manifest.cargo_config_sha256);
@@ -522,52 +628,38 @@ impl Build {
         record["rustcRevision"] = json!(PINNED_RUSTC);
         record["verifiedGitSha256"] = json!(self.manifest.git.as_ref().map(|spec| &spec.sha256));
         record["sameObjectBytesEstablished"] = json!(false);
+        record["linkerOverrideScope"] = json!("broker-final-binary-unit");
+        record["sharedDependencySeedLinker"] = json!("rust-lld");
         record["prewarms"] = json!([]);
         record["seedCachesRetained"] = json!(true);
         if let Some(cap) = self.manifest.prewarm_timeout_seconds {
             let baseline = power(&start.power_before).ok_or("Unknown device power at setup.")?;
-            for (index, (use_bald, name)) in [(false, "rust-lld"), (true, "bald")]
-                .into_iter()
-                .enumerate()
-            {
-                let setup_left = if index == 0 { 2 * cap } else { cap };
-                require(
-                    start.work()? >= Duration::from_secs(setup_left + 4 * self.arm_timeout()),
-                    "The fixed prewarms and measured broker arms no longer fit.",
-                )?;
-                let before = host_cpu::power_snapshot();
-                let outcome = if power(&before) == Some(baseline) {
-                    self.cargo(
-                        start,
-                        &work.join(format!("prewarm-{name}")),
-                        use_bald,
-                        None,
-                        cap,
-                    )
+            require(
+                start.work()? >= Duration::from_secs(cap + 4 * self.arm_timeout()),
+                "The fixed seed and measured broker arms no longer fit.",
+            )?;
+            let before = host_cpu::power_snapshot();
+            let outcome = if power(&before) == Some(baseline) {
+                self.cargo(start, &work.join("prewarm-rust-lld"), false, None, cap)
                     .map(|_| ())
-                } else {
-                    Err("Power changed before a fixed broker prewarm.".into())
-                };
-                let after = host_cpu::power_snapshot();
-                record["prewarms"].as_array_mut().ok_or("Missing warm-up inventory.")?.push(json!({
-                    "linker":name,"powerBefore":before,"powerAfter":after,"succeeded":outcome.is_ok(),
-                }));
-                outcome?;
-                require(
-                    power(&after) == Some(baseline),
-                    "Power changed during a fixed broker prewarm.",
-                )?;
-            }
+            } else {
+                Err("Power changed before the fixed broker seed.".into())
+            };
+            let after = host_cpu::power_snapshot();
+            record["prewarms"] = json!([{
+                "linker":"rust-lld","powerBefore":before,"powerAfter":after,"succeeded":outcome.is_ok(),
+            }]);
+            outcome?;
+            require(
+                power(&after) == Some(baseline),
+                "Power changed during the fixed broker seed.",
+            )?;
         }
-        for use_bald in [false, true] {
-            let target = self.target(use_bald);
-            external(&target)?;
-            ordinary_file(&target.join(TARGET).join("release").join(IMAGE)).map_err(|error| {
-                format!(
-                    "Both private broker lanes need a seed Release output before measuring: {error}"
-                )
-            })?;
-        }
+        let target = self.target();
+        external(&target)?;
+        ordinary_file(&target.join(TARGET).join("release").join(IMAGE)).map_err(|error| {
+            format!("The shared broker lane needs a seed Release output before measuring: {error}")
+        })?;
         Ok(())
     }
 
@@ -596,25 +688,45 @@ impl Build {
         )?;
         record["rustcRunLinkerSeconds"] = json!(phase);
         record["rustcMetadataPair"] = json!(metadata);
+        let command = bounded_input::read_regular_file(
+            &work.join(LINK_COMMAND),
+            256 * 1024,
+            "Oversized pinned linker command trace.",
+        )?;
+        verify_link_command(
+            std::str::from_utf8(&command).map_err(|error| error.to_string())?,
+            self.selected_linker(use_bald),
+            use_bald,
+        )?;
+        record["rustcSelectedLinkerSha256"] = json!(if use_bald {
+            &self.manifest.bald.sha256
+        } else {
+            &self.manifest.rust_lld.sha256
+        });
 
-        let expected_image = self
-            .target(use_bald)
-            .join(TARGET)
-            .join("release")
-            .join(IMAGE);
+        let expected_image = self.target().join(TARGET).join("release").join(IMAGE);
         artifact(&output.stdout, &expected_image)?;
         let (bytes, sha256) = linked_output(&expected_image, false, &|| start.work())?;
-        let mut linked = json!({"image":{"path":expected_image,"bytes":bytes,"sha256":sha256}});
-        let pdb = expected_image.with_file_name(PDB);
-        if pdb.exists() {
-            let (bytes, sha256) = linked_output(&pdb, true, &|| start.work())?;
-            linked["pdb"] = json!({"path":pdb,"bytes":bytes,"sha256":sha256});
-        }
-        record["output"] = linked.clone();
+        let bound = pe_closure::bind_cargo_linker_output(
+            LinkerArtifact {
+                path: expected_image,
+                bytes,
+                sha256,
+            },
+            || start.work().map(|_| ()),
+        )?;
+        let linked = LinkerOutput {
+            image: copy_artifact(bound.image, work, start)?,
+            pdb: bound
+                .pdb
+                .map(|pdb| copy_artifact(pdb, work, start))
+                .transpose()?,
+        };
+        record["output"] = json!(&linked);
         let lane = usize::from(use_bald);
         self.latest[lane] = Some(linked);
         if let [Some(baseline), Some(candidate)] = &self.latest {
-            let parity = crate::pe_closure::run(
+            let parity = pe_closure::run(
                 json!({"operation":"compare-linker-outputs", "baseline":baseline, "candidate":candidate}),
             )?;
             let passed = parity["passed"] == true;
@@ -697,6 +809,44 @@ fn artifact(stdout: &str, expected: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn broker_linker_timing_keeps_the_common_flags_without_a_competing_linker() -> Result<()> {
+        let origin = "-C\u{1f}target-feature=+crt-static\u{1f}-Z\u{1f}threads=8\u{1f}-C\u{1f}linker=rust-lld\u{1f}-C\u{1f}linker-flavor=lld-link";
+        assert_eq!(
+            common_rustflags(origin)?,
+            "-C\u{1f}target-feature=+crt-static\u{1f}-Z\u{1f}threads=8\u{1f}-C\u{1f}linker-flavor=lld-link"
+        );
+        for suffix in [
+            "\u{1f}-Clinker=unexpected",
+            "\u{1f}--codegen=linker=unexpected",
+        ] {
+            assert!(common_rustflags(&format!("{origin}{suffix}")).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn broker_linker_timing_requires_the_compiler_reported_executable() -> Result<()> {
+        let candidate = Path::new("C:/trial linker/bald-pe.exe");
+        let baseline = Path::new("C:/pinned/rust-lld.exe");
+        let trace = format!(
+            "{:?} \"-flavor\" \"link\" \"--no-fork\" \"/DEBUG\"\n",
+            candidate.as_os_str()
+        );
+        verify_link_command(&trace, candidate, true)?;
+        assert!(verify_link_command(&trace, baseline, true).is_err());
+        assert!(verify_link_command(&trace, candidate, false).is_err());
+        assert!(verify_link_command(&format!("{trace}{trace}"), candidate, true).is_err());
+        verify_link_command(
+            &format!(
+                "{:?} \"-flavor\" \"link\" \"/DEBUG\"\n",
+                baseline.as_os_str()
+            ),
+            baseline,
+            false,
+        )
+    }
 
     #[test]
     fn broker_linker_timing_requires_exactly_one_positive_pinned_event() -> Result<()> {
