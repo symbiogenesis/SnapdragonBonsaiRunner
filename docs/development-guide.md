@@ -777,6 +777,10 @@ and installed-package launches retain native admission. Installed launches use [
 
 ### Bald linker trial
 
+The [paired X2 comparison](evidence/bald-source-build.md#corrected-x2-comparison-and-verdict)
+finished without establishing the required build-time benefit. Bundled
+`rust-lld` remains the default on both Snapdragon families.
+
 Runner's source and contributor portable builds can opt into a locally built
 Windows ARM64 `bald-pe`. Use the [offline build recipe](../tools/linker/Build-BaldPe.ps1)
 with the pinned Bald Git checkout, Rust 1.100.0, a staged Cargo registry index

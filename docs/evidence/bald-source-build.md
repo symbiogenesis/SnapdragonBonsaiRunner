@@ -254,3 +254,70 @@ in the seed and all measured arms. Strict exit handling now records up to
 four verified Job members by sanitized executable basename and exit-signal
 state before teardown. These changes address the configuration gap and future
 failure diagnosis. The original member's identity remains unknown.
+
+The focused native ARM64 regressions passed for the host linker settings and
+strict descendant teardown. One offline Cargo fixture checked the actual
+compiler arguments for a build script and proc macro with the corrected
+settings. Both reported the pinned `rust-lld` path and `lld-link` flavor. The
+fixed fixture and cleanup used 2.69 seconds of a 60-second allowance. AC was
+online, Battery Saver was off and charge was 100% at the fixture and aggregate
+endpoints. The scratch directory was removed.
+
+## Corrected X2 comparison and verdict
+
+[Hosted run 47469880637, attempt 1](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47469880637)
+passed on revision `dbf5a283154da620c745b66aa9386b12a2d70614`, including
+byte-for-byte Bald reproduction and the real broker and portable smoke checks.
+The separate, owner-authorized [X2 run 47472062292, attempt 1](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47472062292)
+passed intake, the fixed dependency seed, output comparisons, all four arms
+and cleanup. The corrected supervisor SHA-256 was
+`bc172861b0c7be87d8e7d879bf6b468d2dd83994318de83fd09f1291c5f659ab`,
+the manifest SHA-256 was
+`7dd32029bfa322b01cb4144c2d73b7962f1b10a6d1d078d148669fe38031ff07`,
+and the compatibility receipt SHA-256 was
+`953755df9d86978d4baf84ec2d4fe3dc9d5645ece322f6f90f3906223593ff41`.
+The candidate, bundled LLD, Rust compiler, Cargo and locked project inputs
+matched the sealed manifest. Both final linker selections, the configured LLD
+host linker digest, fresh broker units and dependency cache reuse were checked.
+
+| Arm | Linker | Cargo wall (s) | Rustc linker phase (s) |
+| --- | --- | ---: | ---: |
+| 1 | rust-lld | 4.188693900 | 0.3847225 |
+| 2 | Bald | 5.401633000 | 1.7465674 |
+| 3 | Bald | 4.000657000 | 0.3448950 |
+| 4 | rust-lld | 4.062213900 | 0.3638193 |
+| Mean | rust-lld | 4.125454 | 0.374271 |
+| Mean | Bald | 4.701145 | 1.045731 |
+
+The paired total-rebuild gains (LLD minus Bald) were -1.212939 and 0.061557
+seconds, versus 1.400976 seconds of observed drift. Linker-phase gains were
+-1.361845 and 0.018924 seconds, versus 1.401672 seconds of drift. The native
+scorer returned `both_metrics_passed=false`. Bald took about 14% more total
+rebuild time and 2.8 times the linker-phase time on average. The second Bald
+arm was slightly faster. LLD seeded the comparison, so the timing includes
+the first invocation of Bald. Startup and operating-system cache effects were
+not separately instrumented. Two pairs on this broker workload provide limited
+evidence of variability and no established steady-state advantage. The arms
+used the common source and compiler settings, pair-specific metadata and
+separate final recompiles. Identical object bytes were not established.
+X1 and larger application rebuild performance remain unmeasured.
+
+All measured outputs passed the structural PE/PDB comparison, including 199
+imported symbols, 14,427 unwind records and matching hardening properties.
+Each PDB matched its own CodeView identity. All four build Jobs exited 0 and
+were empty. All recorded power endpoints, including setup, the seed, every
+arm, cleanup, retention and owner finish, showed AC online, Battery Saver
+off and 100% charge. Continuous power was unobserved. The full trial used
+104.57 seconds of the predeclared 900-second allowance (880-second estimate).
+The listener exited successfully, all owned Jobs became empty, runner and
+build scratch were removed and the registration was absent. The timing receipt
+SHA-256 was `a1ee2fd907a3b8fc54466b8fc51328473a179b25d00375942c49a2573b9482dc`
+and the finalization receipt SHA-256 was
+`72e2d7c8bcefc22c4d3dde1f50fe5128c853f096d352231a94e420fca3913a80`.
+
+**Adoption decision:** the pinned Bald candidate did not establish the required
+X2 build-time benefit. Retain bundled `rust-lld` as the default for both
+Snapdragon families. The reviewed, source-built Bald executable remains
+available for explicit trials. Its single verified private copy is under the
+owner's data directory at `build/linker/bald-pe.exe`. It was not committed or
+redistributed because the embedded MSVC runtime grant remains unresolved.

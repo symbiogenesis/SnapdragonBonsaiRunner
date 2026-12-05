@@ -2380,23 +2380,6 @@ release intake, CPU text parity and application acceptance.
   sample, the 30-second recognizer limit and current decoding path; charge detector
   state/work, transcript boundary accuracy, cancellation and complete import cost
   within one predeclared workload before any adoption.
-- [ ] Qualify a Runner-built [Bald PE linker](https://github.com/kevinheavey/bald/tree/a805f099c5f1914b794425e9f646c3e041f4f030/crates/bald-pe)
-  for native Windows ARM64. Finish runtime source review and collect the
-  applicable redistribution notices for the pinned dependency closure.
-  The [offline build recipe](tools/linker/Build-BaldPe.ps1) produced a
-  [byte-identical static CRT candidate](docs/evidence/bald-source-build.md#private-x2-static-candidate)
-  on hosted ARM64 and X2. The pinned candidate passed the hosted ARM64
-  [broker and portable-package checks](docs/evidence/bald-source-build.md#hosted-product-compatibility)
-  against `rust-lld`. The [original X2 run](docs/evidence/bald-source-build.md#original-x2-timing-attempt)
-  stopped in the baseline dependency seed with one surviving owned Job member.
-  The harness now pins `rust-lld` for Cargo host units and records bounded
-  Job-member diagnostics on failure. Complete a separately authorized paired
-  final-link and end-to-end rebuild comparison on X2 under
-  [source, power and budget controls](docs/validation.md). Use Bald by default
-  on both native ARM64 families only after those checks establish a build-time
-  benefit on X2. X1 measurements remain pending access to hardware. Verify the
-  chosen executable's digest before use and bind it to build and cache
-  identity. Resolve redistribution rights before checking in the binary.
 - [ ] Re-evaluate [Wild linker](https://github.com/wild-linker/wild) only after
   an upstream release provides full Windows support, including native
   `aarch64-pc-windows-msvc` linking. Verify MSVC/PE-COFF, static CRT and debug-symbol

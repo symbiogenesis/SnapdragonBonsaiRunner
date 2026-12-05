@@ -124,7 +124,9 @@ The Microsoft terms govern the embedded Microsoft material.
 For default selection, retain the corrected recipe's matching full candidate
 digests and build receipts, the actual notice files shipped with any linker
 binary, and the candidate-bound ARM64 load, CRT, PDB and bundle results.
-The [qualification plan](../../PLAN.md#deferred-dependency-experiments) sets
-the hardware scope for comparable final-link and end-to-end benefit. Revisit
+The [qualification protocol](../../tools/linker/README.md) sets the hardware
+scope for comparable final-link and end-to-end benefit. The pinned candidate's
+[completed X2 comparison](bald-source-build.md#corrected-x2-comparison-and-verdict)
+did not establish that benefit. Revisit
 the notice and executable-input closure whenever the Bald pin, selected features
 or builder toolchain changes.
