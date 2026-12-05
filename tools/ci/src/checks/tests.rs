@@ -864,6 +864,32 @@ fn cargo_config_keeps_parallel_rustdoc_and_host_flag_isolation() -> Result<()> {
             .and_then(toml::Value::as_bool),
         Some(true)
     );
+    assert_eq!(
+        config
+            .get("unstable")
+            .and_then(|value| value.get("host-config"))
+            .and_then(toml::Value::as_bool),
+        Some(true)
+    );
+    let host = config
+        .get("host")
+        .and_then(|value| value.as_table())
+        .ok_or("Missing native host configuration.")?;
+    assert_eq!(host.len(), 1, "Windows linker must not affect Linux hosts");
+    let native_host = host
+        .get(NATIVE_TARGET)
+        .ok_or("Missing native host entry.")?;
+    assert_eq!(
+        native_host.get("linker").and_then(toml::Value::as_str),
+        Some("rust-lld")
+    );
+    assert_eq!(
+        native_host.get("rustflags").and_then(toml::Value::as_array),
+        Some(&vec![
+            toml::Value::String("-C".into()),
+            toml::Value::String("linker-flavor=lld-link".into()),
+        ])
+    );
 
     let rustdocflags: Vec<&str> = config
         .get("build")
@@ -888,6 +914,15 @@ fn cargo_config_keeps_parallel_rustdoc_and_host_flag_isolation() -> Result<()> {
     assert!(rustflags.contains(&"target-feature=+crt-static"));
     assert!(rustflags.iter().any(|flag| flag.starts_with("threads=")));
     assert!(rustflags.contains(&"linker=rust-lld"));
+    assert_eq!(
+        config
+            .get("target")
+            .and_then(|value| value.get(NATIVE_TARGET))
+            .and_then(|value| value.get("linker"))
+            .and_then(toml::Value::as_str),
+        Some("rust-lld"),
+        "Rustdoc doctests also need the Cargo linker setting"
+    );
     Ok(())
 }
 

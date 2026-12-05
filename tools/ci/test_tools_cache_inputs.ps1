@@ -297,7 +297,7 @@ $cases=[ordered]@{
     }
  }
  compiler_profile_and_cargo_config_changes_invalidate={
-    foreach ($variable in @('RUSTFLAGS','CARGO_ENCODED_RUSTFLAGS','RUSTC','RUSTC_WRAPPER','RUSTC_WORKSPACE_WRAPPER','RUSTC_BOOTSTRAP','CARGO_INCREMENTAL','CARGO_BUILD_RUSTFLAGS','CARGO_PROFILE_RELEASE_LTO','CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER')) { $values=Invoke-ToolsEnvironmentFixture @(@{environment=@{}},@{environment=@{$variable='changed'}}); Assert-Ci ($values[0] -cne $values[1]) $variable }
+    foreach ($variable in @('RUSTFLAGS','CARGO_ENCODED_RUSTFLAGS','RUSTC','RUSTC_WRAPPER','RUSTC_WORKSPACE_WRAPPER','RUSTC_BOOTSTRAP','CARGO_INCREMENTAL','CARGO_BUILD_RUSTFLAGS','CARGO_PROFILE_RELEASE_LTO','CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER','CARGO_HOST_LINKER','CARGO_HOST_AARCH64_PC_WINDOWS_MSVC_LINKER','CARGO_HOST_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS','CARGO_UNSTABLE_HOST_CONFIG','CARGO_UNSTABLE_TARGET_APPLIES_TO_HOST')) { $values=Invoke-ToolsEnvironmentFixture @(@{environment=@{}},@{environment=@{$variable='changed'}}); Assert-Ci ($values[0] -cne $values[1]) $variable }
     foreach ($filename in @('config','config.toml')) { $values=Invoke-ToolsEnvironmentFixture @(@{environment=@{}},@{environment=@{};$filename="[build]`njobs = 2`n"},@{environment=@{};$filename="[build]`njobs = 4`n"}); Assert-CiEqual @($values | Sort-Object -Unique).Count 3 }
  }
  multiline_override_cannot_alias_separate_build_settings={

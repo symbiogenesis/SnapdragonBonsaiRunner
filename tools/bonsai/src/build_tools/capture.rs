@@ -135,7 +135,8 @@ pub(super) fn build(repository: &Path, output: &Path, ptq1: bool) -> crate::Resu
         receipt["RustcVerbose"] = compiler_version.into();
         let target = working.join("rust-build");
         receipt["Phase"] = "checker-build".into();
-        let overlay = BTreeMap::from([
+        let mut overlay = crate::source_build::pinned_cargo_linker_environment(&linker)?;
+        overlay.extend(BTreeMap::from([
             ("RUSTC".into(), rustc.to_string_lossy().into_owned()),
             ("RUSTC_WRAPPER".into(), String::new()),
             ("RUSTC_WORKSPACE_WRAPPER".into(), String::new()),
@@ -146,7 +147,7 @@ pub(super) fn build(repository: &Path, output: &Path, ptq1: bool) -> crate::Resu
                     linker.display()
                 ),
             ),
-        ]);
+        ]));
         let arguments = [
             "build".into(),
             "--locked".into(),

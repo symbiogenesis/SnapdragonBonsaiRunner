@@ -84,6 +84,8 @@ fn compile(
         "--release".into(),
         "--no-run".into(),
         "--message-format=json".into(),
+        "--config".into(),
+        repository.join(".cargo/config.toml").into_os_string(),
         "--manifest-path".into(),
         repository.join("Cargo.toml").into_os_string(),
         "--target".into(),

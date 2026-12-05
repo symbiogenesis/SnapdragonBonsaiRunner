@@ -748,8 +748,8 @@ fn cargo_config_supports_reuse(config: &toml::Table) -> bool {
                 | "rustc"
                 | "rustc-wrapper"
                 | "rustc-workspace-wrapper"
-                | "linker"
-        ) && value.as_table().is_none_or(cargo_config_supports_reuse)
+        ) && (key != "linker" || value.as_str() == Some("rust-lld"))
+            && value.as_table().is_none_or(cargo_config_supports_reuse)
     })
 }
 
@@ -867,8 +867,9 @@ fn fingerprint_with(
         };
         hash_length_prefixed_bytes(&mut hash, config_name.as_bytes())?;
         hash_length_prefixed_bytes(&mut hash, content.as_bytes())?;
-        // Rustflags can contain `linker=...`, which is part of the hashed
-        // configuration text and distinct from a Cargo linker override.
+        // Only the pinned toolchain's bundled linker name is admitted as a
+        // Cargo linker setting; external linker paths still disable reuse.
+        // Rustflags, including explicit comparison overrides, are hashed.
         supported &= toml::from_str::<toml::Table>(&content)
             .is_ok_and(|config| cargo_config_supports_reuse(&config));
     }
@@ -1157,9 +1158,21 @@ mod tests {
         let with_config = fingerprint_with(&repo, &scratch, "test", &env)?;
         assert!(with_config.is_some());
         assert_ne!(changed, with_config);
+        let mut host_override = env.clone();
+        host_override.insert("CARGO_HOST_RUSTFLAGS".into(), "-C opt-level=1".into());
+        assert_ne!(
+            with_config,
+            fingerprint_with(&repo, &scratch, "test", &host_override)?
+        );
         fs::write(
             repo.join(".cargo/config.toml"),
             "[target.aarch64-pc-windows-msvc]\n\"linker\" = 'C:/external/link.exe'\n",
+        )
+        .map_err(|error| error.to_string())?;
+        assert!(fingerprint_with(&repo, &scratch, "test", &env)?.is_none());
+        fs::write(
+            repo.join(".cargo/config.toml"),
+            "[host.aarch64-pc-windows-msvc]\nlinker = 'C:/external/link.exe'\n",
         )
         .map_err(|error| error.to_string())?;
         assert!(fingerprint_with(&repo, &scratch, "test", &env)?.is_none());

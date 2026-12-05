@@ -30,7 +30,9 @@ pub(super) const INPUTS: &[&str] = &[
 ];
 
 fn dependency_environment(rustc: &Path) -> Result<BTreeMap<String, String>> {
-    Ok(BTreeMap::from([
+    let mut environment =
+        crate::source_build::pinned_cargo_linker_environment(&super::pinned_linker(rustc)?)?;
+    environment.extend(BTreeMap::from([
         ("RUSTC".into(), rustc.to_string_lossy().into_owned()),
         ("RUSTC_WRAPPER".into(), String::new()),
         ("RUSTC_WORKSPACE_WRAPPER".into(), String::new()),
@@ -43,7 +45,8 @@ fn dependency_environment(rustc: &Path) -> Result<BTreeMap<String, String>> {
                 .collect::<Vec<_>>()
                 .join("\u{1f}"),
         ),
-    ]))
+    ]));
+    Ok(environment)
 }
 
 fn dependency_arguments(manifest: &Path, target: &Path, package: &str) -> Vec<OsString> {
@@ -441,13 +444,27 @@ mod tests {
                     "CARGO_ENCODED_RUSTFLAGS".into(),
                     "--invalid-inherited-encoded-flag".into(),
                 ),
+                ("CARGO_HOST_LINKER".into(), "missing-host-linker.exe".into()),
+                (
+                    "CARGO_HOST_AARCH64_PC_WINDOWS_MSVC_LINKER".into(),
+                    "missing-host-linker.exe".into(),
+                ),
+                (
+                    "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER".into(),
+                    "missing-target-linker.exe".into(),
+                ),
+                ("CARGO_UNSTABLE_HOST_CONFIG".into(), "false".into()),
             ]);
             environment.extend(dependency_environment(&rustc)?);
             let linker = super::super::super::pinned_linker(&rustc)?;
-            environment.insert(
-                "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER".into(),
-                linker.to_string_lossy().into_owned(),
-            );
+            assert_eq!(environment["CARGO_UNSTABLE_HOST_CONFIG"], "true");
+            for name in [
+                "CARGO_HOST_LINKER",
+                "CARGO_HOST_AARCH64_PC_WINDOWS_MSVC_LINKER",
+                "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER",
+            ] {
+                assert_eq!(environment[name], linker.to_string_lossy());
+            }
             assert_eq!(
                 environment["CARGO_ENCODED_RUSTFLAGS"]
                     .split('\u{1f}')

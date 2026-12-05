@@ -135,7 +135,8 @@ fn speech(
     }
     let inputs = input_inventory(repository)?;
     save(&package.join("source-inputs.json"), &inputs, true)?;
-    let overlay = BTreeMap::from([
+    let mut overlay = crate::source_build::pinned_cargo_linker_environment(linker)?;
+    overlay.extend(BTreeMap::from([
         ("RUSTC".into(), rustc.to_string_lossy().into_owned()),
         ("RUSTC_WRAPPER".into(), String::new()),
         ("RUSTC_WORKSPACE_WRAPPER".into(), String::new()),
@@ -146,7 +147,7 @@ fn speech(
                 linker.display()
             ),
         ),
-    ]);
+    ]));
     let result =
         crate::native_startup::build_with_environment(repository, &data, &working, &overlay)?;
     let asr = PathBuf::from(text(&result, "AsrPath")?);
@@ -321,7 +322,8 @@ pub(super) fn build(repository: &Path, output: &Path, speech_build: bool) -> cra
             ];
             receipt["CargoArguments"] = json!(text_arguments(&arguments)?);
             retain_logs(output, &evidence, &receipt)?;
-            let overlay = BTreeMap::from([
+            let mut overlay = crate::source_build::pinned_cargo_linker_environment(&linker)?;
+            overlay.extend(BTreeMap::from([
                 ("RUSTC".into(), rustc.to_string_lossy().into_owned()),
                 ("RUSTC_WRAPPER".into(), String::new()),
                 ("RUSTC_WORKSPACE_WRAPPER".into(), String::new()),
@@ -336,7 +338,7 @@ pub(super) fn build(repository: &Path, output: &Path, speech_build: bool) -> cra
                         linker.display()
                     ),
                 ),
-            ]);
+            ]));
             execute_strict(&cargo, &arguments, output, &overlay, "build.txt", 1200)?;
             let mut files = Vec::new();
             for name in ["bonsai-chat.exe", "bonsai-broker.exe"] {

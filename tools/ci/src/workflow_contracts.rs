@@ -665,7 +665,7 @@ fn check_hexagon_workflow(workflow: &Workflow) -> Result<()> {
         bonsai_tools_count == 1,
         "Expected exactly one bonsai-tools action invocation in hexagon-qualification.",
     )?;
-    let test_fragment = "--package bonsai-tools --all-features --target-dir $env:BONSAI_TOOLS_TARGET --lib hexagon_";
+    let test_fragment = "--config (Join-Path $env:GITHUB_WORKSPACE '.cargo/config.toml') --package bonsai-tools --all-features --target-dir $env:BONSAI_TOOLS_TARGET --lib hexagon_";
     let test_idx = producer
         .steps
         .iter()
@@ -726,10 +726,11 @@ fn check_hexagon_workflow(workflow: &Workflow) -> Result<()> {
         "tools/hexagon/verify_packed_fixture.ps1",
         "$PSNativeCommandUseErrorActionPreference = $true",
         "tools/hexagon/sdk-reader/Cargo.toml",
+        "$config = Join-Path $env:GITHUB_WORKSPACE '.cargo/config.toml'",
         "Bonsai-Sdk-Reader-Checks",
         "cargo +nightly-2026-11-29-aarch64-pc-windows-msvc fmt --manifest-path $manifest -- --check",
-        "cargo +nightly-2026-11-29-aarch64-pc-windows-msvc clippy --locked --release --manifest-path $manifest --target-dir $target --all-targets -- -D warnings",
-        "cargo +nightly-2026-11-29-aarch64-pc-windows-msvc test --locked --release --manifest-path $manifest --target-dir $target",
+        "cargo +nightly-2026-11-29-aarch64-pc-windows-msvc clippy --locked --release --manifest-path $manifest --config $config --target-dir $target --all-targets -- -D warnings",
+        "cargo +nightly-2026-11-29-aarch64-pc-windows-msvc test --locked --release --manifest-path $manifest --config $config --target-dir $target",
     ] {
         require(
             layout.any_step_run_contains(fragment),
@@ -780,8 +781,9 @@ fn check_hexagon_workflow(workflow: &Workflow) -> Result<()> {
         .get("ranking-controls")
         .ok_or("missing ranking-controls")?;
     for fragment in [
-        "hardware::ranking::tests",
-        "--all-targets -- -D warnings",
+        "$config = Join-Path $env:GITHUB_WORKSPACE '.cargo/config.toml'",
+        "--manifest-path $manifest --config $config --target-dir $target --locked --release -p bonsai-cpu-policy hardware::ranking::tests",
+        "--manifest-path $manifest --config $config --target-dir $target --locked --release -p bonsai-cpu-policy --all-targets -- -D warnings",
         "-- --check",
     ] {
         require(
@@ -994,6 +996,7 @@ fn check_ci_bootstrap_action(action: &CompositeAction) -> Result<()> {
     let build_run = build.run.as_deref().unwrap_or_default();
     for fragment in [
         "--release --manifest-path",
+        "--config (Join-Path $env:GITHUB_WORKSPACE '.cargo/config.toml')",
         "--package bonsai-ci --bin bonsai-ci --target-dir",
     ] {
         require_contains(build_run, fragment, "ci-tool build step")?;
