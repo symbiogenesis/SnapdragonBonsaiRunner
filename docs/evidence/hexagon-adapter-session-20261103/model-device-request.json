@@ -1,8 +1,8 @@
 {
   "operation": "model-device",
   "request": {
-    "repositoryDirectory": "C:\\Users\\symbi\\source\\repos\\SwiftBonsai2Runner",
-    "prismRepositoryDirectory": "C:\\Users\\symbi\\source\\repos\\SwiftBonsai2Runner\\.worktrees\\npu-prism-qualification",
+    "repositoryDirectory": "C:\\Users\\symbi\\source\\repos\\SnapdragonBonsaiRunner",
+    "prismRepositoryDirectory": "C:\\Users\\symbi\\source\\repos\\SnapdragonBonsaiRunner\\.worktrees\\npu-prism-qualification",
     "expectedPrismRevision": "d965b48fafb09cfbfc42261fc99b889fb08fa04f",
     "executablePath": "C:\\Users\\symbi\\AppData\\Local\\Temp\\SwiftBonsai-Npu-Adapter-20261103\\model-bundle\\prism-hexagon-model-probe.exe",
     "executableSha256": "a7308f1924794e4d0810327b3d3a25c77c8cfc6412bce786430122d8c6164dac",

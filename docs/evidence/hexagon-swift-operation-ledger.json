@@ -34,7 +34,7 @@
       "purpose": "each-base-projection-once-per-layer; embedding-row-gather; optional-final-logits-head"
     },
     {
-      "repository": "symbiogenesis/SwiftBonsai2Runner",
+      "repository": "symbiogenesis/SnapdragonBonsaiRunner",
       "commit": "b080e39d6091c16c23de7925c49be6c2180a12f3",
       "path": "tools/hexagon/hmx_projection.rs",
       "gitBlobSha1": "0f79969fc1a748b4eeb54fbc317acc6e32b785d1",

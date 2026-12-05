@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "independently-checked-public-QAIC-source-generation-selection",
-  "runUrl": "https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/41169481882",
+  "runUrl": "https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/41169481882",
   "runnerRevision": "c8b0ad19a258c025c00168298af54f78a33dd8f1",
   "runId": "41169481882",
   "runAttempt": "1",
@@ -10,7 +10,7 @@
     "name": "hexagon-public-qaic-41169481882-1",
     "bytes": 80248,
     "digest": "sha256:59ecc65a06f46056aea31d2dbe019ef9ed3755e63311d0af9ecacf7e50e994ba",
-    "metadataUrl": "https://api.github.com/repos/symbiogenesis/SwiftBonsai2Runner/actions/artifacts/13030179143",
+    "metadataUrl": "https://api.github.com/repos/symbiogenesis/SnapdragonBonsaiRunner/actions/artifacts/13030179143",
     "digestSource": "independently-read-GitHub-Actions-artifact-metadata",
     "artifactZipDigestLocallyVerified": false
   },
