@@ -242,7 +242,11 @@ pub(crate) struct ResidualProjectionPolicy {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CognitiveControls {
     Fixed,
+    // The native Windows launcher authenticates these capabilities; portable
+    // builds retain the variants only for model-free request policy tests.
+    #[cfg(any(windows, test))]
     CompactTopKOne,
+    #[cfg(any(windows, test))]
     CompactSampledTopK,
     Full,
 }
@@ -788,7 +792,9 @@ fn validate_cognitive_chat_controls(
         || chat.top_logprobs.is_some();
     let top_k_allowed = match controls {
         CognitiveControls::Fixed => chat.top_k.is_none(),
+        #[cfg(any(windows, test))]
         CognitiveControls::CompactTopKOne => matches!(chat.top_k, None | Some(1)),
+        #[cfg(any(windows, test))]
         CognitiveControls::CompactSampledTopK => matches!(chat.top_k, None | Some(1..=20)),
         CognitiveControls::Full => true,
     };
