@@ -72,7 +72,11 @@ historical SDK receipts keep their original source identities.
 
 `windows_queue_abi.ps1` forwards to `hexagon-tools`'s `public-control` request.
 The native Windows ARM64 lane compiles the public queue declarations and negative
-ABI controls. It compares every queue observation against a Rust fixture that
+ABI controls using the native MSVC C compiler and the pinned Rust toolchain's
+bundled LLD for the final PE/COFF link. The direct Rust builds and tests use
+the same bundled linker, with no Microsoft linker fallback. Retain exact
+compiler/linker identities and the independent C declaration and ABI verdicts.
+It compares every queue observation against a Rust fixture that
 uses the runtime's actual queue type declarations and exercises the same six
 ordered calls, including timed and nonblocking writes. It also compares fresh
 Rust start/stop encoding and its literal test

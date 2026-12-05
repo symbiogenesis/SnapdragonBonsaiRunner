@@ -1,10 +1,11 @@
-# Keep target-only flags (+crt-static, rust-lld) off host proc-macro and
+# Keep target-only flags (+crt-static, parallel frontend) off host proc-macro and
 # build-script compilations when `--target` is omitted so plain `cargo check`
 # and `cargo doc` share host artifacts with explicit ARM64 builds.
 target-applies-to-host = false
 
 [unstable]
 target-applies-to-host = true
+host-config = true
 
 [build]
 # Parallel rustdoc frontend (-Z threads=8) and --html-no-source speed up
@@ -13,9 +14,18 @@ target-applies-to-host = true
 # freshness, and `--output-format json` compatibility.
 rustdocflags = ["-Z", "threads=8", "-Z", "unstable-options", "--html-no-source"]
 
+# Host artifacts still link with the pinned Rust toolchain's bundled LLD. Keep
+# this Windows-only so Linux source checks retain their native linker.
+[host.aarch64-pc-windows-msvc]
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=lld-link"]
+
 # Portable application binaries carry their CRT; users install no VC++ runtime.
 # Parallel rustc frontend (-Z threads=8) and bundled rust-lld speed up large
 # single-crate builds and Windows ARM64 links on pinned 1.102-nightly;
 # remove or migrate -Z threads to --jobs-frontend when moving to beta/stable.
 [target.aarch64-pc-windows-msvc]
+# Cargo's linker setting also reaches rustdoc tests and survives non-linker
+# RUSTFLAGS overrides. Explicit linker-comparison rustflags remain supported.
+linker = "rust-lld"
 rustflags = ["-C", "target-feature=+crt-static", "-Z", "threads=8", "-C", "linker=rust-lld", "-C", "linker-flavor=lld-link"]

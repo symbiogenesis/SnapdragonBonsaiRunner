@@ -9,6 +9,8 @@ work and links to the acceptance contracts.
 - Bound FFN fitting, bitwise replay and one-site serving-plan export to the frozen calibration inputs, and added separate normal-effort and equal-resource W8 screening.
 - Bound three-arm evaluation and residual steering to their captured inputs, added frozen W1 scoring and sensitivity-guided DaisyRose reduction, and reconciled the weight-editing release prerequisite with the existing Prism 0.1.53 pin.
 - Added mixed-quantization speech factor extraction, three-arm ASR word-error comparison and blinded TTS listening-score intake.
+- Standardized Runner and Prism's owned Windows ARM64 host, target, test and external build links on bundled Rust LLD, including the independent C ABI and speech fixture paths; hosted qualification remains pending.
+- Prism shortened ARM64 PQ2 dot dependencies, fused four KV rotation stages, reused decayed GDN state, reduced sibling dispatch and join work, and reused speculative logits ownership in the local runtime source.
 - Prism reuses warm parallel prefill outputs, keeps the last two packed-KV Hadamard stages in NEON registers, and reduces paired GDN decode rows together.
 - Runner sizes the canonical chat buffer from message content and broker defaults. Prism reuses caller score buffers in packed prefill and prunes empty ARM64 sampler blocks before building lane masks.
 

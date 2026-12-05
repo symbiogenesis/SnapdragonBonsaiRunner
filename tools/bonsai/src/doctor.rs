@@ -1,7 +1,7 @@
 //! Model-free native host and tool inventory with explicit observation sources.
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -71,7 +71,21 @@ fn visual_studio_roots() -> Vec<PathBuf> {
     roots
 }
 
+fn bundled_linker(rustc: &Path) -> Option<PathBuf> {
+    crate::hexagon_tools::pinned_linker(rustc)
+        .ok()
+        .filter(|path| path.is_file())
+}
+
 fn find_tool(executable: &str, visual_studio: &[PathBuf]) -> Option<PathBuf> {
+    if executable == "rust-lld.exe" {
+        // The linker follows Runner's pinned native compiler, not whichever
+        // LLVM/MSVC tool happens to be on PATH or in Visual Studio.
+        return crate::hexagon_tools::pinned_rustc()
+            .ok()
+            .as_deref()
+            .and_then(bundled_linker);
+    }
     if let Ok(path) = crate::startup_process::resolve(OsStr::new(executable)) {
         return Some(path);
     }
@@ -94,31 +108,16 @@ fn find_tool(executable: &str, visual_studio: &[PathBuf]) -> Option<PathBuf> {
                 return Some(path);
             }
         }
-        if executable == "link.exe"
-            && let Ok(versions) = fs::read_dir(root.join("VC/Tools/MSVC"))
-        {
-            let mut versions: Vec<_> = versions
-                .take(32)
-                .filter_map(Result::ok)
-                .map(|entry| entry.path())
-                .collect();
-            versions.sort();
-            for version in versions.into_iter().rev() {
-                for lane in [
-                    "Hostarm64/arm64",
-                    "Hostx64/arm64",
-                    "Hostx64/x64",
-                    "Hostx86/x86",
-                ] {
-                    let path = version.join("bin").join(lane).join(executable);
-                    if path.is_file() {
-                        return Some(path);
-                    }
-                }
-            }
-        }
     }
     None
+}
+
+fn version_arguments(executable: &str) -> Vec<OsString> {
+    if executable == "rust-lld.exe" {
+        vec!["-flavor".into(), "link".into(), "--version".into()]
+    } else {
+        vec!["--version".into()]
+    }
 }
 
 fn tool(
@@ -138,14 +137,9 @@ fn tool(
     let output = if remaining.is_zero() {
         None
     } else {
-        let arguments = if executable == "link.exe" {
-            Vec::new()
-        } else {
-            vec!["--version".into()]
-        };
         crate::startup_process::run(
             path.as_os_str(),
-            &arguments,
+            &version_arguments(executable),
             working,
             &BTreeMap::new(),
             remaining,
@@ -155,7 +149,7 @@ fn tool(
     };
     let version = output
         .as_ref()
-        .filter(|output| output.code == 0 || executable == "link.exe")
+        .filter(|output| output.code == 0)
         .and_then(|output| {
             output
                 .stdout
@@ -341,7 +335,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
     let visual_studio = visual_studio_roots();
     let tools: Vec<_> = [
         ("Git", "git.exe"),
-        ("MSVC linker", "link.exe"),
+        ("Bundled Rust LLD", "rust-lld.exe"),
         ("Rust", "rustc.exe"),
         ("Cargo", "cargo.exe"),
         ("PowerShell", "pwsh.exe"),
@@ -399,6 +393,28 @@ pub fn run(value: Value) -> crate::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_reports_only_the_bundled_coff_linker_for_the_pinned_compiler() -> crate::Result<()> {
+        let root = crate::bounded_input::ScratchDir::new("Bonsai-DoctorLinker")?;
+        let compiler = root.join("bin/rustc.exe");
+        fs::create_dir_all(root.join("bin")).map_err(|error| error.to_string())?;
+        fs::write(root.join("bin/link.exe"), b"unrelated linker")
+            .map_err(|error| error.to_string())?;
+        fs::write(root.join("bin/rust-lld.exe"), b"wrong LLD location")
+            .map_err(|error| error.to_string())?;
+        assert!(bundled_linker(&compiler).is_none());
+        let linker = root.join("lib/rustlib/aarch64-pc-windows-msvc/bin/rust-lld.exe");
+        fs::create_dir_all(root.join("lib/rustlib/aarch64-pc-windows-msvc/bin"))
+            .map_err(|error| error.to_string())?;
+        fs::write(&linker, b"pinned bundled LLD").map_err(|error| error.to_string())?;
+        assert_eq!(bundled_linker(&compiler), Some(linker));
+        assert_eq!(
+            version_arguments("rust-lld.exe"),
+            ["-flavor", "link", "--version"].map(OsString::from)
+        );
+        Ok(())
+    }
 
     #[test]
     fn doctor_sku_label_requires_an_observed_registry_identity() {

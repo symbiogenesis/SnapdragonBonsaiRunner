@@ -232,10 +232,10 @@ impl Context {
         self.digest(&rustc, 256 * 1024 * 1024)?;
         let linker = pinned_linker(&rustc)?;
         self.linker = self.image(&linker, "rust-lld.exe", 256 * 1024 * 1024)?;
-        self.environment.insert(
-            "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER".into(),
-            linker.to_string_lossy().into_owned(),
-        );
+        self.environment
+            .extend(crate::source_build::pinned_cargo_linker_environment(
+                &linker,
+            )?);
         let compiler = self.run(
             rustc.as_os_str(),
             &["-vV".into()],
@@ -269,7 +269,7 @@ impl Context {
     }
 }
 
-fn pinned_rustc() -> Result<PathBuf> {
+pub(crate) fn pinned_rustc() -> Result<PathBuf> {
     let rustup = std::env::var_os("RUSTUP_HOME")
         .map_or_else(
             || std::env::var_os("USERPROFILE").map(|path| PathBuf::from(path).join(".rustup")),
@@ -282,7 +282,7 @@ fn pinned_rustc() -> Result<PathBuf> {
         .join("bin/rustc.exe"))
 }
 
-fn pinned_linker(rustc: &Path) -> Result<PathBuf> {
+pub(crate) fn pinned_linker(rustc: &Path) -> Result<PathBuf> {
     Ok(rustc
         .parent()
         .and_then(Path::parent)

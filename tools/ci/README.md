@@ -567,8 +567,16 @@ producer/check overlap, TTS-only routing, complete lane cache-input closure,
 separate build/check snapshots, coordinator-only fast bootstrap and exact-source
 Foundation acceptance before release. Verify cache hits and rejection of invalid
 artifacts. Verify that source builds use the checked ARM64 flags, retain static
-CRT and reuse receipts for unchanged inputs. Compare cold, unchanged and edited
-production builds on matching hosted images using [build timing](#hosted-build-timing),
+CRT and reuse receipts for unchanged inputs. Verify that a cold Windows ARM64
+build links host build scripts/proc macros and target binaries/tests with the
+pinned Rust toolchain's bundled `rust-lld`, including plain Cargo tests and
+explicit-target named tests, with no Microsoft linker fallback. Keep target CRT
+flags off host artifacts and verify PE machine, imports, debug symbols and
+strict owned-process teardown in their respective lanes. Include host linker
+configuration in cache-input mutation and exact-hit coverage. The independent
+Windows public ABI lane retains its C compiler and checks its bundled-LLD link
+and source-bound compiler/linker identity separately. Compare cold, unchanged
+and edited production builds on matching hosted images using [build timing](#hosted-build-timing),
 including cache transfer and storage costs. Measure ASR build timings with
 Cargo and keep qualification-only modules out of ordinary service builds.
 Preserve every selected analyzer, test, reference and integration verdict and

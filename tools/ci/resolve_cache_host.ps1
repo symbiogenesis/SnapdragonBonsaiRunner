@@ -12,7 +12,7 @@ $buildInputs = @(
         ForEach-Object { [pscustomobject]@{ Name = $_.Name.ToUpperInvariant(); Value = $_.Value } } |
         Where-Object {
             $_.Name -cnotin @('CARGO_BUILD_FINGERPRINT', 'CARGO_TARGET_DIR') -and
-            $_.Name -cmatch '^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTC(?:_.*)?|CARGO_INCREMENTAL|CARGO_BUILD_.*|CARGO_PROFILE_RELEASE_.*|CARGO_TARGET_.*)$'
+            $_.Name -cmatch '^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTC(?:_.*)?|CARGO_INCREMENTAL|CARGO_BUILD_.*|CARGO_PROFILE_RELEASE_.*|CARGO_TARGET_.*|CARGO_HOST_.*|CARGO_UNSTABLE_HOST_CONFIG|CARGO_UNSTABLE_TARGET_APPLIES_TO_HOST)$'
         } |
         Sort-Object Name |
         ForEach-Object { "$($_.Name)=$($_.Value)" }

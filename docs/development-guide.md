@@ -130,6 +130,15 @@ and the remaining hosted and clean-machine acceptance gates.
 
 ## Fast local Rust checks
 
+For native Windows ARM64, use the pinned Rust toolchain's bundled `rust-lld`
+in COFF (`lld-link`) mode for application, maintenance, test, build-script and
+proc-macro links. Keep the application target's static CRT and frontend options
+separate from host artifacts; do not use `link.exe` as a fallback. Direct native
+fixture builds use the bundled linker as well. MSVC-compatible ARM64 CRT and
+Windows SDK libraries are still required, and the independent Windows C ABI
+control still uses the native MSVC C compiler. This policy does not change
+the Linux source-check target or intentionally selected linker experiments.
+
 From your checkout, select the package you edited and reuse its target directory
 across edits. The default development profile enables incremental compilation.
 Use `cargo check` for type and lint feedback and `cargo build` when you need a
@@ -190,8 +199,9 @@ bonsai-tools chat --data-directory $data
 ```
 
 Run the build from the checkout so Cargo loads its Windows ARM64 config. The
-explicit target keeps its static CRT, parallel compiler frontend and `rust-lld`
-settings scoped to application builds, including on a Windows ARM64 host.
+explicit target keeps its static CRT and parallel compiler frontend settings
+scoped to application builds, including on a Windows ARM64 host. Both host and
+target links use the pinned bundled `rust-lld`.
 
 The convenience launcher builds or refreshes `bonsai-tools.exe` into
 `%LOCALAPPDATA%\SnapdragonBonsai\build\maintenance` automatically when `-ToolPath`

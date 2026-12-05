@@ -26,6 +26,6 @@ else {
     $channel=[regex]::Match($toolchain,'(?m)^channel\s*=\s*"(nightly-[0-9]{4}-[0-9]{2}-[0-9]{2})"\s*$').Groups[1].Value
     if (-not $channel) { throw 'The bootstrap requires the repository-pinned dated nightly.' }
     $target=if($TargetDirectory){$TargetDirectory}else{Join-Path $DataDirectory 'build/maintenance'}
-    & cargo "+$channel-aarch64-pc-windows-msvc" run --quiet --locked --release --manifest-path (Join-Path $RepositoryRoot 'Cargo.toml') -p bonsai-tools --bin bonsai-tools --target aarch64-pc-windows-msvc --target-dir $target -- release-package --json $json
+    & cargo "+$channel-aarch64-pc-windows-msvc" run --quiet --locked --release --manifest-path (Join-Path $RepositoryRoot 'Cargo.toml') --config (Join-Path $RepositoryRoot '.cargo/config.toml') -p bonsai-tools --bin bonsai-tools --target aarch64-pc-windows-msvc --target-dir $target -- release-package --json $json
 }
 exit $LASTEXITCODE

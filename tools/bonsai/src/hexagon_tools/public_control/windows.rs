@@ -24,7 +24,7 @@ fn version(text: &str, count: std::ops::RangeInclusive<usize>) -> Option<Vec<u32
     count.contains(&parts.len()).then_some(parts)
 }
 #[cfg(windows)]
-fn compiler(control: &mut Control, report: &mut Value) -> Result<PathBuf> {
+fn compiler(control: &mut Control, linker: &Path, report: &mut Value) -> Result<PathBuf> {
     let programs = std::env::var_os("ProgramFiles(x86)")
         .map(PathBuf::from)
         .ok_or("Program Files unavailable.")?;
@@ -61,9 +61,8 @@ fn compiler(control: &mut Control, report: &mut Value) -> Result<PathBuf> {
     let tools = installation.join("VC/Tools/MSVC").join(tool_version);
     let binary = tools.join("bin/Hostarm64/arm64");
     let compiler = binary.join("cl.exe");
-    let linker = binary.join("link.exe");
     arm64(&compiler)?;
-    arm64(&linker)?;
+    arm64(linker)?;
     let sdk = programs.join("Windows Kits/10");
     let sdk_version = sdk_version(&sdk)?;
     let join = |paths: Vec<PathBuf>| {
@@ -100,7 +99,7 @@ fn compiler(control: &mut Control, report: &mut Value) -> Result<PathBuf> {
     );
     let selected = [
         compiler.clone(),
-        linker,
+        linker.to_owned(),
         binary.join("c1.dll"),
         binary.join("c2.dll"),
     ]
@@ -111,7 +110,7 @@ fn compiler(control: &mut Control, report: &mut Value) -> Result<PathBuf> {
         Ok(pin)
     })
     .collect::<Result<Vec<_>>>()?;
-    report["compiler"] = json!({"selectedFiles":selected,"toolsVersion":tool_version,"windowsSdkVersion":sdk_version,"target":"aarch64-pc-windows-msvc","scope":"selected native compiler/linker components; not-complete-OS-closure"});
+    report["compiler"] = json!({"selectedFiles":selected,"toolsVersion":tool_version,"windowsSdkVersion":sdk_version,"target":"aarch64-pc-windows-msvc","linkerFlavor":"lld-link","scope":"selected native compiler/linker components; not-complete-OS-closure"});
     Ok(compiler)
 }
 fn verify_queue_abi_pin(root: &Path, pin: &Value, public: &Value) -> Result<()> {
@@ -316,66 +315,104 @@ fn inputs(control: &Control, pin: &Value, report: &mut Value) -> Result<PathBuf>
     Ok(inputs)
 }
 #[cfg(windows)]
-fn build(
-    control: &mut Control,
+fn c_compile_arguments(
     compiler: &Path,
     inputs: &Path,
-    name: &str,
-    sources: &[PathBuf],
-) -> Result<PathBuf> {
-    let executable = control.output.join(format!("{name}.exe"));
-    let mut args: Vec<OsString> = vec![
+    source: &Path,
+    object: &Path,
+) -> Vec<OsString> {
+    vec![
         compiler.as_os_str().to_owned(),
         "/nologo".into(),
         "/std:c11".into(),
         "/TC".into(),
+        "/c".into(),
         "/Od".into(),
+        "/MT".into(),
         "/GS".into(),
         "/guard:cf".into(),
         "/W4".into(),
         "/WX".into(),
         format!("/I{}", inputs.display()).into(),
-        format!("/Fo{}\\", control.output.display()).into(),
-        format!("/Fe{}", executable.display()).into(),
-    ];
-    args.extend(sources.iter().map(|source| source.as_os_str().to_owned()));
-    args.extend([
-        "/link".into(),
+        format!("/Fo{}", object.display()).into(),
+        source.as_os_str().to_owned(),
+    ]
+}
+#[cfg(windows)]
+fn c_link_arguments(linker: &Path, object: &Path, executable: &Path, map: &Path) -> Vec<OsString> {
+    vec![
+        linker.as_os_str().to_owned(),
+        "-flavor".into(),
+        "link".into(),
+        "/nologo".into(),
         "/machine:arm64".into(),
-        format!(
-            "/MAP:{}",
-            control.review.join(format!("{name}.map")).display()
-        )
-        .into(),
-    ]);
-    control.run(&format!("{name}-compile"), args, 30)?;
+        "/subsystem:console".into(),
+        "/guard:cf".into(),
+        "/dynamicbase".into(),
+        "/nxcompat".into(),
+        // Preserve the previous compiler driver's default application manifest.
+        "/manifest".into(),
+        format!("/out:{}", executable.display()).into(),
+        format!("/MAP:{}", map.display()).into(),
+        object.as_os_str().to_owned(),
+    ]
+}
+#[cfg(windows)]
+fn build(
+    control: &mut Control,
+    compiler: &Path,
+    linker: &Path,
+    inputs: &Path,
+    name: &str,
+    source: &Path,
+) -> Result<PathBuf> {
+    let object = control.output.join(format!("{name}.obj"));
+    let executable = control.output.join(format!("{name}.exe"));
+    let map = control.review.join(format!("{name}.map"));
+    // Preserve the former combined compile/link allowance, without permitting
+    // the independent C compiler driver to select an implicit linker.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    control.run_until(
+        &format!("{name}-compile"),
+        c_compile_arguments(compiler, inputs, source, &object),
+        deadline,
+    )?;
+    control.run_until(
+        &format!("{name}-link"),
+        c_link_arguments(linker, &object, &executable, &map),
+        deadline,
+    )?;
     arm64(&executable)?;
+    require(
+        map.is_file(),
+        "Native queue ABI link map was not generated.",
+    )?;
     Ok(executable)
 }
 #[cfg(windows)]
 fn rust(
     control: &mut Control,
     rustc: &Path,
-    compiler: &Path,
     name: &str,
     source: &str,
     tests: bool,
 ) -> Result<(PathBuf, Value)> {
     let source_identity = identity(&control.source(source))?;
     let executable = control.output.join(format!("{name}-rust.exe"));
-    let args = vec![
+    let mut args = vec![
         rustc.as_os_str().to_owned(),
         "--edition=2024".into(),
         "--target".into(),
         "aarch64-pc-windows-msvc".into(),
         "-D".into(),
         "warnings".into(),
-        "-C".into(),
-        format!("linker={}", compiler.with_file_name("link.exe").display()).into(),
+    ];
+    args.extend(super::super::linker_arguments(rustc)?);
+    args.extend([
         control.source(source).into_os_string(),
         "-o".into(),
         executable.clone().into_os_string(),
-    ];
+    ]);
     if tests {
         let test_executable = control.output.join(format!("{name}-rust-tests.exe"));
         let mut test_args = args.clone();
@@ -405,6 +442,7 @@ fn rust(
 fn queue(
     control: &mut Control,
     compiler: &Path,
+    linker: &Path,
     inputs: &Path,
     rustc: &Path,
     report: &mut Value,
@@ -412,9 +450,10 @@ fn queue(
     let executable = build(
         control,
         compiler,
+        linker,
         inputs,
         "queue-abi",
-        &[control.source("windows_queue_abi.c")],
+        &control.source("windows_queue_abi.c"),
     )?;
     let text = control.run(
         "queue-abi-capture",
@@ -434,19 +473,13 @@ fn queue(
             pinned(&control.source(name), &retained)
         })
         .collect::<Result<Vec<_>>>()?;
-    let (rust_executable, rust) = rust(
-        control,
-        rustc,
-        compiler,
-        "queue-abi",
-        "windows_queue_abi.rs",
-        false,
-    )?;
+    let (rust_executable, rust) = rust(control, rustc, "queue-abi", "windows_queue_abi.rs", false)?;
     for (name, expected) in QUEUE_RUST_INPUTS.iter().zip(identities) {
         pinned(&control.source(name), &expected)?;
     }
     queue_observations(&observed, &rust)?;
     report["queueAbi"] = json!({"passed":true,"nativeWindowsConditionals":true,"completeAssertedLayoutsObserved":true,"observed":observed,"rustObserved":rust,"executable":identity(&executable)?,"rustExecutable":identity(&rust_executable)?});
+    report["queueAbi"]["linkMap"] = identity(&control.review.join("queue-abi.map"))?;
     report["queueAbi"]["negativeControlsRejected"] = negatives(control, compiler, inputs)?;
     Ok(())
 }
@@ -485,26 +518,15 @@ fn queue_observations(observed: &Value, rust: &Value) -> Result<()> {
     )
 }
 #[cfg(windows)]
-fn start_stop(
-    control: &mut Control,
-    compiler: &Path,
-    rustc: &Path,
-    report: &mut Value,
-) -> Result<()> {
+fn start_stop(control: &mut Control, rustc: &Path, report: &mut Value) -> Result<()> {
     let public = json_file(&control.source("public-qaic.lock.json"), 1_048_576)?;
     let source = pinned(
         &control.source("public_idl_control.rs"),
         &public["rustWireControl"]["source"],
     )?;
     let observed = &report["retainedWireReplay"]["observed"];
-    let (rust_executable, rust) = rust(
-        control,
-        rustc,
-        compiler,
-        "start-stop",
-        "public_idl_control.rs",
-        true,
-    )?;
+    let (rust_executable, rust) =
+        rust(control, rustc, "start-stop", "public_idl_control.rs", true)?;
     pinned(&control.source("public_idl_control.rs"), &source)?;
     wire::rust_receipt(&rust, observed)?;
     report["startStopWire"] = json!({"passed":true,"mode":"retained-independent-C-observation-and-fresh-Rust-encoding","originalProviderTarget":"x86_64-linux-gnu","freshRustTarget":"aarch64-pc-windows-msvc","freshCExecution":false,"wholeWindowsHeaderClosureQualified":false,"sdkEquivalenceQualified":false,"observed":observed,"rustObserved":rust,"rustExecutable":identity(&rust_executable)?});
@@ -520,8 +542,9 @@ pub(super) fn run(request: &Request) -> Result<Value> {
         let pin = json_file(&path, 1_048_576)?;
         report["pin"] = identity(&path)?;
         let inputs = inputs(&control, &pin, &mut report)?;
-        let compiler = compiler(&mut control, &mut report)?;
         arm64(&request.rustc)?;
+        let linker = super::super::pinned_linker(&request.rustc)?;
+        let compiler = compiler(&mut control, &linker, &mut report)?;
         report["rustCompiler"] = identity(&request.rustc)?;
         let banner = control.run(
             "rustc-identity",
@@ -537,11 +560,12 @@ pub(super) fn run(request: &Request) -> Result<Value> {
         queue(
             &mut control,
             &compiler,
+            &linker,
             &inputs,
             &request.rustc,
             &mut report,
         )?;
-        start_stop(&mut control, &compiler, &request.rustc, &mut report)?;
+        start_stop(&mut control, &request.rustc, &mut report)?;
         for component in list(&report["compiler"], "selectedFiles")? {
             pinned(Path::new(string(component, "path")?), component)?;
         }
@@ -661,6 +685,69 @@ fn negatives(control: &mut Control, compiler: &Path, inputs: &Path) -> Result<Va
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_queue_independent_compiler_links_only_via_bundled_lld() -> Result<()> {
+        let compiler = Path::new("C:/VC Tools/cl.exe");
+        let inputs = Path::new("C:/public headers");
+        let source = Path::new("C:/source tree/windows_queue_abi.c");
+        let object = Path::new("C:/output/queue-abi.obj");
+        let executable = Path::new("C:/output/queue-abi.exe");
+        let map = Path::new("C:/output/review/queue-abi.map");
+        let rustc = Path::new("C:/pinned toolchain/bin/rustc.exe");
+        let linker = super::super::super::pinned_linker(rustc)?;
+        assert_eq!(
+            c_compile_arguments(compiler, inputs, source, object),
+            [
+                "C:/VC Tools/cl.exe",
+                "/nologo",
+                "/std:c11",
+                "/TC",
+                "/c",
+                "/Od",
+                "/MT",
+                "/GS",
+                "/guard:cf",
+                "/W4",
+                "/WX",
+                "/IC:/public headers",
+                "/FoC:/output/queue-abi.obj",
+                "C:/source tree/windows_queue_abi.c",
+            ]
+            .map(OsString::from)
+        );
+        let arguments = c_link_arguments(&linker, object, executable, map);
+        assert_eq!(arguments[0], linker.as_os_str());
+        assert_eq!(
+            arguments[1..],
+            [
+                "-flavor",
+                "link",
+                "/nologo",
+                "/machine:arm64",
+                "/subsystem:console",
+                "/guard:cf",
+                "/dynamicbase",
+                "/nxcompat",
+                "/manifest",
+                "/out:C:/output/queue-abi.exe",
+                "/MAP:C:/output/review/queue-abi.map",
+                "C:/output/queue-abi.obj",
+            ]
+            .map(OsString::from)
+        );
+        assert_eq!(
+            super::super::super::linker_arguments(rustc)?,
+            [
+                OsString::from("-C"),
+                OsString::from(format!("linker={}", linker.display())),
+                OsString::from("-C"),
+                OsString::from("linker-flavor=lld-link"),
+            ]
+        );
+        Ok(())
+    }
 
     fn rust_queue_observation() -> Value {
         let mut rust = queue_expected();

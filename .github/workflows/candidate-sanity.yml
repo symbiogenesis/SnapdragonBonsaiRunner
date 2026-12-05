@@ -175,7 +175,7 @@ jobs:
           if ((git -C $source rev-parse HEAD) -cne $env:CANDIDATE_SHA) { throw 'Candidate checkout changed.' }
           $target = Join-Path $env:RUNNER_TEMP 'Bonsai-Candidate-Windows'
           $manifest = Join-Path $env:GITHUB_WORKSPACE 'Cargo.toml'
-          $bootstrap = @("+$env:CANDIDATE_TOOLCHAIN", 'run', '--locked', '--manifest-path', $manifest, '--package', 'bonsai-ci', '--')
+          $bootstrap = @("+$env:CANDIDATE_TOOLCHAIN", 'run', '--locked', '--manifest-path', $manifest, '--config', (Join-Path $env:GITHUB_WORKSPACE '.cargo/config.toml'), '--package', 'bonsai-ci', '--')
           $common = @('rust-check', '--root', $source, '--toolchain', $env:CANDIDATE_TOOLCHAIN, '--phase', 'doc', '--target', $target, '--timeout-seconds', '900')
           $packages = @(ConvertFrom-Json -InputObject $env:CANDIDATE_PACKAGES)
           if (!$packages.Count) { throw 'Selected Rustdoc without affected packages.' }
