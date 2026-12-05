@@ -6,15 +6,45 @@ use serde_json::{Value, json};
 mod evaluate;
 #[cfg(any(windows, test))]
 mod http;
+mod listening;
 #[cfg(windows)]
 mod windows;
 mod word_error;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilePin {
+    path: std::path::PathBuf,
+    sha256: String,
+}
+
+impl FilePin {
+    fn read(&self, limit: u64) -> crate::Result<Vec<u8>> {
+        if !crate::identity::is_lower_hex(&self.sha256, 64) {
+            return Err("Speech evidence requires a lowercase SHA-256 pin.".into());
+        }
+        let file = crate::bounded_input::open_plain_regular_file(&self.path)?;
+        let bytes = crate::bounded_input::read_open_file(
+            file,
+            limit,
+            "Speech evidence exceeds its input limit.",
+        )?;
+        if crate::identity::sha256(&bytes) != self.sha256 {
+            return Err("Speech evidence differs from its supplied digest.".into());
+        }
+        Ok(bytes)
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", deny_unknown_fields)]
 enum Request {
     #[serde(rename = "asr-word-error")]
     AsrWordError(word_error::Request),
+    #[serde(rename = "asr-edit-compare")]
+    AsrEditCompare(word_error::EditComparison),
+    #[serde(rename = "tts-edit-listening")]
+    TtsEditListening(listening::Request),
     #[serde(rename = "host-plan")]
     HostPlan { repetitions: u8 },
     #[serde(rename = "evaluate")]
@@ -118,6 +148,8 @@ fn validate_context(
 pub fn run(request: Value) -> crate::Result<Value> {
     match serde_json::from_value(request).map_err(|error| error.to_string())? {
         Request::AsrWordError(request) => word_error::score(&request),
+        Request::AsrEditCompare(request) => word_error::compare(&request),
+        Request::TtsEditListening(request) => listening::score(&request),
         Request::HostPlan { repetitions } => {
             let available = std::thread::available_parallelism()
                 .map_err(|error| error.to_string())?
