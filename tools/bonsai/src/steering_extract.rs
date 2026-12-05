@@ -1902,17 +1902,36 @@ fn plan(req: &PlanRequest) -> crate::Result<Value> {
             expected_sha256: None,
         })?;
         if artifact["format"] != format || artifact["dim"] != BONSAI_25_DIM {
-            return Err(format!("Planning requires a {format} artifact with the target hidden width."));
+            return Err(format!(
+                "Planning requires a {format} artifact with the target hidden width."
+            ));
         }
-        if format == "SB2STR02" && (artifact["numLayers"] != BONSAI_25_NUM_LAYERS
-            || !artifact["entries"].as_array().is_some_and(|entries| entries.iter().any(|e|
-                e["layerIdx"].as_u64().is_some_and(|idx| (24..=47).contains(&idx))))) {
-            return Err("The v2 artifact must cover the target model and selected surgical band.".into());
+        if format == "SB2STR02"
+            && (artifact["numLayers"] != BONSAI_25_NUM_LAYERS
+                || !artifact["entries"].as_array().is_some_and(|entries| {
+                    entries.iter().any(|e| {
+                        e["layerIdx"]
+                            .as_u64()
+                            .is_some_and(|idx| (24..=47).contains(&idx))
+                    })
+                }))
+        {
+            return Err(
+                "The v2 artifact must cover the target model and selected surgical band.".into(),
+            );
         }
         Ok(artifact)
     };
-    let v1 = req.v1_path.as_deref().map(|path| inspect_slot(path, "v1-raw-f32")).transpose()?;
-    let v2 = req.v2_path.as_deref().map(|path| inspect_slot(path, "SB2STR02")).transpose()?;
+    let v1 = req
+        .v1_path
+        .as_deref()
+        .map(|path| inspect_slot(path, "v1-raw-f32"))
+        .transpose()?;
+    let v2 = req
+        .v2_path
+        .as_deref()
+        .map(|path| inspect_slot(path, "SB2STR02"))
+        .transpose()?;
 
     let arms = json!([
         {
@@ -2608,7 +2627,10 @@ mod tests {
         bytes[..4].copy_from_slice(&1.0_f32.to_le_bytes());
         std::fs::write(&direction, &bytes).map_err(|e| e.to_string())?;
         let bound = run(request.clone())?;
-        assert_eq!(bound["arms"][2]["artifactSha256"], crate::identity::sha256(&bytes));
+        assert_eq!(
+            bound["arms"][2]["artifactSha256"],
+            crate::identity::sha256(&bytes)
+        );
         request["v2Path"] = json!(direction);
         assert!(run(request).is_err());
 

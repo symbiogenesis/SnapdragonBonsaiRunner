@@ -613,11 +613,18 @@ fn validate_pair_orderings(mode: OrderingMode, orderings: &[String]) -> Result<(
                     );
                 }
                 for (left, right) in [(b'A', b'B'), (b'B', b'C'), (b'A', b'C')] {
-                    let first = orderings.iter().filter(|order| {
-                        order.bytes().position(|b| b == left) < order.bytes().position(|b| b == right)
-                    }).count();
+                    let first = orderings
+                        .iter()
+                        .filter(|order| {
+                            order.bytes().position(|b| b == left)
+                                < order.bytes().position(|b| b == right)
+                        })
+                        .count();
                     if first != orderings.len() - first {
-                        return Err("Three-arm counterbalancing must reverse every pair equally often.".into());
+                        return Err(
+                            "Three-arm counterbalancing must reverse every pair equally often."
+                                .into(),
+                        );
                     }
                 }
             }
@@ -802,12 +809,14 @@ fn validate_plan(request: &PlanRequest) -> Result<ValidatedPlan> {
     )?;
     if let Some(assessment) = &request.w1_assessment {
         assessment.validate(request, validated.family)?;
-        let body = serde_json::to_vec(&(&validated.plan_sha256, assessment)).map_err(|e| e.to_string())?;
+        let body =
+            serde_json::to_vec(&(&validated.plan_sha256, assessment)).map_err(|e| e.to_string())?;
         validated.plan_sha256 = hash_domain_bytes(b"bonsai-weight-edit-w1-assessment-v1\0", &body)?;
     }
     if let Some(assessment) = &request.w8_assessment {
         assessment.validate(request, validated.family)?;
-        let body = serde_json::to_vec(&(&validated.plan_sha256, assessment)).map_err(|e| e.to_string())?;
+        let body =
+            serde_json::to_vec(&(&validated.plan_sha256, assessment)).map_err(|e| e.to_string())?;
         validated.plan_sha256 = hash_domain_bytes(b"bonsai-weight-edit-w8-assessment-v1\0", &body)?;
     }
     Ok(validated)
@@ -990,7 +999,10 @@ fn validate_score_request(request: &ScoreRequest) -> Result<ComparisonFamily> {
         for rating in &pair.rubric_ratings {
             require_nonempty_token(&rating.dimension, "rubric.dimension")?;
             if !dimensions.insert(&rating.dimension) {
-                return Err(format!("Duplicate rubric dimension for pair '{}'.", pair.pair_id));
+                return Err(format!(
+                    "Duplicate rubric dimension for pair '{}'.",
+                    pair.pair_id
+                ));
             }
             if rating.baseline_score > RUBRIC_CEILING || rating.candidate_score > RUBRIC_CEILING {
                 return Err("Rubric scores must be in 0..=4.".into());
@@ -1227,7 +1239,10 @@ fn check_power(request: &ScoreRequest, reasons: &mut Vec<String>) -> (bool, Opti
             if let Some(s) = snap {
                 snapshots.push((label, s));
             } else {
-                reasons.push(format!("Pair '{}' has no power observation at {label}.", pair.pair_id));
+                reasons.push(format!(
+                    "Pair '{}' has no power observation at {label}.",
+                    pair.pair_id
+                ));
             }
         }
         if let (Some(b), Some(a)) = (pair.baseline_power_before, pair.baseline_power_after)
@@ -1433,6 +1448,7 @@ struct PairedMetrics<'a> {
     private_byte_savings: Vec<i128>,
     by_ordering: BTreeMap<&'a str, (Vec<f64>, Vec<i128>, Vec<Value>)>,
     by_category_ratios: BTreeMap<&'a str, Vec<f64>>,
+    category_order_ratios: BTreeMap<(&'a str, &'a str), Vec<f64>>,
     pair_details: Vec<Value>,
 }
 
@@ -1444,6 +1460,7 @@ fn collect_metrics<'a>(
     let mut private_byte_savings = Vec::new();
     let mut by_ordering: BTreeMap<&'a str, (Vec<f64>, Vec<i128>, Vec<Value>)> = BTreeMap::new();
     let mut by_category_ratios: BTreeMap<&'a str, Vec<f64>> = BTreeMap::new();
+    let mut category_order_ratios: BTreeMap<(&'a str, &'a str), Vec<f64>> = BTreeMap::new();
     let mut pair_details = Vec::with_capacity(request.pairs.len());
 
     for pair in &request.pairs {
@@ -1497,6 +1514,10 @@ fn collect_metrics<'a>(
             .or_insert_with(|| (Vec::new(), Vec::new(), Vec::new()));
         if let Some(r) = ratio {
             latency_ratios.push(r);
+            category_order_ratios
+                .entry((&pair.category, &pair.ordering))
+                .or_default()
+                .push(r);
             ord_entry.0.push(r);
             by_category_ratios
                 .entry(pair.category.as_str())
@@ -1515,6 +1536,7 @@ fn collect_metrics<'a>(
         private_byte_savings,
         by_ordering,
         by_category_ratios,
+        category_order_ratios,
         pair_details,
     }
 }
@@ -1553,6 +1575,14 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
     let mut category_summaries = BTreeMap::new();
     let mut category_cap_passed = true;
     let mut benefit_reasons = Vec::new();
+    for ((category, order), ratios) in &metrics.category_order_ratios {
+        if median_f64(ratios).is_some_and(|r| r > CATEGORY_MAX_LATENCY_RATIO) {
+            category_cap_passed = false;
+            benefit_reasons.push(format!(
+                "Category '{category}' exceeds the 1.05 latency cap in order '{order}'."
+            ));
+        }
+    }
     for (&category, ratios) in &metrics.by_category_ratios {
         let med = median_f64(ratios);
         let within_cap = med.is_some_and(|r| r <= CATEGORY_MAX_LATENCY_RATIO);
@@ -1586,15 +1616,20 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
     let mut capacity_order_reversal = false;
     if metrics.by_ordering.len() >= 2 {
         for (ordering, (ratios, savings, _)) in &metrics.by_ordering {
-            if latency_path_raw && (median_f64(ratios).is_some_and(|r| r > LATENCY_PATH_MAX_RATIO)
-                || median_i128(savings).is_some_and(|s| s < 0.0)) {
+            if latency_path_raw
+                && (median_f64(ratios).is_some_and(|r| r > LATENCY_PATH_MAX_RATIO)
+                    || median_i128(savings).is_some_and(|s| s < 0.0))
+            {
                 latency_order_reversal = true;
                 benefit_reasons.push(format!(
                     "Ordering '{ordering}' misses the latency path's speed or memory gate."
                 ));
             }
-            if capacity_path_raw && (median_i128(savings).is_some_and(|s| s < i128_to_f64(CAPACITY_SAVINGS_MIN_BYTES))
-                || median_f64(ratios).is_some_and(|r| r > CAPACITY_PATH_MAX_RATIO)) {
+            if capacity_path_raw
+                && (median_i128(savings)
+                    .is_some_and(|s| s < i128_to_f64(CAPACITY_SAVINGS_MIN_BYTES))
+                    || median_f64(ratios).is_some_and(|r| r > CAPACITY_PATH_MAX_RATIO))
+            {
                 capacity_order_reversal = true;
                 benefit_reasons.push(format!(
                     "Ordering '{ordering}' misses the capacity path's memory or latency gate."
@@ -1603,8 +1638,10 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
         }
     }
 
-    let latency_path_passed = latency_path_raw && power_matched && quality.passed && !latency_order_reversal;
-    let capacity_path_passed = capacity_path_raw && power_matched && quality.passed && !capacity_order_reversal;
+    let latency_path_passed =
+        latency_path_raw && power_matched && quality.passed && !latency_order_reversal;
+    let capacity_path_passed =
+        capacity_path_raw && power_matched && quality.passed && !capacity_order_reversal;
 
     let decision = if !eligible {
         Decision::Ineligible
@@ -2183,47 +2220,104 @@ fn verify_input(path: &Path, digest: &str, deadline: Instant) -> Result<InputGua
     {
         let guard = InputGuard::verify_with(path, bytes, digest, || {
             checkpoint().map_err(|_| bonsai_artifacts::ArtifactError::Cancelled)
-        }).map_err(|err| err.to_string())?;
+        })
+        .map_err(|err| err.to_string())?;
         checkpoint()?;
         Ok(guard)
     }
     #[cfg(not(windows))]
     {
-        let mut file = bonsai_artifacts::open_locked_file_sequential(path)
-            .map_err(|err| err.to_string())?;
+        let mut file =
+            bonsai_artifacts::open_locked_file_sequential(path).map_err(|err| err.to_string())?;
         let mut checkpoint = checkpoint;
-        crate::identity::hash_reader_checked(&mut file, Some(bytes), Some(digest), &mut checkpoint)?;
+        crate::identity::hash_reader_checked(
+            &mut file,
+            Some(bytes),
+            Some(digest),
+            &mut checkpoint,
+        )?;
         Ok(file)
     }
 }
 
 fn verify_execute_inputs(
-    request: &ExecuteRequest, family: ComparisonFamily, deadline: Instant,
+    request: &ExecuteRequest,
+    family: ComparisonFamily,
+    deadline: Instant,
 ) -> Result<Vec<InputGuard>> {
     let pins = &request.pins;
-    let checker = pins.checker_sha256.as_deref().ok_or("Native execute requires pins.checkerSha256 for the prebuilt checker.")?;
+    let checker = pins
+        .checker_sha256
+        .as_deref()
+        .ok_or("Native execute requires pins.checkerSha256 for the prebuilt checker.")?;
     let mut files = vec![
-        ("swiftModelCheckPath", request.swift_model_check_path.as_path(), checker),
-        ("modelPath", request.model_path.as_path(), pins.base_sha256.as_str()),
+        (
+            "swiftModelCheckPath",
+            request.swift_model_check_path.as_path(),
+            checker,
+        ),
+        (
+            "modelPath",
+            request.model_path.as_path(),
+            pins.base_sha256.as_str(),
+        ),
     ];
     match family {
         ComparisonFamily::W2WeightEdit => {
-            files.push(("parentAdapterPath", request.parent_adapter_path.as_deref().ok_or("Missing W2 parent adapter.")?, &pins.parent_sha256));
-            files.push(("candidateAdapterPath", request.candidate_adapter_path.as_deref().ok_or("Missing W2 candidate adapter.")?, &pins.candidate_sha256));
+            files.push((
+                "parentAdapterPath",
+                request
+                    .parent_adapter_path
+                    .as_deref()
+                    .ok_or("Missing W2 parent adapter.")?,
+                &pins.parent_sha256,
+            ));
+            files.push((
+                "candidateAdapterPath",
+                request
+                    .candidate_adapter_path
+                    .as_deref()
+                    .ok_or("Missing W2 candidate adapter.")?,
+                &pins.candidate_sha256,
+            ));
         }
         ComparisonFamily::W8OmittedFfn => {
-            files.push(("compactedFfnPlanPath", request.compacted_ffn_plan_path.as_deref().ok_or("Missing W8 compaction plan.")?, &pins.parent_sha256));
-            files.push(("ffnCompensationPath", request.ffn_compensation_path.as_deref().ok_or("Missing W8 compensation.")?, &pins.candidate_sha256));
-            match (request.parent_adapter_path.as_deref(), pins.common_adapter_sha256.as_deref()) {
+            files.push((
+                "compactedFfnPlanPath",
+                request
+                    .compacted_ffn_plan_path
+                    .as_deref()
+                    .ok_or("Missing W8 compaction plan.")?,
+                &pins.parent_sha256,
+            ));
+            files.push((
+                "ffnCompensationPath",
+                request
+                    .ffn_compensation_path
+                    .as_deref()
+                    .ok_or("Missing W8 compensation.")?,
+                &pins.candidate_sha256,
+            ));
+            match (
+                request.parent_adapter_path.as_deref(),
+                pins.common_adapter_sha256.as_deref(),
+            ) {
                 (Some(path), Some(digest)) => files.push(("parentAdapterPath", path, digest)),
                 (None, None) => {}
-                _ => return Err("W8 requires parentAdapterPath and commonAdapterSha256 together.".into()),
+                _ => {
+                    return Err(
+                        "W8 requires parentAdapterPath and commonAdapterSha256 together.".into(),
+                    );
+                }
             }
         }
     }
-    files.into_iter().map(|(label, path, digest)| {
-        verify_input(path, digest, deadline).map_err(|err| format!("{label}: {err}"))
-    }).collect()
+    files
+        .into_iter()
+        .map(|(label, path, digest)| {
+            verify_input(path, digest, deadline).map_err(|err| format!("{label}: {err}"))
+        })
+        .collect()
 }
 
 fn build_arm_arguments(
@@ -2584,7 +2678,9 @@ fn run_execute_with_runner(
                 let power_after = runner.power_snapshot();
                 let output = output?;
                 if Instant::now() >= deadline {
-                    return Err("Aggregate weight-edit deadline expired during arm execution.".into());
+                    return Err(
+                        "Aggregate weight-edit deadline expired during arm execution.".into(),
+                    );
                 }
                 if let Some(expected) = request.graph_identities.get(arm.as_str())
                     && output.graph_identity.as_ref() != Some(expected)
@@ -2975,17 +3071,28 @@ mod tests {
     fn with_frozen_w1_assessment(mut request: Value) -> Result<Value> {
         let mut plan = base_plan_request();
         plan["pins"]["checkerSha256"] = json!(hex_fill('d'));
-        plan["numericalTolerances"] = json!({"maxCorrectionAbsError":0.001,"maxLogitAbsError":0.001});
+        plan["numericalTolerances"] =
+            json!({"maxCorrectionAbsError":0.001,"maxLogitAbsError":0.001});
         let mut tasks = serde_json::Map::new();
         let seeds = request["pairs"].as_array().ok_or("Expected seed pairs")?;
         let mut rows = Vec::new();
         for split in ["fit", "development", "heldout"] {
             let mut split_tasks = Vec::new();
-            for category in ["facts", "reasoning", "instructions", "creative-output", "intended-adapter-behavior"] {
+            for category in [
+                "facts",
+                "reasoning",
+                "instructions",
+                "creative-output",
+                "intended-adapter-behavior",
+            ] {
                 for group in 0..4 {
-                    let task_id = crate::identity::sha256(format!("{split}-{category}-{group}").as_bytes());
+                    let task_id =
+                        crate::identity::sha256(format!("{split}-{category}-{group}").as_bytes());
                     let group_id = crate::identity::sha256(format!("group-{task_id}").as_bytes());
-                    tasks.insert(task_id.clone(), json!({"groupId":group_id,"category":category,"dimensions":["adherence"]}));
+                    tasks.insert(
+                        task_id.clone(),
+                        json!({"groupId":group_id,"category":category,"dimensions":["adherence"]}),
+                    );
                     if split == "heldout" {
                         for (index, order) in ["AB", "BA"].into_iter().enumerate() {
                             let mut row = seeds[index % seeds.len()].clone();
@@ -2994,10 +3101,21 @@ mod tests {
                             row["ordering"] = json!(order);
                             row["groupId"] = json!(group_id);
                             row["category"] = json!(category);
-                            for key in ["reviewSha256", "baselineAnswerSha256", "candidateAnswerSha256"] {
-                                row[key] = json!(crate::identity::sha256(format!("{task_id}-{order}-{key}").as_bytes()));
+                            for key in [
+                                "reviewSha256",
+                                "baselineAnswerSha256",
+                                "candidateAnswerSha256",
+                            ] {
+                                row[key] = json!(crate::identity::sha256(
+                                    format!("{task_id}-{order}-{key}").as_bytes()
+                                ));
                             }
-                            for key in ["baselinePowerBefore","baselinePowerAfter","candidatePowerBefore","candidatePowerAfter"] {
+                            for key in [
+                                "baselinePowerBefore",
+                                "baselinePowerAfter",
+                                "candidatePowerBefore",
+                                "candidatePowerAfter",
+                            ] {
                                 row[key] = ac_snap("connected");
                             }
                             rows.push(row);
@@ -3025,13 +3143,28 @@ mod tests {
         assert_eq!(run(seed.clone())?["decision"], "ineligible");
         let complete = with_frozen_w1_assessment(seed)?;
         let mut missing = complete.clone();
-        missing["pairs"].as_array_mut().ok_or("Missing pairs")?.pop();
+        missing["pairs"]
+            .as_array_mut()
+            .ok_or("Missing pairs")?
+            .pop();
         let result = run(missing)?;
         assert_eq!(result["decision"], "ineligible");
-        assert_eq!(result["heldoutCoverage"]["intended-adapter-behavior"]["missingScores"], 1);
-        for field in ["reviewSha256","baselineAnswerSha256","candidateAnswerSha256","mandatoryChecksPassed","rubricRatings"] {
+        assert_eq!(
+            result["heldoutCoverage"]["intended-adapter-behavior"]["missingScores"],
+            1
+        );
+        for field in [
+            "reviewSha256",
+            "baselineAnswerSha256",
+            "candidateAnswerSha256",
+            "mandatoryChecksPassed",
+            "rubricRatings",
+        ] {
             let mut missing = complete.clone();
-            missing["pairs"][0].as_object_mut().ok_or("Missing pair")?.remove(field);
+            missing["pairs"][0]
+                .as_object_mut()
+                .ok_or("Missing pair")?
+                .remove(field);
             assert_eq!(run(missing)?["decision"], "ineligible", "{field}");
         }
         let mut changed = complete.clone();
@@ -3099,7 +3232,10 @@ mod tests {
                 pair("p2", "BA", "facts", "g2", 1000.0, 800.0, 2_000_000_000, 1_900_000_000, 4, 4),
             ]
         });
-        assert_eq!(run(with_frozen_w1_assessment(unknown_req)?)?["decision"], "pending-power");
+        assert_eq!(
+            run(with_frozen_w1_assessment(unknown_req)?)?["decision"],
+            "pending-power"
+        );
 
         let changed_req = json!({
             "operation": "score",
@@ -3110,7 +3246,10 @@ mod tests {
                 pair("p1", "AB", "facts", "g1", 1000.0, 800.0, 2_000_000_000, 1_900_000_000, 4, 4),
             ]
         });
-        assert_eq!(run(with_frozen_w1_assessment(changed_req)?)?["decision"], "pending-power");
+        assert_eq!(
+            run(with_frozen_w1_assessment(changed_req)?)?["decision"],
+            "pending-power"
+        );
         Ok(())
     }
 
@@ -3126,7 +3265,10 @@ mod tests {
                 pair("p1", "AB", "facts", "g1", 1000.0, 800.0, 2_000_000_000, 1_900_000_000, 3, 2),
             ]
         });
-        assert_eq!(run(with_frozen_w1_assessment(low_rubric)?)?["decision"], "no-go");
+        assert_eq!(
+            run(with_frozen_w1_assessment(low_rubric)?)?["decision"],
+            "no-go"
+        );
 
         // Mean paired loss > 0.25 across content groups.
         let high_mean_loss = json!({
@@ -3139,7 +3281,10 @@ mod tests {
                 pair("p2", "BA", "facts", "g2", 1000.0, 800.0, 2_000_000_000, 1_900_000_000, 4, 4),
             ]
         });
-        assert_eq!(run(with_frozen_w1_assessment(high_mean_loss)?)?["decision"], "no-go");
+        assert_eq!(
+            run(with_frozen_w1_assessment(high_mean_loss)?)?["decision"],
+            "no-go"
+        );
 
         // W3 numerical tolerance failure -> ineligible.
         let mut bad_num = base_arms("connected");
@@ -3153,7 +3298,10 @@ mod tests {
                 pair("p1", "AB", "facts", "g1", 1000.0, 800.0, 2_000_000_000, 1_900_000_000, 4, 4),
             ]
         });
-        assert_eq!(run(with_frozen_w1_assessment(ineligible_req)?)?["decision"], "ineligible");
+        assert_eq!(
+            run(with_frozen_w1_assessment(ineligible_req)?)?["decision"],
+            "ineligible"
+        );
         Ok(())
     }
 
@@ -3263,8 +3411,12 @@ mod tests {
         let evidence = scratch.join("evidence");
         fs::create_dir(&evidence).map_err(|e| e.to_string())?;
         for (file, contents) in [
-            (&checker, "checker"), (&model, "base"), (&parent_adapter, "parent"),
-            (&cand_adapter, "edited"), (&ffn_plan, "omission"), (&ffn_comp, "compensation"),
+            (&checker, "checker"),
+            (&model, "base"),
+            (&parent_adapter, "parent"),
+            (&cand_adapter, "edited"),
+            (&ffn_plan, "omission"),
+            (&ffn_comp, "compensation"),
         ] {
             fs::write(file, contents).map_err(|e| e.to_string())?;
         }
@@ -3529,8 +3681,15 @@ mod tests {
         for w8 in [false, true] {
             let scratch = crate::bounded_input::ScratchDir::new("Bonsai-WeightEditPins")?;
             let raw = create_execute_fixture(&scratch, w8)?;
-            let mut keys = vec!["baseSha256", "checkerSha256", "parentSha256", "candidateSha256"];
-            if w8 { keys.push("commonAdapterSha256"); }
+            let mut keys = vec![
+                "baseSha256",
+                "checkerSha256",
+                "parentSha256",
+                "candidateSha256",
+            ];
+            if w8 {
+                keys.push("commonAdapterSha256");
+            }
             let mut runner = StubRunner::new(vec![connected_power()], BTreeMap::new());
             for key in keys {
                 let mut bad = raw.clone();

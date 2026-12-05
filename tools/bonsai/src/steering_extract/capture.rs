@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bonsai_cpu_policy::{Bonsai25Variant, NariqVariant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -13,7 +14,7 @@ use crate::{bounded_input, fs_guard, identity, startup_process};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CaptureRequest {
     checker_path: PathBuf,
-    expected_checker_sha256: Option<String>,
+    expected_checker_sha256: String,
     model_path: PathBuf,
     model_profile: String,
     backend: String,
@@ -55,7 +56,10 @@ impl CaptureRequest {
 
 pub(super) fn run(value: Value) -> crate::Result<Value> {
     let req: CaptureRequest = serde_json::from_value(value).map_err(|e| e.to_string())?;
-    let checkpoint = || req.remaining().map(|_| ());
+    let checkpoint = || {
+        crate::startup_cancel::checkpoint()?;
+        req.remaining().map(|_| ())
+    };
     checkpoint()?;
     validate_output_file_path(&req.output_path, "outputPath")?;
     let model_pin = bounded_input::open_plain_regular_file(&req.model_path)?;
@@ -63,7 +67,7 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
     let (_, checker_sha256) = identity::hash_reader_checked(
         &mut checker,
         None,
-        req.expected_checker_sha256.as_deref(),
+        Some(&req.expected_checker_sha256),
         &mut || checkpoint(),
     )?;
     if !matches!(req.backend.as_str(), "scalar" | "auto" | "neon")
@@ -79,12 +83,12 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
                 .into(),
         );
     }
-    let profile = match req.model_profile.as_str() {
-        "bonsai-2-5-pq2" => ["--bonsai-2-5", "pq2"],
-        "bonsai-2-5-ptq1" => ["--bonsai-2-5", "ptq1"],
-        "nariq-2.5bpw" => ["--nariq", "2.5bpw"],
-        "nariq-3.0bpw" => ["--nariq", "3.0bpw"],
-        "nariq-2.0bpw" => ["--nariq", "2.0bpw"],
+    let (profile, model_sha256) = match req.model_profile.as_str() {
+        "bonsai-2-5-pq2" => (["--bonsai-2-5", "pq2"], Bonsai25Variant::Pq2.sha256()),
+        "bonsai-2-5-ptq1" => (["--bonsai-2-5", "ptq1"], Bonsai25Variant::Ptq1.sha256()),
+        "nariq-2.5bpw" => (["--nariq", "2.5bpw"], NariqVariant::Bpw2_5.sha256()),
+        "nariq-3.0bpw" => (["--nariq", "3.0bpw"], NariqVariant::Bpw3_0.sha256()),
+        "nariq-2.0bpw" => (["--nariq", "2.0bpw"], NariqVariant::Bpw2_0.sha256()),
         _ => return Err("Unsupported residual capture model profile.".into()),
     };
     let mut args: Vec<OsString> = profile.into_iter().map(OsString::from).collect();
@@ -158,9 +162,7 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
         || capture["tokenCount"] != cap.per_layer_vectors[0].len()
         || capture["promptTokenCount"] != req.tokens.len()
         || capture["identity"].as_str().is_none_or(str::is_empty)
-        || !capture["model_sha256"]
-            .as_str()
-            .is_some_and(|s| identity::is_lower_hex(s, 64))
+        || capture["model_sha256"] != model_sha256
     {
         return Err("Residual-capture event disagrees with published bytes or invocation.".into());
     }

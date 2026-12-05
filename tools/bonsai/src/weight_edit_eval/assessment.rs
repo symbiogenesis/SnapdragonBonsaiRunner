@@ -12,7 +12,11 @@ pub(super) enum PlanOperation {
 }
 
 const CATEGORIES: [&str; 5] = [
-    "facts", "reasoning", "instructions", "creative-output", "intended-adapter-behavior",
+    "facts",
+    "reasoning",
+    "instructions",
+    "creative-output",
+    "intended-adapter-behavior",
 ];
 
 #[derive(Serialize, Deserialize)]
@@ -33,11 +37,20 @@ struct Task {
 
 impl Assessment {
     pub(super) fn validate(&self, plan: &PlanRequest, family: ComparisonFamily) -> Result<()> {
-        if family != ComparisonFamily::W2WeightEdit || plan.ordering_mode != OrderingMode::Counterbalanced {
+        if family != ComparisonFamily::W2WeightEdit
+            || plan.ordering_mode != OrderingMode::Counterbalanced
+        {
             return Err("W1 assessment requires a counterbalanced W2 comparison.".into());
         }
-        if plan.arms != [ArmKind::OriginalDense, ArmKind::EditedDense, ArmKind::EditedSparse]
-            || plan.graph_identities.len() != 3 || plan.pins.checker_sha256.is_none() {
+        if plan.arms
+            != [
+                ArmKind::OriginalDense,
+                ArmKind::EditedDense,
+                ArmKind::EditedSparse,
+            ]
+            || plan.graph_identities.len() != 3
+            || plan.pins.checker_sha256.is_none()
+        {
             return Err("W1 requires canonical original/edited dense/sparse arms, three graph identities and checkerSha256.".into());
         }
         if !plan.numerical_tolerances.is_some_and(|t| {
@@ -56,7 +69,10 @@ impl Assessment {
         ] {
             let mut per_category: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
             for id in ids {
-                let task = self.tasks.get(id).ok_or("Missing frozen split task in w1Assessment.tasks.")?;
+                let task = self
+                    .tasks
+                    .get(id)
+                    .ok_or("Missing frozen split task in w1Assessment.tasks.")?;
                 require_sha256(&task.group_id, "task.groupId")?;
                 if !CATEGORIES.contains(&task.category.as_str()) || task.dimensions.is_empty() {
                     return Err("Each W1 task requires a W1 category and rated dimensions.".into());
@@ -69,14 +85,25 @@ impl Assessment {
                     }
                 }
                 let assignment = (split, task.category.as_str());
-                if groups.insert(&task.group_id, assignment).is_some_and(|prior| prior != assignment) {
+                if groups
+                    .insert(&task.group_id, assignment)
+                    .is_some_and(|prior| prior != assignment)
+                {
                     return Err("W1 content group crosses a split or primary category.".into());
                 }
-                per_category.entry(&task.category).or_default().insert(&task.group_id);
+                per_category
+                    .entry(&task.category)
+                    .or_default()
+                    .insert(&task.group_id);
                 task_count += 1;
             }
-            if CATEGORIES.iter().any(|c| per_category.get(*c).is_none_or(|g| g.len() < 4)) {
-                return Err(format!("W1 {split} needs four distinct groups per category."));
+            if CATEGORIES
+                .iter()
+                .any(|c| per_category.get(*c).is_none_or(|g| g.len() < 4))
+            {
+                return Err(format!(
+                    "W1 {split} needs four distinct groups per category."
+                ));
             }
         }
         if task_count != self.tasks.len() {
@@ -93,14 +120,21 @@ fn within_frozen_tolerances(check: NumericalCheck, tolerances: NumericalToleranc
     let minimum = |observed: Option<f64>, limit: Option<f64>| {
         limit.is_none_or(|limit| observed.is_some_and(|value| value >= limit))
     };
-    maximum(check.max_correction_abs_error, tolerances.max_correction_abs_error)
-        && maximum(check.max_logit_abs_error, tolerances.max_logit_abs_error)
-        && minimum(check.min_correction_cosine, tolerances.min_correction_cosine)
+    maximum(
+        check.max_correction_abs_error,
+        tolerances.max_correction_abs_error,
+    ) && maximum(check.max_logit_abs_error, tolerances.max_logit_abs_error)
+        && minimum(
+            check.min_correction_cosine,
+            tolerances.min_correction_cosine,
+        )
         && minimum(check.min_logit_cosine, tolerances.min_logit_cosine)
 }
 
 pub(super) fn check_score(
-    request: &ScoreRequest, family: ComparisonFamily, reasons: &mut Vec<String>,
+    request: &ScoreRequest,
+    family: ComparisonFamily,
+    reasons: &mut Vec<String>,
 ) -> Result<Value> {
     if family == ComparisonFamily::W8OmittedFfn {
         reasons.push("W8 requires separate three-way latency, 512 MiB serving memory, independent capability improvement and equal-resource assessments.".into());
@@ -118,8 +152,13 @@ pub(super) fn check_score(
         reasons.push("The frozen plan lacks its sealed W1 assessment.".into());
         return Ok(Value::Null);
     };
-    let tolerances = plan.numerical_tolerances.ok_or("Missing frozen tolerances.")?;
-    if request.numerical_tolerances.is_some_and(|t| t != tolerances) {
+    let tolerances = plan
+        .numerical_tolerances
+        .ok_or("Missing frozen tolerances.")?;
+    if request
+        .numerical_tolerances
+        .is_some_and(|t| t != tolerances)
+    {
         return Err("Score numericalTolerances differ from the frozen plan.".into());
     }
     if request.infrastructure_valid != Some(true) {
@@ -127,11 +166,20 @@ pub(super) fn check_score(
     }
     for arm in &request.arms {
         if arm.graph_identity.as_ref() != plan.graph_identities.get(arm.arm.as_str()) {
-            reasons.push(format!("Arm '{}' differs from its frozen graph identity.", arm.arm.as_str()));
+            reasons.push(format!(
+                "Arm '{}' differs from its frozen graph identity.",
+                arm.arm.as_str()
+            ));
         }
-        if arm.arm != ArmKind::OriginalDense &&
-            !arm.numerical_check.is_some_and(|c| within_frozen_tolerances(c, tolerances)) {
-            reasons.push(format!("Arm '{}' lacks passing measured parity under the frozen tolerances.", arm.arm.as_str()));
+        if arm.arm != ArmKind::OriginalDense
+            && !arm
+                .numerical_check
+                .is_some_and(|c| within_frozen_tolerances(c, tolerances))
+        {
+            reasons.push(format!(
+                "Arm '{}' lacks passing measured parity under the frozen tolerances.",
+                arm.arm.as_str()
+            ));
         }
     }
     // Use the predeclared task/order multiplicities, including repeats.
@@ -141,40 +189,83 @@ pub(super) fn check_score(
         let task = &assessment.tasks[task_id];
         coverage.entry(&task.category).or_default()[0] += plan.pair_orderings.len();
         for order in &plan.pair_orderings {
-            *remaining.entry((task_id.as_str(), order.as_str())).or_insert(0_usize) += 1;
+            *remaining
+                .entry((task_id.as_str(), order.as_str()))
+                .or_insert(0_usize) += 1;
         }
     }
     for pair in &request.pairs {
-        let task_id = pair.task_sha256.as_deref().ok_or("W1 observation missing taskSha256.")?;
-        let count = remaining.get_mut(&(task_id, pair.ordering.as_str())).ok_or("W1 observation outside its frozen held-out task/order.")?;
-        *count = count.checked_sub(1).ok_or("Duplicate W1 observation beyond its planned repeat count.")?;
+        let task_id = pair
+            .task_sha256
+            .as_deref()
+            .ok_or("W1 observation missing taskSha256.")?;
+        let count = remaining
+            .get_mut(&(task_id, pair.ordering.as_str()))
+            .ok_or("W1 observation outside its frozen held-out task/order.")?;
+        *count = count
+            .checked_sub(1)
+            .ok_or("Duplicate W1 observation beyond its planned repeat count.")?;
         let task = &assessment.tasks[task_id];
-        if pair.category != task.category || pair.group_id != task.group_id
-            || (pair.baseline_arm, pair.candidate_arm) != (ArmKind::OriginalDense, ArmKind::EditedSparse) {
-            return Err("W1 observation differs from its frozen task, group, category or end-to-end arm.".into());
+        if pair.category != task.category
+            || pair.group_id != task.group_id
+            || (pair.baseline_arm, pair.candidate_arm)
+                != (ArmKind::OriginalDense, ArmKind::EditedSparse)
+        {
+            return Err(
+                "W1 observation differs from its frozen task, group, category or end-to-end arm."
+                    .into(),
+            );
         }
-        let row = coverage.get_mut(pair.category.as_str()).ok_or("Missing W1 category.")?;
+        let row = coverage
+            .get_mut(pair.category.as_str())
+            .ok_or("Missing W1 category.")?;
         row[1] += usize::from(pair.baseline_complete);
         row[2] += usize::from(pair.candidate_complete);
         let dimensions: BTreeSet<_> = pair.rubric_ratings.iter().map(|r| &r.dimension).collect();
-        let reviewed = dimensions == task.dimensions.iter().collect() &&
-            pair.mandatory_checks_passed.is_some() && pair.objective_baseline_passed.is_some()
+        let reviewed = dimensions == task.dimensions.iter().collect()
+            && pair.mandatory_checks_passed.is_some()
+            && pair.objective_baseline_passed.is_some()
             && pair.objective_candidate_passed.is_some()
-            && [&pair.review_sha256, &pair.baseline_answer_sha256, &pair.candidate_answer_sha256]
-                .iter().all(|digest| digest.as_deref().is_some_and(|d| super::is_lower_hex(d, 64)));
+            && [
+                &pair.review_sha256,
+                &pair.baseline_answer_sha256,
+                &pair.candidate_answer_sha256,
+            ]
+            .iter()
+            .all(|digest| {
+                digest
+                    .as_deref()
+                    .is_some_and(|d| super::is_lower_hex(d, 64))
+            });
         if !reviewed {
             reasons.push(format!("Pair '{}' lacks its complete answer/review identities, objective checks or frozen ratings.", pair.pair_id));
         }
-        if pair.baseline_complete && pair.candidate_complete && reviewed { row[3] += 1; }
-        if pair.baseline_peak_private_bytes.is_none() || pair.candidate_peak_private_bytes.is_none() {
-            reasons.push(format!("Pair '{}' lacks its own sampled process private-byte peaks.", pair.pair_id));
+        if pair.baseline_complete && pair.candidate_complete && reviewed {
+            row[3] += 1;
+        }
+        if pair.baseline_peak_private_bytes.unwrap_or(0) == 0
+            || pair.candidate_peak_private_bytes.unwrap_or(0) == 0
+        {
+            reasons.push(format!(
+                "Pair '{}' lacks its own sampled process private-byte peaks.",
+                pair.pair_id
+            ));
         }
     }
     if remaining.values().any(|&count| count != 0) {
         reasons.push("Missing observations from frozen W1 held-out task/order denominator.".into());
     }
-    Ok(coverage.into_iter().map(|(category, [planned,baseline_complete,candidate_complete,scored])|
-        (category.to_owned(), json!({"planned":planned, "baselineComplete":baseline_complete,
-            "candidateComplete":candidate_complete,"scored":scored,"missingScores":planned-scored})))
-        .collect::<serde_json::Map<_,_>>().into())
+    Ok(coverage
+        .into_iter()
+        .map(
+            |(category, [planned, baseline_complete, candidate_complete, scored])| {
+                (
+                    category.to_owned(),
+                    json!({"planned":planned, "baselineComplete":baseline_complete,
+            "candidateComplete":candidate_complete,"scored":scored,"missingScores":planned-scored}),
+                )
+            },
+        )
+        .collect::<serde_json::Map<_, _>>()
+        .into())
 }

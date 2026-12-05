@@ -73,16 +73,31 @@ pub(super) struct ReallocateRanksConfig {
 
 impl ReallocateRanksConfig {
     pub(super) fn consume_capture(&mut self) -> crate::Result<()> {
-        let Some(capture) = self.sensitivity_capture.take() else { return Ok(()); };
+        let Some(capture) = self.sensitivity_capture.take() else {
+            return Ok(());
+        };
         if !self.site_sensitivities.is_empty() {
-            return Err("Choose sensitivityCapture or siteSensitivities as the measurement source.".into());
+            return Err(
+                "Choose sensitivityCapture or siteSensitivities as the measurement source.".into(),
+            );
         }
-        if self.expected_input_sha256.as_ref().is_some_and(|expected| *expected != capture.expected_input_sha256) {
+        if self
+            .expected_input_sha256
+            .as_ref()
+            .is_some_and(|expected| *expected != capture.expected_input_sha256)
+        {
             return Err("Sensitivity capture differs from expectedInputSha256.".into());
         }
         if !self.diagnostic_prompt_sha256s.is_empty()
-            && self.diagnostic_prompt_sha256s.iter().collect::<BTreeSet<_>>() != capture.diagnostic_prompt_sha256s.iter().collect() {
-            return Err("Sensitivity capture differs from the selected diagnosticPromptSha256s.".into());
+            && self
+                .diagnostic_prompt_sha256s
+                .iter()
+                .collect::<BTreeSet<_>>()
+                != capture.diagnostic_prompt_sha256s.iter().collect()
+        {
+            return Err(
+                "Sensitivity capture differs from the selected diagnosticPromptSha256s.".into(),
+            );
         }
         self.expected_input_sha256 = Some(capture.expected_input_sha256);
         self.site_sensitivities = capture.site_sensitivities;
@@ -507,7 +522,11 @@ pub(super) fn run_reallocate_ranks_with_dims(
     // Apply the strict reduction while choosing ranks. Checking it only after
     // solving can reject a feasible reduction when the whole parent fits.
     let allocation_budget = if config.require_smaller {
-        max_payload_bytes.min(selected_dtype_parent_bytes.checked_sub(1).ok_or("Empty parent factor payload.")?)
+        max_payload_bytes.min(
+            selected_dtype_parent_bytes
+                .checked_sub(1)
+                .ok_or("Empty parent factor payload.")?,
+        )
     } else {
         max_payload_bytes
     };
