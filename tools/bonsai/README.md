@@ -1177,6 +1177,52 @@ tensor offsets to the two artifact identities. One `timeoutSeconds` allowance
 comparison. Serving requires the subsequent B25-2 runtime and qualification
 gates.
 
+The reserved file is not part of application startup provisioning. For explicit
+staging, use the existing native `artifact` operation `receive` with the PQ2 MTP
+entry from the reviewed [model lock](../../config/bonsai-2-5-27b.lock.json).
+Use an already source-bound `bonsai-tools.exe`, not a build started on the owner
+device. These PowerShell request adapters assume an existing expanded absolute
+data and working directory and a reviewed `BONSAI_TOOLS_PATH`:
+
+```powershell
+$lock = Get-Content -Raw config/bonsai-2-5-27b.lock.json | ConvertFrom-Json
+$base = $lock.variants.pq2
+$mtp = $lock.mtpReserved.'pq2-mtp'
+$modelDirectory = Join-Path $dataDirectory 'models' $lock.revision
+$reservedPath = Join-Path $modelDirectory $mtp.filename
+
+# $receiveSeconds is the remaining predeclared allowance for acquisition.
+& $env:BONSAI_TOOLS_PATH artifact --json (@{
+    operation = 'receive'; uri = $mtp.url; path = $reservedPath
+    bytes = $mtp.bytes; sha256 = $mtp.sha256
+    workingDirectory = $workingDirectory; timeoutSeconds = $receiveSeconds
+} | ConvertTo-Json -Compress)
+if ($LASTEXITCODE -ne 0) { throw 'Reserved PQ2 MTP acquisition failed.' }
+
+# Only when both complete files are available and the pair inspection fits.
+# $inspectSeconds is the remaining predeclared allowance for inspection.
+& $env:BONSAI_TOOLS_PATH gguf --json (@{
+    operation = 'inspect-bonsai25-mtp'
+    baseModelPath = Join-Path $modelDirectory $base.filename
+    mtpModelPath = $reservedPath; timeoutSeconds = $inspectSeconds
+} | ConvertTo-Json -Compress)
+if ($LASTEXITCODE -ne 0) { throw 'Reserved PQ2 MTP pair admission failed.' }
+```
+
+Acquisition status alone establishes no pair-admission or execution verdict. The
+reserved PQ2 transfer is 7,492,338,944 bytes (nearly 200 Mbit/s at five minutes,
+or 67 Mbit/s at fifteen minutes, ignoring all other cost). Pair intake also
+hashes 14,745,693,792 bytes and compares the shared weight payloads. Prefer
+having the authenticated artifact available before scheduling the pair trial.
+Predeclare the fixed work, conservative estimate, and AC/battery observations
+under the [owner-device budget](../../AGENTS.md#owner-device-execution-budgets);
+when acquisition and admission are in the same workload, both share the same
+absolute aggregate deadline including setup, verification, cleanup and evidence.
+Do not infer available throughput from the transfer's theoretical lower bound,
+split the workload to evade its limit, restart its clock, or run a partial pair
+inspection in place of actual admission. Preserve the exact successful pair
+receipt or concise failing outcome under the [retention policy](../../docs/validation.md#evidence-retention).
+
 #### Independent GGUF fixtures
 
 `gguf` operation `check` runs independent GGUF/PQ2/PTQ1 fixtures. It requires `ggufToolPath` matching the exact
