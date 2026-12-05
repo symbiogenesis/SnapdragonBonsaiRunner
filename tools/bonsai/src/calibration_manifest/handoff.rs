@@ -26,6 +26,7 @@ struct Handoff {
     capture_file_sha256: Option<String>,
     recovery_artifact_sha256: Option<String>,
     recovery_artifact_path: Option<PathBuf>,
+    compacted_plan_output_path: Option<PathBuf>,
     controls: Option<Value>,
     output_path: Option<PathBuf>,
 }
@@ -85,6 +86,12 @@ pub(super) fn check_probe(value: Value) -> crate::Result<Value> {
     let selected = sites
         .next()
         .ok_or("W8 calibration site missing from FFN plan.")?;
+    let fit_rows: usize = capture
+        .sequences
+        .iter()
+        .filter(|s| s.split == super::Split::Fit)
+        .map(|s| s.capture_token_indices.len())
+        .sum();
     if req.schema_version != 1
         || req.operation != "check-probe"
         || sites.next().is_some()
@@ -92,6 +99,7 @@ pub(super) fn check_probe(value: Value) -> crate::Result<Value> {
         || selected["omittedGroups"] != json!(capture.omitted_groups)
         || selected["recoveryRank"] != req.rank
         || !(1..=16).contains(&req.rank)
+        || usize::try_from(req.rank).map_or(true, |rank| rank > fit_rows)
         || probe["schemaVersion"] != 1
         || probe["captureKind"] != "ffn-group-omission"
         || !probe["patchPath"].is_null()
@@ -212,6 +220,7 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
             if packet["schemaVersion"] != 2
                 || req.recovery_artifact_sha256.is_some()
                 || req.recovery_artifact_path.is_some()
+                || req.compacted_plan_output_path.is_some()
                 || (req.capture_file_sha256.is_some() && packet.get("outputPath").is_some())
             {
                 return Err("W8 fitting requires an uncompensated schema-2 capture.".into());
@@ -253,10 +262,29 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
             if sha256(&factors) != recovery {
                 return Err("Replay recovery file differs from the frozen artifact.".into());
             }
-            let rows =
-                crate::ffn_surrogate::check_replay_factors(&mut decode(&factors)?, &mut packet)?;
+            let mut artifact = decode(&factors)?;
+            let rows = crate::ffn_surrogate::check_replay_factors(&mut artifact, &mut packet)?;
+            let compacted_plan_sha256 = if let Some(path) = req.compacted_plan_output_path {
+                // A replay covers only this site. Derive a one-site plan from
+                // the observed omission and effective frozen rank.
+                let compacted = json!({"schemaVersion":1,"weightRepresentation":plan.representation()?,
+                    "sites":[{"layer":plan.capture.layer,"omittedGroups":plan.capture.omitted_groups,
+                        "recoveryRank":artifact["rank"]}]});
+                crate::ffn_plan::run(compacted.clone())?;
+                let bytes = serde_json::to_vec(&compacted).map_err(|e| e.to_string())?;
+                bonsai_artifacts::validate_external_path(&path).map_err(|e| e.to_string())?;
+                let digest = sha256(&bytes);
+                if !is_lower_hex(&digest, 64) {
+                    return Err("Could not hash the compacted FFN plan.".into());
+                }
+                crate::weight_patch::publish(&path, &bytes)?;
+                Some(digest)
+            } else {
+                None
+            };
             json!({"schemaVersion":1, "status":"replay-handoff-verified", "evidenceKind":"teacher-forced-forward",
                 "bitwiseVerifiedCompensatedRows":rows,
+                "compactedPlanSha256":compacted_plan_sha256,
                 "recoveryArtifactSha256":recovery, "behaviorQualified":false, "performanceQualified":false})
         }
     };

@@ -631,6 +631,12 @@ reviewed plan by `manifestPath` and its `manifestSha256`.
   `recoveryArtifactPath` and `recoveryArtifactSha256`. It recomputes every
   compensated row with the frozen factors and compares all F32 output bits.
   The verdict covers the supplied fixed-token capture at its single site.
+  Supply `compactedPlanOutputPath` (wrapper `-CompactedPlanOutputPath`) to
+  publish a Prism schema-1 plan for that layer, its verified whole omitted
+  groups and the effective recovery rank. Pass the exported plan and byte-identical
+  recovery artifact to `--compacted-ffn-plan` and `--ffn-compensation` or
+  to the corresponding `weight-edit-eval execute` paths. The receipt binds
+  both SHA-256 values. Export leaves all other layers in their original profile.
 
 ## Bonsai 2.5 teacher-forced comparison
 
