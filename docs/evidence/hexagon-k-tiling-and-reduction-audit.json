@@ -143,7 +143,7 @@
   "sources": [
     {
       "path": "config/hexagon-signed-q2-candidate.lock.json",
-      "sha256": "bb7216b2d764865e43dcb26ff91294070ae0beb10eb437173636aae1c223759d"
+      "sha256": "c2e4693690bacadbe525aebf35e8af81191556eaa7c933dd47d3f27982aa1e43"
     },
     {
       "path": "tools/hexagon/packed-sources.json",

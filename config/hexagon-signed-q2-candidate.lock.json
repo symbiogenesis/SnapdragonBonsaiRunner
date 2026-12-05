@@ -459,7 +459,7 @@
         "historicalObservations": [
           {
             "scope": "archive-inventory",
-            "runUrl": "https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/41168523349",
+            "runUrl": "https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/41168523349",
             "runAttempt": null,
             "runnerRevision": "9f87dde4c198fff404c024bb737c0861cb3002b2",
             "artifactId": 13029623694,
@@ -469,7 +469,7 @@
           },
           {
             "scope": "build-idl-recipe",
-            "runUrl": "https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/41168872514",
+            "runUrl": "https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/41168872514",
             "runAttempt": null,
             "runnerRevision": "ff5f737c48b184f8dd366cf54e572c0de20e6013",
             "artifactId": 13030197751,
@@ -479,7 +479,7 @@
           },
           {
             "scope": "functional-token-and-NOTICE-metadata-comparison",
-            "runUrl": "https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/41171339745",
+            "runUrl": "https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/41171339745",
             "runAttempt": 1,
             "runnerRevision": "5feae0d6ac2152692001f8ffcc8b3f13d2cdcf08",
             "artifactId": 13031391717,
@@ -677,7 +677,7 @@
         },
         "legacyCCompileObservation": {
           "runId": "41170405233",
-          "runUrl": "https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/41170405233",
+          "runUrl": "https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/41170405233",
           "runAttempt": null,
           "runnerRevision": "1676c188e1305a188f63dc0a349ef55f4cdcacac",
           "artifactId": 13030757854,
@@ -692,7 +692,7 @@
         },
         "standardTypesGenerationObservation": {
           "runId": "41171073546",
-          "runUrl": "https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/41171073546",
+          "runUrl": "https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/41171073546",
           "runAttempt": null,
           "runnerRevision": "288db2e1fce923efb63f45500592823d06657ee5",
           "artifactId": 13030534459,
@@ -782,7 +782,7 @@
         },
         "standardTypesCCompileObservation": {
           "runId": "41171448060",
-          "runUrl": "https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/41171448060",
+          "runUrl": "https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/41171448060",
           "runAttempt": null,
           "runnerRevision": "de17d0eed1a67d912a438b5a4de5c7ee1ca32519",
           "artifactId": 13030869102,
