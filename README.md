@@ -9,8 +9,9 @@ experimental Hexagon NPU acceleration on supported X2 installations.
 Runner defaults to
 [PrismML's Ternary Bonsai 2.5 27B](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF)
 (`PQ2_0`, 1.58-bit ternary weights, Apache-2.0), based on
-[Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B). Swift Bonsai 2
-publisher-engine and Orca serving are retired. Runner also supports:
+[Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B).
+
+Runner also supports:
 
 - `PTQ1_0` Bonsai 2.5 weights for a smaller memory footprint, and the
   pinned `mmproj-Q8_0` multimodal projector for image and video attachments.
