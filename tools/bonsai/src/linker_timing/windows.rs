@@ -171,16 +171,16 @@ fn reviewed_workflow(hosted: bool, value: impl Fn(&str) -> String) -> bool {
         return false;
     };
     let reference = value("GITHUB_REF");
-    let workflow = match reference.as_str() {
-        "refs/heads/main" => "linker-performance",
-        "refs/heads/codex/bald-runner-preparation" if !hosted => "sandbox-qualification",
-        _ => return false,
-    };
+    if reference != "refs/heads/main"
+        && (hosted || reference != "refs/heads/codex/bald-runner-preparation")
+    {
+        return false;
+    }
     value("GITHUB_REPOSITORY") == repository
         && value("GITHUB_ACTIONS") == "true"
         && value("RUNNER_ARCH") == "ARM64"
         && value("GITHUB_WORKFLOW_REF")
-            == format!("{repository}/.github/workflows/{workflow}.yml@{reference}")
+            == format!("{repository}/.github/workflows/linker-performance.yml@{reference}")
 }
 
 fn context(hosted: bool) -> Result<Context> {
@@ -1390,11 +1390,12 @@ mod tests {
         };
         let branch = "refs/heads/codex/bald-runner-preparation";
         assert!(matches("refs/heads/main", "linker-performance", false));
-        assert!(matches(branch, "sandbox-qualification", false));
-        assert!(!matches(branch, "sandbox-qualification", true));
-        assert!(!matches(branch, "linker-performance", false));
+        assert!(matches("refs/heads/main", "linker-performance", true));
+        assert!(matches(branch, "linker-performance", false));
+        assert!(!matches(branch, "linker-performance", true));
+        assert!(!matches(branch, "sandbox-qualification", false));
         assert!(!matches("refs/heads/main", "sandbox-qualification", false));
-        assert!(!matches("refs/heads/other", "sandbox-qualification", false));
+        assert!(!matches("refs/heads/other", "linker-performance", false));
         Ok(())
     }
 

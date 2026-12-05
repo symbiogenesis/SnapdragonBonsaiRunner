@@ -29,26 +29,6 @@ on:
         description: Fixed work, estimate basis and reason for the selected allowance
         required: true
         type: string
-  workflow_call:
-    inputs:
-      supervisor_sha256:
-        required: true
-        type: string
-      manifest_sha256:
-        required: true
-        type: string
-      budget_minutes:
-        required: true
-        type: string
-      estimate_seconds:
-        required: true
-        type: number
-      retention_seconds:
-        required: true
-        type: number
-      reason:
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -58,8 +38,8 @@ jobs:
     if: >-
       github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' &&
       github.event_name == 'workflow_dispatch' &&
-      (github.workflow_ref == 'symbiogenesis/SnapdragonBonsaiRunner/.github/workflows/linker-performance.yml@refs/heads/main' ||
-      github.workflow_ref == 'symbiogenesis/SnapdragonBonsaiRunner/.github/workflows/sandbox-qualification.yml@refs/heads/codex/bald-runner-preparation')
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/bald-runner-preparation') &&
+      github.workflow_ref == format('symbiogenesis/SnapdragonBonsaiRunner/.github/workflows/linker-performance.yml@{0}', github.ref)
     runs-on: [self-hosted, Windows, ARM64, "linker-performance-${{ github.run_id }}"]
     timeout-minutes: ${{ fromJSON(inputs.budget_minutes) }}
     concurrency:

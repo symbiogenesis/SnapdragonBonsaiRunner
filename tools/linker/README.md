@@ -252,12 +252,10 @@ jobs use the existing non-cancelling `swift-lora-snapdragon` concurrency group.
 Prepare and verify the source-bound native supervisor before the device
 allowance. Dispatch
 [Bald X2 linker performance](../../.github/workflows/linker-performance.yml)
-on reviewed `main` once the workflow is registered there. For the reviewed
-`codex/bald-runner-preparation` branch, dispatch the registered
-[Sandbox Qualification workflow](../../.github/workflows/sandbox-qualification.yml)
-at that ref, with `target=hosted-arm64` and the same benchmark inputs. Only the
-benchmark job is eligible on that branch. Submit the exact supervisor and
-manifest SHA-256s, fixed work estimate, allowance, retention reserve and reason.
+directly on reviewed `main` or `codex/bald-runner-preparation` after the hosted
+compatibility checks pass for the selected revision. Submit the exact supervisor
+and manifest SHA-256s, fixed work estimate, allowance, retention reserve and
+reason.
 
 Before registering or starting the ephemeral Windows ARM64 runner, record
 the original local clock and power using the already verified supervisor
