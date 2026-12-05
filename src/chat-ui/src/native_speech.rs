@@ -562,37 +562,56 @@ fn main() -> std::io::Result<()> {
 }
 "#;
 
+    fn resource_guard_linker(compiler: &Path) -> io::Result<PathBuf> {
+        let linker = compiler
+            .parent()
+            .and_then(Path::parent)
+            .map(|sysroot| sysroot.join("lib/rustlib/aarch64-pc-windows-msvc/bin/rust-lld.exe"))
+            .ok_or_else(|| io::Error::other("Resource fixture compiler has no toolchain root"))?;
+        if !linker.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "Bundled resource fixture linker is missing: {}",
+                    linker.display()
+                ),
+            ));
+        }
+        Ok(linker)
+    }
+
+    #[test]
+    fn resource_guard_does_not_fall_back_when_bundled_lld_is_missing() -> io::Result<()> {
+        let directory = crate::test_directory("ResourceGuard-MissingLinker")?;
+        let result = resource_guard_linker(&directory.join("bin/rustc.exe"));
+        fs::remove_dir(directory)?;
+        assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::NotFound));
+        Ok(())
+    }
+
     fn build_resource_guard_template() -> io::Result<PathBuf> {
-        let template_dir = crate::test_directory("ResourceGuard-Template")?;
         // The GUI test executable imports Windows presentation DLLs and cannot
         // initialize under worker Win32k denial. Compile a std-only fixture with
         // the compiler beside the pinned Cargo that built this test instead.
         let compiler = Path::new(env!("CARGO")).with_file_name("rustc.exe");
-        let lld = compiler
-            .parent()
-            .and_then(Path::parent)
-            .map(|sysroot| sysroot.join("lib/rustlib/aarch64-pc-windows-msvc/bin/rust-lld.exe"))
-            .filter(|path| path.is_file());
+        let lld = resource_guard_linker(&compiler)?;
+        let template_dir = crate::test_directory("ResourceGuard-Template")?;
         let source = template_dir.join("resource_guard.rs");
         let executable = template_dir.join("resource_guard.exe");
         fs::write(&source, RESOURCE_SOURCE)?;
         let built = (|| {
-            let mut arguments = vec![
+            let arguments = vec![
                 OsString::from("--edition=2024"),
                 OsString::from("-C"),
                 OsString::from("debuginfo=0"),
-            ];
-            if let Some(lld) = &lld {
-                arguments.push(OsString::from("-C"));
-                arguments.push(OsString::from(format!("linker={}", lld.display())));
-                arguments.push(OsString::from("-C"));
-                arguments.push(OsString::from("linker-flavor=lld-link"));
-            }
-            arguments.extend([
+                OsString::from("-C"),
+                OsString::from(format!("linker={}", lld.display())),
+                OsString::from("-C"),
+                OsString::from("linker-flavor=lld-link"),
                 source.clone().into_os_string(),
                 OsString::from("-o"),
                 executable.clone().into_os_string(),
-            ]);
+            ];
             let process = OwnedProcess::start_tool(&ToolProcessSpec {
                 executable: compiler,
                 arguments,
