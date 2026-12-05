@@ -269,7 +269,7 @@ impl Context {
     }
 }
 
-fn pinned_rustc() -> Result<PathBuf> {
+pub(crate) fn pinned_rustc() -> Result<PathBuf> {
     let rustup = std::env::var_os("RUSTUP_HOME")
         .map_or_else(
             || std::env::var_os("USERPROFILE").map(|path| PathBuf::from(path).join(".rustup")),
@@ -282,7 +282,7 @@ fn pinned_rustc() -> Result<PathBuf> {
         .join("bin/rustc.exe"))
 }
 
-fn pinned_linker(rustc: &Path) -> Result<PathBuf> {
+pub(crate) fn pinned_linker(rustc: &Path) -> Result<PathBuf> {
     Ok(rustc
         .parent()
         .and_then(Path::parent)
