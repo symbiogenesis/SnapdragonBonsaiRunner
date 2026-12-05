@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -318,6 +319,29 @@ fn compare_payloads(
     Ok(())
 }
 
+// Reject an incomplete offline pair before spending the inspection allowance
+// on either multi-GiB digest. This is only a negative preflight: the locked
+// index reader must still verify both file identities before using any bytes.
+fn preflight(path: &Path, artifact: &Value, deadline: Instant) -> crate::Result<()> {
+    let bytes = count(artifact, "bytes")?;
+    super::validate_identity(bytes, text(artifact, "sha256")?)?;
+    checkpoint(deadline)?;
+    let metadata = fs::symlink_metadata(path);
+    checkpoint(deadline)?;
+    let metadata = metadata.map_err(|error| format!("{}: {error}", path.display()))?;
+    if !metadata.is_file() || bonsai_artifacts::is_redirect(&metadata) {
+        return Err(format!("{}: expected a regular GGUF file.", path.display()));
+    }
+    if metadata.len() != bytes {
+        return Err(format!(
+            "{}: expected {bytes} GGUF bytes, found {}.",
+            path.display(),
+            metadata.len()
+        ));
+    }
+    Ok(())
+}
+
 fn inspect(
     path: &Path,
     artifact: &Value,
@@ -339,8 +363,11 @@ pub(super) fn run(request: Request) -> crate::Result<Value> {
         return Err("GGUF inspection timeout must be between 1 and 3600 seconds.".into());
     }
     let deadline = start + Duration::from_secs(request.timeout_seconds);
+    checkpoint(deadline)?;
     external(&request.base_model_path)?;
+    checkpoint(deadline)?;
     external(&request.mtp_model_path)?;
+    checkpoint(deadline)?;
     if request.base_model_path == request.mtp_model_path {
         return Err("Use distinct standard PQ2 and reserved MTP model files.".into());
     }
@@ -359,6 +386,8 @@ pub(super) fn run(request: Request) -> crate::Result<Value> {
     {
         return Err("The compiled MTP lock does not describe the reserved PQ2 checkpoint.".into());
     }
+    preflight(&request.mtp_model_path, draft_pin, deadline)?;
+    preflight(&request.base_model_path, base_pin, deadline)?;
     let (base_guard, base) = inspect(&request.base_model_path, base_pin, deadline)?;
     check_header(&base, file_type, base_count, 0)?;
     let (draft_guard, draft) = inspect(&request.mtp_model_path, draft_pin, deadline)?;

@@ -1179,6 +1179,10 @@ owning runtime.
 `gguf` operation `inspect-bonsai25-mtp` accepts absolute `baseModelPath`
 and `mtpModelPath` for the standard Bonsai 2.5 PQ2 GGUF and its reserved
 PQ2 MTP GGUF. The compiled model lock supplies both byte lengths and digests.
+Before either digest scan, preflight the reserved file first and then the
+baseline for presence, regular-file status and exact locked length. This
+rejects an incomplete offline pair without scanning either multi-GiB file;
+matching lengths alone do not admit either artifact.
 The check uses the same verified index reader as `inspect-index`. It compares
 tokenizer and shared graph metadata, the shared Hadamard bindings and signs,
 all 851 trunk tensor layouts, and the bytes of the shared embedding and
