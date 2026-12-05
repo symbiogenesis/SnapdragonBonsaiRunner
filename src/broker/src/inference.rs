@@ -277,15 +277,19 @@ impl AcceleratorTrial {
     }
 }
 
-// Deliberately empty until the coordinated release produces and verifies a
-// runtime with both options and their authenticated readiness protocol. A
-// version number or an unreleased local Prism commit is not sufficient.
-const ACCELERATOR_TRIAL_RELEASE_COMMITS: &[&str] = &[];
+// The coordinated Prism v0.1.53 publication verified this exact source and
+// its Windows ARM64 runtime bundle. A version number or an unreleased local
+// Prism commit is not sufficient. Physical trial acceptance remains separate.
+const ACCELERATOR_TRIAL_RELEASE_COMMITS: &[&str] = &["31d60fab05d9806b117878c33920a5f99c8629cf"];
+
+fn accelerator_trial_release_supported(commit: &str) -> bool {
+    ACCELERATOR_TRIAL_RELEASE_COMMITS.contains(&commit)
+}
 
 pub(super) fn supports_accelerator_trial_cli() -> bool {
     pinned_release()
         .ok()
-        .is_some_and(|release| ACCELERATOR_TRIAL_RELEASE_COMMITS.contains(&release.commit.as_str()))
+        .is_some_and(|release| accelerator_trial_release_supported(&release.commit))
 }
 
 pub(super) fn parse_cpu_prefill_tokens(value: Option<&std::ffi::OsStr>) -> Result<u8, LaunchError> {
@@ -687,5 +691,20 @@ mod tests {
         assert!(version_supports_v0_1_50_features("0.1.50"));
         assert!(version_supports_v0_1_50_features("0.2.0"));
         assert!(version_supports_v0_1_50_features("1.0.0"));
+    }
+
+    #[test]
+    fn accelerator_trials_gate_on_the_verified_release_commit() {
+        assert!(accelerator_trial_release_supported(
+            "31d60fab05d9806b117878c33920a5f99c8629cf"
+        ));
+        for unreviewed in [
+            "2028bc15a37e559b1f67fc8f2a4a891906cb66c0",
+            "ea5500b6b1257ec52221889abb85f95cdf598bf2",
+            "31d60fab05d9806b117878c33920a5f99c8629ce",
+            "0.1.53",
+        ] {
+            assert!(!accelerator_trial_release_supported(unreviewed));
+        }
     }
 }
