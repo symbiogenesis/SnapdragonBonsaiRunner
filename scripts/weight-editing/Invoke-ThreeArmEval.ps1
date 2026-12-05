@@ -21,6 +21,8 @@ param(
     [string]$ParentSha256,
     [string]$CandidateSha256,
     [string]$RuntimeSha256,
+    [string]$CheckerSha256,
+    [string]$CommonAdapterSha256,
     [string]$BaseModelPath,
     [string]$OriginalAdapterPath,
     [string]$EditedAdapterPath,
@@ -328,13 +330,19 @@ $resolvedCandidateSha = $null
 $resolvedRuntimeSha = $null
 
 if ($needsPlanPins) {
+    if ($UseNativeExecute -and -not $PrintRequestOnly -and
+        (-not $BaseSha256 -or -not $ParentSha256 -or -not $CandidateSha256 -or -not $CheckerSha256)) {
+        throw 'Supply the reviewed BaseSha256, ParentSha256, CandidateSha256 and CheckerSha256 for native execution.'
+    }
+    $parentPinPath = if ($ComparisonFamily -eq 'w8-omitted-ffn') { $CompactedFfnPlanPath } else { $OriginalAdapterPath }
+    $candidatePinPath = if ($ComparisonFamily -eq 'w8-omitted-ffn') { $FfnCompensationPath } else { $EditedAdapterPath }
     $resolvedBaseSha = Resolve-PinnedDigest -ExplicitDigest $BaseSha256 -FilePath $BaseModelPath `
         -Seed 'bonsai-2.5-pq2-base' -DigestLabel 'pins.baseSha256' `
         -ParamHint 'supply -BaseSha256 or -BaseModelPath' -AllowPlaceholder:$PrintRequestOnly
-    $resolvedParentSha = Resolve-PinnedDigest -ExplicitDigest $ParentSha256 -FilePath $OriginalAdapterPath `
+    $resolvedParentSha = Resolve-PinnedDigest -ExplicitDigest $ParentSha256 -FilePath $parentPinPath `
         -Seed 'original-parent-adapter' -DigestLabel 'pins.parentSha256' `
         -ParamHint 'supply -ParentSha256 or -OriginalAdapterPath' -AllowPlaceholder:$PrintRequestOnly
-    $resolvedCandidateSha = Resolve-PinnedDigest -ExplicitDigest $CandidateSha256 -FilePath $EditedAdapterPath `
+    $resolvedCandidateSha = Resolve-PinnedDigest -ExplicitDigest $CandidateSha256 -FilePath $candidatePinPath `
         -Seed 'edited-candidate-adapter' -DigestLabel 'pins.candidateSha256' `
         -ParamHint 'supply -CandidateSha256 or -EditedAdapterPath' -AllowPlaceholder:$PrintRequestOnly
     if (-not [string]::IsNullOrWhiteSpace($RuntimeSha256)) {
@@ -368,6 +376,10 @@ if ($UseNativeExecute) {
             baseSha256      = $resolvedBaseSha
             parentSha256    = $resolvedParentSha
             candidateSha256 = $resolvedCandidateSha
+            checkerSha256   = Resolve-PinnedDigest -ExplicitDigest $CheckerSha256 -Seed 'prebuilt-checker' -DigestLabel 'pins.checkerSha256' -ParamHint 'supply -CheckerSha256' -AllowPlaceholder:$PrintRequestOnly
+        }
+        if ($ComparisonFamily -eq 'w8-omitted-ffn' -and $OriginalAdapterPath) {
+            $pins['commonAdapterSha256'] = Resolve-PinnedDigest -ExplicitDigest $CommonAdapterSha256 -Seed 'common-adapter' -DigestLabel 'pins.commonAdapterSha256' -ParamHint 'supply -CommonAdapterSha256' -AllowPlaceholder:$PrintRequestOnly
         }
         if (-not [string]::IsNullOrWhiteSpace($resolvedRuntimeSha)) {
             $pins['runtimeSha256'] = $resolvedRuntimeSha
@@ -413,7 +425,7 @@ if ($UseNativeExecute) {
             throw '-EvidenceDir is required for live weight-edit-eval execute.'
         }
         $executeRequest['evidenceDirectory'] = $resolvedEvidenceDir
-        if (-not [string]::IsNullOrWhiteSpace($OriginalAdapterPath)) {
+        if ($ComparisonFamily -eq 'w2-weight-edit' -or -not [string]::IsNullOrWhiteSpace($OriginalAdapterPath)) {
             $executeRequest['parentAdapterPath'] = Resolve-ExistingFilePath -Path $OriginalAdapterPath -Label 'OriginalAdapterPath' `
                 -TemplateDefault 'C:\External\Artifacts\original-adapter.gguf' -AllowPlaceholder:$PrintRequestOnly
         }
@@ -562,6 +574,8 @@ if ($null -eq $planRequest) {
     if (-not [string]::IsNullOrWhiteSpace($resolvedRuntimeSha)) {
         $pins['runtimeSha256'] = $resolvedRuntimeSha
     }
+    if ($CheckerSha256) { $pins['checkerSha256'] = $CheckerSha256 }
+    if ($CommonAdapterSha256) { $pins['commonAdapterSha256'] = $CommonAdapterSha256 }
     $planRequest = [ordered]@{
         schemaVersion            = 1
         operation                = 'plan'

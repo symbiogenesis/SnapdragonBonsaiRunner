@@ -118,6 +118,14 @@ forward workload. The receipt remains ineligible for promotion. Use `score`
 with independent complete-answer captures and reviewed resource measurements
 for the W1 decision.
 
+Native execution requires the reviewed base, parent, candidate and prebuilt
+checker SHA-256 values (`-BaseSha256`, `-ParentSha256`, `-CandidateSha256`
+and `-CheckerSha256`). For W2 the parent and candidate identify the two
+adapter GGUFs. For W8 they identify the compaction plan and frozen compensation
+file respectively. Supply `-CommonAdapterSha256` for the standard adapter
+when a W8 comparison uses one. The Rust executor verifies the files within
+the aggregate allowance and holds them through child teardown on Windows.
+
 ## Practical recipes (dry-run and live execution)
 
 All workflow scripts share [`WeightEditing.Common.psm1`](../scripts/weight-editing/WeightEditing.Common.psm1)
