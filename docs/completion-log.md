@@ -40,6 +40,7 @@ work and links to the acceptance contracts.
 - Limited hardware fallback reasons to Auto selection while preserving strict placement checks.
 - Folded suffix replay, cursor and adaptive gating into the batched-verifier gate, preserving its per-profile exactness and benefit checks.
 - Moved the sustained hardware qualification allowance into the NPU and Adreno promotion guidance and kept the conditional device gates.
+- Retained `rust-lld` on both Snapdragon families and retired Bald after the [X2 comparison](evidence/bald-rejection.md) failed the planned benefit threshold despite passing compatibility checks.
 
 ## 2026-12-03
 
