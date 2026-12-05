@@ -1861,6 +1861,17 @@ impl OwnedProcess {
         self.0.active_processes()
     }
 
+    /// Observes a small number of verified members of this Job before termination.
+    ///
+    /// The caller supplies the observed Job accounting count. The diagnostic
+    /// includes sanitized basenames and process signal observations when available.
+    /// Members can terminate or become unlisted between the accounting and handle
+    /// queries. This observation does not replace the accounting or cleanup checks.
+    #[must_use]
+    pub fn surviving_member_observations(&self, accounted: u32) -> String {
+        self.0.surviving_member_observations(accounted)
+    }
+
     /// Captures bounded synthetic-fixture Job counters and member identities.
     ///
     /// Available only with `test-probe`. Returns independent accounting, raw

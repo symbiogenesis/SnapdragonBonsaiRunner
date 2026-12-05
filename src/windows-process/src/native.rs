@@ -1108,6 +1108,46 @@ impl NativeProcess {
         Ok(accounting.ActiveProcesses)
     }
 
+    pub(super) fn surviving_member_observations(&self, accounted: u32) -> String {
+        const MAX_OBSERVED: usize = 4;
+        let Ok(handles) = self.members_with_limit(MAX_OBSERVED) else {
+            return format!(
+                "Job member snapshot unavailable (query failed or exceeded {MAX_OBSERVED} members)."
+            );
+        };
+        let observed = handles.len();
+        let unlisted = accounted.saturating_sub(u32::try_from(observed).unwrap_or(u32::MAX));
+        let descriptions = handles
+            .iter()
+            .map(|handle| {
+                let image = instance::query_image_path(handle);
+                let basename = image
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .and_then(OsStr::to_str)
+                    .filter(|name| {
+                        !name.is_empty()
+                            && name.len() <= 100
+                            && name.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric()
+                                    || matches!(byte, b'.' | b'-' | b'_' | b' ')
+                            })
+                    })
+                    .unwrap_or("unknown image");
+                let state = match instance::process_exited(handle) {
+                    Ok(true) => "exit signaled",
+                    Ok(false) => "exit unsignaled",
+                    Err(_) => "exit signal unknown",
+                };
+                format!("{basename} ({state})")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "Job member snapshot ({observed} observed, {unlisted} unlisted or unavailable): [{descriptions}]."
+        )
+    }
+
     #[cfg(feature = "test-probe")]
     pub(super) fn test_job_accounting(&self) -> String {
         job_probe::observe(self)
@@ -1159,9 +1199,12 @@ impl NativeProcess {
     }
 
     fn members(&self) -> io::Result<Vec<OwnedHandle>> {
-        const MAX_MEMBERS: usize = 65_536;
+        self.members_with_limit(65_536)
+    }
+
+    fn members_with_limit(&self, max_members: usize) -> io::Result<Vec<OwnedHandle>> {
         let header_units = job_process_list_header_units();
-        let mut capacity = 64;
+        let mut capacity = 64.min(max_members);
         for _ in 0..8 {
             let mut storage = vec![0_usize; header_units + capacity];
             let bytes = u32::try_from(size_of_val(storage.as_slice()))
@@ -1183,7 +1226,7 @@ impl NativeProcess {
                 if error.raw_os_error() != i32::try_from(ERROR_MORE_DATA).ok() {
                     return Err(error);
                 }
-                capacity = (capacity * 2).min(MAX_MEMBERS);
+                capacity = (capacity * 2).min(max_members);
                 continue;
             }
             let (assigned, listed) = decode_job_process_list_header(&storage);
@@ -1191,7 +1234,7 @@ impl NativeProcess {
                 usize::try_from(assigned).map_err(|_| invalid("Job process count overflow"))?;
             let listed =
                 usize::try_from(listed).map_err(|_| invalid("Job process count overflow"))?;
-            if assigned > MAX_MEMBERS || listed > capacity || listed > assigned {
+            if assigned > max_members || listed > capacity || listed > assigned {
                 return Err(invalid("Job process list exceeded its bound"));
             }
             // When QueryInformationJobObject succeeds with spare capacity

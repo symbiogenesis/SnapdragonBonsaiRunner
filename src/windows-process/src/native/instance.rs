@@ -120,7 +120,7 @@ fn validated_wide(path: &Path, message: &'static str) -> io::Result<Vec<u16>> {
     Ok(units)
 }
 
-fn process_exited(handle: &OwnedHandle) -> io::Result<bool> {
+pub(super) fn process_exited(handle: &OwnedHandle) -> io::Result<bool> {
     // SAFETY: `handle` is a live synchronization process handle and timeout 0 never blocks.
     match unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } {
         WAIT_OBJECT_0 => Ok(true),
@@ -144,7 +144,7 @@ fn wait_for_handle(handle: &OwnedHandle, deadline: Instant) -> io::Result<bool> 
     }
 }
 
-fn query_image_path(handle: &OwnedHandle) -> Option<PathBuf> {
+pub(super) fn query_image_path(handle: &OwnedHandle) -> Option<PathBuf> {
     let mut capacity = 512_usize;
     for _ in 0..8 {
         let mut buffer = vec![0_u16; capacity];

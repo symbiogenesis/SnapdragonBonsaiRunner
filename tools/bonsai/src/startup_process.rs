@@ -212,7 +212,7 @@ impl ChildGuard {
         })
     }
 
-    fn stop_after_exit(&mut self, policy: ExitPolicy) -> crate::Result<u32> {
+    fn stop_after_exit(&mut self, policy: ExitPolicy) -> crate::Result<Option<(u32, String)>> {
         // A successful compiler root can exit just before its normal children.
         // Retain ownership through a short grace, then terminate the complete
         // tree and report any surviving members as a failed tool invocation.
@@ -224,18 +224,21 @@ impl ChildGuard {
                     .child
                     .active_processes()
                     .map_err(|error| error.to_string())?;
-                if active == 0 || grace.elapsed() >= Duration::from_millis(250) {
-                    break active;
+                if active == 0 {
+                    break None;
+                }
+                if grace.elapsed() >= Duration::from_millis(250) {
+                    break Some((active, self.child.surviving_member_observations(active)));
                 }
                 thread::sleep(poll_step(grace.elapsed(), Duration::from_millis(10)));
             }
         } else {
-            0
+            None
         };
         #[cfg(not(windows))]
         let survivors = {
             let _ = policy;
-            0
+            None
         };
         self.stop()?;
         Ok(survivors)
@@ -314,12 +317,16 @@ fn write_log(log: &Path, output: &ProcessOutput) -> crate::Result<()> {
         .map_err(|error| error.to_string())
 }
 
-fn reject_survivors(survivors: u32, status: u32, log: &Path) -> crate::Result<()> {
-    if survivors == 0 {
+fn reject_survivors(
+    survivors: Option<(u32, String)>,
+    status: u32,
+    log: &Path,
+) -> crate::Result<()> {
+    let Some((survivors, observations)) = survivors else {
         return Ok(());
-    }
+    };
     let message = format!(
-        "Tool root exited with code {status} (0x{status:08X}) and {survivors} surviving owned Job members; descendants were stopped."
+        "Tool root exited with code {status} (0x{status:08X}) and {survivors} surviving owned Job members; descendants were stopped. {observations}"
     );
     OpenOptions::new()
         .append(true)
@@ -1220,7 +1227,16 @@ mod tests {
             Duration::from_secs(10),
             &scratch.join("root-exit.log"),
         );
-        assert!(result.is_err_and(|error| error.contains("surviving owned Job members")));
+        let error = result
+            .err()
+            .ok_or("Strict compiler teardown accepted a survivor.")?;
+        let basename = executable
+            .file_name()
+            .and_then(OsStr::to_str)
+            .ok_or("Missing compiler fixture executable basename.")?;
+        assert!(error.contains("surviving owned Job members"));
+        assert!(error.contains(&format!("{basename} (exit unsignaled)")));
+        assert!(!error.contains(executable.to_string_lossy().as_ref()));
         assert!(marker.is_file());
         assert!(
             descendant(&marker).is_err(),
