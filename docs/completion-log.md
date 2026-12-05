@@ -5,6 +5,11 @@ work and links to the acceptance contracts.
 
 ## 2026-12-04
 
+- Added fail-fast reserved MTP pair preflight in Runner and a normalized committed target pre-head row tap with optional logits in Prism.
+- Added Prism's indexed FP32 GDN replay range admission and independent-owner accepted-prefix fixture, plus a long-context GQA-6 fitted-KV causal tile regression.
+- Bound Prism's serial hybrid prefill and compact sampled Vulkan trials to effective model-thread readiness, with a fail-closed exact-release gate and matching experimental broker routes in Runner.
+- Prepared Prism's generation-bound two-bank prefill overlap admission and terminal-drain controls without enabling device overlap.
+- Added Prism's source-only v73/v81 V2 fused RMSNormMulAdd candidate shape and independent solver-byte controls while preserving signed V1-only admission.
 - Added offline digest-pinned Bonsai 2.5 PQ2 MTP intake for draft tensor layouts, shared tokenizer metadata and shared embedding/head bytes.
 - Prism adds opt-in compact Adreno sampled top-k with an extra boundary candidate and full-logit fallback where exact sampling requires it.
 - Prism adds opt-in serial hybrid prefill with contiguous layer handoffs, cancellation rollback and per-generation work accounting.
