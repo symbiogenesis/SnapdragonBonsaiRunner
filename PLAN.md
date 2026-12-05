@@ -1960,22 +1960,27 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   state copies against sequential and verifier replay where multiple owners
   share storage. Prism `ac871a3` adds exact disjoint descriptor slots and
   pre-recording geometry rejection, including a two-owner physical replay
-  fixture at every accepted prefix. Qualify its model-free range control and
-  then physical state/output bits. Prism `f54cef9` extends the ignored physical
+  fixture at every accepted prefix. Prism `f54cef9` extends the ignored physical
   replay fixture to the fused convolution/GDN lifecycle, including zero through
   full accepted prefixes, independently derived raw history, divergent replay
-  and neighboring owner bits. Qualify its model-free history oracle and physical
-  fixture; the indexed path is not yet admitted to serving. Qualify direct KV
-  checkpoint delta readback and recurrent
-  matrix capture across append, divergence and failure. Qualify Prism's
+  and neighboring owner bits. The two model-free controls and the exact
+  physical X2 fixture passed on released Prism v0.1.53 in the
+  [bounded X2 replay workload](docs/evidence/adreno-x2-replay-2026-12-04.md).
+  X1 remains unavailable; qualify its independent physical fixture and
+  integrate and qualify the indexed path in the graph/serving lifecycle before
+  promotion. Qualify direct KV checkpoint delta readback and recurrent matrix
+  capture across append, divergence and failure. Qualify Prism's
   opt-in gate calculation per value head/token
   in the fused Conv1D/SiLU/L2 epilogue (`aa7d18d`) against the separate gate
   launch. Verify
   bit parity for the alpha/beta outputs and complete rollback across exp/log
   and divide lowering on X1/X2. Preserve independent owners and exact
   checkpoint bytes. Keep BF16 state under its separate numerical gate.
-  After F16 placement and verifier
-  parity, screen native `rsq4kvf` tile decode when long-context K/V traffic
+  The released v0.1.53 X2 synthetic F16 fused/decomposed attention and all-row
+  short-verifier state/logit and rollback cases also passed in the same evidence
+  record's separate workload. Actual-model placement and verifier parity and
+  physical X1 remain open. After those gates, screen native `rsq4kvf` tile
+  decode when long-context K/V traffic
   limits whole requests. Prism `97fe7e3` adds a CPU GQA-6 fitted-KV causal tile
   regression across 65 pages plus a three-row tail; its default and parallel
   owning compiled verdicts remain pending. This is not a native GPU codec or
