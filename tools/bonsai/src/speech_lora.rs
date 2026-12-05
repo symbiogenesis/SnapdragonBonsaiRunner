@@ -191,7 +191,7 @@ fn resolve_artifact_source(
     match (inline, path) {
         (Some(artifact), None) => {
             artifact.validate().map_err(|error| error.to_string())?;
-            let bytes = serde_json::to_vec(&artifact).map_err(|err| err.to_string())?;
+            let bytes = encode_artifact(&artifact)?;
             Ok((artifact, bytes))
         }
         (None, Some(file_path)) => read_artifact_file(file_path),
@@ -207,7 +207,15 @@ fn publish_artifact(path: &Path, bytes: &[u8]) -> Result<()> {
     if path.symlink_metadata().is_ok() {
         return Err("Refusing to overwrite an existing speech LoRA output artifact.".into());
     }
-    crate::fs_guard::write_atomic_bytes(path, bytes).map_err(|err| err.to_string())
+    crate::fs_guard::write_new_atomic_bytes(path, bytes).map_err(|err| err.to_string())
+}
+
+fn encode_artifact(artifact: &SpeechLoraArtifact) -> Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(artifact).map_err(|err| err.to_string())?;
+    if !u64::try_from(bytes.len()).is_ok_and(|len| len <= MAX_ARTIFACT_BYTES) {
+        return Err(format!("Speech LoRA artifact exceeds {MAX_ARTIFACT_BYTES} bytes."));
+    }
+    Ok(bytes)
 }
 
 fn scaled_f32_frobenius_norm(values: &[f32]) -> Result<f64> {
@@ -491,6 +499,9 @@ fn run_build(request: BuildRequest) -> Result<Value> {
     }
     let mut patches = BTreeMap::new();
     for (site, input) in request.patches {
+        if !eligible_site(request.target, &site) {
+            return Err(format!("Site '{site}' is unsupported by the requested speech runtime."));
+        }
         let rank_f32 = u16::try_from(input.rank)
             .map(f32::from)
             .map_err(|_| "Rank exceeds u16 bounds for alphaOverRank conversion.")?;
@@ -526,7 +537,7 @@ fn run_build(request: BuildRequest) -> Result<Value> {
         patches,
     };
     artifact.validate().map_err(|error| error.to_string())?;
-    let bytes = serde_json::to_vec(&artifact).map_err(|err| err.to_string())?;
+    let bytes = encode_artifact(&artifact)?;
     let sha256 = sha256_hex(&bytes)?;
     let (summary, _sites) = inspect_artifact_summary(&artifact)?;
 
@@ -812,7 +823,7 @@ fn run_prune(request: PruneRequest) -> Result<Value> {
     candidate_artifact
         .validate()
         .map_err(|error| error.to_string())?;
-    let candidate_bytes = serde_json::to_vec(&candidate_artifact).map_err(|err| err.to_string())?;
+    let candidate_bytes = encode_artifact(&candidate_artifact)?;
     let candidate_sha256 = sha256_hex(&candidate_bytes)?;
     let _ = is_lower_hex(&candidate_sha256, 64);
 
@@ -922,13 +933,16 @@ const fn ggml_type_name(type_id: u32) -> &'static str {
 }
 
 fn is_talker_lora_eligible(name: &str) -> bool {
+    if matches!(name, "talker.text_proj.fc1.weight" | "talker.text_proj.fc2.weight" | "talker.codec_head.weight") {
+        return true;
+    }
     let Some(rest) = name.strip_prefix("talker.blk.") else {
         return false;
     };
     let Some((layer_str, suffix)) = rest.split_once('.') else {
         return false;
     };
-    if layer_str.is_empty() || !layer_str.bytes().all(|b| b.is_ascii_digit()) {
+    if !canonical_layer_index(layer_str) {
         return false;
     }
     matches!(
@@ -953,7 +967,7 @@ fn is_asr_lora_eligible(name: &str) -> bool {
     let Some((layer_str, suffix)) = rest.split_once('.') else {
         return false;
     };
-    if layer_str.is_empty() || !layer_str.bytes().all(|b| b.is_ascii_digit()) {
+    if !canonical_layer_index(layer_str) {
         return false;
     }
     matches!(
@@ -966,6 +980,20 @@ fn is_asr_lora_eligible(name: &str) -> bool {
             | "ffn.up.weight"
             | "ffn.down.weight"
     )
+}
+
+fn canonical_layer_index(layer: &str) -> bool {
+    !layer.is_empty()
+        && (layer == "0" || !layer.starts_with('0'))
+        && layer.bytes().all(|byte| byte.is_ascii_digit())
+        && layer.parse::<usize>().is_ok()
+}
+
+fn eligible_site(target: SpeechTarget, site: &str) -> bool {
+    match target {
+        SpeechTarget::Tts => is_talker_lora_eligible(site),
+        SpeechTarget::Asr => is_asr_lora_eligible(site),
+    }
 }
 
 const fn stock_gguf_policy() -> IndexPolicy<'static> {
@@ -1641,6 +1669,16 @@ fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
     let (mut base_file, base_len, base_index) =
         open_gguf_and_index(&request.base_gguf_path, "baseGgufPath")?;
 
+    let expected_arch = match request.target {
+        SpeechTarget::Tts => "qwen3-tts",
+        SpeechTarget::Asr => "qwen3_asr",
+    };
+    for index in [&base_index, &tuned_index] {
+        if metadata_architecture(index).as_deref() != Some(expected_arch) {
+            return Err(format!("Both GGUF architectures must match the requested target ({expected_arch})."));
+        }
+    }
+
     tuned_file
         .seek(SeekFrom::Start(0))
         .map_err(|err| err.to_string())?;
@@ -1659,17 +1697,18 @@ fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
         let mut unique = BTreeSet::new();
         for site in explicit {
             validate_site_name(site).map_err(|error| error.to_string())?;
-            unique.insert(site.clone());
+            if !eligible_site(request.target, site) {
+                return Err(format!("Site '{site}' is unsupported by the requested speech runtime."));
+            }
+            if !unique.insert(site.clone()) {
+                return Err(format!("Duplicate speech LoRA site '{site}'."));
+            }
         }
         unique.into_iter().collect()
     } else {
         let mut auto = Vec::new();
         for name in tuned_index.tensors.keys() {
-            let eligible = match request.target {
-                SpeechTarget::Tts => is_talker_lora_eligible(name),
-                SpeechTarget::Asr => is_asr_lora_eligible(name),
-            };
-            if eligible && base_index.tensors.contains_key(name) {
+            if eligible_site(request.target, name) && base_index.tensors.contains_key(name) {
                 auto.push(name.clone());
             }
         }
@@ -1708,7 +1747,7 @@ fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
                 bytes: base_info.bytes,
             },
         )?;
-        let (extracted, delta_frob, rel_recon_err) = extract_rank_r_factors(
+        let (extracted, delta_frob, subspace_error) = extract_rank_r_factors(
             site,
             &delta,
             out_dim,
@@ -1724,6 +1763,7 @@ fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
         } else {
             (extracted, None)
         };
+        let final_error = exported_relative_error(&final_patch, &delta, delta_frob);
         patches.insert(site.clone(), final_patch);
         extract_diags.push(json!({
             "site": site,
@@ -1733,7 +1773,8 @@ fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
             "tunedGgmlType": ggml_type_name(tuned_info.type_id),
             "baseGgmlType": ggml_type_name(base_info.type_id),
             "deltaFrobeniusNorm": delta_frob,
-            "relativeReconstructionError": rel_recon_err,
+            "subspaceRelativeReconstructionError": subspace_error,
+            "relativeReconstructionError": final_error,
             "pruning": prune_diag,
         }));
     }
@@ -1746,7 +1787,7 @@ fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
         patches,
     };
     artifact.validate().map_err(|error| error.to_string())?;
-    let bytes = serde_json::to_vec(&artifact).map_err(|err| err.to_string())?;
+    let bytes = encode_artifact(&artifact)?;
     let sha256 = sha256_hex(&bytes)?;
     let (summary, _sites) = inspect_artifact_summary(&artifact)?;
 
@@ -1778,6 +1819,42 @@ fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
         );
     }
     Ok(receipt)
+}
+
+// Reconstruct one row at a time from the actual exported coefficients, including pruning and scale.
+fn exported_relative_error(patch: &SpeechLoraPatch, delta: &[f32], delta_norm: f64) -> f64 {
+    if delta_norm == 0.0 {
+        // The extractor emits zero factors for a zero difference.
+        return 0.0;
+    }
+    let gain = f64::from(patch.alpha_over_rank) * f64::from(patch.scale);
+    let mut residual = vec![0.0_f64; patch.in_dim];
+    let mut error_energy = 0.0;
+    for (target, b_row) in delta.chunks_exact(patch.in_dim).zip(patch.lora_b.chunks_exact(patch.rank)) {
+        for (value, &weight) in residual.iter_mut().zip(target) {
+            *value = f64::from(weight);
+        }
+        match &patch.lora_a {
+            SpeechLoraA::Dense { values } => {
+                for (&b, a_row) in b_row.iter().zip(values.chunks_exact(patch.in_dim)) {
+                    let multiplier = gain * f64::from(b);
+                    for (value, &a) in residual.iter_mut().zip(a_row) {
+                        *value -= multiplier * f64::from(a);
+                    }
+                }
+            }
+            SpeechLoraA::Sparse { rows } => {
+                for (&b, row) in b_row.iter().zip(rows) {
+                    let multiplier = gain * f64::from(b);
+                    for (&index, &a) in row.indices.iter().zip(&row.values) {
+                        residual[usize::from(index)] -= multiplier * f64::from(a);
+                    }
+                }
+            }
+        }
+        error_energy += residual.iter().map(|value| value * value).sum::<f64>();
+    }
+    error_energy.sqrt() / delta_norm
 }
 
 #[cfg(test)]
@@ -2131,7 +2208,7 @@ mod tests {
             .find(|s| s["site"] == "talker.blk.0.attn_q.weight")
             .ok_or("missing q site")?;
         assert!(
-            q_site["relativeReconstructionError"]
+            q_site["subspaceRelativeReconstructionError"]
                 .as_f64()
                 .unwrap_or(1.0)
                 < 0.01
@@ -2193,6 +2270,28 @@ mod tests {
                 .unwrap_or(1.0)
                 < 1e-6
         );
+        let asr_request = json!({
+            "operation": "diff-extract", "schemaVersion": 1, "target": "asr",
+            "name": "asr-f32-pruned", "tunedGgufPath": asr_tuned, "baseGgufPath": asr_base,
+            "sites": ["dec.blocks.0.attn.q.weight"], "rank": 1, "scale": 0.5,
+            "keepNumerator": 1, "keepDenominator": 3, "sparseA": true
+        });
+        // Only column 1 survives, scaled by 0.5. The residual rows are [1,1,0], [2,2,0].
+        let pruned = run(asr_request.clone())?;
+        let measured = pruned["sites"][0]["relativeReconstructionError"].as_f64().ok_or("error")?;
+        assert!((measured - (10.0_f64 / 25.0).sqrt()).abs() < 1e-6);
+        let mut invalid = asr_request.clone();
+        invalid["target"] = json!("tts");
+        assert!(run(invalid).is_err_and(|error| error.contains("architectures")));
+        for (sites, message) in [
+            (json!(["talker.text_proj.fc1.weight"]), "unsupported"),
+            (json!(["dec.blocks.00.attn.q.weight"]), "unsupported"),
+            (json!(["dec.blocks.0.attn.q.weight", "dec.blocks.0.attn.q.weight"]), "Duplicate"),
+        ] {
+            let mut invalid = asr_request.clone();
+            invalid["sites"] = sites;
+            assert!(run(invalid).is_err_and(|error| error.contains(message)));
+        }
 
         // Verify deterministic subspace Jacobi SVD branch (min(m, n) > 256) on rank-2 F32 delta.
         let mut large_delta = vec![0.0_f32; 260 * 260];
