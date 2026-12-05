@@ -1953,8 +1953,12 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   share storage. Prism `ac871a3` adds exact disjoint descriptor slots and
   pre-recording geometry rejection, including a two-owner physical replay
   fixture at every accepted prefix. Qualify its model-free range control and
-  then physical state/output bits, including the integrated GDN/convolution
-  lifecycle. Qualify direct KV checkpoint delta readback and recurrent
+  then physical state/output bits. Prism `f54cef9` extends the ignored physical
+  replay fixture to the fused convolution/GDN lifecycle, including zero through
+  full accepted prefixes, independently derived raw history, divergent replay
+  and neighboring owner bits. Qualify its model-free history oracle and physical
+  fixture; the indexed path is not yet admitted to serving. Qualify direct KV
+  checkpoint delta readback and recurrent
   matrix capture across append, divergence and failure. Qualify Prism's
   opt-in gate calculation per value head/token
   in the fused Conv1D/SiLU/L2 epilogue (`aa7d18d`) against the separate gate
