@@ -1493,6 +1493,21 @@ raise the corpus rate above 1. The report omits transcript text. It scores the
 supplied records only. S2/S3 still require independently transcribed clips,
 actual-model capture and device qualification.
 
+The `asr-edit-compare` operation scores three retained recognition captures
+against one such reference. Supply `reference`, `original`, `smaller` and
+`edited` file pins together with `executableSha256`, `settingsSha256`,
+`referenceModelSha256`, `smallerModelSha256`, `adapterSha256` and the effective
+`adapterScale` in (0, 2]. Freeze settings shared by all arms (including audio
+preprocessing and decoding) separately from model and adapter selection.
+Each recognition file uses schema 2 and adds a `profile` with
+`executableSha256`, `settingsSha256`, `modelSha256`, `adapterSha256` and
+`adapterScale`. Use null adapter fields on both unedited arms.
+The scorer checks profiles and PCM identities, applies the alignment work
+limit across all three arms and reports per-clip errors and signed differences
+in corpus word errors. A positive difference means the edit made more errors.
+The producer's capture provenance, actual memory and latency require separate
+verification.
+
 ## Hexagon preparation and bounded device probes
 
 `hexagon-tools` owns preparation and probe lifetimes. Hosted-only

@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{Result, bounded_input, identity};
@@ -27,6 +27,33 @@ struct Corpus {
     schema_version: u32,
     role: Role,
     clips: Vec<Clip>,
+    #[serde(default)]
+    profile: Option<Profile>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Profile {
+    executable_sha256: String,
+    settings_sha256: String,
+    model_sha256: String,
+    adapter_sha256: Option<String>,
+    adapter_scale: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct EditComparison {
+    reference: FilePin,
+    executable_sha256: String,
+    settings_sha256: String,
+    reference_model_sha256: String,
+    smaller_model_sha256: String,
+    adapter_sha256: String,
+    adapter_scale: f32,
+    original: FilePin,
+    smaller: FilePin,
+    edited: FilePin,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -43,7 +70,11 @@ struct Clip {
     text: String,
 }
 
-fn read_corpus(pin: &FilePin, role: Role) -> Result<BTreeMap<String, String>> {
+fn read_corpus(
+    pin: &FilePin,
+    role: Role,
+    expected: Option<&Profile>,
+) -> Result<BTreeMap<String, String>> {
     if !identity::is_lower_hex(&pin.sha256, 64) {
         return Err("Expected the lowercase SHA-256 of the original ASR corpus file.".into());
     }
@@ -53,9 +84,15 @@ fn read_corpus(pin: &FilePin, role: Role) -> Result<BTreeMap<String, String>> {
         return Err("ASR corpus digest differs from its supplied pin.".into());
     }
     let corpus: Corpus = bounded_input::read_json_bytes(&bytes)?;
-    if corpus.schema_version != 1 || corpus.role != role || !(1..=64).contains(&corpus.clips.len())
+    if corpus.schema_version != if expected.is_some() { 2 } else { 1 }
+        || corpus.role != role
+        || corpus.profile.as_ref() != expected
+        || !(1..=64).contains(&corpus.clips.len())
     {
-        return Err("Expected the specified schema-1 ASR corpus role and 1 to 64 clips.".into());
+        return Err(
+            "ASR corpus schema, role, producer profile or clip count differs from the comparison."
+                .into(),
+        );
     }
     let mut clips = BTreeMap::new();
     for clip in corpus.clips {
@@ -144,8 +181,22 @@ impl Counts {
 }
 
 pub(super) fn score(request: &Request) -> Result<Value> {
-    let references = read_corpus(&request.reference, Role::Reference)?;
-    let recognitions = read_corpus(&request.recognition, Role::Recognition)?;
+    let references = read_corpus(&request.reference, Role::Reference, None)?;
+    let (totals, clips) = score_arm(&references, &request.recognition, None, &mut 0)?;
+    Ok(json!({
+        "schemaVersion": 1, "metric": "literal-unicode-whitespace-wer-v1",
+        "referenceSha256": request.reference.sha256, "recognitionSha256": request.recognition.sha256,
+        "clips": clips, "corpus": totals.report(), "productionQualified": false
+    }))
+}
+
+fn score_arm(
+    references: &BTreeMap<String, String>,
+    recognition: &FilePin,
+    profile: Option<&Profile>,
+    cells: &mut usize,
+) -> Result<(Counts, Vec<Value>)> {
+    let recognitions = read_corpus(recognition, Role::Recognition, profile)?;
     if references.keys().ne(recognitions.keys()) {
         return Err(
             "ASR reference and recognition corpora must cover the same PCM identities.".into(),
@@ -153,12 +204,11 @@ pub(super) fn score(request: &Request) -> Result<Value> {
     }
     let mut totals = Counts::default();
     let mut clips = Vec::with_capacity(references.len());
-    let mut cells = 0;
-    for (pcm, text) in &references {
+    for (pcm, text) in references {
         let reference = text.split_whitespace().collect::<Vec<_>>();
         let recognition = recognitions[pcm].split_whitespace().collect::<Vec<_>>();
-        cells += reference.len() * recognition.len();
-        if cells > 8 * 1024 * 1024 {
+        *cells += reference.len() * recognition.len();
+        if *cells > 8 * 1024 * 1024 {
             return Err("ASR corpus exceeds the word-alignment work limit.".into());
         }
         let edits = align(&reference, &recognition);
@@ -177,11 +227,59 @@ pub(super) fn score(request: &Request) -> Result<Value> {
         report["pcmSha256"] = pcm.as_str().into();
         clips.push(report);
     }
-    Ok(json!({
-        "schemaVersion": 1, "metric": "literal-unicode-whitespace-wer-v1",
-        "referenceSha256": request.reference.sha256, "recognitionSha256": request.recognition.sha256,
-        "clips": clips, "corpus": totals.report(), "productionQualified": false
-    }))
+    Ok((totals, clips))
+}
+
+pub(super) fn compare(request: &EditComparison) -> Result<Value> {
+    if [
+        &request.executable_sha256,
+        &request.settings_sha256,
+        &request.reference_model_sha256,
+        &request.smaller_model_sha256,
+        &request.adapter_sha256,
+    ]
+    .iter()
+    .any(|pin| !identity::is_lower_hex(pin, 64))
+        || request.reference_model_sha256 == request.smaller_model_sha256
+        || !(0.0 < request.adapter_scale && request.adapter_scale <= 2.0)
+    {
+        return Err("ASR comparison requires distinct model pins, source and settings pins, and an active pinned adapter.".into());
+    }
+    let references = read_corpus(&request.reference, Role::Reference, None)?;
+    let mut cells = 0;
+    let mut profile = Profile {
+        executable_sha256: request.executable_sha256.clone(),
+        settings_sha256: request.settings_sha256.clone(),
+        model_sha256: request.reference_model_sha256.clone(),
+        adapter_sha256: None,
+        adapter_scale: None,
+    };
+    let mut arms = serde_json::Map::new();
+    let mut score = |name: &str, pin: &FilePin, profile: &Profile| -> Result<u32> {
+        let (totals, clips) = score_arm(&references, pin, Some(profile), &mut cells)?;
+        let errors = totals.edits.total();
+        arms.insert(
+            name.into(),
+            json!({"recognitionSha256": pin.sha256, "profile": profile,
+            "clips": clips, "corpus": totals.report()}),
+        );
+        Ok(errors)
+    };
+    let original_errors = score("original", &request.original, &profile)?;
+    profile
+        .model_sha256
+        .clone_from(&request.smaller_model_sha256);
+    let smaller_errors = score("smaller", &request.smaller, &profile)?;
+    profile.adapter_sha256 = Some(request.adapter_sha256.clone());
+    profile.adapter_scale = Some(request.adapter_scale);
+    let edited_errors = score("edited", &request.edited, &profile)?;
+    Ok(
+        json!({"schemaVersion":1, "metric":"literal-unicode-whitespace-wer-v1",
+        "referenceSha256":request.reference.sha256, "arms":arms,
+        "editedMinusOriginalWordErrors": i64::from(edited_errors) - i64::from(original_errors),
+        "editedMinusSmallerWordErrors": i64::from(edited_errors) - i64::from(smaller_errors),
+        "productionQualified":false}),
+    )
 }
 
 #[cfg(test)]
@@ -199,6 +297,45 @@ mod tests {
         let bytes = serde_json::to_vec(&corpus).map_err(|error| error.to_string())?;
         fs::write(path, &bytes).map_err(|error| error.to_string())?;
         Ok(json!({"path": path, "sha256": identity::sha256(&bytes)}))
+    }
+
+    #[test]
+    fn asr_edit_compare_binds_three_producer_profiles_to_one_reference() -> Result<()> {
+        let dir = ScratchDir::new("asr-edit-comparison")?;
+        let reference = pinned(
+            &dir.join("ref.json"),
+            "reference",
+            &[clip(1, "one"), clip(2, "two")],
+        )?;
+        let digest = |byte| const_hex::encode([byte; 32]);
+        let arm = |name: &str, model: u8, active: bool, words: [&str; 2]| -> Result<Value> {
+            let path = dir.join(name);
+            let corpus = json!({"schemaVersion":2, "role":"recognition", "profile":{
+                "executableSha256":digest(40), "settingsSha256":digest(41), "modelSha256":digest(model),
+                "adapterSha256":active.then(|| digest(44)), "adapterScale":active.then_some(0.75)
+            }, "clips":[clip(2,words[1]),clip(1,words[0])]});
+            let bytes = serde_json::to_vec(&corpus).map_err(|error| error.to_string())?;
+            fs::write(&path, &bytes).map_err(|error| error.to_string())?;
+            Ok(json!({"path":path, "sha256":identity::sha256(&bytes)}))
+        };
+        let original = arm("original.json", 42, false, ["one", "two"])?;
+        let smaller = arm("smaller.json", 43, false, ["one", "too"])?;
+        let edited = arm("edited.json", 43, true, ["won", "two"])?;
+        let mut request = json!({"operation":"asr-edit-compare", "reference":reference,
+            "executableSha256":digest(40), "settingsSha256":digest(41), "referenceModelSha256":digest(42),
+            "smallerModelSha256":digest(43), "adapterSha256":digest(44), "adapterScale":0.75,
+            "original":original, "smaller":smaller, "edited":edited});
+        let report = super::super::run(request.clone())?;
+        assert_eq!(report["editedMinusOriginalWordErrors"], 1);
+        assert_eq!(report["editedMinusSmallerWordErrors"], 0);
+        assert_eq!(report["arms"]["edited"]["clips"][0]["wordErrors"], 1);
+        assert_eq!(report["arms"]["edited"]["clips"][1]["wordErrors"], 0);
+        request["adapterScale"] = json!(1);
+        assert!(super::super::run(request.clone()).is_err());
+        request["adapterScale"] = json!(0.75);
+        request["edited"] = smaller;
+        assert!(super::super::run(request).is_err());
+        Ok(())
     }
 
     #[test]

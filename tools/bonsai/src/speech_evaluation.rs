@@ -15,6 +15,8 @@ mod word_error;
 enum Request {
     #[serde(rename = "asr-word-error")]
     AsrWordError(word_error::Request),
+    #[serde(rename = "asr-edit-compare")]
+    AsrEditCompare(word_error::EditComparison),
     #[serde(rename = "host-plan")]
     HostPlan { repetitions: u8 },
     #[serde(rename = "evaluate")]
@@ -118,6 +120,7 @@ fn validate_context(
 pub fn run(request: Value) -> crate::Result<Value> {
     match serde_json::from_value(request).map_err(|error| error.to_string())? {
         Request::AsrWordError(request) => word_error::score(&request),
+        Request::AsrEditCompare(request) => word_error::compare(&request),
         Request::HostPlan { repetitions } => {
             let available = std::thread::available_parallelism()
                 .map_err(|error| error.to_string())?
