@@ -146,6 +146,17 @@ checkout differences before either application build. The Git overrides now
 apply only while fetching Bald, and the build uses Runner's full maintenance
 CLI feature set. [Hosted match and checkout diagnostics](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47448264140)
 
+The hosted ARM64 run at `f0d072dbf011ac245e6a8cb935d3271a323b6ca8`
+built both real Release broker executables and ran both native `--help`
+probes. The PE check then rejected the baseline input because the adapter
+assumed the PDB was named after the published executable. The pinned rustc
+requests a PDB with a filename-only CodeView reference. Cargo can retain it
+in the dependency output directory or publish it under the underscore form
+of the crate name. Portable bundle checks did not start, and this run did not
+qualify the physical benchmark. The available 357 seconds between maintenance
+build completion and the comparison failure cover both broker builds and the
+loader checks together. [Hosted real broker run](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47449636389)
+
 ## Private X2 static candidate
 
 One clean offline build on the Snapdragon X2 Elite Extreme X2E94100
