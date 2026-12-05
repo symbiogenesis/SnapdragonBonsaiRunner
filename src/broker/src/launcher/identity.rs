@@ -205,20 +205,30 @@ struct NativeModel<'a> {
     cpu_speculative_checkpoint_bytes: Option<usize>,
     #[serde(default, deserialize_with = "crate::deserialize_present")]
     supports_cognitive_controls: Option<bool>,
+    #[serde(default, deserialize_with = "crate::deserialize_present")]
+    supports_compact_top_k_one: Option<bool>,
 }
 
-/// Reports whether a verified native `/v1/models` payload explicitly advertises
-/// support for per-request cognitive, sampling, DRY, budget, and logprob controls.
-pub(super) fn native_supports_cognitive_controls(bytes: &[u8]) -> bool {
+/// Returns the request controls advertised by a verified native `/v1/models` payload.
+pub(super) fn native_cognitive_controls(bytes: &[u8]) -> crate::CognitiveControls {
+    use crate::CognitiveControls;
+
     let Ok(body) = super::validate_response(bytes, 200) else {
-        return false;
+        return CognitiveControls::Fixed;
     };
     let Ok(crate::Object(models)) = serde_json::from_slice::<crate::Object<Models<'_>>>(body)
     else {
-        return false;
+        return CognitiveControls::Fixed;
     };
     let [crate::Object(model)] = models.data;
-    model.supports_cognitive_controls == Some(true)
+    match model.placement.as_deref() {
+        Some("vulkan") if model.supports_compact_top_k_one == Some(true) => {
+            CognitiveControls::CompactTopKOne
+        }
+        Some("vulkan") => CognitiveControls::Fixed,
+        _ if model.supports_cognitive_controls == Some(true) => CognitiveControls::Full,
+        _ => CognitiveControls::Fixed,
+    }
 }
 
 #[derive(Deserialize)]
@@ -608,6 +618,8 @@ pub(super) fn validate_native_identity_for_representation(
         || model.projection_backend.as_deref() != expected_backend
         || (workers.placement == crate::inference::Placement::Vulkan
             && model.supports_cognitive_controls == Some(true))
+        || (workers.placement != crate::inference::Placement::Vulkan
+            && model.supports_compact_top_k_one == Some(true))
     {
         return Err(NativeIdentityError::Placement);
     }
@@ -1442,6 +1454,30 @@ mod tests {
             validate_native_identity_detailed(&vulkan_wire, false, vulkan_policy),
             Ok(())
         );
+        assert_eq!(
+            super::native_cognitive_controls(&vulkan_wire),
+            crate::CognitiveControls::Fixed
+        );
+        let mut compact = vulkan_model.clone();
+        compact["supports_compact_top_k_one"] = json!(true);
+        let compact_wire = model_response(&compact).map_err(|e| e.to_string())?;
+        assert_eq!(
+            validate_native_identity_detailed(&compact_wire, false, vulkan_policy),
+            Ok(())
+        );
+        assert_eq!(
+            super::native_cognitive_controls(&compact_wire),
+            crate::CognitiveControls::CompactTopKOne
+        );
+        compact["supports_compact_top_k_one"] = json!(null);
+        assert!(
+            validate_native_identity_detailed(
+                &model_response(&compact).map_err(|e| e.to_string())?,
+                false,
+                vulkan_policy,
+            )
+            .is_err()
+        );
         for supports in [false, true] {
             let mut candidate = vulkan_model.clone();
             candidate["supports_cognitive_controls"] = json!(supports);
@@ -1996,14 +2032,27 @@ mod context_tests {
             NativeIdentityError::KvCacheGraph,
         )?;
 
-        assert!(!super::native_supports_cognitive_controls(&wire(
-            &default_model
-        )?));
+        assert_eq!(
+            super::native_cognitive_controls(&wire(&default_model)?),
+            crate::CognitiveControls::Fixed
+        );
+        let mut misplaced_compact = default_model.clone();
+        misplaced_compact["supports_compact_top_k_one"] = json!(true);
+        assert_eq!(
+            super::native_cognitive_controls(&wire(&misplaced_compact)?),
+            crate::CognitiveControls::Fixed
+        );
+        assert_mutated_err(
+            &misplaced_compact,
+            default_policy,
+            NativeIdentityError::Placement,
+        )?;
         let mut cognitive_off = default_model.clone();
         cognitive_off["supports_cognitive_controls"] = json!(false);
-        assert!(!super::native_supports_cognitive_controls(&wire(
-            &cognitive_off
-        )?));
+        assert_eq!(
+            super::native_cognitive_controls(&wire(&cognitive_off)?),
+            crate::CognitiveControls::Fixed
+        );
         assert!(
             super::validate_native_identity_for_representation(
                 &wire(&cognitive_off)?,
@@ -2014,9 +2063,10 @@ mod context_tests {
         );
         let mut cognitive_on = default_model;
         cognitive_on["supports_cognitive_controls"] = json!(true);
-        assert!(super::native_supports_cognitive_controls(&wire(
-            &cognitive_on
-        )?));
+        assert_eq!(
+            super::native_cognitive_controls(&wire(&cognitive_on)?),
+            crate::CognitiveControls::Full
+        );
         assert!(
             super::validate_native_identity_for_representation(
                 &wire(&cognitive_on)?,
@@ -2028,9 +2078,10 @@ mod context_tests {
 
         let mut cognitive_with_v2 = cognitive_on.clone();
         cognitive_with_v2["residual_projection_is_v2"] = json!(true);
-        assert!(super::native_supports_cognitive_controls(&wire(
-            &cognitive_with_v2
-        )?));
+        assert_eq!(
+            super::native_cognitive_controls(&wire(&cognitive_with_v2)?),
+            crate::CognitiveControls::Full
+        );
 
         for prefill_workers in [12_u8, 16] {
             let mut split_model = cognitive_on.clone();
@@ -2044,7 +2095,10 @@ mod context_tests {
                 context_tokens: 32_768,
                 ..WorkerReadiness::new(8)
             };
-            assert!(super::native_supports_cognitive_controls(&split_wire));
+            assert_eq!(
+                super::native_cognitive_controls(&split_wire),
+                crate::CognitiveControls::Full
+            );
             assert_eq!(
                 super::validate_native_identity_for_representation(
                     &split_wire,

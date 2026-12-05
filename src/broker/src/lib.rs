@@ -239,6 +239,13 @@ pub(crate) struct ResidualProjectionPolicy {
     pub(crate) is_v2: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CognitiveControls {
+    Fixed,
+    CompactTopKOne,
+    Full,
+}
+
 /// No Debug/Serialize implementation: credentials must not enter diagnostics.
 pub struct RequestPolicy {
     authority: String,
@@ -250,7 +257,7 @@ pub struct RequestPolicy {
     pub(crate) residual_projection: Option<ResidualProjectionPolicy>,
     context_tokens: usize,
     pub(crate) vision: bool,
-    pub(crate) cognitive_controls: bool,
+    pub(crate) cognitive_controls: CognitiveControls,
     pub(crate) suffix_speculation: bool,
     image_cache: Arc<ValidatedImageCache>,
 }
@@ -308,7 +315,7 @@ impl RequestPolicy {
             residual_projection: None,
             context_tokens: CONTEXT_TOKENS,
             vision: false,
-            cognitive_controls: false,
+            cognitive_controls: CognitiveControls::Fixed,
             suffix_speculation: false,
             image_cache: Arc::new(ValidatedImageCache::new()),
         })
@@ -587,7 +594,7 @@ pub struct AuthorizedHead {
     residual_projection: Option<ResidualProjectionPolicy>,
     context_tokens: usize,
     vision: bool,
-    cognitive_controls: bool,
+    cognitive_controls: CognitiveControls,
     suffix_speculation: bool,
     image_cache: Arc<ValidatedImageCache>,
 }
@@ -762,13 +769,12 @@ const fn is_non_neg_zero_finite(value: f32) -> bool {
 
 fn validate_cognitive_chat_controls(
     chat: &ClientChat<'_>,
-    enabled: bool,
+    controls: CognitiveControls,
 ) -> Result<ValidatedChatControls, Rejection> {
-    let any_override = chat.reasoning_effort.is_some()
+    let other_override = chat.reasoning_effort.is_some()
         || chat.reasoning_budget.is_some()
         || chat.temperature.is_some()
         || chat.top_p.is_some()
-        || chat.top_k.is_some()
         || chat.min_p.is_some()
         || chat.presence_penalty.is_some()
         || chat.frequency_penalty.is_some()
@@ -779,7 +785,12 @@ fn validate_cognitive_chat_controls(
         || chat.dry_penalty_last_n.is_some()
         || chat.logprobs.is_some()
         || chat.top_logprobs.is_some();
-    if any_override && !enabled {
+    let top_k_allowed = match controls {
+        CognitiveControls::Fixed => chat.top_k.is_none(),
+        CognitiveControls::CompactTopKOne => matches!(chat.top_k, None | Some(1)),
+        CognitiveControls::Full => true,
+    };
+    if !top_k_allowed || (other_override && controls != CognitiveControls::Full) {
         return Err(Rejection::ChatSchema);
     }
     let reasoning_effort = match chat.reasoning_effort.as_deref() {
@@ -1850,7 +1861,7 @@ mod tests {
         let key = "a".repeat(64);
         let default_policy = RequestPolicy::new(8080, &key)?;
         let mut enabled_policy = RequestPolicy::new(8080, &key)?;
-        enabled_policy.cognitive_controls = true;
+        enabled_policy.cognitive_controls = super::CognitiveControls::Full;
         let plain = br#"{"messages":[{"role":"user","content":"rain"}]}"#;
         let default_head = |len: usize| {
             Ok::<_, Rejection>(
@@ -1918,6 +1929,49 @@ mod tests {
                     .err(),
                 Some(Rejection::ChatSchema)
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn compact_top_k_one_only_changes_the_canonical_candidate_limit() -> Result<(), super::Rejection>
+    {
+        use super::{CognitiveControls, Rejection, RequestPolicy};
+
+        let key = "a".repeat(64);
+        let mut policy = RequestPolicy::new(8080, &key)?;
+        let head = |len: usize| {
+            super::RequestHead::post("/v1/chat/completions")
+                .with_header("host", "127.0.0.1:8080")
+                .with_header("authorization", format!("Bearer {key}"))
+                .with_header("content-type", "application/json")
+                .with_header("content-length", len.to_string())
+        };
+        let top_one = br#"{"messages":[{"role":"user","content":"rain"}],"top_k":1}"#;
+        assert_eq!(
+            policy
+                .check_head(&head(top_one.len()))?
+                .prepare(top_one)
+                .err(),
+            Some(Rejection::ChatSchema)
+        );
+        policy.cognitive_controls = CognitiveControls::CompactTopKOne;
+        let canonical = |body: &[u8]| -> Result<serde_json::Value, Rejection> {
+            let prepared = policy.check_head(&head(body.len()))?.prepare(body)?;
+            serde_json::from_slice(&prepared.body).map_err(|_| Rejection::ChatSchema)
+        };
+        let plain = br#"{"messages":[{"role":"user","content":"rain"}]}"#;
+        let mut expected = canonical(plain)?;
+        assert_eq!(expected["top_k"], 20);
+        expected["top_k"] = serde_json::json!(1);
+        assert_eq!(canonical(top_one)?, expected);
+        for unsupported in [
+            br#"{"messages":[{"role":"user","content":"rain"}],"top_k":2}"#.as_slice(),
+            br#"{"messages":[{"role":"user","content":"rain"}],"top_k":null}"#,
+            br#"{"messages":[{"role":"user","content":"rain"}],"top_k":1,"temperature":0.5}"#,
+            br#"{"messages":[{"role":"user","content":"rain"}],"top_k":1,"logprobs":true}"#,
+        ] {
+            assert_eq!(canonical(unsupported).err(), Some(Rejection::ChatSchema));
         }
         Ok(())
     }

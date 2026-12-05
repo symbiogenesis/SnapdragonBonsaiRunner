@@ -2471,8 +2471,11 @@ impl LaunchConfig {
                     cpu_speculation,
                 )?;
             }
-            let cognitive_controls =
-                !self.uses_native_engine() || identity::native_supports_cognitive_controls(&models);
+            let cognitive_controls = if self.uses_native_engine() {
+                identity::native_cognitive_controls(&models)
+            } else {
+                crate::CognitiveControls::Full
+            };
             startup_timing.phase(StartupPhase::FrontendBinding);
             let daisyrose_default_scale_tenths = active_daisyrose.map(|d| d.default_scale_tenths);
             let extra_lora_count =
@@ -2557,7 +2560,7 @@ impl LaunchConfig {
         residual_defaults: Option<(bool, u8, bool, bool)>,
         context_tokens: usize,
         vision_enabled: bool,
-        cognitive_controls: bool,
+        cognitive_controls: crate::CognitiveControls,
     ) -> Result<LocalChatService, LaunchError> {
         let pipe_teardown = pipe_backend
             .as_ref()
@@ -2615,9 +2618,7 @@ impl LaunchConfig {
             if vision_enabled {
                 service.enable_vision();
             }
-            if cognitive_controls {
-                service.enable_cognitive_controls();
-            }
+            service.set_cognitive_controls(cognitive_controls);
             if self.reset_on_cancel {
                 service.enable_reset_on_cancel();
             }

@@ -422,12 +422,19 @@ impl LocalChatService {
     /// Whether per-request cognitive, sampling, DRY, budget, and logprob controls are enabled.
     #[must_use]
     pub const fn cognitive_controls_enabled(&self) -> bool {
-        self.policy.cognitive_controls
+        matches!(
+            self.policy.cognitive_controls,
+            crate::CognitiveControls::Full
+        )
     }
 
     /// Enable per-request cognitive, sampling, DRY, budget, and logprob controls.
     pub const fn enable_cognitive_controls(&mut self) {
-        self.policy.cognitive_controls = true;
+        self.set_cognitive_controls(crate::CognitiveControls::Full);
+    }
+
+    pub(crate) const fn set_cognitive_controls(&mut self, controls: crate::CognitiveControls) {
+        self.policy.cognitive_controls = controls;
     }
 
     /// Called by the owned launcher after verifying the suffix-capable child and its reserves.

@@ -133,6 +133,10 @@ before accepting image parts.
 Input is rebuilt as immutable canonical backend JSON with one completion,
 cache reuse disabled, EOS honored and the reference sampler: temperature 1,
 top-p .95, top-k 20, min-p 0, presence/frequency penalties 0, repetition penalty 1.
+An explicitly selected Vulkan worker can admit `top_k: 1` when its verified
+native readiness payload advertises `supports_compact_top_k_one: true`.
+That capability accepts only the single-candidate override with the canonical
+sampler and reasoning settings. Ordinary requests keep the default sampler.
 The canonical body explicitly carries the selected `enable_thinking` boolean,
 `reasoning_effort: "xhigh"` and `preserve_thinking: true` through
 `chat_template_kwargs`. Counting and generation receive those same settings.
