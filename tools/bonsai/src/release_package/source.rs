@@ -1,9 +1,11 @@
 //! Contributor source executable builds after a native compiler bootstrap.
 
 use super::{
-    Path, PathBuf, Result, Value, cleanup, completed, fs, json, native, require, resolve, version,
+    Path, PathBuf, Result, ThirdPartyNotices, Value, cleanup, completed, fs, json, native, require,
+    resolve, version,
 };
 use crate::trial_linker::TrialLinker;
+use bonsai_artifacts::{ArtifactError, VerifiedFile};
 use serde::Deserialize;
 use std::{collections::BTreeMap, fmt::Write as _};
 
@@ -158,9 +160,11 @@ fn execute(operation: &str, request: Value) -> Result<Value> {
 
 fn build_with(
     plan: &Plan,
+    third_party_notices: Option<&ThirdPartyNotices>,
     get_environment: impl Fn(&str) -> Option<String>,
     mut execute: impl FnMut(&str, Value) -> Result<Value>,
 ) -> Result<Value> {
+    let verified_notices = third_party_notices.map(verify_notices).transpose()?;
     let stage = std::env::temp_dir().join(format!(
         "Bonsai-Executable-{}",
         crate::startup_process::unique()
@@ -219,20 +223,42 @@ fn build_with(
             "speech",
             json!({"operation":"build","repositoryRoot":plan.repository,"workingDirectory":stage,"dataDirectory":plan.data,"model":"All","targetDirectory":plan.shared_target}),
         )?;
-        let notices = stage.join("THIRD-PARTY-NOTICES.txt");
-        execute(
-            "notices",
-            json!({"repositoryRoot":plan.repository,"outputPath":notices}),
-        )?;
+        let notices = if let Some(verified) = &verified_notices {
+            verified.path().to_owned()
+        } else {
+            let notices = stage.join("THIRD-PARTY-NOTICES.txt");
+            execute(
+                "notices",
+                json!({"repositoryRoot":plan.repository,"outputPath":notices}),
+            )?;
+            notices
+        };
         let package = stage.join("package");
         let receipt = execute(
             "package",
             json!({"operation":"create","outputDirectory":package,"version":plan.version,"sourceRevision":plan.revision,"chatPath":chat["ChatPath"],"brokerPath":chat["BrokerPath"],"asrPath":speech["AsrPath"],"ttsPath":speech["TtsPath"],"toolPath":launcher,"thirdPartyNoticePath":notices}),
         )?;
+        if let Some(notices) = third_party_notices {
+            require(
+                receipt["Manifest"]["files"]
+                    .as_array()
+                    .is_some_and(|files| {
+                        files.iter().any(|file| {
+                            file["name"] == "THIRD-PARTY-NOTICES.txt"
+                                && file["bytes"] == notices.bytes
+                                && file["sha256"] == notices.sha256
+                        })
+                    }),
+                "The packaged third-party notices differ from the verified input.",
+            )?;
+        }
         let mut bundle = execute(
             "bundle",
             json!({"operation":"create","packageDirectory":package,"manifestSha256":receipt["ManifestSha256"],"outputPath":plan.output}),
         )?;
+        if let Some(notices) = third_party_notices {
+            bundle["ThirdPartyNoticesSha256"] = json!(notices.sha256);
+        }
         if let Some(linker) = &plan.linker {
             // Hosted publication consumes its own five lane receipts. This
             // contributor build reports trial provenance without minting them.
@@ -245,11 +271,23 @@ fn build_with(
     completed(result, cleanup(&stage))
 }
 
+fn verify_notices(input: &ThirdPartyNotices) -> Result<VerifiedFile> {
+    require(
+        (1024..=16 * 1024 * 1024).contains(&input.bytes),
+        "Precollected third-party notices exceed the portable package size bounds.",
+    )?;
+    VerifiedFile::verify_with(&input.path, input.bytes, &input.sha256, || {
+        crate::startup_cancel::checkpoint().map_err(|_| ArtifactError::Cancelled)
+    })
+    .map_err(|error| format!("Invalid precollected third-party notices: {error}"))
+}
+
 pub(super) fn build(
     repository: &Path,
     data: &Path,
     target: Option<&Path>,
     output: Option<&Path>,
+    third_party_notices: Option<&ThirdPartyNotices>,
 ) -> Result<Value> {
     native()?;
     let linker = TrialLinker::from_environment()?;
@@ -263,6 +301,7 @@ pub(super) fn build(
     )?;
     build_with(
         &plan(repository, data, target, output, revision.trim(), linker)?,
+        third_party_notices,
         |name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()),
         execute,
     )
@@ -482,8 +521,8 @@ mod tests {
 
     #[test]
     fn source_build_preserves_cache_selection_and_marks_bald_trial_bundle() -> Result<()> {
-        for mode in ["default", "environment", "explicit", "trial"] {
-            if mode == "trial" && !cfg!(all(windows, target_arch = "aarch64")) {
+        for mode in ["default", "environment", "explicit", "trial", "notices"] {
+            if matches!(mode, "trial" | "notices") && !cfg!(all(windows, target_arch = "aarch64")) {
                 continue;
             }
             let root = std::env::temp_dir().join(format!(
@@ -551,9 +590,37 @@ mod tests {
                     plan.output == data.join("build/distribution").join(output_name),
                     "Source build output name differs.",
                 )?;
+                let precollected = if mode == "notices" {
+                    let path = root.join("reviewed-notices.txt");
+                    let content = b"Reviewed notice material.\n".repeat(100);
+                    fs::write(&path, &content).map_err(|error| error.to_string())?;
+                    let invalid = ThirdPartyNotices {
+                        path,
+                        bytes: u64::try_from(content.len()).map_err(|error| error.to_string())?,
+                        sha256: "0".repeat(64),
+                    };
+                    assert!(
+                        build_with(
+                            &plan,
+                            Some(&invalid),
+                            |_| None,
+                            |_, _| {
+                                panic!("Invalid notices must fail before starting a build stage.")
+                            }
+                        )
+                        .is_err()
+                    );
+                    Some(ThirdPartyNotices {
+                        sha256: crate::identity::sha256(&content),
+                        ..invalid
+                    })
+                } else {
+                    None
+                };
                 let mut calls = Vec::new();
                 let bundle = build_with(
                     &plan,
+                    precollected.as_ref(),
                     |_| None,
                     |operation, request| {
                         calls.push((operation.to_owned(), request));
@@ -572,7 +639,28 @@ mod tests {
                             "chat" => Ok(json!({"ChatPath":"chat","BrokerPath":"broker"})),
                             "speech" => Ok(json!({"AsrPath":"asr","TtsPath":"tts"})),
                             "notices" => Ok(Value::Null),
-                            "package" => Ok(json!({"ManifestSha256":"b".repeat(64)})),
+                            "package" => {
+                                let files = if let Some(notices) = &precollected {
+                                    assert_eq!(
+                                        calls.last().ok_or("Missing package call.")?.1["thirdPartyNoticePath"],
+                                        json!(notices.path),
+                                    );
+                                    assert!(
+                                        fs::OpenOptions::new()
+                                            .write(true)
+                                            .open(&notices.path)
+                                            .is_err()
+                                    );
+                                    vec![
+                                        json!({"name":"THIRD-PARTY-NOTICES.txt","bytes":notices.bytes,"sha256":notices.sha256}),
+                                    ]
+                                } else {
+                                    vec![]
+                                };
+                                Ok(
+                                    json!({"ManifestSha256":"b".repeat(64),"Manifest":{"files":files}}),
+                                )
+                            }
                             "bundle" => {
                                 fs::write(&plan.output, b"inert bundle")
                                     .map_err(|error| error.to_string())?;
@@ -582,14 +670,29 @@ mod tests {
                         }
                     },
                 )?;
+                let expected_stages: &[_] = if precollected.is_some() {
+                    &["launcher", "chat", "speech", "package", "bundle"]
+                } else {
+                    &["launcher", "chat", "speech", "notices", "package", "bundle"]
+                };
                 require(
                     calls
                         .iter()
                         .map(|(name, _)| name.as_str())
                         .collect::<Vec<_>>()
-                        == ["launcher", "chat", "speech", "notices", "package", "bundle"],
+                        == expected_stages,
                     "Build duplicated or skipped preparation.",
                 )?;
+                assert_eq!(
+                    bundle
+                        .get("ThirdPartyNoticesSha256")
+                        .and_then(Value::as_str),
+                    precollected.as_ref().map(|notices| notices.sha256.as_str()),
+                );
+                let package = calls
+                    .iter()
+                    .find(|(name, _)| name == "package")
+                    .ok_or("Missing package call.")?;
                 let expected = selected
                     .clone()
                     .unwrap_or_else(|| data.join("build/maintenance"));
@@ -654,7 +757,7 @@ mod tests {
                                     }
                             })
                         && launcher["environment"]["CARGO_BUILD_FINGERPRINT"] == "content"
-                        && calls[4].1["version"] == "0.2.2"
+                        && package.1["version"] == "0.2.2"
                         && plan.output.is_file(),
                     "Source build CRT/version/output changed.",
                 )

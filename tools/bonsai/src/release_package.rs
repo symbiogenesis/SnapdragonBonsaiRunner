@@ -34,6 +34,7 @@ enum Request {
         data_directory: PathBuf,
         target_directory: Option<PathBuf>,
         output_path: Option<PathBuf>,
+        third_party_notices: Option<ThirdPartyNotices>,
     },
     #[serde(rename_all = "camelCase")]
     CollectNotices {
@@ -56,6 +57,14 @@ enum Request {
         evidence_directory: PathBuf,
         inference_lock_sha256: Option<String>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThirdPartyNotices {
+    path: PathBuf,
+    bytes: u64,
+    sha256: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -349,11 +358,13 @@ pub fn run(value: Value) -> Result<Value> {
             data_directory,
             target_directory,
             output_path,
+            third_party_notices,
         } => source::build(
             &repository_root,
             &data_directory,
             target_directory.as_deref(),
             output_path.as_deref(),
+            third_party_notices.as_ref(),
         ),
         Request::CollectNotices {
             repository_root,
