@@ -180,9 +180,8 @@ The same `SB2STR02` extraction pipeline covers both surgical refusal relief and
   (`-ResidualDirection` / `-NoResidualDirection`). Passing `--residual-direction`
   against a pinned Prism runtime `< 0.1.42` is rejected fail-closed at startup;
   `v2` (`SB2STR02`) artifacts and `v1` half-space `threshold` controls require
-  Prism `v0.1.49+` (the current lock in
-  [prism-inference.lock.json](../config/prism-inference.lock.json) pins `v0.1.48`,
-  so repinning to `v0.1.49+` remains an open prerequisite).
+  Prism `v0.1.49+`. Runner pins `v0.1.53`.
+  [Runtime lock](../config/prism-inference.lock.json)
 - **Broker policy (`bonsai-cpu-policy::residual_projection` & `bonsai-broker`):**
   [swift-lora.direction.json](../config/swift-lora.direction.json) keeps
   `defaultEnabled: false` (`Bonsai 2.5`) and `defaultEnabledNariq: false` (`NariQ`),
@@ -203,8 +202,8 @@ The same `SB2STR02` extraction pipeline covers both surgical refusal relief and
     `continuationToken: 4`).
   - Trial #2 Arm 4 (`2.426 s`, AC `22% -> 22%`) exited cleanly at `stage=memory`
     admission (`11.2 GiB` available RAM while `vmmemWSL` held `14,133 MiB`).
-- **Remaining qualification gates:** Repinning Runner to Prism `v0.1.49+`, hosted
-  CI conformance across `v1`/`v2`, and a new bounded AC X2 workload (`>= 16 GiB`
+- **Remaining qualification gates:** Hosted CI conformance across `v1`/`v2`
+  on the pinned runtime and a new bounded AC X2 workload (`>= 16 GiB`
   free host RAM) covering `0.0` parity, full-state rollback, `DaisyRose` / `NariQ`
   composition, and `DR-G2`-style blind quality review before any opt-in promotion.
   See [PLAN.md](../PLAN.md#secondary-adapter-compression-refitting-and-qualification).

@@ -1015,8 +1015,9 @@ held-out complete answers, composition, state and resources before serving.
   Verify the Prism collector handoff with the exact locked Bonsai 2.5 label,
   digest and representation-specific packed geometry. (`ffn_plan`,
   `ffn_surrogate`, and `weight_patch` now align with `ffn_probe` representation
-  aliases and telemetry fields; `ffn_probe` supports verified `MultiRankAdapter`
-  loading; hosted CI and device captures remain open.)
+  aliases and telemetry fields. Schema-2 calibration binds PQ2/PTQ1 and the
+  selected adapter. Verify manifest-bound fitting, replay of every compensated
+  F32 output and the resulting one-site serving plan in the owning lanes.)
 - [ ] **W8.2 — Qualify removed work and allocations for a viable FFN candidate.**
   Qualify opt-in group compaction and the source-level selective packed-payload
   loading (`Model::load_verified_compacted_ffn`, `Qwen35::from_compacted_ffn`,
@@ -1047,8 +1048,9 @@ held-out complete answers, composition, state and resources before serving.
   same compensated graph without it. Include an equal-resource comparison that
   spends saved work on useful reasoning while retaining absolute useful-answer
   latency and memory gates; shorter answers alone cannot establish ability.
-  Use the native planning and timing evaluators to flag objective screening
-  failures before expanding the workload. Retain all no-go outcomes, per-category
+  Use `weight-edit-eval plan` with `w8Assessment` and `w8-screen` for the
+  normal-effort and equal-resource arms. Verify the frozen task and capture
+  inventory, independent scores and actual process measurements. Retain all no-go outcomes, per-category
   review, source-bound resources and matched power. Promote only after existing
   release/application gates.
 
@@ -1067,9 +1069,10 @@ derivation and held-out evidence.
   coefficient-sparse `A` execution (`MultiRankExecutionMode::SparseA` in
   `prism-inference` `main` + `--multi-rank-adapter-sparse-a` in `swift_model_check`),
   native `bonsai-tools weight-edit-eval` (`plan`/`score`/`execute`), and reusable
-  wrappers in `scripts/weight-editing/` are implemented locally; hosted CI,
-  release repin, and actual-model device evaluation remain open. Verify exact
-  artifact bytes and producer graph identities. Use complete-answer evidence for
+  wrappers in `scripts/weight-editing/` are implemented. Runner pins Prism
+  0.1.53. Qualify the held-open base, adapters and checker, producer graph
+  identities and measured-score intake through hosted and device evaluation.
+  Use complete-answer evidence for
   advancement, with teacher-forced diagnostics restricted to source attribution.
   Bind the exact build, final factors and execution profile. Reuse native
   completion supervision and enforce aggregate
@@ -1108,9 +1111,10 @@ derivation and held-out evidence.
   `MultiRankExecutionMode::Auto` opportunistic `SparseA`, `bonsai-tools adapter-stack`
   `audit`/`orthogonalize`/`plan`, and `bonsai-cpu-policy`/`bonsai-broker`/`bonsai-chat`
   `v0.1.50`-gated `--extra-lora` UI/broker forwarding are implemented locally;
-  hosted CI, release repin, and held-out qualification remain pending promotion.)
-  After W3/W5 and standard-profile gates, publish a source-bound Prism release
-  through the owner workflow, then add explicit Runner artifact/profile handling.
+  Runner's 0.1.53 Prism pin includes the runtime feature. Hosted CI and held-out
+  qualification of the selected candidate remain pending promotion.)
+  After W3/W5 and standard-profile gates, bind the accepted artifact and profile
+  to the reviewed packaged runtime.
   Bind derivation and sparse arithmetic, invalidate state/prefixes on changes,
   retain approved-adapter rollback and qualify selected CPU/backend, broker,
   packaging and application paths. Gate extra kernels, factor precision or disk
@@ -1138,10 +1142,8 @@ derivation and held-out evidence.
   `wy-f32 + suffix + mmproj` coexistence, 4-slot `MultiRankAdapter` stacking,
   rank-4/8/32 NEON LoRA fast paths, and `rsq4kvf` default + `cooptimize`
   short-circuiting. Remaining open:
-  hosted CI, Prism `v0.1.50` release repin (beyond current `v0.1.49` lock, where
-  Runner already gates `wy-f32 + suffix + mmproj`, `--extra-lora`,
-  `--compacted-ffn-plan`/`--ffn-compensation`, and Vulkan `v2`/`threshold` behind
-  `version_supports_v0_1_50_features`), and
+  hosted checks of capture on the selected runtime, producer-bound extraction,
+  the 0.1.53 packaged backend and
   a bounded AC X2 workload (`>= 16 GiB` free host RAM after the
   [closed X2 vet](docs/evidence/orca-residual-projection-x2-vet.md) memory block)
   verifying `0.0` bypass, full-state rollback, `DaisyRose`/`NariQ` composition,
@@ -1157,29 +1159,31 @@ derivation and held-out evidence.
   reductions in factor payload and GGUF bytes, and verify the candidate
   preserves the parent's capability gains. (`MultiRankAdapter::without_sites` and
   `swift_model_check site-sensitivity` KL-gap/Softmax-Fisher leave-one-out
-  scoring feeding `lora-diff-audit reallocate-ranks` are implemented locally;
+  scoring feeding `lora-diff-audit reallocate-ranks` are implemented. The
+  allocator can bind the parent's sensitivity capture and reserve all unmeasured sites;
   live 27B evaluation and hosted CI remain open.) Follow the
   [paired edit evaluation](docs/daisyrose-composition.md#zero-retraining-extraction-direct-edit-remediation-and-split-disjointness-discipline).
 - [ ] **Expand DaisyRose's creative-writing capability with new weight edits.**
   Review held-out writing across genres and formats for prose quality and
   whole-story coherence, and check for regressions in existing capabilities.
-- [ ] **Hand-write a new TTS LoRA for a wider range of voice designs.**
-  Offline authoring/pruning/GGUF-diff tooling (`bonsai-tools speech-lora`
-  `inspect`/`build`/`prune`/`inspect-gguf`/`diff-extract`) and end-to-end
-  `TalkerLoraAdapter` sparse/dense `bonsai-speech-lora-v1` loading (`--lora-path`,
-  `--lora-scale`) are implemented locally across `bonsai-speech-tts` and
-  `bonsai-speech-service`; hosted CI, voice-design LoRA creation, and live
-  listening/evaluation remain open. Compare with the unmodified TTS model
-  and verify that synthesized speech follows held-out voice designs more closely
-  across varied text.
+- [ ] **Evaluate the frozen TTS LoRA on held-out voice designs.** The one-site,
+  rank-one VoiceDesign-to-Base candidate `voicedesign-to-base-k0-r1` is
+  30,460 bytes (SHA-256 `ba15dcfd7bd6b285c55794fa389dbd1459c9c5b410415e5156f0f357eff6802a`).
+  Its post-pruning relative weight reconstruction error is 0.99316. Follow
+  the [derivation recipe](docs/weight-editing-playbook.md) to reproduce it.
+  Compare original and edited Base behind the same VoiceDesign reference,
+  prompt, text and sampler. Use `speech-evaluation tts-edit-listening` with
+  independently reviewed, blinded WAV pairs across varied texts. Determine
+  whether design adherence improves while intelligibility and continuity hold.
+  Hosted CI and live listening remain open.
 - [ ] **Hand-write a new ASR LoRA for faster transcription within a smaller memory budget.**
   Opt-in `AsrLoraAdapter` (dense/sparse `A` with reusable zero-alloc scratch,
   `step_argmax`/`prefill_argmax`/`dec.token_embd.weight` argmax, JSON loading,
   and `--lora-path`/`--lora-scale` CLI wiring in `bonsai-speech-asr` and
-  `bonsai-speech-service`) and offline `bonsai-tools speech-lora`
-  authoring/pruning/GGUF-diff tooling are implemented locally; hosted CI,
-  smaller/quantized ASR LoRA artifact authoring, and live speech benchmarking
-  remain open. Compare end-to-end latency and peak
+  `bonsai-speech-service`), Q4_K/Q6_K GGUF difference extraction and
+  `speech-evaluation asr-edit-compare` are implemented. Acquire a compatible
+  smaller ASR base and bind it to the Q8_0 reference before deriving a recovery
+  adapter. Hosted CI and live speech benchmarking remain open. Compare end-to-end latency and peak
   process memory with the unmodified ASR model while preserving transcription
   accuracy on held-out speech.
 
