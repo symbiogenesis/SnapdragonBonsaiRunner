@@ -46,7 +46,6 @@ const LEGACY_FILES: &[&str] = &[
 
 mod management;
 mod portable;
-pub(crate) use portable::forbidden as nonportable_runtime_import;
 
 /// Single-file executable assembly, verified extraction and portable launch.
 pub mod bundle;

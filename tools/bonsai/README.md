@@ -564,21 +564,6 @@ schema-1 report binds bounded file digests/import edges and declares unresolved
 forwarded-export scope. Native supervision has a 120-second hard cutoff; success
 retains `imports.json`, while failures retain useful diagnostics.
 
-For a linker trial, `bonsai-tools pe-closure --request compare.json` accepts
-`operation` set to `compare-linker-outputs` and `baseline` and `candidate`
-records. Each record contains `image` and an optional `pdb`. Each supplied
-artifact needs an absolute external `path`, `bytes`, and lowercase `sha256`.
-Compare the same executable role, source, compiler, features, and profile.
-Supply the PDB for each image with a CodeView record, including `dev` builds
-with Rust line tables. This compares ARM64 PE subsystem, ASLR and DEP,
-load-configuration flags, normal and delay imports, and resource payloads.
-It checks the ARM64 exception-table structure and binds each PDB's GUID and
-age to its image. A resource comparison ignores placement offsets. The
-result sets `passed` to false on a comparison mismatch. Qualification also
-requires verified linker provenance plus native loader, debugger, and runtime
-unwind checks. Run `release-package` `executable-smoke` for the assembled
-package.
-
 For archived publisher startup receipts, use the producing revision's tools
 and exact [candidate inputs](../../docs/runtime-candidates/README.md).
 
