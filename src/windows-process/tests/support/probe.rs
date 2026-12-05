@@ -642,6 +642,17 @@ fn report_inference_vulkan_access() -> io::Result<()> {
                         return None;
                     }
                     let family = AdrenoFamily::from_device_name(&adapter.name)?;
+                    let exact_model = match family {
+                        AdrenoFamily::X1_85 => "x1-85",
+                        AdrenoFamily::X2_90 => "x2-90",
+                    };
+                    if !adapter
+                        .name
+                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                        .any(|word| word.eq_ignore_ascii_case(exact_model))
+                    {
+                        return None;
+                    }
                     Some(format!(
                         "{family:?}:{:04x}:{}:{}",
                         adapter.device_id, adapter.driver_version, adapter.api_version,
