@@ -1,11 +1,13 @@
 #Requires -Version 7.6
 
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Smoke')]
 param(
-    [Parameter(Mandatory)][ValidatePattern('^nightly-\d{4}-\d{2}-\d{2}-aarch64-pc-windows-msvc$')][string]$Toolchain,
-    [Parameter(Mandatory)][string]$CandidatePath,
-    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$CandidateSha256,
-    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$BundledLldSha256,
+    [Parameter(Mandatory, ParameterSetName = 'Prepare')][switch]$Prepare,
+    [Parameter(Mandatory, ParameterSetName = 'CollectNotices')][switch]$CollectNotices,
+    [Parameter(Mandatory, ParameterSetName = 'Smoke')][ValidatePattern('^nightly-\d{4}-\d{2}-\d{2}-aarch64-pc-windows-msvc$')][string]$Toolchain,
+    [Parameter(Mandatory, ParameterSetName = 'Smoke')][string]$CandidatePath,
+    [Parameter(Mandatory, ParameterSetName = 'Smoke')][ValidatePattern('^[a-f0-9]{64}$')][string]$CandidateSha256,
+    [Parameter(Mandatory, ParameterSetName = 'Smoke')][ValidatePattern('^[a-f0-9]{64}$')][string]$BundledLldSha256,
     [Parameter(Mandatory)][string]$Scratch
 )
 
@@ -17,6 +19,9 @@ $PSNativeCommandArgumentPassing = 'Standard'
 if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'Arm64') {
     throw 'Runner linker smoke requires a GitHub-hosted native Windows ARM64 process.'
+}
+if ($CollectNotices.IsPresent -ne (-not [string]::IsNullOrEmpty($env:GH_TOKEN))) {
+    throw 'Only the dedicated notice collection step receives the GitHub read credential.'
 }
 
 function Invoke-Checked([string]$Tool, [string[]]$Arguments) {
@@ -72,29 +77,58 @@ try {
         throw ('Runner checkout has local changes: ' + (($changes | Select-Object -First 5) -join ', '))
     }
     $target = 'aarch64-pc-windows-msvc'
+    if ($Prepare -or $CollectNotices) {
+        $pin = Select-String -LiteralPath (Join-Path $root 'rust-toolchain.toml') -Pattern '^channel = "(nightly-\d{4}-\d{2}-\d{2})"$'
+        if ($null -eq $pin) { throw 'Runner needs a dated Rust nightly pin.' }
+        $Toolchain = "$($pin.Matches[0].Groups[1].Value)-$target"
+    }
+    if ($Prepare) { Invoke-Checked $rustup @('toolchain', 'install', $Toolchain, '--profile', 'minimal') }
     $rustc = (Invoke-Checked $rustup @('which', '--toolchain', $Toolchain, 'rustc')).Trim()
     $rustRoot = Split-Path -Parent (Split-Path -Parent $rustc)
     $lld = Get-Identity (Join-Path $rustRoot "lib/rustlib/$target/bin/rust-lld.exe")
-    if ($lld.sha256 -cne $BundledLldSha256) { throw 'The Rust toolchain linker differs from the prepared compiler.' }
+    if ($PSCmdlet.ParameterSetName -eq 'Smoke' -and $lld.sha256 -cne $BundledLldSha256) {
+        throw 'The Rust toolchain linker differs from the prepared compiler.'
+    }
     $receipt.rustcSha256 = (Get-Identity $rustc).sha256
     $receipt.runnerLockSha256 = (Get-Identity (Join-Path $root 'Cargo.lock')).sha256
     $receipt.runnerCargoConfigSha256 = (Get-Identity (Join-Path $root '.cargo/config.toml')).sha256
 
-    $receipt.status = 'stage-runner-dependencies'
-    $null = New-Item -ItemType Directory -Path $Scratch
-    $env:CARGO_HOME = Join-Path $Scratch 'registry'
-    $env:CARGO_NET_OFFLINE = $null
     Select-TrialLinker 'lld'
-    $manifest = Join-Path $root 'Cargo.toml'
-    Invoke-Checked $cargo @("+$Toolchain", 'fetch', '--locked', '--target', $target, '--manifest-path', $manifest)
-    $env:CARGO_NET_OFFLINE = 'true'
-
-    $receipt.status = 'build-baseline-maintenance'
+    $env:CARGO_HOME = Join-Path $Scratch 'registry'
     $bootstrap = Join-Path $Scratch 'bootstrap'
-    Invoke-Checked $cargo @("+$Toolchain", 'build', '--locked', '--release', '--target', $target,
-        '--target-dir', $bootstrap, '--manifest-path', $manifest, '-p', 'bonsai-tools', '--bin', 'bonsai-tools')
-    $maintenance = (Get-Item -LiteralPath (Join-Path $bootstrap "$target/release/bonsai-tools.exe")).FullName
-    $receipt.maintenanceSha256 = (Get-Identity $maintenance).sha256
+    $maintenance = Join-Path $bootstrap "$target/release/bonsai-tools.exe"
+    if ($Prepare) {
+        $null = New-Item -ItemType Directory -Path $Scratch
+        $manifest = Join-Path $root 'Cargo.toml'
+        $env:CARGO_NET_OFFLINE = $null
+        Invoke-Checked $cargo @("+$Toolchain", 'fetch', '--locked', '--target', $target, '--manifest-path', $manifest)
+        $env:CARGO_NET_OFFLINE = 'true'
+        Invoke-Checked $cargo @("+$Toolchain", 'build', '--locked', '--release', '--target', $target,
+            '--target-dir', $bootstrap, '--manifest-path', $manifest, '-p', 'bonsai-tools', '--bin', 'bonsai-tools')
+        "sha256=$((Get-Identity $maintenance).sha256)" >> $env:GITHUB_OUTPUT
+        return
+    }
+
+    $env:CARGO_NET_OFFLINE = 'true'
+    $maintenanceIdentity = Get-Identity $maintenance
+    if ($maintenanceIdentity.sha256 -cne $env:BONSAI_RUNNER_MAINTENANCE_SHA256) {
+        throw 'The Runner maintenance executable differs from the token-free build step.'
+    }
+    $noticePath = Join-Path $Scratch 'THIRD-PARTY-NOTICES.txt'
+    if ($CollectNotices) {
+        $null = Invoke-Request 'release-package' @{
+            operation = 'collect-notices'; repositoryRoot = $root; outputPath = $noticePath
+        }
+        "sha256=$((Get-Identity $noticePath).sha256)" >> $env:GITHUB_OUTPUT
+        return
+    }
+
+    $notice = Get-Identity $noticePath
+    if ($notice.sha256 -cne $env:BONSAI_RUNNER_NOTICE_SHA256) {
+        throw 'The notice file differs from the authenticated collection step.'
+    }
+    $receipt.maintenanceSha256 = $maintenanceIdentity.sha256
+    $receipt.thirdPartyNoticesSha256 = $notice.sha256
     $env:BONSAI_TOOLS_PATH = $maintenance
 
     $arms = [ordered]@{}
@@ -148,8 +182,9 @@ try {
         $bundle = Join-Path $lane.scratch 'runner.exe'
         $built = Invoke-Request 'release-package' @{
             operation = 'source-build'; repositoryRoot = $root; targetDirectory = $lane.target
-            dataDirectory = $lane.data; outputPath = $bundle
+            dataDirectory = $lane.data; outputPath = $bundle; thirdPartyNotices = $notice
         }
+        if ($built.ThirdPartyNoticesSha256 -cne $notice.sha256) { throw 'The bundle must use the reviewed notice file.' }
         if ($arm -eq 'bald' -and ($built.TrialLinkerSha256 -cne $CandidateSha256 -or $built.ReleaseQualified -ne $false)) {
             throw 'The bundled candidate did not report its exact experimental linker identity.'
         }
@@ -179,7 +214,9 @@ try {
 } finally {
     $env:BONSAI_TRIAL_BALD_PE_PATH = $null
     $env:BONSAI_TRIAL_BALD_PE_SHA256 = $null
-    @('## Runner broker and portable smoke', '```json', ($receipt | ConvertTo-Json -Depth 12), '```') |
-        Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
-    Write-Output ('Runner linker compatibility receipt ' + ($receipt | ConvertTo-Json -Depth 12 -Compress))
+    if ($PSCmdlet.ParameterSetName -eq 'Smoke') {
+        @('## Runner broker and portable smoke', '```json', ($receipt | ConvertTo-Json -Depth 12), '```') |
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+        Write-Output ('Runner linker compatibility receipt ' + ($receipt | ConvertTo-Json -Depth 12 -Compress))
+    }
 }

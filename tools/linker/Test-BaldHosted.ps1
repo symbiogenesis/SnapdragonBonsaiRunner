@@ -11,6 +11,9 @@ if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'Arm64') {
     throw 'Bald preparation requires a GitHub-hosted native Windows ARM64 process.'
 }
+if ($env:GH_TOKEN -or $env:GH_ENTERPRISE_TOKEN -or $env:GITHUB_TOKEN) {
+    throw 'Bald reproduction and product builds require a credential-free environment.'
+}
 
 function Invoke-Checked([string]$Tool, [string[]]$Arguments) {
     & $Tool @Arguments

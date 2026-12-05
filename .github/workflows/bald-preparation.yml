@@ -21,8 +21,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Prepare locked Runner inputs and the baseline maintenance executable
+        id: runner_bootstrap
+        if: github.ref == 'refs/heads/codex/bald-runner-preparation' || inputs.runner_smoke == true
+        shell: pwsh
+        run: ./tools/linker/Test-BaldRunnerHosted.ps1 -Prepare -Scratch (Join-Path $env:RUNNER_TEMP 'BaldRunner')
+      - name: Collect locked third-party notices with a read-only GitHub credential
+        id: runner_notices
+        if: github.ref == 'refs/heads/codex/bald-runner-preparation' || inputs.runner_smoke == true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BONSAI_RUNNER_MAINTENANCE_SHA256: ${{ steps.runner_bootstrap.outputs.sha256 }}
+        run: ./tools/linker/Test-BaldRunnerHosted.ps1 -CollectNotices -Scratch (Join-Path $env:RUNNER_TEMP 'BaldRunner')
       - name: Rebuild the pinned linker twice and run matched ARM64 smoke cases
         shell: pwsh
         env:
           BONSAI_BALD_RUNNER_SMOKE: ${{ github.ref == 'refs/heads/codex/bald-runner-preparation' || inputs.runner_smoke == true }}
+          BONSAI_RUNNER_MAINTENANCE_SHA256: ${{ steps.runner_bootstrap.outputs.sha256 }}
+          BONSAI_RUNNER_NOTICE_SHA256: ${{ steps.runner_notices.outputs.sha256 }}
         run: ./tools/linker/Test-BaldHosted.ps1 -RunnerSmoke:($env:BONSAI_BALD_RUNNER_SMOKE -eq 'true')
