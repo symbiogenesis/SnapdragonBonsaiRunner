@@ -51,6 +51,7 @@ param(
     [string]$ExecuteRequestPath,
     [string]$PairsPath,
     [string]$ArmObservationsPath,
+    [Nullable[bool]]$InfrastructureValid,
 
     [string[]]$FitPrompts = @(),
     [string[]]$DevelopmentPrompts = @(),
@@ -806,7 +807,9 @@ if ($null -eq $scoreRequest) {
     }
     if (-not $PrintRequestOnly -and $null -ne $planReceipt -and $planReceipt.PSObject.Properties['planSha256']) {
         $scoreRequest['planSha256'] = $planReceipt.planSha256
+        $scoreRequest['frozenPlan'] = $planRequest
     }
+    if ($null -ne $InfrastructureValid) { $scoreRequest['infrastructureValid'] = $InfrastructureValid }
 }
 
 $scoreReceipt = Invoke-BonsaiToolsJson -Command 'weight-edit-eval' -Request $scoreRequest `
