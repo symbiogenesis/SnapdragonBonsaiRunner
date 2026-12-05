@@ -350,6 +350,8 @@ fn c_link_arguments(linker: &Path, object: &Path, executable: &Path, map: &Path)
         "/guard:cf".into(),
         "/dynamicbase".into(),
         "/nxcompat".into(),
+        // Preserve the previous compiler driver's default application manifest.
+        "/manifest".into(),
         format!("/out:{}", executable.display()).into(),
         format!("/MAP:{}", map.display()).into(),
         object.as_os_str().to_owned(),
@@ -728,6 +730,7 @@ mod tests {
                 "/guard:cf",
                 "/dynamicbase",
                 "/nxcompat",
+                "/manifest",
                 "/out:C:/output/queue-abi.exe",
                 "/MAP:C:/output/review/queue-abi.map",
                 "C:/output/queue-abi.obj",
