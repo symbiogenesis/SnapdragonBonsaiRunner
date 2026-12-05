@@ -6,7 +6,7 @@ verification workload on 2026-11-14; it is not an application acceptance receipt
 
 ## Existing hosted blockers
 
-- Runner [Foundation 43628943863](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43628943863)
+- Runner [Foundation 43628943863](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43628943863)
   failed its planner's cache-environment fixture at published `a0873e69`.
   Later local cache-fixture corrections need published-source qualification.
 - Prism [Foundation 43580578857](https://github.com/symbiogenesis/prism-inference/actions/runs/43580578857)

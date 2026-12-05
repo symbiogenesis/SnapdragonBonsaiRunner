@@ -1,6 +1,6 @@
 # Prism 0.1.35 delivery evidence
 
-This note records the `prism-inference` `v0.1.35` prerelease built from fixed upstream CI blockers and pinned in `SwiftBonsai2Runner`.
+This note records the `prism-inference` `v0.1.35` prerelease built from fixed upstream CI blockers and pinned in `SnapdragonBonsaiRunner`.
 
 ## Summary
 

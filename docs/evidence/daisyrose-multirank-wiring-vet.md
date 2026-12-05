@@ -1,6 +1,6 @@
 # DaisyRose Multi-Rank Wiring and Bounded Owner-Device Vet
 
-Concise evidence record for opt-in stackable `MultiRankAdapter` (`F16`/`F32`, `NpuFriendly`) wiring across `..\prism-inference` (`DR-C1`) and `SwiftBonsai2Runner` (`DR-C2`), together with a zero-retraining bounded owner-device vet.
+Concise evidence record for opt-in stackable `MultiRankAdapter` (`F16`/`F32`, `NpuFriendly`) wiring across `..\prism-inference` (`DR-C1`) and `SnapdragonBonsaiRunner` (`DR-C2`), together with a zero-retraining bounded owner-device vet.
 
 ## Source revisions
 
@@ -10,7 +10,7 @@ Concise evidence record for opt-in stackable `MultiRankAdapter` (`F16`/`F32`, `N
   - `5aab2f4` (`prism-inference-server` stackable `MultiRankAdapter` + Orca support)
   - `7d63f8a` (`examples/swift_model_check`: `--multi-rank-adapter <path>[:<scale>]` and rollback receipt fields)
   - Source-bound release `swift_model_check.exe` binary built from `..\prism-inference` `HEAD` `f2efd9c`.
-- `SwiftBonsai2Runner` `main` commits implementing Runner opt-in wiring:
+- `SnapdragonBonsaiRunner` `main` commits implementing Runner opt-in wiring:
   - `647dc42e` (`bonsai-artifacts`: `#![forbid(unsafe_code)]`, `MultiRankEnvelope`, `VerifiedMultiRankAdapter`, `verify_multi_rank_lora_gguf`)
   - `fa982da5` (`bonsai-cpu-policy`: `DaisyRoseLoraLock`, `MultiRankAdapterBudget`, `SwiftExecutionShape` / `SwiftContextPlan` multi-rank accounting)
   - `82e100f5` (`bonsai-broker`: inference, launch policy, launcher, and service validation for optional DaisyRose adapter + scale)
@@ -29,7 +29,7 @@ Concise evidence record for opt-in stackable `MultiRankAdapter` (`F16`/`F32`, `N
   - `tests/native_response.rs`: `4 passed; 0 failed`.
   - `examples/private_service_check.rs`: `5 passed; 0 failed`.
 
-### `SwiftBonsai2Runner`
+### `SnapdragonBonsaiRunner`
 
 - `bonsai-artifacts` (`+nightly-2026-11-12`):
   - Clippy (`-p bonsai-artifacts --all-targets -- -D warnings`): exit `0`.

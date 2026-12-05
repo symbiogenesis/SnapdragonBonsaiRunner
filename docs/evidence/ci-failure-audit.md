@@ -389,16 +389,16 @@ The starting checkout was `dcb66cb9`; concurrent, unrelated work through
 
 | Run | Workflow / source | Confirmed root cause and prevention |
 | --- | --- | --- |
-| [43643423171](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43643423171) | Foundation / `94c25987` | Linux maintenance lib-test compilation rejected five unused Windows-only helpers/fields. Match platform selection to consumers and exercise portable accounting/verdict/identity policy in its existing tests. The aggregate rejection follows the planner failure. |
-| [43643423275](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43643423275) | Hexagon / `94c25987` | Public ABI intake referenced nonexistent `hexagon-public-qaic-41_171_859_264`; the archive is `hexagon-public-qaic-41171859264`. Correct the path and validate all seven pinned retained inputs before downloads or compiler work. |
-| [43641937848](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43641937848) | Foundation / `0d1f2c7f` | Same five Linux compilation diagnostics as 43643423171. Earlier cache-environment fixtures passed; this is a new failure reached afterward. |
-| [43641937940](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43641937940) | Hexagon / `0d1f2c7f` | Same retained-source pathname defect as 43643423275. Both ABI artifacts contain `commands: []` and only the two downloaded public headers, placing failure before compiler selection. |
-| [43633113374](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43633113374) | Foundation / `3d3ffe77` | F2 below: fixture removed an environment variable with `$null`, which PowerShell 7.5+ treated as an empty value. Preserve absent versus empty values with actual-null deletion. |
-| [43631697910](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43631697910) | Windows Release / `8aca8b02` | R4 below: digit grouping of opaque test IDs failed Clippy after successful formatting. Remove preference lint groups from required verdicts; retain behavior and explicit safety checks. |
-| [43631695104](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43631695104) | Foundation / `8aca8b02` | Same F2 cache fixture failure. No product-check verdict was reached. |
-| [43631695096](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43631695096) | Hexagon / `8aca8b02` | H2 and H4 below: oversized dependency preparation exceeded 180 seconds; public input identity intake overlapped its writable download handle. Narrow dependency owners and close the writer before guarded reads. Both source corrections already existed. |
-| [43628943271](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43628943271) | Windows Release / `a0873e69` | R3 below: valid temporary draft URL was rejected after creation, then again on attempt 2 reread. Admit that URL only for the exact draft; keep source, metadata and asset identity checks. Correction already existed. |
-| [43628943863](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43628943863) | Foundation / `a0873e69` | Same F2 cache fixture failure. |
+| [43643423171](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43643423171) | Foundation / `94c25987` | Linux maintenance lib-test compilation rejected five unused Windows-only helpers/fields. Match platform selection to consumers and exercise portable accounting/verdict/identity policy in its existing tests. The aggregate rejection follows the planner failure. |
+| [43643423275](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43643423275) | Hexagon / `94c25987` | Public ABI intake referenced nonexistent `hexagon-public-qaic-41_171_859_264`; the archive is `hexagon-public-qaic-41171859264`. Correct the path and validate all seven pinned retained inputs before downloads or compiler work. |
+| [43641937848](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43641937848) | Foundation / `0d1f2c7f` | Same five Linux compilation diagnostics as 43643423171. Earlier cache-environment fixtures passed; this is a new failure reached afterward. |
+| [43641937940](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43641937940) | Hexagon / `0d1f2c7f` | Same retained-source pathname defect as 43643423275. Both ABI artifacts contain `commands: []` and only the two downloaded public headers, placing failure before compiler selection. |
+| [43633113374](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43633113374) | Foundation / `3d3ffe77` | F2 below: fixture removed an environment variable with `$null`, which PowerShell 7.5+ treated as an empty value. Preserve absent versus empty values with actual-null deletion. |
+| [43631697910](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43631697910) | Windows Release / `8aca8b02` | R4 below: digit grouping of opaque test IDs failed Clippy after successful formatting. Remove preference lint groups from required verdicts; retain behavior and explicit safety checks. |
+| [43631695104](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43631695104) | Foundation / `8aca8b02` | Same F2 cache fixture failure. No product-check verdict was reached. |
+| [43631695096](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43631695096) | Hexagon / `8aca8b02` | H2 and H4 below: oversized dependency preparation exceeded 180 seconds; public input identity intake overlapped its writable download handle. Narrow dependency owners and close the writer before guarded reads. Both source corrections already existed. |
+| [43628943271](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43628943271) | Windows Release / `a0873e69` | R3 below: valid temporary draft URL was rejected after creation, then again on attempt 2 reread. Admit that URL only for the exact draft; keep source, metadata and asset identity checks. Correction already existed. |
+| [43628943863](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43628943863) | Foundation / `a0873e69` | Same F2 cache fixture failure. |
 
 The malformed pathname first appears in migration commit `03c9f155`; its parent
 PowerShell control has the correct spelling. There is no evidence establishing
@@ -522,36 +522,36 @@ after a failed planner is a consequence, not another root cause.
 
 | Run | Workflow | Source | Causes |
 | --- | --- | --- | --- |
-| [43633113374](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43633113374) | Foundation | `3d3ffe77` | F2 |
-| [43631697910](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43631697910) | Windows Release | `8aca8b02` | R4 |
-| [43631695104](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43631695104) | Foundation | `8aca8b02` | F2 |
-| [43631695096](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43631695096) | Hexagon | `8aca8b02` | H2, H4 |
-| [43628943863](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43628943863) | Foundation | `a0873e69` | F2 |
-| [43628943271](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43628943271) | Windows Release | `a0873e69` | R3, attempts 1 and 2 |
-| [43580820777](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43580820777) | Foundation | `d3fe70d5` | F2 |
-| [43580820773](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43580820773) | Hexagon | `d3fe70d5` | H2, H4 |
-| [43580820113](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43580820113) | Windows Release | `d3fe70d5` | R2a–R2e |
-| [43580406374](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43580406374) | Hexagon | `b008b2d7` | H3, H4 |
-| [43580406370](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43580406370) | Foundation | `b008b2d7` | F2 |
-| [43579574922](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43579574922) | Foundation | `da2311c1` | F2 |
-| [43579574822](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43579574822) | Hexagon | `da2311c1` | H3, H4 |
-| [43578257461](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43578257461) | Foundation | `a05c11de` | F2 |
-| [43577726760](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43577726760) | Foundation | `3546ba73` | F2 |
-| [43577726709](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43577726709) | Windows Release | `3546ba73` | R1 |
-| [43577726696](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43577726696) | Hexagon | `3546ba73` | H3 |
-| [43576602927](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43576602927) | Foundation | `250c3e9b` | F2 |
-| [43575640226](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43575640226) | Foundation | `ca1c99ab` | F2 |
-| [43575640207](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43575640207) | Hexagon | `ca1c99ab` | H3 |
-| [43574528631](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43574528631) | Foundation | `1fc86278` | F2 |
-| [43574528645](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43574528645) | Hexagon | `1fc86278` | H2 |
-| [43565674892](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43565674892) | Hexagon | `ba6db31d` | H2 |
-| [43565674757](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43565674757) | Foundation | `ba6db31d` | F2 |
-| [43562543809](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43562543809) | Foundation | `7c09d422` | F2 |
-| [43526969258](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43526969258) | Hexagon | `90e6e876` | H1 |
-| [43526969076](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43526969076) | Foundation | `90e6e876` | F1 |
-| [43523437861](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43523437861) | Hexagon | `feca21a1` | H1 |
-| [43523438099](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43523438099) | Foundation | `feca21a1` | F1 |
-| [43519935649](https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/43519935649) | Foundation | `83077b76` | F1 |
+| [43633113374](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43633113374) | Foundation | `3d3ffe77` | F2 |
+| [43631697910](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43631697910) | Windows Release | `8aca8b02` | R4 |
+| [43631695104](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43631695104) | Foundation | `8aca8b02` | F2 |
+| [43631695096](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43631695096) | Hexagon | `8aca8b02` | H2, H4 |
+| [43628943863](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43628943863) | Foundation | `a0873e69` | F2 |
+| [43628943271](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43628943271) | Windows Release | `a0873e69` | R3, attempts 1 and 2 |
+| [43580820777](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43580820777) | Foundation | `d3fe70d5` | F2 |
+| [43580820773](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43580820773) | Hexagon | `d3fe70d5` | H2, H4 |
+| [43580820113](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43580820113) | Windows Release | `d3fe70d5` | R2a–R2e |
+| [43580406374](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43580406374) | Hexagon | `b008b2d7` | H3, H4 |
+| [43580406370](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43580406370) | Foundation | `b008b2d7` | F2 |
+| [43579574922](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43579574922) | Foundation | `da2311c1` | F2 |
+| [43579574822](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43579574822) | Hexagon | `da2311c1` | H3, H4 |
+| [43578257461](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43578257461) | Foundation | `a05c11de` | F2 |
+| [43577726760](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43577726760) | Foundation | `3546ba73` | F2 |
+| [43577726709](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43577726709) | Windows Release | `3546ba73` | R1 |
+| [43577726696](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43577726696) | Hexagon | `3546ba73` | H3 |
+| [43576602927](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43576602927) | Foundation | `250c3e9b` | F2 |
+| [43575640226](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43575640226) | Foundation | `ca1c99ab` | F2 |
+| [43575640207](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43575640207) | Hexagon | `ca1c99ab` | H3 |
+| [43574528631](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43574528631) | Foundation | `1fc86278` | F2 |
+| [43574528645](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43574528645) | Hexagon | `1fc86278` | H2 |
+| [43565674892](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43565674892) | Hexagon | `ba6db31d` | H2 |
+| [43565674757](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43565674757) | Foundation | `ba6db31d` | F2 |
+| [43562543809](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43562543809) | Foundation | `7c09d422` | F2 |
+| [43526969258](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43526969258) | Hexagon | `90e6e876` | H1 |
+| [43526969076](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43526969076) | Foundation | `90e6e876` | F1 |
+| [43523437861](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43523437861) | Hexagon | `feca21a1` | H1 |
+| [43523438099](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43523438099) | Foundation | `feca21a1` | F1 |
+| [43519935649](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/43519935649) | Foundation | `83077b76` | F1 |
 
 ## Earlier causes and prevention
 

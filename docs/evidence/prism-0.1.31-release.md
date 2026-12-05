@@ -69,7 +69,7 @@ insufficient.
 
 The published crates below correspond to `prism-inference` helper commit
 `1a9ff0a` (`bonsai-ternary 0.1.4`, `bonsai-native-hash 0.1.4`, `bonsai-prism 0.1.7`,
-`bonsai-neon-dot 0.1.6`, `bonsai-gguf 0.1.7`), `SwiftBonsai2Runner` commit
+`bonsai-neon-dot 0.1.6`, `bonsai-gguf 0.1.7`), `SnapdragonBonsaiRunner` commit
 `d2e98a00` (`bonsai-windows-credentials 0.1.5`, `bonsai-windows-process 0.1.3`),
 and `prism-inference` release commit `577966d98cf8b36021df52da194b1a5540429a6b`
 (`prism-inference 0.1.31`). Private `prism-inference-server` and Hexagon
