@@ -232,10 +232,10 @@ impl Context {
         self.digest(&rustc, 256 * 1024 * 1024)?;
         let linker = pinned_linker(&rustc)?;
         self.linker = self.image(&linker, "rust-lld.exe", 256 * 1024 * 1024)?;
-        self.environment.insert(
-            "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER".into(),
-            linker.to_string_lossy().into_owned(),
-        );
+        self.environment
+            .extend(crate::source_build::pinned_cargo_linker_environment(
+                &linker,
+            )?);
         let compiler = self.run(
             rustc.as_os_str(),
             &["-vV".into()],

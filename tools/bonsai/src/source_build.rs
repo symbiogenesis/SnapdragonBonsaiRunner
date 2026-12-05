@@ -153,12 +153,24 @@ fn cargo_arguments(spec: &BuildSpec) -> Vec<OsString> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
 struct CargoConfig {
+    target_applies_to_host: bool,
+    unstable: CargoUnstable,
+    host: BTreeMap<String, CargoTarget>,
     target: BTreeMap<String, CargoTarget>,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct CargoUnstable {
+    target_applies_to_host: bool,
+    host_config: bool,
+}
+
+#[derive(Deserialize)]
 struct CargoTarget {
+    linker: Option<String>,
     rustflags: Option<Vec<String>>,
 }
 
@@ -170,12 +182,60 @@ fn target_rustflags(config: &Path) -> crate::Result<String> {
     )?;
     let content = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
     let config: CargoConfig = toml::from_str(content).map_err(|error| error.to_string())?;
+    if config.target_applies_to_host
+        || !config.unstable.target_applies_to_host
+        || !config.unstable.host_config
+        || [&config.host, &config.target].iter().any(|table| {
+            table
+                .get(ARM64_TARGET)
+                .and_then(|entry| entry.linker.as_deref())
+                != Some("rust-lld")
+        })
+    {
+        return Err("Source builds require isolated host/target bundled LLD configuration.".into());
+    }
     let flags = config
         .target
         .get(ARM64_TARGET)
         .and_then(|target| target.rustflags.as_ref())
         .ok_or("Source builds require the repository's ARM64 compiler flags.")?;
     Ok(flags.join("\u{1f}"))
+}
+
+// Native preparation also builds from external working directories where
+// Cargo does not discover Runner's checkout configuration. The caller binds
+// this exact linker to its resolved compiler before constructing the overlay.
+pub(crate) fn pinned_cargo_linker_environment(
+    linker: &Path,
+) -> crate::Result<BTreeMap<String, String>> {
+    let linker = linker
+        .to_str()
+        .ok_or("Pinned linker path is not Unicode.")?;
+    Ok(BTreeMap::from([
+        ("CARGO_UNSTABLE_HOST_CONFIG".into(), "true".into()),
+        (
+            "CARGO_UNSTABLE_TARGET_APPLIES_TO_HOST".into(),
+            "true".into(),
+        ),
+        ("CARGO_TARGET_APPLIES_TO_HOST".into(), "false".into()),
+        ("CARGO_HOST_LINKER".into(), linker.into()),
+        (
+            "CARGO_HOST_RUSTFLAGS".into(),
+            "-C linker-flavor=lld-link".into(),
+        ),
+        (
+            "CARGO_HOST_AARCH64_PC_WINDOWS_MSVC_LINKER".into(),
+            linker.into(),
+        ),
+        (
+            "CARGO_HOST_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS".into(),
+            "-C linker-flavor=lld-link".into(),
+        ),
+        (
+            "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER".into(),
+            linker.into(),
+        ),
+    ]))
 }
 
 /// Applies the source target policy and content freshness from an external work directory.
@@ -495,6 +555,13 @@ mod tests {
         let defaults = target_rustflags(&spec.repository_root.join(CARGO_CONFIG))?;
         assert!(defaults.contains("threads=") && defaults.contains("linker=rust-lld"));
         assert_eq!(effective_rustflags(defaults.clone(), |_| None)?, defaults);
+        let comparison = "-C\u{1f}linker=C:/comparison/linker.exe\u{1f}-C\u{1f}linker-flavor=msvc";
+        assert_eq!(
+            effective_rustflags(defaults.clone(), |name| {
+                (name == "CARGO_ENCODED_RUSTFLAGS").then(|| comparison.into())
+            })?,
+            format!("{comparison}\u{1f}-C\u{1f}target-feature=+crt-static")
+        );
         assert_eq!(
             effective_rustflags(defaults.clone(), |name| match name {
                 "CARGO_ENCODED_RUSTFLAGS" => Some("-C\u{1f}opt-level=2".into()),
@@ -535,6 +602,29 @@ mod tests {
                 .then(|| "-Znext-solver=globally -Z polonius=next".into()))?,
             "-Znext-solver=globally\u{1f}-Z\u{1f}polonius=next\u{1f}-C\u{1f}target-feature=+crt-static"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn source_build_requires_host_and_target_linker_config() -> crate::Result<()> {
+        let spec = fixture()?;
+        let _scratch = crate::fs_guard::TempDirGuard::new(
+            spec.repository_root
+                .parent()
+                .ok_or("Missing fixture parent.")?
+                .to_path_buf(),
+        );
+        let config = spec.repository_root.join(CARGO_CONFIG);
+        let original = include_str!("../../../.cargo/config.toml");
+        assert!(target_rustflags(&config).is_ok());
+        for altered in [
+            original.replace("host-config = true", "host-config = false"),
+            original.replacen("linker = \"rust-lld\"", "linker = \"other-linker\"", 1),
+            original.replace("linker = \"rust-lld\"", "linker = \"other-linker\""),
+        ] {
+            fs::write(&config, altered).map_err(|error| error.to_string())?;
+            assert!(target_rustflags(&config).is_err());
+        }
         Ok(())
     }
 
@@ -755,7 +845,7 @@ mod tests {
         assert_eq!(builds.get(), 3);
         fs::write(
             spec.repository_root.join(CARGO_CONFIG),
-            "[target.aarch64-pc-windows-msvc]\nrustflags = [\"-C\", \"target-feature=+crt-static\", \"-Z\", \"threads=2\"]\n",
+            include_str!("../../../.cargo/config.toml").replace("threads=8", "threads=2"),
         )
         .map_err(|error| error.to_string())?;
         let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), build)?;
