@@ -5,6 +5,9 @@ work and links to the acceptance contracts.
 
 ## 2026-12-04
 
+- Published and verified Prism v0.1.53, exact commit `31d60fa`, and added that commit to Runner's opt-in accelerator trial allowlist; physical qualification remains separate.
+- Diagnosed the closed reserved MTP pair rejection using a separate digest-pinned single-file index; bound the corrected intake to its eight Q4_0 matrices and seven F32 norms.
+- Staged the locked 7,492,338,944-byte reserved PQ2 MTP artifact through the local console receiver and recorded Qualcomm's official GenieX v0.12.1 signed-candidate ABI incompatibility; neither change establishes runtime admission.
 - Extended Prism's indexed GDN replay fixture to fused convolution history, zero through full accepted prefixes, divergent replay and neighboring owner isolation; added an independent model-free history oracle.
 - Documented locked reserved MTP acquisition and source-bound pair admission, and bound hybrid prefill leases to exact row, layer and activation-byte completion extents.
 - Added fail-fast reserved MTP pair preflight in Runner and a normalized committed target pre-head row tap with optional logits in Prism.

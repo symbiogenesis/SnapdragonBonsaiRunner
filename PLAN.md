@@ -1283,15 +1283,22 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   and Runner serving after a useful verified PQ2 candidate. (Prism `4b5afc5`
   landed Adreno Flash GQA-6 `8`-token verify and small-N MCR GEMV kernels;
   Bonsai 2.5 MTP artifact validation and parity qualification remain open.)
-  Runner's later paired intake checks both locked file lengths (reserved MTP
-  first) before either full digest; the absent local reserved file remains a
-  blocked admission, not an admitted model. The explicit locked acquisition and
-  subsequent pair-inspection handoff is documented in the
-  [GGUF tool guide](tools/bonsai/README.md#bonsai-25-mtp-intake);
-  stage the file before a bounded source-bound pair trial. Prism `c50974d` adds
-  the serial normalized pre-head target-row tap with optional logits, but no block-64
-  draft execution or schedule. Qualify the synthetic graph and intake controls,
-  then admit the actual pair before implementing and testing draft state.
+  Runner's paired intake checks both locked file lengths (reserved MTP first)
+  before either full digest. The reserved PQ2 file is now staged at its locked
+  length and digest by the local v0.3.37 console receiver; this provisioning
+  outcome is not pair admission. The [closed actual-pair trial and separate index diagnosis](docs/evidence/bonsai25-mtp-index-2026-12-04.md)
+  reached draft layout admission and rejected `blk.64.attn_k.weight`;
+  the digest-pinned index identifies all eight matrices as `Q4_0`, all seven
+  norms as `F32`, with the reviewed dimensions. Runner `f3f79cbe` corrects
+  the exact type and payload policy; qualify it in the owning lane. A future
+  bounded actual-pair verdict must
+  also reach the shared embedding/head payload comparison.
+  Prism `c50974d` adds the serial normalized pre-head target-row tap with
+  optional logits, but no block-64 draft execution or schedule. Qualify the
+  synthetic graph and intake controls, then admit the actual pair before
+  implementing and testing draft state. Existing CPU `Q4_0` arithmetic may
+  supply building blocks; packed device execution requires its own admission
+  and memory/work accounting (do not silently expand the draft on GPU).
   After artifact admission, defer draft catch-up across rejected target rows,
   trim the provisional target suffix, and batch the committed catch-up with
   the next draft. Check exact state and logits at each accepted-prefix length.
@@ -1872,9 +1879,10 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   Qualify the opt-in Prism `--vulkan-compact-sampled-top-k` candidate for
   `k=2..20` and its full-logit fallbacks. Runner's source-only broker route
   and Prism `5c53b20` bind the option to active authenticated readiness. Run
-  the owning parser, readiness and canonical-request regressions; admit only
-  the reviewed released commit to the broker allowlist. The current runtime
-  pin must continue rejecting the option. Compare signed Hexagon separately
+  the owning parser, readiness and canonical-request regressions. The verified
+  Prism v0.1.53 release commit `31d60fa` is the exact broker allowlist entry;
+  confirm the coordinated Runner runtime re-pin and reject all other pins.
+  Compare signed Hexagon separately
   after solver admission. Include masks, history penalties, operation order,
   ties, RNG and logprobs in the controls. Record
   transfer bytes and complete-request crossover for supported PQ2/PTQ1 and
@@ -2008,8 +2016,9 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   `--serial-hybrid-prefill` serving schedule with contiguous layer handoffs,
   generation-bound work counts and cancellation rollback. Prism `5c53b20` and
   Runner's broker-only source route bind the initialized serial schedule to
-  its authenticated readiness fact; verify the exact released pin before
-  admitting the trial, and qualify both matching and rejected handoffs.
+  its authenticated readiness fact. The verified v0.1.53 `31d60fa` release
+  is allowlisted; qualify the coordinated pin and both matching and rejected
+  handoffs before a physical trial.
   Compare whole Adreno
   graph prefill and CPU tiled prefill with resident Hexagon decode. Screen
   double-buffered handoff for compatible placement, preserving generation-bound
@@ -2064,6 +2073,11 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   those model-free results without treating them as signed queue support.
   Close package, catalog, session-start and queue ABI review before enabling
   V2. Prism's native Q2 entry points currently require the adopted V1 ABI.
+  Qualcomm's [GenieX v0.12.1 candidate](docs/hexagon-source-audit.md#vendor-signed-v2-package-candidate-2026-12-04)
+  has a published Microsoft-signed catalog claim and matching V2 opcodes, but
+  a different unary parameter layout and VTCM semantics. Independently verify
+  the exact SDK/catalog/DSP bytes and port its source-matched solver before any
+  new queue admission. Retain V1 until that gate passes.
   Check grouped K/V reuse, direct compatible tails into provisional COW
   storage, DMA lookahead, padded VTCM short gathers and tail tiles with and
   without a mask. Preserve causal state and independent replay across rollback
