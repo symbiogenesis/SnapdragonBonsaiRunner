@@ -87,7 +87,7 @@ fn verify_reader<R: Read + Seek>(source: R, length: u64) -> crate::Result<()> {
     Ok(())
 }
 
-pub(crate) fn forbidden(name: &str) -> bool {
+fn forbidden(name: &str) -> bool {
     [
         "vcruntime",
         "msvcp",

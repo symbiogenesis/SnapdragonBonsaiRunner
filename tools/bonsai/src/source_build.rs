@@ -12,14 +12,13 @@ use bonsai_artifacts::validate_external_path;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{startup_cache as cache, startup_process, trial_linker::TrialLinker};
+use crate::{startup_cache as cache, startup_process};
 
 mod bootstrap;
 
 pub(crate) const CARGO_CONFIG: &str = ".cargo/config.toml";
 const ARM64_TARGET: &str = "aarch64-pc-windows-msvc";
 
-#[derive(Clone)]
 pub(crate) struct BuildSpec {
     pub(crate) repository_root: PathBuf,
     pub(crate) working_directory: PathBuf,
@@ -29,20 +28,6 @@ pub(crate) struct BuildSpec {
     pub(crate) target: Option<String>,
     pub(crate) identity: String,
     pub(crate) force: bool,
-}
-
-impl BuildSpec {
-    fn for_linker(mut self, linker: Option<&TrialLinker>) -> crate::Result<Self> {
-        if let Some(linker) = linker {
-            if self.target.as_deref() != Some(ARM64_TARGET) {
-                return Err("The Bald trial requires the explicit Windows ARM64 target.".into());
-            }
-            self.target_directory = linker.target_directory(&self.target_directory);
-            self.identity.push_str("\nbald-pe-sha256=");
-            self.identity.push_str(linker.sha256());
-        }
-        Ok(self)
-    }
 }
 
 pub(crate) fn channel(repository: &Path) -> crate::Result<String> {
@@ -199,95 +184,11 @@ pub(crate) fn portable_build_environment(
     get_rustflags: impl Fn(&str) -> Option<String>,
 ) -> crate::Result<BTreeMap<String, String>> {
     let flags = effective_rustflags(target_rustflags(config)?, get_rustflags)?;
-    Ok(build_environment(flags))
-}
-
-fn build_environment(flags: String) -> BTreeMap<String, String> {
-    BTreeMap::from([
+    Ok(BTreeMap::from([
         ("CARGO_ENCODED_RUSTFLAGS".into(), flags),
         ("CARGO_BUILD_FINGERPRINT".into(), "content".into()),
         ("CARGO_UNSTABLE_CHECKSUM_FRESHNESS".into(), "true".into()),
-    ])
-}
-
-pub(crate) fn portable_build_environment_with_linker(
-    config: &Path,
-    get: impl Fn(&str) -> Option<String>,
-    linker: Option<&TrialLinker>,
-    target_directory: &Path,
-) -> crate::Result<BTreeMap<String, String>> {
-    let Some(linker) = linker else {
-        return portable_build_environment(config, get);
-    };
-    reject_linker_overrides(|name| get(name).is_some())?;
-    let path = linker
-        .path()
-        .to_str()
-        .ok_or("The verified linker path must be Unicode.")?;
-    let flags = bald_rustflags(&target_rustflags(config)?, path)?;
-    let mut environment = build_environment(effective_rustflags(flags, |_| None)?);
-    let build_directory = target_directory
-        .to_str()
-        .filter(|_| target_directory.is_absolute())
-        .ok_or("The Bald trial requires an absolute Unicode build directory.")?;
-    environment.insert("CARGO_BUILD_BUILD_DIR".into(), build_directory.into());
-    environment.insert("BALD_CACHE".into(), "0".into());
-    environment.insert("BALD_INCREMENTAL".into(), "0".into());
-    Ok(environment)
-}
-
-fn reject_linker_overrides(has: impl Fn(&str) -> bool) -> crate::Result<()> {
-    for name in [
-        "CARGO_ENCODED_RUSTFLAGS",
-        "RUSTFLAGS",
-        "CARGO_BUILD_RUSTFLAGS",
-        "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS",
-        "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER",
-        "CARGO_BUILD_BUILD_DIR",
-        "RUSTC",
-        "RUSTC_WRAPPER",
-        "RUSTC_WORKSPACE_WRAPPER",
-        "CARGO_BUILD_RUSTC",
-        "CARGO_BUILD_RUSTC_WRAPPER",
-        "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
-        "LLD_REPRODUCE",
-        "LINK",
-        "_LINK_",
-    ] {
-        if has(name) {
-            return Err(format!("The Bald trial cannot be combined with {name}."));
-        }
-    }
-    Ok(())
-}
-
-fn bald_rustflags(defaults: &str, path: &str) -> crate::Result<String> {
-    let mut flags: Vec<_> = defaults.split('\u{1f}').collect();
-    let position = flags
-        .windows(2)
-        .position(|pair| pair == ["-C", "linker=rust-lld"])
-        .ok_or("The Bald trial requires the checkout's rust-lld baseline.")?;
-    for prefix in ["linker=", "linker-flavor="] {
-        if flags
-            .iter()
-            .filter(|flag| flag.strip_prefix("-C").unwrap_or(flag).starts_with(prefix))
-            .count()
-            != 1
-        {
-            return Err("The Bald trial requires one linker and the lld-link flavor.".into());
-        }
-    }
-    if !flags
-        .windows(2)
-        .any(|pair| pair == ["-C", "linker-flavor=lld-link"])
-    {
-        return Err("The Bald trial requires the lld-link flavor.".into());
-    }
-    let replacement = format!("linker={path}");
-    flags[position + 1] = &replacement;
-    // Keep large links in the supervised linker process.
-    flags.extend(["-C", "link-arg=--no-fork"]);
-    Ok(flags.join("\u{1f}"))
+    ]))
 }
 
 fn effective_rustflags(
@@ -355,59 +256,44 @@ fn default_build_jobs() -> String {
         .to_string()
 }
 
+pub(crate) fn cached_build(
+    spec: &BuildSpec,
+    prepare: impl FnOnce() -> crate::Result<BTreeMap<String, String>>,
+) -> crate::Result<BTreeMap<String, PathBuf>> {
+    cached_build_with_timeout(spec, prepare, Duration::from_hours(1))
+}
+
 pub(crate) fn cached_build_with_timeout(
     spec: &BuildSpec,
     prepare: impl FnOnce() -> crate::Result<BTreeMap<String, String>>,
     timeout: Duration,
 ) -> crate::Result<BTreeMap<String, PathBuf>> {
-    let linker = TrialLinker::from_environment()?;
-    let spec = spec.clone().for_linker(linker.as_ref())?;
-    run_cargo_build(&spec, prepare, timeout, linker.as_ref())
-}
-
-fn run_cargo_build(
-    spec: &BuildSpec,
-    prepare: impl FnOnce() -> crate::Result<BTreeMap<String, String>>,
-    timeout: Duration,
-    linker: Option<&TrialLinker>,
-) -> crate::Result<BTreeMap<String, PathBuf>> {
-    cached_build_with(
-        spec,
-        prepare,
-        linker,
-        |spec, environment, arguments, log| {
-            let result = startup_process::run(
-                "cargo.exe".as_ref(),
-                arguments,
-                &spec.working_directory,
-                environment,
-                startup_process::build_timeout(timeout),
-                log,
-            )?;
-            if result.code != 0 {
-                return Err(format!(
-                    "Source build failed; see {}\n{}",
-                    log.display(),
-                    result.failure_summary()
-                ));
-            }
-            Ok(())
-        },
-    )
+    cached_build_with(spec, prepare, |spec, environment, arguments, log| {
+        let result = startup_process::run(
+            "cargo.exe".as_ref(),
+            arguments,
+            &spec.working_directory,
+            environment,
+            startup_process::build_timeout(timeout),
+            log,
+        )?;
+        if result.code != 0 {
+            return Err(format!(
+                "Source build failed; see {}\n{}",
+                log.display(),
+                result.failure_summary()
+            ));
+        }
+        Ok(())
+    })
 }
 
 fn cached_build_with(
     spec: &BuildSpec,
     prepare: impl FnOnce() -> crate::Result<BTreeMap<String, String>>,
-    linker: Option<&TrialLinker>,
     build: impl FnOnce(&BuildSpec, &BTreeMap<String, String>, &[OsString], &Path) -> crate::Result<()>,
 ) -> crate::Result<BTreeMap<String, PathBuf>> {
     crate::startup_cancel::checkpoint()?;
-    let config = spec.repository_root.join(CARGO_CONFIG);
-    if linker.is_some() {
-        // Even a valid receipt cannot silently accept conflicting caller flags.
-        reject_linker_overrides(|name| std::env::var_os(name).is_some())?;
-    }
     validate_external_path(&spec.target_directory).map_err(|error| error.to_string())?;
     validate_external_path(&spec.working_directory).map_err(|error| error.to_string())?;
     fs::create_dir_all(&spec.target_directory).map_err(|error| error.to_string())?;
@@ -441,20 +327,13 @@ fn cached_build_with(
         }
     }
     let mut environment = prepare()?;
-    if linker.is_some() {
-        crate::trial_linker::reject_bald_environment(environment.keys())?;
-    }
-    let build_environment = portable_build_environment_with_linker(
-        &config,
-        |name| {
+    let build_environment =
+        portable_build_environment(&spec.repository_root.join(CARGO_CONFIG), |name| {
             environment
                 .get(name)
                 .cloned()
                 .or_else(|| std::env::var(name).ok())
-        },
-        linker,
-        &spec.target_directory,
-    )?;
+        })?;
     environment.extend(build_environment);
     if !environment.contains_key("CARGO_BUILD_JOBS") {
         environment.insert("CARGO_BUILD_JOBS".into(), default_build_jobs());
@@ -509,8 +388,6 @@ enum Request {
 /// missing compiler inputs, failed builds and non-ARM64 executable outputs.
 pub fn run(request: Value) -> crate::Result<Value> {
     let request: Request = serde_json::from_value(request).map_err(|error| error.to_string())?;
-    let linker = TrialLinker::from_environment()?;
-    let linker = linker.as_ref();
     match request {
         Request::Tool {
             repository_root,
@@ -519,9 +396,6 @@ pub fn run(request: Value) -> crate::Result<Value> {
             force_build,
             publish_bootstrap,
         } => {
-            if publish_bootstrap && linker.is_some() {
-                return Err("Use prebuilt maintenance tooling for the Bald trial. Trial builds cannot publish a maintenance bootstrap.".into());
-            }
             let channel = channel(&repository_root)?;
             let spec = BuildSpec {
                 repository_root,
@@ -532,14 +406,8 @@ pub fn run(request: Value) -> crate::Result<Value> {
                 target: Some("aarch64-pc-windows-msvc".into()),
                 identity: "maintenance".into(),
                 force: force_build,
-            }
-            .for_linker(linker)?;
-            let paths = run_cargo_build(
-                &spec,
-                || Ok(BTreeMap::new()),
-                Duration::from_hours(1),
-                linker,
-            )?;
+            };
+            let paths = cached_build(&spec, || Ok(BTreeMap::new()))?;
             let tool = paths
                 .get("bonsai-tools")
                 .ok_or("Missing maintenance build output.")?;
@@ -578,14 +446,8 @@ pub fn run(request: Value) -> crate::Result<Value> {
                 target: Some("aarch64-pc-windows-msvc".into()),
                 identity: "chat".into(),
                 force: force_build,
-            }
-            .for_linker(linker)?;
-            let paths = run_cargo_build(
-                &spec,
-                || Ok(BTreeMap::new()),
-                Duration::from_hours(1),
-                linker,
-            )?;
+            };
+            let paths = cached_build(&spec, || Ok(BTreeMap::new()))?;
             Ok(
                 json!({"ChatPath": paths.get("bonsai-chat"), "BrokerPath": paths.get("bonsai-broker"), "TargetDirectory": spec.target_directory}),
             )
@@ -597,26 +459,6 @@ pub fn run(request: Value) -> crate::Result<Value> {
 mod tests {
     use super::*;
     use std::cell::Cell;
-
-    #[test]
-    fn bald_selects_the_candidate_and_keeps_it_in_the_supervised_process() -> crate::Result<()> {
-        let flags = "-C\u{1f}target-feature=+crt-static\u{1f}-Z\u{1f}threads=8\u{1f}-C\u{1f}linker=rust-lld\u{1f}-C\u{1f}linker-flavor=lld-link";
-        let path = "C:/reviewed linker/bald-pe.exe";
-        assert_eq!(
-            bald_rustflags(flags, path)?,
-            format!(
-                "{}\u{1f}-C\u{1f}link-arg=--no-fork",
-                flags.replace("linker=rust-lld", &format!("linker={path}"))
-            )
-        );
-        for suffix in ["\u{1f}-Clinker=MSVC", "\u{1f}-C\u{1f}linker-flavor=msvc"] {
-            assert!(bald_rustflags(&format!("{flags}{suffix}"), path).is_err());
-        }
-        assert!(
-            bald_rustflags(&flags.replace("linker=rust-lld", "linker=link.exe"), path).is_err()
-        );
-        Ok(())
-    }
 
     #[test]
     fn chat_target_override_is_optional_and_preserves_literal_paths() -> crate::Result<()> {
@@ -797,8 +639,8 @@ mod tests {
                 builds.set(builds.get() + 1);
                 fake_build(spec, env, args, log)
             };
-        let first = cached_build_with(&spec, prepare, None, build)?;
-        let second = cached_build_with(&spec, prepare, None, build)?;
+        let first = cached_build_with(&spec, prepare, build)?;
+        let second = cached_build_with(&spec, prepare, build)?;
         assert_eq!(first, second);
         assert_eq!((preparations.get(), builds.get()), (1, 1));
         fs::write(
@@ -806,10 +648,10 @@ mod tests {
             "modified executable",
         )
         .map_err(|error| error.to_string())?;
-        let _ = cached_build_with(&spec, prepare, None, build)?;
+        let _ = cached_build_with(&spec, prepare, build)?;
         assert_eq!((preparations.get(), builds.get()), (2, 2));
         spec.force = true;
-        let _ = cached_build_with(&spec, prepare, None, build)?;
+        let _ = cached_build_with(&spec, prepare, build)?;
         assert_eq!((preparations.get(), builds.get()), (3, 3));
         spec.force = false;
         let source = spec.repository_root.join("src/main.rs");
@@ -824,7 +666,7 @@ mod tests {
             .map_err(|error| error.to_string())?
             .set_modified(stamp)
             .map_err(|error| error.to_string())?;
-        let _ = cached_build_with(&spec, prepare, None, build)?;
+        let _ = cached_build_with(&spec, prepare, build)?;
         assert_eq!((preparations.get(), builds.get()), (4, 4));
         Ok(())
     }
@@ -833,23 +675,16 @@ mod tests {
     fn failures_and_concurrent_builds_never_publish_paths() -> crate::Result<()> {
         let spec = fixture()?;
         assert!(
-            cached_build_with(
-                &spec,
-                || Err("Preparation failed.".into()),
-                None,
-                fake_build
-            )
-            .is_err()
+            cached_build_with(&spec, || Err("Preparation failed.".into()), fake_build).is_err()
         );
         assert!(!receipt_path(&spec, &identity(&spec)).exists());
         let guard = cache::lock_file(&spec.target_directory.join("build.lock"))?;
-        assert!(cached_build_with(&spec, || Ok(BTreeMap::new()), None, fake_build).is_err());
+        assert!(cached_build_with(&spec, || Ok(BTreeMap::new()), fake_build).is_err());
         drop(guard);
         assert!(
             cached_build_with(
                 &spec,
                 || Ok(BTreeMap::new()),
-                None,
                 |_, _, _, _| Err("Compiler failed.".into())
             )
             .is_err()
@@ -867,21 +702,21 @@ mod tests {
                 builds.set(builds.get() + 1);
                 fake_build(spec, env, args, log)
             };
-        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), None, build)?;
+        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), build)?;
         let complete = receipt_path(&spec, &identity(&spec));
         spec.packages = vec!["bonsai-chat".into()];
         let narrow = receipt_path(&spec, &identity(&spec));
-        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), None, build)?;
+        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), build)?;
         assert!(complete.is_file() && narrow.is_file());
         spec.packages.push("bonsai-broker".into());
         spec.packages.reverse();
-        let outputs = cached_build_with(&spec, || Err("Warm prepare ran.".into()), None, build)?;
+        let outputs = cached_build_with(&spec, || Err("Warm prepare ran.".into()), build)?;
         assert_eq!(builds.get(), 2);
         let chat = outputs.get("bonsai-chat").ok_or("Missing chat fixture.")?;
         let mut changed = fs::read(chat).map_err(|error| error.to_string())?;
         changed.push(1);
         fs::write(chat, changed).map_err(|error| error.to_string())?;
-        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), None, build)?;
+        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), build)?;
         assert_eq!(builds.get(), 3);
         Ok(())
     }
@@ -905,25 +740,25 @@ mod tests {
                 builds.set(builds.get() + 1);
                 fake_build(spec, env, args, log)
             };
-        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), None, build)?;
+        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), build)?;
         fs::write(spec.repository_root.join("docs/guide.md"), "updated guide")
             .map_err(|error| error.to_string())?;
-        let _ = cached_build_with(&spec, || Err("Documentation rebuilt.".into()), None, build)?;
+        let _ = cached_build_with(&spec, || Err("Documentation rebuilt.".into()), build)?;
         assert_eq!(builds.get(), 1);
         fs::write(spec.repository_root.join("README.md"), "changed embedded")
             .map_err(|error| error.to_string())?;
-        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), None, build)?;
+        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), build)?;
         assert_eq!(builds.get(), 2);
         fs::write(spec.repository_root.join("config/input.json"), "{}")
             .map_err(|error| error.to_string())?;
-        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), None, build)?;
+        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), build)?;
         assert_eq!(builds.get(), 3);
         fs::write(
             spec.repository_root.join(CARGO_CONFIG),
             "[target.aarch64-pc-windows-msvc]\nrustflags = [\"-C\", \"target-feature=+crt-static\", \"-Z\", \"threads=2\"]\n",
         )
         .map_err(|error| error.to_string())?;
-        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), None, build)?;
+        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), build)?;
         assert_eq!(builds.get(), 4);
         Ok(())
     }
@@ -933,13 +768,12 @@ mod tests {
     -> crate::Result<()> {
         let spec = fixture()?;
         let receipt = receipt_path(&spec, &identity(&spec));
-        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), None, fake_build)?;
+        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), fake_build)?;
         fs::write(&receipt, "{\"version\":2,").map_err(|error| error.to_string())?;
         assert!(
             cached_build_with(
                 &spec,
                 || Ok(BTreeMap::new()),
-                None,
                 |spec, _, _, _| {
                     for path in outputs(spec)?.values() {
                         fs::write(path, "interrupted").map_err(|error| error.to_string())?;
@@ -950,7 +784,7 @@ mod tests {
             .is_err()
         );
         assert!(!receipt.exists());
-        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), None, fake_build)?;
+        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), fake_build)?;
         let abandoned = receipt.with_file_name(format!(
             "{}.1-2-3.tmp",
             receipt
@@ -968,7 +802,6 @@ mod tests {
         let _ = cached_build_with(
             &spec,
             || Err("Warm prepare ran.".into()),
-            None,
             |_, _, _, _| Err("Warm Cargo ran.".into()),
         )?;
         assert!(!abandoned.exists());

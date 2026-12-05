@@ -1,11 +1,8 @@
 //! Contributor source executable builds after a native compiler bootstrap.
 
 use super::{
-    Path, PathBuf, Result, ThirdPartyNotices, Value, cleanup, completed, fs, json, native, require,
-    resolve, version,
+    Path, PathBuf, Result, Value, cleanup, completed, fs, json, native, require, resolve, version,
 };
-use crate::trial_linker::TrialLinker;
-use bonsai_artifacts::{ArtifactError, VerifiedFile};
 use serde::Deserialize;
 use std::{collections::BTreeMap, fmt::Write as _};
 
@@ -31,7 +28,6 @@ struct Plan {
     version: String,
     channel: String,
     revision: String,
-    linker: Option<TrialLinker>,
 }
 
 fn plan(
@@ -40,7 +36,6 @@ fn plan(
     target: Option<&Path>,
     output: Option<&Path>,
     revision: &str,
-    linker: Option<TrialLinker>,
 ) -> Result<Plan> {
     let repository = resolve(repository, true, false)?;
     let data = resolve(data, true, true)?;
@@ -55,14 +50,9 @@ fn plan(
         revision,
     )?;
     let channel = crate::source_build::channel(&repository)?;
-    let default_output = if linker.is_some() {
-        "SnapdragonBonsaiRunner-bald-trial.exe"
-    } else {
-        "SnapdragonBonsaiRunner.exe"
-    };
     let output = resolve(
         &output.map_or_else(
-            || data.join("build/distribution").join(default_output),
+            || data.join("build/distribution/SnapdragonBonsaiRunner.exe"),
             Path::to_owned,
         ),
         false,
@@ -79,11 +69,6 @@ fn plan(
     let target = shared_target
         .clone()
         .unwrap_or_else(|| data.join("build/maintenance"));
-    let target = if let Some(linker) = &linker {
-        linker.target_directory(&target)
-    } else {
-        target
-    };
     Ok(Plan {
         repository,
         data,
@@ -93,7 +78,6 @@ fn plan(
         version,
         channel,
         revision: revision.into(),
-        linker,
     })
 }
 fn invoke(
@@ -158,13 +142,7 @@ fn execute(operation: &str, request: Value) -> Result<Value> {
     }
 }
 
-fn build_with(
-    plan: &Plan,
-    third_party_notices: Option<&ThirdPartyNotices>,
-    get_environment: impl Fn(&str) -> Option<String>,
-    mut execute: impl FnMut(&str, Value) -> Result<Value>,
-) -> Result<Value> {
-    let verified_notices = third_party_notices.map(verify_notices).transpose()?;
+fn build_with(plan: &Plan, mut execute: impl FnMut(&str, Value) -> Result<Value>) -> Result<Value> {
     let stage = std::env::temp_dir().join(format!(
         "Bonsai-Executable-{}",
         crate::startup_process::unique()
@@ -179,12 +157,7 @@ fn build_with(
         )
         .map_err(|error| error.to_string())?;
         let config = plan.repository.join(crate::source_build::CARGO_CONFIG);
-        let environment = crate::source_build::portable_build_environment_with_linker(
-            &config,
-            |name| plan.linker.as_ref().and_then(|_| get_environment(name)),
-            plan.linker.as_ref(),
-            &plan.target,
-        )?;
+        let environment = crate::source_build::portable_build_environment(&config, |_| None)?;
         let arguments = json!([
             format!("+{}", plan.channel),
             "build",
@@ -223,63 +196,23 @@ fn build_with(
             "speech",
             json!({"operation":"build","repositoryRoot":plan.repository,"workingDirectory":stage,"dataDirectory":plan.data,"model":"All","targetDirectory":plan.shared_target}),
         )?;
-        let notices = if let Some(verified) = &verified_notices {
-            verified.path().to_owned()
-        } else {
-            let notices = stage.join("THIRD-PARTY-NOTICES.txt");
-            execute(
-                "notices",
-                json!({"repositoryRoot":plan.repository,"outputPath":notices}),
-            )?;
-            notices
-        };
+        let notices = stage.join("THIRD-PARTY-NOTICES.txt");
+        execute(
+            "notices",
+            json!({"repositoryRoot":plan.repository,"outputPath":notices}),
+        )?;
         let package = stage.join("package");
         let receipt = execute(
             "package",
             json!({"operation":"create","outputDirectory":package,"version":plan.version,"sourceRevision":plan.revision,"chatPath":chat["ChatPath"],"brokerPath":chat["BrokerPath"],"asrPath":speech["AsrPath"],"ttsPath":speech["TtsPath"],"toolPath":launcher,"thirdPartyNoticePath":notices}),
         )?;
-        if let Some(notices) = third_party_notices {
-            require(
-                receipt["Manifest"]["files"]
-                    .as_array()
-                    .is_some_and(|files| {
-                        files.iter().any(|file| {
-                            file["name"] == "THIRD-PARTY-NOTICES.txt"
-                                && file["bytes"] == notices.bytes
-                                && file["sha256"] == notices.sha256
-                        })
-                    }),
-                "The packaged third-party notices differ from the verified input.",
-            )?;
-        }
-        let mut bundle = execute(
+        execute(
             "bundle",
             json!({"operation":"create","packageDirectory":package,"manifestSha256":receipt["ManifestSha256"],"outputPath":plan.output}),
-        )?;
-        if let Some(notices) = third_party_notices {
-            bundle["ThirdPartyNoticesSha256"] = json!(notices.sha256);
-        }
-        if let Some(linker) = &plan.linker {
-            // Hosted publication consumes its own five lane receipts. This
-            // contributor build reports trial provenance without minting them.
-            bundle["TrialLinkerSha256"] = json!(linker.sha256());
-            bundle["ReleaseQualified"] = json!(false);
-        }
-        Ok(bundle)
+        )
     })();
     stage_guard.disarm();
     completed(result, cleanup(&stage))
-}
-
-fn verify_notices(input: &ThirdPartyNotices) -> Result<VerifiedFile> {
-    require(
-        (1024..=16 * 1024 * 1024).contains(&input.bytes),
-        "Precollected third-party notices exceed the portable package size bounds.",
-    )?;
-    VerifiedFile::verify_with(&input.path, input.bytes, &input.sha256, || {
-        crate::startup_cancel::checkpoint().map_err(|_| ArtifactError::Cancelled)
-    })
-    .map_err(|error| format!("Invalid precollected third-party notices: {error}"))
 }
 
 pub(super) fn build(
@@ -287,10 +220,8 @@ pub(super) fn build(
     data: &Path,
     target: Option<&Path>,
     output: Option<&Path>,
-    third_party_notices: Option<&ThirdPartyNotices>,
 ) -> Result<Value> {
     native()?;
-    let linker = TrialLinker::from_environment()?;
     resolve(repository, true, false)?;
     let revision = invoke(
         "git.exe",
@@ -300,9 +231,7 @@ pub(super) fn build(
         &json!({}),
     )?;
     build_with(
-        &plan(repository, data, target, output, revision.trim(), linker)?,
-        third_party_notices,
-        |name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()),
+        &plan(repository, data, target, output, revision.trim())?,
         execute,
     )
 }
@@ -520,11 +449,8 @@ mod tests {
     }
 
     #[test]
-    fn source_build_preserves_cache_selection_and_marks_bald_trial_bundle() -> Result<()> {
-        for mode in ["default", "environment", "explicit", "trial", "notices"] {
-            if matches!(mode, "trial" | "notices") && !cfg!(all(windows, target_arch = "aarch64")) {
-                continue;
-            }
+    fn source_build_derives_workspace_version_and_preserves_cache_selection_once() -> Result<()> {
+        for mode in ["default", "environment", "explicit"] {
             let root = std::env::temp_dir().join(format!(
                 "Bonsai-ExecutableFixture-{}",
                 crate::startup_process::unique()
@@ -552,174 +478,52 @@ mod tests {
                 .map_err(|error| error.to_string())?;
                 let data = root.join(mode);
                 let selected = (mode != "default").then(|| root.join(format!("{mode} cache")));
-                let linker = if mode == "trial" {
-                    // Inert header admitted by the same machine and digest checks
-                    // as a real linker. The intercepted Cargo stage never runs it.
-                    let mut image = [0; 512];
-                    image[..2].copy_from_slice(b"MZ");
-                    image[60..64].copy_from_slice(&128_u32.to_le_bytes());
-                    image[128..132].copy_from_slice(b"PE\0\0");
-                    image[132..134].copy_from_slice(&0xaa64_u16.to_le_bytes());
-                    let path = root.join("bald-pe.exe");
-                    fs::write(&path, image).map_err(|error| error.to_string())?;
-                    Some(TrialLinker::verify(
-                        path.into_os_string(),
-                        crate::identity::sha256(&image).into(),
-                    )?)
-                } else {
-                    None
-                };
-                let plan = plan(
-                    &root,
-                    &data,
-                    selected.as_deref(),
-                    None,
-                    &"a".repeat(40),
-                    linker,
-                )?;
+                let plan = plan(&root, &data, selected.as_deref(), None, &"a".repeat(40))?;
                 require(
                     plan.version == "0.2.2",
                     "Workspace version was replaced by helper version.",
                 )?;
-                let output_name = if mode == "trial" {
-                    "SnapdragonBonsaiRunner-bald-trial.exe"
-                } else {
-                    "SnapdragonBonsaiRunner.exe"
-                };
                 require(
-                    plan.output == data.join("build/distribution").join(output_name),
-                    "Source build output name differs.",
+                    plan.output
+                        .ends_with(Path::new("build/distribution/SnapdragonBonsaiRunner.exe")),
+                    "Default source build executable name changed.",
                 )?;
-                let precollected = if mode == "notices" {
-                    let path = root.join("reviewed-notices.txt");
-                    let content = b"Reviewed notice material.\n".repeat(100);
-                    fs::write(&path, &content).map_err(|error| error.to_string())?;
-                    let invalid = ThirdPartyNotices {
-                        path,
-                        bytes: u64::try_from(content.len()).map_err(|error| error.to_string())?,
-                        sha256: "0".repeat(64),
-                    };
-                    let mut started_build = false;
-                    let rejected = build_with(
-                        &plan,
-                        Some(&invalid),
-                        |_| None,
-                        |_, _| {
-                            started_build = true;
-                            Err("Invalid notices must fail before starting a build stage.".into())
-                        },
-                    );
-                    assert!(rejected.is_err() && !started_build);
-                    Some(ThirdPartyNotices {
-                        sha256: crate::identity::sha256(&content),
-                        ..invalid
-                    })
-                } else {
-                    None
-                };
                 let mut calls = Vec::new();
-                let bundle = build_with(
-                    &plan,
-                    precollected.as_ref(),
-                    |_| None,
-                    |operation, request| {
-                        calls.push((operation.to_owned(), request));
-                        match operation {
-                            "launcher" => {
-                                let launcher = plan
-                                    .target
-                                    .join("aarch64-pc-windows-msvc/release/bonsai-launcher.exe");
-                                fs::create_dir_all(
-                                    launcher.parent().ok_or("Missing fixture parent.")?,
-                                )
+                build_with(&plan, |operation, request| {
+                    calls.push((operation.to_owned(), request));
+                    match operation {
+                        "launcher" => {
+                            let launcher = plan
+                                .target
+                                .join("aarch64-pc-windows-msvc/release/bonsai-launcher.exe");
+                            fs::create_dir_all(launcher.parent().ok_or("Missing fixture parent.")?)
                                 .and_then(|()| fs::write(launcher, b"inert launcher"))
                                 .map_err(|error| error.to_string())?;
-                                Ok(Value::Null)
-                            }
-                            "chat" => Ok(json!({"ChatPath":"chat","BrokerPath":"broker"})),
-                            "speech" => Ok(json!({"AsrPath":"asr","TtsPath":"tts"})),
-                            "notices" => Ok(Value::Null),
-                            "package" => {
-                                let files = if let Some(notices) = &precollected {
-                                    assert_eq!(
-                                        calls.last().ok_or("Missing package call.")?.1["thirdPartyNoticePath"],
-                                        json!(notices.path),
-                                    );
-                                    assert!(
-                                        fs::OpenOptions::new()
-                                            .write(true)
-                                            .open(&notices.path)
-                                            .is_err()
-                                    );
-                                    vec![
-                                        json!({"name":"THIRD-PARTY-NOTICES.txt","bytes":notices.bytes,"sha256":notices.sha256}),
-                                    ]
-                                } else {
-                                    vec![]
-                                };
-                                Ok(
-                                    json!({"ManifestSha256":"b".repeat(64),"Manifest":{"files":files}}),
-                                )
-                            }
-                            "bundle" => {
-                                fs::write(&plan.output, b"inert bundle")
-                                    .map_err(|error| error.to_string())?;
-                                Ok(json!({"ExecutablePath":plan.output}))
-                            }
-                            _ => Err("Unexpected fixture stage.".into()),
+                            Ok(Value::Null)
                         }
-                    },
-                )?;
-                let expected_stages: &[_] = if precollected.is_some() {
-                    &["launcher", "chat", "speech", "package", "bundle"]
-                } else {
-                    &["launcher", "chat", "speech", "notices", "package", "bundle"]
-                };
+                        "chat" => Ok(json!({"ChatPath":"chat","BrokerPath":"broker"})),
+                        "speech" => Ok(json!({"AsrPath":"asr","TtsPath":"tts"})),
+                        "notices" => Ok(Value::Null),
+                        "package" => Ok(json!({"ManifestSha256":"b".repeat(64)})),
+                        "bundle" => {
+                            fs::write(&plan.output, b"inert bundle")
+                                .map_err(|error| error.to_string())?;
+                            Ok(Value::Null)
+                        }
+                        _ => Err("Unexpected fixture stage.".into()),
+                    }
+                })?;
                 require(
                     calls
                         .iter()
                         .map(|(name, _)| name.as_str())
                         .collect::<Vec<_>>()
-                        == expected_stages,
+                        == ["launcher", "chat", "speech", "notices", "package", "bundle"],
                     "Build duplicated or skipped preparation.",
                 )?;
-                assert_eq!(
-                    bundle
-                        .get("ThirdPartyNoticesSha256")
-                        .and_then(Value::as_str),
-                    precollected.as_ref().map(|notices| notices.sha256.as_str()),
-                );
-                let package = calls
-                    .iter()
-                    .find(|(name, _)| name == "package")
-                    .ok_or("Missing package call.")?;
                 let expected = selected
                     .clone()
                     .unwrap_or_else(|| data.join("build/maintenance"));
-                let launcher = &calls[0].1;
-                let expected = if let Some(linker) = &plan.linker {
-                    require(
-                        bundle["TrialLinkerSha256"] == linker.sha256()
-                            && bundle["ReleaseQualified"] == false,
-                        "Trial bundle receipt must identify the candidate and its status.",
-                    )?;
-                    let partition = linker.target_directory(&expected);
-                    require(
-                        launcher["environment"]["CARGO_BUILD_BUILD_DIR"] == json!(partition),
-                        "Trial launcher build artifacts must use the candidate cache.",
-                    )?;
-                    partition
-                } else {
-                    require(
-                        bundle.get("TrialLinkerSha256").is_none()
-                            && bundle.get("ReleaseQualified").is_none()
-                            && launcher["environment"]
-                                .get("CARGO_BUILD_BUILD_DIR")
-                                .is_none(),
-                        "Default bundle receipt or compiler cache changed.",
-                    )?;
-                    expected
-                };
                 require(plan.target == expected, "Target cache selection changed.")?;
                 for index in [1, 2] {
                     require(
@@ -727,6 +531,7 @@ mod tests {
                         "Shared cache override was not forwarded.",
                     )?;
                 }
+                let launcher = &calls[0].1;
                 let arguments = launcher["arguments"]
                     .as_array()
                     .ok_or("Missing launcher arguments.")?;
@@ -739,25 +544,15 @@ mod tests {
                         && arguments.array_windows::<2>().any(|pair| {
                             pair[0] == "--target" && pair[1] == "aarch64-pc-windows-msvc"
                         })
-                        && arguments
-                            .array_windows::<2>()
-                            .any(|pair| pair[0] == "--target-dir" && pair[1] == json!(expected))
                         && launcher["environment"]["CARGO_ENCODED_RUSTFLAGS"]
                             .as_str()
                             .is_some_and(|flags| {
                                 flags.contains("target-feature=+crt-static")
+                                    && flags.contains("linker=rust-lld")
                                     && flags.contains("threads=")
-                                    && if let Some(linker) = &plan.linker {
-                                        flags.contains(linker.path().to_string_lossy().as_ref())
-                                            && !flags.contains("linker=rust-lld")
-                                            && flags.contains("link-arg=--no-fork")
-                                    } else {
-                                        flags.contains("linker=rust-lld")
-                                            && !flags.contains("link-arg=--no-fork")
-                                    }
                             })
                         && launcher["environment"]["CARGO_BUILD_FINGERPRINT"] == "content"
-                        && package.1["version"] == "0.2.2"
+                        && calls[4].1["version"] == "0.2.2"
                         && plan.output.is_file(),
                     "Source build CRT/version/output changed.",
                 )
