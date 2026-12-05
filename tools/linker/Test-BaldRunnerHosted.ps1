@@ -34,13 +34,6 @@ function Get-Identity([string]$Path) {
     @{path = $item.FullName; bytes = $item.Length; sha256 = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
 }
 
-function Get-LinkOutput([string]$Path) {
-    $result = @{image = Get-Identity $Path}
-    $pdb = [IO.Path]::ChangeExtension($Path, '.pdb')
-    if (Test-Path -LiteralPath $pdb -PathType Leaf) { $result.pdb = Get-Identity $pdb }
-    $result
-}
-
 function Select-TrialLinker([string]$Arm) {
     if ($Arm -eq 'bald') {
         if ((Get-Identity $CandidatePath).sha256 -cne $CandidateSha256) { throw 'Bald executable changed before use.' }
@@ -112,10 +105,12 @@ try {
         $targetRoot = Join-Path $armScratch 't'
         $data = Join-Path $armScratch 'data'
         $working = Join-Path $armScratch 'work'
+        $buildClock = [Diagnostics.Stopwatch]::StartNew()
         $built = Invoke-Request 'source-build' @{
             operation = 'chat'; repositoryRoot = $root; targetDirectory = $targetRoot
             dataDirectory = $data; workingDirectory = $working; packages = @('bonsai-broker')
         }
+        $buildClock.Stop()
         $effectiveTarget = if ($arm -eq 'bald') {
             Join-Path $targetRoot "bald-v2-$($CandidateSha256.Substring(0, 24))"
         } else { $targetRoot }
@@ -124,10 +119,16 @@ try {
             [IO.Path]::GetFullPath($built.BrokerPath) -ine [IO.Path]::GetFullPath($expected)) {
             throw 'The broker did not come from the selected linker build directory.'
         }
-        $broker = Get-LinkOutput $built.BrokerPath
-        $help = @(Invoke-Checked $broker.image.path @('--help')) -join "`n"
+        $help = @(Invoke-Checked $built.BrokerPath @('--help')) -join "`n"
         if (-not $help.Contains('Usage: bonsai-broker --development')) { throw 'Unexpected broker help output.' }
-        $receipt.broker[$arm] = [ordered]@{imageSha256 = $broker.image.sha256; loaderPassed = $true}
+        $brokerImage = Get-Identity $built.BrokerPath
+        $receipt.broker[$arm] = [ordered]@{
+            imageSha256 = $brokerImage.sha256
+            loaderPassed = $true
+            sourceBuildElapsedMilliseconds = $buildClock.ElapsedMilliseconds
+        }
+        $receipt.status = "bind-broker-debug-output-$arm"
+        $broker = Invoke-Request 'pe-closure' @{operation = 'bind-cargo-linker-output'; image = $brokerImage}
         $arms[$arm] = @{target = $targetRoot; data = $data; scratch = $armScratch; output = $broker; help = $help}
     }
     $receipt.status = 'compare-broker-link-outputs'
