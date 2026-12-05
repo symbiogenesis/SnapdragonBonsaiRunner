@@ -65,7 +65,3 @@ tools/hexagon/native_rpc/queue_abi.rs text eol=lf
 tools/hexagon/public-qaic.lock.json text eol=lf
 tools/hexagon/windows_queue_abi_mock.rs text eol=lf
 tools/native-reference/pins.json text eol=lf
-
-# Keep the hashed Bald recipe and registry inventory identical across checkouts.
-tools/linker/Build-BaldPe.ps1 text eol=lf
-tools/linker/bald-pe-registry-sha256.txt text eol=lf
