@@ -1707,7 +1707,10 @@ backend's existing acceptance sequence govern when to run them.
   reviewed scratch-reporting collector sets used by Prism 0.1.51 and subsequent
   source, including rejection of different collector bytes across the arms.
   The [comparison preparation](tools/cpu-bundle/README.md#current-source-preparation-and-capture)
-  names a same-collector baseline and candidate for the post-0.1.51 CPU changes.
+  names same-collector pairs for the post-0.1.51 CPU changes and for the later
+  combined prefill, packed-KV rotation and GDN decode changes. For the latter,
+  qualify complete-model state and logits with reused projection outputs and
+  compare K4/V4 complete requests with the same 16-token tiles on both families.
   Require separate state, numerical and fallback evidence. Record ineligible timing or energy
   comparisons. Equal power endpoints leave continuous stability unknown.
   Capture an eligible short-request comparison independently on each family,

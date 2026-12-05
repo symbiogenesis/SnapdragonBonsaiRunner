@@ -5,6 +5,7 @@ work and links to the acceptance contracts.
 
 ## 2026-12-05
 
+- Prism reuses warm parallel prefill outputs, keeps the last two packed-KV Hadamard stages in NEON registers, and reduces paired GDN decode rows together.
 - Runner sizes the canonical chat buffer from message content and broker defaults. Prism reuses caller score buffers in packed prefill and prunes empty ARM64 sampler blocks before building lane masks.
 
 ## 2026-12-04

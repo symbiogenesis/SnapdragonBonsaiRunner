@@ -74,6 +74,15 @@ runtime changes on the selected short CPU workload. Select explicit K4/V4 and
 16-token prefill to exercise packed attention and tiled scheduling. The fitted
 KV codec and the full desktop request path have independent qualification gates.
 
+For the combined prefill and decode changes, use Prism baseline
+`955fb097697a30047c66bc10a578469f1412bb67` and candidate
+`0e15d0d37a5ccad56f92e2450df67dfbc51a230c`. Both carry the collector file set
+reviewed at `77ce1af2`. Select adapter-free PQ2, K4/V4, four workers and
+16-token prefill on each family. This pair measures the combined effect of
+reusing initialized projection outputs, fusing the last two packed-cache
+Hadamard stages and reducing two GDN rows together. Per-kernel attribution
+requires separate evidence.
+
 ## Current-source offline admission
 
 Pass a JSON request on stdin to `bonsai-tools cpu-evaluation --request -`:
