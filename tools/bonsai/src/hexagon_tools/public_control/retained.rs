@@ -2,22 +2,46 @@
 use super::*;
 
 const ARCHIVE: &str = "docs/evidence/hexagon-public-qaic-41171859264";
-const PROVENANCE: &str = "ff5f18b5ff5c3694b7d572bb9c16cf609dac04b63afea61756a761b8a62248d6";
+const PROVENANCE: &str = "923ec029f94b102f77d1b5897976bab1df18a0e0441e19def0c8823a03f05be1";
 
 fn same_identity(left: &Value, right: &Value) -> Result<()> {
     fields_equal(left, right, &["bytes", "sha256"])
 }
 
-fn pinned_json(path: &Path, expected: &Value, maximum: u64) -> Result<Value> {
-    let bytes = read(path, maximum)?;
+fn verify_bytes(bytes: &[u8], expected: &Value) -> Result<()> {
     require(
-        expected["bytes"] == bytes.len() && expected["sha256"] == ids::sha256(&bytes),
-        "Parsed retained wire bytes differ from the exact reviewed identity.",
-    )?;
+        expected["bytes"] == bytes.len() && expected["sha256"] == ids::sha256(bytes),
+        "Retained wire bytes differ from the exact reviewed identity.",
+    )
+}
+
+fn parse_json(bytes: &[u8], maximum: u64) -> Result<Value> {
     hexagon_policy::data_json_with_limit(
-        std::str::from_utf8(&bytes).map_err(|error| error.to_string())?,
+        std::str::from_utf8(bytes).map_err(|error| error.to_string())?,
         usize::try_from(maximum).map_err(|error| error.to_string())?,
     )
+}
+
+fn pinned_json(path: &Path, expected: &Value, maximum: u64) -> Result<Value> {
+    let bytes = read(path, maximum)?;
+    verify_bytes(&bytes, expected)?;
+    parse_json(&bytes, maximum)
+}
+
+fn original_bytes(path: &Path, stored: &Value, original: &Value) -> Result<Vec<u8>> {
+    let limit = |pin: &Value| {
+        pin["bytes"]
+            .as_u64()
+            .filter(|&n| n <= 1_048_576)
+            .ok_or("Retained gzip member exceeds its byte bound.")
+    };
+    let compressed = read(path, limit(stored)?)?;
+    verify_bytes(&compressed, stored)?;
+    let decoder = flate2::read::GzDecoder::new(compressed.as_slice());
+    let bytes = bounded_input::read(decoder, limit(original)?)
+        .map_err(|error| error.into_message("Retained gzip output exceeds its byte bound."))?;
+    verify_bytes(&bytes, original)?;
+    Ok(bytes)
 }
 
 fn provider(host: &Value) -> Result<()> {
@@ -52,10 +76,6 @@ fn provider(host: &Value) -> Result<()> {
 }
 
 /// Replays the fixed original provider, inputs and complete outputs without a compiler.
-#[expect(
-    clippy::too_many_lines,
-    reason = "One replay binds the immutable original provider, complete retained input set and both original outputs before admitting the fixed vector."
-)]
 pub(super) fn verify(root: &Path, public: &Value) -> Result<Value> {
     require(
         public["schemaVersion"] == 2
@@ -70,27 +90,9 @@ pub(super) fn verify(root: &Path, public: &Value) -> Result<Value> {
     )?;
     let archive = root.join(ARCHIVE);
     let provenance = archive.join("provenance.json");
-    let provenance_pin = json!({"bytes":15872,"sha256":PROVENANCE});
+    let provenance_pin = json!({"bytes":16580,"sha256":PROVENANCE});
     let selection = pinned_json(&provenance, &provenance_pin, 1_048_576)?;
-    for entry in list(&selection, "retainedFiles")? {
-        let path = string(entry, "path")?;
-        require(
-            !path.is_empty()
-                && path
-                    .split('/')
-                    .all(|part| !part.is_empty() && part != "." && part != "..")
-                && path
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte)),
-            "Retained wire selection has an unsupported path.",
-        )?;
-        pinned(&archive.join(path), entry)?;
-    }
-    let host_pin = list(&selection, "retainedFiles")?
-        .iter()
-        .find(|entry| entry["path"] == "host.json")
-        .ok_or("Retained provider identity missing.")?;
-    let host = pinned_json(&archive.join("host.json"), host_pin, 1_048_576)?;
+    let (host_pin, host) = verify_selection(&archive, &selection)?;
     provider(&host)?;
     let original = &host["wireCapture"];
     for (field, subdirectory, observed_inputs) in [
@@ -171,6 +173,32 @@ pub(super) fn verify(root: &Path, public: &Value) -> Result<Value> {
     )
 }
 
+fn verify_selection<'a>(archive: &Path, selection: &'a Value) -> Result<(&'a Value, Value)> {
+    let mut host = None;
+    for entry in list(selection, "retainedFiles")? {
+        let path = string(entry, "path")?;
+        require(
+            !path.is_empty()
+                && path
+                    .split('/')
+                    .all(|part| !part.is_empty() && part != "." && part != "..")
+                && path
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte)),
+            "Retained wire selection has an unsupported path.",
+        )?;
+        if let Some(stored) = selection["retention"]["gzipStorage"].get(path) {
+            let bytes = original_bytes(&archive.join(format!("{path}.gz")), stored, entry)?;
+            if path == "host.json" {
+                host = Some((entry, parse_json(&bytes, 1_048_576)?));
+            }
+        } else {
+            pinned(&archive.join(path), entry)?;
+        }
+    }
+    host.ok_or_else(|| "Retained provider identity missing.".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,7 +248,9 @@ mod tests {
 
     #[test]
     fn retained_public_wire_rejects_provider_failure_and_authority_changes() -> Result<()> {
-        let host = json_file(&root()?.join(ARCHIVE).join("host.json"), 1_048_576)?;
+        let archive = root()?.join(ARCHIVE);
+        let selection = json_file(&archive.join("provenance.json"), 1_048_576)?;
+        let (_, host) = verify_selection(&archive, &selection)?;
         provider(&host)?;
         for (pointer, value) in [
             ("/runId", json!("different")),
@@ -240,6 +270,22 @@ mod tests {
                 .ok_or("Missing provider fixture field.")? = value;
             assert!(provider(&changed).is_err(), "accepted {pointer}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn retained_public_wire_gzip_requires_both_exact_identities() -> Result<()> {
+        let archive = root()?.join(ARCHIVE);
+        let selection = json_file(&archive.join("provenance.json"), 1_048_576)?;
+        let (original, _) = verify_selection(&archive, &selection)?;
+        let stored = &selection["retention"]["gzipStorage"]["host.json"];
+        let path = archive.join("host.json.gz");
+        let wrong = json!({"bytes":stored["bytes"], "sha256":"0".repeat(64)});
+        assert!(original_bytes(&path, &wrong, original).is_err());
+        let wrong = json!({"bytes":original["bytes"], "sha256":"0".repeat(64)});
+        assert!(original_bytes(&path, stored, &wrong).is_err());
+        let short = json!({"bytes":1, "sha256":original["sha256"]});
+        assert!(original_bytes(&path, stored, &short).is_err());
         Ok(())
     }
 }

@@ -34,3 +34,8 @@ consumers below without installing or executing the recorded Python tools.
 Preserve required replay bytes, notices and integrity records. Supplemental
 QAIC provenance supplies template notices, not missing payloads or an independent
 replay. An observation qualifies only its recorded source, tools and workload.
+
+For QAIC run `41171859264`, the host receipt and two Cabal install plans are
+stored as `.json.gz`. The offline verifier checks each compressed file against
+`retention.gzipStorage` and its decompressed bytes against the original
+`retainedFiles` entry. Decompress a member to inspect the original hosted paths.

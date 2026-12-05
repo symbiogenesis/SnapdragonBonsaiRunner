@@ -2,20 +2,39 @@
   "schemaVersion": 2,
   "kind": "minimal-public-QAIC-wire-and-Windows-ABI-replay-selection",
   "runId": "41171859264",
-  "runUrl": "https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/41171859264",
+  "runUrl": "https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/41171859264",
   "runnerRevision": "8c69947b7b98a8d406d15c639d83f926a3b643cc",
   "artifact": {
     "id": 13031258586,
     "name": "hexagon-public-qaic-41171859264-1",
     "bytes": 129129,
     "digest": "sha256:a44aaf4d75f77cb1331949516e3a576bbeca97da6e391f59a1a723d9d2921919",
-    "metadataUrl": "https://api.github.com/repos/symbiogenesis/SwiftBonsai2Runner/actions/artifacts/13031258586",
+    "metadataUrl": "https://api.github.com/repos/symbiogenesis/SnapdragonBonsaiRunner/actions/artifacts/13031258586",
     "digestSource": "independently-read-GitHub-Actions-artifact-metadata",
     "artifactZipDigestLocallyVerified": false
   },
   "retention": {
     "selectionSha256": "0657f320447ebdfdf27fb97ef2382ef0509c9ae7ad43e18ec86d87305ac673fa",
     "selectionDigestEncoding": "UTF-8 JSON of retainedFiles; sorted keys; compact separators; final LF",
+    "uncompressedManifest": {
+      "gitRevision": "047ac1d7c1779dd4c10ccd03959de7590401fb60",
+      "bytes": 15872,
+      "sha256": "ff5f18b5ff5c3694b7d572bb9c16cf609dac04b63afea61756a761b8a62248d6"
+    },
+    "gzipStorage": {
+      "file2hs-dist-newstyle-cache-plan.json": {
+        "bytes": 506,
+        "sha256": "239da5c762d23e545456787a39815a1b269ffa45d6082402365ca01d9132fb89"
+      },
+      "host.json": {
+        "bytes": 8063,
+        "sha256": "5c73299aa52f7e2a91c1f22953c303f2f81fe05e543145e2ffbe70a33122fdea"
+      },
+      "qaic-dist-newstyle-cache-plan.json": {
+        "bytes": 1354,
+        "sha256": "1883852d56c17eb3cc5cbd54be31a37600dc50fd65479a9f06db38ca5ec7d655"
+      }
+    },
     "priorSelection": {
       "gitRevision": "7b37b29826b377386c1ddfe933cd4e75d6a97856",
       "path": "docs/evidence/hexagon-public-qaic-41171859264/provenance.json",

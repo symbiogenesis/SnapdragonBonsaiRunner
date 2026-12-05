@@ -195,8 +195,8 @@
     },
     {
       "path": "tools/bonsai/src/hexagon_tools/public_control/retained.rs",
-      "bytes": 10376,
-      "sha256": "2d0b183b94d71e9e816303105d59647a5f66f83fc412ee28ff720216f374f909",
+      "bytes": 12313,
+      "sha256": "8601c35d11b5817e09277078f5db622b5cc38895f124a7b3fb695f8e7b4c01d3",
       "family": "hexagon-qaic"
     },
     {
