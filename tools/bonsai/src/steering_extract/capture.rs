@@ -89,7 +89,8 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
     };
     let mut args: Vec<OsString> = profile.into_iter().map(OsString::from).collect();
     if req.row_workers > 0 {
-        args.extend(["--row-workers".into(), req.row_workers.to_string().into()]);
+        args.push("--row-workers".into());
+        args.push(req.row_workers.to_string().into());
     }
     let _adapter_handle = req
         .adapter_path
@@ -105,7 +106,8 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
         }
     }
     if let Some(spec) = &req.residual_direction {
-        args.extend(["--residual-direction".into(), spec.into()]);
+        args.push("--residual-direction".into());
+        args.push(spec.as_str().into());
     }
     let tokens = req
         .tokens
@@ -119,14 +121,12 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
     std::fs::create_dir(&temp).map_err(|e| e.to_string())?;
     let scratch = fs_guard::TempDirGuard::new(temp);
     let staged = scratch.join("residual.sb2cap01");
-    args.extend([
-        "residual-capture".into(),
-        req.model_path.as_os_str().into(),
-        req.backend.as_str().into(),
-        staged.as_os_str().into(),
-        req.layer_selection.as_str().into(),
-        tokens.as_str().into(),
-    ]);
+    args.push("residual-capture".into());
+    args.push(req.model_path.as_os_str().into());
+    args.push(req.backend.as_str().into());
+    args.push(staged.as_os_str().into());
+    args.push(req.layer_selection.as_str().into());
+    args.push(tokens.as_str().into());
     let result = startup_process::run_strict_with_checkpoint(
         req.checker_path.as_os_str(),
         &args,

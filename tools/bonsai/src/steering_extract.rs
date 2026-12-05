@@ -1895,12 +1895,24 @@ fn plan(req: &PlanRequest) -> crate::Result<Value> {
         return Err("powerBefore.batterySaver and powerAfter.batterySaver must match.".into());
     }
 
-    if let Some(v1_path) = &req.v1_path {
-        validate_expanded_external_path(v1_path, "v1Path")?;
-    }
-    if let Some(v2_path) = &req.v2_path {
-        validate_expanded_external_path(v2_path, "v2Path")?;
-    }
+    let inspect_slot = |path: &Path, format: &str| -> crate::Result<Value> {
+        let artifact = inspect(&InspectRequest {
+            schema_version: SCHEMA_VERSION,
+            path: path.to_owned(),
+            expected_sha256: None,
+        })?;
+        if artifact["format"] != format || artifact["dim"] != BONSAI_25_DIM {
+            return Err(format!("Planning requires a {format} artifact with the target hidden width."));
+        }
+        if format == "SB2STR02" && (artifact["numLayers"] != BONSAI_25_NUM_LAYERS
+            || !artifact["entries"].as_array().is_some_and(|entries| entries.iter().any(|e|
+                e["layerIdx"].as_u64().is_some_and(|idx| (24..=47).contains(&idx))))) {
+            return Err("The v2 artifact must cover the target model and selected surgical band.".into());
+        }
+        Ok(artifact)
+    };
+    let v1 = req.v1_path.as_deref().map(|path| inspect_slot(path, "v1-raw-f32")).transpose()?;
+    let v2 = req.v2_path.as_deref().map(|path| inspect_slot(path, "SB2STR02")).transpose()?;
 
     let arms = json!([
         {
@@ -1917,7 +1929,8 @@ fn plan(req: &PlanRequest) -> crate::Result<Value> {
             "scale": req.base_alpha,
             "layerRange": { "min": 0, "max": BONSAI_25_NUM_LAYERS - 1 },
             "artifactFormat": "v1-raw-f32",
-            "artifactBound": req.v1_path.is_some()
+            "artifactBound": v1.is_some(),
+            "artifactSha256": v1.as_ref().map(|a| &a["sha256"])
         },
         {
             "armId": "v1-mid-deep-l24-l47",
@@ -1925,7 +1938,8 @@ fn plan(req: &PlanRequest) -> crate::Result<Value> {
             "scale": req.base_alpha,
             "layerRange": { "min": 24, "max": 47 },
             "artifactFormat": "v1-raw-f32",
-            "artifactBound": req.v1_path.is_some()
+            "artifactBound": v1.is_some(),
+            "artifactSha256": v1.as_ref().map(|a| &a["sha256"])
         },
         {
             "armId": "v2-surgical-bundle",
@@ -1933,9 +1947,12 @@ fn plan(req: &PlanRequest) -> crate::Result<Value> {
             "scale": req.base_alpha,
             "layerRange": { "min": 24, "max": 47 },
             "artifactFormat": "SB2STR02",
-            "artifactBound": req.v2_path.is_some(),
+            "artifactBound": v2.is_some(),
+            "artifactSha256": v2.as_ref().map(|a| &a["sha256"]),
             "normPreserving": true,
-            "rectifiedHalfSpace": true
+            "rectifiedHalfSpace": v2.as_ref().and_then(|a| a["entries"].as_array()).map(|entries|
+                entries.iter().filter(|e| e["layerIdx"].as_u64().is_some_and(|i| (24..=47).contains(&i)))
+                    .all(|e| e["rectifiedHalfSpace"] == true))
         }
     ]);
 
@@ -2579,6 +2596,21 @@ mod tests {
         assert_eq!(valid["controls"]["benignSensitive"]["required"], true);
         assert_eq!(valid["controls"]["offTargetCalibration"]["required"], true);
         assert_eq!(valid["controls"]["zeroScaleParity"]["required"], true);
+
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SteerPlan")?;
+        let direction = scratch.join("direction.bin");
+        let mut request = json!({
+            "operation": "plan", "freeMemoryGiB": 24.0, "v1Path": direction,
+            "powerBefore": {"acStatus": "connected"}, "powerAfter": {"acStatus": "connected"}
+        });
+        assert!(run(request.clone()).is_err());
+        let mut bytes = vec![0; V1_VECTOR_BYTES];
+        bytes[..4].copy_from_slice(&1.0_f32.to_le_bytes());
+        std::fs::write(&direction, &bytes).map_err(|e| e.to_string())?;
+        let bound = run(request.clone())?;
+        assert_eq!(bound["arms"][2]["artifactSha256"], crate::identity::sha256(&bytes));
+        request["v2Path"] = json!(direction);
+        assert!(run(request).is_err());
 
         // Over budget (> 300s) rejected.
         assert!(
