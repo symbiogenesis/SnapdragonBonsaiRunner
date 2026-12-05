@@ -38,6 +38,7 @@ tools/hexagon/windows-queue-abi.lock.json text eol=lf
 .github/workflows/release.yml text eol=lf
 /Cargo.lock text eol=lf
 /Cargo.toml text eol=lf
+config/prism-inference.lock.json text eol=lf
 config/profiles/reference-cpu.json text eol=lf
 config/runtime.lock.json text eol=lf
 src/cpu-policy/src/lib.rs text eol=lf

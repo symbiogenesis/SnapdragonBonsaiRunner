@@ -92,6 +92,7 @@ try {
     $receipt.rustcSha256 = (Get-Identity $rustc).sha256
     $receipt.runnerLockSha256 = (Get-Identity (Join-Path $root 'Cargo.lock')).sha256
     $receipt.runnerCargoConfigSha256 = (Get-Identity (Join-Path $root '.cargo/config.toml')).sha256
+    $inferenceLockSha256 = (Get-Identity (Join-Path $root 'config/prism-inference.lock.json')).sha256
 
     Select-TrialLinker 'lld'
     $env:CARGO_HOME = Join-Path $Scratch 'registry'
@@ -105,6 +106,10 @@ try {
         $env:CARGO_NET_OFFLINE = 'true'
         Invoke-Checked $cargo @("+$Toolchain", 'build', '--locked', '--release', '--target', $target,
             '--target-dir', $bootstrap, '--manifest-path', $manifest, '-p', 'bonsai-tools', '--bin', 'bonsai-tools')
+        $version = Invoke-Checked $maintenance @('--version') | Out-String | ConvertFrom-Json
+        if ($version.CompiledInferenceLockSha256 -cne $inferenceLockSha256) {
+            throw 'The checked-out Prism runtime lock differs from the compiled maintenance lock.'
+        }
         "sha256=$((Get-Identity $maintenance).sha256)" >> $env:GITHUB_OUTPUT
         return
     }
@@ -174,7 +179,6 @@ try {
         throw 'The broker executable metadata or native help output differs between linkers.'
     }
 
-    $inferenceLockSha256 = (Get-Identity (Join-Path $root 'config/prism-inference.lock.json')).sha256
     foreach ($arm in @('lld', 'bald')) {
         $receipt.status = "build-and-smoke-portable-$arm"
         Select-TrialLinker $arm
