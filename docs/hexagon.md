@@ -41,6 +41,14 @@ external observations cannot assert resident weights. Explicit legacy 0.1.27
 source retains its older readiness contract and may omit the object. These
 startup facts do not qualify executed operations, model state, signed-device
 lifetimes, resources or performance.
+
+The [GenieX v0.12.1 vendor-signed candidate](hexagon-source-audit.md#vendor-signed-v2-package-candidate-2026-12-04)
+is an availability observation only. Its source unary parameter ABI differs from
+Prism's earlier V2 candidate, and neither the SDK bytes nor the selected
+catalog/DSP have been independently admitted. Continue requiring the active
+V1 package; no runtime, package, placement or signing-policy change follows
+from this discovery.
+
 Multi-token prefill packets batch independent `N = 1` operations; a true
 `N > 1` matrix solver remains separate work.
 
