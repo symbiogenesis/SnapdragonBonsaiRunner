@@ -5,6 +5,7 @@ work and links to the acceptance contracts.
 
 ## 2026-12-04
 
+- Documented the first Bonsai 3 native text run and derived the short-context bound for reusing causal grouped-query attention.
 - Added Prism's opt-in Qwen 4 message-to-token path, preserving literal user delimiters and emitting protocol controls separately.
 - Added an eight-token synthetic Prism Qwen 4 CPU decoder and an independent prefill, decode and checkpoint-replay oracle.
 - Added Runner's digest-pinned split GGUF inspection and documented Bonsai 3 intake, qualification and rollback.

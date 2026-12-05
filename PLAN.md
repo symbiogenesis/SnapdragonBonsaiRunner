@@ -2203,18 +2203,24 @@ before adoption.
 
 ## Future Qwen MoE migration
 
+The [first native text run](docs/bonsai-3-launch.md) sequences model-free checks,
+release intake, CPU text parity and application acceptance.
+
 - [ ] Before Bonsai 3 ships, collect native Windows ARM64 focused results for
   the implemented [Qwen 4 reference paths](docs/model-selection.md#published-qwen-4-reference).
   Run the Prism `qwen4_` cases in the `graph` and `tokenizer` targets and the
   Runner `gguf::split::tests::` cases in the `bonsai-tools` library. Verify exact
   prompt IDs, synthetic CPU prefill, one-token decode, checkpoint replay and
   split intake. The local attempt stopped during supervisor setup before Cargo.
-- [ ] When Bonsai 3 ships, authenticate its release artifacts and establish
-  opt-in native Rust text support against the actual graph and packed types.
-  Reconcile split GGUFs if shipped. Verify the release's chat tokenization,
-  prefill, decode and checkpoint restoration with a short fixed context and
-  speculation disabled. Bind the release's tokenizer, template and any
-  separately supported projector or adapter before admitting them.
+- [ ] When Bonsai 3 ships, authenticate one text representation and reconcile
+  the verified tensor inventory, tokenizer and template with the release graph.
+  Establish verified loading across its actual files and packed types. Resolve
+  unsupported required components before admitting the candidate.
+- [ ] Establish opt-in native Rust CPU text support with a short fixed context
+  and speculation disabled. Verify the release's exact chat token IDs, prefill,
+  forced decode and checkpoint replay. Evaluate the bounded causal attention
+  path against the release's masks and logits before reuse. If selected, qualify
+  longer contexts, MTP, projectors and adapters under their own evidence gates.
 - [ ] Evaluate justified expert capacity/tiering and complete release intake
   under the [conditional MoE design](docs/model-selection.md#conditional-future-bonsai-moe-design)
   (using `OpenAI 110` weighted `k`-server competitive bounds in

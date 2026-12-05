@@ -81,11 +81,11 @@ publisher supplies its own weights and configuration. See the
 [pinned upstream configuration](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/config.json).
 
 Runner's pinned Prism Qwen graph accepts `qwen35` and rejects populated MoE
-metadata. Indexed expert operations are available for reuse. The text graph
-also needs sparse-attention indexing, gated residuals and n-gram lookups. Use
-small independent fixtures for these operations and compare prefill, decode and
-state restoration. The upstream `qwen4exp` implementation provides a separate
-graph reference. See the [Prism pin](../config/prism-inference.lock.json), the
+metadata. Indexed expert operations are available for reuse. The graph also
+needs gated residuals, per-layer n-gram embeddings, and the release's Gated
+DeltaNet and attention projections. The upstream `qwen4exp` implementation
+provides a separate graph reference. See the
+[Prism pin](../config/prism-inference.lock.json), the
 [runtime conformance contract](prism-upstream-tests.md) and the
 [llama.cpp Qwen 4 graph](https://github.com/ggml-org/llama.cpp/blob/74e7f44650e264c311e777cd894e24f9847dc050/src/models/qwen4exp.cpp).
 
@@ -166,12 +166,38 @@ neither Adreno/Hexagon behavior nor local disk latency; use the existing
 
 ### Bonsai 3 launch qualification
 
+Follow the [first native text run](bonsai-3-launch.md) for the intake and
+acceptance sequence.
+
 Bind the publisher's immutable revision and reviewed license to the exact candidate
 inventory. Record each filename, byte length and SHA-256, including tokenizer and
 template sources supplied separately. Record the graph, packed types, tensor shapes,
 and which files or tensors supply the n-gram table, MTP, projector and any adapter.
 Resolve absent or unsupported required text components before admitting a load.
 Keep the candidate in a separate profile and cache from the Bonsai 2.5 lock.
+
+For the first CPU text profile, check whether the release's Qwen Sparse
+Attention can use the existing causal grouped-query attention over a bounded
+context. In the pinned references, a query with `V` visible tokens partitions
+them into `floor(V / R)` complete blocks of size `R` and a partial tail. The
+indexer keeps up to `floor(K / R)` complete blocks for a token budget `K`, then
+keeps the partial tail. If all complete blocks fit, the resulting mask keeps
+every token the causal mask allows. This follows from the
+[Qwen selector](https://github.com/huggingface/transformers/blob/e5f7ee364564d7ab48ae13507bbbb7bd4326fbda/src/transformers/models/qwen4_exp/modeling_qwen4_exp.py#L764-L805)
+and the
+[llama.cpp selector](https://github.com/ggml-org/llama.cpp/blob/74e7f44650e264c311e777cd894e24f9847dc050/src/models/qwen4exp.cpp#L784-L810).
+
+Use a conservative ceiling no greater than `floor(K / R) * R` for every
+sparse-attention layer, with `K` and `R` taken from the authenticated candidate.
+For the published Qwen configuration this is 2,048 tokens. Freeze a smaller
+context when the smoke workload permits it. Admission includes template
+tokens and the entire requested output reserve. Validate the retained masks
+on full-block and partial-tail prefixes, and reject a request or restored
+state that exceeds the selected context. Keep the release's Q/K normalization,
+position encoding, value projections, output gate and cache semantics in the
+comparison. Verify logits and replay against the release reference before
+using this shortcut. Longer contexts need the sparse indexer and a separate
+qualification workload. [Published attention budget](https://huggingface.co/Qwen/Qwen4-35B-A3B#model-overview)
 
 Establish CPU text correctness first. Freeze a short context, exact messages and
 expected prompt IDs from the candidate's reference, one prefill, one forced decode
