@@ -33,6 +33,9 @@ mod checks;
 #[path = "native_acceptance_guard.rs"]
 mod native_acceptance_guard;
 
+#[path = "prebuilt_test.rs"]
+mod prebuilt_test;
+
 #[path = "native_source_inventory.rs"]
 mod native_source_inventory;
 
@@ -437,6 +440,7 @@ fn native_operation(arguments: &[OsString]) -> Option<Result<String>> {
         "native-source-verify" => Some(native_source_inventory::run(arguments)),
         "native-acceptance-guard" => Some(native_acceptance_guard::run(arguments)),
         "native-regressions" => Some(checks::regressions(arguments)),
+        "prebuilt-test" => Some(prebuilt_test::run(arguments)),
         #[cfg(all(windows, target_arch = "aarch64"))]
         "hosted-ui-debug-worker" | "hosted-ui-debug-probe" => {
             Some(checks::execute::run_ui_crash_worker(arguments))
@@ -466,7 +470,7 @@ pub fn run(arguments: &[OsString]) -> Result<String> {
     }
     if arguments.len() == 1 && arguments[0] == "--help" {
         return Ok(format!(
-            "{USAGE}\n       bonsai-ci rust-select|rust-plan|rust-check (see tools/ci/README.md)\n       bonsai-ci release-prerequisites --revision SHA\n       bonsai-ci release-validate --root PATH [--tag TAG] [--expected-revision SHA] [--repository OWNER/REPO] [--check-remote]\n       bonsai-ci workflow-contracts [--root PATH] [--suite all|device-concurrency|hexagon-handoff|foundation-handoff|ci-bootstrap|source-checks]\n       bonsai-ci candidate-plan --root PATH --policy-root PATH --base SHA --candidate SHA\n       bonsai-ci candidate-attest --base SHA --candidate SHA --run-id ID --app-id ID\n       bonsai-ci native-acceptance-guard --json REQUEST\n       bonsai-ci native-regressions --request -\n       bonsai-ci native-source-verify --root PATH --source PATH --archive PATH\n       bonsai-ci native-archive-inventory --archive PATH --pin PATH --expected-pin-sha256 SHA256\n       bonsai-ci native-closure-collect --request PATH --expected-sha256 SHA256\n       bonsai-ci native-closure-capture --request PATH --expected-sha256 SHA256\n       bonsai-ci native-closure-verify --manifest PATH --expected-sha256 SHA256\n       bonsai-ci native-boundary-verify --root PATH --manifest PATH --expected-sha256 SHA256\n       bonsai-ci native-boundary-refresh [--root PATH] [--revision SHA] [--check]"
+            "{USAGE}\n       bonsai-ci rust-select|rust-plan|rust-check (see tools/ci/README.md)\n       bonsai-ci release-prerequisites --revision SHA\n       bonsai-ci release-validate --root PATH [--tag TAG] [--expected-revision SHA] [--repository OWNER/REPO] [--check-remote]\n       bonsai-ci workflow-contracts [--root PATH] [--suite all|device-concurrency|hexagon-handoff|foundation-handoff|ci-bootstrap|source-checks]\n       bonsai-ci candidate-plan --root PATH --policy-root PATH --base SHA --candidate SHA\n       bonsai-ci candidate-attest --base SHA --candidate SHA --run-id ID --app-id ID\n       bonsai-ci native-acceptance-guard --json REQUEST\n       bonsai-ci native-regressions --request -\n       bonsai-ci prebuilt-test --json REQUEST\n       bonsai-ci native-source-verify --root PATH --source PATH --archive PATH\n       bonsai-ci native-archive-inventory --archive PATH --pin PATH --expected-pin-sha256 SHA256\n       bonsai-ci native-closure-collect --request PATH --expected-sha256 SHA256\n       bonsai-ci native-closure-capture --request PATH --expected-sha256 SHA256\n       bonsai-ci native-closure-verify --manifest PATH --expected-sha256 SHA256\n       bonsai-ci native-boundary-verify --root PATH --manifest PATH --expected-sha256 SHA256\n       bonsai-ci native-boundary-refresh [--root PATH] [--revision SHA] [--check]"
         ));
     }
     let arguments = parse(arguments)?;
