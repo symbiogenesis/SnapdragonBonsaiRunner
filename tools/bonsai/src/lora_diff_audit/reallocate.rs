@@ -44,6 +44,15 @@ pub(super) struct SiteSensitivityInput {
     pub(super) recovered_thinking_off_logits: Option<Vec<Vec<f64>>>,
 }
 
+/// Exact result file emitted by Prism's site-sensitivity producer.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct SensitivityCapture {
+    expected_input_sha256: String,
+    diagnostic_prompt_sha256s: Vec<String>,
+    site_sensitivities: Vec<SiteSensitivityInput>,
+}
+
 /// Request configuration for `reallocate-ranks`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -59,6 +68,27 @@ pub(super) struct ReallocateRanksConfig {
     pub(super) diagnostic_prompt_sha256s: Vec<String>,
     pub(super) thinking_off_penalty_weight: Option<f64>,
     pub(super) site_sensitivities: Vec<SiteSensitivityInput>,
+    pub(super) sensitivity_capture: Option<SensitivityCapture>,
+}
+
+impl ReallocateRanksConfig {
+    pub(super) fn consume_capture(&mut self) -> crate::Result<()> {
+        let Some(capture) = self.sensitivity_capture.take() else { return Ok(()); };
+        if !self.site_sensitivities.is_empty() {
+            return Err("Choose sensitivityCapture or siteSensitivities as the measurement source.".into());
+        }
+        if self.expected_input_sha256.as_ref().is_some_and(|expected| *expected != capture.expected_input_sha256) {
+            return Err("Sensitivity capture differs from expectedInputSha256.".into());
+        }
+        if !self.diagnostic_prompt_sha256s.is_empty()
+            && self.diagnostic_prompt_sha256s.iter().collect::<BTreeSet<_>>() != capture.diagnostic_prompt_sha256s.iter().collect() {
+            return Err("Sensitivity capture differs from the selected diagnosticPromptSha256s.".into());
+        }
+        self.expected_input_sha256 = Some(capture.expected_input_sha256);
+        self.site_sensitivities = capture.site_sensitivities;
+        self.diagnostic_prompt_sha256s = capture.diagnostic_prompt_sha256s;
+        Ok(())
+    }
 }
 
 struct EvaluatedSensitivity {
@@ -474,7 +504,14 @@ pub(super) fn run_reallocate_ranks_with_dims(
         site_modes.push(modes);
     }
 
-    let chosen_indices = solve_multiple_choice_knapsack_maximize(&groups, max_payload_bytes)?;
+    // Apply the strict reduction while choosing ranks. Checking it only after
+    // solving can reject a feasible reduction when the whole parent fits.
+    let allocation_budget = if config.require_smaller {
+        max_payload_bytes.min(selected_dtype_parent_bytes.checked_sub(1).ok_or("Empty parent factor payload.")?)
+    } else {
+        max_payload_bytes
+    };
+    let chosen_indices = solve_multiple_choice_knapsack_maximize(&groups, allocation_budget)?;
     struct PendingSite {
         gguf_base_name: String,
         in_features: usize,
@@ -658,6 +695,8 @@ pub(super) fn run_reallocate_ranks_with_dims(
         "ggufFileBytes": written.bytes,
         "factorPayloadBytes": total_factor_bytes,
         "maxPayloadBytes": max_payload_bytes,
+        "effectiveAllocationBudgetBytes": allocation_budget,
+        "parentFactorPayloadBytes": selected_dtype_parent_bytes,
         "preserveUnmeasured": config.preserve_unmeasured,
         "requireSmaller": config.require_smaller,
         "maxRank": max_allocated_rank,

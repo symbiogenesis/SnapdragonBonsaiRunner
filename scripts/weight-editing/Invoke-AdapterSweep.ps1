@@ -351,11 +351,8 @@ switch ($Mode) {
     'ReallocateRanks' {
         if ([string]::IsNullOrWhiteSpace($resolvedAdapterIn)) { throw '-AdapterPath is required for Mode ReallocateRanks.' }
         if ([string]::IsNullOrWhiteSpace($resolvedOutput)) { throw '-OutputPath is required for Mode ReallocateRanks.' }
-        if ($DiagnosticPromptSha256s.Count -eq 0) {
-            throw 'ReallocateRanks requires -DiagnosticPromptSha256s or -FitPrompts/-DevelopmentPrompts.'
-        }
-
         $sensitivities = $null
+        $sensitivityCapture = $null
         if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath)) {
             [void](Assert-WithinBudget -Tracker $tracker -Stage 'swift-model-check-site-sensitivity')
             $resolvedSmc = Resolve-ExistingLeafPath -Path $SwiftModelCheckPath -Label 'SwiftModelCheckPath' `
@@ -379,6 +376,8 @@ switch ($Mode) {
                 @($SwiftModelCheckArgs)
             } else {
                 $argList = [System.Collections.Generic.List[string]]::new()
+                $argList.Add('--bonsai-2-5')
+                $argList.Add('pq2')
                 if ($RowWorkers -gt 0) {
                     $argList.Add('--row-workers')
                     $argList.Add("$RowWorkers")
@@ -412,28 +411,12 @@ switch ($Mode) {
                     if ($LASTEXITCODE -ne 0) {
                         throw "swift_model_check site-sensitivity exited with code $LASTEXITCODE."
                     }
-                    $smcText = ($smcStdout -join "`n").Trim()
-                    $loadedSens = if (Test-Path -LiteralPath $sensitivityOut -PathType Leaf) {
-                        Read-JsonPath -Path $sensitivityOut -Label 'SiteSensitivityOutput'
-                    } elseif (-not [string]::IsNullOrWhiteSpace($smcText)) {
-                        $smcText | ConvertFrom-Json -Depth 64
-                    } else {
-                        throw "swift_model_check site-sensitivity produced no output file at '$sensitivityOut'."
-                    }
-                    $sensitivities = if ($loadedSens -is [System.Array]) {
-                        @($loadedSens)
-                    } elseif ($loadedSens.PSObject.Properties['siteSensitivities']) {
-                        @($loadedSens.siteSensitivities)
-                    } elseif ($loadedSens.PSObject.Properties['sites']) {
-                        @($loadedSens.sites)
-                    } else {
-                        @($loadedSens)
-                    }
+                    $sensitivityCapture = Read-JsonPath -Path $sensitivityOut -Label 'SiteSensitivityOutput'
                     $siteSensitivityReceipt = [pscustomobject]@{
                         status     = 'completed'
                         executable = $resolvedSmc
                         outputPath = $sensitivityOut
-                        siteCount  = $sensitivities.Count
+                        siteCount  = @($sensitivityCapture.siteSensitivities).Count
                     }
                 } finally {
                     if ($tempSensCreated) {
@@ -443,10 +426,12 @@ switch ($Mode) {
             }
         }
 
-        if ($null -eq $sensitivities) {
+        if ($null -eq $sensitivityCapture) {
             $sensitivities = if (-not [string]::IsNullOrWhiteSpace($SiteSensitivitiesPath)) {
                 $loaded = Read-JsonPath -Path $SiteSensitivitiesPath -Label 'SiteSensitivities'
-                if ($loaded -is [System.Array]) { @($loaded) }
+                if ($loaded.PSObject.Properties['expectedInputSha256']) {
+                    $sensitivityCapture = $loaded
+                } elseif ($loaded -is [System.Array]) { @($loaded) }
                 elseif ($loaded.PSObject.Properties['siteSensitivities']) { @($loaded.siteSensitivities) }
                 else { @($loaded) }
             } elseif ($PrintRequestOnly) {
@@ -463,10 +448,6 @@ switch ($Mode) {
             }
         }
 
-        if ($RequireSmaller -and [string]::IsNullOrWhiteSpace($ExpectedInputSha256) -and -not $PrintRequestOnly -and (Test-Path -LiteralPath $resolvedAdapterIn -PathType Leaf)) {
-            $ExpectedInputSha256 = (Get-FileHash -LiteralPath $resolvedAdapterIn -Algorithm SHA256).Hash.ToLowerInvariant()
-        }
-
         $reallocConfig = [ordered]@{
             preserveUnmeasured       = [bool]$PreserveUnmeasured
             requireSmaller           = [bool]$RequireSmaller
@@ -474,9 +455,16 @@ switch ($Mode) {
             minRank                  = $MinRank
             maxRank                  = $MaxRank
             exportDtype              = $ExportDtype
-            diagnosticPromptSha256s  = @($DiagnosticPromptSha256s)
             thinkingOffPenaltyWeight = $ThinkingOffPenaltyWeight
-            siteSensitivities        = @($sensitivities)
+        }
+        if ($null -ne $sensitivityCapture) {
+            $reallocConfig['sensitivityCapture'] = $sensitivityCapture
+            if ($PSBoundParameters.ContainsKey('DiagnosticPromptSha256s')) {
+                $reallocConfig['diagnosticPromptSha256s'] = @($DiagnosticPromptSha256s)
+            }
+        } else {
+            $reallocConfig['siteSensitivities'] = @($sensitivities)
+            $reallocConfig['diagnosticPromptSha256s'] = @($DiagnosticPromptSha256s)
         }
         if (-not [string]::IsNullOrWhiteSpace($ExpectedInputSha256)) { $reallocConfig['expectedInputSha256'] = $ExpectedInputSha256 }
         if ($CandidateRanks.Count -gt 0) { $reallocConfig['candidateRanks'] = @($CandidateRanks) }

@@ -152,6 +152,11 @@ completed and scored pair counts by category. Retain the referenced review
 and answers for independent replay. W8 has its own three-way and equal-resource
 acceptance criteria.
 
+When assembling a score from imported arm and pair files, pass the original
+`before` and `after` power record with `-AggregatePowerPath`, and use
+`-InfrastructureValid` for the infrastructure verdict. Missing capture-time
+aggregate power leaves the performance verdict pending.
+
 ## Practical recipes (dry-run and live execution)
 
 ### Screen W8 normal-effort and equal-resource comparisons
