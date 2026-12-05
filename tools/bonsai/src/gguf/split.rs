@@ -1,4 +1,4 @@
-//! Intake for digest-pinned, numbered GGUF partitions of one model.
+//! Index intake for a digest-pinned GGUF model or its numbered partitions.
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
@@ -7,17 +7,30 @@ use std::{
 };
 
 use bonsai_artifacts::{ArtifactError, VerifiedFile};
-use bonsai_gguf::{IndexPolicy, MetadataValue, ParsedIndex, read_index_cancellable};
+use bonsai_gguf::{IndexPolicy, IndexValue, MetadataValue, ParsedIndex, read_index_cancellable};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const MAX_SHARDS: usize = 64;
 const MAX_TENSORS: u64 = 100_000;
+const MAX_INLINE_STRING_BYTES: usize = 512;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Request {
     shards: Vec<ShardPin>,
+    #[serde(default = "super::stock")]
+    dialect: String,
+    #[serde(default = "super::inspection_timeout")]
+    timeout_seconds: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct SingleRequest {
+    model_path: PathBuf,
+    expected_bytes: u64,
+    expected_sha256: String,
     #[serde(default = "super::stock")]
     dialect: String,
     #[serde(default = "super::inspection_timeout")]
@@ -52,6 +65,25 @@ struct Tensor {
     bytes: u64,
 }
 
+#[derive(Serialize)]
+#[serde(untagged, rename_all_fields = "PascalCase")]
+enum MetadataField {
+    Scalar {
+        type_id: u32,
+        value: Value,
+    },
+    StringDigest {
+        type_id: u32,
+        bytes: usize,
+        sha256: String,
+    },
+    Array {
+        type_id: u32,
+        element_type_id: u32,
+        count: usize,
+    },
+}
+
 #[derive(Default, Serialize)]
 #[serde(rename_all = "PascalCase")]
 struct Inventory {
@@ -60,50 +92,48 @@ struct Inventory {
     tensor_count: usize,
     total_bytes: u64,
     shards: Vec<Shard>,
+    metadata: BTreeMap<String, MetadataField>,
     tensors: BTreeMap<String, Tensor>,
 }
 
-impl Request {
-    fn validate(&mut self) -> crate::Result<u64> {
-        if !(2..=MAX_SHARDS).contains(&self.shards.len()) {
-            return Err(format!(
-                "Provide 2 to {MAX_SHARDS} GGUF shards in split order."
-            ));
-        }
-        if self.dialect != "Stock" && self.dialect != super::PRISM {
-            return Err("Use Stock or the explicitly pinned Prism dialect.".into());
-        }
-        if !(1..=3600).contains(&self.timeout_seconds) {
-            return Err("GGUF inspection timeout must be between 1 and 3600 seconds.".into());
-        }
-
-        let mut total_bytes = 0_u64;
-        let mut paths = BTreeSet::<&Path>::new();
-        for shard in &mut self.shards {
-            shard.expected_sha256.make_ascii_lowercase();
-            super::validate_identity(shard.expected_bytes, &shard.expected_sha256)?;
-            super::external(&shard.model_path)?;
-            if !paths.insert(&shard.model_path) {
-                return Err("GGUF shard paths must be distinct.".into());
-            }
-            total_bytes = total_bytes
-                .checked_add(shard.expected_bytes)
-                .ok_or("GGUF shard lengths exceed the supported total.")?;
-        }
-        Ok(total_bytes)
+fn validate(shards: &mut [ShardPin], dialect: &str, timeout_seconds: u64) -> crate::Result<u64> {
+    if dialect != "Stock" && dialect != super::PRISM {
+        return Err("Use Stock or the explicitly pinned Prism dialect.".into());
     }
+    if !(1..=3600).contains(&timeout_seconds) {
+        return Err("GGUF inspection timeout must be between 1 and 3600 seconds.".into());
+    }
+
+    let mut total_bytes = 0_u64;
+    let mut paths = BTreeSet::<&Path>::new();
+    for shard in shards {
+        shard.expected_sha256.make_ascii_lowercase();
+        super::validate_identity(shard.expected_bytes, &shard.expected_sha256)?;
+        super::external(&shard.model_path)?;
+        if !paths.insert(&shard.model_path) {
+            return Err("GGUF shard paths must be distinct.".into());
+        }
+        total_bytes = total_bytes
+            .checked_add(shard.expected_bytes)
+            .ok_or("GGUF shard lengths exceed the supported total.")?;
+    }
+    Ok(total_bytes)
 }
 
 fn checkpoint(deadline: Instant) -> crate::Result<()> {
     if Instant::now() >= deadline {
-        return Err("GGUF split inspection exceeded its aggregate deadline.".into());
+        return Err("GGUF index inspection exceeded its aggregate deadline.".into());
     }
     crate::startup_cancel::checkpoint()
 }
 
-fn index_policy(dialect: &str, first: bool, max_tensors: u64) -> IndexPolicy<'static> {
+fn index_policy(
+    dialect: &str,
+    metadata_only_shard: bool,
+    max_tensors: u64,
+) -> IndexPolicy<'static> {
     IndexPolicy {
-        allow_zero_tensors: first,
+        allow_zero_tensors: metadata_only_shard,
         allow_zero_metadata: false,
         max_file_bytes: i64::MAX.unsigned_abs(),
         max_tensors,
@@ -112,6 +142,7 @@ fn index_policy(dialect: &str, first: bool, max_tensors: u64) -> IndexPolicy<'st
         kv_overhead_bytes: 96,
         tensor_overhead_bytes: 128,
         retain_string_array: |_| false,
+        retain_scalar_array: |_, _| false,
         prism_dialect: dialect == super::PRISM,
         ..IndexPolicy::new()
     }
@@ -119,6 +150,88 @@ fn index_policy(dialect: &str, first: bool, max_tensors: u64) -> IndexPolicy<'st
 
 fn metadata<'a>(index: &'a ParsedIndex, key: &str) -> Option<&'a MetadataValue> {
     index.metadata.get(key)?.as_metadata()
+}
+
+fn metadata_field(name: &str, entry: IndexValue) -> crate::Result<MetadataField> {
+    let value = match entry {
+        IndexValue::SkippedArray {
+            element_type_id,
+            count,
+        } => {
+            return Ok(MetadataField::Array {
+                type_id: 9,
+                element_type_id,
+                count,
+            });
+        }
+        IndexValue::Metadata(value) => value,
+    };
+    let (type_id, value) = match value {
+        MetadataValue::U8(value) => (0, json!(value)),
+        MetadataValue::I8(value) => (1, json!(value)),
+        MetadataValue::U16(value) => (2, json!(value)),
+        MetadataValue::I16(value) => (3, json!(value)),
+        MetadataValue::U32(value) => (4, json!(value)),
+        MetadataValue::I32(value) => (5, json!(value)),
+        MetadataValue::F32(value) => (6, json!(value)),
+        MetadataValue::Bool(value) => (7, json!(value)),
+        MetadataValue::String(value)
+            if value.len() > MAX_INLINE_STRING_BYTES
+                || name.starts_with("tokenizer.chat_template") =>
+        {
+            let mut hasher = crate::identity::Hasher::new()?;
+            hasher.update(value.as_bytes())?;
+            return Ok(MetadataField::StringDigest {
+                type_id: 8,
+                bytes: value.len(),
+                sha256: hasher.finalize_hex()?,
+            });
+        }
+        MetadataValue::String(value) => (8, json!(value)),
+        MetadataValue::U64(value) => (10, json!(value)),
+        MetadataValue::I64(value) => (11, json!(value)),
+        MetadataValue::F64(value) => (12, json!(value)),
+        MetadataValue::Array(_) => return Err("Unexpected retained GGUF metadata array.".into()),
+    };
+    Ok(MetadataField::Scalar { type_id, value })
+}
+
+fn declared_tensor_count(
+    index: &ParsedIndex,
+    position: usize,
+    shard_count: usize,
+) -> crate::Result<usize> {
+    if shard_count == 1
+        && ["split.no", "split.count", "split.tensors.count"]
+            .into_iter()
+            .all(|name| !index.metadata.contains_key(name))
+    {
+        return Ok(index.tensors.len());
+    }
+    let Some(MetadataValue::U16(number)) = metadata(index, "split.no") else {
+        return Err(format!("GGUF shard {position} requires UINT16 split.no."));
+    };
+    if usize::from(*number) != position {
+        return Err(format!(
+            "GGUF shard {position} has out-of-order split.no {number}."
+        ));
+    }
+    if !matches!(metadata(index, "split.count"), Some(MetadataValue::U16(count)) if usize::from(*count) == shard_count)
+    {
+        return Err(format!(
+            "GGUF shard {position} split.count must equal {shard_count}."
+        ));
+    }
+    let Some(MetadataValue::I32(count)) = metadata(index, "split.tensors.count") else {
+        return Err(format!(
+            "GGUF shard {position} requires INT32 split.tensors.count."
+        ));
+    };
+    let total = u64::try_from(*count)
+        .ok()
+        .filter(|total| (1..=MAX_TENSORS).contains(total))
+        .ok_or_else(|| format!("GGUF shard {position} has an invalid total tensor count."))?;
+    usize::try_from(total).map_err(|error| error.to_string())
 }
 
 impl Inventory {
@@ -130,30 +243,7 @@ impl Inventory {
         deadline: Instant,
     ) -> crate::Result<()> {
         let position = self.shards.len();
-        let Some(MetadataValue::U16(number)) = metadata(&index, "split.no") else {
-            return Err(format!("GGUF shard {position} requires UINT16 split.no."));
-        };
-        if usize::from(*number) != position {
-            return Err(format!(
-                "GGUF shard {position} has out-of-order split.no {number}."
-            ));
-        }
-        if !matches!(metadata(&index, "split.count"), Some(MetadataValue::U16(count)) if usize::from(*count) == shard_count)
-        {
-            return Err(format!(
-                "GGUF shard {position} split.count must equal {shard_count}."
-            ));
-        }
-        let Some(MetadataValue::I32(count)) = metadata(&index, "split.tensors.count") else {
-            return Err(format!(
-                "GGUF shard {position} requires INT32 split.tensors.count."
-            ));
-        };
-        let total = u64::try_from(*count)
-            .ok()
-            .filter(|total| (1..=MAX_TENSORS).contains(total))
-            .ok_or_else(|| format!("GGUF shard {position} has an invalid total tensor count."))?;
-        let total = usize::try_from(total).map_err(|error| error.to_string())?;
+        let total = declared_tensor_count(&index, position, shard_count)?;
         let architecture = metadata(&index, "general.architecture");
         if position == 0 {
             let Some(MetadataValue::String(architecture)) = architecture else {
@@ -164,6 +254,11 @@ impl Inventory {
             }
             self.architecture.clone_from(architecture);
             self.tensor_count = total;
+            for (name, entry) in index.metadata {
+                checkpoint(deadline)?;
+                let field = metadata_field(&name, entry)?;
+                self.metadata.insert(name, field);
+            }
         } else if architecture.is_some_and(
             |value| !matches!(value, MetadataValue::String(name) if *name == self.architecture),
         ) || total != self.tensor_count
@@ -208,18 +303,43 @@ impl Inventory {
     }
 }
 
-pub(super) fn run(mut request: Request) -> crate::Result<Value> {
+pub(super) fn run(request: Request) -> crate::Result<Value> {
+    if !(2..=MAX_SHARDS).contains(&request.shards.len()) {
+        return Err(format!(
+            "Provide 2 to {MAX_SHARDS} GGUF shards in split order."
+        ));
+    }
+    inspect(request.shards, request.dialect, request.timeout_seconds)
+}
+
+pub(super) fn run_single(request: SingleRequest) -> crate::Result<Value> {
+    inspect(
+        vec![ShardPin {
+            model_path: request.model_path,
+            expected_bytes: request.expected_bytes,
+            expected_sha256: request.expected_sha256,
+        }],
+        request.dialect,
+        request.timeout_seconds,
+    )
+}
+
+fn inspect(
+    mut shards: Vec<ShardPin>,
+    dialect: String,
+    timeout_seconds: u64,
+) -> crate::Result<Value> {
     let start = Instant::now();
-    let total_bytes = request.validate()?;
-    let deadline = start + Duration::from_secs(request.timeout_seconds);
-    let shard_count = request.shards.len();
+    let total_bytes = validate(&mut shards, &dialect, timeout_seconds)?;
+    let deadline = start + Duration::from_secs(timeout_seconds);
+    let shard_count = shards.len();
     let mut inventory = Inventory {
-        dialect: request.dialect,
+        dialect,
         total_bytes,
         ..Inventory::default()
     };
     let mut guards = Vec::with_capacity(shard_count);
-    for (position, pin) in request.shards.into_iter().enumerate() {
+    for (position, pin) in shards.into_iter().enumerate() {
         let verified = VerifiedFile::verify_with(
             &pin.model_path,
             pin.expected_bytes,
@@ -240,7 +360,11 @@ pub(super) fn run(mut request: Request) -> crate::Result<Value> {
         let result = read_index_cancellable(
             &mut file,
             pin.expected_bytes,
-            &index_policy(&inventory.dialect, position == 0, max_tensors),
+            &index_policy(
+                &inventory.dialect,
+                position == 0 && shard_count > 1,
+                max_tensors,
+            ),
             &mut || checkpoint(deadline).is_err(),
         );
         checkpoint(deadline)?;

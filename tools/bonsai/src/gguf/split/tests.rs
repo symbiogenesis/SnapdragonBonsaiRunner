@@ -41,20 +41,48 @@ fn key(bytes: &mut Vec<u8>, name: &str, type_id: u32) -> crate::Result<()> {
 }
 
 fn wire(fixture: Fixture) -> crate::Result<Vec<u8>> {
+    wire_with_layout(fixture, true)
+}
+
+const CHAT_TEMPLATE: &str = "{{ messages }}\n";
+
+fn description() -> String {
+    "意".repeat(180)
+}
+
+fn wire_with_layout(fixture: Fixture, split: bool) -> crate::Result<Vec<u8>> {
     let mut bytes = b"GGUF".to_vec();
     bytes.extend_from_slice(&3_u32.to_le_bytes());
     bytes.extend_from_slice(&u64::from(fixture.tensor.is_some()).to_le_bytes());
-    let metadata_count = 3 + u64::from(fixture.architecture.is_some());
+    let metadata_count = 3 * u64::from(split) + 6 * u64::from(fixture.architecture.is_some());
     bytes.extend_from_slice(&metadata_count.to_le_bytes());
-    key(&mut bytes, "split.no", 2)?;
-    bytes.extend_from_slice(&fixture.index.to_le_bytes());
-    key(&mut bytes, "split.count", 2)?;
-    bytes.extend_from_slice(&fixture.count.to_le_bytes());
-    key(&mut bytes, "split.tensors.count", 5)?;
-    bytes.extend_from_slice(&fixture.total_tensors.to_le_bytes());
+    if split {
+        key(&mut bytes, "split.no", 2)?;
+        bytes.extend_from_slice(&fixture.index.to_le_bytes());
+        key(&mut bytes, "split.count", 2)?;
+        bytes.extend_from_slice(&fixture.count.to_le_bytes());
+        key(&mut bytes, "split.tensors.count", 5)?;
+        bytes.extend_from_slice(&fixture.total_tensors.to_le_bytes());
+    }
     if let Some(architecture) = fixture.architecture {
         key(&mut bytes, "general.architecture", 8)?;
         text(&mut bytes, architecture)?;
+        key(&mut bytes, "general.description", 8)?;
+        text(&mut bytes, &description())?;
+        key(&mut bytes, "qwen4exp.expert_count", 4)?;
+        bytes.extend_from_slice(&256_u32.to_le_bytes());
+        key(&mut bytes, "tokenizer.chat_template", 8)?;
+        text(&mut bytes, CHAT_TEMPLATE)?;
+        key(&mut bytes, "tokenizer.ggml.tokens", 9)?;
+        bytes.extend_from_slice(&8_u32.to_le_bytes());
+        bytes.extend_from_slice(&2_u64.to_le_bytes());
+        text(&mut bytes, "first")?;
+        text(&mut bytes, "second")?;
+        key(&mut bytes, "tokenizer.ggml.token_type", 9)?;
+        bytes.extend_from_slice(&5_u32.to_le_bytes());
+        bytes.extend_from_slice(&2_u64.to_le_bytes());
+        bytes.extend_from_slice(&1_i32.to_le_bytes());
+        bytes.extend_from_slice(&3_i32.to_le_bytes());
     }
     if let Some((name, type_id, tensor)) = fixture.tensor {
         text(&mut bytes, name)?;
@@ -81,6 +109,17 @@ fn request(directory: &Path, first: Fixture, last: Fixture) -> crate::Result<Val
         }));
     }
     Ok(json!({"operation": "inspect-split", "shards": shards, "timeoutSeconds": 5}))
+}
+
+fn standalone_request(path: &Path, bytes: &[u8]) -> crate::Result<Value> {
+    fs::write(path, bytes).map_err(|error| error.to_string())?;
+    Ok(json!({
+        "operation": "inspect-index",
+        "modelPath": path,
+        "expectedBytes": bytes.len(),
+        "expectedSha256": crate::identity::sha256(bytes),
+        "timeoutSeconds": 5
+    }))
 }
 
 fn test_dir() -> crate::Result<crate::fs_guard::TempDirGuard> {
@@ -115,6 +154,14 @@ fn inspect_split_reconciles_inventory_and_accepts_metadata_only_first_shard() ->
     assert_eq!(report["Shards"][1]["Index"], 1);
     assert_eq!(report["Shards"][0]["TensorCount"], 1);
     assert_eq!(
+        report["Metadata"]["split.no"],
+        json!({"TypeId": 2, "Value": 0})
+    );
+    assert_eq!(
+        report["Metadata"]["split.tensors.count"],
+        json!({"TypeId": 5, "Value": 2})
+    );
+    assert_eq!(
         report["Shards"][0]["Sha256"],
         crate::identity::sha256(&wire(FIRST)?)
     );
@@ -143,6 +190,50 @@ fn inspect_split_reconciles_inventory_and_accepts_metadata_only_first_shard() ->
     assert_eq!(report["Shards"][0]["TensorCount"], 0);
     assert_eq!(report["TensorCount"], 1);
     assert_eq!(report["Tensors"]["output.weight"]["Shard"], 1);
+    Ok(())
+}
+
+#[test]
+fn inspect_index_reports_verified_text_metadata_compactly() -> crate::Result<()> {
+    let directory = test_dir()?;
+    let path = directory.as_ref().join("standalone.gguf");
+    let bytes = wire_with_layout(FIRST, false)?;
+    let input = standalone_request(&path, &bytes)?;
+    let report = crate::gguf::run(input.clone())?;
+    assert_eq!(report["Architecture"], "qwen4exp");
+    assert_eq!(report["TensorCount"], 1);
+    assert_eq!(report["Shards"][0]["Sha256"], input["expectedSha256"]);
+    assert_eq!(
+        report["Tensors"]["token_embd.weight"]["Offset"],
+        bytes.len() - 8
+    );
+    let description = description();
+    assert_eq!(
+        report["Metadata"],
+        json!({
+            "general.architecture": {"TypeId": 8, "Value": "qwen4exp"},
+            "general.description": {"TypeId": 8, "Bytes": description.len(), "Sha256": crate::identity::sha256(description.as_bytes())},
+            "qwen4exp.expert_count": {"TypeId": 4, "Value": 256},
+            "tokenizer.chat_template": {"TypeId": 8, "Bytes": CHAT_TEMPLATE.len(), "Sha256": crate::identity::sha256(CHAT_TEMPLATE.as_bytes())},
+            "tokenizer.ggml.tokens": {"TypeId": 9, "ElementTypeId": 8, "Count": 2},
+            "tokenizer.ggml.token_type": {"TypeId": 9, "ElementTypeId": 5, "Count": 2}
+        })
+    );
+
+    let mut wrong_identity = input;
+    wrong_identity["expectedSha256"] = json!("0".repeat(64));
+    rejects(wrong_identity, "length or SHA-256 differs")?;
+    rejects(
+        standalone_request(&path, &wire(FIRST)?)?,
+        "split.count must equal 1",
+    )?;
+    let one_part = Fixture {
+        count: 1,
+        total_tensors: 1,
+        ..FIRST
+    };
+    let report = crate::gguf::run(standalone_request(&path, &wire(one_part)?)?)?;
+    assert_eq!(report["TensorCount"], 1);
     Ok(())
 }
 

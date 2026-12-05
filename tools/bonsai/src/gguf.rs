@@ -25,6 +25,7 @@ const PRISM: &str = "Prism-73bfe6cc485554822f80c473a3c0c4f25e80f41b";
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 enum Request {
     Inspect(Inspect),
+    InspectIndex(split::SingleRequest),
     InspectSplit(split::Request),
     ExportPtq1(Export),
     ControlInventory(control_inventory::Request),
@@ -318,6 +319,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
                 request.timeout_seconds,
             )
         }
+        Request::InspectIndex(request) => split::run_single(request),
         Request::InspectSplit(request) => split::run(request),
         Request::ExportPtq1(request) => {
             let arguments = export_arguments(&request)?;
