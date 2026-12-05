@@ -599,17 +599,17 @@ mod tests {
                         bytes: u64::try_from(content.len()).map_err(|error| error.to_string())?,
                         sha256: "0".repeat(64),
                     };
-                    assert!(
-                        build_with(
-                            &plan,
-                            Some(&invalid),
-                            |_| None,
-                            |_, _| {
-                                panic!("Invalid notices must fail before starting a build stage.")
-                            }
-                        )
-                        .is_err()
+                    let mut started_build = false;
+                    let rejected = build_with(
+                        &plan,
+                        Some(&invalid),
+                        |_| None,
+                        |_, _| {
+                            started_build = true;
+                            Err("Invalid notices must fail before starting a build stage.".into())
+                        },
                     );
+                    assert!(rejected.is_err() && !started_build);
                     Some(ThirdPartyNotices {
                         sha256: crate::identity::sha256(&content),
                         ..invalid
