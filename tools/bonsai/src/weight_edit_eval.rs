@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use crate::Result;
 use crate::identity::{Hasher, is_lower_hex};
 mod assessment;
+mod w8;
 
 const SCHEMA_VERSION: u32 = 1;
 const DEFAULT_AGGREGATE_DEADLINE_SECONDS: u64 = 300;
@@ -41,6 +42,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 enum Request {
+    W8Screen(Box<w8::Screen>),
     Plan(Box<PlanRequest>),
     Score(Box<ScoreRequest>),
     Execute(Box<ExecuteRequest>),
@@ -180,6 +182,8 @@ struct PlanRequest {
     numerical_tolerances: Option<NumericalTolerances>,
     #[serde(default)]
     w1_assessment: Option<assessment::Assessment>,
+    #[serde(default)]
+    w8_assessment: Option<w8::Assessment>,
 }
 
 /// AC/battery power status observed at an arm or aggregate boundary.
@@ -801,6 +805,11 @@ fn validate_plan(request: &PlanRequest) -> Result<ValidatedPlan> {
         let body = serde_json::to_vec(&(&validated.plan_sha256, assessment)).map_err(|e| e.to_string())?;
         validated.plan_sha256 = hash_domain_bytes(b"bonsai-weight-edit-w1-assessment-v1\0", &body)?;
     }
+    if let Some(assessment) = &request.w8_assessment {
+        assessment.validate(request, validated.family)?;
+        let body = serde_json::to_vec(&(&validated.plan_sha256, assessment)).map_err(|e| e.to_string())?;
+        validated.plan_sha256 = hash_domain_bytes(b"bonsai-weight-edit-w8-assessment-v1\0", &body)?;
+    }
     Ok(validated)
 }
 
@@ -843,6 +852,7 @@ fn run_plan(request: PlanRequest) -> Result<Value> {
         },
         "graphIdentities": request.graph_identities,
         "w1Assessment": request.w1_assessment,
+          "w8Assessment": request.w8_assessment,
         "numericalTolerances": request.numerical_tolerances,
         "commandPlan": {
             "comparisonPairs": comparison_pairs,
@@ -1680,6 +1690,7 @@ pub fn run(request: Value) -> Result<Value> {
         Request::Plan(plan) => run_plan(*plan),
         Request::Score(score) => run_score(*score, Vec::new()),
         Request::Execute(exec) => run_execute(*exec),
+        Request::W8Screen(screen) => w8::score(*screen),
     }
 }
 

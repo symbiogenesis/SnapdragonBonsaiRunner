@@ -154,6 +154,38 @@ acceptance criteria.
 
 ## Practical recipes (dry-run and live execution)
 
+### Screen W8 normal-effort and equal-resource comparisons
+
+Use `bonsai-tools weight-edit-eval --request <absolute-json-path>` for both
+operations. Add `w8Assessment` to a counterbalanced W8 `plan` with distinct
+original, omitted and compensated graph identities plus the checker and runtime
+pins. Freeze `rubricSha256`, `normalEffortSha256`, `originalEqualEffortSha256`
+and `compensatedEqualEffortSha256` in the assessment. Its `tasks` map keys are
+the held-out prompt digests. Each entry declares `category`, `groupSha256`,
+`equalTimeLimitMs` and `equalPrivateLimitBytes`. Retain the original plan,
+the returned `planSha256`, and the independently frozen rubric and effort policies.
+
+Submit `operation: "w8-screen"` with `frozenPlan`, `planSha256`,
+`aggregatePower` and `observations` keyed by the same task digests. Each
+task has one block per declared ordering, with `ordering`, `normal` (all
+three arms) and `equalResource` (original and compensated in the same
+relative order). Each observation names the arm and graph and records
+`effortSha256`, `captureSha256`, `rubricSha256`, `totalMs`,
+`servingPrivateBytes`, `complete` and the arm's before/after `power`.
+Include the complete answer and independent review digests as `answerSha256`
+and `reviewSha256`, with the reviewed `score` from 0 to 4. Charge all
+attempts and verification through completion to that task.
+
+The screen requires the median paired latency ratio to be at most 0.90
+and median paired serving-private savings to reach 512 MiB in each
+normal-effort ordering. It reports the five arms' reviewed score totals by
+category. The normal compensated arm must gain on the original in at least
+one category and preserve every category. The equal-resource candidate must
+do the same against both the equal-resource original and the normal candidate.
+Incomplete attempts, exceeded ceilings and mismatched power retain explicit
+outcomes. A passing screen still requires independently verified captures,
+review provenance, uncertainty analysis and application qualification.
+
 All workflow scripts share [`WeightEditing.Common.psm1`](../scripts/weight-editing/WeightEditing.Common.psm1)
 and support `-PrintRequestOnly` to inspect exact JSON request payloads without
 needing a compiled `bonsai-tools.exe` or activation captures.
