@@ -211,8 +211,10 @@ compiler, both linkers, broker checks and portable acceptance must match.
 
 Set `armTimeoutSeconds` for each measured arm. To prepare a fresh cache, set
 `prewarmTimeoutSeconds` to the cap for one offline Release broker build with
-the pinned `rust-lld`. Intake, that optional prewarm, all four timed rebuilds,
-correctness checks, cleanup and retention share the original owner allowance.
+the pinned `rust-lld`. Cargo uses that linker to compile host build scripts and
+proc macros during setup and measured rebuilds. Intake, the optional prewarm,
+all four timed rebuilds, correctness checks, cleanup and retention share the
+original owner allowance.
 Choose the smallest justified total allowance and record power before and
 after the prewarm. Only the measured ABBA arms contribute to the paired
 performance result.

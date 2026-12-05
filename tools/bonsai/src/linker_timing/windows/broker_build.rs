@@ -90,6 +90,42 @@ fn common_rustflags(encoded: &str) -> Result<String> {
     Ok(flags.join("\u{1f}"))
 }
 
+fn cargo_base_args(
+    subcommand: &str,
+    repository: &Path,
+    target: &Path,
+    rust_lld: &Path,
+) -> Result<Vec<OsString>> {
+    // The checkout keeps target linker settings off the host units. Select the
+    // verified LLD explicitly for build scripts and proc macros as well.
+    // JSON quotes the validated path as a TOML-compatible basic string.
+    let host_linker =
+        serde_json::to_string(&path_text(rust_lld)?).map_err(|error| error.to_string())?;
+    Ok(vec![
+        "-Ztarget-applies-to-host".into(),
+        "-Zhost-config".into(),
+        subcommand.into(),
+        "--frozen".into(),
+        "--release".into(),
+        "--target".into(),
+        TARGET.into(),
+        "--package".into(),
+        PACKAGE.into(),
+        "--bin".into(),
+        PACKAGE.into(),
+        "--config".into(),
+        repository.join(source_build::CARGO_CONFIG).into_os_string(),
+        "--config".into(),
+        format!("host.{TARGET}.linker={host_linker}").into(),
+        "--config".into(),
+        format!("host.{TARGET}.rustflags=[\"-C\",\"linker-flavor=lld-link\"]").into(),
+        "--manifest-path".into(),
+        repository.join("Cargo.toml").into_os_string(),
+        "--target-dir".into(),
+        target.as_os_str().to_owned(),
+    ])
+}
+
 fn verify_link_command(command: &str, expected: &Path, use_bald: bool) -> Result<()> {
     // Pinned rustc prints Windows Command's Debug form before executing the linker.
     // Its first tokens are the program and the lld driver selector.
@@ -539,29 +575,12 @@ impl Build {
         metadata: Option<&str>,
     ) -> Result<Vec<OsString>> {
         let subcommand = if metadata.is_some() { "rustc" } else { "build" };
-        let mut args = vec![
-            subcommand.into(),
-            "--frozen".into(),
-            "--release".into(),
-            "--target".into(),
-            TARGET.into(),
-            "--package".into(),
-            PACKAGE.into(),
-            "--bin".into(),
-            PACKAGE.into(),
-            "--config".into(),
-            self.manifest
-                .repository_root
-                .join(source_build::CARGO_CONFIG)
-                .into_os_string(),
-            "--manifest-path".into(),
-            self.manifest
-                .repository_root
-                .join("Cargo.toml")
-                .into_os_string(),
-            "--target-dir".into(),
-            target.as_os_str().to_owned(),
-        ];
+        let mut args = cargo_base_args(
+            subcommand,
+            &self.manifest.repository_root,
+            target,
+            &self.manifest.rust_lld.path,
+        )?;
         if let Some(metadata) = metadata {
             args.extend([
                 "--message-format=json".into(),
@@ -629,6 +648,7 @@ impl Build {
         record["verifiedGitSha256"] = json!(self.manifest.git.as_ref().map(|spec| &spec.sha256));
         record["sameObjectBytesEstablished"] = json!(false);
         record["linkerOverrideScope"] = json!("broker-final-binary-unit");
+        record["configuredHostLinkerSha256"] = json!(self.manifest.rust_lld.sha256);
         record["sharedDependencySeedLinker"] = json!("rust-lld");
         record["prewarms"] = json!([]);
         record["seedCachesRetained"] = json!(true);
@@ -822,6 +842,42 @@ mod tests {
             "\u{1f}--codegen=linker=unexpected",
         ] {
             assert!(common_rustflags(&format!("{origin}{suffix}")).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn broker_linker_timing_pins_host_lld_for_seed_and_measured_builds() -> Result<()> {
+        let repository = Path::new("C:/checkout");
+        let target = Path::new("C:/targets/rust-lld");
+        let lld = Path::new(r"C:\Profil de l'utilisateur\outils\rust-lld.exe");
+        for subcommand in ["build", "rustc"] {
+            let args = cargo_base_args(subcommand, repository, target, lld)?;
+            assert_eq!(
+                args[..3],
+                ["-Ztarget-applies-to-host", "-Zhost-config", subcommand]
+            );
+            let config = args
+                .windows(2)
+                .filter(|pair| pair[0] == "--config")
+                .filter_map(|pair| pair[1].to_str())
+                .filter(|value| value.starts_with("host."))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let config: toml::Table = config
+                .parse()
+                .map_err(|error: toml::de::Error| error.to_string())?;
+            let host = &config["host"][TARGET];
+            assert_eq!(host["linker"].as_str(), lld.to_str());
+            assert_eq!(
+                host["rustflags"].as_array().map(Vec::as_slice),
+                Some(
+                    ["-C", "linker-flavor=lld-link"]
+                        .map(|arg| toml::Value::String(arg.into()))
+                        .as_slice()
+                )
+            );
+            assert!(args.windows(2).any(|pair| pair == ["--target", TARGET]));
         }
         Ok(())
     }
