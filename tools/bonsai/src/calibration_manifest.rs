@@ -1,5 +1,8 @@
 //! Private canonical input identities and a path-free, bounded W8 capture plan.
 
+#[cfg(feature = "linalg")]
+mod handoff;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -194,10 +197,16 @@ pub(crate) fn current_model_matches(representation: &str, sha256: &str) -> bool 
 
 impl Plan {
     fn representation(&self) -> crate::Result<&str> {
-        match (self.schema_version, self.source.weight_representation.as_deref()) {
+        match (
+            self.schema_version,
+            self.source.weight_representation.as_deref(),
+        ) {
             (1, None) => Ok(MODEL_REPRESENTATION),
             (2, Some(rep @ ("Bonsai-2.5-PQ2_0" | "Bonsai-2.5-PTQ1_0"))) => Ok(rep),
-            _ => Err("Require the legacy PQ2 schema or an explicit schema-2 Bonsai 2.5 representation.".into()),
+            _ => Err(
+                "Require the legacy PQ2 schema or an explicit schema-2 Bonsai 2.5 representation."
+                    .into(),
+            ),
         }
     }
 
@@ -205,11 +214,13 @@ impl Plan {
         let source = &self.source;
         let valid_adapter = match source.adapter_sha256.as_deref() {
             None => source.adapter_scale_bits == "00000000",
-            Some(sha) => self.schema_version == 2
-                && is_lower_hex(sha, 64)
-                && is_lower_hex(&source.adapter_scale_bits, 8)
-                && u32::from_str_radix(&source.adapter_scale_bits, 16)
-                    .is_ok_and(|bits| (0.0..=2.0).contains(&f32::from_bits(bits))),
+            Some(sha) => {
+                self.schema_version == 2
+                    && is_lower_hex(sha, 64)
+                    && is_lower_hex(&source.adapter_scale_bits, 8)
+                    && u32::from_str_radix(&source.adapter_scale_bits, 16)
+                        .is_ok_and(|bits| (0.0..=2.0).contains(&f32::from_bits(bits)))
+            }
         };
         if !current_model_matches(self.representation()?, &source.model_sha256)
             || !valid_adapter
@@ -395,6 +406,17 @@ impl Plan {
 /// # Errors
 /// Rejects invalid schema, source identity, split overlap, coverage or capture bounds.
 pub fn run(request: Value) -> crate::Result<Value> {
+    #[cfg(feature = "linalg")]
+    if request["operation"] == "check-probe" {
+        return handoff::check_probe(request);
+    }
+    #[cfg(feature = "linalg")]
+    if matches!(
+        request["operation"].as_str(),
+        Some("fit-capture" | "check-replay")
+    ) {
+        return handoff::run(request);
+    }
     if request["operation"] == "plan" {
         let capture = &request["capture"];
         let object_array = |value: &Value| {

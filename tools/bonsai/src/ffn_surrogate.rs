@@ -9,6 +9,7 @@ mod solver;
 mod structured;
 #[cfg(test)]
 use crate::calibration_manifest::BONSAI_25_MODEL_LOCK;
+pub(super) use structured::check_replay_factors;
 #[cfg(test)]
 mod tests;
 

@@ -9,7 +9,7 @@ fn identify(rendered_input: &str, token_ids: &[u32]) -> crate::Result<Value> {
     }))
 }
 
-fn fixture() -> crate::Result<Value> {
+pub(super) fn fixture() -> crate::Result<Value> {
     let mut cases = Vec::new();
     for (group, split) in ["fit", "development", "held-out"].into_iter().enumerate() {
         for (index, category) in ["dialogue", "creative-prose", "instructions"]
@@ -73,7 +73,10 @@ fn schema_two_binds_explicit_representation_adapter_and_scale() -> crate::Result
         plan["source"]["modelSha256"] = entry["sha256"].clone();
         plan["source"]["adapterSha256"] = json!("a".repeat(64));
         plan["source"]["adapterScaleBits"] = json!("3f800000");
-        assert_eq!(run(plan.clone())?["weightRepresentation"], entry["representation"]);
+        assert_eq!(
+            run(plan.clone())?["weightRepresentation"],
+            entry["representation"]
+        );
         let mut wrong = plan.clone();
         wrong["source"]["modelSha256"] = json!("0".repeat(64));
         assert!(run(wrong).is_err());

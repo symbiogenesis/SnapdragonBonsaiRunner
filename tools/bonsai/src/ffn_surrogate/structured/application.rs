@@ -1,7 +1,86 @@
 //! Replay exported factors using the scalar consumer's declared F32 rounding.
 
 use super::{Request, Split, Totals, Value, WIDTH, solver};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+pub(crate) fn check_replay_factors(
+    artifact: &mut Value,
+    packet: &mut Value,
+) -> crate::Result<usize> {
+    if artifact["kind"] != "experimental-structured-ffn-compensation-v2"
+        || artifact["schemaVersion"] != 2
+        || artifact["factorApplicationArithmetic"] != super::APPLICATION_ARITHMETIC
+        || artifact["developmentScreen"]["passed"] != true
+        || artifact["exportedFactorF64DevelopmentScreen"]["passed"] != true
+        || artifact["sourceOrderF32DevelopmentScreen"]["passed"] != true
+        || artifact["factors"]["layout"] != "rank-major-f32-le"
+        || ["source", "site", "omission"]
+            .iter()
+            .any(|key| artifact[*key] != packet[*key])
+        || packet["studentExecution"]["graphIdentity"]
+            == artifact["studentExecution"]["graphIdentity"]
+    {
+        return Err("Replay disagrees with the frozen artifact's source, site, profile or development screen.".into());
+    }
+    let rank = artifact["rank"]
+        .as_u64()
+        .and_then(|r| usize::try_from(r).ok())
+        .filter(|r| (1..=16).contains(r))
+        .ok_or("Invalid frozen recovery rank.")?;
+    let mut factor = |name: &str| -> crate::Result<Vec<Vec<f32>>> {
+        let rows: Vec<Vec<f32>> = serde_json::from_value(artifact["factors"][name].take())
+            .map_err(|_| "Invalid frozen recovery factor.")?;
+        if rows.len() != rank
+            || rows
+                .iter()
+                .any(|row| row.len() != WIDTH || row.iter().any(|v| !v.is_finite()))
+        {
+            return Err("Invalid frozen recovery shape or coefficient.".into());
+        }
+        Ok(rows)
+    };
+    let factors = solver::Solution {
+        a: factor("a")?,
+        b: factor("b")?,
+        work: 0,
+    };
+    let mut work = 0;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let rows = packet["rows"]
+        .as_array_mut()
+        .ok_or("Missing compensated replay rows.")?;
+    if !(3..=64).contains(&rows.len()) {
+        return Err("Invalid compensated replay row count.".into());
+    }
+    for row in rows.iter_mut() {
+        let mut vector = |key: &str| -> crate::Result<Vec<f32>> {
+            let v: Vec<f32> =
+                serde_json::from_value(row.get_mut(key).ok_or("Missing replay vector.")?.take())
+                    .map_err(|_| "Invalid compensated replay vector.")?;
+            if v.len() != WIDTH || v.iter().any(|v| !v.is_finite()) {
+                return Err("Invalid replay vector width or value.".into());
+            }
+            Ok(v)
+        };
+        let input = vector("input")?;
+        let retained = vector("retainedBranch")?;
+        let actual = vector("compensatedBranch")?;
+        if row["sharedInputSha256"] != super::vector_hash(&input)? {
+            return Err("Replay input differs from its F32 payload digest.".into());
+        }
+        let expected = branch(&input, &retained, &factors, deadline, &mut work)?;
+        if expected
+            .iter()
+            .zip(actual)
+            .any(|(left, right)| left.to_bits() != right.to_bits())
+        {
+            return Err(
+                "Replay differs from source-order F32 application of the frozen factors.".into(),
+            );
+        }
+    }
+    Ok(rows.len())
+}
 
 #[expect(
     clippy::suboptimal_flops,
@@ -105,7 +184,6 @@ pub(super) fn combined_screen(algebraic: &Value, application: &Value) -> crate::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn solution(a: Vec<Vec<f32>>, b: Vec<Vec<f32>>) -> solver::Solution {
         solver::Solution { a, b, work: 0 }
