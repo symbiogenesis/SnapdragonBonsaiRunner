@@ -714,6 +714,28 @@ duplicate or malformed results stop the selection. Passing work retains no
 build chatter. Actionable failures keep a selected diagnostic.
 `planOnly: true` returns admitted arguments without executing them.
 
+For one authorized physical test whose native ARM64 executable is already built,
+use `bonsai-ci prebuilt-test --json REQUEST`. Prepare both binaries separately
+from the declared owner workload. Bind the exact source revision, executable
+path, length and SHA-256 to the producing build's reviewed compiler-artifact
+record. The typed request contains `sourceRevision` (40 lowercase hex digits),
+`executable` (absolute PE executable path), `executableBytes`,
+`executableSha256` (64 lowercase hex digits), `case` (full libtest name),
+`ignoredOnly` (true for an ignored physical fixture; false otherwise),
+`ownerStartedUnixMs` and `deadlineUnixMs` (one predeclared UTC interval, at
+most 300 seconds), and `evidence` (new absolute JSON receipt path in an
+existing plain directory). The native supervisor checks the held image and
+its digest before launching exactly one case, with no Cargo invocation.
+It stops admitting work ten seconds before the same deadline to reserve
+Job teardown and receipt retention. It rejects missing/ignored/multiple
+results, nonzero exit, incomplete output and surviving Job members, records
+aggregate and arm power endpoints (unknown explicitly preserved), and requires
+confirming Job emptiness and scratch cleanup. A passing receipt also requires
+the supervisor's successful exit within the original owner deadline; native
+synchronous I/O is not preemptible. This is a focused device control, not a
+benchmark, full-suite result, source-provenance issuer or promotion verdict.
+
+
 Native regression fixture tests run directly in Rust (`checks::regressions::tests`),
 and Foundation handoff/cache/workflow contracts run via `bonsai-ci workflow-contracts`
 and `cargo test --package bonsai-ci`. Hosted/device acceptance remains pending.
