@@ -10,7 +10,7 @@
     "sha256_normalized_lf": "2731aae255bb95ab934835f11491429d67c9d9f12ea9f33dbdb45d6737ee2403"
   },
   "retired_reference": {
-    "repository": "https://github.com/symbiogenesis/SwiftBonsai2Runner",
+    "repository": "https://github.com/symbiogenesis/SnapdragonBonsaiRunner",
     "revision": "a5afa99bdf02302804ed7e5e50eee28fc527ba97",
     "header": {
       "path": "src/speech-tts/tests/reference/bpe.h",

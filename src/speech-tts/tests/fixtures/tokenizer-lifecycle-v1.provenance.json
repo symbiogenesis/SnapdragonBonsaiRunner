@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "purpose": "Source identities and assertion disposition for safe Rust tokenizer loading/lifetime replay; retired C++ controls and opaque C ABI adapters are not compiled.",
-  "source_repository": "https://github.com/symbiogenesis/SwiftBonsai2Runner",
+  "source_repository": "https://github.com/symbiogenesis/SnapdragonBonsaiRunner",
   "source_revision": "a5afa99bdf02302804ed7e5e50eee28fc527ba97",
   "retired_controls": [
     {

@@ -10,7 +10,7 @@
     "sha256_normalized_lf": "9812a8b428efffcfe3d832409f3eae092cb3be90bfeefbf141f75df0320e2241"
   },
   "retired_reference": {
-    "repository": "https://github.com/symbiogenesis/SwiftBonsai2Runner",
+    "repository": "https://github.com/symbiogenesis/SnapdragonBonsaiRunner",
     "revision": "a5afa99bdf02302804ed7e5e50eee28fc527ba97",
     "path": "src/speech-tts/tests/sampling_oracle.cpp",
     "bytes_normalized_lf": 2063,

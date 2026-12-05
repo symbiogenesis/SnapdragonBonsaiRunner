@@ -10,7 +10,7 @@
     "sha256_normalized_lf": "41a955e4267eba8d1c1a4b55a0b8964c4a7bd28f380faae5f981152403c81de7"
   },
   "retired_reference": {
-    "repository": "https://github.com/symbiogenesis/SwiftBonsai2Runner",
+    "repository": "https://github.com/symbiogenesis/SnapdragonBonsaiRunner",
     "revision": "bd42793992ceee433999d25f48508d656f83351c",
     "header": {
       "path": "src/speech-tts/tests/reference/philox.h",

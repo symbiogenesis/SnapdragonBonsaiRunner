@@ -2,7 +2,7 @@
   "schema_version": 1,
   "purpose": "Exact source identities and assertion disposition for production Rust ownership of the native Qwen decode workspace. No retired C++ fixture or dynamic test DLL is compiled for replay.",
   "retired_control": {
-    "repository": "https://github.com/symbiogenesis/SwiftBonsai2Runner",
+    "repository": "https://github.com/symbiogenesis/SnapdragonBonsaiRunner",
     "revision": "6a126b2a0b30cbf5e0771626b03a32c05c579d21",
     "path": "src/speech-tts/tests/decode_graph_cache.cpp",
     "bytes_normalized_lf": 3493,
