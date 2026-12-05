@@ -63,6 +63,32 @@ fn fixture() -> crate::Result<Value> {
 }
 
 #[test]
+fn schema_two_binds_explicit_representation_adapter_and_scale() -> crate::Result<()> {
+    let mut plan = fixture()?;
+    let lock: Value = serde_json::from_str(BONSAI_25_MODEL_LOCK).map_err(|e| e.to_string())?;
+    plan["schemaVersion"] = json!(2);
+    for variant in ["pq2", "ptq1"] {
+        let entry = &lock["variants"][variant];
+        plan["source"]["weightRepresentation"] = entry["representation"].clone();
+        plan["source"]["modelSha256"] = entry["sha256"].clone();
+        plan["source"]["adapterSha256"] = json!("a".repeat(64));
+        plan["source"]["adapterScaleBits"] = json!("3f800000");
+        assert_eq!(run(plan.clone())?["weightRepresentation"], entry["representation"]);
+        let mut wrong = plan.clone();
+        wrong["source"]["modelSha256"] = json!("0".repeat(64));
+        assert!(run(wrong).is_err());
+        for bits in ["3f80", "7f800000", "40400000"] {
+            let mut wrong = plan.clone();
+            wrong["source"]["adapterScaleBits"] = json!(bits);
+            assert!(run(wrong).is_err());
+        }
+    }
+    plan["schemaVersion"] = json!(1);
+    assert!(run(plan).is_err());
+    Ok(())
+}
+
+#[test]
 fn rejects_positional_calibration_plan_records() -> crate::Result<()> {
     let request = fixture()?;
     for (record_path, fields) in [

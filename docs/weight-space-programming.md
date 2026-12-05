@@ -193,7 +193,9 @@ and outside fitting, selection and all quality denominators.
 
 The native [calibration manifest](../tools/bonsai/README.md#bonsai-25-calibration-manifest)
 binds reviewed render/token identities across fit, development and untouched
-groups and admits one model-free adapter-free PQ2 W8 capture plan. The reviewer
+groups and admits one model-free W8 capture plan. Schema 1 covers the
+adapter-free PQ2 teacher. Schema 2 binds the locked PQ2 or PTQ1 representation
+and optional standard adapter digest and scale. The reviewer
 can compute identities privately and seal the untouched packet before sharing
 digests. The intake enforces exact duplicate and selected-prefix checks.
 Reviewers own semantic overlap, actual rendering/tokenizer proof and the larger

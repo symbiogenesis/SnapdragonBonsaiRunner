@@ -570,7 +570,7 @@ and exact [candidate inputs](../../docs/runtime-candidates/README.md).
 ## Bonsai 2.5 calibration manifest
 
 `bonsai-tools calibration-manifest` prepares one model-free W8 capture plan.
-Both operations use schema 1 and accept at most 1 MiB of unambiguous JSON.
+Both operations accept at most 1 MiB of unambiguous JSON.
 
 Run `operation: "identify"` with the renderer's exact `renderedInput`
 (1 to 65,536 UTF-8 bytes) and ordered `tokenIds` (1 to 16,384 IDs in
@@ -592,6 +592,12 @@ sequences as named JSON records.
 | `heldOutPacketSha256` | Digest of the separately sealed reviewer packet containing the untouched input, reference and rubric bytes |
 | `cases` | Up to 96 entries with the four identity values above, `sampleId`, `groupId`, `split` (`fit`, `development`, `held-out`), `category` (`dialogue`, `creative-prose`, `instructions`), `historyTurns` (0 to 16), effective `enableThinking` and `reasoningEffort` (null, `low`, `medium`, `xhigh`) |
 | `capture` | `layer` (0 to 63), 1–16 sorted, distinct `omittedGroups` (0 to 16), and 1–16 `sequences` containing `sampleId`, `groupId`, `split`, `tokenIds`, and sorted zero-based `captureTokenIndices` in Prism's request shape |
+
+Plan schema 2 adds a required `source.weightRepresentation` of
+`Bonsai-2.5-PQ2_0` or `Bonsai-2.5-PTQ1_0`. The model digest must match
+that variant in the lock. For a standard-adapter teacher, supply its exact
+SHA-256 and eight lowercase hexadecimal F32 scale bits in the range 0–2.
+Adapter-free capture uses a null digest and positive-zero scale bits.
 
 Every split covers all three categories, Unicode and both zero and nonzero
 history lengths. The plan requires unique sample IDs and one split/category

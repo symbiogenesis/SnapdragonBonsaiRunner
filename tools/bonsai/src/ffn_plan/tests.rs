@@ -17,6 +17,25 @@ fn repeated_sites(groups: &[u32], rank: u32) -> Value {
 }
 
 #[test]
+fn sensitivity_counts_each_physical_ffn_layer_once() {
+    let site = json!({
+        "layer": 3, "role": "ffn", "target": "blk.3.ffn_up.weight",
+        "magnitudeScore": 1.0, "branchMagnitude": 1.0,
+        "logitDeltaL2": 0.1, "residualDrift": 0.1,
+        "candidates": [{"omittedGroups": [0], "recoveryRank": 1, "expectedKlLoss": 0.1}]
+    });
+    let mut other = site.clone();
+    other["target"] = json!("blk.3.ffn_down.weight");
+    let plan = json!({
+        "schemaVersion": 2, "weightRepresentation": "PQ2_0",
+        "maxRecoveryFactorBytes": 81_920, "fitPromptSha256s": ["1".repeat(64)],
+        "devPromptSha256s": ["2".repeat(64)], "heldoutPromptSha256s": ["3".repeat(64)],
+        "sites": [site, other]
+    });
+    assert!(matches!(run(plan), Err(error) if error.contains("Duplicate U2 screen entry")));
+}
+
+#[test]
 fn heterogeneous_sites_keep_factor_and_packed_work_separate() -> crate::Result<()> {
     let plan = run(request(json!([
         {"layer":1,"omittedGroups":[0],"recoveryRank":1},

@@ -51,6 +51,8 @@ struct Plan {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Source {
     model_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    weight_representation: Option<String>,
     runtime_sha256: String,
     runtime_source_commit: String,
     template_sha256: String,
@@ -191,12 +193,26 @@ pub(crate) fn current_model_matches(representation: &str, sha256: &str) -> bool 
 }
 
 impl Plan {
+    fn representation(&self) -> crate::Result<&str> {
+        match (self.schema_version, self.source.weight_representation.as_deref()) {
+            (1, None) => Ok(MODEL_REPRESENTATION),
+            (2, Some(rep @ ("Bonsai-2.5-PQ2_0" | "Bonsai-2.5-PTQ1_0"))) => Ok(rep),
+            _ => Err("Require the legacy PQ2 schema or an explicit schema-2 Bonsai 2.5 representation.".into()),
+        }
+    }
+
     fn validate_source(&self) -> crate::Result<()> {
         let source = &self.source;
-        if self.schema_version != 1
-            || !current_model_matches(MODEL_REPRESENTATION, &source.model_sha256)
-            || source.adapter_sha256.is_some()
-            || source.adapter_scale_bits != "00000000"
+        let valid_adapter = match source.adapter_sha256.as_deref() {
+            None => source.adapter_scale_bits == "00000000",
+            Some(sha) => self.schema_version == 2
+                && is_lower_hex(sha, 64)
+                && is_lower_hex(&source.adapter_scale_bits, 8)
+                && u32::from_str_radix(&source.adapter_scale_bits, 16)
+                    .is_ok_and(|bits| (0.0..=2.0).contains(&f32::from_bits(bits))),
+        };
+        if !current_model_matches(self.representation()?, &source.model_sha256)
+            || !valid_adapter
             || source.execution_profile != EXECUTION_PROFILE
             || source.graph_identity.trim().is_empty()
             || source.graph_identity.len() > 1024
@@ -212,7 +228,7 @@ impl Plan {
             .iter()
             .any(|hash| !is_lower_hex(hash, 64))
         {
-            return Err("Calibration requires the locked adapter-free PQ2 teacher and canonical source identities.".into());
+            return Err("Calibration requires the locked teacher representation, adapter binding and canonical source identities.".into());
         }
         Ok(())
     }
@@ -351,11 +367,11 @@ impl Plan {
         let (evaluated_tokens, retained_rows) = self.validate_capture(&samples)?;
         let bytes = serde_json::to_vec(self).map_err(|error| error.to_string())?;
         Ok(json!({
-            "schemaVersion": 1,
+            "schemaVersion": self.schema_version,
             "kind": "bonsai-calibration-manifest-plan",
             "manifestSha256": digest(b"bonsai-calibration-manifest-v1\0", &bytes)?,
             "modelSha256": self.source.model_sha256,
-            "weightRepresentation": MODEL_REPRESENTATION,
+            "weightRepresentation": self.representation()?,
             "heldOutPacketSha256": self.held_out_packet_sha256,
             "caseCount": self.cases.len(),
             "capture": {

@@ -268,7 +268,13 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("default");
-        let dedup_key = (site.layer, site.role, target_label.to_owned());
+        // Each FFN omits gate/up rows and the corresponding down columns as a
+        // unit. Multiple target labels cannot create additional FFNs in a layer.
+        let dedup_key = (
+            site.layer,
+            site.role,
+            (site.role != SiteRole::Ffn).then_some(target_label),
+        );
         if !seen_site_keys.insert(dedup_key) {
             return Err(format!(
                 "Duplicate U2 screen entry for layer {} role {} target '{}'.",
