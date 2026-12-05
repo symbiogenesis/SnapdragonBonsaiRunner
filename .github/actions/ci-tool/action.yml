@@ -60,7 +60,7 @@ runs:
         $ErrorActionPreference = 'Stop'
         $PSNativeCommandUseErrorActionPreference = $true
         $target = Join-Path $env:RUNNER_TEMP 'Bonsai-CiBootstrap'
-        cargo +nightly-2026-11-29-aarch64-pc-windows-msvc build --locked --release --manifest-path (Join-Path $env:GITHUB_WORKSPACE 'Cargo.toml') --package bonsai-ci --bin bonsai-ci --target-dir $target
+        cargo +nightly-2026-11-29-aarch64-pc-windows-msvc build --locked --release --manifest-path (Join-Path $env:GITHUB_WORKSPACE 'Cargo.toml') --config (Join-Path $env:GITHUB_WORKSPACE '.cargo/config.toml') --package bonsai-ci --bin bonsai-ci --target-dir $target
         [void][IO.Directory]::CreateDirectory($env:BONSAI_CI_PACKAGE)
         Copy-Item -LiteralPath (Join-Path $target 'release/bonsai-ci.exe') -Destination (Join-Path $env:BONSAI_CI_PACKAGE 'bonsai-ci.exe')
         $compiler = Join-Path $env:RUNNER_TEMP 'Bonsai-CiBootstrap-Compiler.txt'
