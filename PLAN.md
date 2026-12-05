@@ -2389,7 +2389,8 @@ release intake, CPU text parity and application acceptance.
   [broker and portable-package checks](docs/evidence/bald-source-build.md#hosted-product-compatibility)
   against `rust-lld`. The [original X2 run](docs/evidence/bald-source-build.md#original-x2-timing-attempt)
   stopped in the baseline dependency seed with one surviving owned Job member.
-  Address the seed linkage, then complete a separately authorized paired
+  The harness now pins `rust-lld` for Cargo host units and records bounded
+  Job-member diagnostics on failure. Complete a separately authorized paired
   final-link and end-to-end rebuild comparison on X2 under
   [source, power and budget controls](docs/validation.md). Use Bald by default
   on both native ARM64 families only after those checks establish a build-time

@@ -246,3 +246,11 @@ Job, the work and runner scratch were removed, and the exact ephemeral
 registration was absent. Total owner time was 83.43 seconds. The no-go receipt
 SHA-256 was `a2cae545f3ad43e300fda02c80a7c985327a98bff90dea170c25ce1141cf7153`.
 The original attempt is closed.
+
+Cargo's `target-applies-to-host = false` setting excluded host build scripts
+and proc macros from the benchmark's target linker setting. The corrected
+harness explicitly uses the verified bundled `rust-lld` for those host units
+in the seed and all measured arms. Strict exit handling now records up to
+four verified Job members by sanitized executable basename and exit-signal
+state before teardown. These changes address the configuration gap and future
+failure diagnosis. The original member's identity remains unknown.
