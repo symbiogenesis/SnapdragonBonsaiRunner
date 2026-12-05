@@ -1277,6 +1277,14 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   and Runner serving after a useful verified PQ2 candidate. (Prism `4b5afc5`
   landed Adreno Flash GQA-6 `8`-token verify and small-N MCR GEMV kernels;
   Bonsai 2.5 MTP artifact validation and parity qualification remain open.)
+  After artifact admission, defer draft catch-up across rejected target rows,
+  trim the provisional target suffix, and batch the committed catch-up with
+  the next draft. Check exact state and logits at each accepted-prefix length.
+  Screen output-free prompt catch-up overlap and a bounded draft-only attention
+  window independently. Evaluate persistent draft dispatch, compact proposal
+  IDs and an artifact-bound draft shortlist after an exact fixed chain is
+  useful. Count accepted tokens, draft work, target work, replay and scratch.
+  See the pinned [MTP scheduler][prism-llama-mtp] and [draft model graph][prism-llama-mtp-graph].
 
 ### Memory and profiles
 
@@ -1814,6 +1822,11 @@ backend's existing acceptance sequence govern when to run them.
 
 ## Adreno Vulkan
 
+Use the [published PrismML backends][prism-llama-snapshot] as prior art for
+dispatch, layout traversal and scheduling. The public OpenCL/HTP low-bit
+formats differ from active Bonsai PQ2/PTQ1. Keep the packed Vulkan reference and
+the Rust runtime's exact model arithmetic as separate sources of truth.
+
 - [ ] Qualify Runner's explicit Vulkan launch profile against the pinned worker
   on X1-85 and X2-90. Verify F16 KV admission, CPU-option exclusion, fixed
   sampler capabilities and effective batched-graph placement. Qualify the
@@ -1821,6 +1834,24 @@ backend's existing acceptance sequence govern when to run them.
   workflow and verify ICD access, mitigation and teardown under both desktop
   PSEC and direct headless launch policies on each family before model loading.
   Retain losing outcomes.
+- [ ] **Adreno suffix verification.** Serve exact sampled suffix proposals on
+  the explicit F16-KV Vulkan graph using existing small-N packed projection and
+  Flash GQA-6 kernels (`#39`/`#40`). Account for initial prompt logits and
+  provisional output rows. Commit accepted KV, GDN/conv, token, sampler,
+  grammar and RNG state atomically through mismatch, EOS, output cap,
+  cancellation and backend error. Compare sequential full logits and complete
+  state with `1`, `2`, `4` and `8` rows, then measure committed tokens per
+  second, TTFT and full answers on X1-85 and X2-90. Share the verifier with
+  B25-2 where its target contract matches. Qualify the supported Runner request
+  path without admitting CPU-only options to the Vulkan profile.
+- [ ] **Compact vocabulary output.** Use the resident Vulkan vocabulary head's
+  compact argmax for eligible greedy requests. Preserve ties, nonfinite
+  handling, RNG, checkpoint reuse, cancellation and full logits for existing
+  consumers outside the compact subset. Compare exact sampled top-k separately
+  on resident Adreno and signed Hexagon heads, including masks, history
+  penalties, operation order, ties, RNG, logprobs and fallback. Record
+  transfer bytes and complete-request crossover for supported PQ2/PTQ1 and
+  adapter profiles. See [upstream stable HTP top-k][llama-htp-topk].
 - [ ] Qualify the pinned Prism X1-85 GQA-3 decode, dual-wave Hadamard and 16-token
   GEMM path (`5b8da0a`) and shared X1/X2 batched graph improvements. Compare
   submission counts, arithmetic, placement, prefill and complete-request
@@ -1866,6 +1897,34 @@ backend's existing acceptance sequence govern when to run them.
   [K/V tile reuse across query rows](docs/adreno.md#kv-reuse-across-verifier-query-rows)
   if measured K/V traffic limits throughput. Compare with `#40` independently
   on X1-85 and X2-90. Keep short-block projections conditional under `#24`/`#39`.
+- [ ] **Reduce Adreno recording and submission overhead.** Attribute recording,
+  queue wait, submissions and transfer time. Compare range-scoped dependencies
+  for overlapping reads/writes, including scratch and split-K, with the current
+  synchronized graph. Preserve visibility and terminal buffer ownership under
+  cancellation, loss and scratch reuse. Evaluate early queue submission while
+  recording later work. Extend cached decode replay to eligible GQA-3 shapes
+  where recording dominates. See [PrismML Vulkan queueing][prism-llama-vk-queue]
+  and [range dependencies][prism-llama-vk-ranges].
+- [ ] **Tune packed Adreno geometry in the active graph.** Screen 4/8-output
+  rows, coalesced packed loads, PTQ1 short-column scheduling and a packed-weight
+  FP32-activation alternative when quantization dominates. Compare bounded
+  scalar attention tiles for head dimensions above `128` when spills or TDR
+  limit throughput. Qualify signed and mixed-dot capabilities independently,
+  check packed byte extraction for X1/X2 compiler errata, and isolate skinny
+  F16/cooperative-matrix numerics. Reuse existing OpenCL row variants and Vulkan
+  kernels. Preserve active PQ2/PTQ1 layouts and reference arithmetic. See
+  Qualcomm's [row tiling][llama-adreno-rows], [attention spill bound][llama-adreno-attn]
+  and [packed byte lowering][llama-adreno-bytes] and PrismML's [PTQ1 scheduling][prism-llama-vk-ptq1],
+  [FP32 activation path][prism-llama-vk-f32] and [integer dot admission][prism-llama-vk-dot].
+- [ ] **Reduce recurrent and KV traffic.** Check compatible GDN gate fusion,
+  indexed FP32 state and narrowed state copies against sequential and verifier
+  replay. Preserve independent owners and exact checkpoint bytes. Keep BF16
+  state under its separate numerical gate. After F16 placement and verifier
+  parity, screen native `rsq4kvf` tile decode when long-context K/V traffic
+  limits whole requests. Include grouped K/V reuse, terminal tails, causal
+  masks and existing quantized-KV quality and resource gates. See PrismML's
+  [GDN gate fusion][prism-llama-gdn-gates], [indexed state][prism-llama-gdn-index]
+  and [state storage][prism-llama-gdn-storage].
 - [ ] Qualify full-device benefit, pressure/device-loss/cancellation recovery,
   rollback, resources and safety before selecting a GPU profile. Keep serving-level Adreno
   GPU, async storage and DCVS/power-scaling gates from screening items `#39`–`#44`
@@ -1895,6 +1954,13 @@ backend's existing acceptance sequence govern when to run them.
   placement report and per-generation counts in the owning compiled lanes,
   then bind actual v73 and Adreno device identities, residency, completed
   projections and the fault latch in matched physical X1 runs.
+- [ ] **Execute a bounded hybrid prefill schedule.** Connect the composite
+  scheduler to serving with contiguous tile/layer handoffs when transfer and
+  device-work attribution justify it. Compare whole Adreno graph prefill and
+  CPU tiled prefill with resident Hexagon decode. Screen double-buffered handoff
+  for compatible placement, preserving generation-bound completion, causal
+  state, bounded shared memory and cancellation. Account for transfer, overlap
+  and contention in complete requests and retain losing schedules.
 - [ ] Qualify the pinned model-thread initialization/readiness handshake
   and `startup_projection` facts, including failed initialization, CPU/external
   executors, actual resident counts/bytes and Runner's bounded observation
@@ -1902,8 +1968,21 @@ backend's existing acceptance sequence govern when to run them.
   the supported v73/v81 placements. Bind the receipt to the selected active
   profile and exact runtime.
 - [ ] Qualify existing full-FFN chains, sibling packets, multi-tile N=1 and
-  tile-major reuse independently. Implement true N>1 prefill only with a supported
-  signed solver, causal state, bounded VTCM/DMA and measured total-cost benefit.
+  tile-major reuse independently. Implement true N>1 short verification and
+  prefill with a supported signed solver, causal state and bounded VTCM/DMA.
+  Compare K-block partitioning for a few rows and row partitioning for larger
+  batches with the N=1 controls. Charge RHS preparation, terminal drainage,
+  accepted-prefix replay and complete-request cost independently on v73/v81.
+  See [PrismML HTP shape selection][prism-llama-htp-params].
+- [ ] **Reuse prepared Hexagon packets and RHS.** Cache compatible signed
+  operation shapes and descriptors by arena generation and exact buffer ranges,
+  pack/transform, K, tiling and ABI. Group eligible siblings behind a shared
+  prepared RHS and reject reuse when epilogue geometry or adapter dependencies
+  change. Invalidate on remap, release, shape change or fault. Check late
+  failures leave descriptor, cache and queue state clean. Compare RPCs,
+  staging bytes and complete requests against existing resident FFN and
+  sibling paths. See [PrismML graph reuse][prism-llama-htp-cache] and
+  [same-input fusion][prism-llama-htp-fusion].
 - [ ] Qualify Prism's checked-input reuse for resident FFN packets (`1fd73c4`).
   Verify one- and two-token packet descriptors, pre-import nonfinite rejection,
   geometry rebinding before writes, residual/LoRA parity and terminal fault
@@ -1915,7 +1994,13 @@ backend's existing acceptance sequence govern when to run them.
   scratch on X1/X2. See [resident packets and prefill](docs/hexagon.md#resident-packets-and-prefill).
 - [ ] Integrate remaining RMSNorm/RoPE/attention/conv/GDN VTCM chains only where
   signed operation support, transformed bases, full-state ownership and measured
-  benefit justify placement.
+  benefit justify placement. Start with the existing V2 `RmsNormMulAdd`
+  descriptor builder when the matching signed implementation is admitted.
+  Check grouped K/V reuse, direct compatible tails into provisional COW
+  storage, DMA lookahead, padded VTCM short gathers and tail tiles with and
+  without a mask. Preserve causal state and independent replay across rollback
+  and partial completion. See [PrismML HTP fusion][prism-llama-htp-kv]
+  and [attention DMA][prism-llama-htp-attn].
 - [ ] Extend guarded-Q2/HMX projection controls to broader live activations,
   shapes, tokens, adapters, logits and complete state. Preserve original Q8_K and
   per-128 FMA, every-limb/plane comparisons, selected DSP identity, cleanup and
@@ -2151,6 +2236,10 @@ before adoption.
   and `--hexagon-poll-ms <0..=500>` (Runner `>= 0.1.49` CLI gate,
   `StartupProjection::htp_abi_version`, and `geniex_bench` `AbiCompatibility`);
   physical NPU device qualification remains open.)
+  Screen lossless ARM64 NEON bit transposition on the current cold PQ2 packer
+  against its scalar bytes and existing parallel/cache paths. Include scale
+  bits, padding, partial tiles, shape fallback and readiness on a cold miss.
+  See [PrismML HTP repacking][prism-llama-htp-repack].
 - [ ] **#42 — Pipelined DMA, HVX preparation and HMX chunkwise GDN.** Screen
   [arithmetic-preserving DMA overlap](tools/hexagon/packed-projection.md#dma-overlap-preparation)
   first after signed X1/X2 placement under NPU-3 through NPU-5 and `#43`. Gate HMX FP16
@@ -2162,11 +2251,18 @@ before adoption.
   approximation. (Source ABI parameter builders `HtpHmxW8A8Params` and
   `HtpGdnKernelParams` landed in Prism
   `707d652`; physical qualification remains open.)
+  For v81 X2, compare double-buffered packed DMA prefetch, HVX unpack, HMX
+  compute and store, including fill/drain, tail tiles and scratch reservation.
+  Retain original PQ2/PTQ1 arithmetic and admit any FP16 HMX path under its
+  separate numerical profile. See [PrismML's X2 HMX pipeline][prism-llama-htp-hmx].
 - [ ] **#43 — Device-side explicit async storage fences.** Extend implicit-storage
   dependency tracking and terminal-completion transfer batching to Adreno/Hexagon
   async arenas. (Source `MappedArenaStack`/`MappedArenaExtent` lifetime guards
   and `CompletionPollPolicy` landed in Prism `707d652`/`71cea03`; async arena
-  qualification remains open.)
+  qualification remains open.) Batch typed transfer ranges, check packed DMA
+  stride widths and large offsets, and preserve terminal completion before
+  reusing or releasing imported arenas. Test alias, partial submission, timeout
+  and cancellation with device-specific lifetime accounting.
 - [ ] **#44 — Sustained versus burst accelerator DCVS/HMX power policy.** Compare
   sustained versus burst clock/power modes on X1/X2 using complete-answer latency,
   energy/charge delta and thermal comfort rather than peak microbenchmark clocks.
@@ -2175,6 +2271,29 @@ before adoption.
   gate); matched-power X1/X2 qualification remains open.)
 
 ## Survey ideas outside the current laptop backlog
+
+[prism-llama-mtp]: https://github.com/PrismML-Eng/llama.cpp/blob/41c86f7d6d0ab27c5d0529958d7ee7aa3091309f/common/speculative.cpp#L2290-L2466
+[prism-llama-mtp-graph]: https://github.com/PrismML-Eng/llama.cpp/blob/41c86f7d6d0ab27c5d0529958d7ee7aa3091309f/src/models/qwen35.cpp#L862-L909
+[prism-llama-vk-queue]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-vulkan/ggml-vulkan.cpp#L14587-L14634
+[prism-llama-vk-ranges]: https://github.com/PrismML-Eng/llama.cpp/blob/41c86f7d6d0ab27c5d0529958d7ee7aa3091309f/ggml/src/ggml-vulkan/ggml-vulkan.cpp#L11442-L11521
+[prism-llama-vk-ptq1]: https://github.com/PrismML-Eng/llama.cpp/pull/188
+[prism-llama-vk-f32]: https://github.com/PrismML-Eng/llama.cpp/pull/252
+[prism-llama-vk-dot]: https://github.com/PrismML-Eng/llama.cpp/pull/498
+[prism-llama-gdn-gates]: https://github.com/PrismML-Eng/llama.cpp/pull/165
+[prism-llama-gdn-index]: https://github.com/PrismML-Eng/llama.cpp/pull/298
+[prism-llama-gdn-storage]: https://github.com/PrismML-Eng/llama.cpp/pull/299
+[prism-llama-htp-params]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp-kparams.cpp#L774-L832
+[prism-llama-htp-cache]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/ggml-hexagon.cpp#L2538-L2575
+[prism-llama-htp-fusion]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp-fusion.cpp#L212-L300
+[prism-llama-htp-kv]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp-fusion.cpp#L344-L379
+[prism-llama-htp-attn]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp/flash-attn-ops.c#L428-L531
+[prism-llama-htp-repack]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp-repack.cpp#L175-L204
+[prism-llama-htp-hmx]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp/matmul-ops.c#L2741-L2845
+[llama-htp-topk]: https://github.com/ggml-org/llama.cpp/pull/31279
+[llama-adreno-rows]: https://github.com/ggml-org/llama.cpp/pull/31577
+[llama-adreno-attn]: https://github.com/ggml-org/llama.cpp/pull/30829
+[llama-adreno-bytes]: https://github.com/ggml-org/llama.cpp/pull/30821
+[prism-llama-snapshot]: https://github.com/PrismML-Eng/llama.cpp/tree/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src
 
 - [ ] **F1 — Conditional research.** After a useful verifier and compatible
   published auxiliary exist, screen trained parallel/phrase proposals — including
