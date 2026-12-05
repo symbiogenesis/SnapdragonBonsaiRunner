@@ -213,7 +213,9 @@ fn publish_artifact(path: &Path, bytes: &[u8]) -> Result<()> {
 fn encode_artifact(artifact: &SpeechLoraArtifact) -> Result<Vec<u8>> {
     let bytes = serde_json::to_vec(artifact).map_err(|err| err.to_string())?;
     if !u64::try_from(bytes.len()).is_ok_and(|len| len <= MAX_ARTIFACT_BYTES) {
-        return Err(format!("Speech LoRA artifact exceeds {MAX_ARTIFACT_BYTES} bytes."));
+        return Err(format!(
+            "Speech LoRA artifact exceeds {MAX_ARTIFACT_BYTES} bytes."
+        ));
     }
     Ok(bytes)
 }
@@ -500,7 +502,9 @@ fn run_build(request: BuildRequest) -> Result<Value> {
     let mut patches = BTreeMap::new();
     for (site, input) in request.patches {
         if !eligible_site(request.target, &site) {
-            return Err(format!("Site '{site}' is unsupported by the requested speech runtime."));
+            return Err(format!(
+                "Site '{site}' is unsupported by the requested speech runtime."
+            ));
         }
         let rank_f32 = u16::try_from(input.rank)
             .map(f32::from)
@@ -933,7 +937,10 @@ const fn ggml_type_name(type_id: u32) -> &'static str {
 }
 
 fn is_talker_lora_eligible(name: &str) -> bool {
-    if matches!(name, "talker.text_proj.fc1.weight" | "talker.text_proj.fc2.weight" | "talker.codec_head.weight") {
+    if matches!(
+        name,
+        "talker.text_proj.fc1.weight" | "talker.text_proj.fc2.weight" | "talker.codec_head.weight"
+    ) {
         return true;
     }
     let Some(rest) = name.strip_prefix("talker.blk.") else {
@@ -1126,27 +1133,23 @@ fn f16_to_f32(bits: u16) -> f32 {
 }
 
 fn row_byte_len(type_id: u32, in_dim: usize) -> Result<usize> {
-    match type_id {
-        0 => in_dim
-            .checked_mul(4)
-            .ok_or_else(|| "F32 row byte length overflowed.".into()),
-        1 => in_dim
-            .checked_mul(2)
-            .ok_or_else(|| "F16 row byte length overflowed.".into()),
-        8 => {
-            if !in_dim.is_multiple_of(32) {
-                return Err(format!(
-                    "Q8_0 tensor inDim {in_dim} is not a multiple of 32."
-                ));
-            }
-            (in_dim / 32)
-                .checked_mul(34)
-                .ok_or_else(|| "Q8_0 row byte length overflowed.".into())
-        }
-        _ => Err(format!(
-            "diff-extract supports F32 (0), F16 (1), and Q8_0 (8) tensors (got ggmlType {type_id})."
-        )),
+    let (width, bytes) = match type_id {
+        0 => (1, 4),
+        1 => (1, 2),
+        8 => (32, 34),
+        12 => (256, 144),
+        14 => (256, 210),
+        _ => return Err(format!("Unsupported speech tensor ggmlType {type_id}.")),
+    };
+    if !in_dim.is_multiple_of(width) {
+        return Err(format!(
+            "{} row dimension {in_dim} is not a multiple of {width}.",
+            ggml_type_name(type_id)
+        ));
     }
+    (in_dim / width)
+        .checked_mul(bytes)
+        .ok_or_else(|| "Speech tensor row byte length overflowed.".into())
 }
 
 fn dequantize_row_into(
@@ -1156,8 +1159,8 @@ fn dequantize_row_into(
     dst: &mut [f32],
     site: &str,
 ) -> Result<()> {
-    if dst.len() != in_dim {
-        return Err("Dequantize destination length mismatch.".into());
+    if dst.len() != in_dim || row_bytes.len() != row_byte_len(type_id, in_dim)? {
+        return Err("Speech tensor row length mismatch.".into());
     }
     match type_id {
         0 => {
@@ -1201,11 +1204,30 @@ fn dequantize_row_into(
                 }
             }
         }
-        _ => {
-            return Err(format!(
-                "diff-extract supports F32, F16, and Q8_0 tensors (got ggmlType {type_id})."
-            ));
+        12 => {
+            for (block, output) in row_bytes
+                .as_chunks::<144>()
+                .0
+                .iter()
+                .zip(dst.as_chunks_mut::<256>().0)
+            {
+                bonsai_artifacts::speech_quant::decode_q4_k_block(block, output);
+            }
         }
+        14 => {
+            for (block, output) in row_bytes
+                .as_chunks::<210>()
+                .0
+                .iter()
+                .zip(dst.as_chunks_mut::<256>().0)
+            {
+                bonsai_artifacts::speech_quant::decode_q6_k_block(block, output);
+            }
+        }
+        _ => return Err(format!("Unsupported speech tensor ggmlType {type_id}.")),
+    }
+    if matches!(type_id, 12 | 14) && dst.iter().any(|value| !value.is_finite()) {
+        return Err(format!("Site '{site}' contains nonfinite K-quant weights."));
     }
     Ok(())
 }
@@ -1675,7 +1697,9 @@ fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
     };
     for index in [&base_index, &tuned_index] {
         if metadata_architecture(index).as_deref() != Some(expected_arch) {
-            return Err(format!("Both GGUF architectures must match the requested target ({expected_arch})."));
+            return Err(format!(
+                "Both GGUF architectures must match the requested target ({expected_arch})."
+            ));
         }
     }
 
@@ -1698,7 +1722,9 @@ fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
         for site in explicit {
             validate_site_name(site).map_err(|error| error.to_string())?;
             if !eligible_site(request.target, site) {
-                return Err(format!("Site '{site}' is unsupported by the requested speech runtime."));
+                return Err(format!(
+                    "Site '{site}' is unsupported by the requested speech runtime."
+                ));
             }
             if !unique.insert(site.clone()) {
                 return Err(format!("Duplicate speech LoRA site '{site}'."));
@@ -1830,7 +1856,10 @@ fn exported_relative_error(patch: &SpeechLoraPatch, delta: &[f32], delta_norm: f
     let gain = f64::from(patch.alpha_over_rank) * f64::from(patch.scale);
     let mut residual = vec![0.0_f64; patch.in_dim];
     let mut error_energy = 0.0;
-    for (target, b_row) in delta.chunks_exact(patch.in_dim).zip(patch.lora_b.chunks_exact(patch.rank)) {
+    for (target, b_row) in delta
+        .chunks_exact(patch.in_dim)
+        .zip(patch.lora_b.chunks_exact(patch.rank))
+    {
         for (value, &weight) in residual.iter_mut().zip(target) {
             *value = f64::from(weight);
         }
@@ -2101,6 +2130,50 @@ mod tests {
     }
 
     #[test]
+    fn mixed_asr_quantization_reconstructs_the_tuned_minus_base_residual() -> Result<()> {
+        let dir = temp_dir("asr-mixed-quant");
+        let site = "dec.blocks.0.attn.q.weight";
+        let base = dir.join("lower.gguf");
+        let tuned = dir.join("reference.gguf");
+        // Q4_K d=1, min=0 and unit group scales. Every nibble is 5.
+        let mut q4 = [0_u8; 144];
+        q4[..2].copy_from_slice(&0x3c00_u16.to_le_bytes());
+        q4[4..8].fill(1);
+        q4[12..16].fill(1);
+        q4[16..].fill(0x55);
+        // Q6_K (code=34, bias=32, scale=3, d=1) represents 6.
+        let mut q6 = [0x22_u8; 210];
+        q6[128..192].fill(0xaa);
+        q6[192..208].fill(3);
+        q6[208..].copy_from_slice(&0x3c00_u16.to_le_bytes());
+        for (path, ty, data) in [(&base, 12, q4.as_slice()), (&tuned, 14, q6.as_slice())] {
+            fs::write(
+                path,
+                build_synthetic_gguf("qwen3_asr", &[(site, &[256, 1], ty, data)]),
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        let result = run(json!({
+            "operation":"diff-extract", "schemaVersion":1, "target":"asr", "name":"k-quant",
+            "baseGgufPath":base, "tunedGgufPath":tuned, "sites":[site], "rank":1
+        }))?;
+        assert_eq!(result["sites"][0]["deltaFrobeniusNorm"], 16.0);
+        assert!(
+            result["sites"][0]["relativeReconstructionError"]
+                .as_f64()
+                .unwrap_or(1.0)
+                < 1e-6
+        );
+        assert!(row_byte_len(12, 255).is_err());
+        let mut out = [0.0; 256];
+        assert!(dequantize_row_into(14, &q6[..209], 256, &mut out, site).is_err());
+        q6[208..].copy_from_slice(&0x7c00_u16.to_le_bytes());
+        assert!(dequantize_row_into(14, &q6, 256, &mut out, site).is_err());
+        fs::remove_dir_all(dir).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
     fn inspect_gguf_and_diff_extract_round_trip_with_synthetic_ggufs() -> Result<()> {
         let dir = temp_dir("gguf-diff");
         let base_path = dir.join("base.gguf");
@@ -2278,7 +2351,9 @@ mod tests {
         });
         // Only column 1 survives, scaled by 0.5. The residual rows are [1,1,0], [2,2,0].
         let pruned = run(asr_request.clone())?;
-        let measured = pruned["sites"][0]["relativeReconstructionError"].as_f64().ok_or("error")?;
+        let measured = pruned["sites"][0]["relativeReconstructionError"]
+            .as_f64()
+            .ok_or("error")?;
         assert!((measured - (10.0_f64 / 25.0).sqrt()).abs() < 1e-6);
         let mut invalid = asr_request.clone();
         invalid["target"] = json!("tts");
@@ -2286,7 +2361,10 @@ mod tests {
         for (sites, message) in [
             (json!(["talker.text_proj.fc1.weight"]), "unsupported"),
             (json!(["dec.blocks.00.attn.q.weight"]), "unsupported"),
-            (json!(["dec.blocks.0.attn.q.weight", "dec.blocks.0.attn.q.weight"]), "Duplicate"),
+            (
+                json!(["dec.blocks.0.attn.q.weight", "dec.blocks.0.attn.q.weight"]),
+                "Duplicate",
+            ),
         ] {
             let mut invalid = asr_request.clone();
             invalid["sites"] = sites;

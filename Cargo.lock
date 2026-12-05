@@ -516,6 +516,7 @@ name = "bonsai-artifacts"
 version = "0.3.41"
 dependencies = [
  "bonsai-native-hash",
+ "bonsai-ternary",
  "bonsai-windows-credentials",
  "bonsai-windows-process",
  "const-hex",
