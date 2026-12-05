@@ -198,3 +198,23 @@ Jobs both exited 0 with zero active processes. The workload closed after
 and charge was 44% at both aggregate and build-arm endpoints. These
 observations support reproduction. The build roots and logs were removed
 and one digest-matched image was staged privately for the X2 benchmark.
+
+## Hosted product compatibility
+
+[Run 47462152877, attempt 1](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47462152877)
+passed on Runner revision `6472a7f6b5fef40aa383f51558c3774b49242a8d`.
+Both clean Bald builds reproduced the private X2 candidate. Real ARM64 broker
+builds reported the same native `--help` output, 199 imported symbols, 14,471
+unwind records, matching PE hardening properties, and valid CodeView/PDB pairs.
+Both portable launchers passed native startup, extraction, inventory, compiled
+Prism lock and maintenance execution checks. The package smoke did not run a
+model or establish clean-machine acceptance. It used the same third-party
+notices with SHA-256
+`1f16256c44b106311716c45028bfb7cc358c74f04cf939b9941b2b340f539a2b`.
+
+[Dispatch 47465901667, attempt 1](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47465901667)
+failed before GitHub created the self-hosted job. The ordinary Sandbox jobs
+were skipped. An explicit numeric REST request also failed validation with
+HTTP 422. The dedicated workflow now dispatches directly and uses the same
+source, budget, power and cleanup checks. No laptop clock started and no
+linker timing samples were collected by either dispatch request.

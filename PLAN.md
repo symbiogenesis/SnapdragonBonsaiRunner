@@ -2385,9 +2385,10 @@ release intake, CPU text parity and application acceptance.
   applicable redistribution notices for the pinned dependency closure.
   The [offline build recipe](tools/linker/Build-BaldPe.ps1) produced a
   [byte-identical static CRT candidate](docs/evidence/bald-source-build.md#private-x2-static-candidate)
-  on hosted ARM64 and X2. Finish product loading, static CRT, PDB and
-  packaging checks against `rust-lld`, then compare
-  final-link and end-to-end rebuild time on X2 under
+  on hosted ARM64 and X2. The pinned candidate passed the hosted ARM64
+  [broker and portable-package checks](docs/evidence/bald-source-build.md#hosted-product-compatibility)
+  against `rust-lld`. Complete the paired final-link and end-to-end rebuild
+  comparison on X2 under
   [source, power and budget controls](docs/validation.md). Use Bald by default
   on both native ARM64 families only after those checks establish a build-time
   benefit on X2. X1 measurements remain pending access to hardware. Verify the
