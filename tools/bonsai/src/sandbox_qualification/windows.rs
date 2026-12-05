@@ -1,9 +1,10 @@
 //! Hosted preparation and one original-budget native sandbox fixture sequence.
 
 use super::{
-    FILES, MXC_SDK_VERSION, TOOLCHAIN, Workload, inventory, package_identity, remaining_fit,
-    selected_artifacts, text, vulkan_instance_access,
+    FILES, MXC_SDK_VERSION, TOOLCHAIN, Workload, inventory, matched_vulkan_serving_access,
+    package_identity, remaining_fit, selected_artifacts, text, vulkan_instance_access,
 };
+use bonsai_cpu_policy::hardware::SnapdragonFamily;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -430,6 +431,7 @@ struct Execution<'a> {
     deadline: u64,
     work_deadline: u64,
     frequency: u64,
+    vulkan_host: Option<SnapdragonFamily>,
 }
 
 fn execute_case(
@@ -437,7 +439,6 @@ fn execute_case(
     binary: &str,
     name: &str,
     record: &mut Value,
-    workload: Workload,
 ) -> crate::Result<()> {
     let output = child(
         execution.root,
@@ -484,26 +485,28 @@ fn execute_case(
             "Native sandbox case failed or produced no exact positive test result: {name}"
         ));
     }
-    if workload == Workload::VulkanServingAccess {
-        record["VulkanInstanceAccess"] = vulkan_instance_access(&output.1)?;
+    if let Some(family) = execution.vulkan_host {
+        record["VulkanInstanceAccess"] = vulkan_instance_access(&output.1, family)?;
     }
     Ok(())
 }
 
-fn native_host(report: &mut Value, target: &str) -> crate::Result<()> {
+fn native_host(report: &mut Value, target: &str) -> crate::Result<Option<SnapdragonFamily>> {
     let host = bonsai_windows_process::native_build_host().map_err(|error| error.to_string())?;
     report["Cpu"] = host.processor_name.clone().into();
     report["WindowsVersion"] = host.windows_version.into();
     report["Architecture"] = "Arm64".into();
-    if target == "snapdragon"
-        && bonsai_cpu_policy::hardware::SnapdragonFamily::from_processor_name(&host.processor_name)
-            .is_none()
-    {
-        return Err(
-            "Sandbox owner requires actual Snapdragon X Elite or X2 Elite Extreme identity.".into(),
-        );
+    if target == "snapdragon" {
+        let family = SnapdragonFamily::from_processor_name(&host.processor_name).ok_or(
+            "Sandbox owner requires actual Snapdragon X Elite or X2 Elite Extreme identity.",
+        )?;
+        report["DeviceModel"] = family.device_model().into();
+        report["ObservedProcessorSku"] = json!(SnapdragonFamily::observed_processor_sku(
+            &host.processor_name
+        ));
+        return Ok(Some(family));
     }
-    Ok(())
+    Ok(None)
 }
 
 fn qualify(request: &Value) -> crate::Result<Value> {
@@ -537,8 +540,16 @@ fn qualify(request: &Value) -> crate::Result<Value> {
         return Err("Sandbox target differs from its admitted runner environment.".into());
     }
     let mut report = json!({"SchemaVersion":2,"Kind":"native-sandbox-prebuilt-qualification","Revision":env("GITHUB_SHA")?,"RunId":env("GITHUB_RUN_ID")?,"RunAttempt":env("GITHUB_RUN_ATTEMPT")?,"Toolchain":TOOLCHAIN,"Target":target,"Workload":workload.name(),"Tests":workload.cases().iter().map(|(_,name)|json!({"Name":name,"ExitCode":null,"Passed":false,"Status":"pending","PowerBefore":null,"PowerAfter":null})).collect::<Vec<_>>(),"Passed":false,"ActualModelQualified":false,"BrokerOnlyTransportQualified":false,"PerformanceMeasured":false,"PowerBefore":crate::host_cpu::power_snapshot(),"PowerAfter":null,"PreBootstrapPower":null,"WholeJobMaximumSeconds":300,"FixedCaseCount":workload.cases().len(),"EstimatedTotalSeconds":workload.estimated_total_seconds(),"Cleanup":{"WorkingDirectoryRemoved":false,"RetainedForDiagnosis":false},"Scope":workload.scope()});
+    if workload == Workload::VulkanServingAccess {
+        report["VulkanServingAccessMatched"] = false.into();
+    }
     let result = (|| -> crate::Result<Value> {
         let (deadline, work_deadline, frequency) = budget(&mut report)?;
+        let (receipt, _receipt_handle, _files) =
+            hold_package(&root, deadline, frequency, workload)?;
+        report["Package"] = receipt.clone();
+        report["MxcVersion"] = receipt["MxcVersion"].clone();
+        let family = native_host(&mut report, target)?;
         let execution = Execution {
             root: &root,
             evidence: &evidence,
@@ -546,12 +557,8 @@ fn qualify(request: &Value) -> crate::Result<Value> {
             deadline,
             work_deadline,
             frequency,
+            vulkan_host: family.filter(|_| workload == Workload::VulkanServingAccess),
         };
-        let (receipt, _receipt_handle, _files) =
-            hold_package(&root, deadline, frequency, workload)?;
-        report["Package"] = receipt.clone();
-        report["MxcVersion"] = receipt["MxcVersion"].clone();
-        native_host(&mut report, target)?;
         for binary in ["sandbox-ownership.exe", "sandbox-contained.exe"] {
             let listed = child(
                 &root,
@@ -578,13 +585,7 @@ fn qualify(request: &Value) -> crate::Result<Value> {
             report["Tests"][index]["Status"] = "running".into();
             report["Tests"][index]["PowerBefore"] = crate::host_cpu::power_snapshot();
             write_json(&evidence.join("qualification.json"), &report)?;
-            let outcome = execute_case(
-                &execution,
-                binary,
-                name,
-                &mut report["Tests"][index],
-                workload,
-            );
+            let outcome = execute_case(&execution, binary, name, &mut report["Tests"][index]);
             report["Tests"][index]["PowerAfter"] = crate::host_cpu::power_snapshot();
             report["Tests"][index]["Passed"] = outcome.is_ok().into();
             report["Tests"][index]["Status"] =
@@ -597,6 +598,10 @@ fn qualify(request: &Value) -> crate::Result<Value> {
         fs::remove_dir_all(&work).map_err(|error| error.to_string())?;
         report["Cleanup"]["WorkingDirectoryRemoved"] = true.into();
         check_deadline(deadline, frequency)?;
+        if workload == Workload::VulkanServingAccess {
+            report["VulkanServingAccessMatched"] =
+                matched_vulkan_serving_access(&report["Tests"]).into();
+        }
         report["Passed"] = true.into();
         Ok(
             json!({"Passed":true,"QualificationReceipt":evidence.join("qualification.json"),"ActualModelQualified":false,"PerformanceMeasured":false}),

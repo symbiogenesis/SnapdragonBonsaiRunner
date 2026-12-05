@@ -167,7 +167,12 @@ impl Workload {
 }
 
 #[cfg(any(windows, test))]
-fn vulkan_instance_access(output: &str) -> crate::Result<Value> {
+fn vulkan_instance_access(
+    output: &str,
+    host: bonsai_cpu_policy::hardware::SnapdragonFamily,
+) -> crate::Result<Value> {
+    use bonsai_cpu_policy::hardware::SnapdragonFamily;
+
     let mut observations = output
         .lines()
         .filter_map(|line| line.strip_prefix("vulkan-instance-access-v1 "));
@@ -192,7 +197,75 @@ fn vulkan_instance_access(output: &str) -> crate::Result<Value> {
     if observations.next().is_some() {
         return Err("Vulkan instance access observation is duplicated.".into());
     }
-    Ok(json!({"Status":status,"Details":details,"OwnedWorkerStopped":true}))
+    let expected_family = match host {
+        SnapdragonFamily::XElite => "X1_85",
+        SnapdragonFamily::X2EliteExtreme => "X2_90",
+    };
+    let expected = if status == "query-failed" {
+        None
+    } else {
+        let (header, adapters) = details
+            .split_once(" adapters=")
+            .ok_or("Vulkan access observation omitted the adapter list.")?;
+        let mut versions = header.split(' ').skip(1);
+        for prefix in ["loader_api=", "application_api="] {
+            versions
+                .next()
+                .and_then(|value| value.strip_prefix(prefix))
+                .and_then(|value| value.parse::<u32>().ok())
+                .filter(|&value| value != 0)
+                .ok_or("Vulkan access observation has an invalid API version.")?;
+        }
+        if versions.next().is_some() || (status == "adreno-enumerated") == adapters.is_empty() {
+            return Err("Vulkan access status and adapter inventory disagree.".into());
+        }
+        let mut matching = Vec::new();
+        for adapter in adapters.split(',').filter(|_| !adapters.is_empty()) {
+            let (family, device, driver, api) = parse_vulkan_access_adapter(adapter)
+                .ok_or("Vulkan access observation has an invalid adapter identity.")?;
+            if family == expected_family {
+                matching.push(json!({"Family":family,"DeviceId":device,"DriverVersion":driver,"ApiVersion":api}));
+            }
+        }
+        match matching.as_slice() {
+            [adapter] => Some(adapter.clone()),
+            _ => None,
+        }
+    };
+    Ok(
+        json!({"Status":status,"Details":details,"OwnedWorkerStopped":true,
+        "ExpectedAdapterFamily":expected_family,"MatchedAdapter":expected}),
+    )
+}
+
+#[cfg(any(windows, test))]
+fn parse_vulkan_access_adapter(adapter: &str) -> Option<(&str, u32, u32, u32)> {
+    let mut fields = adapter.split(':');
+    let family = fields
+        .next()
+        .filter(|family| matches!(*family, "X1_85" | "X2_90"))?;
+    let device = fields
+        .next()
+        .filter(|id| (4..=8).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .and_then(|id| u32::from_str_radix(id, 16).ok())?;
+    let driver = fields.next()?.parse().ok()?;
+    let api = fields
+        .next()
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|&value| value != 0)?;
+    fields
+        .next()
+        .is_none()
+        .then_some((family, device, driver, api))
+}
+
+#[cfg(any(windows, test))]
+fn matched_vulkan_serving_access(tests: &Value) -> bool {
+    let first = &tests[0]["VulkanInstanceAccess"]["MatchedAdapter"];
+    tests[0]["Passed"] == true
+        && tests[1]["Passed"] == true
+        && first.is_object()
+        && first == &tests[1]["VulkanInstanceAccess"]["MatchedAdapter"]
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> crate::Result<&'a str> {
@@ -339,32 +412,56 @@ mod tests {
     #[test]
     fn sandbox_vulkan_access_workload_keeps_both_policies_and_losing_observations()
     -> crate::Result<()> {
+        use bonsai_cpu_policy::hardware::SnapdragonFamily::{X2EliteExtreme, XElite};
+
         let workload = Workload::select(Some(&json!("vulkan-serving-access-v1")))?;
         assert_eq!(workload.cases(), VULKAN_SERVING_ACCESS_CASES);
         assert_eq!(workload.seconds(), &[30, 35]);
         assert_eq!(workload.estimated_total_seconds(), 125);
         remaining_fit(0, 10, 650, 2, workload)?;
         assert!(remaining_fit(1, 10, 650, 2, workload).is_err());
-        for status in [
-            "adreno-enumerated",
-            "no-target-adreno-enumerated",
-            "query-failed",
+        for (status, details) in [
+            (
+                "no-target-adreno-enumerated",
+                "loader_api=1 application_api=1 adapters=",
+            ),
+            ("query-failed", "vk_result=Some(-9)"),
         ] {
-            let record = vulkan_instance_access(&format!(
-                "running 1 test\nvulkan-instance-access-v1 {status} win32k=1 vk_result=Some(-9)\n"
-            ))?;
+            let record = vulkan_instance_access(
+                &format!("running 1 test\nvulkan-instance-access-v1 {status} win32k=1 {details}\n"),
+                X2EliteExtreme,
+            )?;
             assert_eq!(record["Status"], status);
             assert_eq!(record["OwnedWorkerStopped"], true);
+            assert!(record["MatchedAdapter"].is_null());
         }
-        let valid = "vulkan-instance-access-v1 adreno-enumerated win32k=1 adapters=X2_90:0000:1:1";
+        let valid = "vulkan-instance-access-v1 adreno-enumerated win32k=1 loader_api=1 application_api=1 adapters=X2_90:0000:1:1";
+        let x2 = vulkan_instance_access(valid, X2EliteExtreme)?;
+        assert_eq!(x2["MatchedAdapter"]["Family"], "X2_90");
+        assert!(vulkan_instance_access(valid, XElite)?["MatchedAdapter"].is_null());
+        assert!(
+            vulkan_instance_access(&format!("{valid},X2_90:0001:1:1"), X2EliteExtreme)?
+                ["MatchedAdapter"]
+                .is_null()
+        );
+        let receipt = |first: &Value, second: &Value| json!([{"Passed":true,"VulkanInstanceAccess":first},{"Passed":true,"VulkanInstanceAccess":second}]);
+        let changed_driver =
+            vulkan_instance_access(&valid.replace(":1:1", ":2:1"), X2EliteExtreme)?;
+        assert!(matched_vulkan_serving_access(&receipt(&x2, &x2)));
+        assert!(!matched_vulkan_serving_access(&receipt(
+            &x2,
+            &changed_driver
+        )));
         for output in [
             String::new(),
             format!("{valid}\n{valid}"),
             valid.replace("win32k=1", "win32k=0"),
             valid.replace("adreno-enumerated", "unknown-outcome"),
+            valid.replace("X2_90:0000:1:1", ""),
+            valid.replace("X2_90:0000:1:1", "X2_90:0000:1:1:1"),
             format!("{valid}{}", "x".repeat(4096)),
         ] {
-            assert!(vulkan_instance_access(&output).is_err());
+            assert!(vulkan_instance_access(&output, X2EliteExtreme).is_err());
         }
         Ok(())
     }
