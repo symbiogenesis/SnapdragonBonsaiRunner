@@ -616,6 +616,22 @@ offline admission rules. Semantic overlap, Unicode content beyond template
 scaffolding, source-bound producer proof, and actual capture retain their
 separate review and qualification gates.
 
+The W8 wrapper uses three schema-1 handoff operations, each bound to the
+reviewed plan by `manifestPath` and its `manifestSha256`.
+
+- `check-probe` matches the selected FFN layer, groups, rank and representation
+  to the planned probe request and its complete fit/development sequences.
+- `fit-capture` reads up to 32 MiB from `capturePath`. For a new capture,
+  pass `captureFileSha256` from the probe receipt, `controls` and an optional
+  `outputPath`. A stored schema-2 fit request may supply its own controls and
+  destination. Fitting checks the teacher and adapter identity, exact row order
+  and each graph-specific token prefix against the manifest before fitting the
+  same bytes. The receipt records the actual capture-file and manifest digests.
+- `check-replay` takes the schema-3 capture file and digest, plus the published
+  `recoveryArtifactPath` and `recoveryArtifactSha256`. It recomputes every
+  compensated row with the frozen factors and compares all F32 output bits.
+  The verdict covers the supplied fixed-token capture at its single site.
+
 ## Bonsai 2.5 teacher-forced comparison
 
 `bonsai-tools teacher-forced-compare` compares retained full-vocabulary

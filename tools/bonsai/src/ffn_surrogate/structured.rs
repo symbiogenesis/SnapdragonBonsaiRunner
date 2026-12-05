@@ -1,6 +1,7 @@
 //! Paired structured-FFN compensation; supplied capture claims remain unauthenticated.
 
 mod application;
+pub(crate) use application::check_replay_factors;
 #[cfg(test)]
 mod tests;
 

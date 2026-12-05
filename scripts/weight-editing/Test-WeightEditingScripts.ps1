@@ -387,17 +387,21 @@ Invoke-TestCase -Name 'Invoke-FfnOmissionPipeline.ps1 explicit v2 splits, ffn-ti
     $v1 = (& $ffnScript -PlanSchemaVersion 1 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($v1.ffnPlan.request.schemaVersion -eq 1) 'Expected ffn-plan v1.'
     Assert-True ($v1.calibrationManifest.command -ceq 'calibration-manifest') 'Expected calibration-manifest.'
-    Assert-True ($v1.ffnSurrogate.request.schemaVersion -eq 2) 'Expected ffn-surrogate schemaVersion 2.'
+    Assert-True ($v1.ffnSurrogate.request.operation -ceq 'fit-capture') 'Expected manifest-bound schema-2 fitting.'
 
     $v2 = (& $ffnScript -PlanSchemaVersion 2 -FitPrompts @('ffn-fit-0', 'ffn-fit-1') -DevelopmentPrompts @('ffn-dev-0') -HeldoutPrompts @('ffn-hold-0') `
         -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe' -FfnProbePath 'C:\External\Tools\ffn_patch_probe.exe' `
-        -ModelPath 'C:\External\Models\bonsai25.gguf' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+        -ModelPath 'C:\External\Models\bonsai25.gguf' -AdapterPath 'C:\External\Models\adapter.gguf' -AdapterScaleBits '3f800000' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($v2.ffnPlan.request.schemaVersion -eq 2) 'Expected ffn-plan v2.'
     $expectedManifest = New-SplitManifest -Fit @('ffn-fit-0', 'ffn-fit-1') -Development @('ffn-dev-0') -Heldout @('ffn-hold-0') -RequireAllNonEmpty
     Assert-True ($v2.ffnPlan.request.fitPromptSha256s[0] -ceq $expectedManifest.fit[0]) 'v2 plan must use explicit FitPrompts.'
     Assert-True ($v2.ffnTiming.arguments -contains 'ffn-timing') 'Expected ffn-timing dry-run.'
     Assert-True ($v2.ffnProbeCapture.request.captureKind -ceq 'ffn-group-omission') 'Expected ffn-group-omission capture dry-run.'
     Assert-True ($v2.ffnCompensatedReplay.request.captureKind -ceq 'ffn-group-omission') 'Expected schema-3 replay dry-run.'
+    foreach ($field in @('adapterPath', 'adapterScaleBits', 'modelPath', 'weightRepresentation', 'layer', 'runtimeSourceCommit')) {
+        Assert-True ($v2.ffnCompensatedReplay.request.$field -ceq $v2.ffnProbeCapture.request.$field) "Replay changed capture field $field."
+    }
+    Assert-True ($v2.ffnCompensatedReplay.request.adapterScaleBits -ceq '3f800000') 'Expected the fitted adapter composition on replay.'
     Assert-True (-not [string]::IsNullOrWhiteSpace([string]$v2.ffnCompensatedReplay.request.patchPath)) 'Schema-3 replay must specify patchPath.'
 
     Assert-Throws -Message 'Live v2 requires explicit splits' -ExpectedPattern '-FitPrompts, -DevelopmentPrompts, and -HeldoutPrompts are required' -Action {

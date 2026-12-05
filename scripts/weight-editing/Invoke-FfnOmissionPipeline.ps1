@@ -53,6 +53,9 @@ param(
     [int]$RowWorkers = 0,
 
     [string]$FfnProbePath,
+    [string]$AdapterPath,
+    [ValidatePattern('^[0-9a-f]{8}$')]
+    [string]$AdapterScaleBits = '00000000',
     [string]$ProbeRequestPath,
     [string]$ProbeSequencesPath,
     [string]$ProbeCaptureOutputPath,
@@ -125,43 +128,14 @@ function Resolve-SourceCommitOrTemplate {
     throw '-RuntimeSourceCommit is required in live mode.'
 }
 
-function Test-FfnSurrogateGateSet {
-    param(
-        [Parameter(Mandatory)]$Diagnostics,
-        [Parameter(Mandatory)][string]$Label
-    )
-
-    $fit = $Diagnostics.fit
-    $dev = $Diagnostics.development
-    $devRelErr = [double]$dev.relativeSquaredError
-    $fitRelErr = [double]$fit.relativeSquaredError
-    $genGap = $devRelErr - $fitRelErr
-    $compErr = [double]$dev.compensatedSquaredError
-    $uncompErr = [double]$dev.uncompensatedSquaredError
-
-    $gateTeacherEnergy = ($devRelErr -le 0.1)
-    $gateGeneralizationGap = ($genGap -le 0.05)
-    $gateBeatsUncompensated = ($compErr -le $uncompErr)
-
-    return [pscustomobject]@{
-        arithmetic                 = $Label
-        developmentRelativeError   = $devRelErr
-        fitRelativeError           = $fitRelErr
-        generalizationGap          = $genGap
-        compensatedSquaredError    = $compErr
-        uncompensatedSquaredError  = $uncompErr
-        passesTeacherEnergy10Pct   = $gateTeacherEnergy
-        passesGeneralizationGap5pp = $gateGeneralizationGap
-        beatsUncompensatedBranch   = $gateBeatsUncompensated
-        passed                     = ($gateTeacherEnergy -and $gateGeneralizationGap -and $gateBeatsUncompensated)
-    }
+if ($SurrogateRequestPath -and $FfnProbePath) {
+    throw 'Select a pre-existing surrogate request or a new probe capture.'
 }
-
 $tracker = New-BudgetTracker -BudgetSeconds $BudgetSeconds
 $powerBefore = Get-HostPowerSnapshot
 
 $sortedGroups = @($OmittedGroups | Sort-Object -Unique)
-if ($sortedGroups.Count -lt 1 -or $sortedGroups.Count -gt 16) {
+if ($sortedGroups.Count -ne $OmittedGroups.Count -or $sortedGroups.Count -lt 1 -or $sortedGroups.Count -gt 16) {
     throw 'OmittedGroups must contain 1..16 unique groups in 0..16.'
 }
 foreach ($g in $sortedGroups) {
@@ -180,9 +154,10 @@ $smcVariant = if ($planRep -eq 'PQ2_0') { 'pq2' } else { 'ptq1' }
 
 $resolvedModelPath = $null
 $resolvedCommit = $null
+$resolvedAdapter = if ($AdapterPath) { [System.IO.Path]::GetFullPath($AdapterPath) }
 if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath) -or -not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
     $resolvedModelPath = Resolve-ExistingFileOrTemplate -Path $ModelPath -Label 'ModelPath' `
-        -TemplateDefault 'C:\External\Models\Ternary-Bonsai-2.5-27B-PQ2_0.gguf' -AllowPlaceholder:$PrintRequestOnly
+        -TemplateDefault ("C:\External\Models\Ternary-Bonsai-2.5-27B-" + $smcVariant.ToUpperInvariant() + "_0.gguf") -AllowPlaceholder:$PrintRequestOnly
     $resolvedCommit = Resolve-SourceCommitOrTemplate -Commit $RuntimeSourceCommit -AllowPlaceholder:$PrintRequestOnly
 }
 
@@ -206,8 +181,8 @@ if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath)) {
     $resolvedTokensJson = Resolve-ExistingFileOrTemplate -Path $FfnTimingTokenIdsPath -Label 'FfnTimingTokenIdsPath' `
         -TemplateDefault 'C:\External\Inputs\ffn-timing-token-ids.json' -AllowPlaceholder:$PrintRequestOnly
 
-    $remMs = [Math]::Max(1000, [Math]::Min(240000, [int][Math]::Floor($timingBudget.remainingSeconds * 1000)))
-    $deadlineMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $remMs
+    $remMs = [Math]::Min(240000, [int][Math]::Floor($timingBudget.remainingSeconds * 1000))
+    $deadlineMs = [Math]::Min($tracker.startedUtc.AddSeconds($BudgetSeconds).ToUnixTimeMilliseconds(), [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $remMs)
 
     $timingArgs = [System.Collections.Generic.List[string]]::new()
     $timingArgs.Add('--bonsai-2-5')
@@ -215,6 +190,11 @@ if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath)) {
     if ($RowWorkers -gt 0) {
         $timingArgs.Add('--row-workers')
         $timingArgs.Add("$RowWorkers")
+    }
+    if ($resolvedAdapter) {
+        $scale = [BitConverter]::UInt32BitsToSingle([Convert]::ToUInt32($AdapterScaleBits, 16))
+        $timingArgs.Add('--multi-rank-adapter')
+        $timingArgs.Add($resolvedAdapter + ':' + $scale.ToString('R', [Globalization.CultureInfo]::InvariantCulture))
     }
     $timingArgs.Add('ffn-timing')
     $timingArgs.Add($resolvedModelPath)
@@ -232,7 +212,8 @@ if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath)) {
             evidenceDir = $resolvedTimingDir
         }
     } else {
-        $null = & $resolvedSmc @($timingArgs.ToArray())
+        $timingArguments = $timingArgs.ToArray()
+        $null = & $resolvedSmc @timingArguments
         if ($LASTEXITCODE -ne 0) {
             throw "swift_model_check ffn-timing exited with code $LASTEXITCODE."
         }
@@ -334,18 +315,19 @@ if ($null -eq $calibReq) {
         throw '-CalibrationPlanRequestPath is required for live W8 pipeline execution.'
     }
     $calibSource = [ordered]@{
-        modelSha256             = Get-TemplateSha256 -Seed 'bonsai-2.5-pq2'
+        weightRepresentation    = $probeRep
+        modelSha256             = Get-TemplateSha256 -Seed $probeRep
         runtimeSha256           = Get-TemplateSha256 -Seed 'prism-probe'
         runtimeSourceCommit     = (Get-TemplateSha256 -Seed 'prism-commit').Substring(0, 40)
         templateSha256          = Get-TemplateSha256 -Seed 'template'
         tokenizerMetadataSha256 = Get-TemplateSha256 -Seed 'tokenizer'
-        adapterSha256           = $null
-        adapterScaleBits        = '00000000'
+        adapterSha256           = if ($resolvedAdapter) { Get-TemplateSha256 -Seed 'standard-adapter' }
+        adapterScaleBits        = $AdapterScaleBits
         graphIdentity           = 'template-calibration-graph-v1'
         executionProfile        = 'experimental-ffn-cpu-scalar-unfused-v1'
     }
     $calibReq = [ordered]@{
-        schemaVersion       = 1
+        schemaVersion       = 2
         operation           = 'plan'
         source              = $calibSource
         heldOutPacketSha256 = Get-TemplateSha256 -Seed 'heldout-packet'
@@ -423,7 +405,8 @@ $calibrationReceipt = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -Re
 
 # 2b. Optional ffn_patch_probe ffn-group-omission capture hook
 $ffnProbeCaptureReceipt = $null
-$probeCapturedPacket = $null
+$manifestPath = if ($CalibrationPlanRequestPath) { [IO.Path]::GetFullPath($CalibrationPlanRequestPath) } else { 'C:\External\Inputs\calibration-plan.json' }
+$manifestDigest = if ($PrintRequestOnly) { Get-TemplateSha256 -Seed 'calibration-plan' } else { $calibrationReceipt.manifestSha256 }
 $resolvedProbeExe = $null
 $probeSequences = $null
 
@@ -432,6 +415,8 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
     $resolvedProbeExe = Resolve-ExistingFileOrTemplate -Path $FfnProbePath -Label 'FfnProbePath' `
         -TemplateDefault 'C:\External\Tools\ffn_patch_probe.exe' -AllowPlaceholder:$PrintRequestOnly
 
+    $remMs = [Math]::Min(240000, [int][Math]::Floor($probeBudget.remainingSeconds * 1000))
+    $deadlineMs = [Math]::Min($tracker.startedUtc.AddSeconds($BudgetSeconds).ToUnixTimeMilliseconds(), [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $remMs)
     $probeReq = Read-JsonPathOptional -Path $ProbeRequestPath -Label 'ProbeRequest'
     if ($null -eq $probeReq) {
         $probeSequences = if (-not [string]::IsNullOrWhiteSpace($ProbeSequencesPath)) {
@@ -467,14 +452,12 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
             throw '-ProbeCaptureOutputPath (or -ProbeRequestPath) is required when -FfnProbePath is set.'
         }
 
-        $remMs = [Math]::Max(1000, [Math]::Min(240000, [int][Math]::Floor($probeBudget.remainingSeconds * 1000)))
-        $deadlineMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $remMs
         $probeReq = [ordered]@{
             schemaVersion          = 1
             captureKind            = 'ffn-group-omission'
             modelPath              = $resolvedModelPath
-            adapterPath            = $null
-            adapterScaleBits       = '00000000'
+            adapterPath            = $resolvedAdapter
+            adapterScaleBits       = $AdapterScaleBits
             weightRepresentation   = $probeRep
             layer                  = $Layer
             runtimeSourceCommit    = $resolvedCommit
@@ -485,6 +468,7 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
         }
     } else {
         $probeSequences = @($probeReq.sequences)
+        $probeReq.absoluteDeadlineUnixMs = [Math]::Min([long]$probeReq.absoluteDeadlineUnixMs, [long]$deadlineMs)
     }
 
     if ($PrintRequestOnly) {
@@ -494,6 +478,17 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
             request    = $probeReq
         }
     } else {
+        $selectedSites = if ($PlanSchemaVersion -eq 1) { $planReceipt.sites } else { $planReceipt.selectedFfnSites }
+        $null = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -BonsaiToolsPath $BonsaiToolsPath -Request ([ordered]@{
+            schemaVersion = 1
+            operation = 'check-probe'
+            manifestPath = $manifestPath
+            manifestSha256 = $manifestDigest
+            probe = $probeReq
+            selectedSites = @($selectedSites)
+            rank = $RecoveryRank
+            planRepresentation = $planReceipt.weightRepresentation
+        })
         $probeReqJson = $probeReq | ConvertTo-Json -Depth 32 -Compress
         $tempProbeReq = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("ffn_omission_req_" + [Guid]::NewGuid().ToString('N') + ".json")
         [System.IO.File]::WriteAllText($tempProbeReq, $probeReqJson, [System.Text.UTF8Encoding]::new($false))
@@ -506,12 +501,14 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
             $ffnProbeCaptureReceipt = if (-not [string]::IsNullOrWhiteSpace($probeText)) {
                 $probeText | ConvertFrom-Json -Depth 32
             } else {
-                [pscustomobject]@{ status = 'completed'; capturePath = $probeReq.capturePath }
+                throw 'ffn_patch_probe emitted no capture receipt.'
             }
         } finally {
             Remove-Item -LiteralPath $tempProbeReq -Force -ErrorAction SilentlyContinue
         }
-        $probeCapturedPacket = Read-JsonPathOptional -Path ([string]$probeReq.capturePath) -Label 'ProbeGroupOmissionCapture'
+        if ($ffnProbeCaptureReceipt.event -cne 'ffn-probe-captured' -or $ffnProbeCaptureReceipt.recoveryApplied -ne $false) {
+            throw 'Expected an uncompensated FFN probe receipt.'
+        }
     }
 }
 
@@ -525,109 +522,47 @@ $resolvedSurrogateOut = if (-not [string]::IsNullOrWhiteSpace($SurrogateOutputPa
     $null
 }
 
-$surrogateReq = Read-JsonPathOptional -Path $SurrogateRequestPath -Label 'SurrogateRequest'
-if ($null -eq $surrogateReq) {
-    if ($null -ne $probeCapturedPacket) {
-        $surrogateReq = $probeCapturedPacket
-        $surrogateReq | Add-Member -NotePropertyName 'controls' -NotePropertyValue ([ordered]@{
-            rank                   = $RecoveryRank
-            ridge                  = $Ridge
-            timeBudgetMilliseconds = $TimeBudgetMilliseconds
-        }) -Force
-        if (-not [string]::IsNullOrWhiteSpace($resolvedSurrogateOut)) {
-            $surrogateReq | Add-Member -NotePropertyName 'outputPath' -NotePropertyValue $resolvedSurrogateOut -Force
-        }
-    } elseif ($PrintRequestOnly) {
-        $surrogateReq = [ordered]@{
-            schemaVersion    = 2
-            source           = [ordered]@{
-                modelSha256          = Get-TemplateSha256 -Seed 'bonsai-2.5-pq2'
-                runtimeSha256        = Get-TemplateSha256 -Seed 'prism-probe'
-                runtimeSourceCommit  = (Get-TemplateSha256 -Seed 'prism-commit').Substring(0, 40)
-                adapterSha256        = $null
-                adapterScaleBits     = '00000000'
-                weightRepresentation = $WeightRepresentation
-                executionProfile     = 'experimental-ffn-cpu-scalar-unfused-v1'
-                graphIdentity        = 'template-teacher-graph-v1'
-            }
-            studentExecution = [ordered]@{
-                executionProfile   = 'experimental-ffn-group-omission-cpu-scalar-unfused-v1'
-                graphIdentity      = 'template-student-omission-graph-v1'
-                prefixPolicySha256 = Get-TemplateSha256 -Seed 'prefix-policy'
-            }
-            captureSha256    = Get-TemplateSha256 -Seed 'capture-packet'
-            site             = [ordered]@{
-                layer       = $Layer
-                inputBasis  = 'original-ffn-normalized-input'
-                targetBasis = 'teacher-minus-retained-ffn-branch'
-                inputWidth  = 5120
-                outputWidth = 5120
-            }
-            omission         = [ordered]@{
-                groupWidth            = 1024
-                originalHiddenWidth   = 17408
-                omittedGroups         = $sortedGroups
-                transform             = 'independent-contiguous-1024-signed-hadamard-v1'
-                retainedAdapterPolicy = 'zero-omitted-original-hidden-before-standard-adapter'
-                signIdentity          = [ordered]@{
-                    fullSignsSha256 = Get-TemplateSha256 -Seed 'full-signs'
-                    downSignOffset  = 11264
-                    downSignCount   = 17408
-                }
-            }
-            rows             = @()
-            controls         = [ordered]@{
-                rank                   = $RecoveryRank
-                ridge                  = $Ridge
-                timeBudgetMilliseconds = $TimeBudgetMilliseconds
-            }
-            outputPath       = $resolvedSurrogateOut
-        }
-    } else {
-        throw '-SurrogateRequestPath or -FfnProbePath capture is required for live ffn-surrogate schema 2 fitting.'
-    }
-} elseif (-not [string]::IsNullOrWhiteSpace($resolvedSurrogateOut)) {
-    $surrogateReq | Add-Member -NotePropertyName 'outputPath' -NotePropertyValue $resolvedSurrogateOut -Force
+$fitCapturePath = if ($SurrogateRequestPath) {
+    [System.IO.Path]::GetFullPath($SurrogateRequestPath)
+} elseif ($FfnProbePath) {
+    $probeReq.capturePath
+} elseif ($PrintRequestOnly) {
+    'C:\External\Captures\ffn-group-omission-schema2.json'
+} else {
+    throw '-SurrogateRequestPath or -FfnProbePath is required for live W8 fitting.'
+}
+$fitReq = [ordered]@{
+    schemaVersion = 1
+    operation = 'fit-capture'
+    manifestPath = $manifestPath
+    manifestSha256 = $manifestDigest
+    capturePath = $fitCapturePath
+    outputPath = $resolvedSurrogateOut
+}
+if (-not $SurrogateRequestPath) {
+    $fitReq.captureFileSha256 = if ($PrintRequestOnly) { Get-TemplateSha256 -Seed 'capture-file' } else { $ffnProbeCaptureReceipt.captureArtifact.sha256 }
+    $fitReq.controls = [ordered]@{ rank = $RecoveryRank; ridge = $Ridge; timeBudgetMilliseconds = $TimeBudgetMilliseconds }
+}
+$surrogateReceipt = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -Request $fitReq `
+    -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+if (-not $PrintRequestOnly -and $surrogateReceipt.published) {
+    $surrogateReceipt.PSObject.Properties.Remove('artifact')
 }
 
-$surrogateReceipt = Invoke-BonsaiToolsJson -Command 'ffn-surrogate' -Request $surrogateReq `
-    -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
-
-# 4. Automatic verification of the 3 development-error gates in F64 and source-order F32
-$gateVerification = $null
-if (-not $PrintRequestOnly) {
-    $f64Check = Test-FfnSurrogateGateSet -Diagnostics $surrogateReceipt.diagnostics -Label 'exported-factor-f64'
-    $f32Check = Test-FfnSurrogateGateSet -Diagnostics $surrogateReceipt.sourceOrderF32Diagnostics -Label 'source-order-f32'
-    $toolPassed = ($surrogateReceipt.developmentScreen.passed -eq $true) -and
-                  ($surrogateReceipt.exportedFactorF64DevelopmentScreen.passed -eq $true) -and
-                  ($surrogateReceipt.sourceOrderF32DevelopmentScreen.passed -eq $true)
-    $allPassed = $toolPassed -and $f64Check.passed -and $f32Check.passed
-
-    $gateVerification = [pscustomobject]@{
-        allGatesPassed      = $allPassed
-        toolScreenPassed    = $toolPassed
-        f64Gates            = $f64Check
-        sourceOrderF32Gates = $f32Check
-    }
-
-    if (-not $allPassed -and -not $AllowGateRejection) {
-        throw "ffn-surrogate schema-2 failed development gates (F64 passed=$($f64Check.passed), F32 passed=$($f32Check.passed), status=$($surrogateReceipt.status))."
-    }
+$gateVerification = if ($PrintRequestOnly) {
+    [pscustomobject]@{ mode = 'template-gates' }
 } else {
-    $gateVerification = [pscustomobject]@{
-        mode       = 'template-gates'
-        thresholds = [ordered]@{
-            maxDevelopmentRelativeSquaredError   = 0.10
-            maxGeneralizationGapRelativeSquared  = 0.05
-            requireBeatsUncompensatedInF64AndF32 = $true
-        }
+    [pscustomobject]@{
+        allGatesPassed = $surrogateReceipt.developmentScreen.passed
+        f64Gates = $surrogateReceipt.exportedFactorF64DevelopmentScreen
+        sourceOrderF32Gates = $surrogateReceipt.sourceOrderF32DevelopmentScreen
     }
 }
 
 # 5. Optional ffn_patch_probe schema-3 compensated replay hook
 $ffnCompensatedReplayReceipt = $null
 $wantsCompensatedReplay = (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) -and ($IncludeCompensatedReplay -or -not [string]::IsNullOrWhiteSpace($CompensatedReplayOutputPath) -or $PrintRequestOnly)
-if ($wantsCompensatedReplay) {
+if ($wantsCompensatedReplay -and ($PrintRequestOnly -or $gateVerification.allGatesPassed)) {
     $replayBudget = Assert-WithinBudget -Tracker $tracker -Stage 'ffn-probe-schema3-replay'
     $resolvedReplayOut = if (-not [string]::IsNullOrWhiteSpace($CompensatedReplayOutputPath)) {
         [System.IO.Path]::GetFullPath($CompensatedReplayOutputPath)
@@ -640,23 +575,12 @@ if ($wantsCompensatedReplay) {
         throw '-SurrogateOutputPath is required for schema-3 compensated replay.'
     }
 
-    $remMs = [Math]::Max(1000, [Math]::Min(240000, [int][Math]::Floor($replayBudget.remainingSeconds * 1000)))
-    $deadlineMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $remMs
-    $replayReq = [ordered]@{
-        schemaVersion          = 1
-        captureKind            = 'ffn-group-omission'
-        modelPath              = $resolvedModelPath
-        adapterPath            = $null
-        adapterScaleBits       = '00000000'
-        weightRepresentation   = $probeRep
-        layer                  = $Layer
-        runtimeSourceCommit    = $resolvedCommit
-        absoluteDeadlineUnixMs = $deadlineMs
-        capturePath            = $resolvedReplayOut
-        patchPath              = $resolvedSurrogateOut
-        omittedGroups          = $sortedGroups
-        sequences              = $probeSequences
-    }
+    $remMs = [Math]::Min(240000, [int][Math]::Floor($replayBudget.remainingSeconds * 1000))
+    $deadlineMs = [Math]::Min($tracker.startedUtc.AddSeconds($BudgetSeconds).ToUnixTimeMilliseconds(), [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $remMs)
+    $replayReq = $probeReq | ConvertTo-Json -Depth 32 -Compress | ConvertFrom-Json -AsHashtable -Depth 32
+    $replayReq.capturePath = $resolvedReplayOut
+    $replayReq.patchPath = $resolvedSurrogateOut
+    $replayReq.absoluteDeadlineUnixMs = if ($ProbeRequestPath) { [Math]::Min([long]$probeReq.absoluteDeadlineUnixMs, $deadlineMs) } else { $deadlineMs }
 
     if ($PrintRequestOnly) {
         $ffnCompensatedReplayReceipt = [pscustomobject]@{
@@ -665,9 +589,6 @@ if ($wantsCompensatedReplay) {
             request    = $replayReq
         }
     } else {
-        if (-not $gateVerification.allGatesPassed) {
-            throw 'Refusing schema-3 compensated replay because schema-2 development gates failed.'
-        }
         $replayJson = $replayReq | ConvertTo-Json -Depth 32 -Compress
         $tempReplayReq = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("ffn_replay_req_" + [Guid]::NewGuid().ToString('N') + ".json")
         [System.IO.File]::WriteAllText($tempReplayReq, $replayJson, [System.Text.UTF8Encoding]::new($false))
@@ -680,11 +601,25 @@ if ($wantsCompensatedReplay) {
             $ffnCompensatedReplayReceipt = if (-not [string]::IsNullOrWhiteSpace($replayText)) {
                 $replayText | ConvertFrom-Json -Depth 32
             } else {
-                [pscustomobject]@{ status = 'completed'; capturePath = $resolvedReplayOut }
+                throw 'ffn_patch_probe emitted no compensated replay receipt.'
             }
         } finally {
             Remove-Item -LiteralPath $tempReplayReq -Force -ErrorAction SilentlyContinue
         }
+        if ($ffnCompensatedReplayReceipt.event -cne 'ffn-probe-captured' -or $ffnCompensatedReplayReceipt.recoveryApplied -ne $true) {
+            throw 'Expected a compensated FFN replay receipt.'
+        }
+        $replayCheck = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -BonsaiToolsPath $BonsaiToolsPath -Request ([ordered]@{
+            schemaVersion = 1
+            operation = 'check-replay'
+            manifestPath = $manifestPath
+            manifestSha256 = $manifestDigest
+            capturePath = $resolvedReplayOut
+            captureFileSha256 = $ffnCompensatedReplayReceipt.captureArtifact.sha256
+            recoveryArtifactSha256 = $surrogateReceipt.artifactSha256
+            recoveryArtifactPath = $resolvedSurrogateOut
+        })
+        $ffnCompensatedReplayReceipt | Add-Member -NotePropertyName verification -NotePropertyValue $replayCheck
     }
 }
 
@@ -725,3 +660,6 @@ if (-not [string]::IsNullOrWhiteSpace($SummaryOutputPath)) {
     [System.IO.File]::WriteAllText($outFull, $jsonOut, [System.Text.UTF8Encoding]::new($false))
 }
 $jsonOut
+if (-not $PrintRequestOnly -and -not $gateVerification.allGatesPassed -and -not $AllowGateRejection) {
+    throw 'Frozen compensation failed its native development screen. See the fit diagnostics in the receipt.'
+}

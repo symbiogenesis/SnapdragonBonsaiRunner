@@ -1,0 +1,269 @@
+//! Check the actual probe file against the reviewed manifest before fitting or replay intake.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{Hasher, Plan, Request};
+use crate::identity::{is_lower_hex, sha256};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Operation {
+    FitCapture,
+    CheckReplay,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Handoff {
+    schema_version: u32,
+    operation: Operation,
+    manifest_path: PathBuf,
+    manifest_sha256: String,
+    capture_path: PathBuf,
+    capture_file_sha256: Option<String>,
+    recovery_artifact_sha256: Option<String>,
+    recovery_artifact_path: Option<PathBuf>,
+    controls: Option<Value>,
+    output_path: Option<PathBuf>,
+}
+
+fn read(path: &Path, limit: u64) -> crate::Result<Vec<u8>> {
+    bonsai_artifacts::validate_external_path(path).map_err(|err| err.to_string())?;
+    crate::bounded_input::read_regular_file(path, limit, "W8 handoff file exceeds its byte bound.")
+}
+
+fn decode(bytes: &[u8]) -> crate::Result<Value> {
+    crate::strict_json::decode(bytes).map_err(|_| "Invalid W8 handoff JSON.".into())
+}
+
+fn reviewed_plan(path: &Path, expected: &str) -> crate::Result<Box<Plan>> {
+    let manifest = decode(&read(path, 1024 * 1024)?)?;
+    if !is_lower_hex(expected, 64)
+        || manifest["operation"] != "plan"
+        || super::run(manifest.clone())?["manifestSha256"] != expected
+    {
+        return Err("W8 handoff requires the same reviewed calibration plan.".into());
+    }
+    match serde_json::from_value(manifest).map_err(|_| "Invalid W8 manifest.")? {
+        Request::Plan(plan) => Ok(plan),
+        Request::Identify(_) => Err("W8 handoff requires a calibration plan.".into()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProbeCheck {
+    schema_version: u32,
+    operation: String,
+    manifest_path: PathBuf,
+    manifest_sha256: String,
+    probe: Value,
+    selected_sites: Vec<Value>,
+    rank: u64,
+    plan_representation: String,
+}
+
+pub(super) fn check_probe(value: Value) -> crate::Result<Value> {
+    let req: ProbeCheck = serde_json::from_value(value).map_err(|_| "Invalid W8 probe check.")?;
+    let manifest = reviewed_plan(&req.manifest_path, &req.manifest_sha256)?;
+    let source = &manifest.source;
+    let capture = &manifest.capture;
+    let probe = req.probe;
+    let rep = manifest.representation()?;
+    let plan_rep = match rep {
+        "Bonsai-2.5-PQ2_0" => "PQ2_0",
+        "Bonsai-2.5-PTQ1_0" => "current-repacked-PTQ1_0",
+        _ => return Err("Unsupported W8 representation.".into()),
+    };
+    let mut sites = req
+        .selected_sites
+        .iter()
+        .filter(|site| site["layer"] == capture.layer);
+    let selected = sites
+        .next()
+        .ok_or("W8 calibration site missing from FFN plan.")?;
+    if req.schema_version != 1
+        || req.operation != "check-probe"
+        || sites.next().is_some()
+        || req.plan_representation != plan_rep
+        || selected["omittedGroups"] != json!(capture.omitted_groups)
+        || selected["recoveryRank"] != req.rank
+        || !(1..=16).contains(&req.rank)
+        || probe["schemaVersion"] != 1
+        || probe["captureKind"] != "ffn-group-omission"
+        || !probe["patchPath"].is_null()
+        || probe["runtimeSourceCommit"] != source.runtime_source_commit
+        || probe["weightRepresentation"] != rep
+        || probe["adapterScaleBits"] != source.adapter_scale_bits
+        || probe["adapterPath"].is_null() != source.adapter_sha256.is_none()
+        || probe["layer"] != capture.layer
+        || probe["omittedGroups"] != json!(capture.omitted_groups)
+        || probe["sequences"] != json!(capture.sequences)
+    {
+        return Err(
+            "W8 probe request must match the selected FFN site and reviewed calibration plan."
+                .into(),
+        );
+    }
+    Ok(
+        json!({"schemaVersion":1,"status":"probe-plan-matched","manifestSha256":req.manifest_sha256}),
+    )
+}
+
+fn prefix_sha256(graph: &str, tokens: &[u32]) -> crate::Result<String> {
+    let mut h = Hasher::new()?;
+    h.update(b"prism-ffn-capture-token-prefix-v1\0")?;
+    h.update(
+        &u64::try_from(graph.len())
+            .map_err(|e| e.to_string())?
+            .to_le_bytes(),
+    )?;
+    h.update(graph.as_bytes())?;
+    h.update(
+        &u64::try_from(tokens.len())
+            .map_err(|e| e.to_string())?
+            .to_le_bytes(),
+    )?;
+    for token in tokens {
+        h.update(&token.to_le_bytes())?;
+    }
+    h.finalize_hex()
+}
+
+fn verify_rows(plan: &Plan, packet: &Value) -> crate::Result<()> {
+    let source = &plan.source;
+    let actual = &packet["source"];
+    if actual["modelSha256"] != source.model_sha256
+        || actual["weightRepresentation"] != plan.representation()?
+        || actual["runtimeSha256"] != source.runtime_sha256
+        || actual["runtimeSourceCommit"] != source.runtime_source_commit
+        || actual["executionProfile"] != source.execution_profile
+        || actual["graphIdentity"] != source.graph_identity
+        || actual.get("adapterSha256") != Some(&json!(source.adapter_sha256))
+        || actual["adapterScaleBits"] != source.adapter_scale_bits
+        || packet["site"]["layer"] != plan.capture.layer
+        || packet["omission"]["omittedGroups"] != json!(plan.capture.omitted_groups)
+    {
+        return Err(
+            "Probe source, graph, site or groups disagree with the calibration manifest.".into(),
+        );
+    }
+    let student_graph = packet["studentExecution"]["graphIdentity"]
+        .as_str()
+        .filter(|g| !g.is_empty() && g.len() <= 1024 && *g != source.graph_identity)
+        .ok_or("Missing distinct student graph in W8 capture.")?;
+    let mut rows = packet["rows"]
+        .as_array()
+        .ok_or("Missing W8 capture rows.")?
+        .iter();
+    for sequence in &plan.capture.sequences {
+        for &token_index in &sequence.capture_token_indices {
+            let row = rows.next().ok_or("W8 capture omitted a planned row.")?;
+            let tokens = &sequence.token_ids[..=token_index];
+            if row["sampleId"] != sequence.sample_id
+                || row["groupId"] != sequence.group_id
+                || row["split"] != json!(sequence.split)
+                || row["tokenIndex"] != token_index
+                || row["studentPrefixSha256"] != prefix_sha256(student_graph, tokens)?
+                || row["originalPrefixSha256"] != prefix_sha256(&source.graph_identity, tokens)?
+            {
+                return Err(
+                    "W8 capture row order, split or graph-bound token prefix differs from plan."
+                        .into(),
+                );
+            }
+        }
+    }
+    if rows.next().is_some() {
+        return Err("W8 capture contains unplanned rows.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn run(value: Value) -> crate::Result<Value> {
+    let req: Handoff = serde_json::from_value(value).map_err(|_| "Invalid W8 handoff request.")?;
+    if req.schema_version != 1
+        || !is_lower_hex(&req.manifest_sha256, 64)
+        || req
+            .capture_file_sha256
+            .as_deref()
+            .is_some_and(|sha| !is_lower_hex(sha, 64))
+    {
+        return Err("Invalid W8 handoff schema or SHA-256.".into());
+    }
+    let plan = reviewed_plan(&req.manifest_path, &req.manifest_sha256)?;
+    let bytes = read(&req.capture_path, 32 * 1024 * 1024)?;
+    let file_sha256 = sha256(&bytes);
+    if !is_lower_hex(&file_sha256, 64)
+        || req
+            .capture_file_sha256
+            .as_ref()
+            .is_some_and(|digest| *digest != file_sha256)
+    {
+        return Err("W8 capture bytes differ from the probe receipt.".into());
+    }
+    let mut packet = decode(&bytes)?;
+    verify_rows(&plan, &packet)?;
+    let mut result = match req.operation {
+        Operation::FitCapture => {
+            if packet["schemaVersion"] != 2
+                || req.recovery_artifact_sha256.is_some()
+                || req.recovery_artifact_path.is_some()
+                || (req.capture_file_sha256.is_some() && packet.get("outputPath").is_some())
+            {
+                return Err("W8 fitting requires an uncompensated schema-2 capture.".into());
+            }
+            if let Some(controls) = req.controls {
+                packet["controls"] = controls;
+            }
+            if let Some(path) = req.output_path {
+                packet["outputPath"] = json!(path);
+            }
+            crate::ffn_surrogate::run(packet)?
+        }
+        Operation::CheckReplay => {
+            let recovery = req
+                .recovery_artifact_sha256
+                .as_deref()
+                .filter(|sha| is_lower_hex(sha, 64))
+                .ok_or("Frozen recovery artifact SHA-256 required for replay.")?;
+            if req.capture_file_sha256.is_none()
+                || req.controls.is_some()
+                || req.output_path.is_some()
+                || packet["schemaVersion"] != 3
+                || packet["recoveryArtifactSha256"] != recovery
+                || packet["kind"] != "experimental-structured-ffn-compensated-replay-v1"
+                || packet["factorApplicationArithmetic"] != "rank-major-source-order-f32-dot-add-v1"
+                || packet["studentExecution"]["executionProfile"]
+                    != "experimental-ffn-group-compensation-cpu-scalar-unfused-v1"
+            {
+                return Err(
+                    "W8 replay must bind the frozen factors and the compensated probe profile."
+                        .into(),
+                );
+            }
+            let path = req
+                .recovery_artifact_path
+                .as_deref()
+                .ok_or("Missing frozen recovery artifact.")?;
+            let factors = read(path, 8 * 1024 * 1024)?;
+            if sha256(&factors) != recovery {
+                return Err("Replay recovery file differs from the frozen artifact.".into());
+            }
+            let rows =
+                crate::ffn_surrogate::check_replay_factors(&mut decode(&factors)?, &mut packet)?;
+            json!({"schemaVersion":1, "status":"replay-handoff-verified", "evidenceKind":"teacher-forced-forward",
+                "bitwiseVerifiedCompensatedRows":rows,
+                "recoveryArtifactSha256":recovery, "behaviorQualified":false, "performanceQualified":false})
+        }
+    };
+    result["calibrationManifestSha256"] = json!(req.manifest_sha256);
+    result["captureFileSha256"] = json!(file_sha256);
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests;
