@@ -1283,6 +1283,12 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   and Runner serving after a useful verified PQ2 candidate. (Prism `4b5afc5`
   landed Adreno Flash GQA-6 `8`-token verify and small-N MCR GEMV kernels;
   Bonsai 2.5 MTP artifact validation and parity qualification remain open.)
+  Runner's later paired intake checks both locked file lengths (reserved MTP
+  first) before either full digest; the absent local reserved file remains a
+  blocked admission, not an admitted model. Prism `c50974d` adds the serial
+  normalized pre-head target-row tap with optional logits, but no block-64
+  draft execution or schedule. Qualify the synthetic graph and intake controls,
+  then admit the actual pair before implementing and testing draft state.
   After artifact admission, defer draft catch-up across rejected target rows,
   trim the provisional target suffix, and batch the committed catch-up with
   the next draft. Check exact state and logits at each accepted-prefix length.
@@ -1861,7 +1867,11 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   on a worker advertising the capability. Verify exact ties, subnormals,
   nonfinite handling, RNG, checkpoint reuse, cancellation and full-logit fallback.
   Qualify the opt-in Prism `--vulkan-compact-sampled-top-k` candidate for
-  `k=2..20` and its full-logit fallbacks. Compare signed Hexagon separately
+  `k=2..20` and its full-logit fallbacks. Runner's source-only broker route
+  and Prism `5c53b20` bind the option to active authenticated readiness. Run
+  the owning parser, readiness and canonical-request regressions; admit only
+  the reviewed released commit to the broker allowlist. The current runtime
+  pin must continue rejecting the option. Compare signed Hexagon separately
   after solver admission. Include masks, history penalties, operation order,
   ties, RNG and logprobs in the controls. Record
   transfer bytes and complete-request crossover for supported PQ2/PTQ1 and
@@ -1937,7 +1947,11 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   [FP32 activation path][prism-llama-vk-f32] and [integer dot admission][prism-llama-vk-dot].
 - [ ] **Reduce recurrent and KV traffic.** Check indexed FP32 state and narrowed
   state copies against sequential and verifier replay where multiple owners
-  share storage. Qualify direct KV checkpoint delta readback and recurrent
+  share storage. Prism `ac871a3` adds exact disjoint descriptor slots and
+  pre-recording geometry rejection, including a two-owner physical replay
+  fixture at every accepted prefix. Qualify its model-free range control and
+  then physical state/output bits, including the integrated GDN/convolution
+  lifecycle. Qualify direct KV checkpoint delta readback and recurrent
   matrix capture across append, divergence and failure. Qualify Prism's
   opt-in gate calculation per value head/token
   in the fused Conv1D/SiLU/L2 epilogue (`aa7d18d`) against the separate gate
@@ -1947,7 +1961,10 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   checkpoint bytes. Keep BF16 state under its separate numerical gate.
   After F16 placement and verifier
   parity, screen native `rsq4kvf` tile decode when long-context K/V traffic
-  limits whole requests. Include grouped K/V reuse, terminal tails, causal
+  limits whole requests. Prism `97fe7e3` adds a CPU GQA-6 fitted-KV causal tile
+  regression across 65 pages plus a three-row tail; its default and parallel
+  owning compiled verdicts remain pending. This is not a native GPU codec or
+  a quality/resource result. Include grouped K/V reuse, terminal tails, causal
   masks and existing quantized-KV quality and resource gates. See PrismML's
   [GDN gate fusion][prism-llama-gdn-gates], [indexed state][prism-llama-gdn-index]
   and [state storage][prism-llama-gdn-storage].
@@ -1982,10 +1999,18 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   projections and the fault latch in matched physical X1 runs.
 - [ ] **Execute a bounded hybrid prefill schedule.** Qualify Prism's opt-in
   `--serial-hybrid-prefill` serving schedule with contiguous layer handoffs,
-  generation-bound work counts and cancellation rollback. Compare whole Adreno
+  generation-bound work counts and cancellation rollback. Prism `5c53b20` and
+  Runner's broker-only source route bind the initialized serial schedule to
+  its authenticated readiness fact; verify the exact released pin before
+  admitting the trial, and qualify both matching and rejected handoffs.
+  Compare whole Adreno
   graph prefill and CPU tiled prefill with resident Hexagon decode. Screen
   double-buffered handoff for compatible placement, preserving generation-bound
-  completion, causal state, bounded shared memory and cancellation. Account for
+  completion, causal state, bounded shared memory and cancellation. Prism
+  `897ee3f` supplies model-free two-bank admission and generation-bound stage
+  lease/terminal-drain controls; qualify those controls before connecting
+  them to device work. Whole-graph state handoff, compatible split execution,
+  real overlap and its benefit are still open. Account for
   transfer, overlap and contention in complete requests and retain losing schedules.
 - [ ] Qualify the pinned model-thread initialization/readiness handshake
   and `startup_projection` facts, including failed initialization, CPU/external
@@ -2025,6 +2050,9 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   signed operation support, transformed bases, full-state ownership and measured
   benefit justify placement. Start with the existing V2 `RmsNormMulAdd`
   descriptor builder when the matching signed implementation is admitted.
+  Prism `dbd7588` adds a source-only v73/v81 V2 candidate with fixed operand
+  geometry, guarded VTCM and literal independent kparams byte fixtures; qualify
+  those model-free results without treating them as signed queue support.
   Close package, catalog, session-start and queue ABI review before enabling
   V2. Prism's native Q2 entry points currently require the adopted V1 ABI.
   Check grouped K/V reuse, direct compatible tails into provisional COW
