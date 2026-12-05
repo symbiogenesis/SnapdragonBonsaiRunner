@@ -5,6 +5,12 @@ work and links to the acceptance contracts.
 
 ## 2026-12-04
 
+- Added offline digest-pinned Bonsai 2.5 PQ2 MTP intake for draft tensor layouts, shared tokenizer metadata and shared embedding/head bytes.
+- Prism adds opt-in compact Adreno sampled top-k with an extra boundary candidate and full-logit fallback where exact sampling requires it.
+- Prism adds opt-in serial hybrid prefill with contiguous layer handoffs, cancellation rollback and per-generation work accounting.
+- Runner's Vulkan access receipt matches adapter, driver and API identities across both serving launch policies on an observed X1 or X2 host.
+- Prism reads Adreno KV checkpoint deltas directly into retained storage and invalidates partially captured or restored state.
+- Prism rejects the source-only Hexagon V2 wire ABI before signed native Q2 session creation or dispatch.
 - Prism starts queuing cold cached Adreno command buffers while recording later buffers, with descriptor preflight and cancellation at command-buffer boundaries.
 - Prism reports Vulkan recording, queue submission, fence wait and mapped transfer time separately for each request.
 - Prism adds an opt-in Adreno Conv1D/SiLU/L2 epilogue that computes each recurrent alpha/beta gate once per value head and token.

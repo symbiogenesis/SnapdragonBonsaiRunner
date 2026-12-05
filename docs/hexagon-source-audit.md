@@ -40,6 +40,10 @@ asynchronous device ownership or permit post-submit free.
 
 The pinned newer `htp_iface.idl` adds VTCM-size and power-mode arguments to `start`.
 Its wire layout must not inherit an older package's five-argument layout or catalog.
+The local Prism source retains the V2 descriptor definitions for offline replay.
+Native Q2 session creation and ABI selection require the adopted GenieX v0.10 wire
+ABI. The V2 operations need an independently reviewed signed package and matching
+session-start and queue ABI before device admission.
 The public FastRPC queue header defines a four-u32/pointer-or-u64 record with expected
 64-bit C offsets 0/4/8/12/16, size 24 and alignment 8. Declarations alone establish
 neither installed Windows ARM64 layout nor calling convention.

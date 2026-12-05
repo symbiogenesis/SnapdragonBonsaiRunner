@@ -39,6 +39,10 @@ launch policy, record the failure stage when available, and confirm Win32k
 denial and worker Job teardown. The workload estimates 125 seconds, including
 intake, power observations and cleanup. The receipt's pass flag covers
 collection. Adreno access is recorded per route in `VulkanInstanceAccess`.
+`VulkanServingAccessMatched` requires both routes to enumerate a unique
+X1-85 or X2-90 adapter matching the observed Snapdragon family. Its device,
+driver and API identities must agree after both workers stop. The receipt also
+records the observed CPU family and SKU when Windows supplies a recognized SKU.
 Device creation, batched graph execution and model performance require separate
 qualification on each family.
 
