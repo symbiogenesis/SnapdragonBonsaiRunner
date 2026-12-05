@@ -106,6 +106,11 @@ checkers, fixtures and receipts under the
   Include multiline override identities and checks-only/build-only fixture
   isolation. Cover isolated Cargo intermediate and final outputs and
   Windows ARM64 named-test builds with the checkout's linker and CRT settings.
+  Qualify bundled LLD for cold host proc-macro/build-script and target links,
+  plain and explicit-target local/hosted tests, and launcher/diagnostic fixture
+  paths, including cache invalidation, PE/PDB and strict process-tree closure.
+  Verify no Microsoft linker fallback and retain independent Windows C ABI
+  compiler/linker identities and verdicts in the owning lane.
   Confirm the parallel CLI Rust checks, production package and same-run
   reference controls all retain independent verdicts, and measure elapsed time.
   Compare cold dependency-audit setup and total time on matching hosted Linux
@@ -2453,7 +2458,7 @@ release intake, CPU text parity and application acceptance.
   an upstream release provides full Windows support, including native
   `aarch64-pc-windows-msvc` linking. Verify MSVC/PE-COFF, static CRT and debug-symbol
   compatibility, then compare final-link and end-to-end build times against the
-  current MSVC/LLD paths under [source, power and budget controls](docs/validation.md).
+  current bundled LLD path under [source, power and budget controls](docs/validation.md).
   Require correctness, packaging acceptance and measured build-time benefit before adoption.
 - [ ] Evaluate a published MXC ProcessContainer feature that exposes PSEC
   environment and schema support without unrelated SDK backends. Bind the exact
