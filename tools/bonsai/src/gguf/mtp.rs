@@ -260,12 +260,31 @@ fn draft_layout(draft: &ParsedIndex) -> crate::Result<BTreeMap<String, Value>> {
         .map(|(suffix, dimensions)| {
             let name = format!("{DRAFT_PREFIX}{suffix}");
             let row = tensor(draft, &name)?;
-            // Dense F32/F16/BF16 norms. Matrix storage additionally admits Q8_0 and PQ2_0.
-            let float = matches!(row.type_id, 0 | 1 | 30);
-            let packed_projection = dimensions.len() == 2 && matches!(row.type_id, 8 | 142);
-            if row.dimensions != dimensions || !(float || packed_projection) {
+            // The digest-pinned PQ2 MTP artifact stores all eight draft
+            // matrices as Q4_0 and all seven norms as F32, unlike its PQ2
+            // trunk. Use the pinned GGUF reader's exact block geometry;
+            // alternative encodings (including equally sized Q4_K) are not
+            // interchangeable with this reserved artifact's layout.
+            let (type_id, block_elements, block_bytes) = match dimensions {
+                [columns, _] if columns.is_multiple_of(32) => (2, 32, 18),
+                [_] => (0, 1, 4),
+                _ => return Err(format!("Invalid expected MTP tensor layout for {name}.")),
+            };
+            let elements = dimensions
+                .iter()
+                .try_fold(1_u64, |count, width| count.checked_mul(*width))
+                .ok_or("MTP tensor element count overflow.")?;
+            let bytes = (elements / block_elements)
+                .checked_mul(block_bytes)
+                .ok_or("MTP tensor payload length overflow.")?;
+            if row.dimensions != dimensions
+                || row.type_id != type_id
+                || row.bytes != bytes
+                || row.elements != elements
+            {
                 return Err(format!(
-                    "Unsupported Bonsai 2.5 MTP tensor layout for {name}."
+                    "Unsupported Bonsai 2.5 MTP tensor layout for {name}: expected dimensions {dimensions:?}, typeId {type_id}, {bytes} bytes and {elements} elements; found dimensions {:?}, typeId {}, {} bytes and {} elements.",
+                    row.dimensions, row.type_id, row.bytes, row.elements,
                 ));
             }
             Ok((name, tensor_report(row)))

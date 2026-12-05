@@ -1172,7 +1172,17 @@ The check uses the same verified index reader as `inspect-index`. It compares
 tokenizer and shared graph metadata, the shared Hadamard bindings and signs,
 all 851 trunk tensor layouts, and the bytes of the shared embedding and
 vocabulary-head tensors. Its report binds the 15 `blk.64` layouts and shared
-tensor offsets to the two artifact identities. One `timeoutSeconds` allowance
+tensor offsets to the two artifact identities. The locked PQ2 draft stores
+eight `Q4_0` matrices (type 2, 32 elements per 18-byte block) and seven F32
+norms (type 0, four bytes per element). This is a separate storage format from
+the PQ2 trunk. A digest-pinned single-file index diagnosis established the
+exact shapes, type IDs and payload lengths; it did not establish paired intake.
+The [pinned index reader](https://github.com/symbiogenesis/prism-inference/blob/2028bc15a37e559b1f67fc8f2a4a891906cb66c0/tools/gguf/src/inspect.rs)
+defines the block geometry. The [publisher's NOTICE](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/blob/28a7093cc25bc151cc2b284c5570f12ce343fdcf/NOTICE.txt)
+identifies the draft's source lineage, not its final quantization. Layout
+rejections report both expected and observed dimensions, type IDs and byte
+and element counts; equally sized alternative packings remain rejected.
+One `timeoutSeconds` allowance
 (1 to 3,600, default 300) covers the entire pair, including the payload
 comparison. Serving requires the subsequent B25-2 runtime and qualification
 gates.
