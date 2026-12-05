@@ -130,6 +130,24 @@ offline).
    with `New-BudgetTracker` (default `300 s`, ceiling `900 s`), `Get-HostPowerSnapshot`,
    and `Test-PowerEligibility` AC/battery guards.
 
+For file-backed extraction, retain each live `Capture` summary with
+`-SummaryOutputPath`. Supply a fresh capture output path and pin the
+prebuilt checker with `-ExpectedCheckerSha256`. The native capture command
+supervises the checker and its descendants until the original UTC or
+monotonic deadline, then verifies the event against the staged binary
+before publishing it.
+
+Pass `-CaptureEvidencePath` to `Extract` to bind the contributing bytes
+to those receipts. The JSON object declares `modelSha256`, `checkerSha256`,
+`graphIdentity`, `backend` and `rowWorkers`. Its `positive`, `negative` and
+optional `preserve` arrays each contain one `{ "path": "...", "sha256": "..." }`
+per capture in the corresponding input order. Freeze these pins from the
+reviewed capture summaries. The extraction receipt records content digests
+and roles and rejects repeated capture bytes or repeated prompt token
+sequences. Separate group, template and held-out review still establish
+semantic split independence. Legacy extraction without receipts records
+`captureInventory.producer` as null.
+
 ### Unified `W9` behavioral steering scope
 
 The same `SB2STR02` extraction pipeline covers both surgical refusal relief and

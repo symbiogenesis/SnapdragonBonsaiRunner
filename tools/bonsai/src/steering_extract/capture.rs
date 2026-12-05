@@ -1,0 +1,178 @@
+//! Run one pinned residual capture inside the caller's original workload allowance.
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{MAX_CAPTURE_BYTES, parse_sb2cap01, read_validated_binary, validate_output_file_path};
+use crate::{bounded_input, fs_guard, identity, startup_process};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CaptureRequest {
+    checker_path: PathBuf,
+    expected_checker_sha256: Option<String>,
+    model_path: PathBuf,
+    model_profile: String,
+    backend: String,
+    row_workers: u8,
+    layer_selection: String,
+    tokens: Vec<u32>,
+    adapter_path: Option<PathBuf>,
+    adapter_scale: f32,
+    sparse_a: bool,
+    residual_direction: Option<String>,
+    output_path: PathBuf,
+    deadline_tick: u64,
+    deadline_unix_ms: u64,
+}
+
+impl CaptureRequest {
+    fn remaining(&self) -> crate::Result<Duration> {
+        let (tick, frequency) =
+            bonsai_windows_process::monotonic_ticks().map_err(|e| e.to_string())?;
+        let millis = self
+            .deadline_tick
+            .saturating_sub(tick)
+            .saturating_mul(1_000)
+            .checked_div(frequency)
+            .ok_or("Invalid monotonic frequency.")?;
+        let utc = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?;
+        let utc_ms = u64::try_from(utc.as_millis()).map_err(|e| e.to_string())?;
+        let left = millis.min(self.deadline_unix_ms.saturating_sub(utc_ms));
+        if !(1..=900_000).contains(&left) {
+            return Err(
+                "Residual capture deadline is expired or exceeds the owner allowance.".into(),
+            );
+        }
+        Ok(Duration::from_millis(left))
+    }
+}
+
+pub(super) fn run(value: Value) -> crate::Result<Value> {
+    let req: CaptureRequest = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    let checkpoint = || req.remaining().map(|_| ());
+    checkpoint()?;
+    validate_output_file_path(&req.output_path, "outputPath")?;
+    let model_pin = bounded_input::open_plain_regular_file(&req.model_path)?;
+    let mut checker = bounded_input::open_plain_regular_file(&req.checker_path)?;
+    let (_, checker_sha256) = identity::hash_reader_checked(
+        &mut checker,
+        None,
+        req.expected_checker_sha256.as_deref(),
+        &mut || checkpoint(),
+    )?;
+    if !matches!(req.backend.as_str(), "scalar" | "auto" | "neon")
+        || req.row_workers > 18
+        || !(1..=8192).contains(&req.tokens.len())
+        || req.layer_selection.is_empty()
+        || !req.adapter_scale.is_finite()
+        || !(0.0..=2.0).contains(&req.adapter_scale)
+        || (req.adapter_path.is_none() && (req.sparse_a || req.adapter_scale != 0.0))
+    {
+        return Err(
+            "Invalid residual capture backend, rows, prompt, layer selection or adapter settings."
+                .into(),
+        );
+    }
+    let profile = match req.model_profile.as_str() {
+        "bonsai-2-5-pq2" => ["--bonsai-2-5", "pq2"],
+        "bonsai-2-5-ptq1" => ["--bonsai-2-5", "ptq1"],
+        "nariq-2.5bpw" => ["--nariq", "2.5bpw"],
+        "nariq-3.0bpw" => ["--nariq", "3.0bpw"],
+        "nariq-2.0bpw" => ["--nariq", "2.0bpw"],
+        _ => return Err("Unsupported residual capture model profile.".into()),
+    };
+    let mut args: Vec<OsString> = profile.into_iter().map(OsString::from).collect();
+    if req.row_workers > 0 {
+        args.extend(["--row-workers".into(), req.row_workers.to_string().into()]);
+    }
+    let _adapter_handle = req
+        .adapter_path
+        .as_deref()
+        .map(bounded_input::open_plain_regular_file)
+        .transpose()?;
+    if let Some(path) = &req.adapter_path {
+        let mut spec = path.as_os_str().to_owned();
+        spec.push(format!(":{}", req.adapter_scale));
+        args.extend(["--multi-rank-adapter".into(), spec]);
+        if req.sparse_a {
+            args.push("--multi-rank-adapter-sparse-a".into());
+        }
+    }
+    if let Some(spec) = &req.residual_direction {
+        args.extend(["--residual-direction".into(), spec.into()]);
+    }
+    let tokens = req
+        .tokens
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let temp =
+        std::env::temp_dir().join(format!("Bonsai-SteerCapture-{}", startup_process::unique()));
+    bounded_input::validate_plain_absolute(&temp)?;
+    std::fs::create_dir(&temp).map_err(|e| e.to_string())?;
+    let scratch = fs_guard::TempDirGuard::new(temp);
+    let staged = scratch.join("residual.sb2cap01");
+    args.extend([
+        "residual-capture".into(),
+        req.model_path.as_os_str().into(),
+        req.backend.as_str().into(),
+        staged.as_os_str().into(),
+        req.layer_selection.as_str().into(),
+        tokens.as_str().into(),
+    ]);
+    let result = startup_process::run_strict_with_checkpoint(
+        req.checker_path.as_os_str(),
+        &args,
+        &scratch,
+        &Default::default(),
+        req.remaining()?,
+        &scratch.join("capture.log"),
+        checkpoint,
+    )?;
+    if result.code != 0 {
+        return Err(result.failure_summary());
+    }
+    let mut capture = None;
+    for line in result.stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let event = crate::strict_json::decode(line.as_bytes()).map_err(|e| e.to_string())?;
+        if event["event"] == "residual-capture" && capture.replace(event).is_some() {
+            return Err("Checker emitted more than one residual-capture event.".into());
+        }
+    }
+    let mut capture = capture.ok_or("Checker omitted the residual-capture event.")?;
+    let bytes = read_validated_binary(&staged, MAX_CAPTURE_BYTES, "residual capture")?;
+    let cap = parse_sb2cap01(&bytes)?;
+    let digest = identity::sha256(&bytes);
+    if !identity::is_lower_hex(&digest, 64)
+        || capture["sha256"] != digest
+        || capture["bytes"] != bytes.len()
+        || capture["dim"] != cap.dim
+        || capture["layers"] != json!(cap.layer_indices)
+        || capture["tokenCount"] != cap.per_layer_vectors[0].len()
+        || capture["promptTokenCount"] != req.tokens.len()
+        || capture["identity"].as_str().is_none_or(str::is_empty)
+        || !capture["model_sha256"]
+            .as_str()
+            .is_some_and(|s| identity::is_lower_hex(s, 64))
+    {
+        return Err("Residual-capture event disagrees with published bytes or invocation.".into());
+    }
+    checkpoint()?;
+    fs_guard::write_new_atomic_bytes_checked(&req.output_path, &bytes, || {
+        checkpoint().map_err(std::io::Error::other)
+    })
+    .map_err(|e| e.to_string())?;
+    drop(model_pin);
+    capture["output_path"] = json!(req.output_path);
+    Ok(json!({"capture": capture, "captureInvocation": {
+        "checkerSha256": checker_sha256, "promptTokensSha256": identity::sha256(tokens.as_bytes()),
+        "backend": req.backend, "rowWorkers": req.row_workers
+    }}))
+}

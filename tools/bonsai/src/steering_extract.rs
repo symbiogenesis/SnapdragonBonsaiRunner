@@ -11,6 +11,11 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+#[cfg(windows)]
+mod capture;
+mod capture_evidence;
+use capture_evidence::{CaptureEvidence, CaptureInventory, CaptureRole};
+
 const SCHEMA_VERSION: u32 = 1;
 const SB2CAP01_MAGIC: &[u8; 8] = b"SB2CAP01";
 const SB2CAP01_VERSION: u32 = 1;
@@ -62,6 +67,7 @@ fn f64_ceil_to_usize(value: f64) -> usize {
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 enum Request {
+    Capture(Value),
     Extract(Box<ExtractRequest>),
     Inspect(Box<InspectRequest>),
     Plan(Box<PlanRequest>),
@@ -131,6 +137,8 @@ struct ExtractRequest {
     negative_capture_paths: Option<Vec<PathBuf>>,
     #[serde(default)]
     preserve_capture_paths: Option<Vec<PathBuf>>,
+    #[serde(default)]
+    capture_evidence: Option<CaptureEvidence>,
     #[serde(default)]
     inline_layers: Option<Vec<InlineLayerInput>>,
     #[serde(default)]
@@ -1261,6 +1269,9 @@ fn validate_extract_request(req: &ExtractRequest) -> crate::Result<()> {
     }
 
     let has_inline = req.inline_layers.is_some();
+    if has_inline && req.capture_evidence.is_some() {
+        return Err("captureEvidence requires file-backed SB2CAP01 inputs.".into());
+    }
     let has_paths = req.positive_capture_paths.is_some()
         || req.negative_capture_paths.is_some()
         || req.preserve_capture_paths.is_some();
@@ -1295,17 +1306,21 @@ fn validate_extract_request(req: &ExtractRequest) -> crate::Result<()> {
 
 fn load_capture_group(
     paths: &[PathBuf],
-    label: &str,
+    role: CaptureRole,
     expected_meta: Option<(u32, u32, &[u32])>,
+    inventory: &mut CaptureInventory<'_>,
 ) -> crate::Result<(u32, u32, Vec<u32>, Vec<Vec<Vec<f32>>>)> {
+    let label = role.label();
+    inventory.check_count(role, paths.len())?;
     let mut dim_opt = expected_meta.map(|m| m.0);
     let mut num_layers_opt = expected_meta.map(|m| m.1);
     let mut layer_indices_opt: Option<Vec<u32>> = expected_meta.map(|m| m.2.to_vec());
     let mut combined: Vec<Vec<Vec<f32>>> = Vec::new();
 
-    for path in paths {
+    for (index, path) in paths.iter().enumerate() {
         let bytes = read_validated_binary(path, MAX_CAPTURE_BYTES, label)?;
         let cap = parse_sb2cap01(&bytes)?;
+        inventory.record(role, index, &bytes, &cap)?;
         match (dim_opt, num_layers_opt, &layer_indices_opt) {
             (Some(exp_dim), Some(exp_nl), Some(exp_layers)) => {
                 if cap.dim != exp_dim
@@ -1347,6 +1362,7 @@ struct LoadedInputs {
     positive: Vec<Vec<Vec<f32>>>,
     negative: Vec<Vec<Vec<f32>>>,
     preserve: Option<Vec<Vec<Vec<f32>>>>,
+    capture_inventory: Option<Value>,
 }
 
 fn load_extract_inputs(req: &ExtractRequest) -> crate::Result<LoadedInputs> {
@@ -1450,6 +1466,7 @@ fn load_extract_inputs(req: &ExtractRequest) -> crate::Result<LoadedInputs> {
             positive,
             negative,
             preserve,
+            capture_inventory: None,
         });
     }
 
@@ -1461,8 +1478,9 @@ fn load_extract_inputs(req: &ExtractRequest) -> crate::Result<LoadedInputs> {
         .negative_capture_paths
         .as_deref()
         .ok_or("Missing negativeCapturePaths.")?;
+    let mut inventory = CaptureInventory::new(req.capture_evidence.as_ref())?;
     let (dim, num_layers, layer_indices, positive) =
-        load_capture_group(pos_paths, "positiveCapturePaths", None)?;
+        load_capture_group(pos_paths, CaptureRole::Positive, None, &mut inventory)?;
     if let Some(req_nl) = req.num_layers
         && req_nl != num_layers
     {
@@ -1472,8 +1490,9 @@ fn load_extract_inputs(req: &ExtractRequest) -> crate::Result<LoadedInputs> {
     }
     let (_, _, _, negative) = load_capture_group(
         neg_paths,
-        "negativeCapturePaths",
+        CaptureRole::Negative,
         Some((dim, num_layers, &layer_indices)),
+        &mut inventory,
     )?;
     let preserve = if let Some(pres_paths) = req.preserve_capture_paths.as_deref() {
         if pres_paths.is_empty() {
@@ -1482,12 +1501,14 @@ fn load_extract_inputs(req: &ExtractRequest) -> crate::Result<LoadedInputs> {
         Some(
             load_capture_group(
                 pres_paths,
-                "preserveCapturePaths",
+                CaptureRole::Preserve,
                 Some((dim, num_layers, &layer_indices)),
+                &mut inventory,
             )?
             .3,
         )
     } else {
+        inventory.check_count(CaptureRole::Preserve, 0)?;
         None
     };
 
@@ -1498,6 +1519,7 @@ fn load_extract_inputs(req: &ExtractRequest) -> crate::Result<LoadedInputs> {
         positive,
         negative,
         preserve,
+        capture_inventory: Some(inventory.receipt()),
     })
 }
 
@@ -1742,6 +1764,7 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
         "defaultNormPreserving": req.default_norm_preserving,
         "withdrawalTokens": bundle.withdrawal_tokens,
         "exportV1": export_v1,
+        "captureInventory": inputs.capture_inventory,
         "layers": diagnostics
     }))
 }
@@ -1967,6 +1990,17 @@ fn plan(req: &PlanRequest) -> crate::Result<Value> {
 pub fn run(request: Value) -> crate::Result<Value> {
     let request: Request = serde_json::from_value(request).map_err(|error| error.to_string())?;
     match request {
+        Request::Capture(req) => {
+            #[cfg(windows)]
+            {
+                capture::run(req)
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = req;
+                Err("Native residual capture requires Windows.".into())
+            }
+        }
         Request::Extract(req) => extract(&req),
         Request::Inspect(req) => inspect(&req),
         Request::Plan(req) => plan(&req),
@@ -2009,6 +2043,72 @@ mod tests {
         let mut v = vec![0.0_f32; dim];
         v[coord] = scale;
         v
+    }
+
+    #[test]
+    fn extraction_binds_disjoint_captures_to_pinned_producer_receipts() -> crate::Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SteerEvidence")?;
+        let checker = "a".repeat(64);
+        let model = "b".repeat(64);
+        let output = scratch.join("bundle");
+        let mut request = json!({
+            "operation": "extract", "outputPath": output,
+            "captureEvidence": {
+                "modelSha256": model, "checkerSha256": checker,
+                "graphIdentity": "frozen-graph", "backend": "neon", "rowWorkers": 4
+            }
+        });
+        for (role, row) in [("positive", [2.0, 1.0]), ("negative", [0.0, 1.0])] {
+            let bytes = build_sb2cap01_bytes(2, 1, &[0], &[vec![row.to_vec()]])?;
+            let path = scratch.join(role);
+            let summary_path = scratch.join(format!("{role}.json"));
+            let summary = json!({
+                "kind": "weight-editing-steering-pipeline-receipt",
+                "operation": "capture", "printRequestOnly": false,
+                "captureInvocation": {
+                    "checkerSha256": checker, "promptTokensSha256": crate::identity::sha256(role.as_bytes()),
+                    "backend": "neon", "rowWorkers": 4
+                },
+                "capture": {
+                    "event": "residual-capture", "identity": "frozen-graph", "model_sha256": model,
+                    "sha256": crate::identity::sha256(&bytes), "bytes": bytes.len(), "dim": 2,
+                    "layers": [0], "tokenCount": 1
+                }
+            }).to_string();
+            std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+            std::fs::write(&summary_path, &summary).map_err(|e| e.to_string())?;
+            request[format!("{role}CapturePaths")] = json!([path]);
+            request["captureEvidence"][role] = json!([{
+                "path": summary_path, "sha256": crate::identity::sha256(summary.as_bytes())
+            }]);
+        }
+        let receipt = run(request.clone())?;
+        assert_eq!(
+            receipt["captureInventory"]["producer"]["modelSha256"],
+            model
+        );
+        assert_eq!(
+            receipt["captureInventory"]["captures"][1]["role"],
+            "negative"
+        );
+        assert!(
+            receipt["captureInventory"]
+                .to_string()
+                .find("Bonsai-SteerEvidence")
+                .is_none()
+        );
+        let published = std::fs::read(&output).map_err(|e| e.to_string())?;
+
+        let mut wrong_graph = request.clone();
+        wrong_graph["captureEvidence"]["graphIdentity"] = json!("other-graph");
+        assert!(run(wrong_graph).is_err_and(|e| e.contains("differ")));
+        let mut wrong_receipt = request.clone();
+        wrong_receipt["captureEvidence"]["negative"][0]["sha256"] = json!("f".repeat(64));
+        assert!(run(wrong_receipt).is_err_and(|e| e.contains("pinned SHA-256")));
+        request["negativeCapturePaths"] = request["positiveCapturePaths"].clone();
+        assert!(run(request).is_err_and(|e| e.contains("repeated SB2CAP01")));
+        assert_eq!(std::fs::read(output).map_err(|e| e.to_string())?, published);
+        Ok(())
     }
 
     fn preserve_energy(rows: &[Vec<f32>], dir: &[f32]) -> f64 {

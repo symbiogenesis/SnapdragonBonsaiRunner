@@ -62,12 +62,14 @@ param(
     [string[]]$NegativeCapturePaths = @(),
 
     [string[]]$PreserveCapturePaths = @(),
+    [string]$CaptureEvidencePath,
 
     [string]$InspectPath,
 
     [string]$ExpectedSha256,
 
     [string]$SwiftModelCheckPath,
+    [string]$ExpectedCheckerSha256,
     [string]$ModelPath,
     [ValidateSet('bonsai-2-5-pq2', 'bonsai-2-5-ptq1', 'nariq-2.5bpw', 'nariq-3.0bpw', 'nariq-2.0bpw')]
     [string]$ModelProfile = 'bonsai-2-5-pq2',
@@ -213,6 +215,7 @@ function Get-HostFreeMemoryGiB {
     throw 'Unable to determine host free physical memory; supply -FreeMemoryGiB explicitly.'
 }
 
+$deadlineTick = [Diagnostics.Stopwatch]::GetTimestamp() + [long]$BudgetSeconds * [Diagnostics.Stopwatch]::Frequency
 $tracker = New-BudgetTracker -BudgetSeconds $BudgetSeconds
 $powerBefore = Get-HostPowerSnapshot
 
@@ -257,6 +260,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256) -and $ExpectedSha256 -cno
 }
 
 $captureReceipt = $null
+$captureInvocation = $null
 $steeringReceipt = $null
 $compareReceipt = $null
 
@@ -366,16 +370,27 @@ switch ($Operation) {
                 outputPath = $resolvedOutput
             }
         } else {
-            $smcOut = & $resolvedSmc @($smcArgs.ToArray())
-            if ($LASTEXITCODE -ne 0) {
-                throw "swift_model_check residual-capture exited with code $LASTEXITCODE."
+            $request = [ordered]@{
+                operation = 'capture'
+                checkerPath = $resolvedSmc
+                modelProfile = $ModelProfile
+                modelPath = $resolvedModel
+                outputPath = $resolvedOutput
+                backend = $Backend
+                rowWorkers = $RowWorkers
+                layerSelection = $effectiveLayers
+                tokens = @($effectiveTokens)
+                adapterScale = $MultiRankAdapterScale
+                sparseA = [bool]$MultiRankAdapterSparseA
+                deadlineTick = $deadlineTick
+                deadlineUnixMs = $tracker.startedUtc.AddSeconds($BudgetSeconds).ToUnixTimeMilliseconds()
             }
-            $outLines = @($smcOut | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-            $captureReceipt = if ($outLines.Count -gt 0) {
-                ($outLines[-1].Trim() | ConvertFrom-Json -Depth 32)
-            } else {
-                [pscustomobject]@{ status = 'completed'; outputPath = $resolvedOutput }
-            }
+            if ($ExpectedCheckerSha256) { $request.expectedCheckerSha256 = $ExpectedCheckerSha256 }
+            if ($MultiRankAdapterPath) { $request.adapterPath = $adapterFull }
+            if ($ResidualDirectionSpec) { $request.residualDirection = $ResidualDirectionSpec }
+            $captureResult = Invoke-BonsaiToolsJson -Command 'steering-extract' -Request $request -BonsaiToolsPath $BonsaiToolsPath
+            $captureReceipt = $captureResult.capture
+            $captureInvocation = $captureResult.captureInvocation
         }
     }
 
@@ -419,6 +434,9 @@ switch ($Operation) {
             withdrawalTokens      = $WithdrawalTokens
             defaultNormPreserving = $DefaultNormPreserving
             outputPath            = $resolvedOutput
+        }
+        if ($CaptureEvidencePath) {
+            $request.captureEvidence = Get-Content -Raw -Encoding utf8 -LiteralPath $CaptureEvidencePath | ConvertFrom-Json -Depth 16
         }
 
         if ($PreserveCapturePaths.Count -gt 0) {
@@ -662,6 +680,7 @@ $summary = [ordered]@{
         eligibility = $powerCheck
     }
     capture              = $captureReceipt
+    captureInvocation    = $captureInvocation
     steeringExtract      = $steeringReceipt
     teacherForcedCompare = $compareReceipt
 }

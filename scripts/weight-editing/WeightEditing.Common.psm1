@@ -241,7 +241,7 @@ function Get-HostPowerSnapshot {
                 1 { $true }
                 default { 'unknown' }
             }
-            $batterySaver = if ($acConnected -eq 'unknown') {
+            $batterySaver = if ($acConnected -isnot [bool]) {
                 'unknown'
             } else {
                 (($status.SystemStatusFlag -band 1) -ne 0)
