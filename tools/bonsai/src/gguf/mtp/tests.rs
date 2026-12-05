@@ -55,26 +55,28 @@ fn with_mtp(base: &ParsedIndex) -> ParsedIndex {
     draft
         .metadata
         .insert(NEXTN.into(), IndexValue::Metadata(MetadataValue::U32(1)));
-    for (name, shape) in [
-        ("attn_k.weight", &[5120, 1024][..]),
-        ("attn_k_norm.weight", &[256]),
-        ("attn_norm.weight", &[5120]),
-        ("attn_output.weight", &[6144, 5120]),
-        ("attn_q.weight", &[5120, 12288]),
-        ("attn_q_norm.weight", &[256]),
-        ("attn_v.weight", &[5120, 1024]),
-        ("ffn_down.weight", &[17408, 5120]),
-        ("ffn_gate.weight", &[5120, 17408]),
-        ("ffn_up.weight", &[5120, 17408]),
-        ("nextn.eh_proj.weight", &[10240, 5120]),
-        ("nextn.enorm.weight", &[5120]),
-        ("nextn.hnorm.weight", &[5120]),
-        ("nextn.shared_head_norm.weight", &[5120]),
-        ("post_attention_norm.weight", &[5120]),
+    // Literal shapes, GGML IDs and payload lengths from the digest-pinned
+    // single-file index diagnosis, independent of the layout calculator.
+    for (name, shape, kind, bytes) in [
+        ("attn_k.weight", &[5120, 1024][..], 2, 2_949_120),
+        ("attn_k_norm.weight", &[256], 0, 1024),
+        ("attn_norm.weight", &[5120], 0, 20_480),
+        ("attn_output.weight", &[6144, 5120], 2, 17_694_720),
+        ("attn_q.weight", &[5120, 12288], 2, 35_389_440),
+        ("attn_q_norm.weight", &[256], 0, 1024),
+        ("attn_v.weight", &[5120, 1024], 2, 2_949_120),
+        ("ffn_down.weight", &[17408, 5120], 2, 50_135_040),
+        ("ffn_gate.weight", &[5120, 17408], 2, 50_135_040),
+        ("ffn_up.weight", &[5120, 17408], 2, 50_135_040),
+        ("nextn.eh_proj.weight", &[10240, 5120], 2, 29_491_200),
+        ("nextn.enorm.weight", &[5120], 0, 20_480),
+        ("nextn.hnorm.weight", &[5120], 0, 20_480),
+        ("nextn.shared_head_norm.weight", &[5120], 0, 20_480),
+        ("post_attention_norm.weight", &[5120], 0, 20_480),
     ] {
-        draft
-            .tensors
-            .insert(format!("blk.64.{name}"), tensor_with_shape(shape, 0));
+        let mut row = tensor_with_shape(shape, kind);
+        row.bytes = bytes;
+        draft.tensors.insert(format!("blk.64.{name}"), row);
     }
     draft
 }
@@ -91,18 +93,60 @@ fn inspect_bonsai25_mtp_checks_exact_head_layouts_and_missing_bindings() -> crat
     check_header(&draft, 141, 16, 1)?;
     compare_metadata(&base, &draft, deadline())?;
     compare_trunk(&base, &draft, deadline())?;
-    assert_eq!(draft_layout(&draft)?.len(), 15);
+    let layout = draft_layout(&draft)?;
+    assert_eq!(layout.len(), 15);
+    assert_eq!(layout["blk.64.attn_k.weight"]["typeId"], 2);
+    assert_eq!(layout["blk.64.attn_k.weight"]["bytes"], 2_949_120);
+    assert_eq!(layout["blk.64.attn_k_norm.weight"]["typeId"], 0);
+    assert_eq!(layout["blk.64.attn_k_norm.weight"]["bytes"], 1024);
     draft.tensors.insert(
         "blk.64.attn_q_norm.weight".into(),
-        tensor_with_shape(&[256], 142),
+        IndexedTensor {
+            bytes: 512,
+            ..tensor_with_shape(&[256], 1)
+        },
     );
     assert!(draft_layout(&draft).is_err());
+    draft = with_mtp(&base);
     draft.tensors.remove("blk.64.nextn.eh_proj.weight");
-    assert!(draft_layout(&draft).is_err());
+    assert!(draft_layout(&draft).is_err_and(|error| {
+        error.contains("Missing required GGUF tensor blk.64.nextn.eh_proj.weight")
+    }));
     draft
         .tensors
         .insert(TOKEN_EMBEDDING.into(), tensor_with_shape(&[1, 5120], 142));
     assert!(compare_trunk(&base, &draft, deadline()).is_err());
+    Ok(())
+}
+
+#[test]
+fn inspect_bonsai25_mtp_diagnoses_wrong_shape_encoding_and_payload() -> crate::Result<()> {
+    let base = model_index();
+    let key = "blk.64.attn_k.weight";
+    // Q4_K occupies exactly the same number of bytes here, but the reserved
+    // artifact uses Q4_0. The old PQ2/Q8_0 alternatives must fail too.
+    for kind in [0, 1, 8, 12, 30, 142] {
+        let mut draft = with_mtp(&base);
+        let row = draft.tensors.get_mut(key).ok_or("Missing test tensor.")?;
+        row.type_id = kind;
+        let error = draft_layout(&draft).err().ok_or("Wrong kind admitted.")?;
+        assert!(error.contains("expected dimensions [5120, 1024], typeId 2, 2949120 bytes"));
+        assert!(error.contains(&format!(
+            "found dimensions [5120, 1024], typeId {kind}, 2949120 bytes"
+        )));
+    }
+    let mut draft = with_mtp(&base);
+    let row = draft.tensors.get_mut(key).ok_or("Missing test tensor.")?;
+    row.dimensions = vec![1024, 5120];
+    assert!(draft_layout(&draft).is_err_and(|error| {
+        error.contains("found dimensions [1024, 5120], typeId 2, 2949120 bytes")
+    }));
+    let mut draft = with_mtp(&base);
+    let row = draft.tensors.get_mut(key).ok_or("Missing test tensor.")?;
+    row.bytes = 2_949_121;
+    assert!(draft_layout(&draft).is_err_and(|error| {
+        error.contains("found dimensions [5120, 1024], typeId 2, 2949121 bytes")
+    }));
     Ok(())
 }
 
