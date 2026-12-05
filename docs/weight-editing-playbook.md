@@ -189,6 +189,40 @@ pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-AdapterSweep.ps1 `
     -KeepNumerator 1 -KeepDenominator 2 -SparseA -PrintRequestOnly
 ```
 
+#### Derive one speech candidate
+
+For a voice-design transfer experiment, take the difference between the pinned
+VoiceDesign donor and the pinned Base talker at one shared projection. The speech
+service applies the resulting adapter to Base when it synthesizes with the designed
+reference voice. Keep the reference description, text and sampler fixed across
+baseline and candidate for each blind listening pair. The following preview
+selects one key projection in layer 0, rank one and half of the input coefficients.
+Supply absolute GGUF paths and a fresh output file under an existing directory.
+
+```powershell
+pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-AdapterSweep.ps1 `
+    -Mode SpeechLora -Operation diff-extract -SpeechTarget tts `
+    -SpeechProfileName voicedesign-to-base-k0-r1 -SiteFilter talker.blk.0.attn_k.weight `
+    -BaseGgufPath $baseTalker -TunedGgufPath $voiceDesignTalker -OutputPath $candidate `
+    -Rank 1 -KeepNumerator 1 -KeepDenominator 2 -SparseA -PrintRequestOnly
+```
+
+To derive a correction for a smaller ASR model, set `-SpeechTarget asr`,
+`-BaseGgufPath` to a compatible lower-precision ASR GGUF and `-TunedGgufPath`
+to its higher-precision counterpart. For instance, select
+`-SiteFilter dec.blocks.0.attn.q.weight` with the same rank and keep fraction.
+The extractor accepts F32, F16, Q8_0, Q4_K and Q6_K projections and binds both
+GGUF digests in its receipt. Check the selected site's reported types and dimensions.
+The shipping ASR service verifies the pinned Q8_0 model. An end-to-end comparison
+needs independently admitted smaller weights, paired held-out transcripts and
+actual latency and peak process memory for each configuration.
+
+For either experiment, omit `-PrintRequestOnly` during the declared workload.
+`relativeReconstructionError` measures the residual against the selected weight
+difference using the exported F32 factors and their stored scale, accumulated
+in F64. A value of one matches the zero-correction error for a nonzero difference.
+`subspaceRelativeReconstructionError` measures the unpruned decomposition.
+
 ### Recipe C: W8 FFN omission timing, geometry, probe capture, and schema-2/3 replay
 
 ```powershell

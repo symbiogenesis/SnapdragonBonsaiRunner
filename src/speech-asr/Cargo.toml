@@ -15,7 +15,7 @@ doctest = false
 
 [features]
 default = ["rust-service"]
-rust-service = ["dep:bonsai-artifacts", "dep:bonsai-speech-service", "dep:serde_json"]
+rust-service = ["bonsai-artifacts/speech-lora", "dep:bonsai-speech-service", "dep:serde_json"]
 rust-qualification = ["rust-service", "dep:bonsai-cpu-policy", "dep:const-hex", "dep:serde"]
 
 [[bin]]
@@ -39,7 +39,7 @@ test = false
 doc = false
 
 [dependencies]
-bonsai-artifacts = { workspace = true, features = ["speech-lora"], optional = true }
+bonsai-artifacts = { workspace = true, features = ["speech-quant"] }
 bonsai-cpu-policy = { workspace = true, optional = true }
 bonsai-gguf.workspace = true
 bonsai-native-hash.workspace = true

@@ -15,6 +15,7 @@ doctest = false
 default = []
 archive = ["dep:serde", "dep:zip"]
 speech-lora = ["dep:serde", "dep:serde_json"]
+speech-quant = ["dep:bonsai-ternary"]
 
 [[test]]
 name = "staging"
@@ -22,6 +23,7 @@ required-features = ["archive"]
 
 [dependencies]
 bonsai-native-hash.workspace = true
+bonsai-ternary = { workspace = true, optional = true }
 const-hex.workspace = true
 serde = { workspace = true, features = ["derive"], optional = true }
 serde_json = { workspace = true, optional = true }
