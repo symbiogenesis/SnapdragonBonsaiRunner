@@ -738,7 +738,7 @@ impl AuthorizedHead {
                     preserve_thinking: true,
                 },
             },
-            self.length.saturating_add(256),
+            canonical_capacity_hint(&chat.messages, self.length),
             self.max_body_bytes(),
         )?;
         Ok(PendingChat {
@@ -748,6 +748,40 @@ impl AuthorizedHead {
             context_tokens: self.context_tokens,
         })
     }
+}
+
+fn canonical_capacity_hint(messages: &[Message<'_>], input_bytes: usize) -> usize {
+    // Serde borrows unescaped wire strings. An owned string can expand to at
+    // most six JSON bytes per decoded byte. Inspect lengths only.
+    fn text_bound(text: &Cow<'_, str>) -> usize {
+        match text {
+            Cow::Borrowed(text) => text.len(),
+            Cow::Owned(text) => 6 * text.len(),
+        }
+    }
+    // A message or part contributes at most 64 bytes of keys and delimiters.
+    // All decoded text and part counts already fit the bounded request.
+    let history_bound = messages
+        .iter()
+        .map(|message| {
+            let content = match &message.content {
+                MessageContent::Text(text) => text_bound(text),
+                MessageContent::Parts(parts) => parts
+                    .iter()
+                    .map(|part| {
+                        64 + match part {
+                            ContentPart::Text { text } => text_bound(text),
+                            ContentPart::ImageUrl { image_url } => image_url.url.len(),
+                        }
+                    })
+                    .sum(),
+            };
+            64 + content + message.reasoning_content.as_ref().map_or(0, text_bound)
+        })
+        .sum::<usize>();
+    // Reserve space for the broker's sampler and template defaults before
+    // writing the messages. The bounded writer still enforces the exact cap.
+    history_bound.min(input_bytes) + 512
 }
 
 struct ValidatedChatControls {
@@ -1642,6 +1676,31 @@ mod tests {
         Object, Rejection, RequestPolicy, Role, valid_history, validate_image_data_url,
     };
     use std::assert_matches;
+
+    #[test]
+    fn canonical_capacity_tracks_chat_content() -> Result<(), Rejection> {
+        let key = "a".repeat(64);
+        let policy = RequestPolicy::new(8080, &key)?;
+        let prepare = |body: &str| {
+            let head = super::RequestHead::post("/v1/chat/completions")
+                .with_header("host", "127.0.0.1:8080")
+                .with_header("authorization", format!("Bearer {key}"))
+                .with_header("content-type", "application/json")
+                .with_header("content-length", body.len().to_string());
+            policy.check_head(&head)?.prepare(body.as_bytes())
+        };
+        for content in ["x".repeat(64 * 1024), r"\n".repeat(32 * 1024)] {
+            let prompt = format!(r#"{{"messages":[{{"role":"user","content":"{content}"}}]}}"#);
+            let chat = prepare(&prompt)?;
+            assert!(chat.body.capacity() <= prompt.len() + 1024);
+        }
+        let prompt = r#""messages":[{"role":"user","content":"rain"}]}"#;
+        let compact = prepare(&format!("{{{prompt}"))?;
+        let padded = prepare(&format!("{{{}{prompt}", " ".repeat(256 * 1024)))?;
+        assert_eq!(padded.body, compact.body);
+        assert!(padded.body.capacity() <= compact.body.len() + 1024);
+        Ok(())
+    }
 
     #[test]
     fn every_short_role_history_matches_the_accepted_language() {
