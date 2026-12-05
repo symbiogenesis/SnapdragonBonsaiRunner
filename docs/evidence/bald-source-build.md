@@ -157,6 +157,17 @@ qualify the physical benchmark. The available 357 seconds between maintenance
 build completion and the comparison failure cover both broker builds and the
 loader checks together. [Hosted real broker run](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47449636389)
 
+The next hosted run at `03b5071bf816ac16440cfff4a9156ceae89a26a4` used
+the CodeView-bound PDB lookup. Both brokers loaded and returned the same
+`--help` output. Both had 199 matching imported symbols, 14,471 valid ARM64
+unwind records, matching hardening and separate PDBs with their own matching
+GUID and age. The cold source-build calls took 203.042 seconds for
+`rust-lld` and 202.044 seconds for Bald. These calls provide a setup
+estimate for the X2 trial. The hosted job stopped during the baseline
+portable build when the notice collector tried to query GitHub without
+a credential. The portable package results remained pending.
+[Hosted broker parity and notice collection](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47453260968)
+
 ## Private X2 static candidate
 
 One clean offline build on the Snapdragon X2 Elite Extreme X2E94100
