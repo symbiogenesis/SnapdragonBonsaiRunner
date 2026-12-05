@@ -64,6 +64,7 @@ pub const LAUNCH_USAGE: &str = concat!(
     "  [--spec-type none|suffix] [--draft-max 1..=8] (native-chat only; suffix requires --cpu-prefill-tokens)\n",
     "  [--cpu-family x1|x2] (native-chat only; overrides detected Snapdragon X1/X2 family)\n",
     "  [--placement auto|cpu|vulkan|composite] (native-chat only; vulkan uses f16 KV and text-only graph execution)\n",
+    "  [--serial-hybrid-prefill|--vulkan-compact-sampled-top-k] (development trials; require a separately reviewed released runtime pin)\n",
     "  [--hexagon-arena-cache <abs-dir>] (native-chat only; requires --allow-unisolated-backend and auto or composite placement)\n",
     "  [--hexagon-poll-ms <0..=500>] (native-chat only; requires auto or composite placement; >= 0.1.49)\n",
     "  [--reset-on-cancel] (native-chat only; reset live state in place on client cancel)\n",
@@ -167,6 +168,7 @@ pub struct LaunchConfig {
     draft_max: Option<u8>,
     cpu_family: Option<crate::inference::CpuFamily>,
     placement: crate::inference::Placement,
+    accelerator_trial: Option<crate::inference::AcceleratorTrial>,
     hexagon_arena_cache: Option<PathBuf>,
     hexagon_poll_ms: Option<u32>,
     reset_on_cancel: bool,
@@ -334,6 +336,7 @@ impl LaunchConfig {
             crate::inference::supports_residual_projection_cli(),
             crate::inference::supports_hexagon_poll_ms_cli(),
             crate::inference::supports_v0_1_50_features(),
+            crate::inference::supports_accelerator_trial_cli(),
         )
     }
 
@@ -350,6 +353,7 @@ impl LaunchConfig {
             residual_cli_supported,
             hexagon_poll_cli_supported,
             false,
+            false,
         )
     }
 
@@ -358,7 +362,15 @@ impl LaunchConfig {
         args: impl IntoIterator<Item = OsString>,
         v0_1_50_supported: bool,
     ) -> Result<Self, LaunchError> {
-        Self::parse_for_host_with_all_capabilities(args, None, None, true, true, v0_1_50_supported)
+        Self::parse_for_host_with_all_capabilities(
+            args,
+            None,
+            None,
+            true,
+            true,
+            v0_1_50_supported,
+            false,
+        )
     }
 
     fn parse_for_host_with_all_capabilities(
@@ -368,6 +380,7 @@ impl LaunchConfig {
         residual_cli_supported: bool,
         hexagon_poll_cli_supported: bool,
         v0_1_50_supported: bool,
+        accelerator_trial_supported: bool,
     ) -> Result<Self, LaunchError> {
         fn set_flag(slot: &mut bool) -> Result<(), LaunchError> {
             if *slot {
@@ -409,6 +422,7 @@ impl LaunchConfig {
         let (mut spec_type, mut draft_max, mut cpu_family, mut hexagon_arena_cache) =
             (None, None, None, None);
         let mut hexagon_poll_ms = None;
+        let mut accelerator_trial = None;
         let (mut reset_on_cancel, mut no_mmproj, mut no_daisyrose_lora, mut no_residual_direction) =
             (false, false, false, false);
         let (
@@ -500,6 +514,14 @@ impl LaunchConfig {
                         crate::inference::Placement::from_cli,
                     )
                 })?,
+                Some("--serial-hybrid-prefill") => set_once(
+                    &mut accelerator_trial,
+                    crate::inference::AcceleratorTrial::SerialHybridPrefill,
+                )?,
+                Some("--vulkan-compact-sampled-top-k") => set_once(
+                    &mut accelerator_trial,
+                    crate::inference::AcceleratorTrial::VulkanCompactSampledTopK,
+                )?,
                 Some("--hexagon-arena-cache") => {
                     take_once(&mut hexagon_arena_cache, &mut args, take_path)?;
                 }
@@ -605,6 +627,7 @@ impl LaunchConfig {
             || draft_max.is_some()
             || cpu_family.is_some()
             || placement.is_some()
+            || accelerator_trial.is_some()
             || hexagon_arena_cache.is_some()
             || hexagon_poll_ms.is_some())
             && !native_chat
@@ -643,6 +666,7 @@ impl LaunchConfig {
             draft_max,
             cpu_family,
             placement,
+            accelerator_trial,
             hexagon_arena_cache,
             hexagon_poll_ms,
             reset_on_cancel,
@@ -667,6 +691,7 @@ impl LaunchConfig {
         };
         configuration
             .validate_selection_with_flags(residual_cli_supported, hexagon_poll_cli_supported)?;
+        configuration.validate_accelerator_trial(accelerator_trial_supported)?;
         if nariq_variant.is_none() && bonsai25_variant.is_none() && native_chat {
             let resolved = configuration.resolve_default_bonsai25_variant(memory);
             configuration.weight_representation = WeightRepresentation::Bonsai25(resolved);
@@ -675,6 +700,38 @@ impl LaunchConfig {
             validate_hexagon_arena_cache_dir(cache_dir)?;
         }
         Ok(configuration)
+    }
+
+    fn validate_accelerator_trial(&self, supported: bool) -> Result<(), LaunchError> {
+        use crate::inference::{AcceleratorTrial, Placement};
+        let Some(trial) = self.accelerator_trial else {
+            return Ok(());
+        };
+        let compatible = self.uses_native_engine()
+            && self.bonsai25_variant().is_some()
+            && match trial {
+                AcceleratorTrial::SerialHybridPrefill => {
+                    self.placement == Placement::Composite
+                        && self.cpu_prefill_tokens.is_some()
+                        && !self
+                            .cpu_prefill_gdn
+                            .is_some_and(crate::inference::CpuPrefillGdn::is_wy_f32)
+                        && self.effective_speculation_tokens().is_none()
+                        && self.no_mmproj
+                }
+                AcceleratorTrial::VulkanCompactSampledTopK => {
+                    self.placement == Placement::Vulkan
+                        && self.extra_loras.is_empty()
+                        && self.compacted_ffn_plan.is_none()
+                }
+            };
+        if !compatible {
+            return Err(LaunchError::Arguments);
+        }
+        if !supported {
+            return Err(LaunchError::NativeRuntime);
+        }
+        Ok(())
     }
 
     const fn effective_speculation_tokens(&self) -> Option<u8> {
@@ -1864,6 +1921,9 @@ impl LaunchConfig {
         if self.placement != crate::inference::Placement::Auto {
             push_arg(&mut arguments, "--placement", self.placement.as_str());
         }
+        if let Some(trial) = self.accelerator_trial {
+            arguments.push(trial.flag().into());
+        }
         if let Some(cache_dir) = &self.hexagon_arena_cache {
             push_arg(
                 &mut arguments,
@@ -2667,6 +2727,7 @@ impl LaunchConfig {
                     .is_some_and(crate::inference::CpuPrefillGdn::is_wy_f32),
                 cpu_speculation,
                 placement: self.placement,
+                accelerator_trial: self.accelerator_trial,
                 context_tokens,
                 ..base
             },
