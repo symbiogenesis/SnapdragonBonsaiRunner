@@ -5,6 +5,7 @@ work and links to the acceptance contracts.
 
 ## 2026-12-04
 
+- Documented locked reserved MTP acquisition and source-bound pair admission, and bound hybrid prefill leases to exact row, layer and activation-byte completion extents.
 - Added fail-fast reserved MTP pair preflight in Runner and a normalized committed target pre-head row tap with optional logits in Prism.
 - Added Prism's indexed FP32 GDN replay range admission and independent-owner accepted-prefix fixture, plus a long-context GQA-6 fitted-KV causal tile regression.
 - Bound Prism's serial hybrid prefill and compact sampled Vulkan trials to effective model-thread readiness, with a fail-closed exact-release gate and matching experimental broker routes in Runner.

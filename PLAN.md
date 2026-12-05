@@ -1285,8 +1285,11 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   Bonsai 2.5 MTP artifact validation and parity qualification remain open.)
   Runner's later paired intake checks both locked file lengths (reserved MTP
   first) before either full digest; the absent local reserved file remains a
-  blocked admission, not an admitted model. Prism `c50974d` adds the serial
-  normalized pre-head target-row tap with optional logits, but no block-64
+  blocked admission, not an admitted model. The explicit locked acquisition and
+  subsequent pair-inspection handoff is documented in the
+  [GGUF tool guide](tools/bonsai/README.md#bonsai-25-mtp-intake);
+  stage the file before a bounded source-bound pair trial. Prism `c50974d` adds
+  the serial normalized pre-head target-row tap with optional logits, but no block-64
   draft execution or schedule. Qualify the synthetic graph and intake controls,
   then admit the actual pair before implementing and testing draft state.
   After artifact admission, defer draft catch-up across rejected target rows,
@@ -2008,8 +2011,10 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   double-buffered handoff for compatible placement, preserving generation-bound
   completion, causal state, bounded shared memory and cancellation. Prism
   `897ee3f` supplies model-free two-bank admission and generation-bound stage
-  lease/terminal-drain controls; qualify those controls before connecting
-  them to device work. Whole-graph state handoff, compatible split execution,
+  lease/terminal-drain controls; `dc1bcf6` binds each lease to exact row, layer
+  and live activation-byte extents and rejects contradictory completion counts.
+  Qualify those controls before connecting them to device work. Whole-graph
+  state handoff, compatible split execution,
   real overlap and its benefit are still open. Account for
   transfer, overlap and contention in complete requests and retain losing schedules.
 - [ ] Qualify the pinned model-thread initialization/readiness handshake
