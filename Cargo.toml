@@ -18,7 +18,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.40"
+version = "0.3.41"
 edition = "2024"
 # The pinned nightly provides Polonius lending and the next-generation trait solver.
 rust-version = "1.101"
