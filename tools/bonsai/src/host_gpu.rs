@@ -169,6 +169,7 @@ pub fn query(request: &Value) -> crate::Result<Value> {
                 "shader_float16": adapter.shader_float16,
                 "shader_integer_dot_product": adapter.shader_integer_dot_product,
                 "integer_dot_4x8_packed_signed_accelerated": adapter.integer_dot_4x8_packed_signed_accelerated,
+                "integer_dot_4x8_packed_mixed_signedness_accelerated": adapter.integer_dot_4x8_packed_mixed_signedness_accelerated,
                 "qcom_cooperative_matrix_conversion": adapter.qcom_cooperative_matrix_conversion,
                 "qcom_cooperative_matrix_conversion_supported": adapter.qcom_cooperative_matrix_conversion_supported,
                 "cooperative_matrix_supported": adapter.cooperative_matrix_supported,

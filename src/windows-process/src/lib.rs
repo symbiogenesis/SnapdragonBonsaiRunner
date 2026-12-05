@@ -624,6 +624,8 @@ pub struct VulkanAdapter {
     pub shader_integer_dot_product: Option<bool>,
     /// Whether packed signed 4x8-bit integer dot product is hardware-accelerated.
     pub integer_dot_4x8_packed_signed_accelerated: Option<bool>,
+    /// Whether packed mixed-signedness 4x8-bit integer dot product is hardware-accelerated.
+    pub integer_dot_4x8_packed_mixed_signedness_accelerated: Option<bool>,
     /// Supported `VK_KHR_cooperative_matrix` shapes when advertised and enumerated.
     pub cooperative_matrix_properties: Option<Vec<VulkanCooperativeMatrixShape>>,
     /// Whether the advertised KHR cooperative-matrix shader feature can be enabled.

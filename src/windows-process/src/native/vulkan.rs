@@ -426,6 +426,7 @@ struct Features {
     float16: Option<bool>,
     integer_dot: Option<bool>,
     integer_dot_4x8_packed_signed_accelerated: Option<bool>,
+    integer_dot_4x8_packed_mixed_signedness_accelerated: Option<bool>,
     cooperative_matrix_properties: Option<Vec<VulkanCooperativeMatrixShape>>,
     cooperative_matrix_supported: Option<bool>,
     cooperative_matrix_conversion_supported: Option<bool>,
@@ -591,6 +592,9 @@ fn features(
         integer_dot: supports_dot.then_some(dot.shader_integer_dot_product != 0),
         integer_dot_4x8_packed_signed_accelerated: supports_dot
             .then_some(dot_props.integer_dot_product4x8_bit_packed_signed_accelerated != 0),
+        integer_dot_4x8_packed_mixed_signedness_accelerated: supports_dot.then_some(
+            dot_props.integer_dot_product4x8_bit_packed_mixed_signedness_accelerated != 0,
+        ),
         cooperative_matrix_properties,
         cooperative_matrix_supported: has_cooperative_matrix
             .then_some(cooperative_matrix.cooperative_matrix != vk::FALSE),
@@ -747,6 +751,8 @@ fn adapter(
         shader_integer_dot_product: features.integer_dot,
         integer_dot_4x8_packed_signed_accelerated: features
             .integer_dot_4x8_packed_signed_accelerated,
+        integer_dot_4x8_packed_mixed_signedness_accelerated: features
+            .integer_dot_4x8_packed_mixed_signedness_accelerated,
         cooperative_matrix_properties: features.cooperative_matrix_properties,
         cooperative_matrix_supported: features.cooperative_matrix_supported,
         qcom_cooperative_matrix_conversion,
