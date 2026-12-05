@@ -5,6 +5,8 @@ work and links to the acceptance contracts.
 
 ## 2026-12-04
 
+- Added digest-pinned standalone GGUF inspection and compact metadata reports for single and split GGUFs. Both focused Windows ARM64 intake cases passed.
+- Added Prism's Qwen 4 n-gram table-layout validation and shared causal row lookup with synthetic geometry, overflow and replay controls.
 - Documented the first Bonsai 3 native text run and derived the short-context bound for reusing causal grouped-query attention.
 - Added Prism's opt-in Qwen 4 message-to-token path, preserving literal user delimiters and emitting protocol controls separately.
 - Added an eight-token synthetic Prism Qwen 4 CPU decoder and an independent prefill, decode and checkpoint-replay oracle.

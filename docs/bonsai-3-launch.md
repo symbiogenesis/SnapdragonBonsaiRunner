@@ -16,6 +16,8 @@ remaining focused cases retain their own verdicts.
 | --- | --- |
 | Prism integration target `tokenizer` | `qwen4_reference::qwen4_reference_chat_encodes_published_ids_with_literal_user_delimiter` |
 | Prism integration target `graph` | `qwen4_reference::qwen4_reduced_decoder_prefills_decodes_and_restores_a_short_causal_prefix` |
+| Prism integration target `graph` | `qwen4_reference::qwen4_reference_ngram_lookup_respects_history_offsets_and_eos` |
+| Runner `bonsai-tools` library | `gguf::split::tests::inspect_index_reports_verified_text_metadata_compactly` |
 | Runner `bonsai-tools` library | `gguf::split::tests::inspect_split_reconciles_inventory_and_accepts_metadata_only_first_shard` |
 | Runner `bonsai-tools` library | `gguf::split::tests::inspect_split_requires_exact_identity_before_parsing` |
 
@@ -77,7 +79,7 @@ output in disk and time estimates before scheduling an owner workload.
 | Finding | Required next result |
 | --- | --- |
 | Identity or required component is unresolved | Resolve the publisher's inventory and independently verify the exact local bytes. |
-| The graph or a packed type is unsupported | Add the missing Prism support and compare it with an independent source-bound oracle. See the [conditional text design](model-selection.md#conditional-future-bonsai-moe-design) for the bounded attention path. |
+| The graph or a packed type is unsupported | Add the missing Prism support and compare it with an independent source-bound oracle. See the [launch qualification contract](model-selection.md#bonsai-3-launch-qualification) for the bounded attention path. |
 | The runtime loads one file and the candidate is split | Establish verified native shard loading or verified consolidation before loading the candidate. |
 | Tokenizer or template behavior is unresolved | Compare exact candidate prompt IDs, including literal delimiter-like text and assistant boundaries, against its independent reference. |
 | Resource admission or cleanup cannot fit the original allowance | Record the blocked or pending result and preserve the Bonsai 2.5 selection. |

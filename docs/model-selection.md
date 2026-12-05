@@ -106,6 +106,11 @@ path. Use these fixtures in the model-free source check. Full-vocabulary and
 release-graph checks require the candidate's tokenizer and weights. See the
 [pinned Qwen 4 tokenizer example](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/README-tokenizer.md#chat-encoding).
 
+Prism's local `Qwen4Ngram` path validates the published GGUF table layout and
+computes row IDs with unsigned rolling hashes and EOS-padded history. The
+reduced decoder uses that lookup. The full graph still needs the table reads,
+projections, gates and causal convolution with replayable history.
+
 The upstream Q4_K_M GGUF totals about 32.9 GB across three shards. Its size is a
 reference for acquisition planning. Bonsai 3's packed types, shard sizes and
 X1/X2 working set require its own artifacts and measurements. See the
@@ -120,12 +125,12 @@ template identities. Verify what the release includes for embeddings, MTP,
 vision and adapters before selecting a profile or scheduling device work.
 [PLAN](../PLAN.md#future-qwen-moe-migration) owns the outstanding tasks.
 
-Use native GGUF inspection with explicit `expectedBytes` and `expectedSha256` for
-each locked file. If the publisher ships a split GGUF, pass every shard in
-published order to `bonsai-tools gguf` with the `inspect-split` operation.
-Reconcile the resulting tensor inventory with the candidate graph before
-planning a load. Prism's current Swift session loads one GGUF, so a split
-release needs an explicit shard-loading or verified consolidation path before
+Use `bonsai-tools gguf` with explicit `expectedBytes` and `expectedSha256` for
+each locked file. Use `inspect-index` for a complete file or `inspect-split`
+with every shard in published order. Use the reported tensor extents, typed
+metadata and template digests to reconcile the inventory with the candidate
+graph before planning a load. Prism's current Swift session loads one GGUF, so
+a split release needs an explicit shard-loading or verified consolidation path before
 runtime acceptance. Account for the verified files, partials and any consolidation
 output on their actual destination volumes. See the
 [maintenance command contract](../tools/bonsai/README.md#command-boundary).

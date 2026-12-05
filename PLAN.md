@@ -2208,10 +2208,10 @@ release intake, CPU text parity and application acceptance.
 
 - [ ] Before Bonsai 3 ships, collect native Windows ARM64 focused results for
   the implemented [Qwen 4 reference paths](docs/model-selection.md#published-qwen-4-reference).
-  Run the Prism `qwen4_` cases in the `graph` and `tokenizer` targets and the
-  Runner `gguf::split::tests::` cases in the `bonsai-tools` library. Verify exact
-  prompt IDs, synthetic CPU prefill, one-token decode, checkpoint replay and
-  split intake. The local attempt stopped during supervisor setup before Cargo.
+  Run the Prism `qwen4_` cases in the `graph` and `tokenizer` targets. Verify
+  exact prompt IDs, n-gram geometry and row IDs, synthetic CPU prefill, one-token
+  decode and checkpoint replay. Collect the remaining Runner split GGUF rejection
+  verdicts in the `bonsai-tools` library.
 - [ ] When Bonsai 3 ships, authenticate one text representation and reconcile
   the verified tensor inventory, tokenizer and template with the release graph.
   Establish verified loading across its actual files and packed types. Resolve
