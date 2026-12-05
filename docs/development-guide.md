@@ -775,46 +775,6 @@ instance and report already starting/running. The empty sentinel persists
 after release; `--speech-models-only` is independent. Direct `bonsai-tools chat`
 and installed-package launches retain native admission. Installed launches use [package verification](chat-packages.md#launch-without-a-checkout).
 
-### Bald linker trial
-
-The [paired X2 comparison](evidence/bald-source-build.md#corrected-x2-comparison-and-verdict)
-finished without establishing the required build-time benefit. Bundled
-`rust-lld` remains the default on both Snapdragon families.
-
-Runner's source and contributor portable builds can opt into a locally built
-Windows ARM64 `bald-pe`. Use the [offline build recipe](../tools/linker/Build-BaldPe.ps1)
-with the pinned Bald Git checkout, Rust 1.100.0, a staged Cargo registry index
-and archives, and an installed ARM64 MSVC and Windows SDK. `-VerifyInputsOnly`
-checks the staged inputs. A full run writes `bald-pe-build.json` alongside
-the build directory and records the executable SHA-256. Build in separate empty
-directories and compare the executable hashes before using the candidate.
-
-Select the executable outside any Git checkout using the absolute path and
-reviewed SHA-256 from the build receipt. Use a maintenance tool built from this
-checkout with the default `rust-lld`, and launch the following from a clean
-PowerShell session without compiler or linker overrides.
-
-```powershell
-$bald = Get-Content -Raw -LiteralPath C:\Scratch\bald-build\bald-pe-build.json | ConvertFrom-Json
-$env:BONSAI_TRIAL_BALD_PE_PATH = $bald.candidatePath
-$env:BONSAI_TRIAL_BALD_PE_SHA256 = $bald.candidateSha256
-./scripts/Start-Chat.ps1 -ToolPath C:\Scratch\baseline\bonsai-tools.exe
-```
-
-For a contributor portable bundle, set `BONSAI_TOOLS_PATH` to the baseline
-maintenance tool and run `./scripts/Build-WindowsExecutable.ps1`. The default
-trial filename is `SnapdragonBonsaiRunner-bald-trial.exe`, and its result reports
-`TrialLinkerSha256` and `ReleaseQualified: false`. Both source paths verify the
-candidate before use and partition the Cargo target by its digest. Remove both
-trial environment variables to use the usual `rust-lld` build.
-
-Record native loading, static CRT, PDB and bundle compatibility before timing.
-The [linker performance protocol](../tools/linker/README.md) binds the same
-native inputs for the final-link measurement and measures the edited rebuild
-separately on physical X2. X1 performance stays unmeasured pending native
-hardware availability. The
-[qualification plan](../PLAN.md#deferred-dependency-experiments) tracks adoption.
-
 ### Runtime selection
 
 | Runtime/model | Source and installed launch options | Boundary |
