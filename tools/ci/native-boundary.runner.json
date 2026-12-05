@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "6755e97b91b773e4b149622f40ce1a0b03672304",
+  "sourceRevision": "be3cf5d45f94b0b55ac8711892ef09802fcc3de7",
   "exclusions": [
     {
       "path": ".git",
@@ -117,8 +117,8 @@
     },
     {
       "path": "Cargo.lock",
-      "bytes": 146265,
-      "sha256": "010db0a65b51920c40e2df75bda036a573c20a4398c188ad39675f38a6512c56",
+      "bytes": 146284,
+      "sha256": "da528e760cdc56266d753f0f502cc58792d75284feaa39a222920bad68b2d4d8",
       "family": "native-asr"
     },
     {
@@ -147,8 +147,8 @@
     },
     {
       "path": "src/speech-asr/Cargo.toml",
-      "bytes": 1727,
-      "sha256": "13e0775ecd8ac7c5d75c4f6b4b02a9e4459e5fbb4063e2df34f8c23ef726a7d8",
+      "bytes": 1719,
+      "sha256": "bacf0337a21ddf5db1eb53cb3bf36b6e7b3138d53501efb2238971b30a491220",
       "family": "native-asr"
     },
     {
