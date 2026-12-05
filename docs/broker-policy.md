@@ -137,6 +137,18 @@ An explicitly selected Vulkan worker can admit `top_k: 1` when its verified
 native readiness payload advertises `supports_compact_top_k_one: true`.
 That capability accepts only the single-candidate override with the canonical
 sampler and reasoning settings. Ordinary requests keep the default sampler.
+The source-only `--vulkan-compact-sampled-top-k` and
+`--serial-hybrid-prefill` development broker options are rejected with the
+current runtime pin. Admit a released commit only after reviewing its exact
+source, binary and private readiness contract; a newer version alone is not
+admission. The broker requires the selected trial's active-only
+`vulkan_compact_sampled_top_k: true` or `serial_hybrid_prefill: true` fact,
+rejecting missing, unsolicited, conflicting or malformed facts. The sampled
+Vulkan trial, once admitted, additionally requires the compact top-one fact
+and permits explicit `top_k` values 1 through 20 without broadening other
+sampler or reasoning overrides. The hybrid trial requires explicit composite
+placement, sequential CPU prefill tiles, no suffix speculation and
+`--no-mmproj`. Neither option is a new automatic profile or a native UI option.
 The canonical body explicitly carries the selected `enable_thinking` boolean,
 `reasoning_effort: "xhigh"` and `preserve_thinking: true` through
 `chat_template_kwargs`. Counting and generation receive those same settings.

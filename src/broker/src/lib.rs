@@ -243,6 +243,7 @@ pub(crate) struct ResidualProjectionPolicy {
 pub(crate) enum CognitiveControls {
     Fixed,
     CompactTopKOne,
+    CompactSampledTopK,
     Full,
 }
 
@@ -788,6 +789,7 @@ fn validate_cognitive_chat_controls(
     let top_k_allowed = match controls {
         CognitiveControls::Fixed => chat.top_k.is_none(),
         CognitiveControls::CompactTopKOne => matches!(chat.top_k, None | Some(1)),
+        CognitiveControls::CompactSampledTopK => matches!(chat.top_k, None | Some(1..=20)),
         CognitiveControls::Full => true,
     };
     if !top_k_allowed || (other_override && controls != CognitiveControls::Full) {
@@ -1972,6 +1974,44 @@ mod tests {
             br#"{"messages":[{"role":"user","content":"rain"}],"top_k":1,"logprobs":true}"#,
         ] {
             assert_eq!(canonical(unsupported).err(), Some(Rejection::ChatSchema));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn compact_sampled_top_k_preserves_other_fixed_controls() -> Result<(), super::Rejection> {
+        use super::{CognitiveControls, Rejection, RequestPolicy};
+        let key = "a".repeat(64);
+        let mut policy = RequestPolicy::new(8080, &key)?;
+        policy.cognitive_controls = CognitiveControls::CompactSampledTopK;
+        let prepare = |body: &[u8]| {
+            let head = super::RequestHead::post("/v1/chat/completions")
+                .with_header("host", "127.0.0.1:8080")
+                .with_header("authorization", format!("Bearer {key}"))
+                .with_header("content-type", "application/json")
+                .with_header("content-length", body.len().to_string());
+            policy.check_head(&head)?.prepare(body)
+        };
+        let default = prepare(br#"{"messages":[{"role":"user","content":"rain"}]}"#)?;
+        let mut expected: serde_json::Value =
+            serde_json::from_slice(&default.body).map_err(|_| Rejection::ChatSchema)?;
+        for top_k in 1..=20 {
+            let body =
+                format!(r#"{{"messages":[{{"role":"user","content":"rain"}}],"top_k":{top_k}}}"#);
+            let prepared = prepare(body.as_bytes())?;
+            let canonical: serde_json::Value =
+                serde_json::from_slice(&prepared.body).map_err(|_| Rejection::ChatSchema)?;
+            expected["top_k"] = serde_json::json!(top_k);
+            assert_eq!(canonical, expected);
+        }
+        for unsupported in [
+            br#"{"messages":[{"role":"user","content":"rain"}],"top_k":0}"#.as_slice(),
+            br#"{"messages":[{"role":"user","content":"rain"}],"top_k":21}"#,
+            br#"{"messages":[{"role":"user","content":"rain"}],"top_k":null}"#,
+            br#"{"messages":[{"role":"user","content":"rain"}],"top_k":4,"temperature":0.5}"#,
+            br#"{"messages":[{"role":"user","content":"rain"}],"top_k":4,"logprobs":true}"#,
+        ] {
+            assert_eq!(prepare(unsupported).err(), Some(Rejection::ChatSchema));
         }
         Ok(())
     }

@@ -1140,6 +1140,106 @@ fn placement_selection_is_native_only_gated_and_reaches_the_owned_child() -> Res
 }
 
 #[test]
+fn accelerator_trials_require_reviewed_release_and_matching_placement() -> Result<(), LaunchError> {
+    use crate::inference::AcceleratorTrial;
+    let mut base = arguments();
+    base.extend(["--profile", "native-chat", "--bonsai-2-5", "pq2"].map(OsString::from));
+    let parse = |args: Vec<OsString>, admitted| {
+        LaunchConfig::parse_for_host_with_all_capabilities(
+            args, None, None, true, true, true, admitted,
+        )
+    };
+    let data = std::env::temp_dir().join("Bonsai-accelerator-trial-routing");
+    let key = data.join("backend.key");
+    let plan =
+        super::LaunchPlan::for_bonsai25(&data, 8081, &key, bonsai_cpu_policy::Bonsai25Variant::Pq2)
+            .map_err(|_| LaunchError::Policy)?;
+    for (trial, flags) in [
+        (
+            AcceleratorTrial::SerialHybridPrefill,
+            vec![
+                "--placement",
+                "composite",
+                "--cpu-prefill-tokens",
+                "16",
+                "--no-mmproj",
+            ],
+        ),
+        (
+            AcceleratorTrial::VulkanCompactSampledTopK,
+            vec!["--placement", "vulkan"],
+        ),
+    ] {
+        let mut selected = base.clone();
+        selected.extend(flags.into_iter().map(OsString::from));
+        selected.push(trial.flag().into());
+        assert_eq!(
+            parse(selected.clone(), false).err(),
+            Some(LaunchError::NativeRuntime)
+        );
+        let config = parse(selected.clone(), true)?;
+        assert_eq!(config.accelerator_trial, Some(trial));
+        for key_path in [Some(key.as_path()), None] {
+            let child = config.native_arguments(&plan, key_path);
+            assert_eq!(child.iter().filter(|arg| *arg == trial.flag()).count(), 1);
+        }
+        selected.push(trial.flag().into());
+        assert_eq!(parse(selected, true).err(), Some(LaunchError::Arguments));
+    }
+    for flags in [
+        vec!["--vulkan-compact-sampled-top-k", "--placement", "cpu"],
+        vec![
+            "--serial-hybrid-prefill",
+            "--placement",
+            "composite",
+            "--no-mmproj",
+        ],
+        vec![
+            "--serial-hybrid-prefill",
+            "--placement",
+            "composite",
+            "--cpu-prefill-tokens",
+            "16",
+        ],
+        vec![
+            "--serial-hybrid-prefill",
+            "--placement",
+            "composite",
+            "--cpu-prefill-tokens",
+            "16",
+            "--no-mmproj",
+            "--cpu-prefill-gdn",
+            "wy-f32",
+        ],
+        vec![
+            "--serial-hybrid-prefill",
+            "--placement",
+            "composite",
+            "--cpu-prefill-tokens",
+            "16",
+            "--no-mmproj",
+            "--spec-type",
+            "suffix",
+        ],
+        vec!["--vulkan-compact-sampled-top-k", "--serial-hybrid-prefill"],
+    ] {
+        let mut selected = base.clone();
+        selected.extend(flags.into_iter().map(OsString::from));
+        assert_eq!(parse(selected, true).err(), Some(LaunchError::Arguments));
+    }
+    // Production parsing uses the reviewed release allowlist, not the injected
+    // test capability or an arbitrary newer version number.
+    let mut selected = base;
+    selected
+        .extend(["--placement", "vulkan", "--vulkan-compact-sampled-top-k"].map(OsString::from));
+    assert_eq!(
+        LaunchConfig::parse(selected).err(),
+        (!crate::inference::supports_accelerator_trial_cli()).then_some(LaunchError::NativeRuntime)
+    );
+    Ok(())
+}
+
+#[test]
 fn native_context_sizing_preserves_packed_and_f16_admission() -> Result<(), LaunchError> {
     use crate::inference::KvCache;
     let mut args = arguments();

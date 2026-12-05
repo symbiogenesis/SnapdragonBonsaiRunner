@@ -61,6 +61,16 @@ the placement plan and both component identities. Device qualification needs
 independent evidence of the DSP architecture, GPU, per-accelerator placement and
 executed-projection telemetry. The `168`/`232` split describes the fixed X1 planner.
 
+The later source's `--serial-hybrid-prefill` is a bounded development trial,
+not a demonstrated throughput improvement. Keep the current released pin as
+rollback. Runner's broker-only trial route requires a reviewed released runtime
+commit, explicit composite placement, sequential tiled prefill and text-only
+execution without suffix speculation. Authenticated readiness must report
+`serial_hybrid_prefill: true` from the initialized model thread; the absent
+field denotes no trial. This neither admits a new signed Hexagon solver nor
+establishes hybrid execution or overlap. Use NPU-1 through NPU-6 in
+[PLAN.md](../PLAN.md#promotion-sequence) for each actual signed v73/v81 candidate.
+
 ## Resident packets and prefill
 
 The native-Q2 executor submits the existing gate/up, SwiGLU, optional supported

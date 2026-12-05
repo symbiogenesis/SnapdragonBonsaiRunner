@@ -46,6 +46,20 @@ records the observed CPU family and SKU when Windows supplies a recognized SKU.
 Device creation, batched graph execution and model performance require separate
 qualification on each family.
 
+For a post-pin accelerator trial, first obtain the owning compiled verdicts
+for the exact Prism source and Runner broker argument/readiness controls. Use
+the coordinated release and verify the immutable runtime pin before admitting
+either experimental broker flag. On each physical X1-85 and X2-90 target,
+obtain the matched serving-access verdict before using that route for a model
+comparison. Keep F16 whole-graph and compact-top-k controls separate from
+composite/Hexagon schedules and quantized-KV experiments; a working access
+probe or readiness assertion is not a graph or numerical verdict. Freeze
+one eligible profile, model/adapter, cache, prompt, output cap, seed and work
+budget before the owner starts a comparison. Retain each arm's distinct graph,
+device/driver, power, transfer/work and state/recovery verdicts. Use the original
+aggregate allowance through setup, all arms, teardown and evidence retention;
+do not start or restart a model trial to supply otherwise missing prerequisites.
+
 The pinned Prism source prepares RoPE axes and inverse frequencies
 once per graph and reuses them for prefill and decode. Position multiplication,
 cosine/sine and conversion to binary32 keep their original arithmetic order.

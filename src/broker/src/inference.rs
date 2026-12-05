@@ -260,6 +260,34 @@ pub(super) fn supports_v0_1_50_features() -> bool {
         .is_some_and(|release| version_supports_v0_1_50_features(&release.version))
 }
 
+/// Post-0.1.52 experimental accelerator options require a separately reviewed
+/// released source pin with effective model-thread readiness facts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AcceleratorTrial {
+    SerialHybridPrefill,
+    VulkanCompactSampledTopK,
+}
+
+impl AcceleratorTrial {
+    pub(super) const fn flag(self) -> &'static str {
+        match self {
+            Self::SerialHybridPrefill => "--serial-hybrid-prefill",
+            Self::VulkanCompactSampledTopK => "--vulkan-compact-sampled-top-k",
+        }
+    }
+}
+
+// Deliberately empty until the coordinated release produces and verifies a
+// runtime with both options and their authenticated readiness protocol. A
+// version number or an unreleased local Prism commit is not sufficient.
+const ACCELERATOR_TRIAL_RELEASE_COMMITS: &[&str] = &[];
+
+pub(super) fn supports_accelerator_trial_cli() -> bool {
+    pinned_release()
+        .ok()
+        .is_some_and(|release| ACCELERATOR_TRIAL_RELEASE_COMMITS.contains(&release.commit.as_str()))
+}
+
 pub(super) fn parse_cpu_prefill_tokens(value: Option<&std::ffi::OsStr>) -> Result<u8, LaunchError> {
     parse_enum(value, &[("8", 8), ("16", 16), ("32", 32), ("64", 64)])
 }

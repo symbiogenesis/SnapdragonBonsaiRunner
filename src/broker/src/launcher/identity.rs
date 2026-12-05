@@ -55,6 +55,7 @@ pub(super) struct WorkerReadiness<'a> {
     pub(super) cpu_prefill_gdn_wy_f32: bool,
     pub(super) cpu_speculation: Option<(u8, usize, usize)>,
     pub(super) placement: crate::inference::Placement,
+    pub(super) accelerator_trial: Option<crate::inference::AcceleratorTrial>,
     pub(super) daisyrose: Option<(&'a str, u16)>,
     pub(super) extra_loras: &'a [(&'a str, u16)],
     pub(super) compacted_ffn: bool,
@@ -77,6 +78,7 @@ impl<'a> WorkerReadiness<'a> {
             cpu_prefill_gdn_wy_f32: false,
             cpu_speculation: None,
             placement: crate::inference::Placement::Auto,
+            accelerator_trial: None,
             daisyrose: None,
             extra_loras: &[],
             compacted_ffn: false,
@@ -207,6 +209,10 @@ struct NativeModel<'a> {
     supports_cognitive_controls: Option<bool>,
     #[serde(default, deserialize_with = "crate::deserialize_present")]
     supports_compact_top_k_one: Option<bool>,
+    #[serde(default, deserialize_with = "crate::deserialize_present")]
+    vulkan_compact_sampled_top_k: Option<bool>,
+    #[serde(default, deserialize_with = "crate::deserialize_present")]
+    serial_hybrid_prefill: Option<bool>,
 }
 
 /// Returns the request controls advertised by a verified native `/v1/models` payload.
@@ -222,6 +228,9 @@ pub(super) fn native_cognitive_controls(bytes: &[u8]) -> crate::CognitiveControl
     };
     let [crate::Object(model)] = models.data;
     match model.placement.as_deref() {
+        Some("vulkan") if model.vulkan_compact_sampled_top_k == Some(true) => {
+            CognitiveControls::CompactSampledTopK
+        }
         Some("vulkan") if model.supports_compact_top_k_one == Some(true) => {
             CognitiveControls::CompactTopKOne
         }
@@ -620,6 +629,21 @@ pub(super) fn validate_native_identity_for_representation(
             && model.supports_cognitive_controls == Some(true))
         || (workers.placement != crate::inference::Placement::Vulkan
             && model.supports_compact_top_k_one == Some(true))
+    {
+        return Err(NativeIdentityError::Placement);
+    }
+    use crate::inference::AcceleratorTrial;
+    let expected_compact = (workers.accelerator_trial
+        == Some(AcceleratorTrial::VulkanCompactSampledTopK))
+    .then_some(true);
+    let expected_hybrid =
+        (workers.accelerator_trial == Some(AcceleratorTrial::SerialHybridPrefill)).then_some(true);
+    if model.vulkan_compact_sampled_top_k != expected_compact
+        || model.serial_hybrid_prefill != expected_hybrid
+        || (expected_compact.is_some() && workers.placement != crate::inference::Placement::Vulkan)
+        || (expected_hybrid.is_some()
+            && workers.placement != crate::inference::Placement::Composite)
+        || (expected_compact.is_some() && model.supports_compact_top_k_one != Some(true))
     {
         return Err(NativeIdentityError::Placement);
     }
@@ -1469,6 +1493,50 @@ mod tests {
             super::native_cognitive_controls(&compact_wire),
             crate::CognitiveControls::CompactTopKOne
         );
+        let sampled_policy = WorkerReadiness {
+            accelerator_trial: Some(crate::inference::AcceleratorTrial::VulkanCompactSampledTopK),
+            ..vulkan_policy
+        };
+        assert_eq!(
+            validate_native_identity_detailed(&compact_wire, false, sampled_policy),
+            Err(NativeIdentityError::Placement)
+        );
+        let mut sampled = compact.clone();
+        sampled["vulkan_compact_sampled_top_k"] = json!(true);
+        let sampled_wire = model_response(&sampled).map_err(|e| e.to_string())?;
+        assert_eq!(
+            validate_native_identity_detailed(&sampled_wire, false, sampled_policy),
+            Ok(())
+        );
+        assert_eq!(
+            validate_native_identity_detailed(&sampled_wire, false, vulkan_policy),
+            Err(NativeIdentityError::Placement)
+        );
+        assert_eq!(
+            super::native_cognitive_controls(&sampled_wire),
+            crate::CognitiveControls::CompactSampledTopK
+        );
+        for bad in [json!(false), json!(null), json!("true")] {
+            sampled["vulkan_compact_sampled_top_k"] = bad;
+            assert!(
+                validate_native_identity_detailed(
+                    &model_response(&sampled).map_err(|e| e.to_string())?,
+                    false,
+                    sampled_policy
+                )
+                .is_err()
+            );
+        }
+        sampled["vulkan_compact_sampled_top_k"] = json!(true);
+        sampled["supports_compact_top_k_one"] = json!(false);
+        assert!(
+            validate_native_identity_detailed(
+                &model_response(&sampled).map_err(|e| e.to_string())?,
+                false,
+                sampled_policy
+            )
+            .is_err()
+        );
         compact["supports_compact_top_k_one"] = json!(null);
         assert!(
             validate_native_identity_detailed(
@@ -1552,6 +1620,34 @@ mod tests {
         assert_eq!(
             validate_native_identity_detailed(&composite_wire, false, composite_policy),
             Ok(())
+        );
+        let hybrid_policy = WorkerReadiness {
+            accelerator_trial: Some(crate::inference::AcceleratorTrial::SerialHybridPrefill),
+            ..composite_policy
+        };
+        assert_eq!(
+            validate_native_identity_detailed(&composite_wire, false, hybrid_policy),
+            Err(NativeIdentityError::Placement)
+        );
+        let mut hybrid = composite_model.clone();
+        hybrid["serial_hybrid_prefill"] = json!(true);
+        let hybrid_wire = model_response(&hybrid).map_err(|e| e.to_string())?;
+        assert_eq!(
+            validate_native_identity_detailed(&hybrid_wire, false, hybrid_policy),
+            Ok(())
+        );
+        assert_eq!(
+            validate_native_identity_detailed(&hybrid_wire, false, composite_policy),
+            Err(NativeIdentityError::Placement)
+        );
+        hybrid["vulkan_compact_sampled_top_k"] = json!(true);
+        assert!(
+            validate_native_identity_detailed(
+                &model_response(&hybrid).map_err(|e| e.to_string())?,
+                false,
+                hybrid_policy
+            )
+            .is_err()
         );
         for (model, policy) in [
             (&vulkan_model, vulkan_policy),
