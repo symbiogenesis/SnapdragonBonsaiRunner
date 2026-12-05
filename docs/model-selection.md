@@ -281,6 +281,12 @@ Bonsai 2 publisher engine and Orca rank-one serving paths are retired. See the
 | `pq2-mtp` (reserved) | `Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf` | `7,492,338,944` | `ededc9fc0a8a6a8dd30914d107b2d2ce7674d789f1d05a1a481f240609aa6c23` | `866` | `qwen35.nextn_predict_layers = 1`, `runtimeWired = false` |
 | `ptq1-mtp` (reserved) | `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf` | `6,232,818,944` | `e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431` | `866` | `qwen35.nextn_predict_layers = 1`, `runtimeWired = false` |
 
+Use the [offline PQ2 MTP intake](../tools/bonsai/README.md#bonsai-25-mtp-intake) with the
+two complete locked files before using the reserved draft. The intake binds
+the draft block geometry, shared embedding and vocabulary head against
+standard PQ2. Its expected attention, FFN and NextN dimensions follow the
+[pinned Qwen35 graph](https://github.com/PrismML-Eng/llama.cpp/blob/41c86f7d6d0ab27c5d0529958d7ee7aa3091309f/src/models/qwen35.cpp#L87-L105).
+
 Bonsai 2.5 uses `qwen35` geometry, Hadamard sign transforms and the verified
 projector. The [Prism lock](../config/prism-inference.lock.json) supplies the
 exact native runtime. See the [X2 vetting record](evidence/bonsai-2-5-x2-vet.md)
