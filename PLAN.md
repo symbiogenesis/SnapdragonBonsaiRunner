@@ -1838,6 +1838,8 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   source-bound `vulkan-serving-access-v1` prebuilt
   workflow and verify ICD access, mitigation and teardown under both desktop
   PSEC and direct headless launch policies on each family before model loading.
+  Review the family-matched two-route verdict and its observed adapter, driver
+  and API identity on each host.
   Retain losing outcomes.
 - [ ] **Adreno suffix verification.** Serve exact sampled suffix proposals on
   the explicit F16-KV Vulkan graph using existing small-N packed projection and
@@ -1857,9 +1859,10 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   integrates the sampler and the Runner broker admits the explicit request only
   on a worker advertising the capability. Verify exact ties, subnormals,
   nonfinite handling, RNG, checkpoint reuse, cancellation and full-logit fallback.
-  Compare exact sampled top-k separately
-  on resident Adreno and signed Hexagon heads, including masks, history
-  penalties, operation order, ties, RNG, logprobs and fallback. Record
+  Qualify the opt-in Prism `--vulkan-compact-sampled-top-k` candidate for
+  `k=2..20` and its full-logit fallbacks. Compare signed Hexagon separately
+  after solver admission. Include masks, history penalties, operation order,
+  ties, RNG and logprobs in the controls. Record
   transfer bytes and complete-request crossover for supported PQ2/PTQ1 and
   adapter profiles. See [upstream stable HTP top-k][llama-htp-topk].
 - [ ] Qualify the pinned Prism X1-85 GQA-3 decode, dual-wave Hadamard and 16-token
@@ -1933,7 +1936,9 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   [FP32 activation path][prism-llama-vk-f32] and [integer dot admission][prism-llama-vk-dot].
 - [ ] **Reduce recurrent and KV traffic.** Check indexed FP32 state and narrowed
   state copies against sequential and verifier replay where multiple owners
-  share storage. Qualify Prism's opt-in gate calculation per value head/token
+  share storage. Qualify direct KV checkpoint delta readback and recurrent
+  matrix capture across append, divergence and failure. Qualify Prism's
+  opt-in gate calculation per value head/token
   in the fused Conv1D/SiLU/L2 epilogue (`aa7d18d`) against the separate gate
   launch. Verify
   bit parity for the alpha/beta outputs and complete rollback across exp/log
@@ -1974,13 +1979,13 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   placement report and per-generation counts in the owning compiled lanes,
   then bind actual v73 and Adreno device identities, residency, completed
   projections and the fault latch in matched physical X1 runs.
-- [ ] **Execute a bounded hybrid prefill schedule.** Connect the composite
-  scheduler to serving with contiguous tile/layer handoffs when transfer and
-  device-work attribution justify it. Compare whole Adreno graph prefill and
-  CPU tiled prefill with resident Hexagon decode. Screen double-buffered handoff
-  for compatible placement, preserving generation-bound completion, causal
-  state, bounded shared memory and cancellation. Account for transfer, overlap
-  and contention in complete requests and retain losing schedules.
+- [ ] **Execute a bounded hybrid prefill schedule.** Qualify Prism's opt-in
+  `--serial-hybrid-prefill` serving schedule with contiguous layer handoffs,
+  generation-bound work counts and cancellation rollback. Compare whole Adreno
+  graph prefill and CPU tiled prefill with resident Hexagon decode. Screen
+  double-buffered handoff for compatible placement, preserving generation-bound
+  completion, causal state, bounded shared memory and cancellation. Account for
+  transfer, overlap and contention in complete requests and retain losing schedules.
 - [ ] Qualify the pinned model-thread initialization/readiness handshake
   and `startup_projection` facts, including failed initialization, CPU/external
   executors, actual resident counts/bytes and Runner's bounded observation
@@ -2019,6 +2024,8 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   signed operation support, transformed bases, full-state ownership and measured
   benefit justify placement. Start with the existing V2 `RmsNormMulAdd`
   descriptor builder when the matching signed implementation is admitted.
+  Close package, catalog, session-start and queue ABI review before enabling
+  V2. Prism's native Q2 entry points currently require the adopted V1 ABI.
   Check grouped K/V reuse, direct compatible tails into provisional COW
   storage, DMA lookahead, padded VTCM short gathers and tail tiles with and
   without a mask. Preserve causal state and independent replay across rollback
