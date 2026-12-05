@@ -218,3 +218,31 @@ were skipped. An explicit numeric REST request also failed validation with
 HTTP 422. The dedicated workflow now dispatches directly and uses the same
 source, budget, power and cleanup checks. No laptop clock started and no
 linker timing samples were collected by either dispatch request.
+
+## Original X2 timing attempt
+
+[Hosted run 47466568698, attempt 1](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47466568698)
+passed the same product checks on revision
+`9a57b9b45fdfd0eef7b693a49a59f9bf95f85c3a` and reproduced the pinned Bald image.
+[X2 run 47468995836, attempt 1](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47468995836)
+used that revision, timing supervisor SHA-256
+`9ecd511194457508900a27dfcb94e333f3577672cefff9fe7691a189fc81c394`,
+manifest SHA-256 `908a85fffa1fdf5febc15b19dd17362c803e0852c04df56d281c274dccdd15b4`,
+and bundled `rust-lld` SHA-256
+`da316690344c38596353e132b599a1ef5e8baea856f31f3755aa549fb26dce52`.
+
+The fixed plan estimated 880 seconds within one 900-second aggregate allowance
+for registration, intake, one offline `rust-lld` seed, four warm rebuilds in
+`rust-lld`, Bald, Bald, `rust-lld` order, cleanup and retention. On the X2E94100
+with Windows build 28000 the seed's Cargo root exited 0. The strict supervisor
+still counted one owned Job member after its exit grace, stopped the Job and
+rejected the seed. The member's identity and exit state were unavailable.
+Zero timed arms ran. No speed or default-selection verdict can be drawn.
+
+Owner start, job admission, both seed endpoints, post-cleanup, post-retention
+and owner finish all recorded AC online, 99% charge and Battery Saver off.
+These observations cover the endpoints. The listener exited 0 with an empty
+Job, the work and runner scratch were removed, and the exact ephemeral
+registration was absent. Total owner time was 83.43 seconds. The no-go receipt
+SHA-256 was `a2cae545f3ad43e300fda02c80a7c985327a98bff90dea170c25ce1141cf7153`.
+The original attempt is closed.

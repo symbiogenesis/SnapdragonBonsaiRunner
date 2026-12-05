@@ -2387,8 +2387,10 @@ release intake, CPU text parity and application acceptance.
   [byte-identical static CRT candidate](docs/evidence/bald-source-build.md#private-x2-static-candidate)
   on hosted ARM64 and X2. The pinned candidate passed the hosted ARM64
   [broker and portable-package checks](docs/evidence/bald-source-build.md#hosted-product-compatibility)
-  against `rust-lld`. Complete the paired final-link and end-to-end rebuild
-  comparison on X2 under
+  against `rust-lld`. The [original X2 run](docs/evidence/bald-source-build.md#original-x2-timing-attempt)
+  stopped in the baseline dependency seed with one surviving owned Job member.
+  Address the seed linkage, then complete a separately authorized paired
+  final-link and end-to-end rebuild comparison on X2 under
   [source, power and budget controls](docs/validation.md). Use Bald by default
   on both native ARM64 families only after those checks establish a build-time
   benefit on X2. X1 measurements remain pending access to hardware. Verify the
