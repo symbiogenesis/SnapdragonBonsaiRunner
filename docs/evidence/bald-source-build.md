@@ -168,6 +168,16 @@ portable build when the notice collector tried to query GitHub without
 a credential. The portable package results remained pending.
 [Hosted broker parity and notice collection](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47453260968)
 
+Hosted run `47458592868` passed isolated notice collection and real broker
+parity. It produced and extracted the baseline portable bundle. The smoke
+adapter supplied a raw checkout digest for the Prism runtime lock, while
+the launcher hashes the text with LF line endings. Git now checks out the
+lock with LF under either `core.autocrlf` setting. Both local checkout
+fixtures matched the compiled native lock digest
+`cacff8af90976eac33b9f431558b793d2a23a8e337610e26cbbb667280a8afea`.
+The hosted bootstrap checks this digest before the linker builds.
+[Hosted portable lock check](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47458592868)
+
 ## Private X2 static candidate
 
 One clean offline build on the Snapdragon X2 Elite Extreme X2E94100
