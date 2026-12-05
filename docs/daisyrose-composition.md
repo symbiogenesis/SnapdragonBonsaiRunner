@@ -730,6 +730,15 @@ per-site ranks from the edit receipt. Dense coefficient masking keeps the same
 factor allocation. Keep absent and loaded-zero controls and repeat the parent's
 held-out capability comparisons before accepting a reduction.
 
+Pass the original Prism site-sensitivity JSON file to
+`Invoke-AdapterSweep.ps1 -Mode ReallocateRanks -SiteSensitivitiesPath`, or pass
+its object as `reallocateConfig.sensitivityCapture`. Supply the locked parent
+digest in `expectedInputSha256`. The allocator checks the producer's adapter
+and diagnostic token identities, fixes unmeasured sites, and constrains the
+rank selection to a strictly smaller factor payload when `requireSmaller` is
+set. The completed receipt includes the parent payload, effective byte ceiling,
+chosen ranks and source diagnostic digests.
+
 For creative edits, use a diagnosed quality loss to select the smallest factor
 change. Set `foldPatchConfig.expectedInputSha256` or
 `realignConfig.expectedInputSha256` to the locked parent SHA-256 for an

@@ -2253,7 +2253,9 @@ fn reallocation_pins_parent_and_preserves_unmeasured_factor_order() -> crate::Re
     request["reallocateConfig"]["maxPayloadBytes"] = json!(48);
     let parsed = serde_json::from_value::<Request>(request.clone()).map_err(|e| e.to_string())?;
     let rejected = super::reallocate::run_reallocate_ranks_with_dims(&parsed, &dims);
-    assert!(matches!(rejected, Err(error) if error.contains("parent factor payload")));
+    // Even when the cap admits the complete parent, the solver chooses
+    // a smaller payload. This tiny fixture then fails the full-file bound.
+    assert!(matches!(rejected, Err(error) if error.contains("file limit")));
 
     request["reallocateConfig"]["maxPayloadBytes"] = json!(40);
     let parsed = serde_json::from_value::<Request>(request.clone()).map_err(|e| e.to_string())?;
@@ -2281,6 +2283,42 @@ fn reallocation_pins_parent_and_preserves_unmeasured_factor_order() -> crate::Re
         assert_eq!(preserved.lora_a_f32, original.lora_a_f32);
         assert_eq!(preserved.lora_b_f32, original.lora_b_f32);
     }
+    Ok(())
+}
+
+#[test]
+fn captured_sensitivity_selects_a_smaller_measured_rank_when_parent_fits() -> crate::Result<()> {
+    let scratch = ScratchDir::new("Bonsai-CapturedReduction")?;
+    let parent_path = scratch.join("parent.gguf");
+    let out = scratch.join("candidate.gguf");
+    let measured = "blk.0.ffn_down.weight";
+    let preserved = "blk.1.ffn_down.weight";
+    let pair = |target: &str| ExportTensorPair {
+        gguf_base_name: target.to_owned(), in_features: 512, out_features: 2, rank: 2,
+        lora_a_f32: vec![0.25; 1024], lora_b_f32: vec![0.5, 0.25, 0.5, 0.25],
+    };
+    let parent = write_lora_gguf(&parent_path, ExportDtype::F16, 2.0, &[], &[pair(measured), pair(preserved)])?;
+    let dims = BTreeMap::from([(measured.to_owned(),(512,2,"ffn_down")), (preserved.to_owned(),(512,2,"ffn_down"))]);
+    let mut raw = json!({"schemaVersion":1,"operation":"reallocate-ranks","adapterPath":parent_path,"outputPath":out,
+        "reallocateConfig":{"expectedInputSha256":parent.sha256,"preserveUnmeasured":true,"requireSmaller":true,
+            "sensitivityCapture":{"expectedInputSha256":parent.sha256,"diagnosticPromptSha256s":["12".repeat(32)],
+            "siteSensitivities":[{"target":measured,"reasoningKlGap":0.02,"softmaxFisherWeight":1.0}]}}});
+    let mut wrong = raw.clone();
+    wrong["reallocateConfig"]["sensitivityCapture"]["expectedInputSha256"] = json!("34".repeat(32));
+    assert!(run(wrong).is_err_and(|err| err.contains("Sensitivity capture differs")));
+    raw["reallocateConfig"]["diagnosticPromptSha256s"] = json!(["56".repeat(32)]);
+    assert!(run(raw.clone()).is_err_and(|err| err.contains("diagnosticPromptSha256s")));
+    raw["reallocateConfig"].as_object_mut().ok_or("Missing reallocateConfig")?.remove("diagnosticPromptSha256s");
+    let mut parsed: Request = serde_json::from_value(raw).map_err(|e| e.to_string())?;
+    parsed.reallocate_config.as_mut().ok_or("Missing config")?.consume_capture()?;
+    let result = super::reallocate::run_reallocate_ranks_with_dims(&parsed, &dims)?;
+    assert_eq!(result["perSiteRanks"][measured], 1);
+    assert_eq!(result["perSiteRanks"][preserved], 2);
+    assert_eq!(result["parentFactorPayloadBytes"], 4112);
+    assert_eq!(result["effectiveAllocationBudgetBytes"], 4111);
+    assert_eq!(result["factorPayloadBytes"], 3084);
+    assert_eq!(result["trainingPromptSha256s"], json!(["12".repeat(32)]));
+    assert!(result["ggufFileBytes"].as_u64().is_some_and(|size| size < parent.bytes));
     Ok(())
 }
 

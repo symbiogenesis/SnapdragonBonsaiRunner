@@ -2797,8 +2797,11 @@ fn run_verify_adapter(request: &Request) -> crate::Result<Value> {
 /// Rejects unsupported schema versions, invalid scopes or budgets, unsafe or existing
 /// output paths, mismatched safetensors or GGUF layouts, nonfinite weights, or failed range I/O.
 pub fn run(request: Value) -> crate::Result<Value> {
-    let parsed: Request = serde_json::from_value(request)
+    let mut parsed: Request = serde_json::from_value(request)
         .map_err(|e| format!("Invalid lora-diff-audit request: {e}"))?;
+    if let Some(config) = &mut parsed.reallocate_config {
+        config.consume_capture()?;
+    }
     validate_request(&parsed)?;
     match parsed.operation {
         Operation::Plan => plan_response(&parsed),
