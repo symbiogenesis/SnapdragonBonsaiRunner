@@ -118,6 +118,40 @@ forward workload. The receipt remains ineligible for promotion. Use `score`
 with independent complete-answer captures and reviewed resource measurements
 for the W1 decision.
 
+Native execution requires the reviewed base, parent, candidate and prebuilt
+checker SHA-256 values (`-BaseSha256`, `-ParentSha256`, `-CandidateSha256`
+and `-CheckerSha256`). For W2 the parent and candidate identify the two
+adapter GGUFs. For W8 they identify the compaction plan and frozen compensation
+file respectively. Supply `-CommonAdapterSha256` for the standard adapter
+when a W8 comparison uses one. The Rust executor verifies the files within
+the aggregate allowance and holds them through child teardown on Windows.
+
+For W1 advancement, submit the independent reviewed plan through
+`-PlanRequestPath` or `weight-edit-eval plan`. Its `w1Assessment` contains
+`sealedPacketSha256`, `executionSettingsSha256` and a `tasks` object keyed by
+each fit, development and held-out task digest listed in `splits`. Each entry
+declares its content-group digest in `groupId`, its `dimensions` and one
+`category` (`facts`, `reasoning`, `instructions`, `creative-output` or
+`intended-adapter-behavior`). Freeze at least four distinct groups per split
+and category, all three graph identities, `pins.checkerSha256` and measured
+correction/logit max-abs tolerances before opening the held-out packet.
+The seal covers the prompts, references, rubrics, rendering and prior
+turns. The settings digest covers the execution profile, sampling, resource
+accounting and cache policy. Reviewers own those records, blinding,
+semantic disjointness, packet diversity and the accuracy of reported values.
+
+Pass the original plan as `frozenPlan` and its `planSha256` to `score`.
+Supply `infrastructureValid` with the independent infrastructure verdict.
+Each end-to-end pair names its frozen `taskSha256`, group, category and
+ordering, identifies the exact answers and independent review in
+`baselineAnswerSha256`, `candidateAnswerSha256` and `reviewSha256`, and
+supplies ratings, objective checks, both process peaks and four power
+endpoints. The scorer checks the task/order denominator, measured edited-arm
+parity against the plan and per-order benefit thresholds. It reports planned,
+completed and scored pair counts by category. Retain the referenced review
+and answers for independent replay. W8 has its own three-way and equal-resource
+acceptance criteria.
+
 ## Practical recipes (dry-run and live execution)
 
 All workflow scripts share [`WeightEditing.Common.psm1`](../scripts/weight-editing/WeightEditing.Common.psm1)

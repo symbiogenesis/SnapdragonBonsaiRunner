@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::Result;
 use crate::identity::{Hasher, is_lower_hex};
+mod assessment;
 
 const SCHEMA_VERSION: u32 = 1;
 const DEFAULT_AGGREGATE_DEADLINE_SECONDS: u64 = 300;
@@ -118,6 +119,12 @@ pub struct PinnedArtifacts {
     /// Optional lowercase SHA-256 of the runtime lock or executable bundle.
     #[serde(default)]
     pub runtime_sha256: Option<String>,
+    /// Exact prebuilt swift_model_check bytes required by native execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checker_sha256: Option<String>,
+    /// Standard adapter shared by all W8 arms when one is selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub common_adapter_sha256: Option<String>,
 }
 
 /// Pairwise-disjoint prompt/group SHA-256 splits (`fit`, `development`, `heldout`).
@@ -133,7 +140,7 @@ pub struct PromptSplits {
 }
 
 /// Predeclared W3 per-site numerical error and cosine similarity thresholds.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NumericalTolerances {
     /// Maximum allowed per-site correction vector max-abs error.
@@ -153,6 +160,8 @@ pub struct NumericalTolerances {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PlanRequest {
+    #[serde(default, rename = "operation")]
+    _operation: Option<assessment::PlanOperation>,
     schema_version: u32,
     #[serde(default)]
     comparison_family: Option<ComparisonFamily>,
@@ -169,6 +178,8 @@ struct PlanRequest {
     graph_identities: BTreeMap<String, String>,
     #[serde(default)]
     numerical_tolerances: Option<NumericalTolerances>,
+    #[serde(default)]
+    w1_assessment: Option<assessment::Assessment>,
 }
 
 /// AC/battery power status observed at an arm or aggregate boundary.
@@ -292,6 +303,14 @@ struct PairedObservation {
     ordering: String,
     category: String,
     group_id: String,
+    #[serde(default)]
+    task_sha256: Option<String>,
+    #[serde(default)]
+    baseline_answer_sha256: Option<String>,
+    #[serde(default)]
+    candidate_answer_sha256: Option<String>,
+    #[serde(default)]
+    review_sha256: Option<String>,
     baseline_arm: ArmKind,
     candidate_arm: ArmKind,
     #[serde(default)]
@@ -336,6 +355,8 @@ struct ScoreRequest {
     schema_version: u32,
     #[serde(default)]
     plan_sha256: Option<String>,
+    #[serde(default)]
+    frozen_plan: Option<Box<PlanRequest>>,
     #[serde(default)]
     comparison_family: Option<ComparisonFamily>,
     #[serde(default)]
@@ -587,6 +608,14 @@ fn validate_pair_orderings(mode: OrderingMode, orderings: &[String]) -> Result<(
                         "Counterbalanced 3-arm schedule requires equal counts of each declared ordering.".into(),
                     );
                 }
+                for (left, right) in [(b'A', b'B'), (b'B', b'C'), (b'A', b'C')] {
+                    let first = orderings.iter().filter(|order| {
+                        order.bytes().position(|b| b == left) < order.bytes().position(|b| b == right)
+                    }).count();
+                    if first != orderings.len() - first {
+                        return Err("Three-arm counterbalancing must reverse every pair equally often.".into());
+                    }
+                }
             }
         }
     }
@@ -658,7 +687,16 @@ fn validate_plan_core(
     if let Some(runtime) = &pins.runtime_sha256 {
         require_sha256(runtime, "pins.runtimeSha256")?;
     }
+    if let Some(checker) = &pins.checker_sha256 {
+        require_sha256(checker, "pins.checkerSha256")?;
+    }
+    if let Some(adapter) = &pins.common_adapter_sha256 {
+        require_sha256(adapter, "pins.commonAdapterSha256")?;
+    }
     let family = validate_arms(arms, comparison_family)?;
+    if family == ComparisonFamily::W2WeightEdit && pins.common_adapter_sha256.is_some() {
+        return Err("commonAdapterSha256 applies only to a shared W8 adapter.".into());
+    }
     validate_pair_orderings(ordering_mode, pair_orderings)?;
 
     if !graph_identities.is_empty() {
@@ -743,8 +781,8 @@ fn validate_plan_core(
     })
 }
 
-fn run_plan(request: PlanRequest) -> Result<Value> {
-    let validated = validate_plan_core(
+fn validate_plan(request: &PlanRequest) -> Result<ValidatedPlan> {
+    let mut validated = validate_plan_core(
         request.schema_version,
         request.comparison_family,
         &request.pins,
@@ -758,7 +796,16 @@ fn run_plan(request: PlanRequest) -> Result<Value> {
         request.numerical_tolerances.as_ref(),
         "plan",
     )?;
+    if let Some(assessment) = &request.w1_assessment {
+        assessment.validate(request, validated.family)?;
+        let body = serde_json::to_vec(&(&validated.plan_sha256, assessment)).map_err(|e| e.to_string())?;
+        validated.plan_sha256 = hash_domain_bytes(b"bonsai-weight-edit-w1-assessment-v1\0", &body)?;
+    }
+    Ok(validated)
+}
 
+fn run_plan(request: PlanRequest) -> Result<Value> {
+    let validated = validate_plan(&request)?;
     let comparison_pairs = match validated.family {
         ComparisonFamily::W2WeightEdit => json!([
             {"id": "weight-effect", "baseline": "original-dense", "candidate": "edited-dense"},
@@ -795,12 +842,20 @@ fn run_plan(request: PlanRequest) -> Result<Value> {
             "pairwiseDisjoint": true,
         },
         "graphIdentities": request.graph_identities,
+        "w1Assessment": request.w1_assessment,
         "numericalTolerances": request.numerical_tolerances,
         "commandPlan": {
             "comparisonPairs": comparison_pairs,
             "coldStartupSeparate": true,
             "powerRequirement": "matched-ac-before-after-and-across-arms",
-            "frozenThresholds": {
+            "frozenThresholds": if validated.family == ComparisonFamily::W8OmittedFfn {
+                json!({
+                    "usefulAnswerLatencyReductionMin": 0.10,
+                    "servingPrivateCommitSavingsMinBytes": 512_u64 * 1024 * 1024,
+                    "independentHeldoutCapabilityImprovementRequired": true,
+                    "separateEqualResourceAssessmentRequired": true,
+                })
+            } else { json!({
                 "latencyPathMinReduction": 0.10,
                 "latencyPathMaxPrivateByteIncrease": 0,
                 "capacityPathMinPrivateByteSavings": CAPACITY_SAVINGS_MIN_BYTES,
@@ -809,7 +864,7 @@ fn run_plan(request: PlanRequest) -> Result<Value> {
                 "rubricFloor": RUBRIC_FLOOR,
                 "maxPairedLoss": MAX_PAIRED_LOSS_CAP,
                 "categoryMeanPairedLossCap": MAX_CATEGORY_MEAN_PAIRED_LOSS,
-            },
+            }) },
             "pathFree": true,
         }
     }))
@@ -921,8 +976,12 @@ fn validate_score_request(request: &ScoreRequest) -> Result<ComparisonFamily> {
                 return Err(format!("{label} must be finite and positive."));
             }
         }
+        let mut dimensions = BTreeSet::new();
         for rating in &pair.rubric_ratings {
             require_nonempty_token(&rating.dimension, "rubric.dimension")?;
+            if !dimensions.insert(&rating.dimension) {
+                return Err(format!("Duplicate rubric dimension for pair '{}'.", pair.pair_id));
+            }
             if rating.baseline_score > RUBRIC_CEILING || rating.candidate_score > RUBRIC_CEILING {
                 return Err("Rubric scores must be in 0..=4.".into());
             }
@@ -1157,6 +1216,8 @@ fn check_power(request: &ScoreRequest, reasons: &mut Vec<String>) -> (bool, Opti
         ] {
             if let Some(s) = snap {
                 snapshots.push((label, s));
+            } else {
+                reasons.push(format!("Pair '{}' has no power observation at {label}.", pair.pair_id));
             }
         }
         if let (Some(b), Some(a)) = (pair.baseline_power_before, pair.baseline_power_after)
@@ -1446,6 +1507,7 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
         request.arms.iter().map(|arm| (arm.arm, arm)).collect();
 
     check_eligibility(&request, family, &arm_map, &mut eligibility_reasons);
+    let coverage = assessment::check_score(&request, family, &mut eligibility_reasons)?;
     let eligible = eligibility_reasons.is_empty();
 
     let quality = evaluate_quality(&request)?;
@@ -1506,23 +1568,25 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
     let mut capacity_order_reversal = false;
     if metrics.by_ordering.len() >= 2 {
         for (ordering, (ratios, savings, _)) in &metrics.by_ordering {
-            if latency_path_raw && median_f64(ratios).is_some_and(|r| r > 1.0) {
+            if latency_path_raw && (median_f64(ratios).is_some_and(|r| r > LATENCY_PATH_MAX_RATIO)
+                || median_i128(savings).is_some_and(|s| s < 0.0)) {
                 latency_order_reversal = true;
                 benefit_reasons.push(format!(
-                    "Ordering '{ordering}' reverses latency improvement (median ratio > 1.0)."
+                    "Ordering '{ordering}' misses the latency path's speed or memory gate."
                 ));
             }
-            if capacity_path_raw && median_i128(savings).is_some_and(|s| s < 0.0) {
+            if capacity_path_raw && (median_i128(savings).is_some_and(|s| s < i128_to_f64(CAPACITY_SAVINGS_MIN_BYTES))
+                || median_f64(ratios).is_some_and(|r| r > CAPACITY_PATH_MAX_RATIO)) {
                 capacity_order_reversal = true;
                 benefit_reasons.push(format!(
-                    "Ordering '{ordering}' reverses private-byte savings (median savings < 0)."
+                    "Ordering '{ordering}' misses the capacity path's memory or latency gate."
                 ));
             }
         }
     }
 
-    let latency_path_passed = latency_path_raw && !latency_order_reversal;
-    let capacity_path_passed = capacity_path_raw && !capacity_order_reversal;
+    let latency_path_passed = latency_path_raw && power_matched && quality.passed && !latency_order_reversal;
+    let capacity_path_passed = capacity_path_raw && power_matched && quality.passed && !capacity_order_reversal;
 
     let decision = if !eligible {
         Decision::Ineligible
@@ -1571,6 +1635,7 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
         "planSha256": request.plan_sha256,
         "eligible": eligible,
         "eligibilityReasons": eligibility_reasons,
+        "heldoutCoverage": coverage,
         "power": {
             "matched": power_matched,
             "acStatus": observed_ac,
@@ -1887,12 +1952,8 @@ fn run_swift_process(
     })();
 
     let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
-    if let Ok(job_peak) = process.peak_job_memory_bytes() {
-        let job_peak_u64 = u64::try_from(job_peak).unwrap_or(u64::MAX);
-        peak_private_bytes = Some(peak_private_bytes.unwrap_or(0).max(job_peak_u64));
-    }
     let stop_result = process
-        .stop(STOP_TIMEOUT)
+        .stop(STOP_TIMEOUT.min(remaining_budget.saturating_sub(started.elapsed())))
         .map_err(|err| format!("Stopping arm '{}' Job: {err}", invocation.arm.as_str()));
 
     let exit_code = match (wait_result, stop_result) {
@@ -2015,6 +2076,9 @@ fn validate_execute_paths_and_prompts(
 
     match family {
         ComparisonFamily::W2WeightEdit => {
+            if request.parent_adapter_path.is_none() {
+                return Err("W2 original-dense requires parentAdapterPath.".into());
+            }
             if request.candidate_adapter_path.is_none() {
                 return Err(
                     "W2 weight-edit execution requires candidateAdapterPath for edited-dense and edited-sparse arms.".into(),
@@ -2079,6 +2143,68 @@ fn validate_execute_paths_and_prompts(
     }
 
     Ok((repr_flags, scale, memory_limit))
+}
+
+// The checked paths are reopened by the child. On the target OS, retain
+// deny-write/delete handles for every input and its ancestors until teardown.
+#[cfg(windows)]
+type InputGuard = bonsai_artifacts::VerifiedFile;
+#[cfg(not(windows))]
+type InputGuard = File;
+
+fn verify_input(path: &Path, digest: &str, deadline: Instant) -> Result<InputGuard> {
+    let bytes = path.metadata().map_err(|err| err.to_string())?.len();
+    let checkpoint = || {
+        if Instant::now() >= deadline {
+            return Err("Aggregate deadline expired during weight-edit intake.".into());
+        }
+        crate::startup_cancel::checkpoint()
+    };
+    #[cfg(windows)]
+    {
+        let guard = InputGuard::verify_with(path, bytes, digest, || {
+            checkpoint().map_err(|_| bonsai_artifacts::ArtifactError::Cancelled)
+        }).map_err(|err| err.to_string())?;
+        checkpoint()?;
+        Ok(guard)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut file = bonsai_artifacts::open_locked_file_sequential(path)
+            .map_err(|err| err.to_string())?;
+        let mut checkpoint = checkpoint;
+        crate::identity::hash_reader_checked(&mut file, Some(bytes), Some(digest), &mut checkpoint)?;
+        Ok(file)
+    }
+}
+
+fn verify_execute_inputs(
+    request: &ExecuteRequest, family: ComparisonFamily, deadline: Instant,
+) -> Result<Vec<InputGuard>> {
+    let pins = &request.pins;
+    let checker = pins.checker_sha256.as_deref().ok_or("Native execute requires pins.checkerSha256 for the prebuilt checker.")?;
+    let mut files = vec![
+        ("swiftModelCheckPath", request.swift_model_check_path.as_path(), checker),
+        ("modelPath", request.model_path.as_path(), pins.base_sha256.as_str()),
+    ];
+    match family {
+        ComparisonFamily::W2WeightEdit => {
+            files.push(("parentAdapterPath", request.parent_adapter_path.as_deref().ok_or("Missing W2 parent adapter.")?, &pins.parent_sha256));
+            files.push(("candidateAdapterPath", request.candidate_adapter_path.as_deref().ok_or("Missing W2 candidate adapter.")?, &pins.candidate_sha256));
+        }
+        ComparisonFamily::W8OmittedFfn => {
+            files.push(("compactedFfnPlanPath", request.compacted_ffn_plan_path.as_deref().ok_or("Missing W8 compaction plan.")?, &pins.parent_sha256));
+            files.push(("ffnCompensationPath", request.ffn_compensation_path.as_deref().ok_or("Missing W8 compensation.")?, &pins.candidate_sha256));
+            match (request.parent_adapter_path.as_deref(), pins.common_adapter_sha256.as_deref()) {
+                (Some(path), Some(digest)) => files.push(("parentAdapterPath", path, digest)),
+                (None, None) => {}
+                _ => return Err("W8 requires parentAdapterPath and commonAdapterSha256 together.".into()),
+            }
+        }
+    }
+    files.into_iter().map(|(label, path, digest)| {
+        verify_input(path, digest, deadline).map_err(|err| format!("{label}: {err}"))
+    }).collect()
 }
 
 fn build_arm_arguments(
@@ -2361,6 +2487,8 @@ fn run_execute_with_runner(
     request: ExecuteRequest,
     runner: &mut dyn ExecutionRunner,
 ) -> Result<Value> {
+    let started = Instant::now();
+    let aggregate_before = runner.power_snapshot();
     let validated = validate_plan_core(
         request.schema_version,
         request.comparison_family,
@@ -2378,9 +2506,9 @@ fn run_execute_with_runner(
     let (repr_flags, scale, memory_limit) =
         validate_execute_paths_and_prompts(&request, validated.family)?;
 
-    let started = Instant::now();
     let total_budget = Duration::from_secs(validated.deadline_seconds);
-    let aggregate_before = runner.power_snapshot();
+    let deadline = started + total_budget;
+    let input_guards = verify_execute_inputs(&request, validated.family, deadline)?;
 
     let mut records: Vec<ArmRunRecord> = Vec::new();
     for (prompt_idx, prompt) in request.prompts.iter().enumerate() {
@@ -2396,7 +2524,6 @@ fn run_execute_with_runner(
                         arm.as_str()
                     ));
                 }
-                let remaining = total_budget.saturating_sub(elapsed);
                 let arm_dir = request.evidence_directory.join(format!(
                     "p{prompt_idx:02}-o{ordering_idx:02}-s{step_idx}-{}",
                     arm.as_str()
@@ -2430,8 +2557,16 @@ fn run_execute_with_runner(
                     expected_tokens: prompt.token_ids.len(),
                 };
                 let power_before = runner.power_snapshot();
-                let output = runner.run_arm(&invocation, remaining)?;
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err("Aggregate weight-edit deadline expired before arm launch.".into());
+                }
+                let output = runner.run_arm(&invocation, remaining);
                 let power_after = runner.power_snapshot();
+                let output = output?;
+                if Instant::now() >= deadline {
+                    return Err("Aggregate weight-edit deadline expired during arm execution.".into());
+                }
                 if let Some(expected) = request.graph_identities.get(arm.as_str())
                     && output.graph_identity.as_ref() != Some(expected)
                 {
@@ -2458,9 +2593,6 @@ fn run_execute_with_runner(
             }
         }
     }
-
-    let aggregate_after = runner.power_snapshot();
-    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
 
     let (arm_observations, arm_exec_summaries) = aggregate_arms(&request, &records)?;
 
@@ -2518,6 +2650,10 @@ fn run_execute_with_runner(
                 ordering: ordering.clone(),
                 category: prompt.category.clone(),
                 group_id: prompt.group_id.clone(),
+                task_sha256: None,
+                baseline_answer_sha256: None,
+                candidate_answer_sha256: None,
+                review_sha256: None,
                 baseline_arm,
                 candidate_arm,
                 baseline_power_before: Some(base.power_before),
@@ -2563,9 +2699,12 @@ fn run_execute_with_runner(
         }
     }
 
+    drop(input_guards);
+    let aggregate_after = runner.power_snapshot();
     let score_request = ScoreRequest {
         schema_version: SCHEMA_VERSION,
         plan_sha256: Some(validated.plan_sha256),
+        frozen_plan: None,
         comparison_family: Some(validated.family),
         infrastructure_valid: Some(true),
         aggregate_power: AggregatePower {
@@ -2589,7 +2728,14 @@ fn run_execute_with_runner(
         "orderingMode": request.ordering_mode,
         "pairOrderings": request.pair_orderings,
         "aggregateDeadlineSeconds": validated.deadline_seconds,
-        "elapsedMs": elapsed_ms,
+        "elapsedMs": started.elapsed().as_secs_f64() * 1000.0,
+        "verifiedInputPins": {
+            "checkerSha256": request.pins.checker_sha256,
+            "baseSha256": request.pins.base_sha256,
+            "parentSha256": request.pins.parent_sha256,
+            "candidateSha256": request.pins.candidate_sha256,
+            "commonAdapterSha256": request.pins.common_adapter_sha256,
+        },
         "scheduledInvocations": records.len(),
         "promptCount": request.prompts.len(),
         "arms": arm_exec_summaries,
@@ -2598,6 +2744,9 @@ fn run_execute_with_runner(
         "middleVsCandidateLogitDigestTotal": middle_vs_candidate_digest_total,
         "pathFree": true,
     });
+    if Instant::now() >= deadline {
+        return Err("Aggregate weight-edit deadline expired during final scoring.".into());
+    }
     Ok(receipt)
 }
 
@@ -2804,6 +2953,84 @@ mod tests {
         Ok(())
     }
 
+    fn with_frozen_w1_assessment(mut request: Value) -> Result<Value> {
+        let mut plan = base_plan_request();
+        plan["pins"]["checkerSha256"] = json!(hex_fill('d'));
+        plan["numericalTolerances"] = json!({"maxCorrectionAbsError":0.001,"maxLogitAbsError":0.001});
+        let mut tasks = serde_json::Map::new();
+        let seeds = request["pairs"].as_array().ok_or("Expected seed pairs")?;
+        let mut rows = Vec::new();
+        for split in ["fit", "development", "heldout"] {
+            let mut split_tasks = Vec::new();
+            for category in ["facts", "reasoning", "instructions", "creative-output", "intended-adapter-behavior"] {
+                for group in 0..4 {
+                    let task_id = crate::identity::sha256(format!("{split}-{category}-{group}").as_bytes());
+                    let group_id = crate::identity::sha256(format!("group-{task_id}").as_bytes());
+                    tasks.insert(task_id.clone(), json!({"groupId":group_id,"category":category,"dimensions":["adherence"]}));
+                    if split == "heldout" {
+                        for (index, order) in ["AB", "BA"].into_iter().enumerate() {
+                            let mut row = seeds[index % seeds.len()].clone();
+                            row["pairId"] = json!(format!("{task_id}-{order}"));
+                            row["taskSha256"] = json!(task_id);
+                            row["ordering"] = json!(order);
+                            row["groupId"] = json!(group_id);
+                            row["category"] = json!(category);
+                            for key in ["reviewSha256", "baselineAnswerSha256", "candidateAnswerSha256"] {
+                                row[key] = json!(crate::identity::sha256(format!("{task_id}-{order}-{key}").as_bytes()));
+                            }
+                            for key in ["baselinePowerBefore","baselinePowerAfter","candidatePowerBefore","candidatePowerAfter"] {
+                                row[key] = ac_snap("connected");
+                            }
+                            rows.push(row);
+                        }
+                    }
+                    split_tasks.push(task_id);
+                }
+            }
+            plan["splits"][split] = json!(split_tasks);
+        }
+        plan["w1Assessment"] = json!({"sealedPacketSha256":hex_fill('7'),"executionSettingsSha256":hex_fill('8'),"tasks":tasks});
+        request["planSha256"] = run(plan.clone())?["planSha256"].clone();
+        request["frozenPlan"] = plan;
+        request["infrastructureValid"] = json!(true);
+        request["pairs"] = json!(rows);
+        Ok(request)
+    }
+
+    #[test]
+    fn score_binds_frozen_cohort_order_and_review_evidence() -> Result<()> {
+        let seed = json!({"operation":"score","schemaVersion":1,
+            "aggregatePower":{"before":ac_snap("connected"),"after":ac_snap("connected")},
+            "arms":base_arms("connected"),
+            "pairs":[pair("p1","AB","facts","g1",1000.0,800.0,1000,800,4,4)]});
+        assert_eq!(run(seed.clone())?["decision"], "ineligible");
+        let complete = with_frozen_w1_assessment(seed)?;
+        let mut missing = complete.clone();
+        missing["pairs"].as_array_mut().ok_or("Missing pairs")?.pop();
+        let result = run(missing)?;
+        assert_eq!(result["decision"], "ineligible");
+        assert_eq!(result["heldoutCoverage"]["intended-adapter-behavior"]["missingScores"], 1);
+        for field in ["reviewSha256","baselineAnswerSha256","candidateAnswerSha256","mandatoryChecksPassed","rubricRatings"] {
+            let mut missing = complete.clone();
+            missing["pairs"][0].as_object_mut().ok_or("Missing pair")?.remove(field);
+            assert_eq!(run(missing)?["decision"], "ineligible", "{field}");
+        }
+        let mut changed = complete.clone();
+        changed["pairs"][0]["baselinePowerBefore"] = Value::Null;
+        assert_eq!(run(changed)?["decision"], "pending-power");
+        let mut changed = complete.clone();
+        changed["arms"][2]["numericalCheck"]["maxLogitAbsTolerance"] = json!(100.0);
+        changed["arms"][2]["numericalCheck"]["maxLogitAbsError"] = json!(0.7);
+        assert_eq!(run(changed)?["decision"], "ineligible");
+        let mut changed = complete.clone();
+        changed["frozenPlan"]["w1Assessment"]["sealedPacketSha256"] = json!(hex_fill('5'));
+        assert!(run(changed).is_err());
+        let mut duplicate = complete;
+        duplicate["pairs"][0]["ordering"] = json!("BA");
+        assert!(run(duplicate).is_err());
+        Ok(())
+    }
+
     #[test]
     fn score_advances_latency_and_capacity_paths() -> Result<()> {
         // Latency path: >=10% faster (0.85 ratio), <=0 byte increase, passing quality & matched AC.
@@ -2817,7 +3044,7 @@ mod tests {
                 pair("p2", "BA", "facts", "g2", 1000.0, 860.0, 2_000_000_000, 1_995_000_000, 4, 4),
             ]
         });
-        let res = run(latency_req)?;
+        let res = run(with_frozen_w1_assessment(latency_req)?)?;
         assert_eq!(res["decision"], "advance-latency");
         assert_eq!(res["benefit"]["latencyPathPassed"], true);
         assert!(res["benefit"]["byOrdering"]["AB"].is_object());
@@ -2835,7 +3062,7 @@ mod tests {
                 pair("p2", "BA", "reasoning", "g2", 1000.0, 1030.0, 2_000_000_000, 2_000_000_000 - cap_savings, 4, 4),
             ]
         });
-        let cap_res = run(capacity_req)?;
+        let cap_res = run(with_frozen_w1_assessment(capacity_req)?)?;
         assert_eq!(cap_res["decision"], "advance-capacity");
         assert_eq!(cap_res["benefit"]["capacityPathPassed"], true);
         Ok(())
@@ -2853,7 +3080,7 @@ mod tests {
                 pair("p2", "BA", "facts", "g2", 1000.0, 800.0, 2_000_000_000, 1_900_000_000, 4, 4),
             ]
         });
-        assert_eq!(run(unknown_req)?["decision"], "pending-power");
+        assert_eq!(run(with_frozen_w1_assessment(unknown_req)?)?["decision"], "pending-power");
 
         let changed_req = json!({
             "operation": "score",
@@ -2864,7 +3091,7 @@ mod tests {
                 pair("p1", "AB", "facts", "g1", 1000.0, 800.0, 2_000_000_000, 1_900_000_000, 4, 4),
             ]
         });
-        assert_eq!(run(changed_req)?["decision"], "pending-power");
+        assert_eq!(run(with_frozen_w1_assessment(changed_req)?)?["decision"], "pending-power");
         Ok(())
     }
 
@@ -2880,7 +3107,7 @@ mod tests {
                 pair("p1", "AB", "facts", "g1", 1000.0, 800.0, 2_000_000_000, 1_900_000_000, 3, 2),
             ]
         });
-        assert_eq!(run(low_rubric)?["decision"], "no-go");
+        assert_eq!(run(with_frozen_w1_assessment(low_rubric)?)?["decision"], "no-go");
 
         // Mean paired loss > 0.25 across content groups.
         let high_mean_loss = json!({
@@ -2893,7 +3120,7 @@ mod tests {
                 pair("p2", "BA", "facts", "g2", 1000.0, 800.0, 2_000_000_000, 1_900_000_000, 4, 4),
             ]
         });
-        assert_eq!(run(high_mean_loss)?["decision"], "no-go");
+        assert_eq!(run(with_frozen_w1_assessment(high_mean_loss)?)?["decision"], "no-go");
 
         // W3 numerical tolerance failure -> ineligible.
         let mut bad_num = base_arms("connected");
@@ -2907,7 +3134,7 @@ mod tests {
                 pair("p1", "AB", "facts", "g1", 1000.0, 800.0, 2_000_000_000, 1_900_000_000, 4, 4),
             ]
         });
-        assert_eq!(run(ineligible_req)?["decision"], "ineligible");
+        assert_eq!(run(with_frozen_w1_assessment(ineligible_req)?)?["decision"], "ineligible");
         Ok(())
     }
 
@@ -3016,25 +3243,21 @@ mod tests {
         let ffn_comp = scratch.join("ffn_comp.json");
         let evidence = scratch.join("evidence");
         fs::create_dir(&evidence).map_err(|e| e.to_string())?;
-        for file in [
-            &checker,
-            &model,
-            &parent_adapter,
-            &cand_adapter,
-            &ffn_plan,
-            &ffn_comp,
+        for (file, contents) in [
+            (&checker, "checker"), (&model, "base"), (&parent_adapter, "parent"),
+            (&cand_adapter, "edited"), (&ffn_plan, "omission"), (&ffn_comp, "compensation"),
         ] {
-            fs::write(file, b"fixture").map_err(|e| e.to_string())?;
+            fs::write(file, contents).map_err(|e| e.to_string())?;
         }
 
         let mut req = json!({
             "operation": "execute",
             "schemaVersion": 1,
             "pins": {
-                "baseSha256": hex_fill('a'),
-                "parentSha256": hex_fill('b'),
-                "candidateSha256": hex_fill('c'),
-                "runtimeSha256": hex_fill('d'),
+                "baseSha256": crate::identity::sha256(b"base"),
+                "parentSha256": crate::identity::sha256(if w8 { b"omission" } else { b"parent" }),
+                "candidateSha256": crate::identity::sha256(if w8 { b"compensation" } else { b"edited" }),
+                "checkerSha256": crate::identity::sha256(b"checker"),
             },
             "arms": if w8 {
                 json!(["original", "omitted", "compensated"])
@@ -3088,6 +3311,7 @@ mod tests {
             req["comparisonFamily"] = json!("w8-omitted-ffn");
             req["compactedFfnPlanPath"] = json!(ffn_plan);
             req["ffnCompensationPath"] = json!(ffn_comp);
+            req["pins"]["commonAdapterSha256"] = json!(crate::identity::sha256(b"parent"));
             req["armRollbackParity"] = json!({
                 "original": true,
                 "omitted": true,
@@ -3278,6 +3502,27 @@ mod tests {
                 .is_err_and(|error| error.contains("did not report its planned graph identity"))
         );
         assert_eq!(runner.recorded_invocations.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn execute_rejects_mismatched_inputs_before_the_first_arm() -> Result<()> {
+        for w8 in [false, true] {
+            let scratch = crate::bounded_input::ScratchDir::new("Bonsai-WeightEditPins")?;
+            let raw = create_execute_fixture(&scratch, w8)?;
+            let mut keys = vec!["baseSha256", "checkerSha256", "parentSha256", "candidateSha256"];
+            if w8 { keys.push("commonAdapterSha256"); }
+            let mut runner = StubRunner::new(vec![connected_power()], BTreeMap::new());
+            for key in keys {
+                let mut bad = raw.clone();
+                bad["pins"][key] = json!(hex_fill('9'));
+                assert!(run_execute_with_runner(parse_execute(bad)?, &mut runner).is_err());
+            }
+            let mut missing = raw;
+            missing["parentAdapterPath"] = Value::Null;
+            assert!(run_execute_with_runner(parse_execute(missing)?, &mut runner).is_err());
+            assert!(runner.recorded_invocations.is_empty());
+        }
         Ok(())
     }
 
