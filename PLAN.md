@@ -2236,6 +2236,11 @@ before adoption.
 - [ ] **#23 — Weight-stationary multirow decode.** Evaluate reusing quantized
   activation blocks across multiple output rows on X1/X2, measuring register
   pressure and L1/L2 cache behavior while preserving per-block reduction order.
+  Include the post-0.1.53 Prism CPU decode changes in the next matched-power
+  standalone Bonsai 2.5 PQ2 comparison. Use the same worker count, cache
+  format, model, prompt and output length in both arms. Record warm tokens/s
+  and complete-reply latency. The historical seven-token X2 run used 12
+  workers; the desktop default uses eight.
   Implemented in source (physical X1/X2 throughput, parity and power qualification
   open): Prism `16`-row `PQ2`/`Q8_0`/`PTQ1` SIMD tiles, X1 `3`-head/`2`-head
   grouped attention, `[token][head]` F16-packed `4`-head decode, and `0.1.34`
