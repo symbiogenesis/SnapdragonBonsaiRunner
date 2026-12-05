@@ -191,6 +191,12 @@ const REMOVED_ENVIRONMENT: &[&str] = &[
     "CFLAGS",
     "CPPFLAGS",
     "LDFLAGS",
+    // Do not let inherited MSVC driver/linker options change the fixed
+    // compile-only C control or the separately owned LLD link.
+    "CL",
+    "_CL_",
+    "LINK",
+    "_LINK_",
 ];
 
 #[cfg(windows)]
@@ -199,6 +205,7 @@ impl Control {
         let names = [
             "tools/bonsai/Cargo.toml",
             "Cargo.lock",
+            "tools/bonsai/src/hexagon_tools.rs",
             "tools/bonsai/src/hexagon_tools/public_control/mod.rs",
             "tools/bonsai/src/hexagon_tools/public_control/process.rs",
             "tools/bonsai/src/hexagon_tools/public_control/retained.rs",
@@ -278,6 +285,22 @@ impl Control {
         seconds: u64,
         expected_failure: bool,
     ) -> Result<String> {
+        self.command_until(
+            name,
+            arguments,
+            directory,
+            Instant::now() + Duration::from_secs(seconds),
+            expected_failure,
+        )
+    }
+    fn command_until(
+        &mut self,
+        name: &str,
+        arguments: Vec<OsString>,
+        directory: &Path,
+        command_deadline: Instant,
+        expected_failure: bool,
+    ) -> Result<String> {
         require(
             !arguments.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
             "Invalid fixed hosted command.",
@@ -286,7 +309,7 @@ impl Control {
             .deadline
             .checked_sub(Duration::from_secs(15))
             .ok_or("Invalid aggregate deadline.")?;
-        let deadline = reserve.min(Instant::now() + Duration::from_secs(seconds));
+        let deadline = reserve.min(command_deadline);
         require(
             deadline > Instant::now(),
             "Aggregate hosted source allowance exhausted.",
@@ -317,6 +340,14 @@ impl Control {
     }
     fn run(&mut self, name: &str, arguments: Vec<OsString>, seconds: u64) -> Result<String> {
         self.command(name, arguments, &self.output.clone(), seconds, false)
+    }
+    fn run_until(
+        &mut self,
+        name: &str,
+        arguments: Vec<OsString>,
+        deadline: Instant,
+    ) -> Result<String> {
+        self.command_until(name, arguments, &self.output.clone(), deadline, false)
     }
     fn receive(&self, pin: &Value, directory: &Path, maximum: u64) -> Result<Value> {
         let name = string(pin, "name")?;
