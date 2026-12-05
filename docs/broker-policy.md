@@ -137,11 +137,12 @@ An explicitly selected Vulkan worker can admit `top_k: 1` when its verified
 native readiness payload advertises `supports_compact_top_k_one: true`.
 That capability accepts only the single-candidate override with the canonical
 sampler and reasoning settings. Ordinary requests keep the default sampler.
-The source-only `--vulkan-compact-sampled-top-k` and
-`--serial-hybrid-prefill` development broker options are rejected with the
-current runtime pin. Admit a released commit only after reviewing its exact
-source, binary and private readiness contract; a newer version alone is not
-admission. The broker requires the selected trial's active-only
+The `--vulkan-compact-sampled-top-k` and `--serial-hybrid-prefill` development
+broker options admit the verified Prism v0.1.53 release commit
+`31d60fab05d9806b117878c33920a5f99c8629cf` only when the compiled runtime lock
+matches it. The previous v0.1.52 pin and other unreviewed commits continue to
+reject either option. A newer version alone is not admission. The broker
+requires the selected trial's active-only
 `vulkan_compact_sampled_top_k: true` or `serial_hybrid_prefill: true` fact,
 rejecting missing, unsolicited, conflicting or malformed facts. The sampled
 Vulkan trial, once admitted, additionally requires the compact top-one fact
