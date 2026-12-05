@@ -209,21 +209,25 @@ same fields. Bind the privately staged passing hosted Runner smoke receipt
 with `compatibilityReceiptSha256`. Its source revision, Cargo inputs,
 compiler, both linkers, broker checks and portable acceptance must match.
 
-Set `armTimeoutSeconds` for each measured arm. When the two target lanes need
-preparation, set `prewarmTimeoutSeconds` to the cap for each of two Release
-broker builds. Intake, both optional prewarms, all four timed rebuilds,
+Set `armTimeoutSeconds` for each measured arm. To prepare a fresh cache, set
+`prewarmTimeoutSeconds` to the cap for one offline Release broker build with
+the pinned `rust-lld`. Intake, that optional prewarm, all four timed rebuilds,
 correctness checks, cleanup and retention share the original owner allowance.
-Choose the smallest justified total allowance. The prewarms prepare both
-private lanes and have separate power snapshots. Only the measured ABBA arms
-contribute to the paired performance result.
+Choose the smallest justified total allowance and record power before and
+after the prewarm. Only the measured ABBA arms contribute to the paired
+performance result.
 
-The selected broker binary is rebuilt with identical final-unit metadata
-within each pair and the same checked-in source throughout. Cargo JSON must
-show that other compiled units were fresh. Every successful sample includes
-the pinned rustc `run_linker` duration and the complete supervised Cargo wall
-time. The PE checks compare the actual measured outputs, including native
-imports, resource and unwind facts, and available PDB metadata. The two
-compiler invocations produce their own object bytes. The run retains the
+The selected broker binary is rebuilt from the same checked-in source, with
+identical final-unit metadata within each pair. Both linkers use one dependency
+cache. The benchmark supplies each verified linker to the final binary unit
+and checks the link program in the pinned compiler's actual command. Cargo
+JSON must show that every other compiled unit was fresh. Each successful
+sample records the pinned rustc `run_linker` duration and complete supervised
+Cargo wall time. Before the next build can replace an output, the helper binds
+and preserves that arm's PE and its CodeView-matched PDB. The PE checks compare
+the actual measured outputs, including native imports, resource and unwind
+facts, and available PDB metadata. Each arm produces its own object bytes.
+The run retains the
 already private dependency caches and writes the selected result to
 `receipt.json`, followed by the existing `finalize.json` power and budget
 receipt. Compare both opposite-order pairs against the predeclared noise
@@ -245,7 +249,8 @@ cannot be retired by retrying an expired workload or splitting a matrix. Device
 jobs use the existing non-cancelling `swift-lora-snapdragon` concurrency group.
 [Owner-device controls](../../AGENTS.md#owner-device-execution-budgets) · [CI ownership](../../AGENTS.md#ci-ownership-and-completion)
 
-Prepare a source-bound native supervisor in hosted CI. Dispatch
+Prepare and verify the source-bound native supervisor before the device
+allowance. Dispatch
 [Bald X2 linker performance](../../.github/workflows/linker-performance.yml)
 on reviewed `main` once the workflow is registered there. For the reviewed
 `codex/bald-runner-preparation` branch, dispatch the registered
@@ -300,9 +305,12 @@ continuous power stability.
 Keep absolute wall times, paired differences and ratios, observed noise and
 order, accepted or rejected correctness checks, expiry and cleanup. Compare
 within each device and workload. Require an X2 edited rebuild benefit outside
-the predeclared noise limit before changing the default on X1 and X2. Review
-X1 applicability and report its performance as unmeasured. Record the basis
-for the noise limit and both oppositely ordered paired differences. Two
+the predeclared noise limit before changing the default on X1 and X2. For the
+first paired X2 decision, calculate the larger of the two within-linker
+absolute differences for each metric. Require both opposite-order Bald gains
+to exceed that difference for total Cargo wall time and for the linker phase.
+Review X1 applicability and report its performance as unmeasured. Record the
+noise limit and both oppositely ordered paired differences. Two
 pairs provide limited evidence about variability. A faster final link with
 overlapping end-to-end results leaves the build benefit inconclusive. Retain
 losing and no-go outcomes with the exact fixture, source revision, linker
