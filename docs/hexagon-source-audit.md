@@ -21,6 +21,63 @@ library dependency. [Native RPC tooling](../tools/hexagon/native_rpc/README.md) 
 its CLI and operation bounds. Module open, FD mapping and capability queries do not
 establish DSP computation, DMA visibility or vendor teardown.
 
+### Vendor-signed V2 package candidate (2026-12-04)
+
+Qualcomm's [GenieX v0.12.1 release](https://github.com/qualcomm/GenieX/releases/tag/v0.12.1)
+claims Microsoft-signed HTP catalog files for its pinned llama.cpp source,
+without certificate import. The [vendor signing procedure](https://github.com/qualcomm/GenieX/blob/v0.12.1/notes/release.md#hexagon-htp-signing)
+binds the catalog and architecture-specific DSP files to the source revision.
+The official [release metadata](https://api.github.com/repos/qualcomm/GenieX/releases/tags/v0.12.1) and gitlink metadata identify the following candidate:
+
+| Identity | Published value |
+| --- | --- |
+| Release / publication UTC | ID 468526475 / 2026-12-04T00:24:50Z |
+| GenieX tag commit | `04825a3613e3e7277bcc7e18036bf63621df0ef1` |
+| llama.cpp [gitlink](https://github.com/qualcomm/GenieX/tree/v0.12.1/third-party) | `ee4671584cbb7da8a281e7ee846c61083fb63f58` |
+| Windows ARM64 SDK [asset](https://api.github.com/repos/qualcomm/GenieX/releases/assets/829725760) | `geniex-sdk-windows-arm64-v0.12.1.zip` / ID 829725760 |
+| Asset bytes / SHA-256 | 99,056,851 / `cf15287f393edce2ffabed278b2004ca210790e57020de6af627d5b41b761799` |
+
+These are publisher metadata observations, not a local digest, catalog membership,
+signature chain or loaded-module observation. The SDK archive was not acquired
+or executed. A vendor-signed newer candidate exists, but no newer solver is
+admitted and the active V1 lock is unchanged.
+
+The [pinned opcode definitions](https://github.com/ggml-org/llama.cpp/blob/ee4671584cbb7da8a281e7ee846c61083fb63f58/ggml/src/ggml-hexagon/htp/htp-ops.h)
+agree with Prism's source V2 values for fused RMSNorm/multiply/add (11),
+SwiGLU (23), GDN (49), Hadamard (72) and multi-matrix/GLU (85).
+The [pinned IDL](https://github.com/ggml-org/llama.cpp/blob/ee4671584cbb7da8a281e7ee846c61083fb63f58/ggml/src/ggml-hexagon/htp/htp_iface.idl)
+has the seven-field start call. Neither agreement proves wire compatibility:
+the [unary parameter declaration](https://github.com/ggml-org/llama.cpp/blob/ee4671584cbb7da8a281e7ee846c61083fb63f58/ggml/src/ggml-hexagon/htp/unary-ops.h)
+and [host solver](https://github.com/ggml-org/llama.cpp/blob/ee4671584cbb7da8a281e7ee846c61083fb63f58/ggml/src/ggml-hexagon/htp-kparams.cpp)
+use different fields and VTCM allocation semantics from Prism's earlier
+source-only 64-byte RMSNorm/Mul/Add candidate (`dbd7588`). In particular the
+new byte layout places the flags at offset 12, total VTCM at 16, tiles per
+row at 20, scale/bias at 24–39 and fastdiv fields from 40; the earlier
+candidate writes broadcast/contiguity flags, VTCM and chunk counts and
+starts fastdiv at 32. Opcode equality or a matching parameter block extent
+cannot authorize that earlier encoding.
+
+The [v0.12.0 release](https://github.com/qualcomm/GenieX/releases/tag/v0.12.0)
+and [v0.11.0 release](https://github.com/qualcomm/GenieX/releases/tag/v0.11.0)
+reported Microsoft-signed HTP for the earlier gitlink
+`93cf736a8d1d46aa922e27eb64aa712bcd5ebc30`. Its
+[unary declaration](https://github.com/ggml-org/llama.cpp/blob/93cf736a8d1d46aa922e27eb64aa712bcd5ebc30/ggml/src/ggml-hexagon/htp/unary-ops.h)
+already uses column tiles, row blocks, per-worker double buffering and
+different VTCM semantics; its opcode inventory lacks the later fused
+multi-matrix/GLU operation. Do not treat either series as a proven match
+for the previous V2 descriptor.
+
+Advance v0.12.1 only through independent, data-only archive intake with the
+exact published length and digest, signed catalog and selected v73/v81 DSP
+identity verification, license review, and matching generated-IDL and queue
+ABI replay. Port the exact selected upstream solvers and reproduce fixtures
+against an independent source-bound control before any V2 queue support.
+Then bind the installed driver, loaded DSP, bounded queue, VTCM, numerical
+and state replay, cancellation/drain/teardown, and resource and whole-request
+observations separately on physical X1 and X2, using NPU-1 through NPU-7.
+Do not import a test cert, enable test signing, substitute DSP members or
+reuse an existing V1 catalog for the new bytes.
+
 ## Native Rust integration and placement
 
 [Serving placement](hexagon.md) owns current projections and resource charges;
