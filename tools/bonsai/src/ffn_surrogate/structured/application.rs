@@ -44,6 +44,13 @@ pub(crate) fn check_replay_factors(
         b: factor("b")?,
         work: 0,
     };
+    if artifact["factors"]["aSha256"] != super::super::factor_hash(&factors.a)?
+        || artifact["factors"]["bSha256"] != super::super::factor_hash(&factors.b)?
+    {
+        return Err(
+            "Frozen compensation factor digest disagrees with its F32 coefficients.".into(),
+        );
+    }
     let mut work = 0;
     let deadline = Instant::now() + Duration::from_secs(30);
     let rows = packet["rows"]

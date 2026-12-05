@@ -48,7 +48,7 @@ fn packet(manifest: &Value) -> crate::Result<Value> {
 }
 
 #[test]
-fn manifest_bound_fit_and_replay_reject_wrong_bytes_prefix_and_branch() -> crate::Result<()> {
+fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::Result<()> {
     let scratch = crate::bounded_input::ScratchDir::new("W8-handoff")?;
     let manifest = fixture()?;
     let manifest_path = scratch.join("manifest.json");
@@ -105,9 +105,30 @@ fn manifest_bound_fit_and_replay_reject_wrong_bytes_prefix_and_branch() -> crate
     let mut check = json!({"schemaVersion":1,"operation":"check-replay","manifestPath":manifest_path,
         "manifestSha256":identity,"capturePath":capture_path,"captureFileSha256":write(&capture_path,&replay)?,
         "recoveryArtifactPath":recovery_path,"recoveryArtifactSha256":fitted["artifactSha256"]});
-    assert_eq!(run(check.clone())?["bitwiseVerifiedCompensatedRows"], 3);
+    let plan_path = scratch.join("compacted-plan.json");
+    check["compactedPlanOutputPath"] = json!(plan_path);
+    let verified = run(check.clone())?;
+    assert_eq!(verified["bitwiseVerifiedCompensatedRows"], 3);
+    let budget =
+        crate::adapter_stack::run(json!({"operation":"plan","dataDirectory":scratch.path(),
+        "compactedFfnPath":plan_path,"ffnCompensationPath":recovery_path}))?;
+    assert_eq!(
+        budget["compactedFfn"]["sha256"],
+        verified["compactedPlanSha256"]
+    );
+    assert_eq!(
+        budget["ffnCompensation"]["sha256"],
+        fitted["artifactSha256"]
+    );
+    assert_eq!(budget["compactedFfn"]["siteCount"], 1);
+    assert_eq!(budget["compactedFfn"]["omittedGroupCount"], 2);
+    assert_eq!(budget["compactedFfn"]["plannedRecoveryFactorBytes"], 40_960);
+    assert_eq!(budget["ffnCompensation"]["factorPayloadBytes"], 40_960);
+    let rejected_path = scratch.join("rejected-plan.json");
+    check["compactedPlanOutputPath"] = json!(rejected_path);
     replay["rows"][0]["compensatedBranch"][1] = json!(1.0);
     check["captureFileSha256"] = json!(write(&capture_path, &replay)?);
     assert!(matches!(run(check),Err(e) if e.contains("source-order F32")));
+    assert!(!rejected_path.exists());
     Ok(())
 }

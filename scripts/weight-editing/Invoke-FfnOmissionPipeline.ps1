@@ -60,6 +60,7 @@ param(
     [string]$ProbeSequencesPath,
     [string]$ProbeCaptureOutputPath,
     [string]$CompensatedReplayOutputPath,
+    [string]$CompactedPlanOutputPath,
     [switch]$IncludeCompensatedReplay,
 
     [string]$PlanSitesPath,
@@ -130,6 +131,9 @@ function Resolve-SourceCommitOrTemplate {
 
 if ($SurrogateRequestPath -and $FfnProbePath) {
     throw 'Select a pre-existing surrogate request or a new probe capture.'
+}
+if ($CompactedPlanOutputPath -and (-not $FfnProbePath -or (-not $PrintRequestOnly -and (-not $SurrogateOutputPath -or -not $CompensatedReplayOutputPath)))) {
+    throw 'Compacted plan export needs a probe, a frozen surrogate output and a compensated replay output.'
 }
 $tracker = New-BudgetTracker -BudgetSeconds $BudgetSeconds
 $powerBefore = Get-HostPowerSnapshot
@@ -561,7 +565,7 @@ $gateVerification = if ($PrintRequestOnly) {
 
 # 5. Optional ffn_patch_probe schema-3 compensated replay hook
 $ffnCompensatedReplayReceipt = $null
-$wantsCompensatedReplay = (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) -and ($IncludeCompensatedReplay -or -not [string]::IsNullOrWhiteSpace($CompensatedReplayOutputPath) -or $PrintRequestOnly)
+$wantsCompensatedReplay = (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) -and ($IncludeCompensatedReplay -or $CompactedPlanOutputPath -or -not [string]::IsNullOrWhiteSpace($CompensatedReplayOutputPath) -or $PrintRequestOnly)
 if ($wantsCompensatedReplay -and ($PrintRequestOnly -or $gateVerification.allGatesPassed)) {
     $replayBudget = Assert-WithinBudget -Tracker $tracker -Stage 'ffn-probe-schema3-replay'
     $resolvedReplayOut = if (-not [string]::IsNullOrWhiteSpace($CompensatedReplayOutputPath)) {
@@ -618,6 +622,7 @@ if ($wantsCompensatedReplay -and ($PrintRequestOnly -or $gateVerification.allGat
             captureFileSha256 = $ffnCompensatedReplayReceipt.captureArtifact.sha256
             recoveryArtifactSha256 = $surrogateReceipt.artifactSha256
             recoveryArtifactPath = $resolvedSurrogateOut
+            compactedPlanOutputPath = if ($CompactedPlanOutputPath) { [IO.Path]::GetFullPath($CompactedPlanOutputPath) }
         })
         $ffnCompensatedReplayReceipt | Add-Member -NotePropertyName verification -NotePropertyValue $replayCheck
     }
