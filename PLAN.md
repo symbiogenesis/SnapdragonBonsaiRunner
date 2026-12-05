@@ -1271,8 +1271,13 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
 - [ ] **B25-2 — Screen reserved Bonsai 2.5 MTP on PQ2 first.** Establish
   source-bound native support for the single `nextn_predict_layers` draft block
   and validate the [reserved artifact](config/bonsai-2-5-27b.lock.json) against
-  standard PQ2. Charge extra weights, staging, KV/recurrent/sampler checkpoints
-  and rejected work. Require exact target-distribution parity, atomic rollback,
+  standard PQ2. The publisher's pinned response headers match the locked PQ2
+  MTP size and digest. Use the digest-pinned `gguf inspect-index` path to
+  verify the actual bytes and bind `blk.64` tensor layouts and shared weights
+  before admitting the draft. In native Prism, feed committed pre-head hidden
+  rows and next-token embeddings into the draft's separate causal state.
+  Charge extra weights, staging, KV/recurrent/sampler checkpoints and rejected
+  work. Require exact target-distribution parity, atomic rollback,
   compatible DaisyRose and matched-power whole-request benefit. Evaluate PTQ1
   and Runner serving after a useful verified PQ2 candidate. (Prism `4b5afc5`
   landed Adreno Flash GQA-6 `8`-token verify and small-N MCR GEMV kernels;
@@ -1836,18 +1841,23 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   Retain losing outcomes.
 - [ ] **Adreno suffix verification.** Serve exact sampled suffix proposals on
   the explicit F16-KV Vulkan graph using existing small-N packed projection and
-  Flash GQA-6 kernels (`#39`/`#40`). Account for initial prompt logits and
-  provisional output rows. Commit accepted KV, GDN/conv, token, sampler,
+  Flash GQA-6 kernels (`#39`/`#40`). Prism `f7203f6` adds opt-in all-row
+  causal execution for 2–8 tokens. Serving leaves it disabled pending device
+  parity. Prism `338a7a2` and `ab3650d` reuse append-only history during sampled
+  rollback and attribute sampled serving phases. Account for initial prompt
+  logits and provisional output rows. Commit accepted KV, GDN/conv, token, sampler,
   grammar and RNG state atomically through mismatch, EOS, output cap,
   cancellation and backend error. Compare sequential full logits and complete
   state with `1`, `2`, `4` and `8` rows, then measure committed tokens per
   second, TTFT and full answers on X1-85 and X2-90. Share the verifier with
   B25-2 where its target contract matches. Qualify the supported Runner request
   path without admitting CPU-only options to the Vulkan profile.
-- [ ] **Compact vocabulary output.** Use the resident Vulkan vocabulary head's
-  compact argmax for eligible greedy requests. Preserve ties, nonfinite
-  handling, RNG, checkpoint reuse, cancellation and full logits for existing
-  consumers outside the compact subset. Compare exact sampled top-k separately
+- [ ] **Compact vocabulary output.** Qualify the resident Vulkan vocabulary
+  head's compact argmax for the attested `top_k: 1` subset. Prism `e1b2c97`
+  integrates the sampler and the Runner broker admits the explicit request only
+  on a worker advertising the capability. Verify exact ties, subnormals,
+  nonfinite handling, RNG, checkpoint reuse, cancellation and full-logit fallback.
+  Compare exact sampled top-k separately
   on resident Adreno and signed Hexagon heads, including masks, history
   penalties, operation order, ties, RNG, logprobs and fallback. Record
   transfer bytes and complete-request crossover for supported PQ2/PTQ1 and
@@ -1903,8 +1913,11 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   synchronized graph. Preserve visibility and terminal buffer ownership under
   cancellation, loss and scratch reuse. Evaluate early queue submission while
   recording later work. Extend cached decode replay to eligible GQA-3 shapes
-  where recording dominates. See [PrismML Vulkan queueing][prism-llama-vk-queue]
-  and [range dependencies][prism-llama-vk-ranges].
+  where recording dominates. Prism `3f6202f` scopes cached command barriers to
+  one backing buffer where shader bindings and byte ranges prove the dependency.
+  Validate physical parity and dispatch cost. See
+  [PrismML Vulkan queueing][prism-llama-vk-queue] and
+  [range dependencies][prism-llama-vk-ranges].
 - [ ] **Tune packed Adreno geometry in the active graph.** Screen 4/8-output
   rows, coalesced packed loads, PTQ1 short-column scheduling and a packed-weight
   FP32-activation alternative when quantization dominates. Compare bounded
@@ -1918,8 +1931,12 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   [FP32 activation path][prism-llama-vk-f32] and [integer dot admission][prism-llama-vk-dot].
 - [ ] **Reduce recurrent and KV traffic.** Check compatible GDN gate fusion,
   indexed FP32 state and narrowed state copies against sequential and verifier
-  replay. Preserve independent owners and exact checkpoint bytes. Keep BF16
-  state under its separate numerical gate. After F16 placement and verifier
+  replay. Screen one gate calculation per value head/token in the fused
+  Conv1D/SiLU/L2 epilogue against the current concurrent gate launch. Verify
+  bit parity for the alpha/beta outputs and complete rollback across exp/log
+  and divide lowering on X1/X2. Preserve independent owners and exact
+  checkpoint bytes. Keep BF16 state under its separate numerical gate.
+  After F16 placement and verifier
   parity, screen native `rsq4kvf` tile decode when long-context K/V traffic
   limits whole requests. Include grouped K/V reuse, terminal tails, causal
   masks and existing quantized-KV quality and resource gates. See PrismML's
@@ -1981,7 +1998,9 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   change. Invalidate on remap, release, shape change or fault. Check late
   failures leave descriptor, cache and queue state clean. Compare RPCs,
   staging bytes and complete requests against existing resident FFN and
-  sibling paths. See [PrismML graph reuse][prism-llama-htp-cache] and
+  sibling paths. Prism `5360b47` and `7859bd0` reuse FFN stage preparation and
+  bind resident descriptors once. Signed replay and request comparisons remain
+  open. See [PrismML graph reuse][prism-llama-htp-cache] and
   [same-input fusion][prism-llama-htp-fusion].
 - [ ] Qualify Prism's checked-input reuse for resident FFN packets (`1fd73c4`).
   Verify one- and two-token packet descriptors, pre-import nonfinite rejection,
@@ -2239,6 +2258,8 @@ before adoption.
   Screen lossless ARM64 NEON bit transposition on the current cold PQ2 packer
   against its scalar bytes and existing parallel/cache paths. Include scale
   bits, padding, partial tiles, shape fallback and readiness on a cold miss.
+  Prism `5788c88` implements the transpose and passes basis and packing parity
+  controls. Cold readiness comparisons remain open.
   See [PrismML HTP repacking][prism-llama-htp-repack].
 - [ ] **#42 — Pipelined DMA, HVX preparation and HMX chunkwise GDN.** Screen
   [arithmetic-preserving DMA overlap](tools/hexagon/packed-projection.md#dma-overlap-preparation)
@@ -2271,29 +2292,6 @@ before adoption.
   gate); matched-power X1/X2 qualification remains open.)
 
 ## Survey ideas outside the current laptop backlog
-
-[prism-llama-mtp]: https://github.com/PrismML-Eng/llama.cpp/blob/41c86f7d6d0ab27c5d0529958d7ee7aa3091309f/common/speculative.cpp#L2290-L2466
-[prism-llama-mtp-graph]: https://github.com/PrismML-Eng/llama.cpp/blob/41c86f7d6d0ab27c5d0529958d7ee7aa3091309f/src/models/qwen35.cpp#L862-L909
-[prism-llama-vk-queue]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-vulkan/ggml-vulkan.cpp#L14587-L14634
-[prism-llama-vk-ranges]: https://github.com/PrismML-Eng/llama.cpp/blob/41c86f7d6d0ab27c5d0529958d7ee7aa3091309f/ggml/src/ggml-vulkan/ggml-vulkan.cpp#L11442-L11521
-[prism-llama-vk-ptq1]: https://github.com/PrismML-Eng/llama.cpp/pull/188
-[prism-llama-vk-f32]: https://github.com/PrismML-Eng/llama.cpp/pull/252
-[prism-llama-vk-dot]: https://github.com/PrismML-Eng/llama.cpp/pull/498
-[prism-llama-gdn-gates]: https://github.com/PrismML-Eng/llama.cpp/pull/165
-[prism-llama-gdn-index]: https://github.com/PrismML-Eng/llama.cpp/pull/298
-[prism-llama-gdn-storage]: https://github.com/PrismML-Eng/llama.cpp/pull/299
-[prism-llama-htp-params]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp-kparams.cpp#L774-L832
-[prism-llama-htp-cache]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/ggml-hexagon.cpp#L2538-L2575
-[prism-llama-htp-fusion]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp-fusion.cpp#L212-L300
-[prism-llama-htp-kv]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp-fusion.cpp#L344-L379
-[prism-llama-htp-attn]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp/flash-attn-ops.c#L428-L531
-[prism-llama-htp-repack]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp-repack.cpp#L175-L204
-[prism-llama-htp-hmx]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp/matmul-ops.c#L2741-L2845
-[llama-htp-topk]: https://github.com/ggml-org/llama.cpp/pull/31279
-[llama-adreno-rows]: https://github.com/ggml-org/llama.cpp/pull/31577
-[llama-adreno-attn]: https://github.com/ggml-org/llama.cpp/pull/30829
-[llama-adreno-bytes]: https://github.com/ggml-org/llama.cpp/pull/30821
-[prism-llama-snapshot]: https://github.com/PrismML-Eng/llama.cpp/tree/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src
 
 - [ ] **F1 — Conditional research.** After a useful verifier and compatible
   published auxiliary exist, screen trained parallel/phrase proposals — including
@@ -2399,3 +2397,26 @@ release intake, CPU text parity and application acceptance.
 - [ ] Qualify MXC ProcessContainer isolation for agents/plugins/hooks/descendants
   with `allowDaclMutation:false`, file/reparse/handle/subprocess/network bypass
   checks and no unsandboxed fallback. Qualify a separate-kernel VM tier separately.
+
+[prism-llama-mtp]: https://github.com/PrismML-Eng/llama.cpp/blob/41c86f7d6d0ab27c5d0529958d7ee7aa3091309f/common/speculative.cpp#L2290-L2466
+[prism-llama-mtp-graph]: https://github.com/PrismML-Eng/llama.cpp/blob/41c86f7d6d0ab27c5d0529958d7ee7aa3091309f/src/models/qwen35.cpp#L760-L926
+[prism-llama-vk-queue]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-vulkan/ggml-vulkan.cpp#L14587-L14634
+[prism-llama-vk-ranges]: https://github.com/PrismML-Eng/llama.cpp/blob/41c86f7d6d0ab27c5d0529958d7ee7aa3091309f/ggml/src/ggml-vulkan/ggml-vulkan.cpp#L11442-L11521
+[prism-llama-vk-ptq1]: https://github.com/PrismML-Eng/llama.cpp/pull/188
+[prism-llama-vk-f32]: https://github.com/PrismML-Eng/llama.cpp/pull/252
+[prism-llama-vk-dot]: https://github.com/PrismML-Eng/llama.cpp/pull/498
+[prism-llama-gdn-gates]: https://github.com/PrismML-Eng/llama.cpp/pull/165
+[prism-llama-gdn-index]: https://github.com/PrismML-Eng/llama.cpp/pull/298
+[prism-llama-gdn-storage]: https://github.com/PrismML-Eng/llama.cpp/pull/299
+[prism-llama-htp-params]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp-kparams.cpp#L774-L832
+[prism-llama-htp-cache]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/ggml-hexagon.cpp#L2538-L2575
+[prism-llama-htp-fusion]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp-fusion.cpp#L212-L300
+[prism-llama-htp-kv]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp-fusion.cpp#L344-L379
+[prism-llama-htp-attn]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp/flash-attn-ops.c#L428-L531
+[prism-llama-htp-repack]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp-repack.cpp#L175-L204
+[prism-llama-htp-hmx]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp/matmul-ops.c#L2741-L2845
+[llama-htp-topk]: https://github.com/ggml-org/llama.cpp/pull/31279
+[llama-adreno-rows]: https://github.com/ggml-org/llama.cpp/pull/31577
+[llama-adreno-attn]: https://github.com/ggml-org/llama.cpp/pull/30829
+[llama-adreno-bytes]: https://github.com/ggml-org/llama.cpp/pull/30821
+[prism-llama-snapshot]: https://github.com/PrismML-Eng/llama.cpp/tree/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src

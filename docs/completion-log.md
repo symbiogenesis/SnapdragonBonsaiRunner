@@ -5,6 +5,10 @@ work and links to the acceptance contracts.
 
 ## 2026-12-04
 
+- Added capability-gated Vulkan serving with compact readback for explicit `top_k: 1` requests.
+- Added opt-in Vulkan all-row verification and sampled suffix timing, and reused append-only token history on round rollback.
+- Scoped provable cached Adreno command dependencies to the affected buffer range.
+- Reused resident Hexagon FFN descriptors and vectorized cold PQ2 arena packing with exact ARM64 NEON bit transposition.
 - Added digest-pinned standalone GGUF inspection and compact metadata reports for single and split GGUFs. Both focused Windows ARM64 intake cases passed.
 - Added Prism's Qwen 4 n-gram table-layout validation and shared causal row lookup with synthetic geometry, overflow and replay controls.
 - Documented the first Bonsai 3 native text run and derived the short-context bound for reusing causal grouped-query attention.
