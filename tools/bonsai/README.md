@@ -1508,6 +1508,35 @@ in corpus word errors. A positive difference means the edit made more errors.
 The producer's capture provenance, actual memory and latency require separate
 verification.
 
+### Offline TTS edit listening
+
+Pass `{"operation":"tts-edit-listening","captures":{"path":"…","sha256":"…"},"review":{"path":"…","sha256":"…"}}`
+to `bonsai-tools speech-evaluation`. Freeze the capture manifest before
+unblinding. Give the independent listener the requested text and voice design
+with clips identified only by request and WAV hashes. Retain the original
+samples, playback order, and the listener's signed-off review.
+
+The schema-1 capture manifest names `executableSha256`, `modelSetSha256`
+(the pinned talker, Base and codec identities), `settingsSha256` (including seed,
+sampler and threads), the candidate's `adapterSha256`, its effective `adapterScale`,
+and `sampleRate` (24000 or 48000). Its `pairs` array contains 1–32 distinct
+text/voice designs. Each pair names `requestSha256`, `textSha256`,
+`voiceDescriptionSha256` and the original and edited WAV file pins under
+`original` and `edited`. The two arms share all request and runtime settings
+apart from the adapter. Each pin identifies an absolute path and exact SHA-256.
+
+The schema-1 review names the `listener`, `playbackDevice` and `playbackLevel`.
+In listening order, record one `observations` entry for each request/WAV digest
+pair with `requestSha256`, `wavSha256`, `dropouts`, `missingWords`,
+`truncated` and `ratings`. Each of the six ratings (`designAdherence`,
+`intelligibility`, `voiceConsistency`, `pronunciation`, `prosody` and
+`continuity`) has a 0–4 `score` and a concise `reason`. Identical WAVs for the
+same request share one observation. The command verifies the named WAV bytes,
+rejects missing or extra observations and reports each pair's change in
+design adherence, the dimension floors and any reported defects. Preserve
+losing pairs and ties. Held-out coverage and independent listening remain
+reviewer decisions. [Listening rubric](../../docs/daily-use-review.md#speech-listening-packet)
+
 ## Hexagon preparation and bounded device probes
 
 `hexagon-tools` owns preparation and probe lifetimes. Hosted-only

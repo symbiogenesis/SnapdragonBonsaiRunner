@@ -1,10 +1,11 @@
 //! Offline corpus word error rate over paired, independently pinned transcripts.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::FilePin;
 use crate::{Result, bounded_input, identity};
 
 #[derive(Deserialize)]
@@ -12,13 +13,6 @@ use crate::{Result, bounded_input, identity};
 pub(super) struct Request {
     reference: FilePin,
     recognition: FilePin,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FilePin {
-    path: PathBuf,
-    sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -75,14 +69,7 @@ fn read_corpus(
     role: Role,
     expected: Option<&Profile>,
 ) -> Result<BTreeMap<String, String>> {
-    if !identity::is_lower_hex(&pin.sha256, 64) {
-        return Err("Expected the lowercase SHA-256 of the original ASR corpus file.".into());
-    }
-    let file = bounded_input::open_plain_regular_file(&pin.path)?;
-    let bytes = bounded_input::read_open_file(file, 2 * 1024 * 1024, "ASR corpus exceeds 2 MiB.")?;
-    if identity::sha256(&bytes) != pin.sha256 {
-        return Err("ASR corpus digest differs from its supplied pin.".into());
-    }
+    let bytes = pin.read(2 * 1024 * 1024)?;
     let corpus: Corpus = bounded_input::read_json_bytes(&bytes)?;
     if corpus.schema_version != if expected.is_some() { 2 } else { 1 }
         || corpus.role != role
