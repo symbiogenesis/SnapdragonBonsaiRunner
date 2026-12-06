@@ -396,6 +396,14 @@ Invoke-TestCase -Name 'Invoke-FfnOmissionPipeline.ps1 explicit v2 splits, ffn-ti
     Assert-True ($v1.ffnSurrogate.request.operation -ceq 'fit-capture') 'Expected manifest-bound schema-2 fitting.'
     Assert-True ($v1.ffnSurrogate.request.selectedSites[0].recoveryRank -eq $v1.ffnSurrogate.request.controls.rank) 'Fit rank must bind selected site.'
     Assert-True ($v1.ffnSurrogate.request.captureFileSha256 -cmatch '^[0-9a-f]{64}$') 'Expected capture file digest pin.'
+    Assert-True ($v1.fitPlan.request.operation -ceq 'plan-fit') 'Expected pre-capture fit-plan identity.'
+    Assert-True ($v1.ffnSurrogate.request.fitPlanSha256 -cmatch '^[0-9a-f]{64}$') 'Expected reviewed fit-plan digest pin.'
+    $reviewed = (& $ffnScript -CalibrationManifestSha256 ('c' * 64) -FitPlanSha256 ('d' * 64) -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($reviewed.ffnSurrogate.request.manifestSha256 -ceq ('c' * 64)) 'Live handoff must preserve the independent manifest pin.'
+    Assert-True ($reviewed.ffnSurrogate.request.fitPlanSha256 -ceq ('d' * 64)) 'Live handoff must preserve the independent fit-plan pin.'
+    Assert-Throws -Message 'Live W8 requires independent plans' -ExpectedPattern 'independently reviewed -CalibrationManifestSha256 and -FitPlanSha256' -Action {
+        [void](& $ffnScript)
+    }
 
     $storedSha = 'a' * 64
     $stored = (& $ffnScript -SurrogateRequestPath 'C:\External\Captures\stored-ffn.json' `

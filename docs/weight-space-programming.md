@@ -540,6 +540,15 @@ Probe admission and fitting independently validate the whole selected physical
 layer inventory and return the same path-free canonical selected-geometry
 digest for the same selection. Both planner schemas derive their 512 MiB
 envelope from the same native accounting, not a script-side threshold.
+Prepare and independently retain the calibration manifest and fit-plan
+identities before capture. The latter covers the manifest, selected geometry,
+rank, ridge and fitting time bound. Capture and fit cannot substitute their
+own selection or control pin. Compensated replay independently re-reads the
+original uncompensated capture, reconstructs the fitting-input identity and
+checks original-prefix teacher branches bitwise. It rejects exact input
+vector reuse across fit/development splits across either capture, not merely
+within each capture. This still does not establish semantic independence or
+qualification of freely generated continuations.
 
 The model-free `adapter-stack plan` and compensated replay share frozen
 recovery-artifact admission: the selected representation's locked model,

@@ -129,6 +129,20 @@ fn sign_hash(request: &Request) -> crate::Result<String> {
 }
 
 impl Request {
+    fn fit_input_sha256(&self) -> crate::Result<String> {
+        let view = FitInputHashView {
+            schema_version: self.schema_version,
+            source: &self.source,
+            student_execution: &self.student_execution,
+            capture_sha256: &self.capture_sha256,
+            site: &self.site,
+            omission: &self.omission,
+            rows: &self.rows,
+            controls: &self.controls,
+        };
+        hash(&serde_json::to_vec(&view).map_err(|error| error.to_string())?)
+    }
+
     fn validate_source(&self) -> crate::Result<()> {
         let source = &self.source;
         for (value, width) in [
@@ -472,18 +486,7 @@ pub(super) fn run(value: Value, started: Instant) -> crate::Result<Value> {
     let screening = application::combined_screen(&reconstruction_screen, &application_screen)?;
     let passed = screening["passed"] == true;
     let rank = solution.a.len();
-    let hash_view = FitInputHashView {
-        schema_version: request.schema_version,
-        source: &request.source,
-        student_execution: &request.student_execution,
-        capture_sha256: &request.capture_sha256,
-        site: &request.site,
-        omission: &request.omission,
-        rows: &request.rows,
-        controls: &request.controls,
-    };
-    let request_bytes = serde_json::to_vec(&hash_view).map_err(|error| error.to_string())?;
-    let fit_input_sha256 = hash(&request_bytes)?;
+    let fit_input_sha256 = request.fit_input_sha256()?;
     let model_bound_sign_sha256 = sign_hash(&request)?;
     let resource_estimates = geometry(&request, rank);
     let mut artifact = Value::Null;

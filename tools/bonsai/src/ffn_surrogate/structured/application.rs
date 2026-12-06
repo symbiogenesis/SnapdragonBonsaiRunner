@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) fn check_replay_factors(
     artifact: &mut Value,
+    mut uncompensated: Value,
     packet: &mut Value,
 ) -> crate::Result<Value> {
     if ["source", "site", "omission"]
@@ -16,18 +17,49 @@ pub(crate) fn check_replay_factors(
     {
         return Err("Replay disagrees with the frozen artifact's source, site, profile or development screen.".into());
     }
+    if uncompensated["schemaVersion"] != 2
+        || uncompensated.get("controls").is_some()
+        || uncompensated.get("outputPath").is_some()
+        || [
+            "source",
+            "site",
+            "omission",
+            "studentExecution",
+            "captureSha256",
+        ]
+        .iter()
+        .any(|key| artifact[*key] != uncompensated[*key])
+    {
+        return Err("Frozen recovery disagrees with its original uncompensated capture.".into());
+    }
     let (_, factors) = super::frozen::admit(artifact)?;
     let mut work = 0;
     let deadline = Instant::now() + Duration::from_secs(30);
+    // The artifact names the typed, path-free fitting input. Reconstruct it
+    // independently from the pinned original capture and selected controls,
+    // not a receipt declaring that the fit and replay belong together.
+    uncompensated["controls"] = artifact["controls"].clone();
+    let original: Request = serde_json::from_value(uncompensated)
+        .map_err(|_| "Invalid uncompensated fit capture for replay.")?;
+    original.validate(deadline, &mut work)?;
+    if original.fit_input_sha256()? != artifact["fitInputSha256"] {
+        return Err("Uncompensated capture differs from the frozen fit-input identity.".into());
+    }
     let mut totals = [Totals::default(); 2];
     let mut inputs = std::collections::BTreeMap::new();
+    for row in &original.rows {
+        inputs.insert(
+            row.shared_input_sha256.clone(),
+            usize::from(row.split == Split::Development),
+        );
+    }
     let rows = packet["rows"]
         .as_array_mut()
         .ok_or("Missing compensated replay rows.")?;
-    if !(3..=64).contains(&rows.len()) {
+    if rows.len() != original.rows.len() {
         return Err("Invalid compensated replay row count.".into());
     }
-    for row in rows.iter_mut() {
+    for (row, original_row) in rows.iter_mut().zip(&original.rows) {
         let mut vector = |key: &str| -> crate::Result<Vec<f32>> {
             let v: Vec<f32> =
                 serde_json::from_value(row.get_mut(key).ok_or("Missing replay vector.")?.take())
@@ -42,6 +74,16 @@ pub(crate) fn check_replay_factors(
         let actual = vector("compensatedBranch")?;
         let teacher = vector("teacherTarget")?;
         let original = vector("originalPrefixTeacherTarget")?;
+        // The original-prefix teacher is the untouched graph on the same
+        // complete token prefix in both captures. Unlike the student-input
+        // target, it must not drift between these fixed scalar invocations.
+        if original
+            .iter()
+            .zip(&original_row.original_prefix_teacher_target)
+            .any(|(left, right)| left.to_bits() != right.to_bits())
+        {
+            return Err("Original-prefix teacher differs between capture and replay.".into());
+        }
         let digest = super::vector_hash(&input)?;
         if row["sharedInputSha256"] != digest {
             return Err("Replay input differs from its F32 payload digest.".into());
@@ -75,6 +117,8 @@ pub(crate) fn check_replay_factors(
     }
     Ok(json!({
         "bitwiseVerifiedCompensatedRows":rows.len(),
+        "bitwiseVerifiedOriginalPrefixRows":rows.len(),
+        "verifiedFitInputSha256":artifact["fitInputSha256"],
         "developmentScreen":super::screen(&totals),
         "diagnostics":super::summarize(&totals)?,
     }))

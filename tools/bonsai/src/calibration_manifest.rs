@@ -407,6 +407,10 @@ impl Plan {
 /// Rejects invalid schema, source identity, split overlap, coverage or capture bounds.
 pub fn run(request: Value) -> crate::Result<Value> {
     #[cfg(feature = "linalg")]
+    if request["operation"] == "plan-fit" {
+        return handoff::plan_fit(request);
+    }
+    #[cfg(feature = "linalg")]
     if request["operation"] == "check-probe" {
         return handoff::check_probe(request);
     }

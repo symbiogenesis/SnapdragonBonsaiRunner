@@ -65,6 +65,10 @@ param(
 
     [string]$PlanSitesPath,
     [string]$CalibrationPlanRequestPath,
+    [ValidatePattern('^[0-9a-f]{64}$')]
+    [string]$CalibrationManifestSha256,
+    [ValidatePattern('^[0-9a-f]{64}$')]
+    [string]$FitPlanSha256,
     [string]$SurrogateRequestPath,
     [ValidatePattern('^[0-9a-f]{64}$')]
     [string]$SurrogateCaptureSha256,
@@ -142,6 +146,13 @@ if ($SurrogateCaptureSha256 -and -not $SurrogateRequestPath) {
 }
 if ($CompactedPlanOutputPath -and (-not $FfnProbePath -or (-not $PrintRequestOnly -and (-not $SurrogateOutputPath -or -not $CompensatedReplayOutputPath)))) {
     throw 'Compacted plan export needs a probe, a frozen surrogate output and a compensated replay output.'
+}
+if (-not $PrintRequestOnly -and $PlanSchemaVersion -eq 2 -and
+    ($FitPrompts.Count -eq 0 -or $DevelopmentPrompts.Count -eq 0 -or $HeldoutPrompts.Count -eq 0)) {
+    throw '-FitPrompts, -DevelopmentPrompts, and -HeldoutPrompts are required for live ffn-plan schemaVersion 2.'
+}
+if (-not $PrintRequestOnly -and (-not $CalibrationManifestSha256 -or -not $FitPlanSha256)) {
+    throw 'Live W8 fitting and capture require independently reviewed -CalibrationManifestSha256 and -FitPlanSha256.'
 }
 $tracker = New-BudgetTracker -BudgetSeconds $BudgetSeconds
 $powerBefore = Get-HostPowerSnapshot
@@ -424,7 +435,26 @@ $calibrationReceipt = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -Re
 # 2b. Optional ffn_patch_probe ffn-group-omission capture hook
 $ffnProbeCaptureReceipt = $null
 $manifestPath = if ($CalibrationPlanRequestPath) { [IO.Path]::GetFullPath($CalibrationPlanRequestPath) } else { 'C:\External\Inputs\calibration-plan.json' }
-$manifestDigest = if ($PrintRequestOnly) { Get-TemplateSha256 -Seed 'calibration-plan' } else { $calibrationReceipt.manifestSha256 }
+$manifestDigest = if ($CalibrationManifestSha256) { $CalibrationManifestSha256 } elseif ($PrintRequestOnly) { Get-TemplateSha256 -Seed 'calibration-plan' }
+if (-not $PrintRequestOnly -and $calibrationReceipt.manifestSha256 -cne $manifestDigest) {
+    throw 'Calibration manifest differs from the independently reviewed plan.'
+}
+$fitControls = [ordered]@{ rank = $RecoveryRank; ridge = $Ridge; timeBudgetMilliseconds = $TimeBudgetMilliseconds }
+$fitPlanReq = [ordered]@{
+    schemaVersion = 1
+    operation = 'plan-fit'
+    manifestPath = $manifestPath
+    manifestSha256 = $manifestDigest
+    selectedSites = @($selectedSites)
+    planRepresentation = $planRep
+    controls = $fitControls
+}
+$fitPlanReceipt = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -Request $fitPlanReq `
+    -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+$fitPlanDigest = if ($FitPlanSha256) { $FitPlanSha256 } elseif ($PrintRequestOnly) { Get-TemplateSha256 -Seed 'fit-plan' }
+if (-not $PrintRequestOnly -and $fitPlanReceipt.fitPlanSha256 -cne $fitPlanDigest) {
+    throw 'Selected W8 geometry or fitting controls differ from the independently reviewed fit plan.'
+}
 $resolvedProbeExe = $null
 $probeSequences = $null
 
@@ -504,6 +534,8 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
             probe = $probeReq
             selectedSites = @($selectedSites)
             rank = $RecoveryRank
+            controls = $fitControls
+            fitPlanSha256 = $fitPlanDigest
             planRepresentation = $planReceipt.weightRepresentation
         })
         $probeReqJson = $probeReq | ConvertTo-Json -Depth 32 -Compress
@@ -557,7 +589,8 @@ $fitReq = [ordered]@{
     outputPath = $resolvedSurrogateOut
     selectedSites = @($selectedSites)
     planRepresentation = $planRep
-    controls = [ordered]@{ rank = $RecoveryRank; ridge = $Ridge; timeBudgetMilliseconds = $TimeBudgetMilliseconds }
+    controls = $fitControls
+    fitPlanSha256 = $fitPlanDigest
     captureFileSha256 = if ($SurrogateCaptureSha256) {
         $SurrogateCaptureSha256
     } elseif ($PrintRequestOnly) {
@@ -639,6 +672,11 @@ if ($wantsCompensatedReplay -and ($PrintRequestOnly -or $gateVerification.allGat
             manifestSha256 = $manifestDigest
             capturePath = $resolvedReplayOut
             captureFileSha256 = $ffnCompensatedReplayReceipt.captureArtifact.sha256
+            uncompensatedCapturePath = $fitCapturePath
+            uncompensatedCaptureFileSha256 = $fitReq.captureFileSha256
+            selectedSites = @($selectedSites)
+            planRepresentation = $planRep
+            fitPlanSha256 = $fitPlanDigest
             recoveryArtifactSha256 = $surrogateReceipt.artifactSha256
             recoveryArtifactPath = $resolvedSurrogateOut
             compactedPlanOutputPath = if ($CompactedPlanOutputPath) { [IO.Path]::GetFullPath($CompactedPlanOutputPath) }
@@ -670,6 +708,7 @@ $summary = [ordered]@{
     envelopeCheck        = $envelopeCheck
     ffnPlan              = $planReceipt
     calibrationManifest  = $calibrationReceipt
+    fitPlan              = $fitPlanReceipt
     ffnProbeCapture      = $ffnProbeCaptureReceipt
     ffnSurrogate         = $surrogateReceipt
     gateVerification     = $gateVerification
