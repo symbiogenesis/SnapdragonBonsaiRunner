@@ -31,7 +31,6 @@ use super::{Operation, Request, validate_output_path};
 
 #[cfg(windows)]
 mod discovery;
-#[cfg(any(windows, test))]
 mod server_arguments;
 #[cfg(windows)]
 mod windows;
@@ -2696,6 +2695,23 @@ pub(super) fn discover(request: Value) -> crate::Result<Value> {
         let _ = request;
         Err("ZwZ2 discovery requires native Windows process and power supervision.".into())
     }
+}
+
+fn discovery_config(projector: PathBuf) -> DrG2CaptureConfig {
+    DrG2CaptureConfig {
+        base_model: Some(BaseModelProfile::Bonsai25Pq2),
+        placement: Some("cpu".into()),
+        mmproj_path: Some(projector),
+        ..Default::default()
+    }
+}
+
+/// Reconstruct the fixed plain-PQ2 launch policy for offline receipt replay.
+pub(super) fn discovery_launch_settings() -> crate::Result<Value> {
+    let config = discovery_config(PathBuf::from("projector"));
+    let args =
+        server_arguments::build_server_arguments(&config, 0, Path::new("key"), false, 0, "")?;
+    Ok(server_arguments::capture_settings(&args))
 }
 
 #[cfg(not(windows))]

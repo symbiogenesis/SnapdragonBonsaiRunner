@@ -14,8 +14,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::super::{
-    BaseModelProfile, CLEANUP_RESERVE_SECONDS, CaptureEndpoint, DrG2CaptureConfig,
-    MAX_TIME_BUDGET_SECONDS, MIN_TIME_BUDGET_SECONDS, discovery::collect, wait_endpoint_ready,
+    CLEANUP_RESERVE_SECONDS, CaptureEndpoint, DrG2CaptureConfig, MAX_TIME_BUDGET_SECONDS,
+    MIN_TIME_BUDGET_SECONDS, discovery::collect, discovery_config, wait_endpoint_ready,
 };
 use super::{
     CaptureScratchRoot, SERVER_JOB_MEMORY_LIMIT_BYTES, admit_vision_capture_memory,
@@ -73,14 +73,11 @@ pub(in crate::lora_diff_audit::dr_g2_capture) fn discover(value: Value) -> crate
         model_path: request.model_path,
         server_path: request.server_path,
         server_sha256: Some(digest),
-        mmproj_path: Some(request.mmproj_path),
-        base_model: Some(BaseModelProfile::Bonsai25Pq2),
-        placement: Some("cpu".into()),
         owner_started_tick: request.owner_started_tick,
         owner_started_utc: request.owner_started_utc,
         owner_clock_frequency: request.owner_clock_frequency,
         work_deadline_tick: request.work_deadline_tick,
-        ..Default::default()
+        ..discovery_config(request.mmproj_path)
     };
     let reserve = CLEANUP_RESERVE_SECONDS.min(budget / 3);
     let mut receipt = json!({

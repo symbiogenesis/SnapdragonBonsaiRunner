@@ -15,6 +15,7 @@ mod agent_reviews;
 pub(super) use agent_reviews::replay_controls;
 pub(super) mod capture_admission;
 pub(super) mod zwz2_compare;
+pub(super) mod zwz2_discovery;
 
 const SWIFT_ASSESSMENT_LOCK: &str = include_str!("../../../../config/swift-assessment.lock.json");
 const SWIFT_LORA_LOCK: &str = include_str!("../../../../config/swift-lora.lock.json");

@@ -46,7 +46,7 @@ struct Arm {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct OwnerClock {
+pub(super) struct OwnerClock {
     started_tick: u64,
     started_utc: String,
     clock_frequency: u64,
@@ -56,7 +56,16 @@ struct OwnerClock {
 }
 
 impl OwnerClock {
-    fn verify(&self, budget_seconds: u64) -> crate::Result<()> {
+    pub(super) fn contains_elapsed(&self, elapsed: std::time::Duration) -> bool {
+        let span = self
+            .effective_deadline_tick
+            .saturating_sub(self.started_tick);
+        self.clock_frequency != 0
+            && elapsed.as_nanos()
+                < (u128::from(span) * 1_000_000_000).div_ceil(u128::from(self.clock_frequency))
+    }
+
+    pub(super) fn verify(&self, budget_seconds: u64) -> crate::Result<()> {
         crate::native_acceptance_budget::utc_ticks(&self.started_utc)?;
         let deadline = budget_seconds
             .checked_mul(self.clock_frequency)
