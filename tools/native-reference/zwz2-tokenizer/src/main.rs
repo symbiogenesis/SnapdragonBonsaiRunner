@@ -2,12 +2,19 @@
 #![forbid(unsafe_code)]
 
 use std::{
+    ffi::OsString,
     fs::File,
     io::{self, Read, Write},
     path::Path,
 };
 
-use bonsai_prism_runtime::{Result, chat::ChatTemplate, vision::plan_image_grid};
+use bonsai_prism_runtime::{
+    Result,
+    chat::ChatTemplate,
+    model::swift::Representation,
+    swift_chat::{ContentPart, ImageChunkPlan, MultimodalContent, MultimodalMessage, SwiftChatSession},
+    vision::plan_image_grid,
+};
 use serde_json::{Value, json};
 use tokenizers::Tokenizer;
 
@@ -46,7 +53,13 @@ struct Case {
     image_tokens: usize,
 }
 
-fn cases(template: &ChatTemplate) -> Result<Vec<Case>> {
+struct Turn {
+    name: &'static str,
+    prompt: String,
+    grid: Option<ImageChunkPlan>,
+}
+
+fn turns() -> Result<[Turn; 3]> {
     let manifest: Value = serde_json::from_str(CASES)?;
     let prompt = manifest["cases"]
         .as_array()
@@ -61,24 +74,35 @@ fn cases(template: &ChatTemplate) -> Result<Vec<Case>> {
     // These dimensions come from the pinned 1280x640 normalized PNG. The
     // locked Qwen3-VL projector uses 32-pixel merged patches, capped at 1024.
     let (w, h) = plan_image_grid(1280, 640, 4, 1024)?;
+    Ok([
+        Turn {
+            name: "composed-and-decomposed",
+            prompt: "Compare café with cafe\u{301}.".into(),
+            grid: None,
+        },
+        Turn {
+            name: "combining-marks",
+            prompt: "Read q\u{301}\u{323}, क्षि, हिन्दी, ภาษาไทย and شُكْرًا.".into(),
+            grid: None,
+        },
+        Turn {
+            name: "queue-cards",
+            prompt: prompt.into(),
+            grid: Some(ImageChunkPlan { grid_width: w / 32, grid_height: h / 32 }),
+        },
+    ])
+}
+
+fn cases(template: &ChatTemplate) -> Result<Vec<Case>> {
     let mut cases = Vec::new();
-    for (name, content, image_tokens) in [
-        (
-            "composed-and-decomposed",
-            json!("Compare café with cafe\u{301}."),
-            0,
-        ),
-        (
-            "combining-marks",
-            json!("Read q\u{301}\u{323}, क्षि, हिन्दी, ภาษาไทย and شُكْرًا."),
-            0,
-        ),
-        (
-            "queue-cards",
-            json!([{"type":"text","text": prompt},{"type":"image"}]),
-            (w / 32) * (h / 32),
-        ),
-    ] {
+    for Turn { name, prompt, grid } in turns()? {
+        let (content, image_tokens) = match grid {
+            Some(grid) => (
+                json!([{"type":"text","text":prompt},{"type":"image"}]),
+                grid.patch_count()?,
+            ),
+            None => (json!(prompt), 0),
+        };
         let rendered = template.render_json(
             json!([{"role":"user","content":content}]),
             true,
@@ -157,11 +181,39 @@ fn ids_digest(ids: &[u32]) -> Result<String> {
     digest(&bytes)
 }
 
-fn compare(result: &mut Value) -> Result<()> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let [template, donor, comparison] = args.as_slice() else {
+fn native_pq2(path: &Path, result: &mut Value) -> Result<()> {
+    let pq2 = Representation::Bonsai25Pq2;
+    let session = SwiftChatSession::load(path, 128 * 1024 * 1024)?;
+    result["modelSha256"] = json!(pq2.model_sha256());
+    result["modelBytes"] = json!(pq2.model_bytes());
+    let mut rows = Vec::new();
+    for Turn { name, prompt, grid } in turns()? {
+        let parts;
+        let content = match grid {
+            Some(grid) => {
+                parts = [ContentPart::Text(&prompt), ContentPart::Image(grid)];
+                MultimodalContent::Parts(&parts)
+            }
+            None => MultimodalContent::Text(&prompt),
+        };
+        let message = MultimodalMessage { role: "user", content, reasoning_content: None };
+        let prepared = session.prepare_multimodal_with_thinking(&[message], 128, false)?;
+        let tokens = prepared.tokenization.token_ids;
+        rows.push(json!({
+            "case": name, "renderedSha256": digest(prepared.rendered.as_bytes())?,
+            "imageSha256": grid.map(|_| IMAGE_SHA),
+            "imageTokenCount": prepared.image_spans.iter().map(|s| s.token_count).sum::<usize>(),
+            "pq2TokenCount": tokens.len(), "pq2IdsSha256": ids_digest(&tokens)?,
+        }));
+    }
+    result["cases"] = json!(rows);
+    Ok(())
+}
+
+fn compare(args: &[OsString], result: &mut Value) -> Result<()> {
+    let [template, donor, comparison] = args else {
         return Err(
-            "Usage: zwz2-tokenizer SWIFT_TEMPLATE_JINJA ZWZ2_TOKENIZER_JSON QWEN_TOKENIZER_JSON"
+            "Usage: zwz2-tokenizer SWIFT_TEMPLATE_JINJA ZWZ2_TOKENIZER_JSON QWEN_TOKENIZER_JSON or zwz2-tokenizer --pq2 PQ2_GGUF"
                 .into(),
         );
     };
@@ -199,9 +251,19 @@ fn compare(result: &mut Value) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let mut result = json!({"schemaVersion":1,"operation":"zwz2-tokenizer-reference",
-        "templateSha256":TEMPLATE_SHA,"powerBefore":power(),"allCaseIdsMatch":null});
-    let outcome = compare(&mut result);
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut result = json!({"schemaVersion":1,"templateSha256":TEMPLATE_SHA,"powerBefore":power()});
+    let outcome = match args.as_slice() {
+        [mode, path] if mode == "--pq2" => {
+            result["operation"] = json!("zwz2-pq2-tokenizer");
+            native_pq2(Path::new(path), &mut result)
+        }
+        _ => {
+            result["operation"] = json!("zwz2-tokenizer-reference");
+            result["allCaseIdsMatch"] = Value::Null;
+            compare(&args, &mut result)
+        }
+    };
     result["powerAfter"] = power();
     if let Err(error) = &outcome {
         result["error"] = json!(error.to_string());
