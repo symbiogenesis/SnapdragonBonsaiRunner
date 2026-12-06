@@ -281,6 +281,17 @@ GGUF digests in its receipt. Check the selected site's reported types and dimens
 The shipping ASR service verifies the pinned Q8_0 model. An end-to-end comparison
 needs independently admitted smaller weights, paired held-out transcripts and
 actual latency and peak process memory for each configuration.
+For the current resource screen, independently pin the exact ordered workload
+JSON and all normalized 16 kHz mono F32 little-endian PCM files it names.
+Supply its pin as `resourceAssessment.workload`, alongside the plan and capture
+pins; the plan's `workloadSha256` must match those exact JSON bytes. The schema-1
+workload binds `referenceSha256`, `settingsSha256` and ordered `clips` entries
+`{"pcm":{"path":"…","sha256":"…"},"sampleCount":…}`. Each clip must contain
+1–480,000 finite samples, with one unique PCM digest per reference transcript.
+Each resource observation supplies the exact ordered `pcmSha256s`. Missing
+workload bytes or order evidence leaves performance eligibility pending;
+mismatched order or modified bytes reject. This replay checks input identity,
+not that the recorded native process actually consumed those bytes.
 
 For either experiment, omit `-PrintRequestOnly` during the declared workload.
 `relativeReconstructionError` measures the residual against the selected weight

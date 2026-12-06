@@ -274,9 +274,7 @@ pub(super) fn compare(request: &EditComparison) -> Result<Value> {
                 original_errors,
                 smaller_errors,
                 edited_errors,
-                references
-                    .values()
-                    .any(|text| text.split_whitespace().next().is_some()),
+                &references,
             )
         })
         .transpose()?;
@@ -310,10 +308,19 @@ mod tests {
     #[test]
     fn asr_edit_compare_binds_three_producer_profiles_to_one_reference() -> Result<()> {
         let dir = ScratchDir::new("asr-edit-comparison")?;
+        let make_pcm = |name: &str, sample: f32| -> Result<Value> {
+            let path = dir.join(name);
+            let bytes = sample.to_le_bytes();
+            fs::write(&path, bytes).map_err(|error| error.to_string())?;
+            Ok(json!({"path":path,"sha256":identity::sha256(&bytes)}))
+        };
+        let pcm_one = make_pcm("one.pcm", 0.0)?;
+        let pcm_two = make_pcm("two.pcm", 0.5)?;
+        let cmp_clip = |pcm: &Value, text: &str| json!({"pcmSha256":pcm["sha256"],"text":text});
         let reference = pinned(
             &dir.join("ref.json"),
             "reference",
-            &[clip(1, "one"), clip(2, "two")],
+            &[cmp_clip(&pcm_one, "one"), cmp_clip(&pcm_two, "two")],
         )?;
         let digest = |byte| const_hex::encode([byte; 32]);
         let lock: Value =
@@ -325,7 +332,7 @@ mod tests {
             let corpus = json!({"schemaVersion":2, "role":"recognition", "profile":{
                 "executableSha256":digest(40), "settingsSha256":digest(41), "modelSha256":model,
                 "adapterSha256":active.then(|| digest(44)), "adapterScale":active.then_some(0.75)
-            }, "clips":[clip(2,words[1]),clip(1,words[0])]});
+            }, "clips":[cmp_clip(&pcm_two,words[1]),cmp_clip(&pcm_one,words[0])]});
             let bytes = serde_json::to_vec(&corpus).map_err(|error| error.to_string())?;
             fs::write(&path, &bytes).map_err(|error| error.to_string())?;
             Ok(json!({"path":path, "sha256":identity::sha256(&bytes)}))
@@ -340,8 +347,9 @@ mod tests {
         let report = super::super::run(request.clone())?;
         assert_eq!(report["editedMinusOriginalWordErrors"], 1);
         assert_eq!(report["editedMinusSmallerWordErrors"], 0);
-        assert_eq!(report["arms"]["edited"]["clips"][0]["wordErrors"], 1);
-        assert_eq!(report["arms"]["edited"]["clips"][1]["wordErrors"], 0);
+        let edited_clips = report["arms"]["edited"]["clips"].as_array().ok_or("edited clips")?;
+        assert!(edited_clips.iter().any(|clip| clip["pcmSha256"] == pcm_one["sha256"] && clip["wordErrors"] == 1));
+        assert!(edited_clips.iter().any(|clip| clip["pcmSha256"] == pcm_two["sha256"] && clip["wordErrors"] == 0));
         request["adapterScale"] = json!(1);
         assert!(super::super::run(request.clone()).is_err());
         request["adapterScale"] = json!(0.75);
@@ -364,13 +372,19 @@ mod tests {
                 "tunedGgufSha256":reference_model,"tunedGgufBytes":lock["bytes"],"artifactSha256":digest(44),"artifactBytes":100
             }),
         )?;
+        let workload = pin_json(
+            "workload.json",
+            &json!({"schemaVersion":1,"referenceSha256":reference["sha256"],
+                "settingsSha256":digest(41),
+                "clips":[{"pcm":pcm_one,"sampleCount":1},{"pcm":pcm_two,"sampleCount":1}]}),
+        )?;
         let plan = pin_json(
             "resource-plan.json",
             &json!({
                 "schemaVersion":1,"referenceSha256":reference["sha256"],"executableSha256":digest(40),
                 "settingsSha256":digest(41),"referenceModelSha256":reference_model,
                 "smallerModelSha256":digest(43),"adapterSha256":digest(44),"adapterScale":0.75,
-                "derivation":derivation,"workloadSha256":digest(45),"order":["smaller","original","edited"],
+                "derivation":derivation,"workloadSha256":workload["sha256"],"order":["smaller","original","edited"],
                 "budgetMs":1000,"budgetReason":"Fixed synthetic corpus.","minLatencySavingsBasisPoints":1000,
                 "minPrivateSavingsBytes":10
             }),
@@ -379,28 +393,45 @@ mod tests {
         let observation = |name: &str, ms: u32, private: u64| {
             json!({"arm":name,"recognitionSha256":request[name]["sha256"],
                 "totalMs":ms,"peakPrivateBytes":private,"complete":true,
+                "pcmSha256s":[pcm_one["sha256"],pcm_two["sha256"]],
                 "cleanupComplete":true,"before":power,"after":power})
         };
         let mut capture = json!({"schemaVersion":1,"planSha256":plan["sha256"],
-            "workloadSha256":digest(45),"aggregateMs":400,"aggregateCleanupComplete":true,
+            "workloadSha256":workload["sha256"],"aggregateMs":400,"aggregateCleanupComplete":true,
             "observedPowerChange":false,"before":power,"after":power,
             "observations":[observation("smaller",75,75),observation("original",100,100),observation("edited",80,80)]});
         let evaluate = |capture: &Value| -> Result<Value> {
             let mut request = request.clone();
             request["resourceAssessment"] =
-                json!({"plan":plan, "capture":pin_json("resources.json",capture)?});
+                json!({"plan":plan, "capture":pin_json("resources.json",capture)?,"workload":workload});
             super::super::run(request)
         };
         let screen = evaluate(&capture)?["resourceScreen"].clone();
         assert_eq!(screen["screenPassed"], true);
+        assert_eq!(screen["workloadBytesVerified"], true);
+        assert_eq!(screen["captureOrderVerified"], true);
         assert_eq!(screen["editImprovedSmaller"], true);
         assert_eq!(screen["independentProvenanceVerified"], false);
+        let mut legacy = request.clone();
+        legacy["resourceAssessment"] = json!({"plan":plan,"capture":pin_json("legacy-resources.json",&capture)?});
+        let pending = super::super::run(legacy)?["resourceScreen"].clone();
+        assert_eq!(pending["screenPassed"], false);
+        assert_eq!(pending["workloadBytesVerified"], false);
+        let mut missing = capture.clone();
+        missing["observations"][1].as_object_mut().ok_or("observation")?.remove("pcmSha256s");
+        assert_eq!(evaluate(&missing)?["resourceScreen"]["captureOrderVerified"], false);
+        let mut wrong_order = capture.clone();
+        wrong_order["observations"][1]["pcmSha256s"] = json!([pcm_two["sha256"],pcm_one["sha256"]]);
+        assert!(evaluate(&wrong_order).is_err());
         capture["observations"][2]["after"]["acStatus"] = json!("unknown");
         let screen = evaluate(&capture)?["resourceScreen"].clone();
         assert_eq!(screen["screenPassed"], false);
         assert!(screen["latencyThresholdMet"].is_null());
         capture["observations"][2]["after"] = power.clone();
         capture["observations"][2]["recognitionSha256"] = smaller["sha256"].clone();
+        assert!(evaluate(&capture).is_err());
+        capture["observations"][2]["recognitionSha256"] = request["edited"]["sha256"].clone();
+        fs::write(dir.join("one.pcm"), 0.25_f32.to_le_bytes()).map_err(|error| error.to_string())?;
         assert!(evaluate(&capture).is_err());
         Ok(())
     }

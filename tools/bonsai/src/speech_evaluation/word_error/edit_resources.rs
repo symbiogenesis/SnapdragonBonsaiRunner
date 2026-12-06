@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{EditComparison, FilePin};
 use crate::{Result, bounded_input, identity};
@@ -12,6 +13,10 @@ use crate::{Result, bounded_input, identity};
 pub(super) struct Request {
     plan: FilePin,
     capture: FilePin,
+    // Historical screens can be replayed without reinterpreting their opaque
+    // workload digest, but cannot pass the current exact-input gate.
+    #[serde(default)]
+    workload: Option<FilePin>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -42,6 +47,65 @@ struct Plan {
     min_private_savings_bytes: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Workload {
+    schema_version: u32,
+    reference_sha256: String,
+    settings_sha256: String,
+    clips: Vec<WorkloadClip>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkloadClip {
+    pcm: FilePin,
+    sample_count: u32,
+}
+
+const MAX_CLIP_SAMPLES: u32 = 30 * 16_000;
+
+fn admit_workload(
+    pin: &FilePin,
+    plan: &Plan,
+    references: &BTreeMap<String, String>,
+) -> Result<Vec<String>> {
+    if pin.sha256 != plan.workload_sha256 {
+        return Err("ASR PCM workload pin differs from the frozen plan.".into());
+    }
+    let workload: Workload = bounded_input::read_json_bytes(&pin.read(64 * 1024)?)?;
+    if workload.schema_version != 1
+        || workload.reference_sha256 != plan.reference_sha256
+        || workload.settings_sha256 != plan.settings_sha256
+        || workload.clips.len() != references.len()
+    {
+        return Err("ASR PCM workload differs from the independent reference or settings.".into());
+    }
+    let mut seen = BTreeSet::new();
+    let mut order = Vec::with_capacity(workload.clips.len());
+    for clip in workload.clips {
+        if !(1..=MAX_CLIP_SAMPLES).contains(&clip.sample_count)
+            || !references.contains_key(&clip.pcm.sha256)
+            || !seen.insert(clip.pcm.sha256.clone())
+        {
+            return Err("ASR PCM workload contains a missing, duplicate or invalid clip.".into());
+        }
+        let bytes = clip.pcm.read(u64::from(clip.sample_count) * 4)?;
+        let extent = usize::try_from(clip.sample_count)
+            .map_err(|error| error.to_string())?
+            * 4;
+        if bytes.len() != extent
+            || bytes.chunks_exact(4).any(|sample| {
+                !f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]).is_finite()
+            })
+        {
+            return Err("ASR PCM workload must contain exactly the declared finite F32 samples.".into());
+        }
+        order.push(clip.pcm.sha256);
+    }
+    Ok(order)
+}
+
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Ac {
@@ -69,6 +133,8 @@ struct Observation {
     peak_private_bytes: u64,
     complete: bool,
     cleanup_complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pcm_sha256s: Option<Vec<String>>,
     before: Power,
     after: Power,
 }
@@ -204,12 +270,29 @@ pub(super) fn assess(
     original_errors: u32,
     smaller_errors: u32,
     edited_errors: u32,
-    has_reference_words: bool,
+    references: &BTreeMap<String, String>,
 ) -> Result<Value> {
     let plan: Plan = bounded_input::read_json_bytes(&request.plan.read(64 * 1024)?)?;
     admit_plan(&plan, comparison)?;
     let capture: Capture = bounded_input::read_json_bytes(&request.capture.read(64 * 1024)?)?;
     admit_capture(&capture, &plan, &request.plan.sha256, comparison)?;
+    let order = request
+        .workload
+        .as_ref()
+        .map(|pin| admit_workload(pin, &plan, references))
+        .transpose()?;
+    let mut capture_order_verified = order.is_some();
+    if let Some(order) = &order {
+        for record in &capture.observations {
+            match &record.pcm_sha256s {
+                Some(observed) if observed != order => {
+                    return Err("ASR resource arm input order differs from the frozen PCM workload.".into());
+                }
+                None => capture_order_verified = false,
+                Some(_) => {}
+            }
+        }
+    }
     let find = |arm| {
         capture
             .observations
@@ -226,6 +309,9 @@ pub(super) fn assess(
             .observations
             .iter()
             .all(|record| record.complete && record.cleanup_complete);
+    let has_reference_words = references
+        .values()
+        .any(|text| text.split_whitespace().next().is_some());
     let accuracy_preserved = has_reference_words && edited_errors <= original_errors;
     let edit_improved_smaller = has_reference_words && edited_errors < smaller_errors;
     let latency_pass = u64::from(edited.total_ms) * 10_000
@@ -234,12 +320,14 @@ pub(super) fn assess(
         .peak_private_bytes
         .checked_sub(edited.peak_private_bytes)
         .is_some_and(|savings| savings >= plan.min_private_savings_bytes);
-    let performance_eligible = matched_power && within_budget && complete;
+    let performance_eligible = matched_power && within_budget && complete && capture_order_verified;
     Ok(json!({
         "planSha256":request.plan.sha256,
         "captureSha256":request.capture.sha256,
         "derivationSha256":plan.derivation.sha256,
         "workloadSha256":plan.workload_sha256,
+        "workloadBytesVerified":order.is_some(),
+        "captureOrderVerified":capture_order_verified,
         "observations":capture.observations,
         "aggregateMs":capture.aggregate_ms,
         "budgetMs":plan.budget_ms,
