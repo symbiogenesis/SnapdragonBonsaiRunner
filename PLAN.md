@@ -942,10 +942,8 @@ judgments and apply the owning thresholds to frozen complete evidence.
   Pre-screen objective failures where the contract permits and retain all
   incomplete and losing outcomes in the original denominators.
   Include opt-in equal-resource comparisons of [DeepConf](docs/research-register.md#decoding-samplers-and-test-time-scaling)
-  (online sliding-window logprob confidence stopping and RSA Multi-Draft Synthesis now wired across
-  `prism-inference`, `prism-inference-server` opt-in SSE `logprobs`, and `bonsai-chat` `client/sse.rs`
-  + `client/effort.rs` alongside offline primitives in `tools/bonsai/src/calibration_metrics.rs`;
-  live 27B model quality and resource comparisons on X1/X2 remain open) and
+  (online sliding-window logprob confidence stopping through Prism's opt-in SSE
+  `logprobs` and native chat effort controls) and
   [Recursive Self-Aggregation (RSA)](docs/research-register.md#decoding-samplers-and-test-time-scaling)
   (iterative multi-draft synthesis for open-ended prose/planning) alongside current 3-stage
   [Extra effort](docs/inference-defaults.md#experimental-extra-effort-mode).
@@ -1009,11 +1007,11 @@ judgments and apply the owning thresholds to frozen complete evidence.
   Stop, and deletion and opt-out while a background reply is pending.
 
 - [ ] After creative-chat acceptance, qualify the native persistent-instructions and
-  deterministic keyword-triggered context-card system (`bonsai-chat` `context_cards.rs`
-  and Settings -> Memory now implement pinned-first prefix-stable ordering, Unicode
-  boundary triggers, inclusion/exclusion diagnostics, control-token exclusion, strict
-  token budget, Context Ring accounting, and DPAPI persistence; live broker/model
-  scene-continuity review remains open) using [Spindle and SillyTavern design references](docs/research-register.md#native-application-and-writing-references).
+  deterministic keyword-triggered context-card system using
+  [Spindle and SillyTavern design references](docs/research-register.md#native-application-and-writing-references).
+  Verify pinned-first prefix-stable ordering, Unicode boundary triggers,
+  inclusion/exclusion diagnostics, control-token exclusion, strict token
+  budget, Context Ring accounting and DPAPI persistence.
   Use explicit approved facts, deterministic activation/priority, inclusion and
   exclusion reasons, and a bounded token budget with authoritative broker
   counting. Verify the compiled budget regression for blank-line separators
@@ -1096,39 +1094,36 @@ promotion decisions bound to the active base and selected candidate.
   running device calibration captures. Qualify live calibration and probe receipts
   on X1/X2 with actual weights under the selected bounded workloads.
   Verify the Prism collector handoff with the exact locked Bonsai 2.5 label,
-  digest and representation-specific packed geometry. (`ffn_plan`,
-  `ffn_surrogate`, and `weight_patch` now align with `ffn_probe` representation
-  aliases and telemetry fields. Schema-2 calibration binds PQ2/PTQ1 and the
-  selected adapter. Verify manifest-bound fitting, replay of every compensated
+  digest and representation-specific packed geometry. Verify matching
+  representation aliases and telemetry through `ffn_plan`, `ffn_surrogate`,
+  `weight_patch` and `ffn_probe`, with schema-2 PQ2/PTQ1 and adapter binding.
+  Verify manifest-bound fitting, replay of every compensated
   F32 output and the resulting one-site serving plan in the owning lanes.
-  Handoff now requires independently pinned capture bytes, selected site/rank
-  and controls, reconstructs the student prefix policy, and rechecks
-  development error on the actual F32 replay before plan export. Canonical
-  selection admission validates the complete physical layer inventory and
-  binds selected geometry through probe and fit. The independent fit-plan
+  Qualify handoff with independently pinned capture bytes, selected site/rank
+  and controls, reconstructed student prefix policy and actual F32 replay error
+  before plan export. Validate the complete physical layer inventory and
+  bind selected geometry through probe and fit. Require the independent fit-plan
   pin, original uncompensated capture, bitwise original-prefix teacher replay,
-  and cross-capture split isolation now bind the export. Native
-  `supervise-probe` owns the original deadline, fixed arm and memory bounds,
-  held inputs, per-arm power and Job teardown. Qualify these source additions
-  before live capture.)
+  and cross-capture split isolation. Qualify native
+  `supervise-probe` deadline, fixed arm and memory bounds, held inputs, per-arm
+  power and Job teardown before live capture.
 - [ ] **W8.2 — Qualify removed work and allocations for a viable FFN candidate.**
   Qualify opt-in group compaction and the source-level selective packed-payload
-  loading (`Model::load_verified_compacted_ffn`, `Qwen35::from_compacted_ffn`,
-  and `MultiRankAdapter::load_verified_for_compacted_ffn` in `prism-inference` `main`
-  with distinct `:w8-selective-compacted-ffn-v1:` identity, now wired across
-  `swift_model_check`, `SwiftSession`, `prism-inference-server`, and `v0.1.50`-gated
-  Runner `bonsai-broker`/`bonsai-chat` via `--compacted-ffn-plan` and `--ffn-compensation`,
-  plus `bonsai-tools adapter-stack plan` net RAM budgeting). Verify
+  loading with distinct `:w8-selective-compacted-ffn-v1:` identity across
+  `swift_model_check`, `SwiftSession`, `prism-inference-server` and
+  Runner `bonsai-broker`/`bonsai-chat` via `--compacted-ffn-plan` and
+  `--ffn-compensation`, including `bonsai-tools adapter-stack plan` net RAM
+  budgeting. Verify
   graph identity,
   surviving adapter semantics, complete state/reset/rollback isolation and original
   Hadamard sign slices and down-column strides. Compare original, omitted-without-recovery
   and frozen-recovery profiles. Size the exact mixed omission/rank policy with native
   `ffn-plan` accounting against net factor/payload cost; its 512 MiB envelope is
-  geometry only. Canonical planning now admits omission-only and mixed
-  rank-zero/nonzero sites and separates selection from full sensitivity
-  evidence identity. Two groups at all 64 sites cannot meet W8.4's RAM target even
+  geometry only. Qualify canonical planning for omission-only and mixed
+  rank-zero/nonzero sites with separate selection and full sensitivity
+  evidence identities. Two groups at all 64 sites cannot meet W8.4's RAM target even
   before adding compensation. Qualify selected sites independently and their
-  changed-prefix composition. Replay and stack planning now share frozen
+  changed-prefix composition. Verify replay and stack planning share frozen
   factor, sign, profile and rank admission; unmaterialized rank-positive plans
   report geometry only and do not recommend serving flags. Measure actual
   process memory and work.
@@ -1173,30 +1168,30 @@ overhead. The [historical Orca pruning study](docs/evidence/lora-weight-edit.md)
 supplies evaluator controls. A new candidate needs its own factors, basis,
 derivation and held-out evidence.
 
-- [ ] **W2 — Prepare a native evaluator that separates weight and kernel effects.**
+- [ ] **W2 — Qualify the native evaluator that separates weight and kernel effects.**
   Use the [prepared offline edit replay](docs/weight-space-programming.md#comparison-and-retention)
   to bind the exact active PQ2 base, DaisyRose parent and frozen candidate bytes.
   Reuse the pinned verified dense multi-rank loader. Source-level opt-in
   coefficient-sparse `A` execution (`MultiRankExecutionMode::SparseA` in
   `prism-inference` `main` + `--multi-rank-adapter-sparse-a` in `swift_model_check`),
   native `bonsai-tools weight-edit-eval` (`plan`/`score`/`execute`), and reusable
-  wrappers in `scripts/weight-editing/` are implemented. Runner pins Prism
-  0.1.53. Qualify the held-open base, adapters and checker, producer graph
+  wrappers in `scripts/weight-editing/` supply the planned paths.
+  Qualify the held-open base, adapters and checker, producer graph
   identities and measured-score intake through hosted and device evaluation.
   Use complete-answer evidence for
   advancement, with teacher-forced diagnostics restricted to source attribution.
   Bind the exact build, final factors and execution profile. Reuse native
   completion supervision and enforce aggregate
   budgets, arm order/cache policy, power eligibility, scoring and minimal replay
-  evidence in Rust before selecting device work. Teacher-forced executions now
-  digest their ordered actual tokens and effective controls separately from the
-  quality plan and retain every invocation's power/resource observations.
-  Frozen W1 scores now require exact distinct capture identities and separately
+  evidence in Rust before selecting device work. Verify teacher-forced digest
+  binding of ordered actual tokens and effective controls separately from the
+  quality plan and retention of every invocation's power/resource observations.
+  Require exact distinct capture identities and separately
   scored edited-dense per-task controls under the same independent rubric,
   including their own power and process observations; the scorer reports
   weight and execution latency ratios separately. Weight-only and sparse-only
-  quality failures now independently block advancement; forward receipt
-  admission verifies ordered token positions, exact producer profile and
+  quality failures independently block advancement; qualify forward receipt
+  admission for ordered token positions, exact producer profile and
   adapter/storage controls, and pinned F32 logits bytes. Failed schedules
   retain path-free partial invocation, power and teardown observations.
 - [ ] **W3 — Characterize a frozen candidate using W1/W2.** Establish
@@ -1204,21 +1199,20 @@ derivation and held-out evidence.
   Verify complete-state reset, rollback, cancellation, zero/nonzero scale
   and checkpoint isolation. Attribute factor capacity, process memory and
   adapter work before selecting further optimization.
-- [ ] **W4 — If W3 identifies useful headroom, implement direct A-factor refitting.**
+- [ ] **W4 — If W3 identifies useful headroom, qualify direct A-factor refitting.**
   Capture bounded original-basis FFN activations with source/profile provenance
   and disjoint fitting groups; do not transfer scalar/unfused probe verdicts to
   production NEON. Offline `bonsai-tools lora-diff-audit refit-a`
   (`activation-weighted-ridge`, `aligned-lp-fold`, `cans-neuron-scale`) and the
   upgraded preconditioned restarted PDLP + AlphaEdit `weight-patch` solver, and
-  `ffn_probe` `refit-a-ffn` `MultiRankAdapter` capture are implemented locally
-  with unit tests; live 27B activation-capture refitting and hosted CI remain open.
-  Refit admission now verifies pinned producer receipts against the exact rows,
-  parent, site, profile, scale and count, requires cross-site split isolation,
-  preserves the parent factor dtype and binds the fit evidence in GGUF metadata.
+  `ffn_probe` `refit-a-ffn` `MultiRankAdapter` capture are the selected paths.
+  Qualify live 27B activation-capture refitting and owning CI. Verify pinned
+  producer receipts against exact rows, parent, site, profile, scale and count,
+  cross-site split isolation, factor dtype and fit evidence in GGUF metadata.
   Optimize final A-factor support and
   activation-weighted correction error under measured storage/work limits; fold
   aligned LP edits into existing A with exact direction/alpha/scale handling.
-  Native refit admission now enforces one coherent pinned capture profile and
+  Require one coherent pinned capture profile and
   scale, stored-dtype support, LP recertification after rounding and absolute
   CANS preservation constraints. Constrain final factor sparsity, not just
   delta sparsity, and certify exported factors. Gate SSM refitting on P1/native
@@ -1236,14 +1230,12 @@ derivation and held-out evidence.
   accuracy gains only from independent held-out evidence; retain Pareto tradeoffs
   and stop candidates that miss quality or material system-benefit criteria.
 - [ ] **W6 — Integrate only an accepted candidate through a reviewed opt-in.**
-  (Source-level modular multi-slot `MultiRankAdapter` stacking [`id 0..=3`],
+  Qualify modular multi-slot `MultiRankAdapter` stacking [`id 0..=3`],
   `MultiRankExecutionMode::Auto` opportunistic `SparseA`, `bonsai-tools adapter-stack`
   `audit`/`orthogonalize`/`plan`, and `bonsai-cpu-policy`/`bonsai-broker`/`bonsai-chat`
-  `v0.1.50`-gated `--extra-lora` UI/broker forwarding are implemented locally;
-  Runner's 0.1.53 Prism pin includes the runtime feature. Hosted CI and held-out
-  qualification of the selected candidate remain pending promotion.
-  Stack sizing now recomputes admitted FFN geometry including mixed ranks
-  and enforces the native maximum of three additional adapter slots.)
+  release-gated `--extra-lora` UI/broker forwarding under owning CI and held-out
+  candidate qualification. Verify stack sizing recomputes admitted FFN geometry
+  including mixed ranks and enforces three additional adapter slots.
   After W3/W5 and standard-profile gates, bind the accepted artifact and profile
   to the reviewed packaged runtime.
   Bind derivation and sparse arithmetic, invalidate state/prefixes on changes,
@@ -1256,29 +1248,14 @@ derivation and held-out evidence.
   (anti-slop, anti-sycophancy, base-native anti-overthinking) on active
   `Ternary-Bonsai-2.5-27B-PQ2_0` (and separately `NariQ`), with Phase 3
   `< 10 MiB` `npu-friendly` weight LoRAs (`weight-patch` / `lora-diff-audit`)
-  held strictly as fallback. Implemented locally: `prism.residual_steering.v2`
-  (`SB2STR02` multi-direction `k = 1..=4`, half-space rectification, optional
-  CAST gate and Adaptive Withdrawal, exact F64 norm preservation),
-  `swift_model_check residual-capture` (`SB2CAP01`), pure-Rust
-  `bonsai-tools steering-extract` (`plan`/`extract`/`inspect`),
-  `scripts/weight-editing/Invoke-SteeringPipeline.ps1`, and native `bonsai-chat`
-  `Settings` UI surgical layer-band (`All layers 0–63`, `Mid-late surgical 24–47`,
-  `Late peak 40–63`, `Custom`) and `v0.1.49+` threshold / half-space rectification
-  controls, Prism `decode_step` Adaptive Withdrawal + `TokenEmbd` v2 site +
-  `/v1/models` `residual_projection_is_v2` / HTTP 400 schema validation, and
-  Runner `bonsai-cpu-policy` / `bonsai-broker` `SB2STR02` bundle verification
-  (plus `Capture`/`Compare` in `Invoke-SteeringPipeline.ps1`), plus local
-  `prism-inference` `main` Adreno Vulkan `v1` half-space `threshold` and `SB2STR02`
-  v2 multi-direction CAST/`decode_step`-withdrawal shader/graph/server wiring,
-  `wy-f32 + suffix + mmproj` coexistence, 4-slot `MultiRankAdapter` stacking,
-  rank-4/8/32 NEON LoRA fast paths, and `rsq4kvf` default + `cooptimize`
-  short-circuiting. Producer-bound capture replays now independently pin each
-  rendered token sequence and validate receipt schema, count and capture identity.
-  Remaining open:
-  hosted checks of capture on the selected runtime, producer-bound extraction,
-  the 0.1.53 packaged backend and
-  a bounded AC X2 workload (`>= 16 GiB` free host RAM after the
-  [closed X2 vet](docs/evidence/orca-residual-projection-x2-vet.md) memory block)
+  held strictly as fallback. Qualify the producer-bound `SB2CAP01` capture
+  and extraction, `SB2STR02` multi-direction (1–4) half-space rectification,
+  CAST, Adaptive Withdrawal, F64 norm preservation, UI/broker controls and
+  packaged CPU and separately Adreno Vulkan backend under the owning contract.
+  Verify rendered token sequence pins, receipt schema, count and capture
+  identity, schema rejection, profile coexistence and exact state handling.
+  Require hosted acceptance and a bounded AC X2 workload
+  (`>= 16 GiB` free host RAM)
   verifying `0.0` bypass, full-state rollback, `DaisyRose`/`NariQ` composition,
   and `DR-G2`-style objective and independent blinded rubric gates before opt-in
   promotion (keeping `defaultEnabled: false` until qualified; do not pursue low-rank projections
@@ -1290,14 +1267,13 @@ derivation and held-out evidence.
   Measure site sensitivity on diagnostic prompts and use it to propose one
   reduction against the locked parent. Preserve unmeasured sites, require
   reductions in factor payload and GGUF bytes, and verify the candidate
-  preserves the parent's capability gains. (`MultiRankAdapter::without_sites` and
+  preserves the parent's capability gains. Qualify `MultiRankAdapter::without_sites` and
   `swift_model_check site-sensitivity` KL-gap/Softmax-Fisher leave-one-out
-  scoring feeding `lora-diff-audit reallocate-ranks` are implemented. The
-  allocator can bind the parent's sensitivity capture and reserve all unmeasured sites;
-  pinned raw sensitivity receipt intake rejects ambiguous observations, checks
-  the exact producer shape and common Fisher control, verifies the parent before
-  decoding and binds the derivation in exported metadata. Live 27B evaluation and
-  hosted CI remain open.) Follow the
+  scoring feeding `lora-diff-audit reallocate-ranks`. Bind the parent's sensitivity
+  capture and reserve all unmeasured sites; verify rejection of ambiguous
+  observations, exact producer shape and common Fisher control, parent identity
+  before decoding and derivation in exported metadata. Obtain live 27B and
+  hosted verdicts. Follow the
   [paired edit evaluation](docs/daisyrose-composition.md#zero-retraining-extraction-direct-edit-remediation-and-split-disjointness-discipline).
 - [ ] **Expand DaisyRose's creative-writing capability with new weight edits.**
   Freeze held-out genres, full story/context, separate prose/continuity criteria,
@@ -1321,10 +1297,9 @@ derivation and held-out evidence.
   review identities, decoded-audio identity and frozen plan pin, and
   defect/nonregression verdicts. Native `speech-evaluation tts-edit-plan`
   freezes two distinct text/design pairs and exact request bodies with the
-  existing candidate/scale and independently reviewed runtime pins; all three
-  focused listening/plan regressions passed at `e8cbd2d3`. The native
-  `tts-edit-profile` and `tts-edit-capture` producer and opt-in
-  `bonsai-tts-replay --edit-capture` source are implemented: frozen common
+  existing candidate/scale and independently reviewed runtime pins. Qualify
+  the native `tts-edit-profile` and `tts-edit-capture` producer and opt-in
+  `bonsai-tts-replay --edit-capture`: frozen common
   settings, per-arm Design-reference PCM, original WAVs, exact source pins,
   original aggregate/arm clocks, resources, power and teardown. Schema-2
   listening admission independently replays the bound inputs and requires
@@ -1339,13 +1314,13 @@ derivation and held-out evidence.
   `step_argmax`/`prefill_argmax`/`dec.token_embd.weight` argmax, JSON loading,
   and `--lora-path`/`--lora-scale` CLI wiring in `bonsai-speech-asr` and
   `bonsai-speech-service`), Q4_K/Q6_K GGUF difference extraction and
-  `speech-evaluation asr-edit-compare` are implemented. Acquire a compatible
+  `speech-evaluation asr-edit-compare` are the selected paths. Acquire a compatible
   smaller ASR base and bind it to the Q8_0 reference before deriving a recovery
   adapter. Schema-2 extraction admission binds independent file digests, the
   locked Q8_0 reference and exact compatible tensor/runtime geometry; the
   three-arm ASR resource screen ties measured resource and power observations
   to the admitted extraction receipt and reference, requiring recovery over the
-  smaller arm as well as reference-relative savings. The screen now verifies
+  smaller arm as well as reference-relative savings. Verify
   independently pinned exact PCM workload bytes and each arm's frozen clip
   order; opaque workload digests or missing order remain ineligible.
   Native extraction verifies
@@ -1364,7 +1339,8 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
 - [ ] **DR-G2 — Independently score active PQ2 + DaisyRose.** Use the
   [sealed X2 Bonsai 2.5 screen](docs/evidence/bonsai-2-5-x2-vet.md) for independent
   objective and blinded agent scoring if an authenticated archive supplies the
-  capture, responses, packet and key missing from local staging. Use the native reblinding tool to
+  capture, responses, packet and key and current admission is qualified for
+  those exact inputs. Use the native reblinding tool to
   verify all four independent pins with a fresh private salt and restrict access
   to the key until review is frozen. Preserve the losing creative screen and
   the original runtime identity of both screens.
@@ -1456,8 +1432,7 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
 - [ ] **B25-2 — Screen reserved Bonsai 2.5 MTP on PQ2 first.** Establish
   source-bound native support for the single `nextn_predict_layers` draft block
   and validate the [reserved artifact](config/bonsai-2-5-27b.lock.json) against
-  standard PQ2. The publisher's pinned response headers match the locked PQ2
-  MTP size and digest. Run the `gguf inspect-bonsai25-mtp` source-bound pair
+  standard PQ2. Run the `gguf inspect-bonsai25-mtp` source-bound pair
   check to verify the actual bytes through the digest-pinned index reader and
   bind `blk.64` tensor layouts and the shared embedding and vocabulary head
   before admitting the draft. In native Prism, feed committed pre-head hidden
@@ -1465,21 +1440,11 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   Charge extra weights, staging, KV/recurrent/sampler checkpoints and rejected
   work. Require exact target-distribution parity, atomic rollback,
   compatible DaisyRose and matched-power whole-request benefit. Evaluate PTQ1
-  and Runner serving after a useful verified PQ2 candidate. (Prism `4b5afc5`
-  landed Adreno Flash GQA-6 `8`-token verify and small-N MCR GEMV kernels;
-  Bonsai 2.5 MTP artifact validation and parity qualification remain open.)
-  Runner's paired intake checks both locked file lengths (reserved MTP first)
-  before either full digest. The reserved PQ2 file is now staged at its locked
-  length and digest by the local v0.3.37 console receiver; this provisioning
-  outcome is not pair admission. The [closed actual-pair trial and separate index diagnosis](docs/evidence/bonsai25-mtp-index-2026-12-04.md)
-  reached draft layout admission and rejected `blk.64.attn_k.weight`;
-  the digest-pinned index identifies all eight matrices as `Q4_0`, all seven
-  norms as `F32`, with the reviewed dimensions. Runner `f3f79cbe` corrects
-  the exact type and payload policy; qualify it in the owning lane. A future
-  bounded actual-pair verdict must
-  also reach the shared embedding/head payload comparison.
-  Prism `c50974d` adds the serial normalized pre-head target-row tap with
-  optional logits, but no block-64 draft execution or schedule. Qualify the
+  and Runner serving after a useful verified PQ2 candidate.
+  Qualify paired intake of both locked file lengths (reserved MTP first)
+  before either full digest, and the exact [digest-pinned index geometry](docs/evidence/bonsai25-mtp-index-2026-12-04.md):
+  eight `Q4_0` matrices, seven `F32` norms and shared embedding/head payloads.
+  Qualify the serial normalized pre-head target-row tap with optional logits,
   synthetic graph and intake controls, then admit the actual pair before
   implementing and testing draft state. Existing CPU `Q4_0` arithmetic may
   supply building blocks; packed device execution requires its own admission
@@ -1689,10 +1654,9 @@ schedule calibration after native daily-use acceptance.
   anchored rubric examples, both label orders and unresolved-disagreement
   controls for agent-scored criteria before using those scores. Preserve losing
   candidates and original owner-device trial boundaries.
-- [ ] **U6 — Evaluate reasoning and sampling on unchanged Bonsai 2.5.** (`TempQuant` + mild
-  DRY calibrated preset `SamplingPreset::TempQuantDry` and `recommend_ternary_sampler_preset`
-  now wired opt-in in `bonsai-tools` and `bonsai-chat`; canonical default remains pending
-  held-out objective and independent blinded rubric verdicts.) Bind
+- [ ] **U6 — Evaluate reasoning and sampling on unchanged Bonsai 2.5.** Qualify
+  opt-in `SamplingPreset::TempQuantDry` and `recommend_ternary_sampler_preset`
+  under held-out objective and independent blinded rubric verdicts. Bind
   effective template effort and reason-budget behavior to the selected runtime.
   Compare supported explicit Thinking/budget choices with the current default
   using Q1's held-out tasks. Qualify sampler/TempQuant/DRY choices separately
@@ -1991,7 +1955,7 @@ backend's existing acceptance sequence govern when to run them.
   and recovery controls, strict Release analysis/linking, codegen/resources and
   complete-model parity. Use a matching-candidate complete-request packet for
   X1 benefit. An attribution run needs a baseline carrying the same collector
-  without the selected changes. The collector landed after both changes.
+  without the selected changes.
 - [ ] Qualify [head-scoped GDN decode and packed value result checks](docs/cpu-kernels.md#head-scoped-gdn-decode-and-packed-value-result-checks):
   compiled native/portable arithmetic and failure controls, feature-disabled
   fallback, strict ARM64 Release analysis/linking, codegen/resources,
@@ -2059,14 +2023,10 @@ backend's existing acceptance sequence govern when to run them.
   the pinned runtime as rollback until exact-source qualification and publication.
 - [ ] Qualify [combined token-inference headroom candidates](docs/cpu-kernels.md#combined-token-inference-headroom-candidates).
   Keep projection, packed-KV, recurrent, adapter and sampler controls independent
-  while admitting only the final integrated source. Prism `74596ba` passed
-  strict native ARM64 and feature-disabled Release analysis and 30 named native
-  regressions, including scalar-bit and failure/retry controls. The further
-  four-lane exact-work candidate is Prism `d78c054` (scoped PQ2 and Q8 maxima,
+  while admitting only the final integrated source. Include scalar-bit and
+  failure/retry controls, scoped PQ2 and Q8 maxima,
   packed-KV scans/rotation/normalization/softmax, temporal GDN deltas,
-  LoRA prefill and ordered sampling). Its sole declared integration workload
-  failed at native supervisor request-path admission before Cargo started;
-  no final-source compiled verdict exists. Prepare an admitted external or
+  LoRA prefill and ordered sampling. Prepare an admitted external or
   stdin request for the next independently authorized workload, and collect
   strict native/fallback Release analysis and the named integrated regressions.
   Remaining gates include production Release linking, feature-disabled execution parity,
@@ -2106,17 +2066,15 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   B25-2 where its target contract matches. Qualify the supported Runner request
   path without admitting CPU-only options to the Vulkan profile.
 - [ ] **Compact vocabulary output.** Qualify the resident Vulkan vocabulary
-  head's compact argmax for the attested `top_k: 1` subset. Prism `e1b2c97`
-  integrates the sampler and the Runner broker admits the explicit request only
+  head's compact argmax for the attested `top_k: 1` subset. Verify the
+  Runner broker admits the explicit request only
   on a worker advertising the capability. Verify exact ties, subnormals,
   nonfinite handling, RNG, checkpoint reuse, cancellation and full-logit fallback.
   Qualify the opt-in Prism `--vulkan-compact-sampled-top-k` candidate for
-  `k=2..20` and its full-logit fallbacks. Runner's explicit broker-only route
-  and Prism `5c53b20` bind the option to active authenticated readiness. Run
-  the owning parser, readiness and canonical-request regressions. The verified
-  Prism v0.1.53 release commit `31d60fa` is the exact broker allowlist entry;
-  Runner v0.3.41 pins that verified bundle and the coordinated broker capability
-  regression passed. Qualify the exact physical request and readiness rejection
+  `k=2..20` and its full-logit fallbacks. Bind the broker-only option to
+  authenticated readiness and the exact allowlisted runtime release. Run
+  the owning parser, readiness and canonical-request regressions.
+  Qualify the exact physical request and readiness rejection
   paths; all other pins remain rejected.
   Compare signed Hexagon separately
   after solver admission. Include masks, history penalties, operation order,
@@ -2194,16 +2152,13 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   [FP32 activation path][prism-llama-vk-f32] and [integer dot admission][prism-llama-vk-dot].
 - [ ] **Reduce recurrent and KV traffic.** Check indexed FP32 state and narrowed
   state copies against sequential and verifier replay where multiple owners
-  share storage. Prism `ac871a3` adds exact disjoint descriptor slots and
-  pre-recording geometry rejection, including a two-owner physical replay
-  fixture at every accepted prefix. Prism `f54cef9` extends the ignored physical
-  replay fixture to the fused convolution/GDN lifecycle, including zero through
-  full accepted prefixes, independently derived raw history, divergent replay
-  and neighboring owner bits. The two model-free controls and the exact
-  physical X2 fixture passed on released Prism v0.1.53 in the
+  share storage. Verify disjoint descriptor slots and pre-recording geometry
+  rejection, two-owner physical replay and fused convolution/GDN lifecycle
+  at every accepted prefix, independently derived raw history, divergent
+  replay and neighboring owner bits. Qualify the independent X1 fixture
+  using the applicable controls from the
   [bounded X2 replay workload](docs/evidence/adreno-x2-replay-2026-12-04.md).
-  X1 remains unavailable; qualify its independent physical fixture and
-  integrate and qualify the indexed path in the graph/serving lifecycle before
+  Integrate and qualify the indexed path in the graph/serving lifecycle before
   promotion. Qualify direct KV checkpoint delta readback and recurrent matrix
   capture across append, divergence and failure. Qualify Prism's
   opt-in gate calculation per value head/token
@@ -2212,10 +2167,8 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   bit parity for the alpha/beta outputs and complete rollback across exp/log
   and divide lowering on X1/X2. Preserve independent owners and exact
   checkpoint bytes. Keep BF16 state under its separate numerical gate.
-  The released v0.1.53 X2 synthetic F16 fused/decomposed attention and all-row
-  short-verifier state/logit and rollback cases also passed in the same evidence
-  record's separate workload. Actual-model placement and verifier parity and
-  physical X1 remain open. After those gates, screen native `rsq4kvf` tile
+  Qualify actual-model placement and verifier parity and physical X1.
+  After those gates, screen native `rsq4kvf` tile
   decode when long-context K/V traffic
   limits whole requests. Prism `97fe7e3` adds a CPU GQA-6 fitted-KV causal tile
   regression across 65 pages plus a three-row tail; its default and parallel
@@ -2397,9 +2350,8 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
 - [ ] **NPU-8 — Qualify later expansion separately.** Add common-evidence
   request-boundary CPU/GPU/NPU selection only after backend/resource/fallback
   acceptance. Qualify HMX, PTQ1, X1 and Adreno independently of an explicit X2
-  partial-HVX profile. (Prism `4b5afc5` and Runner `StartupProjection` added
-  optional `htp_abi_version`/`cooperative_matrix` reporting; independent
-  qualification remains open.)
+  partial-HVX profile. Qualify `StartupProjection` optional
+  `htp_abi_version`/`cooperative_matrix` reporting.
 
 Run sustained qualification under NPU-5 or the applicable Adreno gate only when
 setup, every arm, power observations, cleanup and retention fit the original
@@ -2407,12 +2359,9 @@ allowance. Keep conditional Hexagon NPU, Adreno GPU, async storage lifetime and
 DCVS/power-scaling gates (`#39`–`#44`) deferred until predeclared workload evidence
 supports reopening them under the applicable promotion gate.
 
-## August to November 2026 upstream screening follow-up
+## Conditional upstream screening
 
-Track remaining qualification, conditional candidates and housekeeping from the
-51-item screening (`PrismML-Eng/llama.cpp@6447906bf96c1a023980d3453fb59daa6af3bb23`,
-`ggml-org/llama.cpp@a956a852c9c8bc1fb07206364838ddef299178c0` and
-`vllm-project/vllm@5e51c0ca1041168de7aa9e096982aebaeebabd38`) in the
+Qualify and pursue the applicable candidates in the
 [screening ledger](docs/research-register.md#august-to-november-2026-screening-ledger).
 
 Hosted acceptance belongs to C1 for Runner and R2 for Prism. The
@@ -2438,12 +2387,10 @@ changes before adoption. Escalate actual trust or license exceptions.
   `OwnedProcess::start_sandboxed_broker_pipe_with_sections` /
   `PipeBackend::connect_stdio_with_sections`), `bonsai-windows-credentials`
   parallel mapped-chunk digest helpers, `bonsai-artifacts` chunked verification,
-  and `"SB2HQ2C1"` `NativeQ2ArenaCache`; post-lock Runner commit `4d24ecff`
-  wired optional schema-compatible parallel chunked SHA-256 verification and
-  `bonsai-tools chunk-manifest` without changing locked model digests. Before a
+  and `"SB2HQ2C1"` `NativeQ2ArenaCache`, plus schema-compatible parallel chunked
+  SHA-256 verification and `bonsai-tools chunk-manifest`. Before a
   new approved workload, verify the exact PQ2, PTQ1 and projector input paths,
-  the existing output parent and the supervisor working directory. The prior
-  0.3.15 trial produced no manifests and left the cause of path error 3 unknown.
+  the existing output parent and the supervisor working directory.
   Qualify the focused input/output path regression in the owning compiled lane.
   Bind each generated manifest to its existing whole-file identity before
   enabling the parallel path in the Bonsai 2.5 lock. Hosted CI,
@@ -2451,18 +2398,17 @@ changes before adoption. Escalate actual trust or license exceptions.
   Oryon device qualification remain open under
   [mapping and startup](docs/swift-memory.md#mapping-and-startup).
 - [ ] **#18 — Owned tensor-range mapping, Job-commit credit and host/NPU
-  deduplication.** Whole-file read-only `MapViewOfFile` (`>= 4 MiB` `MappedSlice`
+  deduplication.** Qualify whole-file read-only `MapViewOfFile` (`>= 4 MiB` `MappedSlice`
   tensor views and `Qwen35::release_executor_resident_host_weights` /
-  `TensorBytes::release_mapped` in `prism-inference` `main`, with `bd0b247`
-  adding inward page-aligned `VirtualUnlock` working-set retirement via
+  `TensorBytes::release_mapped`, inward page-aligned `VirtualUnlock` working-set retirement via
   `MappedSlice::retire_working_set`) plus `bonsai-cpu-policy`
   `BonsaiWeightPacking`, `evictable_mapped_weight_bytes`,
   `HEXAGON_RESIDENT_PQ2_HOST_DEDUP_BYTES` (`2,888,663,040`),
   `private_job_commit_with_mapped_credit`, opt-in `BonsaiExecutionShape` /
   `bonsai-chat` `window/context_capacity.rs` live footprint diagnostics and
-  default `--admission-policy calibrated-cow` admission are wired;
-  selective tensor-range mapping, M1–M3 Job-commit verification, physical-RAM
-  watchdog checks and explicit NPU-fault recovery qualification remain open.
+  default `--admission-policy calibrated-cow` admission.
+  Qualify selective tensor-range mapping, M1–M3 Job-commit verification,
+  physical-RAM watchdog checks and explicit NPU-fault recovery.
 
 #### CPU kernel tuning
 
@@ -2472,108 +2418,68 @@ changes before adoption. Escalate actual trust or license exceptions.
   Include the post-0.1.53 Prism CPU decode changes in the next matched-power
   standalone Bonsai 2.5 PQ2 comparison. Use the same worker count, cache
   format, model, prompt and output length in both arms. Record warm tokens/s
-  and complete-reply latency. The historical seven-token X2 run used 12
-  workers; the desktop default uses eight.
-  Implemented in source (physical X1/X2 throughput, parity and power qualification
-  open): Prism `16`-row `PQ2`/`Q8_0`/`PTQ1` SIMD tiles, X1 `3`-head/`2`-head
-  grouped attention, `[token][head]` F16-packed `4`-head decode, and `0.1.34`
-  (incorporating `0.1.31`/`0.1.32`) bit-exact `G in {2, 3, 6}` grouped GQA packed-KV
-  attention + zero-alloc spin-then-park `NativeRowPool`,
-  `bonsai-speech-tts` `4`-row `Q8_0`/`Q4_K`/`Q6_K` SIMD tiles in
-  `src/speech-tts/src/engine/packed.rs`, `bonsai-speech-asr` bit-exact non-FMA
-  `1x4`/`4x8` `F32`/`Q8_0` SIMD tiles, 4-frame `mixed_fft_4` frontend, batched
-  encoder/causal prefill and `row_workers` in `src/speech-asr/src/`, X1 `(8, 12)`
-  TTS / `(8, 10)` ASR thread budgets / `SpeculationPolicy` /
-  `"runner-x1-cpu-evaluation-plan"` (`d8-p12`) in `cpu-policy` / `bonsai-tools`,
-  Prism server `--cpu-family x1|x2`, `--spec-type none|suffix`, and
-  `--draft-max 1..=8`, Runner `1|4|8|12` row-worker admission with Snapdragon X1/X2
-  `8`-worker live host default and end-to-end `--cpu-prefill-tokens 8|16|32`, Prism per-group CPU sibling dispatch under partial
-  executors, Prism tiled (`ProjectionTile`) / head-major 4-query parallel
-  `SwiftVisionEncoder` (with parallel `LayerNorm` & bicubic resize), and
-  `bonsai-chat` scanline RGBA box downscaling / chunked BGRX normalization, plus
-  Prism `158e6b7`/`d5369f3` (`bonsai-neon-dot` KleidiAI `vqtbl1q_s8` 2-bit
-  sign-table LUT, `Q1_0`/`Q2_0`/odd-128 `PQ2` `SDOT`/`I8MM` `SMMLA` kernels,
-  stationary multi-head `rms_norm_rope_round_f16_256_heads_*`, and
-  `64`-token COW page `kv_request_reserve_tokens` shared with Runner
-  `bonsai-cpu-policy`).
+  and complete-reply latency. Qualify parity, throughput and power for
+  the 16-row PQ2/Q8_0/PTQ1 SIMD tiles, 2/3/6-head grouped GQA, F16-packed
+  4-head decode, zero-allocation spin-then-park row pool, 2-bit sign-table LUT,
+  Q1_0/Q2_0 and odd-128 PQ2 SDOT/I8MM kernels, multi-head RMS norm/RoPE
+  and 64-token COW reservation. Include partial-executor CPU sibling dispatch,
+  X1/X2 row-worker admission (1/4/8/12, default 8), prefill tile sizes (8/16/32),
+  suffix speculation (draft sizes 1–8), and tiled vision encoder and image
+  preprocessing (parallel normalization, resize, RGBA/BGRX).
+  Qualify speech separately: TTS four-row Q8_0/Q4_K/Q6_K tiles and X1
+  8/12-thread choices; ASR non-FMA 1x4/4x8 F32/Q8_0 tiles, four-frame
+  FFT, batched encoder/causal prefill and X1 8/10-thread choices.
 - [ ] **#24 — Token-count projection crossover tuning.** Benchmark separate 1-token
   decode, short verification block (`2`–`9`) and larger prefill tile crossovers with
   odd-tail retention, keeping any rounding change behind an explicit profile gate.
-  (Source kernels for full-K spill-free `PQ2` `2..=7`/tails, `PTQ1` decode/tile,
-  and `Q8_0` 8-row tiles landed locally in Prism `14ff98e`, `ce0a00c`, `43809de`,
-  full-K spill-free `Q8_0` `16/8/4/1`-row `SDOT` decode kernels + long-context
-  `attend_tile` grouped KV reuse landed in `c4b94e4` and `da699ed`, and
-  `prfm pldl1keep` decode L1 prefetch + full-K `PTQ1_0`/`Q8_0` `dot_scaled_8x8_chunks`
-  `8..=32` token prefill kernels + 4-way register-blocked `MultiRankAdapter` NEON
-  kernels (`0 ULP`) landed in `ec4bcfa`, and `dot_pair`/`gdn_wy_update_eight_rows`
-  NEON register-spill elimination plus 4-row fused-pass state-only GDN prefill
-  (`0 ULP` bit-exact) landed in Prism `4c745eb` and `3d4ef57`, followed by
-  Wave 5 Prism commits `ce41d2f`/`7b31409`/`bc408d0`/`9dca673`/`11a4db4`
-  (PQ2/PTQ1 8x8 prefill & 16-row PTQ1 sibling decode, caller-participating
-  `NativeRowPool`, zero-spill 6-head GQA + 2-key decode + 2D prefill, and
-  batched `2x4` GDN state dots + fused state-only carry flush, all `0 ULP`),
-  and Prism `158e6b7`/`d5369f3`/`4b5afc5` (`I8MM` `SMMLA` & Adreno small-N MCR
-  GEMV / `8`-token Flash GQA-6 verify crossovers);
-  device crossover benchmarking remains open.)
+  Include full-K spill-free PQ2 2–7-token and tail kernels, PTQ1 tiles and
+  16-row sibling decode, Q8_0 16/8/4/1-row SDOT, L1 prefetch, grouped
+  KV reuse, PQ2/PTQ1/Q8_0 8x8 and 8–32-token prefill, four-way NEON
+  multi-rank adapters, caller-participating row pool, six-head/two-key GQA,
+  2D prefill, spill-free GDN paired dot/state updates (2x4) and four-row
+  fused state-only carry flush. Qualify 0-ULP paths and compare I8MM and
+  Adreno small-N MCR GEMV/8-token Flash GQA-6 crossovers.
 
 #### Adreno Vulkan, Hexagon NPU and power policy
 
-- [ ] **#39 — Native packed Vulkan (`PQ2`/`PTQ1` / integer-dot) kernels.** Source
-  implementation and live X2-90 parity/AC micro-timings landed locally in
-  `..\prism-inference\tools\adreno-vulkan` (`bonsai-adreno-vulkan`, SPIR-V 1.6 + Vulkan
-  1.3 core `OpSDot` and portable fallback; `0 ULP` on `PQ2 x Q8_K fused=false`,
+- [ ] **#39 — Native packed Vulkan (`PQ2`/`PTQ1` / integer-dot) kernels.**
+  Qualify `bonsai-adreno-vulkan` SPIR-V 1.6/Vulkan 1.3 core `OpSDot`
+  and portable fallback; require `0 ULP` on `PQ2 x Q8_K fused=false`,
   `PQ2 x Q8_0`, `PTQ1 x Q8_0`, `PTQ1 x Q8_K`, `Qwen35` decode/checkpoint/rollback, and
-  `CompositeProjectionExecutor`; documented `<= 1 ULP` Adreno `mad.f32` behavior for
-  `fused=true` `GLSL_FMA`; `prism-inference` `main` commits `2e0ba2e`, `5e13f2c`,
-  and `1f6b4c9` added fused `ADD + RMS_NORM + Hadamard(1024) + Quant(Q8K_4plane|Q8_0)`
+  `CompositeProjectionExecutor`; enforce documented `<= 1 ULP` Adreno
+  `mad.f32` behavior for `fused=true` `GLSL_FMA`. Verify fused
+  `ADD + RMS_NORM + Hadamard(1024) + Quant(Q8K_4plane|Q8_0)`
   decode kernels (`tokens <= 4`), `validate_state_and_scratch_isolation`, and fused
   `PQ2_0`/`PTQ1_0` `ffn_gate + ffn_up + SwiGLU` decode/`4tok` kernels (`tokens <= 4`),
-  passing offline unit/SPIR-V checks while live hardware parity tests including
-  `live_fused_ffn_gate_up_swiglu_decode_and_4tok_parity` remain ignored
-  locally, and `4b5afc5` added `VK_KHR_cooperative_matrix` / Vulkan Memory
+  through owning CI and live hardware parity including
+  `live_fused_ffn_gate_up_swiglu_decode_and_4tok_parity`. Qualify
+  `VK_KHR_cooperative_matrix` / Vulkan Memory
   Model capability probing, `DeviceLutBuffer`, `sdot_tmp_vars` X2 erratum copy,
   `pack_b_f16_coopmat`, `pq2_q8k_gemm_coopmat_f16`, `pq2_q8k_verify_mcr_gemv`,
   `soft_max_short_f32`, `sum_rows_short_f32`, and
   `gdn_scan_batched_4row_d128_vec4_replay_f32_with_subgroup` with Runner
-  `StartupProjection::cooperative_matrix`); Runner `graphics-probe-worker` and
-  extended Vulkan capability queries verified on X2E94100. Hosted CI, physical
-  X1-85, pinned lock promotion, and production multi-thread NEON
-  complete-request comparisons remain open under [Adreno](docs/adreno.md).
+  `StartupProjection::cooperative_matrix`. Obtain X1-85 physical verdicts,
+  pinned lock promotion and production multi-thread NEON complete-request
+  comparisons under [Adreno](docs/adreno.md).
 - [ ] **#40 — Resource-pressure fused versus decomposed GPU attention.** Resource-planned
   fused (`total_seq <= 512`) and 3-stage decomposed/pipelined SPIR-V 1.6 kernels with
-  QGLC-safe binary16 probability rounding and explicit pipeline barriers implemented and
-  verified live on X2-90 in `..\prism-inference\tools\adreno-vulkan`, plus
-  `4b5afc5` multi-token Flash GQA-6 verify (`ATTN_FLASH_GQA6_MAX_VERIFY_TOKENS = 8`
-  split-K + combine); hosted CI, X1-85, complete serving latency vs CPU, and
-  sustained TDR/pressure gates remain open.
+  QGLC-safe binary16 probability rounding, explicit barriers and multi-token
+  Flash GQA-6 verify (eight-token split-K + combine): qualify owning CI,
+  X1-85, complete serving latency vs CPU and sustained TDR/pressure.
 - [ ] **#41 — Hexagon `PQ2`/`PTQ1` tile packing, VTCM sizing and IOVA placement.**
   Tailor host repacking and mapping placement to actual queried VTCM capacity and
-  active Bonsai 2.5 `PQ2`/`PTQ1` layouts under [Hexagon](docs/hexagon.md). (Source
-  support for lossless `PTQ1_0` transcoding and `#41` VTCM-aware dynamic
-  multi-arena placement landed locally in Prism `bonsai-hexagon-runtime` commits
-  `a2551de` and `359f88a`, `prism-inference-server` wired `#41` dynamic
-  VTCM placement + opt-in `--hexagon-arena-cache <dir>` in `74d8884`, Prism
-  commits `c362ae0`, `7532363`, and `89ce18b` admitted `PTQ1_0` on `supports_f32`
-  executors and wired `#18` `release_executor_resident_host_weights` through
-  `Runtime<Qwen35>`, `SwiftSession`, `NativeQ2Executor` /
-  `OwnedCompositeProjectionExecutor` resident handle rebinding
-  (`release_host_weight_binding` / `has_released_host_weight`), and
-  `prism-inference-server` (when `cpu_prefill` is `None`), and Runner commit
-  `eebb25ba` wired release-gated opt-in `--hexagon-arena-cache <dir>` forwarding in `bonsai-broker`,
-  while Prism commits `b135ffd` and `0a7eade` added word-packed `PTQ1_0` LUT
-  cold transcoding, streamlined `PQ2` packing, and `4 MiB` buffered fail-closed
-  SHA-256 `SB2HQ2C1` arena cache I/O, and Prism `707d652`/`71cea03` + Runner
-  ported `HtpLibraryDiscovery`, checked DSP domain URIs, `MmapRetryPolicy`,
-  `MappedArenaStack`/`MappedArenaExtent` (`4096`/`128` guards), `HtpAbiVersion`,
-  `RUDIN_SHAPIRO_32_SIGNS`, `pack_q{1,2}_0_vrmpy_tile`, `WarmupUbatchFallback`,
-  and `--hexagon-poll-ms <0..=500>` (Runner `>= 0.1.49` CLI gate,
-  `StartupProjection::htp_abi_version`, and `geniex_bench` `AbiCompatibility`);
-  physical NPU device qualification remains open.)
+  active Bonsai 2.5 `PQ2`/`PTQ1` layouts under [Hexagon](docs/hexagon.md).
+  Qualify lossless PTQ1 transcoding, VTCM-aware multi-arena placement,
+  `supports_f32` executor admission, host-weight release and resident rebinding
+  when CPU prefill is disabled, release-gated `--hexagon-arena-cache` forwarding,
+  word-packed LUT/cold PQ2 packing and 4 MiB buffered fail-closed SHA-256
+  `SB2HQ2C1` cache I/O. Verify HTP library discovery, DSP domain URIs,
+  map retries, arena lifetime/alignment (4096/128), ABI identity,
+  Rudin-Shapiro signs, VRMPY tile packing, warmup fallback and 0–500 ms
+  completion polling on physical X1/X2.
   Screen lossless ARM64 NEON bit transposition on the current cold PQ2 packer
   against its scalar bytes and existing parallel/cache paths. Include scale
   bits, padding, partial tiles, shape fallback and readiness on a cold miss.
-  Prism `5788c88` implements the transpose and passes basis and packing parity
-  controls. Cold readiness comparisons remain open.
   See [PrismML HTP repacking][prism-llama-htp-repack].
 - [ ] **#42 — Pipelined DMA, HVX preparation and HMX chunkwise GDN.** Screen
   [arithmetic-preserving DMA overlap](tools/hexagon/packed-projection.md#dma-overlap-preparation)
@@ -2583,21 +2489,17 @@ changes before adoption. Escalate actual trust or license exceptions.
   [numerical-range error certificate](docs/open-math-conjectures.md#gated-deltanet-non-normal-stability-and-recurrent-state-capacity)
   for any truncated-Neumann chunkwise approximation. Verify its conservative
   bound reproducibly against the declared tolerance before admitting the
-  approximation. (Source ABI parameter builders `HtpHmxW8A8Params` and
-  `HtpGdnKernelParams` landed in Prism
-  `707d652`; physical qualification remains open.)
+  approximation. Qualify ABI parameter builders `HtpHmxW8A8Params`
+  and `HtpGdnKernelParams` on physical devices.
   For v81 X2, compare double-buffered packed DMA prefetch, HVX unpack, HMX
   compute and store, including fill/drain, tail tiles and scratch reservation.
   Retain original PQ2/PTQ1 arithmetic and admit any FP16 HMX path under its
   separate numerical profile. See [PrismML's X2 HMX pipeline][prism-llama-htp-hmx].
 - [ ] **#43 — Device-side explicit async storage fences.** Extend implicit-storage
   dependency tracking and terminal-completion transfer batching to Adreno/Hexagon
-  async arenas. (Source `MappedArenaStack`/`MappedArenaExtent` lifetime guards
-  and `CompletionPollPolicy` landed in Prism `707d652`/`71cea03`; async arena
-  qualification remains open.) Prism `3405b34` binds recorded Adreno copies to
-  checked byte ranges and `b547105` gates mapped access and release on queue
-  completion with separate graph staging banks. Prism `94faad7` checks aligned
-  F32 DMA32 strides before encoding. Extend range batching to admitted signed
+  async arenas. Qualify mapped arena lifetime guards and completion polling,
+  checked Adreno copy ranges, queue-completion-gated mapped access and release,
+  separate graph staging banks and aligned F32 DMA32 strides. Extend range batching to admitted signed
   asynchronous transfers and qualify large offsets, aliasing, partial
   submission, timeout and cancellation with device-specific lifetime accounting.
 - [ ] **#44 — Sustained versus burst accelerator DCVS/HMX power policy.** Compare
@@ -2606,9 +2508,8 @@ changes before adoption. Escalate actual trust or license exceptions.
   measured thermal/fan/throttling and responsiveness limits rather than peak
   microbenchmark clocks or subjective comfort. Retain unavailable sensors and
   resulting unqualified claims explicitly.
-  (Source `--hexagon-poll-ms <0..=500>` hybrid FastRPC completion polling hook
-  landed in Prism `71cea03` and Runner `bonsai-broker`/`bonsai-tools` (`>= 0.1.49`
-  gate); matched-power X1/X2 qualification remains open.)
+  Qualify hybrid FastRPC completion polling (`--hexagon-poll-ms <0..=500>`)
+  in the matched-power X1/X2 workload.
 
 ## Survey ideas outside the current laptop backlog
 
