@@ -174,6 +174,64 @@ fn option_accounting(
     )
 }
 
+fn same_logits(left: &[Vec<f64>], right: &[Vec<f64>]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(left_row, right_row)| {
+            left_row.len() == right_row.len()
+                && left_row
+                    .iter()
+                    .zip(right_row)
+                    .all(|(left, right)| left.to_bits() == right.to_bits())
+        })
+}
+
+// Every raw comparison must use the same ordered teacher rows. For a fixed
+// site/omission policy, changing the candidate rank cannot change the
+// uncompensated arm either. This is a consistency check over the supplied
+// rows, not an assertion about their provenance or task identities.
+fn bind_logits<'a>(
+    control: &mut Option<&'a [Vec<f64>]>,
+    actual: &'a [Vec<f64>],
+    label: &str,
+) -> crate::Result<()> {
+    if let Some(expected) = *control {
+        if !same_logits(expected, actual) {
+            return Err(format!("U2 {label} changes common control logits.").into());
+        }
+    } else {
+        *control = Some(actual);
+    }
+    Ok(())
+}
+
+fn check_candidate_controls(
+    candidate: &CandidateOptionInput,
+    recovered_kl: f64,
+    gap: f64,
+) -> crate::Result<()> {
+    if candidate.recovery_rank == 0
+        && (gap != 0.0
+            || candidate
+                .base_dev_logits
+                .as_ref()
+                .zip(candidate.recovered_dev_logits.as_ref())
+                .is_some_and(|(base, recovered)| !same_logits(base, recovered)))
+    {
+        return Err("U2 rank-zero option changes the uncompensated arm.".into());
+    }
+    if candidate.omitted_groups.is_empty()
+        && (recovered_kl != 0.0
+            || candidate
+                .teacher_dev_logits
+                .as_ref()
+                .zip(candidate.base_dev_logits.as_ref())
+                .is_some_and(|(teacher, base)| !same_logits(teacher, base)))
+    {
+        return Err("U2 unchanged option must preserve the teacher exactly.".into());
+    }
+    Ok(())
+}
+
 fn evaluate_kl_metrics(
     site_label: &str,
     expected_kl_loss: Option<f64>,
@@ -185,6 +243,9 @@ fn evaluate_kl_metrics(
 ) -> crate::Result<(f64, f64, Option<f64>)> {
     let raw_any = teacher.is_some() || base.is_some() || recovered.is_some();
     if raw_any {
+        if expected_kl_loss.is_some() || kl_gap.is_some() {
+            return Err(format!("U2 {site_label} mixes raw logits with asserted KL metrics.").into());
+        }
         let t = teacher.ok_or_else(|| {
             format!("U2 {site_label} requires teacherDevLogits when raw logits are supplied.")
         })?;
@@ -204,11 +265,14 @@ fn evaluate_kl_metrics(
     })?;
     validate_nonneg_finite(rec_kl, "expectedKlLoss")?;
     let gap = kl_gap.unwrap_or(0.0);
-    if !gap.is_finite() {
-        return Err(format!("U2 {site_label} klGap must be finite.").into());
+    if !gap.is_finite() || !(rec_kl + gap).is_finite() || rec_kl + gap < 0.0 {
+        return Err(format!("U2 {site_label} klGap must imply a finite nonnegative uncompensated KL.").into());
     }
     if let Some(fisher) = softmax_fisher_mean {
         validate_nonneg_finite(fisher, "softmaxFisherMean")?;
+        if fisher > 1.0 {
+            return Err("U2 softmaxFisherMean exceeds the unit interval.".into());
+        }
     }
     Ok((rec_kl, gap, softmax_fisher_mean))
 }
@@ -225,13 +289,10 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
     input_hasher.update(b"bonsai-ffn-sensitivity-input-v1\0")?;
     input_hasher.update(&serde_json::to_vec(&value).map_err(|error| error.to_string())?)?;
     let selection_input_sha256 = input_hasher.finalize_hex()?;
-    let request: RequestV2 = serde_json::from_value(value)
+    let mut request: RequestV2 = serde_json::from_value(value)
         .map_err(|error| format!("Invalid U2 FFN sensitivity request: {error}"))?;
     if request.schema_version != 2 {
         return Err("U2 sensitivity screening requires schemaVersion 2.".into());
-    }
-    if request.max_recovery_factor_bytes == 0 {
-        return Err("U2 maxRecoveryFactorBytes must be positive.".into());
     }
     if request.sites.is_empty() || request.sites.len() > 512 {
         return Err("U2 sensitivity screening requires 1..=512 site entries.".into());
@@ -251,7 +312,19 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
         );
     }
 
+    // Deterministic ordering gives the exact solver a stable input order even
+    // when equal-loss/rank alternatives or layer records arrive shuffled.
+    request.sites.sort_by(|left, right| {
+        (left.layer, left.role, &left.target).cmp(&(right.layer, right.role, &right.target))
+    });
+    for site in &mut request.sites {
+        site.candidates.sort_by(|left, right| {
+            (left.recovery_rank, &left.omitted_groups)
+                .cmp(&(right.recovery_rank, &right.omitted_groups))
+        });
+    }
     let mut seen_site_keys = BTreeSet::new();
+    let mut common_teacher = None;
     let mut role_accs: BTreeMap<SiteRole, RoleAccumulator> = BTreeMap::new();
     let mut ffn_groups: Vec<Vec<EvaluatedCandidate>> = Vec::new();
     let mut ffn_site_meta: Vec<(u32, String, f64)> = Vec::new();
@@ -297,6 +370,14 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
 
         let mut evaluated_candidates = Vec::new();
         if site.role == SiteRole::Ffn {
+            if site.expected_kl_loss.is_some()
+                || site.kl_gap.is_some()
+                || site.teacher_dev_logits.is_some()
+                || site.base_dev_logits.is_some()
+                || site.recovered_dev_logits.is_some()
+            {
+                return Err("U2 FFN KL observations must belong to explicit candidate options.".into());
+            }
             if site.candidates.is_empty() {
                 return Err(format!(
                     "U2 FFN site layer {} must provide >= 1 candidate option.",
@@ -306,6 +387,7 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
             }
             let mut k_opts = Vec::with_capacity(site.candidates.len());
             let mut seen_candidates = BTreeSet::new();
+            let mut uncompensated = BTreeMap::new();
             for (c_idx, cand) in site.candidates.iter().enumerate() {
                 if !seen_candidates.insert((&cand.omitted_groups, cand.recovery_rank)) {
                     return Err(format!(
@@ -328,6 +410,17 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
                     cand.base_dev_logits.as_ref(),
                     cand.recovered_dev_logits.as_ref(),
                 )?;
+                check_candidate_controls(cand, rec_kl, gap)?;
+                if let Some(teacher) = cand.teacher_dev_logits.as_deref() {
+                    bind_logits(&mut common_teacher, teacher, "teacher")?;
+                }
+                if let Some(base) = cand.base_dev_logits.as_deref() {
+                    bind_logits(
+                        uncompensated.entry(cand.omitted_groups.as_slice()).or_insert(None),
+                        base,
+                        "uncompensated",
+                    )?;
+                }
                 k_opts.push(KnapsackOption {
                     cost: accounting.new_factor_payload_bytes,
                     value: rec_kl,
@@ -366,15 +459,21 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
                 "candidateCount": site.candidates.len(),
             }));
         } else {
+            if !site.candidates.is_empty() {
+                return Err("U2 non-FFN role cannot supply FFN candidate options.".into());
+            }
             let (rec_kl, gap, fisher) = evaluate_kl_metrics(
                 &format!("role {} layer {}", site.role.as_str(), site.layer),
-                site.expected_kl_loss.or(Some(0.0)),
+                site.expected_kl_loss,
                 site.kl_gap,
                 site.softmax_fisher_mean,
                 site.teacher_dev_logits.as_ref(),
                 site.base_dev_logits.as_ref(),
                 site.recovered_dev_logits.as_ref(),
             )?;
+            if let Some(teacher) = site.teacher_dev_logits.as_deref() {
+                bind_logits(&mut common_teacher, teacher, "teacher")?;
+            }
             acc.sum_kl_gap += gap;
             acc.sum_recovered_kl += rec_kl;
             acc.kl_count += 1;
@@ -450,9 +549,26 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
         &ffn_site_meta,
         request.max_recovery_factor_bytes,
     );
+    if [mckp_total_kl, uniform_kl, magnitude_kl].iter().any(|n| !n.is_finite()) {
+        return Err("U2 aggregate KL metrics are not finite.".into());
+    }
 
     let mut role_summaries = BTreeMap::new();
     for (role, acc) in role_accs {
+        if [
+            acc.sum_magnitude,
+            acc.sum_branch,
+            acc.sum_logit_delta,
+            acc.sum_drift,
+            acc.sum_fisher,
+            acc.sum_kl_gap,
+            acc.sum_recovered_kl,
+        ]
+        .iter()
+        .any(|n| !n.is_finite())
+        {
+            return Err("U2 aggregate role metrics are not finite.".into());
+        }
         let denom = usize_to_f64(acc.site_count.max(1));
         role_summaries.insert(
             role.as_str(),

@@ -72,6 +72,8 @@ param(
     [switch]$IncludeCompensatedReplay,
 
     [string]$PlanSitesPath,
+    [ValidatePattern('^[0-9a-f]{64}$')]
+    [string]$SensitivityInputSha256,
     [string]$CalibrationPlanRequestPath,
     [ValidatePattern('^[0-9a-f]{64}$')]
     [string]$CalibrationManifestSha256,
@@ -160,6 +162,12 @@ if ($CompactedPlanOutputPath -and (-not $FfnProbePath -or (-not $PrintRequestOnl
 if (-not $PrintRequestOnly -and $PlanSchemaVersion -eq 2 -and
     ($FitPrompts.Count -eq 0 -or $DevelopmentPrompts.Count -eq 0 -or $HeldoutPrompts.Count -eq 0)) {
     throw '-FitPrompts, -DevelopmentPrompts, and -HeldoutPrompts are required for live ffn-plan schemaVersion 2.'
+}
+if (-not $PrintRequestOnly -and $PlanSchemaVersion -eq 2 -and -not $SensitivityInputSha256) {
+    throw 'Live schema-2 W8 requires independently reviewed -SensitivityInputSha256 covering the full selection evidence.'
+}
+if ($PlanSchemaVersion -eq 1 -and $SensitivityInputSha256) {
+    throw '-SensitivityInputSha256 applies only to schema-2 sensitivity selection.'
 }
 if (-not $PrintRequestOnly -and (-not $CalibrationManifestSha256 -or -not $FitPlanSha256)) {
     throw 'Live W8 fitting and capture require independently reviewed -CalibrationManifestSha256 and -FitPlanSha256.'
@@ -416,6 +424,16 @@ if ($PlanSchemaVersion -eq 1) {
 
 $planReceipt = Invoke-BonsaiToolsJson -Command 'ffn-plan' -Request $planRequest `
     -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+if (-not $PrintRequestOnly -and $PlanSchemaVersion -eq 2) {
+    $stageLedger['sensitivity'] = [ordered]@{
+        expectedSelectionInputSha256 = $SensitivityInputSha256
+        selectionInputSha256 = $planReceipt.selectionInputSha256
+        frozenSelectionSha256 = $planReceipt.frozenSelectionSha256
+    }
+    if ($planReceipt.selectionInputSha256 -cne $SensitivityInputSha256) {
+        throw 'Sensitivity selection evidence differs from the independently reviewed input, even if the selected geometry matches.'
+    }
+}
 $selectedSites = if ($PrintRequestOnly) {
     # The preview is a template, not the native sensitivity selector's verdict.
     @([ordered]@{ layer = $Layer; omittedGroups = $sortedGroups; recoveryRank = $RecoveryRank })
@@ -819,6 +837,7 @@ $summary = [ordered]@{
     kind                 = 'weight-editing-ffn-omission-receipt'
     printRequestOnly     = [bool]$PrintRequestOnly
     planSchemaVersion    = $PlanSchemaVersion
+    expectedSelectionInputSha256 = if ($SensitivityInputSha256) { $SensitivityInputSha256 }
     weightRepresentation = $WeightRepresentation
     splitManifest        = $splitManifest
     budget               = $finalBudget
