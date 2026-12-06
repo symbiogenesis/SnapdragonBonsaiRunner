@@ -1684,6 +1684,10 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
     if let Some(primary) = &req.primary_path {
         recommended_flags.push("--daisyrose-lora".to_owned());
         recommended_flags.push(primary.display().to_string());
+    } else if ffn_compensation.is_some() && ffn_flags_eligible {
+        // An adapter-free recovery must not silently acquire an automatic
+        // DaisyRose attachment on the matched PQ2 base.
+        recommended_flags.push("--no-daisyrose-lora".to_owned());
     }
     for extra in &req.extra_paths {
         recommended_flags.push("--extra-lora".to_owned());
@@ -1746,6 +1750,7 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
             "sourceAdapterSha256": c.geometry.adapter_sha256,
             "sourceAdapterScaleBits": c.geometry.adapter_scale_bits,
             "plannedPrimaryScaleBits": primary_scale_bits,
+            "requiredRequestScaleBits": c.geometry.adapter_scale_bits,
             "behaviorQualified": false,
             "performanceQualified": false,
         })),
