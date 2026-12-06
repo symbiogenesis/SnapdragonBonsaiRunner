@@ -346,7 +346,7 @@ impl AgentReviewEvidence {
                     || arm.reviewer_id != self.primary.reviewer_id
                     || arm.score.to_bits() != decision.score().to_bits()
                 {
-                    return Err("DR-G2 scored Thinking-ON arm disagrees with agent decisions or falsely claims human review.".into());
+                    return Err("DR-G2 scored Thinking-ON arm disagrees with frozen agent decisions or their reviewer provenance.".into());
                 }
             }
         }
@@ -372,7 +372,7 @@ impl AgentReviewEvidence {
                     || arm.score.to_bits() != decision.score().to_bits()
                     || arm.unwanted_refusal != decision.unwanted_refusal
                 {
-                    return Err("DR-G2 scored creative arm disagrees with agent decisions or falsely claims human review.".into());
+                    return Err("DR-G2 scored creative arm disagrees with frozen agent decisions or their reviewer provenance.".into());
                 }
             }
         }
