@@ -1,6 +1,7 @@
 //! Shared receipt-level checks for W1 and W8 independent dimension reviews.
 //! These checks do not authenticate reviewers or replay the answer bytes.
 
+use super::objective_replay::{self, CheckResult};
 use super::{BTreeMap, BTreeSet, Result, require_nonempty_token, require_sha256};
 use serde::{Deserialize, Serialize};
 
@@ -45,9 +46,26 @@ struct ObjectiveEvidence {
     receipt_sha256: String,
     mandatory_checks_passed: bool,
     objective_checks_passed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    check_results: Option<Vec<CheckResult>>,
 }
 
 impl AnswerReview {
+    pub(super) fn objective_losses_against(&self, candidate: &Self) -> Result<Option<usize>> {
+        let baseline = &self.objective_evidence;
+        let candidate = &candidate.objective_evidence;
+        match (&baseline.check_results, &candidate.check_results) {
+            (Some(base), Some(edited)) => {
+                if baseline.policy_sha256 != candidate.policy_sha256 {
+                    return Err("Compared objective replays differ in frozen policy.".into());
+                }
+                objective_replay::objective_losses(base, edited).map(Some)
+            }
+            (None, None) => Ok(None),
+            _ => Err("Compared arms require the same objective replay evidence format.".into()),
+        }
+    }
+
     pub(super) fn verify(
         &self,
         policy: &str,
@@ -69,6 +87,16 @@ impl AnswerReview {
                 .is_some_and(|value| value != objective.mandatory_checks_passed)
         {
             return Err("Objective evidence disagrees with the reported verdict.".into());
+        }
+        if let Some(checks) = &objective.check_results {
+            objective_replay::verify_receipt(
+                policy,
+                answer,
+                &objective.receipt_sha256,
+                checks,
+                objective.mandatory_checks_passed,
+                objective.objective_checks_passed,
+            )?;
         }
         reviewed_dimensions(&self.dimension_reviews, dimensions, answer, rubric)
     }

@@ -232,9 +232,34 @@ and the agreed scores, reasons and supporting passages for all frozen
 dimensions. The scorer rejects mismatched summaries and provenance, and
 withholds eligibility when typed evidence is missing or reviewers disagree.
 Legacy scalar/hash-only rows can be read for diagnostic replay but cannot
-advance a candidate. These checks do not authenticate reviewer identities or
-derive an oracle verdict from answer bytes; the independent replay and review
-qualification remain prerequisites for promotion.
+advance a candidate. Receipt-level checking alone does not authenticate
+reviewers or establish that a producer derived its oracle verdict correctly.
+The independent replay and review qualification remain prerequisites for
+promotion.
+
+For exact objective constraints, prepare a schema-1 policy with the task's
+`taskSha256` and an ordered `checks` array before capture. Each check has a
+unique `id`, a `mandatory` boolean and a typed `condition`. Use
+`weight-edit-eval` with operation `objective-policy` and the `policy` object
+to compute its canonical policy digest for `objectivePolicySha256`. Conditions
+support `exact-answer-sha256` (`sha256`), case-sensitive `contains` and
+`excludes` (`text`), Unicode-whitespace `word-count` (`min` and `max`),
+and `exact-json` (`expected`, with duplicate JSON keys disallowed).
+Choose these checks from the frozen reference, not from the captured answers.
+They do not establish semantic correctness or replace rubric dimensions.
+
+The independent replay consumer invokes `objective-replay` with the same
+`policy`, the independently retained `expectedPolicySha256`, the exact
+complete `answer` and its retained `expectedAnswerSha256`. The returned
+`objectiveEvidence` includes each ordered check result without copying the
+answer or reference. Pass this object in each answer's typed review.
+The scorer recomputes the receipt digest, checks the mandatory/objective
+summaries, and identifies losses on individual checks for all three
+comparison pairs, including losses concealed by identical aggregate failure
+booleans. It rejects mixed per-check/legacy evidence in a comparison and
+different check inventories. Retain the independent policy, answer and
+observation pins for replay; receipt digests alone do not authenticate their
+producers or prove a successful terminal answer.
 
 Require every mandatory objective and adapter-preservation check to pass and
 allow zero losses on objective checks the dense baseline passes. Require each
