@@ -1061,7 +1061,10 @@ mod tests {
             release.workflow.admit_run_inventory(inventory)
         };
         assert!(admit(0, Vec::<Value>::new())?.is_none());
-        assert_eq!(admit(1, vec![dispatch.clone()])?.unwrap().id, 89);
+        assert_eq!(
+            admit(1, vec![dispatch.clone()])?.map(|run| run.id),
+            Some(89)
+        );
         assert!(admit(2, vec![dispatch.clone()]).is_err());
         assert!(admit(2, vec![dispatch.clone(), dispatch_run_json(&revision, 90)]).is_err());
         let mut wrong_source = dispatch.clone();
@@ -1076,11 +1079,26 @@ mod tests {
         Ok(())
     }
 
+    #[derive(Default)]
+    struct UnexpectedCallbacks(std::cell::Cell<Option<&'static str>>);
+
+    impl UnexpectedCallbacks {
+        fn reject<T>(&self, callback: &'static str) -> Result<T> {
+            self.0.set(Some(callback));
+            Err(format!("unexpected callback: {callback}"))
+        }
+
+        fn assert_unused(&self) {
+            assert_eq!(self.0.get(), None);
+        }
+    }
+
     #[test]
     fn runner_no_wait_requires_prerequisites_and_confirmed_dispatch() -> Result<()> {
         use std::cell::RefCell;
 
         let events = RefCell::new(Vec::new());
+        let unexpected = UnexpectedCallbacks::default();
         let target = resolve_runner_handoff(
             || {
                 events.borrow_mut().push("probe");
@@ -1100,7 +1118,7 @@ mod tests {
             finish_runner_handoff(
                 target,
                 false,
-                |_| panic!("NoWait must not wait for an active run"),
+                |_| unexpected.reject("watch active run"),
                 |id| {
                     assert_eq!(id, 89);
                     events.borrow_mut().push("confirm");
@@ -1113,27 +1131,33 @@ mod tests {
             events.into_inner(),
             ["probe", "prerequisites", "probe", "dispatch", "confirm"]
         );
-        assert!(
+        assert_eq!(
             resolve_runner_handoff(
                 || Ok(None),
                 || Err("Failed exact-source prerequisite".into()),
-                || panic!("Must not dispatch after failed prerequisites"),
+                || unexpected.reject("dispatch after failed prerequisites"),
             )
-            .is_err()
+            .err()
+            .as_deref(),
+            Some("Failed exact-source prerequisite")
         );
-        assert!(
+        assert_eq!(
             resolve_runner_handoff(
                 || Err("Ambiguous pending dispatch".into()),
-                || panic!("Must not proceed with an ambiguous dispatch"),
-                || panic!("Must not repeat an ambiguous dispatch"),
+                || unexpected.reject("check prerequisites for ambiguous dispatch"),
+                || unexpected.reject("repeat ambiguous dispatch"),
             )
-            .is_err()
+            .err()
+            .as_deref(),
+            Some("Ambiguous pending dispatch")
         );
+        unexpected.assert_unused();
         Ok(())
     }
 
     #[test]
     fn runner_resume_reuses_prior_dispatch_and_verifies_publication() -> Result<()> {
+        let unexpected = UnexpectedCallbacks::default();
         let raw = dispatch_run_json(&"a".repeat(40), 89);
         let prior_run = || -> Result<Run> {
             serde_json::from_value(raw.clone()).map_err(|error| error.to_string())
@@ -1144,8 +1168,8 @@ mod tests {
                     Box::new(prior_run()?),
                 )))
             },
-            || panic!("Already confirmed dispatch must be recovered first"),
-            || panic!("Resume must not submit another dispatch"),
+            || unexpected.reject("repeat prerequisites on resume"),
+            || unexpected.reject("dispatch again on resume"),
         )?;
         assert_eq!(
             finish_runner_handoff(
@@ -1155,7 +1179,7 @@ mod tests {
                     assert_eq!(run.id, 89);
                     Ok(())
                 },
-                |_| panic!("Publish must verify the release")
+                |_| unexpected.reject("confirm instead of verifying publication"),
             )?,
             RunnerHandoff::Published
         );
@@ -1169,29 +1193,31 @@ mod tests {
                         .then_some(RunnerHandoffTarget::Dispatched(Box::new(prior_run()?))))
                 },
                 || Ok(()),
-                || panic!("Must not replace the run that appeared while waiting"),
+                || unexpected.reject("replace run that appeared while waiting"),
             )?;
         assert!(matches!(target, RunnerHandoffTarget::Dispatched(run) if run.id == 89));
 
         let target = resolve_runner_handoff(
             || Ok(Some(RunnerHandoffTarget::Published)),
-            || panic!("A verified historical publication does not need new prerequisites"),
-            || panic!("A verified historical publication must not be replaced"),
+            || unexpected.reject("repeat prerequisites for published release"),
+            || unexpected.reject("dispatch for published release"),
         )?;
         assert_eq!(
             finish_runner_handoff(
                 target,
                 false,
-                |_| panic!("Already published"),
-                |_| panic!("Already published")
+                |_| unexpected.reject("watch published release"),
+                |_| unexpected.reject("confirm published release"),
             )?,
             RunnerHandoff::Published
         );
+        unexpected.assert_unused();
         Ok(())
     }
 
     #[test]
     fn runner_no_wait_never_reports_failed_or_unverified_finished_dispatch() -> Result<()> {
+        let unexpected = UnexpectedCallbacks::default();
         let mut raw = dispatch_run_json(&"a".repeat(40), 89);
         raw["status"] = json!("completed");
         raw["conclusion"] = json!("failure");
@@ -1205,30 +1231,31 @@ mod tests {
             finish_runner_handoff(
                 parse(raw.clone())?,
                 false,
-                |_| panic!("Failed dispatch"),
-                |_| panic!("Failed dispatch")
+                |_| unexpected.reject("watch failed dispatch"),
+                |_| unexpected.reject("confirm failed dispatch"),
             )
             .is_err()
         );
         raw["conclusion"] = json!("success");
-        assert!(
+        assert_eq!(
             finish_runner_handoff(
                 parse(raw.clone())?,
                 false,
                 |_| Err("Publication verification failed".into()),
-                |_| panic!("Finished dispatch needs verification")
-            )
-            .is_err()
+                |_| unexpected.reject("confirm completed dispatch"),
+            ),
+            Err("Publication verification failed".into())
         );
         assert_eq!(
             finish_runner_handoff(
                 parse(raw)?,
                 false,
                 |_| Ok(()),
-                |_| panic!("Finished dispatch needs verification")
+                |_| unexpected.reject("confirm completed dispatch"),
             )?,
             RunnerHandoff::Published
         );
+        unexpected.assert_unused();
         Ok(())
     }
 
