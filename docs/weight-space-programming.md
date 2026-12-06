@@ -358,6 +358,16 @@ adapter scale, memory envelope and fresh-process cache policy in a distinct
 for every completed invocation, including the middle control, rather than
 relying on an arm's summarized endpoints. It is not a complete-answer capture or
 an independent held-out quality verdict.
+The native runner reopens each canonical per-token F32 logits artifact, checks
+its receipt digest and exact length, rejects nonfinite coordinates, and computes
+maximum absolute error and minimum cosine across the ordered paired arrays in
+F64. It retains both original-to-edited-dense and edited-dense-to-sparse metrics
+under the same aggregate clock and independently applied logit tolerances.
+Undefined cosine cannot satisfy a declared cosine floor. Missing or failed
+producer rollback observations cannot be upgraded by explicit caller pass
+flags, and the three-arm diagnostic includes the middle arm's rollback.
+These metrics attribute teacher-forced logits only; correction-vector,
+complete-state, cancellation, and production complete-answer gates stay separate.
 
 Full matrices and repeated benchmarks remain owner-operated CI work. A laptop
 capture must be independently useful and fit its single predeclared allowance;

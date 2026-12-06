@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use crate::Result;
 use crate::identity::{Hasher, is_lower_hex};
 mod assessment;
+mod logit_replay;
 mod review;
 mod w8;
 
@@ -2160,6 +2161,17 @@ trait ExecutionRunner {
         invocation: &ArmInvocation<'_>,
         remaining_budget: Duration,
     ) -> ArmRunResult;
+
+    fn compare_logits(
+        &mut self,
+        _left: &ArmRunRecord,
+        _right: &ArmRunRecord,
+        _deadline: Instant,
+    ) -> Result<Option<logit_replay::Comparison>> {
+        // Test stubs may have no actual artifact bytes; no numerical result
+        // must be inferred from their synthetic digests.
+        Ok(None)
+    }
 }
 
 struct HostExecutionRunner;
@@ -2175,6 +2187,22 @@ impl ExecutionRunner for HostExecutionRunner {
         remaining_budget: Duration,
     ) -> ArmRunResult {
         run_swift_process(invocation, remaining_budget)
+    }
+
+    fn compare_logits(
+        &mut self,
+        left: &ArmRunRecord,
+        right: &ArmRunRecord,
+        deadline: Instant,
+    ) -> Result<Option<logit_replay::Comparison>> {
+        logit_replay::compare_runs(
+            &left.artifact_dir,
+            &left.output.logit_digests,
+            &right.artifact_dir,
+            &right.output.logit_digests,
+            deadline,
+        )
+        .map(Some)
     }
 }
 
@@ -2927,6 +2955,7 @@ struct ArmRunRecord {
     output: ArmRunOutput,
     cli_flags: Vec<&'static str>,
     combined_logit_digest: String,
+    artifact_dir: PathBuf,
 }
 
 fn invocation_receipt(
@@ -2951,6 +2980,7 @@ fn invocation_receipt(
         "rollbackStateParity": record.output.rollback_state_parity,
         "teardownConfirmed": record.output.teardown_confirmed,
         "forwardLogitsSha256": record.combined_logit_digest,
+        "stepLogitsSha256s": record.output.logit_digests,
     })
 }
 
@@ -3032,6 +3062,29 @@ fn aggregate_arm_power(runs: &[&ArmRunRecord]) -> (PowerSnapshot, PowerSnapshot)
     (first, last)
 }
 
+/// A negative observation is decisive, but an unobserved result is not a pass.
+/// Caller declarations can veto a pass; they cannot fill missing producer
+/// observations or override a negative producer observation.
+fn observed_parity(
+    observations: impl IntoIterator<Item = Option<bool>>,
+    declaration: Option<bool>,
+) -> Option<bool> {
+    let mut observed = false;
+    let mut complete = true;
+    if declaration == Some(false) {
+        return Some(false);
+    }
+    for observation in observations {
+        observed = true;
+        match observation {
+            Some(false) => return Some(false),
+            Some(true) => {}
+            None => complete = false,
+        }
+    }
+    (observed && complete).then_some(true)
+}
+
 fn aggregate_arms(
     request: &ExecuteRequest,
     records: &[ArmRunRecord],
@@ -3101,19 +3154,10 @@ fn aggregate_arms(
             ));
         }
 
-        let rollback_state_parity = if let Some(explicit) = request.arm_rollback_parity.get(&arm) {
-            Some(*explicit)
-        } else {
-            let parities: Vec<bool> = arm_runs
-                .iter()
-                .filter_map(|r| r.output.rollback_state_parity)
-                .collect();
-            if parities.len() == arm_runs.len() {
-                Some(parities.iter().all(|&p| p))
-            } else {
-                None
-            }
-        };
+        let rollback_state_parity = observed_parity(
+            arm_runs.iter().map(|r| r.output.rollback_state_parity),
+            request.arm_rollback_parity.get(&arm).copied(),
+        );
 
         let numerical_check = request.arm_numerical_checks.get(&arm).copied();
 
@@ -3310,6 +3354,7 @@ fn run_execute_with_runner(
                     output,
                     cli_flags,
                     combined_logit_digest,
+                    artifact_dir: arm_dir,
                 };
                 let failure = if Instant::now() >= deadline {
                     Some("deadline-during-arm")
@@ -3412,15 +3457,44 @@ fn run_execute_with_runner(
                 }
             }
 
-            let pair_rollback = prompt.rollback_parity.or_else(|| {
-                match (
+            let pair_rollback = observed_parity(
+                [
                     base.output.rollback_state_parity,
+                    mid.output.rollback_state_parity,
                     cand.output.rollback_state_parity,
-                ) {
-                    (Some(b), Some(c)) => Some(b && c),
-                    _ => None,
+                ],
+                prompt.rollback_parity,
+            );
+            let comparisons = (|| {
+                Ok::<_, String>((
+                    runner.compare_logits(base, mid, deadline)?,
+                    runner.compare_logits(mid, cand, deadline)?,
+                ))
+            })();
+            let (weight_comparison, execution_comparison) = match comparisons {
+                Ok(value) => value,
+                Err(error) => {
+                    drop(input_guards);
+                    let power = AggregatePower {
+                        before: aggregate_before,
+                        after: runner.power_snapshot(),
+                    };
+                    return Ok(incomplete_execution_receipt(
+                        &request,
+                        &validated,
+                        &execution_sha256,
+                        &prompt_sha256s,
+                        started,
+                        power,
+                        &records,
+                        "logit-comparison",
+                        json!({
+                            "pairId": pair_id,
+                            "detailSha256": crate::identity::sha256(error.as_bytes()),
+                        }),
+                    ));
                 }
-            });
+            };
 
             pairs.push(PairedObservation {
                 pair_id: pair_id.clone(),
@@ -3470,12 +3544,15 @@ fn run_execute_with_runner(
                     "candidateArm": middle_arm,
                     "latencyRatio": (base.output.latency_ms > 0.0).then_some(mid.output.latency_ms / base.output.latency_ms),
                     "logitDigestMatched": base.combined_logit_digest == mid.combined_logit_digest,
+                    "logitComparison": weight_comparison,
                 },
                 "middleVsCandidate": {
                     "baselineArm": middle_arm,
                     "candidateArm": candidate_arm,
                     "latencyRatio": (mid.output.latency_ms > 0.0).then_some(cand.output.latency_ms / mid.output.latency_ms),
                     "logitDigestMatched": mid.combined_logit_digest == cand.combined_logit_digest,
+                    "logitComparison": execution_comparison,
+                    "logitToleranceVerdict": execution_comparison.as_ref().and_then(|comparison| comparison.within_tolerances(request.numerical_tolerances)),
                 },
             }));
         }
@@ -4686,6 +4763,25 @@ mod tests {
         assert_eq!(rejected["execution"]["completedInvocations"], 0);
         assert_eq!(runner.recorded_invocations.len(), 1);
         Ok(())
+    }
+
+    #[test]
+    fn execute_rollback_cannot_be_upgraded_by_a_declared_pass() {
+        assert_eq!(
+            observed_parity([Some(true), Some(true), None], Some(true)),
+            None
+        );
+        assert_eq!(
+            observed_parity([Some(true), Some(false), None], Some(true)),
+            Some(false)
+        );
+        assert_eq!(
+            observed_parity([None, Some(true), Some(false)], None),
+            Some(false)
+        );
+        assert_eq!(observed_parity([Some(true); 3], None), Some(true));
+        assert_eq!(observed_parity([Some(true); 3], Some(false)), Some(false));
+        assert_eq!(observed_parity([], Some(true)), None);
     }
 
     #[test]
