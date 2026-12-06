@@ -765,6 +765,9 @@ budget too. Charge every attempt, verification step and failure to its task,
 retain complete answers and report exhausted budgets rather than dropping them.
 Compare reinvested candidate effort against this original-model control and
 against the same compensated graph at normal effort to attribute the gain.
+The screen reports the shared ceiling check separately. It requires the
+compensated equal-resource arm to use a distinct frozen effort policy before
+crediting an improvement to reinvested effort.
 Keep this result separate from the absolute latency/RAM gates: spending every
 saved millisecond does not demonstrate faster answers. Prompt/sampler controls
 remain necessary; shorter answers or repaired termination alone cannot count
