@@ -1,0 +1,447 @@
+//! Build a mixed decoder from two independently pinned versions of Qwen3-ASR.
+
+use std::collections::BTreeSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use bonsai_gguf::{IndexedTensor, ParsedIndex};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{
+    asr_semantic_metadata, check_asr_recovery_geometry, is_asr_lora_eligible,
+    metadata_architecture, open_gguf_and_index, stock_gguf_policy,
+};
+use crate::{Result, identity::hash_reader_checked};
+
+const DONOR_BYTES: u64 = 1_319_830_496;
+const DONOR_SHA256: &str = "b7afe3674f653fa84f712ed2440353c6e7cf7f93697fef76b05a26538b24844e";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct PrepareRequest {
+    schema_version: u32,
+    reference_gguf_path: PathBuf,
+    donor_gguf_path: PathBuf,
+    output_path: PathBuf,
+    sites: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct Pin {
+    bytes: u64,
+    sha256: String,
+}
+
+pub(super) fn prepare(request: &PrepareRequest) -> Result<Value> {
+    let reference =
+        serde_json::from_str(include_str!("../../../../src/speech-asr/model.lock.json"))
+            .map_err(|error| error.to_string())?;
+    prepare_pinned(
+        request,
+        &reference,
+        &Pin {
+            bytes: DONOR_BYTES,
+            sha256: DONOR_SHA256.into(),
+        },
+    )
+}
+
+struct Input {
+    file: File,
+    index: ParsedIndex,
+}
+
+fn pinned(path: &Path, label: &str, pin: &Pin) -> Result<Input> {
+    let (mut file, bytes, index) = open_gguf_and_index(path, label, true)?;
+    if bytes != pin.bytes
+        || index.version != 3
+        || metadata_architecture(&index).as_deref() != Some("qwen3_asr")
+    {
+        return Err(format!("{label} differs from its locked Qwen3-ASR GGUF."));
+    }
+    file.rewind().map_err(|e| e.to_string())?;
+    hash_reader_checked(
+        &mut file,
+        Some(bytes),
+        Some(&pin.sha256),
+        &mut crate::startup_cancel::checkpoint,
+    )?;
+    Ok(Input { file, index })
+}
+
+// The shared parser already validated this header. Walk the original metadata
+// to copy its serialized bytes, including tokenizer tables, without re-encoding.
+fn take<'a>(remaining: &mut &'a [u8], count: usize) -> Result<&'a [u8]> {
+    let (value, tail) = remaining
+        .split_at_checked(count)
+        .ok_or("Truncated ASR GGUF header.")?;
+    *remaining = tail;
+    Ok(value)
+}
+
+fn word(remaining: &mut &[u8]) -> Result<u32> {
+    Ok(u32::from_le_bytes(
+        take(remaining, 4)?
+            .try_into()
+            .map_err(|_| "Invalid GGUF type.")?,
+    ))
+}
+
+fn count(remaining: &mut &[u8]) -> Result<usize> {
+    let value = u64::from_le_bytes(
+        take(remaining, 8)?
+            .try_into()
+            .map_err(|_| "Invalid GGUF count.")?,
+    );
+    usize::try_from(value).map_err(|e| e.to_string())
+}
+
+fn skip_values(remaining: &mut &[u8], kind: u32, items: usize) -> Result<()> {
+    let width = match kind {
+        0 | 1 | 7 => 1,
+        2 | 3 => 2,
+        4..=6 => 4,
+        10..=12 => 8,
+        8 => {
+            for _ in 0..items {
+                let len = count(remaining)?;
+                take(remaining, len)?;
+            }
+            return Ok(());
+        }
+        _ => return Err("Unsupported ASR GGUF metadata type.".into()),
+    };
+    take(
+        remaining,
+        items
+            .checked_mul(width)
+            .ok_or("GGUF metadata extent overflow.")?,
+    )?;
+    Ok(())
+}
+
+fn metadata_prefix(input: &mut Input) -> Result<Vec<u8>> {
+    let size = usize::try_from(input.index.data_offset).map_err(|e| e.to_string())?;
+    if size > super::MAX_GGUF_METADATA_BUDGET {
+        return Err("ASR GGUF header exceeds 128 MiB.".into());
+    }
+    let mut header = vec![0; size];
+    input
+        .file
+        .rewind()
+        .and_then(|()| input.file.read_exact(&mut header))
+        .map_err(|e| e.to_string())?;
+    let mut remaining = header.get(24..).ok_or("Truncated GGUF prefix.")?;
+    for _ in 0..input.index.metadata.len() {
+        skip_values(&mut remaining, 8, 1)?;
+        let kind = word(&mut remaining)?;
+        if kind == 9 {
+            let element = word(&mut remaining)?;
+            let items = count(&mut remaining)?;
+            skip_values(&mut remaining, element, items)?;
+        } else {
+            skip_values(&mut remaining, kind, 1)?;
+        }
+    }
+    header.truncate(size - remaining.len());
+    Ok(header)
+}
+
+fn selection(
+    reference: &ParsedIndex,
+    donor: &ParsedIndex,
+    requested: Option<&[String]>,
+) -> Result<BTreeSet<String>> {
+    if reference.tensors.len() != donor.tensors.len()
+        || reference.tensors.iter().any(|(name, tensor)| {
+            donor
+                .tensors
+                .get(name)
+                .is_none_or(|other| other.dimensions != tensor.dimensions)
+        })
+        || !reference
+            .metadata
+            .iter()
+            .filter(|(key, _)| asr_semantic_metadata(key))
+            .eq(donor
+                .metadata
+                .iter()
+                .filter(|(key, _)| asr_semantic_metadata(key)))
+    {
+        return Err("Donor and reference ASR tensor dimensions or runtime metadata differ.".into());
+    }
+    let compatible: BTreeSet<_> = reference
+        .tensors
+        .iter()
+        .filter(|(name, original)| {
+            let packed = &donor.tensors[*name];
+            is_asr_lora_eligible(name)
+                && original.type_id == 8
+                && matches!(packed.type_id, 12 | 14)
+                && original.dimensions.len() == 2
+                && original.dimensions[0].is_multiple_of(256)
+                && packed.bytes < original.bytes
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    let selected = if let Some(requested) = requested {
+        let selected: BTreeSet<_> = requested.iter().cloned().collect();
+        if selected.len() != requested.len() || !selected.is_subset(&compatible) {
+            return Err(
+                "ASR sites must be distinct supported Q8_0 to Q4_K/Q6_K decoder projections."
+                    .into(),
+            );
+        }
+        selected
+    } else {
+        compatible
+    };
+    if selected.is_empty() {
+        return Err(
+            "ASR base preparation requires at least one compatible decoder projection.".into(),
+        );
+    }
+    Ok(selected)
+}
+
+fn descriptor(header: &mut Vec<u8>, name: &str, tensor: &IndexedTensor, offset: u64) -> Result<()> {
+    header.extend_from_slice(
+        &u64::try_from(name.len())
+            .map_err(|e| e.to_string())?
+            .to_le_bytes(),
+    );
+    header.extend_from_slice(name.as_bytes());
+    header.extend_from_slice(
+        &u32::try_from(tensor.dimensions.len())
+            .map_err(|e| e.to_string())?
+            .to_le_bytes(),
+    );
+    for dim in &tensor.dimensions {
+        header.extend_from_slice(&dim.to_le_bytes());
+    }
+    header.extend_from_slice(&tensor.type_id.to_le_bytes());
+    header.extend_from_slice(&offset.to_le_bytes());
+    Ok(())
+}
+
+fn write_model(
+    output: &mut File,
+    reference: &mut Input,
+    donor: &mut Input,
+    sites: &BTreeSet<String>,
+) -> Result<u64> {
+    let mut header = metadata_prefix(reference)?;
+    let mut order: Vec<_> = reference.index.tensors.iter().collect();
+    order.sort_by_key(|(_, tensor)| tensor.offset);
+    let alignment = reference.index.alignment;
+    let mut offset = 0u64;
+    let mut payloads = Vec::with_capacity(order.len());
+    for (name, original) in order {
+        let changed = sites.contains(name);
+        let tensor = if changed {
+            &donor.index.tensors[name]
+        } else {
+            original
+        };
+        descriptor(&mut header, name, tensor, offset)?;
+        let padded = tensor
+            .bytes
+            .checked_next_multiple_of(alignment)
+            .ok_or("ASR alignment overflow.")?;
+        payloads.push((changed, tensor.offset, tensor.bytes, padded - tensor.bytes));
+        offset = offset
+            .checked_add(padded)
+            .ok_or("ASR output extent overflow.")?;
+    }
+    let start = usize::try_from(reference.index.data_offset).map_err(|e| e.to_string())?;
+    if header
+        .len()
+        .checked_next_multiple_of(usize::try_from(alignment).map_err(|e| e.to_string())?)
+        != Some(start)
+    {
+        return Err("ASR descriptor geometry changed the GGUF header size.".into());
+    }
+    header.resize(start, 0);
+    output.write_all(&header).map_err(|e| e.to_string())?;
+    let mut buffer = vec![0u8; 1 << 20];
+    for (changed, position, bytes, padding) in payloads {
+        let source = if changed {
+            &mut donor.file
+        } else {
+            &mut reference.file
+        };
+        source
+            .seek(SeekFrom::Start(position))
+            .map_err(|e| e.to_string())?;
+        let mut left = bytes;
+        while left != 0 {
+            crate::startup_cancel::checkpoint()?;
+            let n = usize::try_from(left.min(1 << 20)).map_err(|e| e.to_string())?;
+            source
+                .read_exact(&mut buffer[..n])
+                .and_then(|()| output.write_all(&buffer[..n]))
+                .map_err(|e| e.to_string())?;
+            left -= u64::try_from(n).map_err(|e| e.to_string())?;
+        }
+        io::copy(&mut io::repeat(0).take(padding), output).map_err(|e| e.to_string())?;
+    }
+    reference
+        .index
+        .data_offset
+        .checked_add(offset)
+        .ok_or_else(|| "ASR GGUF size overflow.".into())
+}
+
+fn prepare_pinned(request: &PrepareRequest, reference_pin: &Pin, donor_pin: &Pin) -> Result<Value> {
+    let path = &request.output_path;
+    bonsai_artifacts::validate_external_path(path).map_err(|e| e.to_string())?;
+    if request.schema_version != 1
+        || !path.is_absolute()
+        || fs::exists(path).map_err(|e| e.to_string())?
+    {
+        return Err(
+            "prepare-asr-base requires schemaVersion 1 and a fresh absolute outputPath.".into(),
+        );
+    }
+    let mut reference = pinned(
+        &request.reference_gguf_path,
+        "referenceGgufPath",
+        reference_pin,
+    )?;
+    let mut donor = pinned(&request.donor_gguf_path, "donorGgufPath", donor_pin)?;
+    let sites = selection(&reference.index, &donor.index, request.sites.as_deref())?;
+    let stage = path.with_extension(format!("{}.partial", crate::startup_process::unique()));
+    let mut options = OpenOptions::new();
+    options.create_new(true).read(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.share_mode(0);
+    }
+    let file = options.open(&stage).map_err(|e| e.to_string())?;
+    let _cleanup = crate::fs_guard::TempFileGuard::new(stage.clone());
+    let mut file = file;
+    let bytes = write_model(&mut file, &mut reference, &mut donor, &sites)?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    let mut policy = stock_gguf_policy();
+    policy.retain_string_array = asr_semantic_metadata;
+    policy.retain_scalar_array = |key, _| asr_semantic_metadata(key);
+    let produced = bonsai_gguf::read_index(&mut file, bytes, &policy).map_err(|e| e.to_string())?;
+    check_asr_recovery_geometry(&produced, bytes, &reference.index, reference_pin.bytes)?;
+    file.rewind().map_err(|e| e.to_string())?;
+    let (_, digest) = hash_reader_checked(
+        &mut file,
+        Some(bytes),
+        None,
+        &mut crate::startup_cancel::checkpoint,
+    )?;
+    drop(file);
+    fs::hard_link(&stage, path).map_err(|e| e.to_string())?;
+    Ok(
+        json!({"schemaVersion": 1, "operation": "prepare-asr-base", "published": true,
+        "baseSha256": digest, "baseBytes": bytes, "referenceSha256": reference_pin.sha256,
+        "referenceBytes": reference_pin.bytes, "donorSha256": donor_pin.sha256, "donorBytes": donor_pin.bytes,
+        "sites": sites}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bounded_input::ScratchDir;
+    use crate::speech_lora::{check_asr_retained_payloads, tests::build_synthetic_gguf};
+
+    #[test]
+    fn prepare_asr_base_transplants_only_pinned_decoder_projections() -> Result<()> {
+        let root = ScratchDir::new("asr-base-transplant")?;
+        let attn = "dec.blocks.0.attn.q.weight";
+        let down = "dec.blocks.0.ffn.down.weight";
+        let encoder = "enc.blocks.0.attn.q.weight";
+        let norm = "dec.blocks.0.attn_norm.weight";
+        let q8 = [1; 272];
+        let q4 = [2; 144];
+        let q6 = [3; 210];
+        let reference = build_synthetic_gguf(
+            "qwen3_asr",
+            &[
+                (attn, &[256, 1], 8, &q8),
+                (encoder, &[256, 1], 8, &q8),
+                (norm, &[1], 0, &[0; 4]),
+                (down, &[256, 1], 8, &q8),
+            ],
+        );
+        let donor = build_synthetic_gguf(
+            "qwen3_asr",
+            &[
+                (down, &[256, 1], 14, &q6),
+                (norm, &[1], 0, &[1; 4]),
+                (attn, &[256, 1], 12, &q4),
+                (encoder, &[256, 1], 12, &q4),
+            ],
+        );
+        let mut request = PrepareRequest {
+            schema_version: 1,
+            reference_gguf_path: root.join("reference.gguf"),
+            donor_gguf_path: root.join("donor.gguf"),
+            output_path: root.join("new.gguf"),
+            sites: None,
+        };
+        let save = |path, bytes: &[u8]| -> Result<Pin> {
+            fs::write(path, bytes).map_err(|e| e.to_string())?;
+            Ok(Pin {
+                bytes: u64::try_from(bytes.len()).map_err(|e| e.to_string())?,
+                sha256: crate::identity::sha256(bytes),
+            })
+        };
+        let ref_pin = save(&request.reference_gguf_path, &reference)?;
+        let donor_pin = save(&request.donor_gguf_path, &donor)?;
+        assert!(prepare(&request).is_err());
+        let wrong_pin = Pin {
+            bytes: donor_pin.bytes,
+            sha256: ref_pin.sha256.clone(),
+        };
+        assert!(prepare_pinned(&request, &ref_pin, &wrong_pin).is_err());
+        request.sites = Some(vec![encoder.into()]);
+        assert!(prepare_pinned(&request, &ref_pin, &donor_pin).is_err());
+        assert!(!request.output_path.exists());
+        request.sites = None;
+        let receipt = prepare_pinned(&request, &ref_pin, &donor_pin)?;
+        assert_eq!(receipt["sites"], json!([attn, down]));
+        assert_eq!(
+            receipt["baseSha256"],
+            crate::identity::sha256(&fs::read(&request.output_path).map_err(|e| e.to_string())?)
+        );
+        assert!(prepare_pinned(&request, &ref_pin, &donor_pin).is_err());
+        let (mut candidate, size, index) =
+            open_gguf_and_index(&request.output_path, "candidate", true)?;
+        let (mut original, _, ref_index) =
+            open_gguf_and_index(&request.reference_gguf_path, "original", true)?;
+        assert!(size < ref_pin.bytes);
+        assert_eq!(
+            check_asr_retained_payloads(&mut candidate, &index, &mut original, &ref_index)?,
+            276
+        );
+        for (name, kind, payload) in [(attn, 12, q4.as_slice()), (down, 14, q6.as_slice())] {
+            let tensor = &index.tensors[name];
+            assert_eq!(tensor.type_id, kind);
+            let mut actual = vec![0; payload.len()];
+            candidate
+                .seek(SeekFrom::Start(tensor.offset))
+                .and_then(|_| candidate.read_exact(&mut actual))
+                .map_err(|e| e.to_string())?;
+            assert_eq!(actual, payload);
+        }
+        request.sites = Some(vec![down.into()]);
+        request.output_path = root.join("one.gguf");
+        let subset = prepare_pinned(&request, &ref_pin, &donor_pin)?;
+        assert_eq!(subset["sites"], json!([down]));
+        let (mut one, _, subset_index) = open_gguf_and_index(&request.output_path, "subset", true)?;
+        assert_eq!(
+            check_asr_retained_payloads(&mut one, &subset_index, &mut original, &ref_index)?,
+            548
+        );
+        Ok(())
+    }
+}
