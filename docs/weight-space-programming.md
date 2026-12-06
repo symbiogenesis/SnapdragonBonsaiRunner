@@ -649,6 +649,15 @@ an accounting-only result; no compacted/compensation flags are recommended for
 it. These checks do not authenticate captures, qualify actual serving memory or
 promote the profile.
 
+The stack planner preserves diagnostic memory and interference accounting for
+unadmitted artifacts, but recommends adapter and FFN launch flags only when
+the stack matches active Bonsai geometry and the same explicit NPU-friendly
+32-rank, 512 MiB adapter verifier used by the Windows broker approves each
+exact input. A plan without a primary adapter explicitly disables automatic
+DaisyRose attachment, including extra-only and omission-only stacks.
+The `launcherAdapterStackEligible` and `launcherAdapterStackReasons` fields
+describe this intake decision; they are not runtime or behavior verdicts.
+
 The live FFN capture and compensated replay wrapper now sends each arm
 through the existing native completion supervisor. The fit-plan pin also
 gates that invocation; source-bound executable and adapter/recovery bytes

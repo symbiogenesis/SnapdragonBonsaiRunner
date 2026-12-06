@@ -1255,8 +1255,9 @@ fn adapter_stack_cli_roundtrips_audit_orthogonalize_and_plan()
         let flags = plan_json["recommendedLauncherFlags"]
             .as_array()
             .ok_or("Missing recommendedLauncherFlags")?;
-        assert!(flags.iter().any(|f| f == "--daisyrose-lora"));
-        assert!(flags.iter().any(|f| f == "--extra-lora"));
+        assert_eq!(plan_json["launcherAdapterStackEligible"], cfg!(windows));
+        assert_eq!(flags.iter().any(|f| f == "--daisyrose-lora"), cfg!(windows));
+        assert_eq!(flags.iter().any(|f| f == "--extra-lora"), cfg!(windows));
         Ok(())
     })();
     let cleanup = fs::remove_dir_all(&scratch);

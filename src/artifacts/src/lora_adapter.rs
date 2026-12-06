@@ -107,6 +107,19 @@ pub fn verify_multi_rank_lora_gguf(
     verify(path, max_rank_limit, max_bytes, envelope)
 }
 
+/// Verify an explicit primary or extra chat LoRA against the launcher's shared
+/// 32-rank, 512 MiB, NPU-friendly envelope. Pinned release locks have their
+/// own independently reviewed limits.
+///
+/// # Errors
+/// Rejects the same file and format violations as
+/// [`verify_multi_rank_lora_gguf`].
+pub fn verify_explicit_chat_lora_gguf(
+    path: &Path,
+) -> Result<VerifiedMultiRankAdapter, ArtifactError> {
+    verify_multi_rank_lora_gguf(path, 32, 512 * 1024 * 1024, MultiRankEnvelope::NpuFriendly)
+}
+
 /// Validate the contents and compare the factor inventory of a digest-verified adapter.
 ///
 /// The caller must hold the same file open with write and replacement excluded

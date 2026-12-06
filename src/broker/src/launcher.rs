@@ -1222,8 +1222,6 @@ impl LaunchConfig {
             })
     }
 
-    const MAX_DAISYROSE_RANK: u16 = 32;
-    const MAX_DAISYROSE_BYTES: u64 = 512 * 1024 * 1024;
     const MAX_COMPACTED_FFN_JSON_BYTES: u64 = 16 * 1024 * 1024;
 
     fn verify_explicit_multi_rank_adapter(
@@ -1235,13 +1233,8 @@ impl LaunchConfig {
         if !path.is_file() {
             return Err(LaunchError::Adapter);
         }
-        let guard = bonsai_artifacts::verify_multi_rank_lora_gguf(
-            path,
-            Self::MAX_DAISYROSE_RANK,
-            Self::MAX_DAISYROSE_BYTES,
-            bonsai_artifacts::MultiRankEnvelope::NpuFriendly,
-        )
-        .map_err(|_| LaunchError::Adapter)?;
+        let guard = bonsai_artifacts::verify_explicit_chat_lora_gguf(path)
+            .map_err(|_| LaunchError::Adapter)?;
         Ok(VerifiedDaisyRose {
             guard,
             default_scale_tenths,

@@ -1531,6 +1531,40 @@ fn recovery_composition_matches(
         && primary_scale_bits == Some(geometry.adapter_scale_bits.as_str())
 }
 
+fn verify_stack_for_launcher(
+    adapters: &[ParsedAdapter],
+) -> (Vec<bonsai_artifacts::VerifiedMultiRankAdapter>, Vec<String>) {
+    let mut guards = Vec::new();
+    let mut reasons = Vec::new();
+    for (index, adapter) in adapters.iter().enumerate() {
+        if adapter
+            .targets
+            .iter()
+            .any(|target| target.swift_dims_match != Some(true))
+            || !evaluate_envelope(adapter).npu_friendly
+        {
+            reasons.push(format!(
+                "Adapter {index} does not match the active base geometry and NPU-friendly target envelope."
+            ));
+            continue;
+        }
+        match bonsai_artifacts::verify_explicit_chat_lora_gguf(&adapter.path) {
+            Ok(guard)
+                if guard.sha256() == adapter.sha256 && guard.bytes() == adapter.file_bytes =>
+            {
+                guards.push(guard);
+            }
+            Ok(_) => reasons.push(format!(
+                "Adapter {index} changed between audit and launcher verification."
+            )),
+            Err(_) => reasons.push(format!(
+                "Adapter {index} failed the explicit chat adapter verifier."
+            )),
+        }
+    }
+    (guards, reasons)
+}
+
 fn run_plan(req: &PlanRequest) -> Result<Value> {
     if req.schema_version != SCHEMA_VERSION {
         return Err("adapter-stack plan requires schemaVersion 1.".into());
@@ -1594,6 +1628,11 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
         all_adapters.push(parsed);
     }
 
+    // Preserve the offline audit and geometry report for exploratory inputs,
+    // but only recommend a launch stack whose exact bytes pass runtime intake.
+    // Hold these read locks through receipt construction.
+    let (_stack_guards, stack_admission_reasons) = verify_stack_for_launcher(&all_adapters);
+    let stack_flags_eligible = stack_admission_reasons.is_empty();
     let overlap = compute_stack_interference(&all_adapters)?;
     let total_lora_file_bytes = primary_file_bytes.saturating_add(extra_file_bytes);
     let total_lora_dense_bytes = primary_dense_bytes.saturating_add(extra_dense_bytes);
@@ -1618,18 +1657,24 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
     // A positive-rank plan without a factor artifact is geometry only. Do not
     // recommend runtime options for a profile the current consumer cannot form.
     let ffn_inventory_matched = match_recovery(compacted_ffn.as_ref(), ffn_compensation.as_ref())?;
-    let ffn_composition_matched = compacted_ffn.as_ref().zip(ffn_compensation.as_ref()).map(
-        |(plan, recovery)| {
-            recovery_composition_matches(
-                plan,
-                recovery,
-                req.primary_path.as_ref().and_then(|_| all_adapters.first()).map(|a| a.sha256.as_str()),
-                primary_scale_bits,
-                req.extra_paths.len(),
-            )
-        },
-    );
-    let ffn_flags_eligible = ffn_inventory_matched && ffn_composition_matched != Some(false);
+    let ffn_composition_matched =
+        compacted_ffn
+            .as_ref()
+            .zip(ffn_compensation.as_ref())
+            .map(|(plan, recovery)| {
+                recovery_composition_matches(
+                    plan,
+                    recovery,
+                    req.primary_path
+                        .as_ref()
+                        .and_then(|_| all_adapters.first())
+                        .map(|a| a.sha256.as_str()),
+                    primary_scale_bits,
+                    req.extra_paths.len(),
+                )
+            });
+    let ffn_flags_eligible =
+        stack_flags_eligible && ffn_inventory_matched && ffn_composition_matched != Some(false);
     let steering_inspection = req
         .steering_path
         .as_deref()
@@ -1681,17 +1726,19 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
         i64::try_from(ffn_net_savings_i128).map_err(|_| "FFN net RAM savings overflows i64.")?;
 
     let mut recommended_flags = Vec::new();
-    if let Some(primary) = &req.primary_path {
-        recommended_flags.push("--daisyrose-lora".to_owned());
-        recommended_flags.push(primary.display().to_string());
-    } else if ffn_compensation.is_some() && ffn_flags_eligible {
-        // An adapter-free recovery must not silently acquire an automatic
-        // DaisyRose attachment on the matched PQ2 base.
-        recommended_flags.push("--no-daisyrose-lora".to_owned());
-    }
-    for extra in &req.extra_paths {
-        recommended_flags.push("--extra-lora".to_owned());
-        recommended_flags.push(extra.display().to_string());
+    if stack_flags_eligible {
+        if let Some(primary) = &req.primary_path {
+            recommended_flags.push("--daisyrose-lora".to_owned());
+            recommended_flags.push(primary.display().to_string());
+        } else {
+            // The ledger has no primary adapter. An extra-only, omission-only
+            // or adapter-free plan must not acquire an automatic primary.
+            recommended_flags.push("--no-daisyrose-lora".to_owned());
+        }
+        for extra in &req.extra_paths {
+            recommended_flags.push("--extra-lora".to_owned());
+            recommended_flags.push(extra.display().to_string());
+        }
     }
     if let Some(compacted) = &req.compacted_ffn_path
         && ffn_flags_eligible
@@ -1711,7 +1758,7 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
     }
 
     let mut optional_flags = Vec::new();
-    if total_sparse_a_savings_bytes > 0 {
+    if stack_flags_eligible && total_sparse_a_savings_bytes > 0 {
         optional_flags.push("--multi-rank-adapter-sparse-a".to_owned());
     }
 
@@ -1728,6 +1775,8 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
         "dataDirectory": req.data_directory,
         "primaryAdapter": primary_report,
         "extraAdapters": extra_reports,
+        "launcherAdapterStackEligible": stack_flags_eligible,
+        "launcherAdapterStackReasons": stack_admission_reasons,
         "compactedFfn": compacted_ffn.as_ref().map(|f| json!({
             "path": req.compacted_ffn_path,
             "fileBytes": f.file_bytes,
@@ -2195,11 +2244,64 @@ mod tests {
         let flags = plan["recommendedLauncherFlags"]
             .as_array()
             .ok_or("Missing recommendedLauncherFlags")?;
-        assert!(flags.iter().any(|f| f == "--daisyrose-lora"));
-        assert!(flags.iter().any(|f| f == "--extra-lora"));
+        // Synthetic adapter dimensions are intentionally not valid for the
+        // active base. Retain their ledger but don't recommend launching.
+        assert_eq!(plan["launcherAdapterStackEligible"], false);
+        assert!(!flags.iter().any(|f| f == "--daisyrose-lora"));
+        assert!(!flags.iter().any(|f| f == "--extra-lora"));
         assert!(!flags.iter().any(|f| f == "--compacted-ffn-plan"));
         assert!(!flags.iter().any(|f| f == "--ffn-compensation"));
         assert!(flags.iter().any(|f| f == "--residual-direction"));
+        Ok(())
+    }
+
+    #[test]
+    fn plan_without_primary_explicitly_disables_automatic_attachment() -> Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-Stack-NoPrimary")?;
+        let data = scratch.join("data");
+        fs::create_dir(&data).map_err(|err| err.to_string())?;
+        let result = run(json!({"operation":"plan","dataDirectory":data}))?;
+        assert_eq!(result["launcherAdapterStackEligible"], true);
+        assert_eq!(
+            result["recommendedLauncherFlags"],
+            json!(["--no-daisyrose-lora"])
+        );
+        assert_eq!(result["memoryLedger"]["primaryLoraFileBytes"], 0);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn plan_reuses_explicit_adapter_verifier_for_extra_only_stack() -> Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-Stack-ExtraOnly")?;
+        let data = scratch.join("data");
+        fs::create_dir(&data).map_err(|err| err.to_string())?;
+        let extra_path = scratch.join("extra.gguf");
+        write_test_adapter(
+            &extra_path,
+            ExportDtype::F16,
+            1.0,
+            &[ExportTensorPair {
+                gguf_base_name: "blk.0.ffn_down.weight".into(),
+                in_features: 17_408,
+                out_features: 5_120,
+                rank: 1,
+                lora_a_f32: vec![0.5; 17_408],
+                lora_b_f32: vec![0.5; 5_120],
+            }],
+        )?;
+        let result =
+            run(json!({"operation":"plan","dataDirectory":data,"extraPaths":[extra_path]}))?;
+        assert_eq!(result["launcherAdapterStackEligible"], true);
+        assert_eq!(
+            result["recommendedLauncherFlags"],
+            json!([
+                "--no-daisyrose-lora",
+                "--extra-lora",
+                extra_path.display().to_string()
+            ])
+        );
+        assert_eq!(result["memoryLedger"]["primaryLoraFileBytes"], 0);
         Ok(())
     }
 
@@ -2295,13 +2397,37 @@ mod tests {
             recovery_composition_matches(p, r, sha, bits, count)
         };
         assert!(match_recovery(Some(&plan), Some(&recovery))?);
-        assert!(matches(&plan, &recovery, Some(digest.as_str()), Some("3f800000"), 0));
+        assert!(matches(
+            &plan,
+            &recovery,
+            Some(digest.as_str()),
+            Some("3f800000"),
+            0
+        ));
         assert!(!matches(&plan, &recovery, Some(digest.as_str()), None, 0));
-        assert!(!matches(&plan, &recovery, Some(digest.as_str()), Some("00000000"), 0));
+        assert!(!matches(
+            &plan,
+            &recovery,
+            Some(digest.as_str()),
+            Some("00000000"),
+            0
+        ));
         assert!(!matches(&plan, &recovery, None, Some("3f800000"), 0));
-        assert!(!matches(&plan, &recovery, Some(digest.as_str()), Some("3f800000"), 1));
+        assert!(!matches(
+            &plan,
+            &recovery,
+            Some(digest.as_str()),
+            Some("3f800000"),
+            1
+        ));
         plan.site_count = 2;
-        assert!(!matches(&plan, &recovery, Some(digest.as_str()), Some("3f800000"), 0));
+        assert!(!matches(
+            &plan,
+            &recovery,
+            Some(digest.as_str()),
+            Some("3f800000"),
+            0
+        ));
         plan.site_count = 1;
         recovery.geometry.adapter_sha256 = None;
         recovery.geometry.adapter_scale_bits = "00000000".into();
