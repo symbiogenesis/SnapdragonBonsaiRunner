@@ -21,6 +21,7 @@ mod logit_replay;
 mod objective_replay;
 mod review;
 mod source_replay;
+mod w1_inventory;
 mod w8;
 
 const SCHEMA_VERSION: u32 = 1;
@@ -47,6 +48,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 enum Request {
+    W1Inventory(Box<w1_inventory::Request>),
     ObjectivePolicy(Box<objective_replay::PolicyRequest>),
     ObjectiveReplay(Box<objective_replay::ReplayRequest>),
     W8Screen(Box<w8::Screen>),
@@ -1999,6 +2001,7 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
 pub fn run(request: Value) -> Result<Value> {
     let parsed: Request = serde_json::from_value(request).map_err(|err| err.to_string())?;
     match parsed {
+        Request::W1Inventory(request) => w1_inventory::prepare(*request),
         Request::ObjectivePolicy(request) => objective_replay::plan(*request),
         Request::ObjectiveReplay(request) => objective_replay::replay(*request),
         Request::Plan(plan) => run_plan(*plan),

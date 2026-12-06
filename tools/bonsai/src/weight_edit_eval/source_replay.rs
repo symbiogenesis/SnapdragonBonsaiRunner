@@ -22,8 +22,8 @@ const MAX_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct FilePin {
-    path: PathBuf,
-    sha256: String,
+    pub(super) path: PathBuf,
+    pub(super) sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -43,7 +43,7 @@ struct CaptureSources {
     reviews: [FilePin; 2],
 }
 
-struct ReadBudget(u64);
+pub(super) struct ReadBudget(pub(super) u64);
 
 impl FilePin {
     fn read(&self, budget: &mut ReadBudget, limit: u64) -> Result<Vec<u8>> {
@@ -67,7 +67,11 @@ impl FilePin {
         Ok(bytes)
     }
 
-    fn read_json<T: DeserializeOwned>(&self, budget: &mut ReadBudget, limit: u64) -> Result<T> {
+    pub(super) fn read_json<T: DeserializeOwned>(
+        &self,
+        budget: &mut ReadBudget,
+        limit: u64,
+    ) -> Result<T> {
         let bytes = self.read(budget, limit)?;
         let value = crate::strict_json::decode(crate::bounded_input::strip_utf8_bom(&bytes))
             .map_err(|error| crate::cli::bounded_json_error(&error))?;

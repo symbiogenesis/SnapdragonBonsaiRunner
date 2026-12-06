@@ -1,0 +1,285 @@
+//! Model-free intake of the custodian's sealed W1 task and rubric bytes.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+use super::assessment::{Assessment, Task};
+use super::objective_replay::Policy;
+use super::source_replay::{FilePin, ReadBudget};
+use super::{PromptSplits, Result, require_nonempty_token, require_sha256};
+use crate::identity::sha256;
+
+const MAX_SPLIT_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_RUBRIC_BYTES: u64 = 1024 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 4096;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Request {
+    packet_directory: PathBuf,
+    expected_manifest_sha256: String,
+    execution_settings_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Manifest {
+    schema_version: u32,
+    fit_sha256: String,
+    development_sha256: String,
+    heldout_sha256: String,
+    rubric_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SourceTask {
+    group_description: String,
+    category: String,
+    dimensions: Vec<String>,
+    request: String,
+    policy: String,
+    anchor: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ChatRequest {
+    messages: Vec<Message>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Message {
+    role: String,
+    content: String,
+}
+
+fn parse<T: DeserializeOwned>(source: &str) -> Result<T> {
+    let value = crate::strict_json::decode(source.as_bytes())
+        .map_err(|error| crate::cli::bounded_json_error(&error))?;
+    serde_json::from_value(value).map_err(|error| crate::cli::bounded_json_error(&error))
+}
+
+fn read_source<T: DeserializeOwned>(
+    directory: &Path,
+    file: &str,
+    digest: String,
+    budget: &mut ReadBudget,
+    limit: u64,
+) -> Result<T> {
+    FilePin {
+        path: directory.join(file),
+        sha256: digest,
+    }
+    .read_json(budget, limit)
+}
+
+#[derive(Default)]
+struct Inventory {
+    tasks: BTreeMap<String, Task>,
+    message_hashes: BTreeSet<String>,
+}
+
+impl Inventory {
+    fn admit(&mut self, rows: Vec<SourceTask>) -> Result<Vec<String>> {
+        let mut history_coverage = BTreeMap::<String, [bool; 2]>::new();
+        let mut unicode = false;
+        let mut ids = Vec::with_capacity(rows.len());
+        for row in rows {
+            require_nonempty_token(&row.group_description, "W1 group description")?;
+            if row.anchor.trim().is_empty() {
+                return Err("W1 task requires an independent grading anchor.".into());
+            }
+            let request: ChatRequest = parse(&row.request)?;
+            let messages = &request.messages;
+            if messages.len().is_multiple_of(2)
+                || messages.iter().enumerate().any(|(i, m)| {
+                    m.content.trim().is_empty()
+                        || m.role != if i % 2 == 0 { "user" } else { "assistant" }
+                })
+            {
+                return Err("W1 task requires complete alternating user and assistant turns ending with the user's request.".into());
+            }
+            unicode |= messages.iter().any(|message| !message.content.is_ascii());
+            history_coverage.entry(row.category.clone()).or_default()
+                [usize::from(messages.len() > 1)] = true;
+            let canonical = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
+            if !self.message_hashes.insert(sha256(&canonical)) {
+                return Err("W1 inventory repeats an ordered message history.".into());
+            }
+            let id = sha256(row.request.as_bytes());
+            let policy: Policy = parse(&row.policy)?;
+            policy.verify_task(&id)?;
+            let task = Task {
+                group_id: sha256(row.group_description.as_bytes()),
+                category: row.category,
+                dimensions: row.dimensions,
+                objective_policy_sha256: Some(policy.digest()?),
+            };
+            self.tasks.insert(id.clone(), task);
+            ids.push(id);
+        }
+        if !unicode
+            || history_coverage
+                .values()
+                .any(|flags| flags != &[true, true])
+        {
+            return Err("W1 split requires Unicode content and both standalone and prior-turn requests in every category.".into());
+        }
+        Ok(ids)
+    }
+}
+
+pub(super) fn prepare(request: Request) -> Result<Value> {
+    require_sha256(
+        &request.execution_settings_sha256,
+        "executionSettingsSha256",
+    )?;
+    let mut budget = ReadBudget(MAX_MANIFEST_BYTES + MAX_RUBRIC_BYTES + 3 * MAX_SPLIT_BYTES);
+    let directory = &request.packet_directory;
+    let manifest: Manifest = read_source(
+        directory,
+        "manifest.json",
+        request.expected_manifest_sha256.clone(),
+        &mut budget,
+        MAX_MANIFEST_BYTES,
+    )?;
+    if manifest.schema_version != 1 {
+        return Err("Unsupported W1 packet manifest schema.".into());
+    }
+    let rubric: Value = read_source(
+        directory,
+        "rubric.json",
+        manifest.rubric_sha256.clone(),
+        &mut budget,
+        MAX_RUBRIC_BYTES,
+    )?;
+    if !rubric
+        .as_object()
+        .is_some_and(|entries| !entries.is_empty())
+    {
+        return Err("W1 packet requires a nonempty rubric object.".into());
+    }
+    let mut inventory = Inventory::default();
+    let mut split = |file, digest| {
+        inventory.admit(read_source(
+            directory,
+            file,
+            digest,
+            &mut budget,
+            MAX_SPLIT_BYTES,
+        )?)
+    };
+    let splits = PromptSplits {
+        fit: split("fit.json", manifest.fit_sha256)?,
+        development: split("development.json", manifest.development_sha256)?,
+        heldout: split("heldout.json", manifest.heldout_sha256)?,
+    };
+    let assessment = Assessment {
+        sealed_packet_sha256: request.expected_manifest_sha256,
+        execution_settings_sha256: request.execution_settings_sha256,
+        rubric_sha256: Some(manifest.rubric_sha256),
+        tasks: inventory.tasks,
+    };
+    assessment.validate_tasks(&splits)?;
+    Ok(json!({
+        "schemaVersion": 1,
+        "kind": "bonsai-weight-edit-w1-inventory",
+        "splits": splits,
+        "w1Assessment": assessment,
+        "renderedInputsVerified": false,
+        "pathFree": true
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bounded_input::ScratchDir;
+    use std::fs;
+
+    fn write_json(dir: &Path, file: &str, value: &Value) -> Result<String> {
+        let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+        fs::write(dir.join(file), &bytes).map_err(|error| error.to_string())?;
+        Ok(sha256(&bytes))
+    }
+
+    fn fixture_split(split: &str) -> Value {
+        let mut tasks = Vec::new();
+        for category in [
+            "facts",
+            "reasoning",
+            "instructions",
+            "creative-output",
+            "intended-adapter-behavior",
+        ] {
+            for group in 0..4 {
+                let description = format!("{split}/{category}/{group}");
+                let mut messages =
+                    vec![json!({"role":"user","content":format!("São {description}")})];
+                if group == 3 {
+                    messages.push(json!({"role":"assistant","content":"Prior answer."}));
+                    messages.push(json!({"role":"user","content":"Use the prior turn."}));
+                }
+                let raw = json!({"messages":messages}).to_string();
+                let policy = json!({"schemaVersion":1,"taskSha256":sha256(raw.as_bytes()),"checks":[
+                    {"id":"first","mandatory":true,"condition":{"kind":"contains","text":"oracle"}}
+                ]});
+                tasks.push(json!({
+                    "groupDescription":description,"category":category,"request":raw,
+                    "policy":policy.to_string(),"anchor":"Independent criterion",
+                    "dimensions": if category == "creative-output" {
+                        json!(["prose","continuity","task-completion"])
+                    } else { json!(["correctness"]) }
+                }));
+            }
+        }
+        json!(tasks)
+    }
+
+    #[test]
+    fn prepares_w1_splits_from_sealed_sources_and_rejects_substitution() -> Result<()> {
+        let scratch = ScratchDir::new("W1-Sealed-Cohort")?;
+        let dir = scratch.path();
+        let fit = fixture_split("fit");
+        let mut development = fixture_split("development");
+        let mut manifest = json!({
+            "schemaVersion":1,
+            "fitSha256":write_json(dir, "fit.json", &fit)?,
+            "developmentSha256":write_json(dir, "development.json", &development)?,
+            "heldoutSha256":write_json(dir, "heldout.json", &fixture_split("heldout"))?,
+            "rubricSha256":write_json(dir, "rubric.json", &json!({"private":"anchor"}))?
+        });
+        let request = |manifest: &Value| -> Result<Value> {
+            Ok(json!({
+                "operation":"w1-inventory","packetDirectory":dir,
+                "expectedManifestSha256":write_json(dir, "manifest.json", manifest)?,
+                "executionSettingsSha256":sha256(b"frozen settings")
+            }))
+        };
+        let good = request(&manifest)?;
+        let prepared = super::super::run(good.clone())?;
+        assert_eq!(
+            prepared["w1Assessment"]["tasks"]
+                .as_object()
+                .map(serde_json::Map::len),
+            Some(60)
+        );
+        assert_eq!(
+            prepared["splits"]["heldout"].as_array().map(Vec::len),
+            Some(20)
+        );
+        assert!(!prepared.to_string().contains("Prior answer."));
+        development[0]["request"] = fit[0]["request"].clone();
+        development[0]["policy"] = fit[0]["policy"].clone();
+        manifest["developmentSha256"] = write_json(dir, "development.json", &development)?.into();
+        assert!(super::super::run(good).is_err());
+        let duplicate = super::super::run(request(&manifest)?).expect_err("cross-split duplicate");
+        assert!(duplicate.contains("repeats an ordered message history"));
+        Ok(())
+    }
+}
