@@ -2,6 +2,8 @@
 
 mod application;
 pub(crate) use application::check_replay_factors;
+mod frozen;
+pub(crate) use frozen::{RecoveryGeometry, recovery_geometry};
 #[cfg(test)]
 mod tests;
 
@@ -148,7 +150,6 @@ impl Request {
                 .map_err(|error| error.to_string())?,
         );
         if self.schema_version != 2
-            || !(3..=super::MAX_ROWS).contains(&self.rows.len())
             || !scale.is_finite()
             || !(0.0..=2.0).contains(&scale)
             || (source.adapter_sha256.is_none() && source.adapter_scale_bits != "00000000")
@@ -263,6 +264,9 @@ impl Request {
     fn validate(&self, deadline: Instant, work: &mut u64) -> crate::Result<()> {
         self.validate_source()?;
         self.validate_omission()?;
+        if !(3..=super::MAX_ROWS).contains(&self.rows.len()) {
+            return Err("Structured compensation requires 3..=64 rows.".into());
+        }
         self.validate_rows(deadline, work)?;
         if let Some(path) = &self.output_path {
             bonsai_artifacts::validate_external_path(path).map_err(|error| error.to_string())?;

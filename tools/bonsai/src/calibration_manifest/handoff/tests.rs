@@ -177,6 +177,59 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     assert_eq!(budget["compactedFfn"]["omittedGroupCount"], 2);
     assert_eq!(budget["compactedFfn"]["plannedRecoveryFactorBytes"], 40_960);
     assert_eq!(budget["ffnCompensation"]["factorPayloadBytes"], 40_960);
+    assert_eq!(budget["compactedFfn"]["runtimeFactorInventoryMatched"], true);
+    let stack_request = json!({"operation":"plan","dataDirectory":scratch.path(),
+        "compactedFfnPath":plan_path,"ffnCompensationPath":recovery_path});
+    let mut orphan = stack_request.clone();
+    orphan["compactedFfnPath"] = Value::Null;
+    assert!(crate::adapter_stack::run(orphan).is_err());
+    // A geometry-only plan remains useful for exploration but cannot offer
+    // executable compensated-profile flags without its exact factor bytes.
+    let mut geometry_only = stack_request.clone();
+    geometry_only["ffnCompensationPath"] = Value::Null;
+    let unmaterialized = crate::adapter_stack::run(geometry_only)?;
+    assert_eq!(unmaterialized["compactedFfn"]["runtimeFactorInventoryMatched"], false);
+    let alternate_path = scratch.join("alternate-plan.json");
+    let mut alternate_request = stack_request.clone();
+    alternate_request["compactedFfnPath"] = json!(alternate_path);
+    let same_plan = json!({"schemaVersion":1,"weightRepresentation":"PQ2_0",
+        "sites":[{"layer":15,"omittedGroups":[2,3],"recoveryRank":1}]});
+    for (pointer, value) in [
+        ("/sites/0/layer", json!(14)),
+        ("/sites/0/omittedGroups", json!([1,3])),
+        ("/sites/0/recoveryRank", json!(2)),
+        ("/weightRepresentation", json!("current-repacked-PTQ1_0")),
+    ] {
+        let mut different = same_plan.clone();
+        *different.pointer_mut(pointer).ok_or("Missing test geometry.")? = value;
+        write(&alternate_path, &different)?;
+        assert!(crate::adapter_stack::run(alternate_request.clone()).is_err(), "{pointer}");
+    }
+    let mut mixed = same_plan.clone();
+    mixed["sites"].as_array_mut().ok_or("Missing sites.")?
+        .push(json!({"layer":16,"omittedGroups":[1],"recoveryRank":0}));
+    write(&alternate_path, &mixed)?;
+    assert_eq!(crate::adapter_stack::run(alternate_request.clone())?["compactedFfn"]["runtimeFactorInventoryMatched"], true);
+    mixed["sites"][1]["recoveryRank"] = json!(1);
+    write(&alternate_path, &mixed)?;
+    assert!(crate::adapter_stack::run(alternate_request).is_err());
+    let alternate_artifact = scratch.join("alternate-artifact.json");
+    let mut invalid_artifact = stack_request;
+    invalid_artifact["ffnCompensationPath"] = json!(alternate_artifact);
+    for (pointer, val) in [
+        ("/factors/a/0", json!([1.0,2.0])),
+        ("/factors/b/0/0", json!(1e100)),
+        ("/factors/bSha256", json!("f".repeat(64))),
+        ("/modelBoundSignSha256", json!("f".repeat(64))),
+        ("/source/modelSha256", json!("f".repeat(64))),
+        ("/developmentScreen/maximumDevelopmentRelativeSquaredError", json!(0.5)),
+        ("/omission/retainedAdapterPolicy", json!("skip-all-standard-adapters")),
+    ] {
+        let mut corrupt = fitted["artifact"].clone();
+        *corrupt.pointer_mut(pointer).ok_or("Missing artifact fixture field.")? = val;
+        write(&alternate_artifact, &corrupt)?;
+        assert!(crate::adapter_stack::run(invalid_artifact.clone()).is_err(), "{pointer}");
+    }
     let rejected_path = scratch.join("rejected-plan.json");
     check["compactedPlanOutputPath"] = json!(rejected_path);
     let mut bad_teacher = replay.clone();

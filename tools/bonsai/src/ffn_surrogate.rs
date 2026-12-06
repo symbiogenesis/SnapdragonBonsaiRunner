@@ -9,7 +9,7 @@ mod solver;
 mod structured;
 #[cfg(test)]
 use crate::calibration_manifest::BONSAI_25_MODEL_LOCK;
-pub(super) use structured::check_replay_factors;
+pub(super) use structured::{RecoveryGeometry, check_replay_factors, recovery_geometry};
 #[cfg(test)]
 mod tests;
 

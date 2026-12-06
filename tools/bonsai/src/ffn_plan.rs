@@ -13,7 +13,7 @@ const GROUPS: u64 = 17;
 const BLOCK_COEFFICIENTS: u64 = 128;
 const TARGET_BYTES: u64 = 512 * 1_024 * 1_024;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(super) enum Representation {
     #[serde(rename = "PQ2_0", alias = "Bonsai-2.5-PQ2_0")]
     Pq2,
@@ -22,6 +22,13 @@ pub(super) enum Representation {
 }
 
 impl Representation {
+    pub(super) const fn model_label(self) -> &'static str {
+        match self {
+            Self::Pq2 => "Bonsai-2.5-PQ2_0",
+            Self::CurrentRepackedPtq1 => "Bonsai-2.5-PTQ1_0",
+        }
+    }
+
     pub(super) const fn block_bytes(self) -> u64 {
         match self {
             Self::Pq2 => 34,

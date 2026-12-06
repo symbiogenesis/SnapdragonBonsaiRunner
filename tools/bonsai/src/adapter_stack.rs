@@ -1356,6 +1356,8 @@ struct CompactedFfnSummary {
     gross_omitted_packed_payload_bytes: u64,
     planned_recovery_factor_bytes: u64,
     planned_net_savings_bytes: u64,
+    representation: crate::ffn_plan::Representation,
+    sites: BTreeMap<u32, (Vec<usize>, usize)>,
 }
 
 fn summarize_compacted_ffn(path: &Path) -> Result<CompactedFfnSummary> {
@@ -1432,12 +1434,17 @@ fn summarize_compacted_ffn(path: &Path) -> Result<CompactedFfnSummary> {
         .as_array()
         .ok_or("Missing sites array.")?;
     let site_count = sites.len();
+    let mut site_geometry = BTreeMap::new();
     let mut omitted_group_count = 0_usize;
     for site in sites {
-        omitted_group_count += site["omittedGroups"]
-            .as_array()
-            .ok_or("Missing omittedGroups array.")?
-            .len();
+        let layer: u32 = serde_json::from_value(site["layer"].clone())
+            .map_err(|_| "Invalid canonical FFN layer.")?;
+        let groups: Vec<usize> = serde_json::from_value(site["omittedGroups"].clone())
+            .map_err(|_| "Invalid canonical FFN omitted groups.")?;
+        let rank: usize = serde_json::from_value(site["recoveryRank"].clone())
+            .map_err(|_| "Invalid canonical FFN recovery rank.")?;
+        omitted_group_count += groups.len();
+        site_geometry.insert(layer, (groups, rank));
     }
 
     Ok(CompactedFfnSummary {
@@ -1448,93 +1455,56 @@ fn summarize_compacted_ffn(path: &Path) -> Result<CompactedFfnSummary> {
         gross_omitted_packed_payload_bytes: gross,
         planned_recovery_factor_bytes: planned_factor,
         planned_net_savings_bytes: planned_net,
+        representation: serde_json::from_value(evaluated["weightRepresentation"].clone())
+            .map_err(|_| "Invalid canonical FFN representation.")?,
+        sites: site_geometry,
     })
-}
-
-fn count_nested_f32_elements(val: &Value) -> Result<usize> {
-    let outer = val
-        .as_array()
-        .ok_or("FFN compensation factor matrix must be an array.")?;
-    let mut total = 0_usize;
-    for item in outer {
-        if let Some(inner) = item.as_array() {
-            for elem in inner {
-                let num = elem
-                    .as_f64()
-                    .ok_or("FFN compensation factor must be numeric.")?;
-                if !num.is_finite() {
-                    return Err("FFN compensation factor contains non-finite value.".into());
-                }
-            }
-            total = total
-                .checked_add(inner.len())
-                .ok_or("Compensation factor count overflow.")?;
-        } else {
-            let num = item
-                .as_f64()
-                .ok_or("FFN compensation factor must be numeric.")?;
-            if !num.is_finite() {
-                return Err("FFN compensation factor contains non-finite value.".into());
-            }
-            total = total
-                .checked_add(1)
-                .ok_or("Compensation factor count overflow.")?;
-        }
-    }
-    Ok(total)
 }
 
 struct FfnCompensationSummary {
     file_bytes: u64,
     sha256: String,
-    site_count: usize,
     factor_payload_bytes: u64,
-}
-
-fn compensation_entry_factor_bytes(entry: &Value) -> Result<u64> {
-    let factors = entry
-        .get("factors")
-        .ok_or("FFN compensation artifact missing 'factors' object.")?;
-    let a = factors
-        .get("a")
-        .ok_or("FFN compensation 'factors' missing 'a'.")?;
-    let b = factors
-        .get("b")
-        .ok_or("FFN compensation 'factors' missing 'b'.")?;
-    let count_a = count_nested_f32_elements(a)?;
-    let count_b = count_nested_f32_elements(b)?;
-    let total_elems = count_a
-        .checked_add(count_b)
-        .ok_or("Compensation factor count overflow.")?;
-    u64::try_from(total_elems)
-        .map_err(|_| "Compensation element count exceeds u64.".into())
-        .and_then(|n| {
-            n.checked_mul(4)
-                .ok_or_else(|| "Compensation factor byte count overflow.".into())
-        })
+    geometry: crate::ffn_surrogate::RecoveryGeometry,
 }
 
 fn summarize_ffn_compensation(path: &Path) -> Result<FfnCompensationSummary> {
-    let (file_bytes, sha256, val) = read_json_file_checked(path, "--ffn-compensation")?;
-    let (site_count, factor_payload_bytes) =
-        if let Some(sites) = val.get("sites").and_then(Value::as_array) {
-            let mut total = 0_u64;
-            for site in sites {
-                total = total
-                    .checked_add(compensation_entry_factor_bytes(site)?)
-                    .ok_or("Total compensation factor bytes overflow.")?;
-            }
-            (sites.len(), total)
-        } else {
-            (1_usize, compensation_entry_factor_bytes(&val)?)
-        };
+    let (file_bytes, sha256, mut val) = read_json_file_checked(path, "--ffn-compensation")?;
+    let geometry = crate::ffn_surrogate::recovery_geometry(&mut val)?;
+    let factor_payload_bytes = u64::try_from(geometry.rank).map_err(|_| "Recovery rank overflow.")?
+        * 2 * 5_120 * 4;
 
     Ok(FfnCompensationSummary {
         file_bytes,
         sha256,
-        site_count,
         factor_payload_bytes,
+        geometry,
     })
+}
+
+fn match_recovery(
+    plan: Option<&CompactedFfnSummary>,
+    compensation: Option<&FfnCompensationSummary>,
+) -> Result<bool> {
+    match (plan, compensation) {
+        (None, None) => Ok(false),
+        (None, Some(_)) => Err("FFN compensation requires a compacted FFN plan.".into()),
+        (Some(plan), None) => Ok(plan.planned_recovery_factor_bytes == 0),
+        (Some(plan), Some(recovery)) => {
+            let geometry = &recovery.geometry;
+            let single_ranked_site = plan.sites.values().filter(|(_, rank)| *rank != 0).count() == 1;
+            if !single_ranked_site
+                || plan.representation != geometry.representation
+                || plan.sites.get(&geometry.layer).is_none_or(|(groups, rank)| {
+                    groups != &geometry.omitted_groups || *rank != geometry.rank
+                })
+                || plan.planned_recovery_factor_bytes != recovery.factor_payload_bytes
+            {
+                return Err("Frozen compensation must match the compacted plan's only nonzero-rank site, groups, representation and rank.".into());
+            }
+            Ok(true)
+        }
+    }
 }
 
 fn run_plan(req: &PlanRequest) -> Result<Value> {
@@ -1609,6 +1579,9 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
         .as_deref()
         .map(summarize_ffn_compensation)
         .transpose()?;
+    // A positive-rank plan without a factor artifact is geometry only. Do not
+    // recommend runtime options for a profile the current consumer cannot form.
+    let ffn_flags_eligible = match_recovery(compacted_ffn.as_ref(), ffn_compensation.as_ref())?;
     let steering_inspection = req
         .steering_path
         .as_deref()
@@ -1668,11 +1641,15 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
         recommended_flags.push("--extra-lora".to_owned());
         recommended_flags.push(extra.display().to_string());
     }
-    if let Some(compacted) = &req.compacted_ffn_path {
+    if let Some(compacted) = &req.compacted_ffn_path
+        && ffn_flags_eligible
+    {
         recommended_flags.push("--compacted-ffn-plan".to_owned());
         recommended_flags.push(compacted.display().to_string());
     }
-    if let Some(comp) = &req.ffn_compensation_path {
+    if let Some(comp) = &req.ffn_compensation_path
+        && ffn_flags_eligible
+    {
         recommended_flags.push("--ffn-compensation".to_owned());
         recommended_flags.push(comp.display().to_string());
     }
@@ -1708,12 +1685,13 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
             "grossOmittedPackedPayloadBytes": f.gross_omitted_packed_payload_bytes,
             "plannedRecoveryFactorBytes": f.planned_recovery_factor_bytes,
             "plannedNetSavingsBytes": f.planned_net_savings_bytes,
+            "runtimeFactorInventoryMatched": ffn_flags_eligible,
         })),
         "ffnCompensation": ffn_compensation.as_ref().map(|c| json!({
             "path": req.ffn_compensation_path,
             "fileBytes": c.file_bytes,
             "sha256": c.sha256,
-            "siteCount": c.site_count,
+            "siteCount": 1,
             "factorPayloadBytes": c.factor_payload_bytes,
         })),
         "steering": steering_inspection,
@@ -2064,7 +2042,6 @@ mod tests {
         let primary = scratch.join("primary.gguf");
         let extra = scratch.join("extra.gguf");
         let ffn_plan = scratch.join("compacted-ffn.json");
-        let ffn_comp = scratch.join("ffn-comp.json");
         let steering = scratch.join("steering.bin");
 
         // Primary: sparse A (1 nonzero out of 128 F16 elements = 256 dense A bytes -> 6 sparse bytes -> 250 savings).
@@ -2109,23 +2086,6 @@ mod tests {
         )
         .map_err(|e| e.to_string())?;
 
-        // Compensation JSON: rank-16 style -> 2 * 5120 * 16 F32 scalars = 655_360 bytes (check exact counting with 4+4=8 scalars -> 32 bytes).
-        fs::write(
-            &ffn_comp,
-            serde_json::to_vec(&json!({
-                "schemaVersion": 2,
-                "kind": "experimental-structured-ffn-compensation-v2",
-                "rank": 2,
-                "factors": {
-                    "layout": "rank-major-f32-le",
-                    "a": [[1.0, 2.0], [3.0, 4.0]],
-                    "b": [[0.5, 0.5], [0.5, 0.5]]
-                }
-            }))
-            .map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-
         // Valid v1 unit-norm steering binary (5120 * 4 = 20_480 bytes).
         let mut steer_bytes = Vec::with_capacity(20_480);
         steer_bytes.extend_from_slice(&1.0_f32.to_le_bytes());
@@ -2140,7 +2100,6 @@ mod tests {
             "primaryPath": &primary,
             "extraPaths": [&extra],
             "compactedFfnPath": &ffn_plan,
-            "ffnCompensationPath": &ffn_comp,
             "steeringPath": &steering,
             "json": true,
         }))?;
@@ -2152,8 +2111,10 @@ mod tests {
             DAISYROSE_SCRATCH_HEADROOM_BYTES
         );
         assert_eq!(ledger["grossOmittedFfnBytes"], 12_533_760);
-        assert_eq!(ledger["compensationFactorBytes"], 32);
-        assert_eq!(ledger["compactedFfnNetRamSavingsBytes"], 12_533_760 - 32);
+        assert_eq!(ledger["compensationFactorBytes"], 655_360);
+        assert_eq!(ledger["compactedFfnNetRamSavingsBytes"], 12_533_760 - 655_360);
+        assert_eq!(ledger["compensationArtifactFactorBytes"], 0);
+        assert_eq!(plan["compactedFfn"]["runtimeFactorInventoryMatched"], false);
         assert_eq!(ledger["steeringArtifactBytes"], 20_480);
 
         let expected_compacted_delta = i64::try_from(
@@ -2161,7 +2122,7 @@ mod tests {
                 + DAISYROSE_SCRATCH_HEADROOM_BYTES,
         )
         .map_err(|e| e.to_string())?
-            + 32
+            + 655_360
             - 12_533_760;
         assert_eq!(
             ledger["calibratedMemoryDeltaBytes"],
@@ -2173,8 +2134,8 @@ mod tests {
             .ok_or("Missing recommendedLauncherFlags")?;
         assert!(flags.iter().any(|f| f == "--daisyrose-lora"));
         assert!(flags.iter().any(|f| f == "--extra-lora"));
-        assert!(flags.iter().any(|f| f == "--compacted-ffn-plan"));
-        assert!(flags.iter().any(|f| f == "--ffn-compensation"));
+        assert!(!flags.iter().any(|f| f == "--compacted-ffn-plan"));
+        assert!(!flags.iter().any(|f| f == "--ffn-compensation"));
         assert!(flags.iter().any(|f| f == "--residual-direction"));
         Ok(())
     }
