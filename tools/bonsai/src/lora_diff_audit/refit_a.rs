@@ -14,7 +14,7 @@
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -30,13 +30,15 @@ use super::gguf_adapter::{
     ExportDtype, ExportTensorPair, classify_families, read_lora_gguf_pairs_with_identity,
     sort_pairs_canonically, swift_base_dims_map, write_lora_gguf,
 };
-use super::transform::{check_factor_value, verify_published_adapter};
+use super::transform::verify_published_adapter;
 use super::{Operation, Request};
 
 const MAX_REFIT_SITES: usize = 16;
 const MIN_REFIT_ROWS: usize = 3;
 const MAX_REFIT_ROWS: usize = 256;
 const MAX_REFIT_ROWS_FILE_BYTES: u64 = 48 * 1024 * 1024;
+const MAX_CAPTURE_RECEIPT_BYTES: u64 = 16 * 1024;
+const CAPTURE_EXECUTION_PROFILE: &str = "experimental-ffn-cpu-scalar-unfused-v1";
 const MAX_CHOLESKY_DIM: usize = 1_536;
 const DEFAULT_RIDGE: f64 = 1e-3;
 const DEFAULT_CANS_RIDGE: f64 = 1e-6;
@@ -120,10 +122,124 @@ pub(super) struct RefitSiteInput {
     pub(super) target: String,
     pub(super) rows: Vec<RefitRow>,
     pub(super) rows_path: Option<PathBuf>,
+    pub(super) capture_receipt: Option<RefitCaptureReceiptPin>,
     pub(super) direction: Option<Vec<f32>>,
     pub(super) sign: Option<f64>,
     pub(super) scale: Option<f64>,
     pub(super) support_mask: Option<Vec<bool>>,
+}
+
+/// Independent pin for the original Prism refit-a-ffn capture receipt. The
+/// receipt identifies a scalar research artifact, not a qualified model run.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct RefitCaptureReceiptPin {
+    receipt_path: PathBuf,
+    expected_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CaptureArtifact {
+    role: String,
+    name: String,
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CaptureReceipt {
+    event: String,
+    rows: usize,
+    capture_artifact: CaptureArtifact,
+    execution_profile: String,
+    adapter_sha256: String,
+    adapter_scale: f32,
+    adapter_scale_bits: String,
+    adapter_target_count: usize,
+    qualification: String,
+    capture_kind: String,
+    target: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureBinding {
+    receipt_sha256: String,
+    rows_sha256: String,
+    execution_profile: String,
+    adapter_scale_bits: String,
+}
+
+fn bytes_sha256(bytes: &[u8]) -> crate::Result<String> {
+    let mut hasher = crate::identity::Hasher::new()?;
+    hasher.update(bytes)?;
+    hasher.finalize_hex()
+}
+
+fn load_capture_rows(
+    site: &RefitSiteInput,
+    path: &Path,
+    pin: &RefitCaptureReceiptPin,
+    parent_sha256: &str,
+    parent_target_count: usize,
+) -> crate::Result<(Vec<RefitRow>, CaptureBinding)> {
+    let receipt_bytes = crate::bounded_input::read_regular_file(
+        &pin.receipt_path,
+        MAX_CAPTURE_RECEIPT_BYTES,
+        "Refit capture receipt JSON exceeds 16 KiB.",
+    )?;
+    let receipt_sha256 = bytes_sha256(&receipt_bytes)?;
+    if receipt_sha256 != pin.expected_sha256 {
+        return Err("Refit capture receipt SHA-256 differs from its independent pin.".into());
+    }
+    let receipt: CaptureReceipt = crate::bounded_input::read_json_bytes(&receipt_bytes)?;
+    let artifact = &receipt.capture_artifact;
+    if receipt.event != "ffn-probe-captured"
+        || receipt.capture_kind != "refit-a-ffn"
+        || receipt.qualification != "unqualified research capture"
+        || receipt.execution_profile != CAPTURE_EXECUTION_PROFILE
+        || receipt.adapter_sha256 != parent_sha256
+        || receipt.adapter_target_count != parent_target_count
+        || receipt.target != site.target
+        || !receipt.target.ends_with(".ffn_down.weight")
+        || !receipt.adapter_scale.is_finite()
+        || !(0.0..=2.0).contains(&receipt.adapter_scale)
+        || receipt.adapter_scale_bits != format!("{:08x}", receipt.adapter_scale.to_bits())
+        || artifact.role != "refit-a-ffn-rows"
+        || artifact.name.is_empty()
+        || artifact.name.contains(['/', '\\', ':'])
+        || !crate::identity::is_lower_hex(&artifact.sha256, 64)
+        || artifact.bytes == 0
+        || artifact.bytes > MAX_REFIT_ROWS_FILE_BYTES
+        || !(MIN_REFIT_ROWS..=MAX_REFIT_ROWS).contains(&receipt.rows)
+    {
+        return Err("Refit capture receipt differs from its required parent, profile, site or artifact contract.".into());
+    }
+    let bytes = crate::bounded_input::read_regular_file(
+        path,
+        artifact.bytes,
+        "Refit capture rows exceed their pinned byte length.",
+    )?;
+    if u64::try_from(bytes.len()).map_err(|error| error.to_string())? != artifact.bytes
+        || bytes_sha256(&bytes)? != artifact.sha256
+    {
+        return Err("Refit rows differ from the capture receipt artifact identity.".into());
+    }
+    let rows: Vec<RefitRow> = crate::bounded_input::read_json_bytes(&bytes)?;
+    if rows.len() != receipt.rows {
+        return Err("Refit row count differs from the capture receipt.".into());
+    }
+    Ok((
+        rows,
+        CaptureBinding {
+            receipt_sha256,
+            rows_sha256: receipt.capture_artifact.sha256,
+            execution_profile: receipt.execution_profile,
+            adapter_scale_bits: receipt.adapter_scale_bits,
+        },
+    ))
 }
 
 /// Configuration payload for `refit-a`.
@@ -166,6 +282,8 @@ struct RefitSiteHashView<'a> {
     sign: Option<f64>,
     scale: Option<f64>,
     support_mask: &'a Option<Vec<bool>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_binding: Option<&'a CaptureBinding>,
 }
 
 #[derive(Serialize)]
@@ -307,7 +425,12 @@ fn validate_refit_rows(
                 ));
             }
         }
-        let input_bits: Vec<u32> = row.input.iter().map(|v| v.to_bits()).collect();
+        // Both signed zeros represent the same activation value.
+        let input_bits: Vec<u32> = row
+            .input
+            .iter()
+            .map(|v| if *v == 0.0 { 0 } else { v.to_bits() })
+            .collect();
         if inputs
             .insert(input_bits, row.split)
             .is_some_and(|split| split != row.split)
@@ -505,6 +628,15 @@ pub(super) fn validate_refit_a_config(config: &RefitAConfig) -> crate::Result<()
                 site.target
             ));
         }
+        if let Some(pin) = &site.capture_receipt {
+            if !has_path || config.expected_input_sha256.is_none() {
+                return Err("captureReceipt requires rowsPath and expectedInputSha256.".into());
+            }
+            if !crate::identity::is_lower_hex(&pin.expected_sha256, 64) {
+                return Err("captureReceipt.expectedSha256 must be a lowercase SHA-256 digest.".into());
+            }
+            bonsai_artifacts::validate_external_path(&pin.receipt_path).map_err(|e| e.to_string())?;
+        }
         if let Some(path) = &site.rows_path {
             bonsai_artifacts::validate_external_path(path).map_err(|e| e.to_string())?;
         } else {
@@ -570,6 +702,31 @@ pub(super) fn validate_refit_a_config(config: &RefitAConfig) -> crate::Result<()
                     ));
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// A development group must be unseen by the *whole candidate*, not only by
+/// the site whose error is being computed. The same sample may appear at
+/// multiple sites, but only with one group, split and role.
+fn validate_cross_site_splits(resolved_rows: &[Vec<RefitRow>]) -> crate::Result<()> {
+    let mut groups = BTreeMap::new();
+    let mut samples = BTreeMap::new();
+    for row in resolved_rows.iter().flatten() {
+        if groups
+            .insert(row.group_id.as_str(), row.split)
+            .is_some_and(|previous| previous != row.split)
+            || samples
+                .insert(
+                    row.sample_id.as_str(),
+                    (row.group_id.as_str(), row.split, row.label),
+                )
+                .is_some_and(|previous| {
+                    previous != (row.group_id.as_str(), row.split, row.label)
+                })
+        {
+            return Err("Refit sample/group identity differs across capture sites or crosses fit/development splits.".into());
         }
     }
     Ok(())
@@ -1675,10 +1832,12 @@ pub(super) fn run_refit_a_with_dims(
     let loaded =
         read_lora_gguf_pairs_with_identity(adapter_path, base_dims, None, expected_parent)?;
     let out_dtype = config.export_dtype.unwrap_or(loaded.dtype);
-    if expected_parent.is_some() && out_dtype != loaded.dtype {
-        return Err("A pinned refit-a edit must preserve the source factor dtype.".into());
+    if out_dtype != loaded.dtype {
+        return Err("A direct refit-a edit must preserve the source factor dtype.".into());
     }
+    budget.charge(0)?;
     let alpha = loaded.alpha;
+    let parent_target_count = loaded.pairs.len();
     let mut pairs_by_target: BTreeMap<String, ExportTensorPair> = loaded
         .pairs
         .into_iter()
@@ -1686,6 +1845,7 @@ pub(super) fn run_refit_a_with_dims(
         .collect();
 
     let mut resolved_rows_by_site: Vec<Vec<RefitRow>> = Vec::with_capacity(config.sites.len());
+    let mut capture_bindings = Vec::with_capacity(config.sites.len());
     for site in &config.sites {
         let pair = pairs_by_target.get(&site.target).ok_or_else(|| {
             format!(
@@ -1693,15 +1853,24 @@ pub(super) fn run_refit_a_with_dims(
                 site.target
             )
         })?;
-        let rows = if let Some(path) = &site.rows_path {
+        let (rows, binding) = if let Some(path) = &site.rows_path {
             bonsai_artifacts::validate_external_path(path).map_err(|e| e.to_string())?;
-            crate::bounded_input::read_regular_json(
-                path,
-                MAX_REFIT_ROWS_FILE_BYTES,
-                "Refit site rows JSON exceeds 48 MiB.",
-            )?
+            if let Some(pin) = &site.capture_receipt {
+                let (rows, binding) =
+                    load_capture_rows(site, path, pin, &loaded.sha256, parent_target_count)?;
+                (rows, Some(binding))
+            } else {
+                (
+                    crate::bounded_input::read_regular_json(
+                        path,
+                        MAX_REFIT_ROWS_FILE_BYTES,
+                        "Refit site rows JSON exceeds 48 MiB.",
+                    )?,
+                    None,
+                )
+            }
         } else {
-            site.rows.clone()
+            (site.rows.clone(), None)
         };
         validate_refit_rows(
             &rows,
@@ -1711,20 +1880,31 @@ pub(super) fn run_refit_a_with_dims(
             Some((pair.in_features, pair.out_features)),
         )?;
         resolved_rows_by_site.push(rows);
+        capture_bindings.push(binding);
+        budget.charge(0)?;
     }
+    validate_cross_site_splits(&resolved_rows_by_site)?;
+    let capture_evidence: BTreeMap<_, _> = config
+        .sites
+        .iter()
+        .zip(&capture_bindings)
+        .filter_map(|(site, binding)| binding.as_ref().map(|binding| (&site.target, binding)))
+        .collect();
 
     let fit_input_sha256 = {
         let site_views: Vec<RefitSiteHashView<'_>> = config
             .sites
             .iter()
             .zip(&resolved_rows_by_site)
-            .map(|(site, rows)| RefitSiteHashView {
+            .zip(&capture_bindings)
+            .map(|((site, rows), binding)| RefitSiteHashView {
                 target: &site.target,
                 rows,
                 direction: &site.direction,
                 sign: site.sign,
                 scale: site.scale,
                 support_mask: &site.support_mask,
+                capture_binding: binding.as_ref(),
             })
             .collect();
         let hash_view = RefitInputHashView {
@@ -1761,6 +1941,7 @@ pub(super) fn run_refit_a_with_dims(
         hasher.update(&serde_json::to_vec(&hash_view).map_err(|e| e.to_string())?)?;
         hasher.finalize_hex()?
     };
+    budget.charge(0)?;
 
     let mut per_site_diagnostics = serde_json::Map::new();
     let mut refitted_sites: Vec<String> = Vec::with_capacity(config.sites.len());
@@ -1769,6 +1950,7 @@ pub(super) fn run_refit_a_with_dims(
     let mut updated_pairs: Vec<ExportTensorPair> = Vec::with_capacity(config.sites.len());
 
     for (site, rows) in config.sites.iter().zip(&resolved_rows_by_site) {
+        budget.charge(0)?;
         let pair = pairs_by_target.remove(&site.target).ok_or_else(|| {
             format!(
                 "refitAConfig.sites target '{}' is missing from source adapter.",
@@ -1856,6 +2038,7 @@ pub(super) fn run_refit_a_with_dims(
                 });
             }
         }
+        budget.charge(0)?;
     }
 
     if !uncertified_lp_sites.is_empty() {
@@ -1868,6 +2051,7 @@ pub(super) fn run_refit_a_with_dims(
             "allowDevelopmentRegression": config.allow_development_regression,
             "sourceAdapterSha256": loaded.sha256,
             "fitInputSha256": fit_input_sha256,
+            "captureEvidence": capture_evidence,
             "exportDtype": out_dtype,
             "alpha": alpha,
             "trainingPromptSha256s": training_prompt_sha256s,
@@ -1888,6 +2072,7 @@ pub(super) fn run_refit_a_with_dims(
             "allowDevelopmentRegression": config.allow_development_regression,
             "sourceAdapterSha256": loaded.sha256,
             "fitInputSha256": fit_input_sha256,
+            "captureEvidence": capture_evidence,
             "exportDtype": out_dtype,
             "alpha": alpha,
             "trainingPromptSha256s": training_prompt_sha256s,
@@ -1898,39 +2083,10 @@ pub(super) fn run_refit_a_with_dims(
         }));
     }
 
-    // Keep untouched sites fixed (re-encoding only if output dtype differs when unpinned).
+    // Keep untouched sites fixed, including their stored dtype.
     let mut final_pairs = Vec::with_capacity(updated_pairs.len() + pairs_by_target.len());
     final_pairs.extend(updated_pairs);
-    for (_, pair) in pairs_by_target {
-        if out_dtype == loaded.dtype {
-            final_pairs.push(pair);
-        } else {
-            let mut a_f32 = Vec::with_capacity(pair.lora_a_f32.len());
-            for v in pair.lora_a_f32 {
-                a_f32.push(check_factor_value(
-                    f64::from(v),
-                    out_dtype,
-                    "untouched lora_a",
-                )?);
-            }
-            let mut b_f32 = Vec::with_capacity(pair.lora_b_f32.len());
-            for v in pair.lora_b_f32 {
-                b_f32.push(check_factor_value(
-                    f64::from(v),
-                    out_dtype,
-                    "untouched lora_b",
-                )?);
-            }
-            final_pairs.push(ExportTensorPair {
-                gguf_base_name: pair.gguf_base_name,
-                in_features: pair.in_features,
-                out_features: pair.out_features,
-                rank: pair.rank,
-                lora_a_f32: a_f32,
-                lora_b_f32: b_f32,
-            });
-        }
-    }
+    final_pairs.extend(pairs_by_target.into_values());
     sort_pairs_canonically(&mut final_pairs);
 
     let max_rank = final_pairs.iter().map(|p| p.rank).max().unwrap_or(1);
@@ -1947,6 +2103,7 @@ pub(super) fn run_refit_a_with_dims(
         .filter(|(k, _)| {
             k != "bonsai.composition.refit_a_parent_sha256"
                 && k != "bonsai.composition.refit_a_method"
+                && k != "bonsai.composition.refit_a_fit_input_sha256"
         })
         .collect();
     meta.push((
@@ -1957,8 +2114,13 @@ pub(super) fn run_refit_a_with_dims(
         "bonsai.composition.refit_a_method".to_owned(),
         config.mode.provenance_method().to_owned(),
     ));
+    meta.push((
+        "bonsai.composition.refit_a_fit_input_sha256".to_owned(),
+        fit_input_sha256.clone(),
+    ));
     let meta_refs: Vec<(&str, &str)> = meta.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
 
+    budget.charge(0)?;
     let written = write_lora_gguf(output_path, out_dtype, alpha, &meta_refs, &final_pairs)?;
     let verification = verify_published_adapter(
         output_path,
@@ -1978,6 +2140,7 @@ pub(super) fn run_refit_a_with_dims(
         "allowDevelopmentRegression": config.allow_development_regression,
         "sourceAdapterSha256": loaded.sha256,
         "fitInputSha256": fit_input_sha256,
+        "captureEvidence": capture_evidence,
         "targetEnvelope": expected_env,
         "exportDtype": out_dtype,
         "alpha": alpha,

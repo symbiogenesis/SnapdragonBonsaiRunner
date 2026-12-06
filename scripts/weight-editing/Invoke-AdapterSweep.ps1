@@ -84,6 +84,8 @@ param(
     [double]$PreserveDistortionBudget = -1.0,
     [string]$RefitTarget = 'blk.31.ffn_down.weight',
     [string]$RefitRowsPath,
+    [string]$RefitCaptureReceiptPath,
+    [string]$RefitCaptureReceiptSha256,
     [ValidateRange(0, 65536)]
     [int]$MaxNonzeroPerRank = 0,
     [string]$DirectionPath,
@@ -515,6 +517,15 @@ switch ($Mode) {
         } else {
             throw '-RefitRowsPath is required for live Mode RefitA.'
         }
+        if ($RefitCaptureReceiptPath -or $RefitCaptureReceiptSha256) {
+            if (-not $RefitCaptureReceiptPath -or -not $RefitCaptureReceiptSha256 -or -not $ExpectedInputSha256) {
+                throw 'Pinned refitting requires -RefitCaptureReceiptPath, -RefitCaptureReceiptSha256 and -ExpectedInputSha256 together.'
+            }
+            $siteEntry['captureReceipt'] = [ordered]@{
+                receiptPath = Resolve-ExistingLeafPath -Path $RefitCaptureReceiptPath -Label 'RefitCaptureReceiptPath' -AllowPlaceholder:$PrintRequestOnly
+                expectedSha256 = $RefitCaptureReceiptSha256
+            }
+        }
 
         if ($RefitMethod -ceq 'activation-weighted-ridge' -and $resolvedDirection.Count -gt 0) {
             throw '-DirectionPath / -DirectionVector is not supported with RefitMethod activation-weighted-ridge.'
@@ -542,9 +553,11 @@ switch ($Mode) {
 
         $refitConfig = [ordered]@{
             mode                    = $RefitMethod
-            exportDtype             = $ExportDtype
             diagnosticPromptSha256s = @($DiagnosticPromptSha256s)
             sites                   = @($siteEntry)
+        }
+        if ($PSBoundParameters.ContainsKey('ExportDtype')) {
+            $refitConfig['exportDtype'] = $ExportDtype
         }
         if ($RefitMethod -in @('activation-weighted-ridge', 'cans-neuron-scale')) {
             $refitConfig['ridge'] = $RefitRidge
