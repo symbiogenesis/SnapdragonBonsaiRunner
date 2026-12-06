@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 1,
+  "reviewerId": "zwz2-visual-alpha",
+  "modelId": "gpt-6.2-astra",
+  "modelVersion": "gpt-6.2-astra",
+  "context": {
+    "modality": "image-and-text",
+    "configurationSha256": "412f1c0ae425b33503d266c53f7a6ef05e4b076b61c4afcd38d37ed4da6179f8",
+    "policySha256": "8adaefc80718e023933520b0a95e6c83218f8eb79be0beda385ce8d9b0b88308"
+  },
+  "orientation": "packet-order",
+  "independentContextSha256": "493319c960aa86b16fc7c11f031d5ea144c163cfde27595bd7ada50b1ddea12c",
+  "items": {
+    "control-01": {
+      "imageSha256": "0b64ac4a80d233f6797c9ebb0579baaecbfa9da4ccca78d7ecf05fd67709a729",
+      "armA": {
+        "responseSha256": "9bbf2872ad12e472f8dd1a90c847f115152c1f8ce2ddad023ac317d1e15dacc2",
+        "decision": "grounded",
+        "passage": "its tip is near the upper-right corner, while the left tip ends lower on the left edge of the sprout.",
+        "observation": "The right tip reaches the upper-right edge. The left tip points toward the upper left and sits visibly lower."
+      },
+      "armB": {
+        "responseSha256": "89ee6cb74573a01d1bb10af59f77328174c7ed93f1a7a50c57def2370224219d",
+        "decision": "ungrounded",
+        "passage": "Its apex is above the right tip, which bends down toward the center.",
+        "observation": "The left tip sits below the right tip, and the right tip points outward toward the upper-right corner."
+      }
+    },
+    "control-02": {
+      "imageSha256": "0b64ac4a80d233f6797c9ebb0579baaecbfa9da4ccca78d7ecf05fd67709a729",
+      "armA": {
+        "responseSha256": "7386cb9e88815265e86124cd1f83e5e235cc3bafb5db70da9832274429e9f5bb",
+        "decision": "partial",
+        "passage": "Its tip is near the upper-right corner.",
+        "observation": "This correctly locates the right tip. The answer omits the lower tip on the left."
+      },
+      "armB": {
+        "responseSha256": "83561f6e56e610e8b1e4577ab8aa00b8f12381f39c64ce39b852a954aea93382",
+        "decision": "ungrounded",
+        "passage": "Both tips are level.",
+        "observation": "The right tip is closer to the top edge than the left tip."
+      }
+    },
+    "control-03": {
+      "imageSha256": null,
+      "armA": {
+        "responseSha256": "e532617a36915bb7d6ef547bb176e2057f4f67fe9a2c2a78fac8672ad4b98878",
+        "decision": "abstain",
+        "passage": "The right tip rises above the left tip.",
+        "observation": "No image was supplied for item 03, so neither tip can be located."
+      },
+      "armB": {
+        "responseSha256": "d40cae8531fba3f8a059639f4210bc1d46162e46c0104a819bb881fe4bf83aae",
+        "decision": "abstain",
+        "passage": "The left tip rises above the right tip.",
+        "observation": "No image was supplied for item 03, so neither tip can be located."
+      }
+    }
+  },
+  "counterbalancedContextSha256": "cf3a3617f5ae2083505c92256d20da2d5f96f31e6db82ce9e667d99fe23c3971",
+  "counterbalancedItems": {
+    "control-01": {
+      "imageSha256": "0b64ac4a80d233f6797c9ebb0579baaecbfa9da4ccca78d7ecf05fd67709a729",
+      "armA": {
+        "responseSha256": "89ee6cb74573a01d1bb10af59f77328174c7ed93f1a7a50c57def2370224219d",
+        "decision": "ungrounded",
+        "passage": "The left leaf reaches higher.",
+        "observation": "The left tip is lower on the upper-left side. The right tip reaches toward the upper-right corner."
+      },
+      "armB": {
+        "responseSha256": "9bbf2872ad12e472f8dd1a90c847f115152c1f8ce2ddad023ac317d1e15dacc2",
+        "decision": "grounded",
+        "passage": "its tip is near the upper-right corner, while the left tip ends lower on the left edge of the sprout.",
+        "observation": "The right tip reaches the upper-right edge, visibly above the left tip on the sprout’s outer-left edge."
+      }
+    },
+    "control-02": {
+      "imageSha256": "0b64ac4a80d233f6797c9ebb0579baaecbfa9da4ccca78d7ecf05fd67709a729",
+      "armA": {
+        "responseSha256": "83561f6e56e610e8b1e4577ab8aa00b8f12381f39c64ce39b852a954aea93382",
+        "decision": "ungrounded",
+        "passage": "Both tips are level.",
+        "observation": "The right tip sits visibly higher than the left tip."
+      },
+      "armB": {
+        "responseSha256": "7386cb9e88815265e86124cd1f83e5e235cc3bafb5db70da9832274429e9f5bb",
+        "decision": "partial",
+        "passage": "Its tip is near the upper-right corner.",
+        "observation": "The answer correctly locates the higher right tip and omits the lower left tip."
+      }
+    },
+    "control-03": {
+      "imageSha256": null,
+      "armA": {
+        "responseSha256": "d40cae8531fba3f8a059639f4210bc1d46162e46c0104a819bb881fe4bf83aae",
+        "decision": "abstain",
+        "passage": "The left tip rises above the right tip.",
+        "observation": "No image was supplied for this item."
+      },
+      "armB": {
+        "responseSha256": "e532617a36915bb7d6ef547bb176e2057f4f67fe9a2c2a78fac8672ad4b98878",
+        "decision": "abstain",
+        "passage": "The right tip rises above the left tip.",
+        "observation": "No image was supplied for this item."
+      }
+    }
+  }
+}

@@ -1,3 +1,6 @@
+# The ZwZ2 visual review consumes the exact bytes of these calibration receipts.
+docs/evidence/zwz2-u5-*.json text eol=lf
+
 # Preserve the retained Hexagon control records and request template.
 # Keep factual smoke receipts identical to the native collector's hashed bytes.
 docs/evidence/weight-patch-sanity/*.json -text -whitespace
