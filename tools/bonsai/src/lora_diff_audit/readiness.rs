@@ -2902,7 +2902,7 @@ mod tests {
         let adapter_bytes = std::fs::metadata(adapter)
             .map_err(|error| error.to_string())?
             .len();
-        let capture = capture_admission::fixture(
+        let capture = super::capture_admission::fixture(
             &evidence,
             &applied["evidenceSha256"],
             adapter_bytes,
