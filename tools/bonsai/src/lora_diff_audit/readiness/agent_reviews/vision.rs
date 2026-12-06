@@ -151,12 +151,7 @@ impl Qualification {
             .image_review
             .as_ref()
             .ok_or("Missing typed ZwZ2 image context.")?;
-        if self.schema_version != 1
-            || self.context != images.context
-            || self.context.policy_sha256 != policy_sha
-            || !is_lower_hex(&self.context.configuration_sha256, 64)
-            || !is_lower_hex(&self.independent_context_sha256, 64)
-            || !is_lower_hex(&self.counterbalanced_context_sha256, 64)
+        if self.context != images.context
             || !is_lower_hex(pin, 64)
             || images.qualification_sha256 != pin
             || self.reviewer_id != review.reviewer_id
@@ -168,6 +163,19 @@ impl Qualification {
                 "ZwZ2 judge identity, configuration, policy, order or qualification pin changed."
                     .into(),
             );
+        }
+        self.verify_controls(policy_sha)
+    }
+
+    fn verify_controls(&self, policy_sha: &str) -> crate::Result<()> {
+        if self.schema_version != 1
+            || self.context.policy_sha256 != policy_sha
+            || !is_lower_hex(&self.context.configuration_sha256, 64)
+            || !is_lower_hex(&self.independent_context_sha256, 64)
+            || !is_lower_hex(&self.counterbalanced_context_sha256, 64)
+            || self.independent_context_sha256 == self.counterbalanced_context_sha256
+        {
+            return Err("Invalid U5 policy, configuration or calibration context identities.".into());
         }
         let anchors: AnchorSet = serde_json::from_str(ANCHORS).map_err(|e| e.to_string())?;
         if self.items.len() != anchors.items.len()
@@ -215,6 +223,55 @@ impl Qualification {
         }
         Ok(())
     }
+}
+
+/// Replay the two graders' controls before any held-out model answers exist.
+pub(in crate::lora_diff_audit) fn replay_controls(value: Value) -> crate::Result<Value> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Request {
+        schema_version: u32,
+        operation: String,
+        image_qualifications: [PinnedFile; 2],
+    }
+    let request: Request = serde_json::from_value(value)
+        .map_err(|e| crate::cli::bounded_json_error(&e))?;
+    if request.schema_version != 1 || request.operation != "review-controls" {
+        return Err("Expected ZwZ2 review-controls schema version 1.".into());
+    }
+    let policy = policy()?;
+    let policy_sha = policy["policySha256"].as_str().ok_or("Missing visual policy digest.")?;
+    let mut reviewers = BTreeSet::new();
+    let mut sessions = BTreeSet::new();
+    let mut results = Vec::new();
+    for (pin, order) in request.image_qualifications.iter().zip([
+        Orientation::PacketOrder, Orientation::ReversedPacketOrder,
+    ]) {
+        let qualification: Qualification = read_pinned(&pin.path, &pin.sha256,
+            "U5 image qualification", super::super::MAX_DR_G2_EVIDENCE_BYTES)?;
+        for (value, label) in [
+            (&qualification.reviewer_id, "reviewerId"),
+            (&qualification.model_id, "modelId"),
+            (&qualification.model_version, "modelVersion"),
+        ] {
+            super::validate_nonempty_id(value, label)?;
+        }
+        if qualification.orientation != order || !reviewers.insert(qualification.reviewer_id.clone())
+            || !sessions.insert(qualification.independent_context_sha256.clone())
+            || !sessions.insert(qualification.counterbalanced_context_sha256.clone())
+        {
+            return Err("U5 requires two distinct graders in opposite orders and four independent contexts.".into());
+        }
+        qualification.verify_controls(policy_sha)?;
+        results.push(json!({
+            "reviewerId": qualification.reviewer_id, "modelId": qualification.model_id,
+            "modelVersion": qualification.model_version, "orientation": order,
+            "configurationSha256": qualification.context.configuration_sha256, "qualificationSha256": pin.sha256,
+            "matchedDecisions": (qualification.items.len() + qualification.counterbalanced_items.len()) * 2,
+        }));
+    }
+    Ok(json!({"schemaVersion": 1, "operation": "review-controls", "status": "controls-matched",
+        "policySha256": policy_sha, "graders": results}))
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

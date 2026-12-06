@@ -14,7 +14,8 @@ pub fn zwz2_screen(request: serde_json::Value) -> crate::Result<serde_json::Valu
     match request["operation"].as_str() {
         Some("discover") => dr_g2_capture::discover(request),
         Some("compare") => readiness::zwz2_compare::run(request),
-        _ => Err("zwz2-screen requires operation discover or compare.".into()),
+        Some("review-controls") => readiness::replay_controls(request),
+        _ => Err("Unknown zwz2-screen operation.".into()),
     }
 }
 

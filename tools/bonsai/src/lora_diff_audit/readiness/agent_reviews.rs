@@ -16,6 +16,7 @@ mod vision;
 
 pub(super) use vision::policy as vision_policy;
 pub(super) use vision::prepare_contexts;
+pub(in crate::lora_diff_audit) use vision::replay_controls;
 
 const METHOD: &str = "blinded-agent-rubric-v1";
 // The candidate cannot choose the scope or thresholds of this prepared screen.
