@@ -5,6 +5,7 @@
 //!
 //! Capture identities are declarations, not authentication of supplied vectors.
 
+mod reduced_rank;
 mod solver;
 mod structured;
 #[cfg(test)]
@@ -78,6 +79,23 @@ struct Controls {
     rank: usize,
     ridge: f64,
     time_budget_milliseconds: u64,
+    #[serde(skip_serializing_if = "FitMethod::is_legacy")]
+    method: FitMethod,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) enum FitMethod {
+    #[default]
+    #[serde(rename = "pivoted-ridge-v1")]
+    Pivoted,
+    #[serde(rename = "reduced-rank-ridge-v1")]
+    ReducedRank,
+}
+
+impl FitMethod {
+    pub(crate) fn is_legacy(&self) -> bool {
+        *self == Self::Pivoted
+    }
 }
 
 impl Default for Controls {
@@ -86,6 +104,7 @@ impl Default for Controls {
             rank: 8,
             ridge: 0.001,
             time_budget_milliseconds: 5_000,
+            method: FitMethod::default(),
         }
     }
 }
@@ -286,6 +305,7 @@ pub fn run(request: Value) -> crate::Result<Value> {
         &rows,
         request.controls.rank,
         request.controls.ridge,
+        request.controls.method,
         deadline,
     )?;
     let mut work = solution.work;

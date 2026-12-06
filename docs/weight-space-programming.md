@@ -568,9 +568,12 @@ and teardown observations; it is not a performance or promotion verdict.
 rank 1 through 16, with a finite positive ridge penalty. Schema 1 accepts complete
 branch targets; schema 2 accepts paired full/retained branches for structured
 omission and records the original-prefix teacher separately.
-It uses a deterministic pivoted output basis and a dual ridge solve rather than
-gradient training or a whole-model weight expansion. Only fit rows construct
-the basis and coefficients. Development groups assess reconstruction after
+New pipeline plans use reduced-rank ridge regression. The fitter uses two
+fit-row Gram matrices to select the output directions that reduce the
+regularized training error at the requested rank. A large target component
+that the inputs cannot predict spends no recovery rank. Historical plans
+use their original pivoted output basis and dual ridge solve. Both methods
+use only fit rows to construct the basis and coefficients. Development groups assess reconstruction after
 export to F32, both with algebraic F64 reductions and the replay consumer's
 source-order F32 application; final held-out rows are deliberately unsupported
 by this command.

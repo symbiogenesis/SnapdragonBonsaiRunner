@@ -160,6 +160,11 @@ struct FitControls {
     rank: u64,
     ridge: f64,
     time_budget_milliseconds: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::ffn_surrogate::FitMethod::is_legacy"
+    )]
+    method: crate::ffn_surrogate::FitMethod,
 }
 
 fn fit_plan_identity(

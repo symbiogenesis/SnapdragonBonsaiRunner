@@ -480,6 +480,7 @@ pub(super) fn run(
         &rows,
         request.controls.rank,
         request.controls.ridge,
+        request.controls.method,
         deadline,
         &mut work,
     )?;

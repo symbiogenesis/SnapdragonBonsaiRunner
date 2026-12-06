@@ -34,6 +34,9 @@ param(
     [ValidateRange(1e-8, 1000000.0)]
     [double]$Ridge = 0.001,
 
+    [ValidateSet('reduced-rank-ridge-v1', 'pivoted-ridge-v1')]
+    [string]$FitMethod = 'reduced-rank-ridge-v1',
+
     [ValidateRange(1, 30000)]
     [int]$TimeBudgetMilliseconds = 5000,
 
@@ -569,6 +572,9 @@ if (-not $PrintRequestOnly -and $calibrationReceipt.manifestSha256 -cne $manifes
 }
 $stageName = 'plan-fit'
 $fitControls = [ordered]@{ rank = $RecoveryRank; ridge = $Ridge; timeBudgetMilliseconds = $TimeBudgetMilliseconds }
+if ($FitMethod -ceq 'reduced-rank-ridge-v1') {
+    $fitControls['method'] = $FitMethod
+}
 $fitPlanReq = [ordered]@{
     schemaVersion = 1
     operation = 'plan-fit'

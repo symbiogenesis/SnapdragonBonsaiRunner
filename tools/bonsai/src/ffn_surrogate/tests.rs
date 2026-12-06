@@ -89,6 +89,43 @@ fn rank_deficient_targets_reduce_rank_and_duplicate_inputs_use_ridge() -> crate:
 }
 
 #[test]
+fn reduced_rank_ridge_recovers_predictable_output_at_fixed_rank() -> crate::Result<()> {
+    let mut request = fixture();
+    request["controls"]["rank"] = json!(1);
+    request["controls"]["ridge"] = json!(1.0);
+    // Input +x and -x share the largest output. A linear predictor cannot
+    // learn that component. Only the independent y direction has fit gain.
+    request["rows"][0]["target"] = json!(vector(5.0, 0.0));
+    request["rows"][1]["target"] = json!(vector(0.0, 2.0));
+    let extra = json!({"sampleId":"extra","groupId":"extra","tokenIndex":0,"split":"fit",
+        "input":vector(-1.0,0.0),"target":vector(5.0,0.0)});
+    request["rows"]
+        .as_array_mut()
+        .ok_or("Missing rows.")?
+        .push(extra);
+    let legacy = run(request.clone())?;
+    request["controls"]["method"] = json!("reduced-rank-ridge-v1");
+    let reduced = run(request.clone())?;
+    assert_eq!(reduced["effectiveRank"], 1);
+    let fit_error = |result: &Value| result["diagnostics"]["fit"]["relativeSquaredError"].as_f64();
+    assert!(
+        fit_error(&reduced).ok_or("Missing reduced error.")?
+            < fit_error(&legacy).ok_or("Missing legacy error.")?
+    );
+    let factors = &reduced["artifact"]["factors"];
+    let a: Vec<Vec<f32>> =
+        serde_json::from_value(factors["a"].clone()).map_err(|e| e.to_string())?;
+    let b: Vec<Vec<f32>> =
+        serde_json::from_value(factors["b"].clone()).map_err(|e| e.to_string())?;
+    // With lambda=1, the exact ridge coefficient for y is 2/(1+1).
+    assert!((a[0][1] * b[0][1] - 1.0).abs() < 1e-6);
+    assert!(a[0][0].abs() < 1e-6 && b[0][0].abs() < 1e-6);
+    request["rows"][2]["target"] = json!(vector(999.0, -999.0));
+    assert_eq!(run(request)?["artifact"]["factors"], *factors);
+    Ok(())
+}
+
+#[test]
 fn rejects_final_holdout_and_sample_or_group_leakage() {
     for (field, value) in [
         ("split", "holdout"),
@@ -156,7 +193,7 @@ fn rejects_zero_targets_and_expired_time_or_work() -> crate::Result<()> {
         .iter()
         .filter(|row| row.split == Split::Fit)
         .collect();
-    assert!(solver::fit(&rows, 2, 0.001, Instant::now()).is_err());
+    assert!(solver::fit(&rows, 2, 0.001, FitMethod::Pivoted, Instant::now()).is_err());
     let mut work = solver::MAX_WORK;
     assert!(solver::charge(&mut work, 1, Instant::now() + Duration::from_secs(1)).is_err());
     Ok(())
