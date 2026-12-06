@@ -434,17 +434,38 @@ inference, quality and low-rank transfer remain unmeasured.
 2. **Resolve donor provenance before extraction.** The pinned raw checkpoint
    names `Qwen/Qwen3.8-27B` as its base without an immutable upstream revision.
    Its README refers to the accompanying weights license, and the pinned raw
-   tree lacks a license file and explicit license metadata. Confirm the raw
-   weight terms and exact upstream identity. The official Apache-2.0 GGUF
+   tree lacks a license file and explicit license metadata. As of 2026-12-06,
+   raw extraction is on hold pending a publisher statement covering this
+   checkpoint and identifying its exact upstream revision. The project source
+   repository publishes training launchers through Qwen3.6-27B and declares
+   Apache-2.0 for that repository. The separate official Apache-2.0 GGUF
    release lists the complete Q4 language model and matching Q4 projector at
    about 17 GB combined. Use it as a separate reference if the planned
-   workload warrants it. [Raw donor files](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8/tree/9bc0f2dd8b14ed19f3192dd841b5e4306db8d8c0) ·
+   workload warrants it. [Raw card and terms](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8/blob/9bc0f2dd8b14ed19f3192dd841b5e4306db8d8c0/README.md) ·
+   [Project release](https://github.com/inclusionAI/Zooming-without-Zooming-v2/tree/8516ce34d0ce357e2a9dd1c24b35b024a2446433) ·
    [Official GGUF release](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8-GGUF/tree/b4ecd78c5feb90cb26cb3d70f09f9e9bc5ac2dc5)
 3. **Measure transfer into the PQ2 writer basis.** Begin with immutable indexes
    and tensor headers. Compared with the Qwen revision used for DaisyRose,
-   the ZwZ2 index shares 1,184 names, including 333 visual names, and omits
-   15 MTP names. Verify shape, dtype, tokenizer semantics, and the exact writer
-   mapping. Inspect vision encoder and projector deltas separately. Probe
+   the 12-shard donor shares 1,184 tensor names, including 333 visual names,
+   and omits 15 MTP names. Hub safetensors headers for the two published heads
+   at these pins agree on shape and dtype for all shared names. The 64
+   `mlp.down_proj.weight` matrices have BF16 shape `[5120, 17408]` and the 16
+   full-attention `self_attn.o_proj.weight` matrices have BF16 shape
+   `[5120, 6144]` in source row-major order. Verify the input-axis transform
+   into PQ2's writer basis before interpreting any measured delta.
+   [Donor tree](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8/tree/9bc0f2dd8b14ed19f3192dd841b5e4306db8d8c0) ·
+   [Comparison tree](https://huggingface.co/Qwen/Qwen3.8-27B/tree/37561816e66b5b9153b1b64c10968c18c1e6f4a0)
+
+   The published tokenizer JSONs agree on all 248,044 vocabulary entries and
+   33 added-token descriptors. The serialized pretokenizer regex differs on
+   Unicode combining marks, the byte-level offset-trimming settings differ,
+   and the donor chat template supplies its own answer-format instruction.
+   Check the effective token IDs on decomposed Unicode and image-bearing turns
+   under the fixed Runner template before comparing answers.
+   [Donor tokenizer](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8/blob/9bc0f2dd8b14ed19f3192dd841b5e4306db8d8c0/tokenizer.json) ·
+   [Comparison tokenizer](https://huggingface.co/Qwen/Qwen3.8-27B/blob/37561816e66b5b9153b1b64c10968c18c1e6f4a0/tokenizer.json)
+
+   Inspect vision encoder and projector deltas separately. Probe
    coherent low-rank signal in the allowed language writers before exporting
    F16 factors against the authenticated upstream checkpoint. Start with
    `ffn_down` and full-attention `attn_output` in the PQ2 Hadamard basis.
