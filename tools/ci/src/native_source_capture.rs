@@ -566,7 +566,7 @@ fn invoke(
         &log,
     );
     let passed = result.as_ref().is_ok_and(|(code, _)| *code == 0);
-    let finalize = finalize_capture_cleanup(passed, &spec.stdout, &spec.stderr, &log);
+    let finalize = finalize_capture_cleanup(passed, &spec.stdout, &spec.stderr, &log, deadline);
     combine_capture_result(result, finalize)
 }
 
@@ -599,39 +599,49 @@ fn is_blank_capture(path: &Path) -> std::io::Result<bool> {
 }
 
 #[cfg(any(windows, test))]
-fn finalize_capture_cleanup(passed: bool, stdout: &Path, stderr: &Path, log: &Path) -> Result<()> {
+fn retry_capture_io<T>(
+    deadline: Instant,
+    operation: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    crate::command::retry_with_backoff(
+        6,
+        Duration::from_millis(10),
+        operation,
+        |error| {
+            cfg!(windows)
+                && matches!(error.raw_os_error(), Some(32 | 33))
+                && Instant::now() < deadline
+        },
+        |delay| std::thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now()))),
+    )
+}
+
+#[cfg(any(windows, test))]
+fn finalize_capture_cleanup(
+    passed: bool,
+    stdout: &Path,
+    stderr: &Path,
+    log: &Path,
+    deadline: Instant,
+) -> Result<()> {
     // Passing compiler chatter has no replay consumer; failures retain only
     // nonblank captures. Exact original commands and statuses live in capture.json.
     let mut cleanup_error: Option<String> = None;
-    for path in [stdout, stderr] {
+    for (path, always_remove) in [(stdout, passed), (stderr, passed), (log, true)] {
         if !path.is_file() {
             continue;
         }
-        let should_remove = if passed {
-            true
-        } else {
-            match is_blank_capture(path) {
-                Ok(blank) => blank,
-                Err(error) => {
-                    if cleanup_error.is_none() {
-                        cleanup_error = Some(error.to_string());
-                    }
-                    false
-                }
+        let result = retry_capture_io(deadline, || {
+            if always_remove || is_blank_capture(path)? {
+                fs::remove_file(path)?;
             }
-        };
-        if should_remove
-            && let Err(error) = fs::remove_file(path)
+            Ok(())
+        });
+        if let Err(error) = result
             && cleanup_error.is_none()
         {
-            cleanup_error = Some(error.to_string());
+            cleanup_error = Some(format!("Failed to clean up {}: {error}", path.display()));
         }
-    }
-    if log.is_file()
-        && let Err(error) = fs::remove_file(log)
-        && cleanup_error.is_none()
-    {
-        cleanup_error = Some(error.to_string());
     }
     cleanup_error.map_or(Ok(()), Err)
 }
