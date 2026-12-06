@@ -521,6 +521,7 @@ pub(crate) fn check_launch_option_names(
                 | "TtsThreads"
                 | "NoTtsWeightEdit"
                 | "NoAsrWeightEdit"
+                | "AsrWeightEdit"
                 | "FrontendPort"
                 | "BackendPort"
                 | "CanaryPort"

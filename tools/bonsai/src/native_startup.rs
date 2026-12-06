@@ -195,16 +195,15 @@ fn provision_models(
     })
 }
 
-/// Application launches prefer the derived decoder. Qualification and the
-/// standalone provisioning commands continue to select their own source pins.
+/// Prepare the original recognizer or the explicitly selected mixed decoder.
 pub(crate) fn prepare_chat_speech_models(
     data: &Path,
     model: &str,
     quantization: &str,
-    no_asr_weight_edit: bool,
+    asr_weight_edit: bool,
     working: &Path,
 ) -> crate::Result<Value> {
-    if no_asr_weight_edit || model.eq_ignore_ascii_case("QwenTts") {
+    if !asr_weight_edit || model.eq_ignore_ascii_case("QwenTts") {
         return prepare_speech_models(data, model, quantization, false, false, working);
     }
     external(data)?;

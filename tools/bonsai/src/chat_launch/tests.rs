@@ -885,6 +885,19 @@ fn deferred_preparation_never_rebuilds_running_chat_and_keeps_backend_policy() -
 }
 
 #[test]
+fn recognition_weight_edit_requires_an_unambiguous_explicit_selection() -> crate::Result<()> {
+    let mut fixture = fixture("asr-weight-edit")?;
+    assert!(!plan(fixture.request.clone())?.request.asr_weight_edit);
+    fixture.request["NoAsrWeightEdit"] = json!(true);
+    assert!(!plan(fixture.request.clone())?.request.asr_weight_edit);
+    fixture.request["AsrWeightEdit"] = json!(true);
+    assert!(plan(fixture.request.clone()).is_err());
+    fixture.request["NoAsrWeightEdit"] = json!(false);
+    assert!(plan(fixture.request)?.request.asr_weight_edit);
+    Ok(())
+}
+
+#[test]
 fn packaged_preparation_requires_opt_in_and_matches_legacy_model_and_speech() -> crate::Result<()> {
     for stage in ["model", "speech"] {
         let mut fixture = fixture("typed-preparation")?;

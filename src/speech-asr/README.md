@@ -6,9 +6,10 @@ decoder. Cargo builds the executable with the ARM64 MSVC target libraries and
 Windows SDK. ARM64 DOTPROD and I8MM dispatch checks host support at runtime and
 retains a fallback for each feature.
 
-The app selects the 1,463,747,552-byte mixed decoder in
-`model-decoder-mixed.lock.json` and the embedded rank-one recovery factors.
-On first use, native setup downloads the locked Q8_0 reference and Q4_K_M donor
+The app uses the locked Q8_0 recognizer by default. Use `--asr-weight-edit`
+to select the 1,463,747,552-byte mixed decoder in `model-decoder-mixed.lock.json`
+and its embedded rank-one recovery factors. On first use of this option,
+native setup downloads the locked Q8_0 reference and Q4_K_M donor
 as needed and constructs the mixed GGUF. The two sources and the generated
 file occupy 4,968,608,672 bytes during setup. After publication, setup removes
 its freshly downloaded donor and retains the 3,648,778,176-byte reference
