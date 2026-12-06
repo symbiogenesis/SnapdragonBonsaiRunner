@@ -1,6 +1,10 @@
 //! Parent owns the original aggregate deadline and both native process trees.
 
-use super::{ClipEvidence, FilePin, Result, listening, verify_run};
+use super::{
+    ClipEvidence, FilePin, MEMORY_LIMIT_BYTES, PHYSICAL_RESERVE_BYTES,
+    REQUIRED_AVAILABLE_BYTES, Result, SAMPLE_INTERVAL_MILLISECONDS,
+    WORK_RESERVE_SECONDS, listening, verify_run,
+};
 use crate::{bounded_input, identity, startup_cancel};
 use bonsai_artifacts::tts_edit_capture::{ADAPTER_BYTES, ADAPTER_SHA256, Arm, Models, REQUESTS};
 use bonsai_artifacts::{ArtifactError, VerifiedFile, validate_external_path};
@@ -14,9 +18,7 @@ use std::{
     time::Duration,
 };
 
-const GIB: u64 = 1024 * 1024 * 1024;
 const LOG_BYTES: u64 = 65_536;
-const WORK_RESERVE_SECONDS: u64 = 30;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -259,7 +261,7 @@ fn prepare<'a>(request: &'a Request, clock: &'a Clock) -> Result<Prepared<'a>> {
 
 fn capture_process(prepared: &Prepared<'_>, spec: &ProcessSpec, entry: &mut Value) -> Result<()> {
     prepared.checkpoint()?;
-    if available_memory_bytes().map_err(|error| error.to_string())? < 9 * GIB {
+    if available_memory_bytes().map_err(|error| error.to_string())? < REQUIRED_AVAILABLE_BYTES {
         return Err("TTS edit capture requires 9 GiB available physical memory.".into());
     }
     let process = OwnedProcess::start(spec).map_err(|error| error.to_string())?;
@@ -286,7 +288,7 @@ fn capture_process(prepared: &Prepared<'_>, spec: &ProcessSpec, entry: &mut Valu
             min_available = min_available.min(available);
             if memory.working_set_bytes > spec.memory_limit_bytes
                 || memory.private_bytes > spec.memory_limit_bytes
-                || available < 5 * GIB
+                || available < PHYSICAL_RESERVE_BYTES
             {
                 return Err(
                     "TTS edit capture crossed its memory or physical reserve limit.".into(),
@@ -301,7 +303,7 @@ fn capture_process(prepared: &Prepared<'_>, spec: &ProcessSpec, entry: &mut Valu
                 prepared
                     .clock
                     .remaining(prepared.clock.work)?
-                    .min(Duration::from_millis(25)),
+                    .min(Duration::from_millis(SAMPLE_INTERVAL_MILLISECONDS)),
             );
         }
         Ok(())
@@ -397,7 +399,8 @@ fn capture_arm(prepared: &Prepared<'_>, edited: bool, entry: &mut Value) -> Resu
         working_directory: lane.clone(),
         stdout: lane.join("receipt.json"),
         stderr: lane.join("stderr.txt"),
-        memory_limit_bytes: usize::try_from(16 * GIB).map_err(|error| error.to_string())?,
+        memory_limit_bytes: usize::try_from(MEMORY_LIMIT_BYTES)
+            .map_err(|error| error.to_string())?,
         active_process_limit: 1,
     };
     let captured = capture_process(prepared, &spec, entry);
@@ -522,8 +525,8 @@ pub(in crate::speech_evaluation) fn run(request: &Request) -> Result<Value> {
         "fixedWork":"Two fresh supervised processes, each capturing both fixed held-out voice/text pairs; pinned intake, synthesis, teardown and evidence verification/publication.",
         "powerBefore":power_before,"powerAfter":null,"arms":[],"workers":request.workers,
         "powerStability":"unknown-between-endpoints","performanceQualified":false,
-        "privateMemoryLimitBytes":16 * GIB,"requiredAvailableBytes":9 * GIB,
-        "physicalReserveBytes":5 * GIB,"sampleIntervalMilliseconds":25,
+        "privateMemoryLimitBytes":MEMORY_LIMIT_BYTES,"requiredAvailableBytes":REQUIRED_AVAILABLE_BYTES,
+        "physicalReserveBytes":PHYSICAL_RESERVE_BYTES,"sampleIntervalMilliseconds":SAMPLE_INTERVAL_MILLISECONDS,
     });
     let result = execute(request, &clock, &mut report);
     report["powerAfter"] = power();

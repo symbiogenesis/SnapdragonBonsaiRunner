@@ -413,6 +413,11 @@ per-arm and aggregate power observations, resource observations, original
 deadline, failure/teardown and exact child receipt/request pins. Incomplete or
 mismatched runs do not publish a usable listening manifest. Retain the producer
 requests, receipt, original reference PCM and WAVs for independent replay.
+Current replay also enforces the fixed resource-policy constants and rejects
+missing/nonpositive process and memory samples, sampled or Job peaks above
+the 16 GiB process limit, sampled availability below 5 GiB, and nonpositive
+arm duration. Sampled peaks remain lower bounds; equal endpoint power snapshots
+do not establish uninterrupted power stability.
 
 The resulting `captures.json` schema 2 references the exact plan, run
 summary and per-arm reference PCM. `tts-edit-listening` re-verifies those
