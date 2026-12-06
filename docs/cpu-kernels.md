@@ -454,6 +454,77 @@ Compare matched-power X1/X2 complete requests for latency and throughput before
 claiming benefit or repinning Runner. For individual attribution, use the same
 collector with one of the three commits applied per candidate.
 
+### Combined token-inference headroom candidates
+
+The local Prism fan-out starts at `c10c205` and is integrated in
+`05506fdb1b8f485649381bebe51c3ad57866c1c8`. It makes these exact-execution
+source candidates independent of the published runtime pin; no measured
+throughput or capacity increase is implied:
+
+- Projection (`2dd5ab8`, `8022b51`): scope immutable PTQ1 and Q8 prefill tile
+  validation across output rows, retain panel/token extents and odd tails, and
+  use native FCVTNS/FCVTAS for the respective Q8 rounding contracts. Reject
+  out-of-range and nonfinite products before returning integer codes and sums.
+- Attention (`e751a48`, `4471ca0`, `71f6810`, `19e5eb1`): bounded ordered K3/K4
+  encoding uses precomputed exact rounded decision thresholds, with exhaustive
+  fallback; grouped and paired packed value scans compact admitted weighted
+  windows, portable grouped queries share centroid decoding, and exact pinned
+  softmax uses padded vector tails and a singleton result.
+- Recurrent (`f819e9a`, `be0521f`, `b83fd4b`, `2a975d3`): pair adjacent exact
+  temporal updates, reuse the four-row singleton state-only kernel, retain one
+  rolling WY decay row and emit scaled deltas in the solve, and feed completed
+  head borrows directly into the existing Hadamard instead of gathering them.
+  Preserve the independent chunkwise opt-in and state publication controls.
+- Adapter and sampling (`c3a7e33`, `a2c72e8`, `b59d228`): finish provisional
+  LoRA B corrections four rows at a time, prune the pinned vocabulary heap in
+  64-logit blocks without changing ties or adjustment order, and share LoRA A
+  input loads across pairs while using idle row workers when the existing work
+  threshold and pair geometry admit it.
+
+The 2026-12-05 integrated local correctness pass used the pinned
+`nightly-2026-11-09-aarch64-pc-windows-msvc`, locked offline Cargo, explicit
+ARM64 target and four Cargo jobs. The declared 12-minute allowance (estimated
+10–11 minutes) covered setup, compilation, checks, power and cleanup. No lane
+ran tests on its own. The actual results were:
+
+- `cargo fmt --all` completed and source-diff whitespace checks passed.
+- Combined `cargo test -p prism-inference -p bonsai-neon-dot --lib
+  --features prism-inference/parallel-rows` at `91e2806`, with 22 named filters
+  and one test thread: exit 101 before any test executed, because two ARM64 KV
+  threshold intrinsic imports were missing. Corrected them in `dce8325`.
+- Release Clippy over both explicit packages, `--all-targets --features
+  prism-inference/parallel-rows -- -D warnings`, at `dce8325`: exit 101 on the
+  Q8 helper's doc paragraph; corrected in `6493d36`.
+- Separate ARM64 `--no-default-features` Release Clippy over both packages and
+  all targets at `6493d36`: exit 101 on source and test lints (constant chunk
+  slicing, tuple conversion, naming, closures, empty assertions and regression
+  length); corrected in `05506fd`. Neither failed Clippy invocation nor the
+  failed test invocation was replayed. The non-ARM target was not installed.
+- Narrowed native Release `cargo check -p prism-inference -p bonsai-neon-dot
+  --lib --features prism-inference/parallel-rows` at `05506fd`: exit 0 (29.74 s),
+  which establishes library type checking only, not test compilation, linking,
+  strict lint acceptance or numerical parity. The owned-language guard passed
+  for both repositories.
+
+The X2E94100 laptop was on battery at both observed endpoints (80% to 76%,
+battery saver off at both); continuous power stability is unknown. The workload,
+including generated-target cleanup and final power observation, took 9m47s.
+The four started command-shell PIDs were absent at cleanup; no independent
+native-Job closure receipt was collected. No model, benchmark, complete test
+suite or CI ran. Only this concise record is retained; the two generated target
+directories were removed. The failed and missing verdicts remain pending.
+
+The owning
+qualification still requires exact-source strict Release analysis and linking,
+native and feature-disabled paths, independent scalar-bit and failure controls,
+generated-code and scratch-accounting review, and full-model logits, state,
+adapters, cancellation and replay. Use the same reviewed collector, prompt,
+completion extent, cache, worker and tile configuration on both X1 and X2,
+with matched aggregate and per-arm power. Separate prefill, decode, cache-write,
+adapter and sampling attribution only where needed for a concrete decision.
+Preserve the existing runtime pin and rollback until the owning gates admit a
+new release; do not infer a measured gain from removed operations or scratch.
+
 ### Prepared packed-KV queries and CPU preparation reuse
 
 - Prepare each immutable rotated query before scanning keys, moving query/
