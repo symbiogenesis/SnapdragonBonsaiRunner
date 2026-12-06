@@ -11,6 +11,8 @@ use super::{AgentReview, AgentReviewEvidence, Orientation, read_pinned};
 use crate::identity::{is_lower_hex, sha256};
 
 pub(super) const METHOD: &str = "zwz2-image-grounding-v1";
+mod contexts;
+pub(in super::super) use contexts::prepare_contexts;
 const INSTRUCTIONS: &str = include_str!("../../../../../../docs/fixtures/zwz2/grounding-instructions.txt");
 const ANCHORS: &str = include_str!("../../../../../../docs/fixtures/zwz2/grounding-anchors.json");
 const CONTROL_PNG: &[u8] = include_bytes!("../../../../../../src/chat-ui/assets/bonsai.png");
@@ -23,6 +25,7 @@ pub(in super::super) fn policy() -> crate::Result<Value> {
     let policy = json!({
         "method": METHOD,
         "scorerSha256": sha256(include_str!("vision.rs").replace("\r\n", "\n").as_bytes()),
+        "contextRendererSha256": sha256(include_str!("vision/contexts.rs").replace("\r\n", "\n").as_bytes()),
         "factScorerSha256": sha256(include_str!("../../../zwz2.rs").replace("\r\n", "\n").as_bytes()),
         "instructionsSha256": sha256(INSTRUCTIONS.replace("\r\n", "\n").as_bytes()),
         "anchorPacketSha256": sha256(ANCHORS.replace("\r\n", "\n").as_bytes()),
@@ -38,7 +41,7 @@ pub(super) mod tests;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct PinnedQualification {
+pub(super) struct PinnedFile {
     path: PathBuf,
     sha256: String,
 }
@@ -104,6 +107,7 @@ struct ImagePair {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ImageReview {
     context: ImageContext,
+    delivered_context_sha256: String,
     qualification_sha256: String,
     items: BTreeMap<String, ImagePair>,
 }
@@ -185,22 +189,33 @@ impl Qualification {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ImageEvidence {
+    delivered_context_sha256s: [String; 2],
     qualification_sha256s: [String; 2],
     qualifications: [Qualification; 2],
-    // Retain visual answer bytes for independent replay of facts and cited passages.
+    // Keep the original blinded order for byte-exact independent context replay.
     answers: BTreeMap<String, [String; 2]>,
 }
 
 impl ImageEvidence {
     pub(super) fn from_packet(
-        pins: &[PinnedQualification; 2], packet: &BlindReviewPacket, key: &BlindKeyFile,
+        pins: &[PinnedFile; 2], delivered: &[PinnedFile; 2], packet: &BlindReviewPacket,
+        packet_sha: &str, key: &BlindKeyFile,
         evidence: &DrG2Evidence, primary: &AgentReview,
     ) -> crate::Result<Self> {
-        let read = |pin: &PinnedQualification| read_pinned::<Qualification>(
+        let read = |pin: &PinnedFile| read_pinned::<Qualification>(
             &pin.path, &pin.sha256, "U5 image qualification", super::super::MAX_DR_G2_EVIDENCE_BYTES,
         );
         let images = primary.image_review.as_ref().ok_or("Primary image review omitted.")?;
-        let mut answers = BTreeMap::new();
+        let answers = contexts::packet_answers(packet, evidence)?;
+        let rendered = contexts::render_both(&answers, packet_sha)?;
+        for (pin, expected) in delivered.iter().zip(&rendered) {
+            bonsai_artifacts::validate_external_path(&pin.path).map_err(|e| e.to_string())?;
+            let bytes = crate::bounded_input::read_regular_file(&pin.path, super::super::MAX_DR_G2_RESPONSES_BYTES,
+                "ZwZ2 reviewer context exceeds 64 MiB.")?;
+            if &bytes != expected || sha256(&bytes) != pin.sha256 {
+                return Err("ZwZ2 delivered reviewer context differs from its pin, PNG, rubric or ordered packet.".into());
+            }
+        }
         for pair in &evidence.multimodal_prompts {
             let id = &pair.prompt_id;
             let item = packet.items.iter().find(|item| item.prompt_id() == id)
@@ -229,12 +244,12 @@ impl ImageEvidence {
                 || base != &entry.baseline_response_sha256 || cand != &entry.candidate_response_sha256
                 || entry.arm_a_text_sha256 != a || entry.arm_b_text_sha256 != b
                 || first.arm_a.response_sha256 != a || first.arm_b.response_sha256 != b
-                || answers.insert(id.clone(), [item.arm_a.clone(), item.arm_b.clone()]).is_some()
             {
                 return Err(format!("ZwZ2 blinded packet or key disagrees with image case {id}."));
             }
         }
         Ok(Self {
+            delivered_context_sha256s: [delivered[0].sha256.clone(), delivered[1].sha256.clone()],
             qualifications: [read(&pins[0])?, read(&pins[1])?],
             qualification_sha256s: [pins[0].sha256.clone(), pins[1].sha256.clone()],
             answers,
@@ -247,16 +262,24 @@ impl ImageEvidence {
         let ids = crate::zwz2::cases("heldout")?.into_iter().map(|case| case.prompt_id).collect::<BTreeSet<_>>();
         let observed: BTreeSet<_> = evidence.multimodal_prompts.iter().map(|p| p.prompt_id.clone()).collect();
         if observed != ids || observed.len() != evidence.multimodal_prompts.len()
-            || !self.answers.keys().eq(ids.iter())
         {
             return Err("ZwZ2 requires the entire frozen held-out image inventory exactly once.".into());
         }
+        for (id, decision) in &agent.primary.items {
+            let [a,b] = self.answers.get(id).ok_or("Missing delivered text answers.")?;
+            if sha256(a.as_bytes()) != decision.arm_a.response_sha256 || sha256(b.as_bytes()) != decision.arm_b.response_sha256 {
+                return Err("ZwZ2 delivered text context differs from the independently reviewed responses.".into());
+            }
+        }
+        let delivered = contexts::render_both(&self.answers, &agent.packet_sha256)?;
         let mut contexts = BTreeSet::new();
-        for ((review, qualification), pin) in [&agent.primary, &agent.secondary].into_iter()
-            .zip(&self.qualifications).zip(&self.qualification_sha256s)
+        for (index, ((review, qualification), pin)) in [&agent.primary, &agent.secondary].into_iter()
+            .zip(&self.qualifications).zip(&self.qualification_sha256s).enumerate()
         {
             qualification.verify(review, pin, policy_sha)?;
-            if !review.image_review.as_ref().is_some_and(|images| images.items.keys().eq(ids.iter()))
+            let digest = sha256(&delivered[index]);
+            if digest != self.delivered_context_sha256s[index]
+                || !review.image_review.as_ref().is_some_and(|images| images.items.keys().eq(ids.iter()) && images.delivered_context_sha256 == digest)
                 || !contexts.insert(review.independent_context_sha256.as_str())
                 || !contexts.insert(qualification.independent_context_sha256.as_str())
                 || !contexts.insert(qualification.counterbalanced_context_sha256.as_str())
@@ -346,11 +369,12 @@ impl ImageEvidence {
         Ok(())
     }
 
-    pub(super) fn receipt_fields(&self) -> Value {
+    pub(super) fn receipt_fields(&self, review: &AgentReview) -> Value {
         json!({
             "policySha256": self.qualifications[0].context.policy_sha256,
+            "deliveredContextSha256s": self.delivered_context_sha256s,
             "qualificationSha256s": self.qualification_sha256s,
-            "heldoutImagesScored": self.answers.len(),
+            "heldoutImagesScored": review.image_review.as_ref().map(|images| images.items.len()),
             "anchorArmsRequiredPerReviewer": 12,
         })
     }

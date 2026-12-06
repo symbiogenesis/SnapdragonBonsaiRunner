@@ -96,6 +96,7 @@ pub(in super::super) fn exercise_result(
         ("altered-answer", format!("/imageReview/items/{case_id}/armB/responseSha256"), json!("cc".repeat(32))),
         ("changed-config", "/imageReview/context/configurationSha256".into(), json!("cc".repeat(32))),
         ("changed-scorer", "/imageReview/context/policySha256".into(), json!("cc".repeat(32))),
+        ("changed-delivery", "/imageReview/deliveredContextSha256".into(), json!("cc".repeat(32))),
     ] {
         let mut changed = secondary.clone();
         *changed.pointer_mut(&pointer).ok_or("Missing fixture field.")? = value;
@@ -107,6 +108,31 @@ pub(in super::super) fn exercise_result(
         assert!(!output_path.exists());
     }
     let pin = &request["applyConfig"]["agentReviews"]["imageQualifications"][1];
+    let deliveries = &request["applyConfig"]["agentReviews"]["reviewerContexts"];
+    let read_context = |index: usize| -> crate::Result<Value> {
+        let path = deliveries[index]["path"].as_str().ok_or("Missing context path.")?;
+        serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    };
+    let primary = read_context(0)?;
+    let mut reversed = read_context(1)?;
+    let original_cases = primary["cases"].as_array().ok_or("Missing rendered cases.")?;
+    let reversed_cases = reversed["cases"].as_array().ok_or("Missing reverse cases.")?;
+    assert_eq!(original_cases.len(), 6 + cases.len());
+    for (a,b) in original_cases.iter().zip(reversed_cases) {
+        assert_eq!(a["content"],b["content"]);
+        assert_eq!(a["answers"]["armA"],b["answers"]["armB"]);
+        assert_eq!(a["answers"]["armB"],b["answers"]["armA"]);
+    }
+    let image = reversed["cases"].as_array_mut().and_then(|v| v.iter_mut().find(|item| item["promptId"] == case_id.as_str())).ok_or("Missing inline image fixture.")?;
+    let url = image["content"][1]["image_url"]["url"].as_str().ok_or("Missing PNG data URI.")?;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let bytes = STANDARD.decode(url.strip_prefix("data:image/png;base64,").ok_or("Expected embedded PNG.")?).map_err(|e| e.to_string())?;
+    assert_eq!(sha256(&bytes), cases[0].image_sha256);
+    image["content"][1]["image_url"]["url"] = json!("data:image/png;base64,AA==");
+    let path = scratch.join("changed-image-context.json");
+    let mut bad = request.clone();
+    bad["applyConfig"]["agentReviews"]["reviewerContexts"][1] = json!({"path":path,"sha256":write(&path,&reversed)?});
+    assert!(matches!(run(bad),Err(e) if e.contains("delivered reviewer context")));
     let mut control: Value = serde_json::from_slice(&std::fs::read(pin["path"].as_str().ok_or("Missing controls path.")?).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     control["items"]["control-01"]["armA"]["decision"] = json!("grounded");
     let control_path = scratch.join("incorrect-control.json");
@@ -125,6 +151,10 @@ pub(in super::super) fn exercise_result(
     assert_eq!(applied["drG2Passed"], true);
     assert_eq!(applied["scoring"]["gates"]["multimodalGain"]["candidateMedianScore"], 4.0);
     let mut scored = super::super::super::read_dr_g2_evidence(output_path)?;
+    let mut changed = serde_json::to_value(&scored).map_err(|e| e.to_string())?;
+    changed["agentReview"]["imageEvidence"]["answers"][case_id][0] = json!("changed after blind review");
+    let changed = serde_json::from_value(changed).map_err(|e| e.to_string())?;
+    assert!(super::super::super::score_dr_g2_evidence(&changed).is_err());
     scored.multimodal_prompts[0].candidate.score = 3.5;
     assert!(super::super::super::score_dr_g2_evidence(&scored).is_err());
     Ok(())

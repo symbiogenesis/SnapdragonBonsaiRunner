@@ -287,12 +287,25 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   `reviewMethod: "zwz2-image-grounding-v1"`. Each review adds an
   `imageReview` object with `context` (`modality: "image-and-text"`,
   `configurationSha256`, and the plan's `policySha256`), `qualificationSha256`,
+  `deliveredContextSha256`,
   and `items` keyed by image prompt ID. Each item has the actual
   `imageSha256` and judgments `armA` and `armB`. Each judgment contains
   `responseSha256`, `decision` (`grounded`, `partial`, `ungrounded`, or
   `abstain`), an exact quoted final-answer `passage`, and an `observation`
-  locating its visual evidence. Supply the normalized PNG to each independent
-  agent, orienting its answers to match its assigned order.
+  locating its visual evidence. Add `blindConfig.reviewerContextPaths` to
+  `dr-g2-blind-packet` with two fresh output paths in primary, secondary
+  order. The command emits standalone reviewer contexts for those orders and
+  returns their file paths and hashes in `reviewerContexts`. Each file carries
+  the exact nine questions, ordered answers and rubrics. Each image case
+  contains a PNG data URI in its `content` array. Deliver the assigned file
+  to each judge with each `image_url` presented as an actual image attachment.
+  Send only the judge's assigned context. Record the exact delivered file hash
+  in `imageReview.deliveredContextSha256` and the independent review session
+  identity in `independentContextSha256`. Supply both independently pinned
+  files as `applyConfig.agentReviews.reviewerContexts` in receipt order.
+  Application compares the file bytes with a reconstruction from the blinded
+  packet. Scoring rebuilds them from the retained exact answers and frozen
+  PNGs and rubrics.
   [Frozen reviewer instructions](../../docs/fixtures/zwz2/grounding-instructions.txt)
 
   Before candidate review, run both image graders in separate calibration
