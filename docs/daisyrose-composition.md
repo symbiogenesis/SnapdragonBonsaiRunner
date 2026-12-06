@@ -508,6 +508,26 @@ inference, quality and low-rank transfer remain unmeasured.
    factors. [Publisher collection](https://huggingface.co/collections/inclusionAI/zooming-without-zooming-v2) ·
    [GGUF release and checksums](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8-GGUF/tree/b4ecd78c5feb90cb26cb3d70f09f9e9bc5ac2dc5)
 
+   The publisher's Q8_0 projector is 625,707,968 bytes with SHA-256
+   `7c4d69a073878956c195b56fc937da49bb1a7ea749c7de6fef1852bb3e524d34`.
+   Its two temporal patch tensors (`v.patch_embd.weight` and `.weight.1`)
+   are F16 with dimensions `[16,16,3,1152]`. Pinned Prism verifies the
+   629,246,976-byte Bonsai projector and requires F32 for both tensors during
+   patch fusion. A projector-only trial would need native support for that
+   exact artifact. [Publisher Q8_0 projector](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8-GGUF/blob/b4ecd78c5feb90cb26cb3d70f09f9e9bc5ac2dc5/mmproj-ZwZ2-Qwen3.8-27B-Q8_0.gguf) ·
+   [Bonsai lock](../config/bonsai-2-5-27b.lock.json) ·
+   [Prism projector loader](https://github.com/symbiogenesis/prism-inference/blob/68146286b4383c1892ff8c20779c9ec7927debbc/src/model/swift.rs) ·
+   [Prism patch fusion](https://github.com/symbiogenesis/prism-inference/blob/68146286b4383c1892ff8c20779c9ec7927debbc/src/vision.rs)
+
+   The projectors also differ in a comparable merger parameter. Both store
+   `mm.0.bias` as 4,608 F32 values. SHA-256 of the complete 18,432-byte
+   tensor at inclusive offsets 19,584–38,015 in ZwZ2 is
+   `f45361ce7f8ab5ef90ca8589a3cb78dc62846715097ab35d14737c654fbc494d`.
+   At offsets 563,871,232–563,889,663 in Bonsai it is
+   `50852ad7c5f30034535fbb98b3169d7a9124206a853d67d4740e7e10709a4900`.
+   The immutable headers and these two byte ranges suffice to reproduce this
+   difference. Its effect on PQ2 image answers is unmeasured.
+
    Qwen's public `main` history through `37561816` narrows the training-base
    question. All 13 revisions containing weights list the same LFS SHA-256
    for each of the 18 shards and the same Git blob IDs for the index,
@@ -558,6 +578,21 @@ inference, quality and low-rank transfer remain unmeasured.
    Qwen3.8 training as well as the base weight revision.
    [Qwen3.6-based release inventory](https://huggingface.co/api/models/inclusionAI/ZwZ2-27B/tree/e2da6489353c7e726930f4e2d967a46c9d747770) ·
    [Qwen3.8-based release inventory](https://huggingface.co/api/models/inclusionAI/ZwZ2-27B-Qwen3.8/tree/9bc0f2dd8b14ed19f3192dd841b5e4306db8d8c0)
+
+   The Qwen3.6 27B launcher's default training template, the Qwen3.8 raw
+   release template and the Qwen3.8 GGUF's embedded template match byte for
+   byte (8,181 bytes, SHA-256
+   `639303378d6c7c37a091ed2b925883edee0c09a665fd28f0686b1a6648338413`).
+   The launcher accepts a template override and an external model directory.
+   Its FSDP actor defaults to `freeze_vision_tower: false`. The actual Qwen3.8
+   training invocation remains unknown. For example, the raw donor and Qwen
+   headers both declare the same merger bias as BF16 with shape `[4608]` and
+   supply byte offsets. Their shard hashes cover the entire files, leaving
+   the equality of the raw bias values unresolved by header inspection.
+   [Training launcher](https://github.com/inclusionAI/Zooming-without-Zooming-v2/blob/8516ce34d0ce357e2a9dd1c24b35b024a2446433/verl/train_zwz2_qwen3_6_27b.sh) ·
+   [Actor defaults](https://github.com/inclusionAI/Zooming-without-Zooming-v2/blob/8516ce34d0ce357e2a9dd1c24b35b024a2446433/verl/verl/trainer/config/actor/actor.yaml) ·
+   [Default training template](https://github.com/inclusionAI/Zooming-without-Zooming-v2/blob/8516ce34d0ce357e2a9dd1c24b35b024a2446433/verl/chat_templates/perception.jinja) ·
+   [Embedded GGUF template](https://huggingface.co/api/models/inclusionAI/ZwZ2-27B-Qwen3.8-GGUF/revision/b4ecd78c5feb90cb26cb3d70f09f9e9bc5ac2dc5?gguf=true)
 
    For independent replay, build the reference ahead of the trial with
    `cargo build --locked --manifest-path tools/native-reference/zwz2-tokenizer/Cargo.toml --target aarch64-pc-windows-msvc`.
