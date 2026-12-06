@@ -972,14 +972,14 @@ and ordinary controls before selecting a direction or LP fit. Compare constant
 steering at the same site, preserve the original activation basis, and qualify
 held-out complete answers, composition, state and resources before serving.
 
-The merged source at `db038173` compiled in the 2026-12-05 focused
-integration check; W1/W2/W8 scoring, FFN handoff/planning and pinned refit
-controls passed nine named Rust cases. The native owner's narrower 290-second
-allowance stopped the sensitivity-capture case before output and left
-compacted stack sizing, the ASR geometry and extraction controls, ASR
-three-arm evidence and TTS listening assessment cases pending. Obtain their
-owning compiled CI verdicts rather than restarting the local matrix.
-These source checks do not qualify actual weights or quality.
+The subsequent integrated source at `8579d006` passed all 19 selected native
+Windows ARM64 model-free Rust regressions (16 tools, two artifact and one ASR
+qualification CLI case) and the owned-language guard on 2026-12-05. The single
+predeclared 840-second integration allowance ended after 175.7 seconds,
+including cleanup. AC was connected and battery saver off at each package and
+aggregate endpoint; charge was 72–73%. The older `db038173` trial remains
+closed. These are source checks, not model, performance, uninterrupted-power,
+hosted or quality qualification.
 
 #### Primary: cheaper model execution with small weight edits
 
@@ -1034,7 +1034,9 @@ These source checks do not qualify actual weights or quality.
   F32 output and the resulting one-site serving plan in the owning lanes.
   Handoff now requires independently pinned capture bytes, selected site/rank
   and controls, reconstructs the student prefix policy, and rechecks
-  development error on the actual F32 replay before plan export.)
+  development error on the actual F32 replay before plan export. Canonical
+  selection admission validates the complete physical layer inventory and
+  binds selected geometry through probe and fit.)
 - [ ] **W8.2 — Qualify removed work and allocations for a viable FFN candidate.**
   Qualify opt-in group compaction and the source-level selective packed-payload
   loading (`Model::load_verified_compacted_ffn`, `Qwen35::from_compacted_ffn`,
@@ -1052,7 +1054,10 @@ These source checks do not qualify actual weights or quality.
   rank-zero/nonzero sites and separates selection from full sensitivity
   evidence identity. Two groups at all 64 sites cannot meet W8.4's RAM target even
   before adding compensation. Qualify selected sites independently and their
-  changed-prefix composition. Measure actual process memory and work.
+  changed-prefix composition. Replay and stack planning now share frozen
+  factor, sign, profile and rank admission; unmaterialized rank-positive plans
+  report geometry only and do not recommend serving flags. Measure actual
+  process memory and work.
 - [ ] **W8.3 — Evaluate learned prompt retention only for a long-prefill hotspot.**
   Use the [TokenGate hybrid reference](docs/research-register.md#small-edits-around-cheaper-execution)
   to scope retained positions, gate bias, pre-/post-gate GDN history, attention
@@ -1073,8 +1078,9 @@ These source checks do not qualify actual weights or quality.
   now binds the sealed packet and all three split inventories, requires four
   groups per category/split and assesses equally weighted content groups,
   mandatory/objective nonregression, per-pair ratings and per-category/order
-  latency. Retain all no-go outcomes, per-category
-  review, source-bound resources and matched power. Promote only after existing
+  latency. Ordered assessment-plan and optional independent typed observation
+  replay pins now prevent mutated cohort/evidence reuse. Retain all no-go
+  outcomes, per-category review, source-bound resources and matched power. Promote only after existing
   release/application gates.
 
 #### Secondary: adapter compression, refitting and qualification
@@ -1103,6 +1109,9 @@ derivation and held-out evidence.
   evidence in Rust before selecting device work. Teacher-forced executions now
   digest their ordered actual tokens and effective controls separately from the
   quality plan and retain every invocation's power/resource observations.
+  Frozen W1 scores now require exact distinct capture identities and separately
+  reviewed edited-dense per-task controls, including their own power and process
+  observations; the scorer reports weight and execution latency ratios separately.
 - [ ] **W3 — Characterize a frozen candidate using W1/W2.** Establish
   per-site correction/logit tolerances under dense and sparse execution.
   Verify complete-state reset, rollback, cancellation, zero/nonzero scale
@@ -1122,8 +1131,11 @@ derivation and held-out evidence.
   Optimize final A-factor support and
   activation-weighted correction error under measured storage/work limits; fold
   aligned LP edits into existing A with exact direction/alpha/scale handling.
-  Constrain final factor sparsity, not just delta sparsity, and certify exported
-  F32 factors. Gate SSM refitting on P1/native writer-basis evidence; keep B,
+  Native refit admission now enforces one coherent pinned capture profile and
+  scale, stored-dtype support, LP recertification after rounding and absolute
+  CANS preservation constraints. Constrain final factor sparsity, not just
+  delta sparsity, and certify exported factors. Gate SSM refitting on P1/native
+  writer-basis evidence; keep B,
   embeddings, target inventory and packed base fixed unless separately scoped.
 - [ ] **W5 — Qualify frozen candidates on untouched held-out tasks.** Use the
   [frozen W1 contract](docs/weight-space-programming.md#w1-accuracy-latency-and-memory-gates).
@@ -1171,7 +1183,9 @@ derivation and held-out evidence.
   v2 multi-direction CAST/`decode_step`-withdrawal shader/graph/server wiring,
   `wy-f32 + suffix + mmproj` coexistence, 4-slot `MultiRankAdapter` stacking,
   rank-4/8/32 NEON LoRA fast paths, and `rsq4kvf` default + `cooptimize`
-  short-circuiting. Remaining open:
+  short-circuiting. Producer-bound capture replays now independently pin each
+  rendered token sequence and validate receipt schema, count and capture identity.
+  Remaining open:
   hosted checks of capture on the selected runtime, producer-bound extraction,
   the 0.1.53 packaged backend and
   a bounded AC X2 workload (`>= 16 GiB` free host RAM after the
@@ -1191,8 +1205,9 @@ derivation and held-out evidence.
   `swift_model_check site-sensitivity` KL-gap/Softmax-Fisher leave-one-out
   scoring feeding `lora-diff-audit reallocate-ranks` are implemented. The
   allocator can bind the parent's sensitivity capture and reserve all unmeasured sites;
-  the new pinned raw sensitivity receipt intake rejects ambiguous observations
-  and binds the derivation in exported metadata. Live 27B evaluation and
+  pinned raw sensitivity receipt intake rejects ambiguous observations, checks
+  the exact producer shape and common Fisher control, verifies the parent before
+  decoding and binds the derivation in exported metadata. Live 27B evaluation and
   hosted CI remain open.) Follow the
   [paired edit evaluation](docs/daisyrose-composition.md#zero-retraining-extraction-direct-edit-remediation-and-split-disjointness-discipline).
 - [ ] **Expand DaisyRose's creative-writing capability with new weight edits.**
@@ -1208,7 +1223,8 @@ derivation and held-out evidence.
   independently reviewed, blinded WAV pairs across varied texts. Determine
   whether design adherence improves while intelligibility and continuity hold.
   The native assessment now binds the frozen profile and listening inventory,
-  independent review identities and defect/nonregression verdicts.
+  independent review identities, decoded-audio identity and frozen plan pin,
+  and defect/nonregression verdicts.
   Hosted CI and live listening remain open.
 - [ ] **Hand-write a new ASR LoRA for faster transcription within a smaller memory budget.**
   Opt-in `AsrLoraAdapter` (dense/sparse `A` with reusable zero-alloc scratch,
@@ -1220,7 +1236,12 @@ derivation and held-out evidence.
   adapter. Schema-2 extraction admission binds independent file digests, the
   locked Q8_0 reference and exact compatible tensor/runtime geometry; the
   three-arm ASR resource screen ties measured resource and power observations
-  to the frozen derivation and reference. Smaller-base intake, hosted CI and
+  to the admitted extraction receipt and reference, requiring recovery over the
+  smaller arm as well as reference-relative savings. Native extraction verifies
+  retained tensor bytes and decoder-only changed projections. The opt-in
+  `bonsai-asr-rust-qualification` binary admits the independently pinned smaller
+  GGUF and optional frozen adapter without changing the production lock.
+  Smaller-base intake, hosted CI and
   live speech benchmarking remain open. Compare end-to-end latency and peak
   process memory with the unmodified ASR model while preserving transcription
   accuracy on held-out speech.

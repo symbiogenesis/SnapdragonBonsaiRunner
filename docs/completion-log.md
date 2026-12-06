@@ -5,6 +5,7 @@ work and links to the acceptance contracts.
 
 ## 2026-12-05
 
+- Integrated four weight-editing source lanes at `8579d006`: frozen FFN/stack geometry, ordered three-arm and residual-capture evidence, stored-factor LoRA refit and sensitivity, pinned ASR recovery and TTS review; all 19 selected Windows ARM64 regressions and the language guard passed in 175.7 seconds with matched AC endpoints, leaving actual-model, hosted and promotion gates in PLAN.
 - Integrated four further exact token-inference source lanes in Prism `d78c054` (PQ2/Q8, packed attention, recurrent GDN, LoRA and sampling); the single integration workload was blocked before Cargo by request-path admission, leaving all compiled and measured qualification in PLAN.
 - Finished the selected local integration checks for Prism `74596ba`: strict native and feature-disabled Release Clippy and all 30 named native regressions passed after panel-identity, failure-order, recurrent and adapter controls; physical/model qualification remains in PLAN.
 - Integrated Prism's scoped projection/Q8, exact packed-KV, temporal GDN, LoRA and sampler headroom candidates at `05506fd`; native Release library type-check passed, while combined tests and strict native/fallback lint qualification remain open after source fixes.
