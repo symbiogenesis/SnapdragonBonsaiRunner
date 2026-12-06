@@ -600,10 +600,15 @@ pub(super) fn run_reallocate_ranks_with_dims(
     let mut selected_dtype_parent_bytes = 0_u64;
 
     for pair in &loaded.pairs {
-        let (modes, cum_fracs) = ranked_mode_energy_profile(pair)?;
         let sensitivity = sensitivity_by_target.get(pair.gguf_base_name.as_str());
+        let fixed = config.preserve_unmeasured && sensitivity.is_none();
+        let (modes, cum_fracs) = if fixed {
+            (Vec::new(), Vec::new())
+        } else {
+            ranked_mode_energy_profile(pair)?
+        };
         let utility = sensitivity.map_or(0.0, |s| s.weighted_utility);
-        let allowed_ranks = if config.preserve_unmeasured && sensitivity.is_none() {
+        let allowed_ranks = if fixed {
             if !(min_rank..=max_rank).contains(&pair.rank) {
                 return Err(format!(
                     "Unmeasured target '{}' has source rank {} outside reallocateConfig rank bounds.",
@@ -639,7 +644,7 @@ pub(super) fn run_reallocate_ranks_with_dims(
                     .checked_mul(u64::try_from(r).map_err(|e| e.to_string())?)
                     .ok_or("Candidate factor byte size overflow.")?
             };
-            let frac = cum_fracs[r];
+            let frac = if fixed { 1.0 } else { cum_fracs[r] };
             let value = if r == 0 { 0.0 } else { utility * frac };
             group_opts.push(KnapsackOption { cost, value });
             group_ranks.push(r);
@@ -669,26 +674,32 @@ pub(super) fn run_reallocate_ranks_with_dims(
         max_payload_bytes
     };
     let chosen_indices = solve_multiple_choice_knapsack_maximize(&groups, allocation_budget)?;
-    struct PendingSite {
-        gguf_base_name: String,
-        in_features: usize,
-        out_features: usize,
-        rank: usize,
-        preserve_factors: bool,
-        a_f64: Vec<f64>,
-        b_f64: Vec<f64>,
+    let max_allocated_rank = chosen_indices
+        .iter()
+        .zip(&site_option_ranks)
+        .map(|(&choice, ranks)| ranks[choice])
+        .max()
+        .unwrap_or(0);
+    if max_allocated_rank == 0 {
+        return Err(
+            "reallocate-ranks zeroed all target sites (increase reasoning sensitivity or budget)."
+                .into(),
+        );
     }
-
-    let mut pending = Vec::new();
+    let new_alpha = if config.preserve_unmeasured {
+        loaded.alpha
+    } else {
+        usize_to_f32(max_allocated_rank)
+    };
+    let mut final_pairs = Vec::with_capacity(loaded.pairs.len());
     let mut per_site_ranks = BTreeMap::new();
     let mut allocations_json = Vec::with_capacity(loaded.pairs.len());
     let mut families_used = BTreeSet::new();
     let mut total_factor_bytes = 0_u64;
     let mut zeroed_sites = 0_usize;
-    let mut max_allocated_rank = 0_usize;
     let mut total_utility = 0.0_f64;
 
-    for (idx, pair) in loaded.pairs.iter().enumerate() {
+    for (idx, pair) in loaded.pairs.into_iter().enumerate() {
         let choice = chosen_indices[idx];
         let alloc_rank = site_option_ranks[idx][choice];
         let option = groups[idx][choice];
@@ -724,80 +735,43 @@ pub(super) fn run_reallocate_ranks_with_dims(
             .get(&pair.gguf_base_name)
             .map_or(inv_family, |&(_, _, f)| f);
         families_used.insert(family);
-        max_allocated_rank = max_allocated_rank.max(alloc_rank);
-
-        let preserve_factors = config.preserve_unmeasured && alloc_rank == pair.rank;
-        let s1 = if preserve_factors {
-            site_modes[idx].sort_unstable();
-            1.0
-        } else {
-            (f64::from(loaded.alpha) / usize_to_f64(pair.rank)).sqrt()
-        };
+        if config.preserve_unmeasured && alloc_rank == pair.rank {
+            final_pairs.push(pair);
+            continue;
+        }
+        let s1 = (f64::from(loaded.alpha) / usize_to_f64(pair.rank)).sqrt();
+        let s2 = (usize_to_f64(alloc_rank) / f64::from(new_alpha)).sqrt();
         let selected = &site_modes[idx][..alloc_rank];
-        let mut a_f64 = Vec::with_capacity(alloc_rank * pair.in_features);
+        let mut lora_a_f32 = Vec::with_capacity(alloc_rank * pair.in_features);
         for &src_k in selected {
             let row_off = src_k * pair.in_features;
             for col in 0..pair.in_features {
-                a_f64.push(f64::from(pair.lora_a_f32[row_off + col]) * s1);
+                let value = f64::from(pair.lora_a_f32[row_off + col]) * s1 * s2;
+                lora_a_f32.push(check_factor_value(value, out_dtype, "reallocated lora_a")?);
             }
         }
-        let mut b_f64 = Vec::with_capacity(pair.out_features * alloc_rank);
+        let mut lora_b_f32 = Vec::with_capacity(pair.out_features * alloc_rank);
         for row in 0..pair.out_features {
             let row_off = row * pair.rank;
             for &src_k in selected {
-                b_f64.push(f64::from(pair.lora_b_f32[row_off + src_k]) * s1);
+                let value = f64::from(pair.lora_b_f32[row_off + src_k]) * s1 * s2;
+                lora_b_f32.push(check_factor_value(value, out_dtype, "reallocated lora_b")?);
             }
         }
-        pending.push(PendingSite {
-            gguf_base_name: pair.gguf_base_name.clone(),
+        final_pairs.push(ExportTensorPair {
+            gguf_base_name: pair.gguf_base_name,
             in_features: pair.in_features,
             out_features: pair.out_features,
             rank: alloc_rank,
-            preserve_factors,
-            a_f64,
-            b_f64,
-        });
-    }
-
-    if pending.is_empty() {
-        return Err(
-            "reallocate-ranks zeroed all target sites (increase reasoning sensitivity or budget)."
-                .into(),
-        );
-    }
-    if config.require_smaller && total_factor_bytes >= selected_dtype_parent_bytes {
-        return Err("Rank reduction did not decrease the parent factor payload.".into());
-    }
-
-    let new_alpha = if config.preserve_unmeasured {
-        loaded.alpha
-    } else {
-        usize_to_f32(max_allocated_rank)
-    };
-    let mut final_pairs = Vec::with_capacity(pending.len());
-    for item in pending {
-        let s2 = if item.preserve_factors {
-            1.0
-        } else {
-            (usize_to_f64(item.rank) / f64::from(new_alpha)).sqrt()
-        };
-        let mut lora_a_f32 = Vec::with_capacity(item.a_f64.len());
-        for v in item.a_f64 {
-            lora_a_f32.push(check_factor_value(v * s2, out_dtype, "reallocated lora_a")?);
-        }
-        let mut lora_b_f32 = Vec::with_capacity(item.b_f64.len());
-        for v in item.b_f64 {
-            lora_b_f32.push(check_factor_value(v * s2, out_dtype, "reallocated lora_b")?);
-        }
-        final_pairs.push(ExportTensorPair {
-            gguf_base_name: item.gguf_base_name,
-            in_features: item.in_features,
-            out_features: item.out_features,
-            rank: item.rank,
             lora_a_f32,
             lora_b_f32,
         });
     }
+
+    if config.require_smaller && total_factor_bytes >= selected_dtype_parent_bytes {
+        return Err("Rank reduction did not decrease the parent factor payload.".into());
+    }
+
     sort_pairs_canonically(&mut final_pairs);
 
     let canonical_digests: BTreeSet<String> =
