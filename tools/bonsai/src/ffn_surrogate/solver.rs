@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use super::{Row, Split};
+use super::{FitMethod, Row, Split};
 
 pub(super) struct FitRow<'a> {
     pub(super) input: &'a [f32],
@@ -106,7 +106,7 @@ pub(super) struct Solution {
     clippy::cast_possible_truncation,
     reason = "F64 fitted factors are exported as F32 and rejected if narrowing becomes nonfinite."
 )]
-fn narrow(values: Vec<f64>) -> crate::Result<Vec<f32>> {
+pub(super) fn narrow(values: Vec<f64>) -> crate::Result<Vec<f32>> {
     let values: Vec<_> = values.into_iter().map(|value| value as f32).collect();
     if values.iter().any(|value| !value.is_finite()) {
         return Err("Exported factors must be finite F32.".into());
@@ -118,6 +118,7 @@ pub(super) fn fit(
     rows: &[&Row],
     rank: usize,
     ridge: f64,
+    method: FitMethod,
     deadline: Instant,
 ) -> crate::Result<Solution> {
     let mut work = 0;
@@ -129,17 +130,21 @@ pub(super) fn fit(
             target: row.target.iter().copied().map(f64::from).collect(),
         })
         .collect();
-    fit_data(&rows, rank, ridge, deadline, &mut work)
+    fit_data(&rows, rank, ridge, method, deadline, &mut work)
 }
 
 pub(super) fn fit_data(
     rows: &[FitRow<'_>],
     rank: usize,
     ridge: f64,
+    method: FitMethod,
     deadline: Instant,
     work: &mut u64,
 ) -> crate::Result<Solution> {
     charge(work, 0, deadline)?;
+    if method == FitMethod::ReducedRank {
+        return super::reduced_rank::fit(rows, rank, ridge, deadline, work);
+    }
     let output_basis = basis(rows, rank, deadline, work)?;
     let mut gram = vec![vec![0.0; rows.len()]; rows.len()];
     let mut row = 0;

@@ -408,9 +408,15 @@ deadline across CLI intake, publication, CLI output and cleanup; retain cleanup
 time within the original owner-device allowance. Candidate hashing completes
 before publication.
 
-The deterministic fitter forms a pivoted output subspace from fit targets only,
-then solves dual ridge regression with Cholesky; dependent targets can reduce
-effective rank. It exports rank-major F32 factors, hashes the candidate bytes,
+The W8 pipeline selects `controls.method: "reduced-rank-ridge-v1"` by default.
+It minimizes squared fit error plus ridge times the squared Frobenius norm
+of the coefficient matrix under the requested rank bound. Two eigensystems
+of at most 64 rows recover the factors. Each retains positive modes above
+its largest eigenvalue times the matrix order times binary64 epsilon.
+Use `-FitMethod pivoted-ridge-v1` to replay an older plan. Native requests
+without a method retain the original pivoted target basis and dual Cholesky
+solve. The fit-plan digest binds the choice. Both methods use fit rows only
+and can reduce effective rank. The fitter exports rank-major F32 factors, hashes the candidate bytes,
 and recomputes fit/development reconstruction errors from those exported factors.
 The 300-million-cell work cap and numerical deadline reject exhaustion before
 publication. Emitted `limits.timeBudgetScope` records this checkpoint boundary;

@@ -108,7 +108,7 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     let recovery_path = scratch.join("recovery.json");
     write(&manifest_path, &manifest)?;
     let identity = run(manifest.clone())?["manifestSha256"].clone();
-    let controls = json!({"rank":1,"ridge":0.001,"timeBudgetMilliseconds":5000});
+    let controls = json!({"rank":1,"ridge":0.001,"timeBudgetMilliseconds":5000,"method":"reduced-rank-ridge-v1"});
     let fit_plan = json!({"schemaVersion":1,"operation":"plan-fit",
         "manifestPath":manifest_path,"manifestSha256":identity,
         "selectedSites":[{"layer":15,"omittedGroups":[2,3],"recoveryRank":1}],
@@ -116,6 +116,18 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     let plan_receipt = run(fit_plan.clone())?;
     assert_eq!(plan_receipt["approved"], false);
     let fit_plan_sha = plan_receipt["fitPlanSha256"].clone();
+    let mut legacy = fit_plan.clone();
+    assert!(
+        legacy["controls"]
+            .as_object_mut()
+            .ok_or("Missing controls.")?
+            .remove("method")
+            .is_some()
+    );
+    let legacy_identity = run(legacy.clone())?["fitPlanSha256"].clone();
+    assert_ne!(legacy_identity, fit_plan_sha);
+    legacy["controls"]["method"] = json!("pivoted-ridge-v1");
+    assert_eq!(run(legacy)?["fitPlanSha256"], legacy_identity);
     let mut changed_controls = fit_plan.clone();
     changed_controls["controls"]["ridge"] = json!(0.002);
     assert_ne!(run(changed_controls)?["fitPlanSha256"], fit_plan_sha);
