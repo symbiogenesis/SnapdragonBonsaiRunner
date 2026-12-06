@@ -8,18 +8,7 @@ pub(crate) fn check_replay_factors(
     artifact: &mut Value,
     packet: &mut Value,
 ) -> crate::Result<Value> {
-    if artifact["kind"] != "experimental-structured-ffn-compensation-v2"
-        || artifact["schemaVersion"] != 2
-        || artifact["factorApplicationArithmetic"] != super::APPLICATION_ARITHMETIC
-        || artifact["developmentScreen"]["passed"] != true
-        || artifact["exportedFactorF64DevelopmentScreen"]["passed"] != true
-        || artifact["sourceOrderF32DevelopmentScreen"]["passed"] != true
-        || artifact["factors"]["layout"] != "rank-major-f32-le"
-        || artifact["enabled"] != false
-        || artifact["qualification"] != "unqualified-research-only"
-        || artifact["behaviorQualified"] != false
-        || artifact["studentExecution"]["executionProfile"] != super::STUDENT_PROFILE
-        || ["source", "site", "omission"]
+    if ["source", "site", "omission"]
             .iter()
             .any(|key| artifact[*key] != packet[*key])
         || packet["studentExecution"]["graphIdentity"]
@@ -27,38 +16,11 @@ pub(crate) fn check_replay_factors(
     {
         return Err("Replay disagrees with the frozen artifact's source, site, profile or development screen.".into());
     }
-    let rank = artifact["rank"]
-        .as_u64()
-        .and_then(|r| usize::try_from(r).ok())
-        .filter(|r| (1..=16).contains(r))
-        .ok_or("Invalid frozen recovery rank.")?;
-    let mut factor = |name: &str| -> crate::Result<Vec<Vec<f32>>> {
-        let rows: Vec<Vec<f32>> = serde_json::from_value(artifact["factors"][name].take())
-            .map_err(|_| "Invalid frozen recovery factor.")?;
-        if rows.len() != rank
-            || rows
-                .iter()
-                .any(|row| row.len() != WIDTH || row.iter().any(|v| !v.is_finite()))
-        {
-            return Err("Invalid frozen recovery shape or coefficient.".into());
-        }
-        Ok(rows)
-    };
-    let factors = solver::Solution {
-        a: factor("a")?,
-        b: factor("b")?,
-        work: 0,
-    };
-    if artifact["factors"]["aSha256"] != super::super::factor_hash(&factors.a)?
-        || artifact["factors"]["bSha256"] != super::super::factor_hash(&factors.b)?
-    {
-        return Err(
-            "Frozen compensation factor digest disagrees with its F32 coefficients.".into(),
-        );
-    }
+    let (_, factors) = super::frozen::admit(artifact)?;
     let mut work = 0;
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut totals = [Totals::default(); 2];
+    let mut inputs = std::collections::BTreeMap::new();
     let rows = packet["rows"]
         .as_array_mut()
         .ok_or("Missing compensated replay rows.")?;
@@ -80,7 +42,8 @@ pub(crate) fn check_replay_factors(
         let actual = vector("compensatedBranch")?;
         let teacher = vector("teacherTarget")?;
         let original = vector("originalPrefixTeacherTarget")?;
-        if row["sharedInputSha256"] != super::vector_hash(&input)? {
+        let digest = super::vector_hash(&input)?;
+        if row["sharedInputSha256"] != digest {
             return Err("Replay input differs from its F32 payload digest.".into());
         }
         let expected = branch(&input, &retained, &factors, deadline, &mut work)?;
@@ -98,6 +61,9 @@ pub(crate) fn check_replay_factors(
             Some("development") => 1,
             _ => return Err("Invalid compensated replay split.".into()),
         };
+        if inputs.insert(digest, split).is_some_and(|previous| previous != split) {
+            return Err("Replay input crosses fit/development splits.".into());
+        }
         record_row(&mut totals[split], &teacher, &retained, &original, &actual)?;
         solver::charge(&mut work, WIDTH * 6, deadline)?;
     }

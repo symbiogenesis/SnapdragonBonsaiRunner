@@ -13,7 +13,7 @@ const GROUPS: u64 = 17;
 const BLOCK_COEFFICIENTS: u64 = 128;
 const TARGET_BYTES: u64 = 512 * 1_024 * 1_024;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(super) enum Representation {
     #[serde(rename = "PQ2_0", alias = "Bonsai-2.5-PQ2_0")]
     Pq2,
@@ -22,6 +22,13 @@ pub(super) enum Representation {
 }
 
 impl Representation {
+    pub(super) const fn model_label(self) -> &'static str {
+        match self {
+            Self::Pq2 => "Bonsai-2.5-PQ2_0",
+            Self::CurrentRepackedPtq1 => "Bonsai-2.5-PTQ1_0",
+        }
+    }
+
     pub(super) const fn block_bytes(self) -> u64 {
         match self {
             Self::Pq2 => 34,
@@ -110,6 +117,12 @@ impl Accounting {
         )?;
         Ok(())
     }
+
+    fn material_target(self) -> Value {
+        json!({"netPackedMinusFactorPayloadBytes":TARGET_BYTES,
+            "payloadEnvelopeReachesTarget":self.net_packed_minus_factor_payload_bytes >= TARGET_BYTES,
+            "scope":"necessary packed-payload-minus-F32-factor envelope; actual serving private commit remains unmeasured"})
+    }
 }
 
 /// Accounts for one explicit heterogeneous whole-group FFN omission plan.
@@ -155,7 +168,6 @@ pub fn run(value: Value) -> crate::Result<Value> {
             "recoveryRank":site.recovery_rank,"accounting":accounting}),
         );
     }
-    let reaches_target = aggregate.net_packed_minus_factor_payload_bytes >= TARGET_BYTES;
     Ok(
         json!({"schemaVersion":1,"kind":"experimental-structured-ffn-payload-plan-v1",
         "status":"geometry-only","weightRepresentation":request.weight_representation,
@@ -163,9 +175,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
             "groupWidth":GROUP_WIDTH,"groupsPerSite":GROUPS,"packedBlockCoefficients":BLOCK_COEFFICIENTS,
             "packedBlockBytes":request.weight_representation.block_bytes(),"factorBytesPerCoefficient":4},
         "selectedSiteCount":sites.len(),"sites":sites,"aggregate":aggregate,
-        "materialTarget":{"netPackedMinusFactorPayloadBytes":TARGET_BYTES,
-            "payloadEnvelopeReachesTarget":reaches_target,
-            "scope":"necessary packed-payload-minus-F32-factor envelope; actual serving private commit remains unmeasured"},
+        "materialTarget":aggregate.material_target(),
         "packedAndF32MacsHaveDifferentCosts":true,"bottleneckSelected":false,
         "sourceAuthenticated":false,"runtimeImplemented":false,"selectiveLoadingImplemented":false,
         "performanceQualified":false,"processMemoryQualified":false,"behaviorQualified":false,

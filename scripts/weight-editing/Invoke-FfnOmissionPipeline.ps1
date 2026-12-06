@@ -313,17 +313,15 @@ $selectedSites = if ($PrintRequestOnly) {
 $envelopeCheck = $null
 if (-not $PrintRequestOnly) {
     $netBytes = [long]$planReceipt.aggregate.netPackedMinusFactorPayloadBytes
-    $reaches512 = ($netBytes -ge 536870912L)
-    if ($PlanSchemaVersion -eq 1 -and $null -ne $planReceipt.materialTarget) {
-        $reaches512 = [bool]$planReceipt.materialTarget.payloadEnvelopeReachesTarget
-    }
+    $targetBytes = [long]$planReceipt.materialTarget.netPackedMinusFactorPayloadBytes
+    $reaches512 = [bool]$planReceipt.materialTarget.payloadEnvelopeReachesTarget
     $envelopeCheck = [pscustomobject]@{
-        targetBytes         = 536870912L
+        targetBytes         = $targetBytes
         netPayloadBytes     = $netBytes
         reaches512MiBTarget = $reaches512
     }
     if ($Require512MiBEnvelope -and -not $reaches512) {
-        throw "ffn-plan net packed-minus-factor payload ($netBytes bytes) is below the 512 MiB (536870912 byte) material envelope."
+        throw "ffn-plan net packed-minus-factor payload ($netBytes bytes) is below the $targetBytes byte material envelope."
     }
 }
 

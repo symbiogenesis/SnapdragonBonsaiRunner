@@ -529,6 +529,23 @@ canonical I32-le digest and the normalized, sign-before-transform recipe to the
 model/source identity. Group omission changes accumulation order, so it has a
 distinct numerical profile even when each group's algebra is preserved.
 
+Probe admission and fitting independently validate the whole selected physical
+layer inventory and return the same path-free canonical selected-geometry
+digest for the same selection. Both planner schemas derive their 512 MiB
+envelope from the same native accounting, not a script-side threshold.
+
+The model-free `adapter-stack plan` and compensated replay share frozen
+recovery-artifact admission: the selected representation's locked model,
+activation basis, original Hadamard stride/sign binding, fixed development gates,
+and finite rank-major F32 factors and digests must all match. The stack planner
+also requires the exact layer, omitted groups and effective rank of the planned
+nonzero-rank site. The present runtime consumes one compensation artifact, so a
+plan with multiple nonzero-rank sites or a missing required artifact is not a
+launchable compensated profile. Positive-rank geometry without factors remains
+an accounting-only result; no compacted/compensation flags are recommended for
+it. These checks do not authenticate captures, qualify actual serving memory or
+promote the profile.
+
 [TokenGate](https://arxiv.org/abs/2610.26754v1) is a separate long-prefill
 candidate, including a Qwen3.5 hybrid experiment. It combines learned prompt
 retention with attention Q/V LoRA. Do not transfer its GPU speedups to Bonsai.
