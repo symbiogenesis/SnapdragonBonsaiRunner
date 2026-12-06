@@ -1,4 +1,6 @@
-//! Offline, fail-closed review of the evidence required for default-runtime promotion.
+//! Offline replay of the original Swift/Orca CPU/FP16 promotion assessment.
+//! Keep the originating policy and schema intact for historical replay; this command
+//! does not qualify the active Bonsai 2.5 serving profile.
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
@@ -731,7 +733,7 @@ fn score(value: Value, policy: &Value, directory: &Path) -> crate::Result<Value>
     )
 }
 
-/// Produce the exact promotion plan or score an external, bounded evidence bundle.
+/// Reconstruct the historical Swift promotion policy or replay a bounded evidence bundle.
 /// File scores retain the exact input-byte digest and report paths for archival retrieval.
 ///
 /// # Errors
