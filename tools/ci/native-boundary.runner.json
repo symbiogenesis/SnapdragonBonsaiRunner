@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "be3cf5d45f94b0b55ac8711892ef09802fcc3de7",
+  "sourceRevision": "3ae71269a2b32591add4a41bea40fd973d2c1dc3",
   "exclusions": [
     {
       "path": ".git",
@@ -171,8 +171,8 @@
     },
     {
       "path": "src/speech-asr/src/service.rs",
-      "bytes": 5325,
-      "sha256": "cf1f9f032cdd502b6ba267ab8e208fda045f052ef1c8faa2f644f3deefcd55fd",
+      "bytes": 8423,
+      "sha256": "dcd4964cb7945fc9c321ddea9bc2c39379f60f24551e50a74b16f9165dca5a2f",
       "family": "native-asr"
     },
     {
