@@ -80,7 +80,10 @@ without transferring verdicts between paths. Deliver exact reviewed commits,
 artifact identities and PLAN IDs; concrete owner commands/refs/workflow inputs;
 expected assets, receipt schemas/digests and rollback identities; fixed device
 work, estimate/allowance and cleanup reserves; local results/limits and pending
-hosted/device/human gates. Include only selected credential-free evidence required
+hosted/device/evidence-adjudication gates. Derive technical verdicts separately
+from owner authorization under the
+[gate decision protocol](validation.md#mechanical-and-agent-decidable-gates).
+Include only selected credential-free evidence required
 by [retention policy](validation.md#evidence-retention).
 
 ## Build a single executable

@@ -23,10 +23,11 @@ and rank-one Orca evidence to its producing revision, weights and invocation.
 Names such as `swift_model_check` and `SwiftSession` still identify
 current pinned Prism code.
 Follow [delivery ownership](docs/development-guide.md#implementation-delivery),
-[execution budgets](docs/validation.md) and
-[promotion criteria](docs/validation.md#promotion-criteria). Local checks leave
-hosted, device and human acceptance pending; push authorization and CI ownership
-follow [AGENTS.md](AGENTS.md).
+[execution budgets](docs/validation.md),
+[mechanical and agent-decidable gates](docs/validation.md#mechanical-and-agent-decidable-gates)
+and [promotion criteria](docs/validation.md#promotion-criteria). Local checks
+leave unexecuted hosted, device and evidence-adjudication gates pending; push
+authorization and CI ownership follow [AGENTS.md](AGENTS.md).
 
 The [repository research catalog](docs/research-register.md#research-catalog)
 records candidate sources, overlap and reuse limits. Its references are not
@@ -35,9 +36,10 @@ adoption decisions without displacing native daily-use acceptance.
 
 ## Daily-use decision order
 
-1. Prepare the exact candidate and surface the required checks and unresolved
-   decisions for review before owner publication. Collect the owner-operated
-   C1/L1 source verdicts and bind the pinned Prism package under R1.
+1. Prepare the exact candidate and derive its gate verdicts; report unresolved
+   evidence and authorization requests separately before owner publication.
+   Collect the owner-operated C1/L1 source verdicts and bind the pinned Prism
+   package under R1.
 2. Use A1's prepared standalone PQ2 broker case and the model-free Stop/Retry
    control to automate objective assertions for the released native UI flow.
    Qualify B25-1 recovery independently.
@@ -67,19 +69,32 @@ checkers, fixtures and receipts under the
   evidence. Enforce the gate's freshness rules even on build or cache hits.
   Reuse prior accepted evidence only where the owning contract permits its exact
   scope and identities. Produce a read-only report with failed or pending checks
-  and the specific decisions still needed. Keep owner authorization for dispatch,
-  publication and promotion under [AGENTS.md](AGENTS.md#ci-ownership-and-completion).
+  and the missing evidence or authorization still needed. Use the shared
+  [gate decision protocol](docs/validation.md#mechanical-and-agent-decidable-gates)
+  so agents can derive technical readiness without waiting for discretionary
+  owner sign-off. Keep owner authorization for dispatch and publication and
+  any owner-reserved promotion decision under
+  [AGENTS.md](AGENTS.md#ci-ownership-and-completion).
 - [ ] **Prove coverage before retiring a manual assertion.** Match its scope,
   inputs, thresholds, applicable independent oracle and expected failure outcomes.
   Compare old and new verdicts on representative passes and counterexamples,
   including missing, stale and mutated evidence. Resolve disagreements before
   relying on automation. Keep changes to check selection, fixtures, tolerances,
   trust and reviewer rubrics independently reviewable so a candidate cannot
-  loosen its own gate. Keep required direct accessibility observations,
-  independent creative judgments and listening, and owner comfort and
-  responsiveness decisions.
-  Automate packet preparation, applicable blinding, completeness checks and
-  application of existing thresholds to submitted observations.
+  loosen its own gate. Prefer exact assertions and measured bounds; for
+  semantic, visual and audio criteria not captured by them, qualify independent
+  rubric-bound agent assessments of the actual evidence. Use fixed desktop and
+  speech observations and matched responsiveness/resource/thermal telemetry;
+  never infer inaccessible modalities, sustained behavior or a passing verdict
+  from proxy checks. Replace discretionary human sign-off with the shared gate
+  protocol, including a fail-closed pending/no-go outcome for disagreement or
+  insufficient evidence. Automate packet preparation, blinding, score validation
+  and existing thresholds. Migrate native scorer policies, schemas, admission
+  fixtures and replay consumers to explicit review method, identity, evidence
+  and decision provenance (including runtime promotion, DR-G2, weight edits and
+  compressed KV); never label agent reviews as human or rewrite historical
+  receipts. Until the replacement verifier is qualified, leave the affected
+  new gate pending, not passed by a legacy boolean or free-form approval.
 
 ## Publication and qualification prerequisites
 
