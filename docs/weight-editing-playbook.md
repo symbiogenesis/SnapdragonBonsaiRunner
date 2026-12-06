@@ -140,6 +140,12 @@ file respectively. Supply `-CommonAdapterSha256` for the standard adapter
 when a W8 comparison uses one. The Rust executor verifies the files within
 the aggregate allowance and holds them through child teardown on Windows.
 
+When preparing several lanes against a shared Cargo build directory, copy
+each reviewed executable to its own revision-specific directory before building
+another revision. Record the digest of the copy and use that path for the
+trial. Cargo can replace even the executable under a `build/.../out` path
+when a later build uses the same target and feature set.
+
 For W1 advancement, submit the independent reviewed plan through
 `-PlanRequestPath` or `weight-edit-eval plan`. Its `w1Assessment` contains
 `sealedPacketSha256`, `executionSettingsSha256` and a `tasks` object keyed by
