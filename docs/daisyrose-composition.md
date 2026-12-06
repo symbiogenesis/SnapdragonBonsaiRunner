@@ -138,7 +138,7 @@ shrinkage**:
 2. Compare the LoRA on the selected base across a scale grid starting at `0.0`.
    New screens default to Bonsai 2.5 PQ2 with an adapter-free baseline. The
    historical Swift screens stacked DaisyRose over Orca at `1.3`.
-   Use a grid such as `[0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0]`. `dr-g2-plan`,
+   The prepared short-answer qualification uses `[0.0, 1.0]`. `dr-g2-plan`,
    `dr-g2-capture`, and `dr-g2-score` accept any strictly increasing grid in
    `[0.0, 2.0]`, and scales `> 1.0` are directly relevant given
    `relDelta ~ 0.0005–0.0018` and Gavish–Donoho shrinkage.
@@ -159,27 +159,20 @@ shrinkage**:
      capture incomplete and fails scoring. The deliberately bounded zero-scale
      identity control remains a digest comparison. Verified archival evidence
      can be replayed with its original schema-1 fields.
-   - **Legacy blinded review (`dr-g2-blind-packet` / `dr-g2-apply-reviews`):**
-     `dr-g2-blind-packet` (`blindConfig`: `responsesPath`, `blindKeyPath`,
-     optional `blindSalt`) hashes `dr-g2-blind-v1` + `contractSha256` +
-     `promptId` + `blindSalt` to randomize `armA`/`armB` placement alongside an
-     integrity-hashed unblinding key (`integritySha256`); `dr-g2-apply-reviews`
-     (`applyConfig`: `reviewPath`, `blindKeyPath`) verifies text and key
-     digests, populates `humanReviewed: true` back into `DrG2Evidence`, and runs
-     `dr-g2-score` fail-closed. This is the existing schema behavior, not proof
-     of reviewer independence or reviewer kind. Preserve it for exact historical
-     replay and true human evidence; do not mark new agent reviews as human.
-     Before accepting agent-scored locks, qualify a native provenance-aware
-     replacement for review admission and scoring, including rejection of
-     missing, falsely attributed, mismatched or gate-changing review results.
+   - **Independent blinded review (`dr-g2-blind-packet` / `dr-g2-apply-reviews`):**
+     For the prepared active-PQ2 short-answer screen, generate a salt-randomized
+     packet and a private integrity-hashed key. Give two independent agents
+     the frozen source-bound rubric and packet in opposite arm order. Freeze
+     both reasoned criterion-level reviews before key access. Apply them
+     through `applyConfig.agentReviews` using independent content and source
+     pins, producing schema-2 scored evidence. Qualify this admission and the
+     review procedure in their owning lanes before using the verdict for
+     enablement. Missing, changed, incomplete or disagreed reviews cannot pass.
    - `dr-g2-plan` (`screenConfig`), `dr-g2-capture` (`captureConfig`), and
      `generate-lock` default to `baseModel: "bonsai-2.5-pq2"`. Set `baseModel`
      explicitly for Bonsai 2.5 PTQ1 or one of the three NariQ packings. The
      default baseline records `orcaAdapterSha256: null` and `orcaScale: 0.0`.
-     For historical replay, `dr-g2-score` interprets omitted `baseModel` as
-     `"swift-pq2"` under the original contract hash. To recreate a legacy Orca
-     capture, specify the original `baseModel` and use its matching archived
-     server binary. Multimodal evaluation uses
+     A future multimodal admission must independently qualify
      `includeMultimodalChecks: true` / `multimodalPrompts`
      (`MultimodalPromptPair` carrying `imageSha256` and
      `visualGroundingPreserved` under a `>= 3.0` median/floor
@@ -717,8 +710,7 @@ Forbidden targets excluded by `verify-adapter` (`requireNpuFriendly: true`,
    capture for independent review or predeclare a new bounded capture with
    a separate loaded-zero control. Use `dr-g2-blind-packet`, followed by
    objective checks and independent blinded agent scoring of residual rubric
-   criteria. Admit new agent evidence only through the qualified replacement
-   for the legacy `dr-g2-apply-reviews` / `dr-g2-score` provenance path.
+   criteria. Use the source-bound schema-2 independent reviewer admission; qualify it before enablement.
 3. **Advance a passing profile to `DR-C1` and `DR-C2`.** The quality screen
    supplies the DR-G2 verdict for its bound capture.
 4. **Consider a factor edit after a diagnosed `DR-G2` loss.** Record failing
@@ -784,7 +776,7 @@ weights and adapter and the pinned Prism 0.1.47 package. The local inventory
 found neither screen's four replay inputs. Preserve Trial #3's creative loss and
 Trial #4's delegated pass with their original Prism 0.1.35 identity. If the
 originals are recovered, use `dr-g2-blind-packet` with `blindConfig.sealedCapture`
-and the four SHA-256 pins from the same trial record. Use separate fresh output
+and the four SHA-256 pins from the same trial record for independently scoped research. Use separate fresh output
 paths for each trial. Generate each private `blindSalt` with
 `[System.Security.Cryptography.RandomNumberGenerator]::GetHexString(64, $true)`
 and pass the request through `--request -` or a protected request file.
@@ -793,7 +785,7 @@ new private keys restricted until scores are locked. Review agents must receive
 no historical winner information; use isolated contexts with reversed arm order
 and frozen criterion-level reasons. Use the qualified review application and
 retain each trial's outcome with that trial's original capture and new review
-identities. The original legacy application remains necessary for exact replay.
+identities. Replay original scored receipts with their producing evaluator; current enablement requires the exact prepared text-only screen with confirmed termination.
 
 If recovery fails, prepare one X2 CPU short-answer capture against the exact
 locked PQ2 base, DaisyRose adapter and Prism runtime. Use 12 row workers, RSQ4,
@@ -957,9 +949,7 @@ Record the SHA-256 of the completed review before accessing the private key.
 The source-level prepared short-answer active-PQ2 agent review admission uses the existing
 unscored packet, a separately reviewed and pinned criterion rubric, and two
 independently frozen agent reviews, with opposite arm order. Qualify this path
-in the owning lanes before using it for enablement. It never asserts
-`humanReviewed: true`; schema-1 human evidence and exact historical replay remain
-separate. An incomplete answer, missing or duplicate prompt, changed pin,
+in the owning lanes before using it for enablement. An incomplete answer, missing or duplicate prompt, changed pin,
 incorrect arm order, or disagreement in any criterion leaves the agent review
 unadmitted. Multimodal agent review and historical captures without confirmed
 answer termination are not covered by this path. The exact six scored prompts,
@@ -992,7 +982,7 @@ before giving the private key to the application:
   existing 0–4 scores from the four half-point decisions without changing
   any threshold. It preserves captured termination, loop and token counts.
 
-Use the existing apply request and three `inputPins` values, with
+Use the apply request and three `inputPins` values, with
 `reviewPath` referring to the first review. Add `applyConfig.agentReviews`:
 
 ```json
@@ -1006,6 +996,9 @@ Use the existing apply request and three `inputPins` values, with
 }
 ```
 
+The shared capture and packet formats retain their exact contract hash for archive binding.
+The plan/capture receipts identify schema-2 independent review admission as the
+sole enablement path; capture contract identity alone is not a review verdict.
 The schema-2 scored evidence retains criterion-level reviews, their identities
 and the input pins. Its schema-2 application receipt records the review method
 and separate review identities. Default-enabled candidate lock generation
@@ -1013,17 +1006,13 @@ requires the authenticated application receipt and exact scored evidence
 and replays the same thresholds. Structural admission does not authenticate
 the reviewers or prove their actual independence, so retain the authenticated
 provenance and raw replay inputs separately and keep qualification pending.
-For the existing human-review application or exact legacy replay, fill
-`applyConfig.inputPins.evidenceSha256` and `blindKeySha256` from the fresh
-blind-packet receipt, and `reviewSha256` from that frozen review record.
-`dr-g2-apply-reviews` verifies all three lowercase digests against the bytes
-it consumes before unblinding, and reports `inputPinsVerified: true` when it
-writes scored evidence. Keep the capture, responses, fresh packet, private key,
-completed review and source revision of the rubric with their integrity
-records for independent replay. Retain the JSON result of
-`dr-g2-apply-reviews` and authenticate its SHA-256 independently. Its
-`updatedEvidenceSha256` binds the exact scored evidence used to generate a
-default-enabled candidate lock.
+Bind `inputPins.evidenceSha256` and `blindKeySha256` to the fresh capture
+and blind-packet receipt, and `reviewSha256` to the first completed
+review locked before key access. Retain the capture, responses, blinded
+packet, private key, both completed reviews and frozen rubric with
+their integrity records for independent replay. Authenticate the JSON
+application receipt SHA-256 separately. Its `updatedEvidenceSha256` binds
+the exact scored evidence used by lock generation.
 
 ### Packaged DR-C2 qualification
 
@@ -1083,15 +1072,14 @@ bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"export-deno
 bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"verify-adapter","adapterPath":"C:/External/daisyrose-r16.gguf","verifyPolicy":{"requireNpuFriendly":true,"requireNoGroupedSsm":true,"maxAllowedRank":32}}'
 
 # 3. Emit canonical DR-G2 contract + evidenceTemplate (or capture directly with SystemAwakeGuard via dr-g2-capture)
-bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"dr-g2-plan","screenConfig":{"baseModel":"bonsai-2.5-pq2","includeMultimodalChecks":false,"candidateAdapterSha256":"<CANDIDATE_SHA256>","candidateMaxRank":16,"candidateTargetCount":128,"scaleGrid":[0.0,0.25,0.5,0.75,1.0,1.5,2.0]}}'
+bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"dr-g2-plan","screenConfig":{"baseModel":"bonsai-2.5-pq2","includeMultimodalChecks":false,"candidateAdapterSha256":"<CANDIDATE_SHA256>","candidateMaxRank":16,"candidateTargetCount":128,"scaleGrid":[0.0,1.0]}}'
 
 # 3b. Capture, then generate a review packet with a fresh private blindSalt in the protected request
 bonsai-tools lora-diff-audit --request C:/External/dr-g2-capture-request.json
 bonsai-tools lora-diff-audit --request C:/External/dr-g2-blind-request.json
 
-# 3c. Legacy human-review/replay interface: verify frozen review and fresh blind-packet receipt pins.
-#     For agent reviews, use the provenance-aware agentReviews configuration above.
-bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"dr-g2-apply-reviews","evidencePath":"C:/External/dr-g2-evidence.json","outputPath":"C:/External/dr-g2-evidence-reviewed.json","applyConfig":{"reviewPath":"C:/External/dr-g2-blind-packet-reviewed.json","blindKeyPath":"C:/External/dr-g2-blind-key.json","inputPins":{"evidenceSha256":"<CAPTURE_SHA256>","blindKeySha256":"<BLIND_KEY_SHA256>","reviewSha256":"<FROZEN_REVIEW_SHA256>"}}}'
+# 3c. Apply both reviews through the source-bound agentReviews configuration.
+bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"dr-g2-apply-reviews","evidencePath":"C:/External/dr-g2-evidence.json","outputPath":"C:/External/dr-g2-evidence-reviewed.json","applyConfig":{"reviewPath":"C:/External/dr-g2-review.json","blindKeyPath":"C:/External/dr-g2-blind-key.json","inputPins":{"evidenceSha256":"<CAPTURE_SHA256>","blindKeySha256":"<BLIND_KEY_SHA256>","reviewSha256":"<FROZEN_REVIEW_SHA256>"},"agentReviews":{"packetPath":"C:/External/dr-g2-blind-packet.json","packetSha256":"<INDEPENDENT_PACKET_PIN>","rubricPath":"C:/External/dr-g2-rubric.json","rubricSha256":"<INDEPENDENT_RUBRIC_PIN>","secondReviewPath":"C:/External/dr-g2-review-reversed.json","secondReviewSha256":"<FROZEN_SECOND_REVIEW_PIN>"}}}'
 
 # 4. Score completed held-out evidence + admitted independent reviews fail-closed
 bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"dr-g2-score","evidencePath":"C:/External/dr-g2-evidence-reviewed.json"}'

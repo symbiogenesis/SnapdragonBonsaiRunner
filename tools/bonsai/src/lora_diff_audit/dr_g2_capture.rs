@@ -2638,6 +2638,7 @@ fn capture_against_endpoints_inner(
     let mut receipt = json!({
         "schemaVersion": 1,
         "operation": "dr-g2-capture",
+        "reviewAdmission": {"requiredScoredEvidenceSchemaVersion": 2, "method": "blinded-agent-rubric-v1", "scope": "prepared-active-pq2-text-screen", "captureContractIdentityOnly": true},
         "status": status,
         "completed": status == "capture-completed",
         "budgetExceeded": budget_exceeded,
@@ -3701,6 +3702,7 @@ mod tests {
             "evidencePath": evidence_out,
             "outputPath": applied_out,
             "applyConfig": {
+                "historicalReplay": true,
                 "reviewPath": completed_review,
                 "blindKeyPath": blind_key
             }
@@ -4120,6 +4122,7 @@ mod tests {
             "evidencePath": merged_ev_out,
             "outputPath": applied_out,
             "applyConfig": {
+                "historicalReplay": true,
                 "reviewPath": reviewed,
                 "blindKeyPath": blind_key
             }

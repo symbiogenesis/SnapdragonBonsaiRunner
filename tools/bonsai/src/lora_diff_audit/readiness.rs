@@ -138,6 +138,8 @@ pub(super) struct DrG2ApplyConfig {
     input_pins: Option<DrG2ReviewInputPins>,
     #[serde(default)]
     agent_reviews: Option<agent_reviews::AgentReviewConfig>,
+    #[serde(default)]
+    historical_replay: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -205,8 +207,10 @@ impl DrG2PromotionReview {
         let receipt: DrG2AppliedReviewReceipt =
             serde_json::from_slice(crate::bounded_input::strip_utf8_bom(&receipt_bytes))
                 .map_err(|error| crate::cli::bounded_json_error(&error))?;
-        if !matches!(receipt.schema_version, 1 | 2)
-            || receipt.operation != "dr-g2-apply-reviews"
+        if receipt.schema_version != 2 {
+            return Err("DR-G2 enablement requires a schema-2 application receipt with independent reviewer provenance; archived scored receipts are replay-only.".into());
+        }
+        if receipt.operation != "dr-g2-apply-reviews"
             || receipt.status != "reviews-applied"
             || !receipt.input_pins_verified
             || !receipt.private_blind_salt_used
@@ -229,10 +233,10 @@ impl DrG2PromotionReview {
             &evidence_sha256,
             &receipt.updated_evidence_sha256,
         )?;
-        if evidence.schema_version != receipt.schema_version
+        if evidence.schema_version != 2
             || match &evidence.agent_review {
                 Some(agent) => !agent.matches_apply_receipt(&receipt),
-                None => receipt.agent_review.is_some(),
+                None => true,
             }
         {
             return Err(
@@ -260,7 +264,7 @@ impl DrG2PromotionReview {
             || scoring["contractScope"] != "candidate-bound"
             || scoring["drG2Passed"] != receipt.scoring["drG2Passed"]
             || scoring["contractScope"] != receipt.scoring["contractScope"]
-            || (receipt.schema_version == 2 && scoring != receipt.scoring)
+            || scoring != receipt.scoring
             || scoring["contractSha256"] != receipt.scoring["contractSha256"]
             || scoring["candidateAdapterSha256"] != receipt.scoring["candidateAdapterSha256"]
         {
@@ -1139,6 +1143,7 @@ pub(super) fn run_dr_g2_plan(request: &Request) -> crate::Result<Value> {
         "operation": "dr-g2-plan",
         "status": "planned-no-io",
         "contractSha256": contract_sha256,
+        "reviewAdmission": {"requiredScoredEvidenceSchemaVersion": 2, "method": "blinded-agent-rubric-v1", "scope": "prepared-active-pq2-text-screen", "captureContractIdentityOnly": true},
         "contract": contract,
         "evidenceTemplate": evidence_template,
     });
@@ -1886,6 +1891,9 @@ pub(super) fn run_dr_g2_score(request: &Request) -> crate::Result<Value> {
     let (evidence, evidence_sha256) = read_dr_g2_evidence_with_sha256(evidence_path)?;
     let mut receipt = score_dr_g2_evidence(&evidence)?;
     receipt["evidenceSha256"] = json!(evidence_sha256);
+    if evidence.schema_version == 1 {
+        receipt["qualificationScope"] = json!("historical-replay-only");
+    }
     if let Some(output) = &request.output_path {
         crate::bounded_input::write_pretty_json_new(output, &receipt)?;
     }
@@ -2503,6 +2511,9 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
     }
 
     if let Some(agent) = &config.agent_reviews {
+        if config.historical_replay {
+            return Err("DR-G2 historical replay cannot be combined with current independent review admission.".into());
+        }
         return agent_reviews::apply(
             config,
             agent,
@@ -2514,6 +2525,9 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
             review_sha256,
             output_path,
         );
+    }
+    if !config.historical_replay {
+        return Err("DR-G2 review application requires agentReviews for current admission; archived review replay requires historicalReplay.".into());
     }
     if evidence.schema_version != 1 {
         return Err(
@@ -2786,6 +2800,7 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
     crate::bounded_input::write_new_synced(output_path, &updated_bytes)?;
 
     Ok(json!({
+        "qualificationScope": "historical-replay-only",
         "schemaVersion": 1,
         "operation": "dr-g2-apply-reviews",
         "status": "reviews-applied",
@@ -2818,10 +2833,12 @@ mod tests {
     };
     use crate::bounded_input::ScratchDir;
 
-    fn verify_reviewed_lock_generation(
+    pub(super) fn verify_reviewed_lock_generation(
         scratch: &ScratchDir,
         adapter: &Path,
         scored_evidence: &Path,
+        capture_evidence: &Path,
+        scale_tenths: u8,
         applied: &Value,
     ) -> crate::Result<()> {
         let apply_receipt_path = scratch.join("apply-receipt.json");
@@ -2843,22 +2860,28 @@ mod tests {
                 "license": "Apache-2.0"
             },
             "defaultEnabled": true,
-            "defaultScaleTenths": 5,
+            "defaultScaleTenths": scale_tenths,
             "promotionReview": {
                 "applyReceiptPath": apply_receipt_path,
                 "applyReceiptSha256": crate::identity::sha256(&receipt_bytes),
                 "scoredEvidencePath": scored_evidence
             }
         });
+        if applied["schemaVersion"] == 1 {
+            assert!(
+                matches!(run(request), Err(error) if error.contains("schema-2 application receipt"))
+            );
+            assert!(!output.exists());
+            return Ok(());
+        }
         let mut bad_receipt_pin = request.clone();
         bad_receipt_pin["promotionReview"]["applyReceiptSha256"] = json!("00".repeat(32));
         let mut stale_evidence = request.clone();
-        stale_evidence["promotionReview"]["scoredEvidencePath"] =
-            json!(scratch.join("unreviewed.json"));
+        stale_evidence["promotionReview"]["scoredEvidencePath"] = json!(capture_evidence);
         let mut bad_base = request.clone();
         bad_base["baseModel"] = json!("bonsai-2.5-ptq1");
         let mut bad_scale = request.clone();
-        bad_scale["defaultScaleTenths"] = json!(6);
+        bad_scale["defaultScaleTenths"] = json!(scale_tenths + 1);
         let mut unpinned_receipt = applied.clone();
         unpinned_receipt["inputPinsVerified"] = json!(false);
         let unpinned_receipt_bytes = crate::bounded_input::pretty_json_bytes(&unpinned_receipt)?;
@@ -2884,7 +2907,7 @@ mod tests {
 
         let generated = run(request)?;
         assert_eq!(generated["lock"]["defaultEnabled"], true);
-        assert_eq!(generated["lock"]["defaultScaleTenths"], 5);
+        assert_eq!(generated["lock"]["defaultScaleTenths"], scale_tenths);
         assert_eq!(
             generated["promotionReview"]["scoredEvidenceSha256"],
             applied["updatedEvidenceSha256"]
@@ -3482,6 +3505,7 @@ mod tests {
                 "evidencePath": evidence_path,
                 "outputPath": rejected_out,
                 "applyConfig": {
+                    "historicalReplay": true,
                     "reviewPath": packet_path,
                     "blindKeyPath": blind_key_path
                 }
@@ -3523,6 +3547,7 @@ mod tests {
             "evidencePath": evidence_path,
             "outputPath": applied_evidence_path,
             "applyConfig": {
+                "historicalReplay": true,
                 "reviewPath": completed_review_path,
                 "blindKeyPath": blind_key_path,
                 "inputPins": {
@@ -3532,6 +3557,15 @@ mod tests {
                 }
             }
         });
+        let mut current_request = apply_request.clone();
+        current_request["applyConfig"]
+            .as_object_mut()
+            .ok_or("Missing apply config.")?
+            .remove("historicalReplay");
+        assert!(
+            matches!(run(current_request), Err(error) if error.contains("requires agentReviews"))
+        );
+        assert!(!applied_evidence_path.exists());
         let mut changed_evidence = unreviewed_evidence.clone();
         changed_evidence["thinkingOnPrompts"][0]["candidate"]["thinkingTokens"] = json!(500);
         let changed_evidence_path = scratch.join("changed-capture.json");
@@ -3562,6 +3596,7 @@ mod tests {
 
         let applied = run(apply_request)?;
         assert_eq!(applied["status"], "reviews-applied");
+        assert_eq!(applied["qualificationScope"], "historical-replay-only");
         assert_eq!(applied["drG2Passed"], true);
         assert_eq!(applied["inputPinsVerified"], true);
         assert_eq!(applied["privateBlindSaltUsed"], true);
@@ -3581,7 +3616,14 @@ mod tests {
         assert_eq!(scored["drG2Passed"], true);
         assert_eq!(scored["gates"]["multimodalPreservation"]["passed"], true);
         assert_eq!(scored["evidenceSha256"], applied["updatedEvidenceSha256"]);
-        verify_reviewed_lock_generation(&scratch, &adapter_path, &applied_evidence_path, &applied)?;
+        verify_reviewed_lock_generation(
+            &scratch,
+            &adapter_path,
+            &applied_evidence_path,
+            &evidence_path,
+            5,
+            &applied,
+        )?;
 
         let scored_evidence = super::read_dr_g2_evidence(&applied_evidence_path)?;
         let mut repeated_creative = scored_evidence.clone();
@@ -3656,6 +3698,7 @@ mod tests {
                 "evidencePath": evidence_path,
                 "outputPath": rejected_out,
                 "applyConfig": {
+                    "historicalReplay": true,
                     "reviewPath": changed_review_path,
                     "blindKeyPath": blind_key_path
                 }
@@ -3674,6 +3717,7 @@ mod tests {
             "evidencePath": switched_image_path,
             "outputPath": rejected_out,
             "applyConfig": {
+                "historicalReplay": true,
                 "reviewPath": completed_review_path,
                 "blindKeyPath": blind_key_path
             }
@@ -3824,6 +3868,7 @@ mod tests {
                 "evidencePath": evidence_path,
                 "outputPath": scratch.join("tampered-out.json"),
                 "applyConfig": {
+                    "historicalReplay": true,
                     "reviewPath": completed_review_path,
                     "blindKeyPath": tampered_key_path
                 }
