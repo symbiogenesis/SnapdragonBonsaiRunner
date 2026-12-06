@@ -508,12 +508,14 @@ thresholds, required modalities and owner authorization boundaries.
   suppression on older suffix runtimes and text-only profiles, composer loading,
   draft staging during model preparation and encrypted attachment persistence.
   Collect the adapter-free ZwZ2 baseline during X1/X2 projector qualification
-  when the 4,352-token discovery profile fits (16.41 GiB before intake,
-  16.16 GiB before launch). The closed 8,192-token X2 attempt recorded
-  15.16 GiB available and zero answers. Both devices still need six
-  responses on three frozen discovery cases. Retain repeated named misses
-  and reserve the held-out cases for the adapter comparison.
-  [X2 receipt](docs/evidence/zwz2-pq2-x2-discovery.json) ·
+  when the complete six requests fit time and memory. X1 has no responses.
+  On X2 the 4,352-token profile admitted the projector and completed five
+  requests before the work cutoff. The repeated queue `side` miss named
+  the correct card by its printed label. The complete baseline verdict is
+  open. Use the observed 115.6–116.9 seconds per completed request when
+  budgeting future projector qualification. Keep both X2 trials closed and
+  reserve the held-out cases for the adapter comparison.
+  [X2 projector receipt](docs/evidence/zwz2-pq2-x2-context4352.json) ·
   [ZwZ2 baseline procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
 - [ ] Qualify full selected context/output, long histories, speech, offline
   restart, memory pressure and recovery. Independently exercise requested
@@ -1520,9 +1522,9 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   that failed the ZwZ2 combining-mark case. Reopen this donor only after a
   measured PQ2 image gap and publisher evidence for the raw weight terms,
   exact training base and tokenizer/template used in training. For an admitted
-  pairing, qualify the writer basis and low-rank signal. Replay both schema-3 DR-G2 applications
-  against matched PQ2 and DaisyRose held-out captures with fresh blinded
-  graders bound to their U5 qualifications. Require visual improvement,
+  pairing, qualify the writer basis and low-rank signal. Replay both schema-3
+  DR-G2 applications against matched PQ2 and DaisyRose held-out captures
+  with fresh blinded graders bound to their U5 qualifications. Require visual improvement,
   text nonregression and bit-exact zero-scale behavior before testing composition.
   [ZwZ2 donor procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
 - [ ] **NQ-1 — Qualify opt-in NariQ trellis on native CPU.** Bind each locked

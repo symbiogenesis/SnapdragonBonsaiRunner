@@ -5,6 +5,8 @@ work and links to the acceptance contracts.
 
 ## 2026-12-06
 
+- Captured five plain-PQ2 image answers on X2 with the 4,352-token profile. Both queue answers named the correct card by its label and both chart answers matched the key. The last diagram request hit the work cutoff and replay returned an unresolved gap. [X2 receipt](evidence/zwz2-pq2-x2-context4352.json)
+
 - Reduced ZwZ2 discovery to Prism's 4,352-token context, bound vision capture to the loaded PQ2, projector and adapter identities, and verified that donor replay uses the frozen per-arm settings and consistent grades for identical answers. [Donor screen](daisyrose-composition.md#zwz2-vision-donor-screen)
 
 - Prepared the exact ZwZ2 held-out capture inputs, added physical-memory admission before model intake and at launch, and required fresh matched grading sessions for donor comparison. The mirror confirms the same raw shards and supplies no exact training revision. [Donor screen](daisyrose-composition.md#zwz2-vision-donor-screen)

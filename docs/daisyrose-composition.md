@@ -461,13 +461,30 @@ inference, quality and low-rank transfer remain unmeasured.
    A case has a repeatable miss only when both completed, structurally valid
    answers miss the same named fact. Each case retains its attempts, response
    digests, and power observations. An unresolved case, failed cleanup or
-   expired allowance leaves the overall gap unknown. On 2026-12-06 the X2
+   expired allowance leaves the overall gap unknown. The original 8,192-token X2 trial
    verified the helper, model, projector and server. Its physical-memory check
    found 16,281,993,216 available bytes against 17,682,169,856 required. It
    stopped before launch, recorded zero responses and removed scratch. The
    receipt was sealed after 7.29 seconds of the 720-second allowance. AC was
    connected at both outer endpoints, charge rose from 61% to 62%, and battery
    saver was off at both. No request arm began. [X2 discovery receipt](evidence/zwz2-pq2-x2-discovery.json)
+
+   In the subsequent 4,352-token X2 projector qualification, five requests
+   completed in 115.6–116.9 seconds each. Both queue answers returned
+   `morning queue` for `side` and correctly counted two blue badges.
+   Both chart answers matched the key. The first diagram answer returned
+   `west` for `side` and correctly placed the diamond above the circles.
+   Both labels identify the left region of their respective images. The exact
+   scorer recorded the repeated queue field miss. The final diagram request
+   reached the work cutoff, leaving the overall gap unresolved on replay.
+   The server exited, scratch was removed, and receipt retention finished at
+   690.71 seconds of the 720-second allowance. AC was connected and battery
+   saver off at the workload and request endpoints, with charge rising from
+   86% to 89%. Receipt SHA-256 is
+   `f6d3d35adb9fbfd826f40ef1f57ebbc993ddcb269ebc9b63dc495b29b2274026`.
+   [X2 4,352-token receipt](evidence/zwz2-pq2-x2-context4352.json) ·
+   [Queue image](fixtures/zwz2/normalized/queue-cards.png) ·
+   [Sensor map](fixtures/zwz2/normalized/sensor-map.png)
 2. **Resolve donor provenance before extraction.** The pinned raw checkpoint
    names `Qwen/Qwen3.8-27B` as its base without an immutable upstream revision.
    Its README refers to the accompanying weights license, and the pinned raw
