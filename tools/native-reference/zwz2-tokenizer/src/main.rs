@@ -1,0 +1,190 @@
+//! Compare two immutable publisher tokenizers on the same rendered Runner turns.
+#![forbid(unsafe_code)]
+
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    path::Path,
+};
+
+use bonsai_prism_runtime::{Result, chat::ChatTemplate, vision::plan_image_grid};
+use serde_json::{Value, json};
+use tokenizers::Tokenizer;
+
+const TEMPLATE_SHA: &str = "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041";
+const DONOR_SHA: &str = "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523";
+const COMPARISON_SHA: &str = "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3";
+const IMAGE_SHA: &str = "4b645a446cd907067980d72b9a1fb964b84aced49a5e47082fa6d4ccadcf0320";
+const IMAGE_MARKERS: &str = "<|vision_start|><|image_pad|><|vision_end|>";
+const CASES: &str = include_str!("../../../../docs/fixtures/zwz2/cases.json");
+const IMAGE: &[u8] = include_bytes!("../../../../docs/fixtures/zwz2/normalized/queue-cards.png");
+
+fn digest(bytes: &[u8]) -> Result<String> {
+    Ok(const_hex::encode(bonsai_native_hash::hash_bytes(bytes)?))
+}
+
+fn pinned_bytes(path: &Path, limit: u64, expected: &str) -> Result<Vec<u8>> {
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err("Expected a regular reference input file".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len())? > limit || digest(&bytes)? != expected {
+        return Err(format!(
+            "Reference input {} differs from SHA-256 {expected}",
+            path.display()
+        )
+        .into());
+    }
+    Ok(bytes)
+}
+
+struct Case {
+    name: &'static str,
+    rendered: String,
+    image_tokens: usize,
+}
+
+fn cases(template: &ChatTemplate) -> Result<Vec<Case>> {
+    let manifest: Value = serde_json::from_str(CASES)?;
+    let prompt = manifest["cases"]
+        .as_array()
+        .ok_or("Missing cases")?
+        .iter()
+        .find(|c| c["split"] == "discovery" && c["promptId"] == "queue-cards")
+        .and_then(|c| c["promptText"].as_str())
+        .ok_or("Missing queue-cards prompt")?;
+    if digest(IMAGE)? != IMAGE_SHA {
+        return Err("The normalized queue-cards image differs from the reviewed bytes".into());
+    }
+    // These dimensions come from the pinned 1280x640 normalized PNG. The
+    // locked Qwen3-VL projector uses 32-pixel merged patches, capped at 1024.
+    let (w, h) = plan_image_grid(1280, 640, 4, 1024)?;
+    let mut cases = Vec::new();
+    for (name, content, image_tokens) in [
+        (
+            "composed-and-decomposed",
+            json!("Compare café with cafe\u{301}."),
+            0,
+        ),
+        (
+            "combining-marks",
+            json!("Read q\u{301}\u{323}, क्षि, हिन्दी, ภาษาไทย and شُكْرًا."),
+            0,
+        ),
+        (
+            "queue-cards",
+            json!([{"type":"text","text": prompt},{"type":"image"}]),
+            (w / 32) * (h / 32),
+        ),
+    ] {
+        let rendered = template.render_json(
+            json!([{"role":"user","content":content}]),
+            true,
+            &json!({"enable_thinking":false,"reasoning_effort":"xhigh","preserve_thinking":true}),
+        )?;
+        if rendered.matches(IMAGE_MARKERS).count() != usize::from(image_tokens > 0) {
+            return Err("Rendered image marker count differs from the frozen case".into());
+        }
+        cases.push(Case {
+            name,
+            rendered,
+            image_tokens,
+        });
+    }
+    Ok(cases)
+}
+
+fn encode(tokenizer: &Tokenizer, case: &Case) -> Result<Vec<u32>> {
+    let Some((before, after)) = case.rendered.split_once(IMAGE_MARKERS) else {
+        return Ok(tokenizer
+            .encode(case.rendered.as_str(), false)?
+            .get_ids()
+            .to_vec());
+    };
+    // SwiftChatSession tokenizes the text segments independently and inserts
+    // the spatial span between them. No BOS/EOS postprocessor runs.
+    let special = |marker: &str| -> Result<u32> {
+        let id = tokenizer
+            .token_to_id(marker)
+            .ok_or("Missing vision token")?;
+        if tokenizer.encode(marker, false)?.get_ids() != [id] {
+            return Err(format!("{marker} does not encode as its declared single ID").into());
+        }
+        Ok(id)
+    };
+    let mut ids = tokenizer.encode(before, false)?.get_ids().to_vec();
+    ids.push(special("<|vision_start|>")?);
+    ids.extend(std::iter::repeat_n(
+        special("<|image_pad|>")?,
+        case.image_tokens,
+    ));
+    ids.push(special("<|vision_end|>")?);
+    ids.extend_from_slice(tokenizer.encode(after, false)?.get_ids());
+    Ok(ids)
+}
+
+fn power() -> Value {
+    #[cfg(windows)]
+    if let Ok(p) = bonsai_windows_process::power_status() {
+        return json!({"acOnline":p.ac_online,"batterySaver":p.battery_saver,"batteryPercent":p.battery_percent});
+    }
+    json!({"acOnline":null,"batterySaver":null,"batteryPercent":null})
+}
+
+fn arm(path: &Path, bytes: u64, pin: &str, cases: &[Case]) -> Result<(Vec<Vec<u32>>, Value)> {
+    let start = power();
+    let tokenizer = Tokenizer::from_bytes(pinned_bytes(path, bytes, pin)?)?;
+    let ids: Vec<_> = cases
+        .iter()
+        .map(|case| encode(&tokenizer, case))
+        .collect::<Result<_>>()?;
+    drop(tokenizer);
+    Ok((
+        ids,
+        json!({"tokenizerSha256":pin,"powerBefore":start,"powerAfter":power()}),
+    ))
+}
+
+fn ids_digest(ids: &[u32]) -> Result<String> {
+    let bytes: Vec<_> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
+    digest(&bytes)
+}
+
+fn main() -> Result<()> {
+    let before = power();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let [template, donor, comparison] = args.as_slice() else {
+        return Err(
+            "Usage: zwz2-tokenizer SWIFT_TEMPLATE_JINJA ZWZ2_TOKENIZER_JSON QWEN_TOKENIZER_JSON"
+                .into(),
+        );
+    };
+    let source = pinned_bytes(Path::new(template), 64 * 1024, TEMPLATE_SHA)?;
+    let template = ChatTemplate::new(std::str::from_utf8(&source)?, "<|endoftext|>", "<|im_end|>")?;
+    let cases = cases(&template)?;
+    let (donor_ids, donor_arm) = arm(Path::new(donor), 19_989_325, DONOR_SHA, &cases)?;
+    let (comparison_ids, comparison_arm) =
+        arm(Path::new(comparison), 12_809_320, COMPARISON_SHA, &cases)?;
+    let mut rows = Vec::new();
+    for ((case, left), right) in cases.iter().zip(&donor_ids).zip(&comparison_ids) {
+        let mismatch = (0..left.len().max(right.len())).find(|&i| left.get(i) != right.get(i));
+        rows.push(json!({
+            "case":case.name,"renderedSha256":digest(case.rendered.as_bytes())?,
+            "imageSha256":(case.image_tokens > 0).then_some(IMAGE_SHA),"imageTokenCount":case.image_tokens,
+            "donorTokenCount":left.len(),"comparisonTokenCount":right.len(),
+            "donorIdsSha256":ids_digest(left)?,"comparisonIdsSha256":ids_digest(right)?,
+            "firstDifference":mismatch.map(|i|json!({"index":i,"donor":left.get(i),"comparison":right.get(i)}))
+        }));
+    }
+    let result = json!({
+        "schemaVersion":1,"operation":"zwz2-tokenizer-reference","allCaseIdsMatch":donor_ids == comparison_ids,
+        "templateSha256":TEMPLATE_SHA,"powerBefore":before,"powerAfter":power(),
+        "donor":donor_arm,"comparison":comparison_arm,"cases":rows
+    });
+    let mut out = io::stdout().lock();
+    serde_json::to_writer_pretty(&mut out, &result)?;
+    writeln!(out)?;
+    Ok(())
+}
