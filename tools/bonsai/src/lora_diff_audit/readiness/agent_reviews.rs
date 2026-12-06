@@ -15,6 +15,7 @@ use super::{
 mod vision;
 
 pub(super) use vision::policy as vision_policy;
+pub(super) use vision::prepare_contexts;
 
 const METHOD: &str = "blinded-agent-rubric-v1";
 // The candidate cannot choose the scope or thresholds of this prepared screen.
@@ -56,7 +57,9 @@ pub(super) struct AgentReviewConfig {
     second_review_path: PathBuf,
     second_review_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    image_qualifications: Option<[vision::PinnedQualification; 2]>,
+    image_qualifications: Option<[vision::PinnedFile; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviewer_contexts: Option<[vision::PinnedFile; 2]>,
 }
 
 /// The independent rubric is ordered by criterion, not by reviewer.
@@ -413,7 +416,7 @@ impl AgentReviewEvidence {
         });
         if let Some(images) = &self.image_evidence {
             receipt["reviewMethod"] = json!(vision::METHOD);
-            receipt["imageEvidence"] = images.receipt_fields();
+            receipt["imageEvidence"] = images.receipt_fields(&self.primary);
         }
         receipt
     }
@@ -613,10 +616,11 @@ pub(super) fn apply(
         "second review",
         MAX_DR_G2_EVIDENCE_BYTES,
     )?;
-    let image_evidence = match (&agent.image_qualifications, evidence.vision_primary) {
-        (Some(pins), true) => Some(vision::ImageEvidence::from_packet(pins, &packet, key, &evidence, &primary)?),
-        (None, false) => None,
-        _ => return Err("DR-G2 image review requires independently pinned U5 controls for both graders.".into()),
+    let image_evidence = match (&agent.image_qualifications, &agent.reviewer_contexts, evidence.vision_primary) {
+        (Some(pins), Some(contexts), true) => Some(vision::ImageEvidence::from_packet(
+            pins, contexts, &packet, &agent.packet_sha256, key, &evidence, &primary)?),
+        (None, None, false) => None,
+        _ => return Err("DR-G2 image review requires both independently pinned reviewer contexts and U5 controls.".into()),
     };
     let review = AgentReviewEvidence {
         capture_sha256: evidence_sha256,
@@ -805,10 +809,14 @@ mod tests {
         let rubric_pin = write(&rubric_path, &rubric)?;
         let packet_path = scratch.join("packet.json");
         let key_path = scratch.join("key.json");
-        let blind = run(json!({
+        let mut blind_request = json!({
             "schemaVersion":1, "operation":"dr-g2-blind-packet","evidencePath":evidence_path,"outputPath":packet_path,
             "blindConfig":{"responsesPath":responses_path,"blindKeyPath":key_path,"blindSalt":"ef".repeat(32)}
-        }))?;
+        });
+        if images {
+            blind_request["blindConfig"]["reviewerContextPaths"] = json!([scratch.join("primary-context.json"),scratch.join("secondary-context.json")]);
+        }
+        let blind = run(blind_request)?;
         let key: BlindKeyFile =
             serde_json::from_slice(&std::fs::read(&key_path).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
@@ -837,7 +845,11 @@ mod tests {
             secondary["items"][entry.prompt_id.as_str()] = json!({"armA":b,"armB":a});
         }
         let image_pins = if images {
-            Some(vision::tests::add_reviews(&scratch, &key, &responses, &mut primary, &mut secondary)?)
+            let pins = vision::tests::add_reviews(&scratch, &key, &responses, &mut primary, &mut secondary)?;
+            for (index, review) in [&mut primary, &mut secondary].into_iter().enumerate() {
+                review["imageReview"]["deliveredContextSha256"] = blind["reviewerContexts"][index]["sha256"].clone();
+            }
+            Some(pins)
         } else { None };
         let primary_path = scratch.join("review-1.json");
         let primary_pin = write(&primary_path, &primary)?;
@@ -855,6 +867,7 @@ mod tests {
         });
         if let Some(pins) = image_pins {
             request["applyConfig"]["agentReviews"]["imageQualifications"] = json!(pins);
+            request["applyConfig"]["agentReviews"]["reviewerContexts"] = blind["reviewerContexts"].clone();
             return vision::tests::exercise_result(request, &secondary, &scratch, &output_path);
         }
         for (name, changed, expected) in [

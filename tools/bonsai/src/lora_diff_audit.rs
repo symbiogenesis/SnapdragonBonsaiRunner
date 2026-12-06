@@ -771,6 +771,15 @@ fn validate_request(request: &Request) -> crate::Result<()> {
                     .map_err(|e| e.to_string())?;
             }
             validate_output_path(&config.blind_key_path)?;
+            if let Some(paths) = &config.reviewer_context_paths {
+                let mut seen: BTreeSet<_> = [output, &config.blind_key_path].into_iter().collect();
+                for path in paths {
+                    validate_output_path(path)?;
+                    if !seen.insert(path) {
+                        return Err("ZwZ2 packet, key and reviewer contexts require distinct output paths.".into());
+                    }
+                }
+            }
             if &config.blind_key_path == output {
                 return Err("blindConfig.blindKeyPath must differ from outputPath.".into());
             }

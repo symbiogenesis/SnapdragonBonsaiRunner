@@ -115,6 +115,8 @@ pub(super) struct DrG2BlindConfig {
     #[serde(default)]
     pub(super) blind_salt: Option<String>,
     #[serde(default)]
+    pub(super) reviewer_context_paths: Option<[std::path::PathBuf; 2]>,
+    #[serde(default)]
     pub(super) sealed_capture: Option<DrG2SealedCapture>,
 }
 
@@ -2441,6 +2443,13 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
     let key_bytes = crate::bounded_input::pretty_json_bytes(&key_file)?;
     let key_sha256 = crate::identity::sha256(&key_bytes);
 
+    let contexts = if let Some(paths) = &config.reviewer_context_paths {
+        if !evidence.vision_primary || !config.blind_salt.as_deref().is_some_and(|s| crate::identity::is_lower_hex(s, 64)) {
+            return Err("ZwZ2 reviewer contexts require a vision-primary capture and a private 32-byte blind salt.".into());
+        }
+        Some((paths, agent_reviews::prepare_contexts(&packet, &packet_sha256, &evidence)?))
+    } else { None };
+
     crate::bounded_input::write_new_synced(output_path, &packet_bytes)?;
     crate::bounded_input::write_new_synced(&config.blind_key_path, &key_bytes)?;
 
@@ -2455,6 +2464,14 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
         "packetSha256": packet_sha256,
         "blindKeySha256": key_sha256,
     });
+    if let Some((paths, contexts)) = contexts {
+        let mut pins = Vec::with_capacity(2);
+        for (path, bytes) in paths.iter().zip(&contexts) {
+            crate::bounded_input::write_new_synced(path, bytes)?;
+            pins.push(json!({"path": path, "sha256": crate::identity::sha256(bytes)}));
+        }
+        receipt["reviewerContexts"] = json!(pins);
+    }
     if let Some(sealed_capture) = &config.sealed_capture {
         receipt["originalPacketSha256"] = json!(sealed_capture.original_packet_sha256);
         receipt["originalBlindKeySha256"] = json!(sealed_capture.original_blind_key_sha256);
