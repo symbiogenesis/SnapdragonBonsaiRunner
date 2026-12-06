@@ -326,6 +326,26 @@ It requires exact original bytes and the original `editConfig` or
 candidate length and SHA-256. It independently reads the frozen candidate and
 checks its exact bytes, GGUF structure and target envelope. Its path-free receipt
 records both digests, the base digest, the recipe and any reference digests.
+
+The frozen quarter-density W2 recipe for the 66,930,944-byte DR-W1 parent is
+the following `editConfig` for both `edit-adapter` and `verify-edit-replay`.
+It retains the largest quarter of each A-factor row, preserves the B factors
+and requests F16 storage. No diagnostic prompt enters selection.
+
+```json
+{
+  "expectedInputSha256": "ba307a5f60372c69c2f4b773cc04771933a5db16b09aa5bc754b05743a7bc5d0",
+  "diagnosticPromptSha256s": [],
+  "pruneKeepNumerator": 1,
+  "pruneKeepDenominator": 4,
+  "pruneTarget": "a",
+  "exportDtype": "f16"
+}
+```
+
+The integrated attempt stopped at tool intake before the edit. Candidate
+bytes, the retained nonzero count and quality therefore remain unmeasured.
+
 Algebraic replay requires the same target inventory, envelope, alpha and
 factor dtype. Sensitivity-guided replay admits measured rank reductions and
 target deletion with `sensitivityCapturePin`, `preserveUnmeasured` and
