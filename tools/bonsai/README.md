@@ -242,6 +242,10 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   donor screen. It requires a higher visual median and Thinking-ON overall
   nonregression, alongside the category, reasoning, creative, grounding and
   zero-scale gates. The objective is included in the contract digest.
+  The vision plan also emits the schema-3 review policy, including the held-out
+  answer fields and grounding rubric for each exact normalized PNG. The
+  policy digest binds the instructions, independent anchor packet, image and
+  scorer sources. The schema-1 visual numeric receipt is historical replay.
 - `"dr-g2-blind-packet"` / `"dr-g2-apply-reviews"`: `dr-g2-blind-packet` reads
   `evidencePath` plus `blindConfig` (`responsesPath`, `blindKeyPath`, optional
   `blindSalt`) and checks the captured digests for both responses and any
@@ -278,6 +282,43 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   Structural checks do not authenticate reviewer identities or prove actual
   independence; qualification remains separate. Archived schema-1 scored
   evidence and its numeric verdict are replay-only.
+  For the ZwZ2 vision-primary screen retain the six short text decisions and
+  add the three frozen image cases. Use review schema 2 and
+  `reviewMethod: "zwz2-image-grounding-v1"`. Each review adds an
+  `imageReview` object with `context` (`modality: "image-and-text"`,
+  `configurationSha256`, and the plan's `policySha256`), `qualificationSha256`,
+  and `items` keyed by image prompt ID. Each item has the actual
+  `imageSha256` and judgments `armA` and `armB`. Each judgment contains
+  `responseSha256`, `decision` (`grounded`, `partial`, `ungrounded`, or
+  `abstain`), an exact quoted final-answer `passage`, and an `observation`
+  locating its visual evidence. Supply the normalized PNG to each independent
+  agent, orienting its answers to match its assigned order.
+  [Frozen reviewer instructions](../../docs/fixtures/zwz2/grounding-instructions.txt)
+
+  Before candidate review, run both image graders in separate calibration
+  contexts on the frozen anchor packet, withholding the PNG for the designated
+  modality-loss item. Record schema 1, the same `reviewerId`, `modelId`,
+  `modelVersion`, `context`, and `orientation` as the corresponding review,
+  a distinct `independentContextSha256`, and `items` with the same typed
+  decisions (`imageSha256: null` for missing modality). Repeat the same
+  controls in the opposite order in a fresh `counterbalancedContextSha256`
+  and freeze its `counterbalancedItems`. Freeze each receipt
+  and pass its independently obtained `{path, sha256}` in
+  `applyConfig.agentReviews.imageQualifications`, in primary then secondary
+  order. Present the second grader with reversed answers in both sessions.
+  All twelve anchor decisions per grader must match the frozen labels. These
+  controls exercise the cross-region grounding dimension on the supplied
+  reference image. Preserve the original inputs, including failed or
+  abstained assessments. [Independent control packet](../../docs/fixtures/zwz2/grounding-anchors.json)
+
+  Image-answer fields contribute three points in proportion to exact matches.
+  An invalid answer schema earns zero field points. Agreed grounded, partial
+  and ungrounded decisions add one, one half and zero points respectively.
+  Only full grounding sets `visualGroundingPreserved`. A disagreement or
+  abstention on held-out grounding leaves the review unresolved. The applied
+  schema-3 receipt reports required, matched and missed facts by case and arm.
+  Retain the pinned independent reviews and raw capture for replay. Full donor
+  acceptance also requires the matched locked-DaisyRose comparison and DR-C1.
 - `"dr-g2-capture"`: native Windows capture (`captureConfig`: `serverPath`,
   optional lowercase `serverSha256`, `modelPath`, optional lowercase `modelSha256`,
   `candidateAdapterPath`, optional lowercase `candidateAdapterSha256`,

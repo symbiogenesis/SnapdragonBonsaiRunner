@@ -12,6 +12,10 @@ use super::{
     validate_nonempty_id, verify_dr_g2_digest,
 };
 
+mod vision;
+
+pub(super) use vision::policy as vision_policy;
+
 const METHOD: &str = "blinded-agent-rubric-v1";
 // The candidate cannot choose the scope or thresholds of this prepared screen.
 const SHORT_RUBRIC: &str = include_str!("short_rubric.json");
@@ -51,6 +55,8 @@ pub(super) struct AgentReviewConfig {
     rubric_sha256: String,
     second_review_path: PathBuf,
     second_review_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_qualifications: Option<[vision::PinnedQualification; 2]>,
 }
 
 /// The independent rubric is ordered by criterion, not by reviewer.
@@ -148,6 +154,8 @@ struct AgentReview {
     orientation: Orientation,
     #[serde(deserialize_with = "unique_map")]
     items: BTreeMap<String, ReviewedPair>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_review: Option<vision::ImageReview>,
 }
 
 /// Keep the criterion-level decisions and source pins for independent replay.
@@ -163,6 +171,8 @@ pub(in super::super) struct AgentReviewEvidence {
     rubric: Rubric,
     primary: AgentReview,
     secondary: AgentReview,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_evidence: Option<vision::ImageEvidence>,
 }
 
 fn read_pinned<T: serde::de::DeserializeOwned>(
@@ -213,8 +223,14 @@ impl AgentReviewEvidence {
             (&self.primary, Orientation::PacketOrder),
             (&self.secondary, Orientation::ReversedPacketOrder),
         ] {
-            if review.schema_version != 1
-                || review.review_method != METHOD
+            let (version, method) = if self.image_evidence.is_some() {
+                (2, vision::METHOD)
+            } else {
+                (1, METHOD)
+            };
+            if review.schema_version != version
+                || review.image_review.is_some() != self.image_evidence.is_some()
+                || review.review_method != method
                 || review.orientation != orientation
                 || review.packet_sha256 != self.packet_sha256
                 || review.rubric_sha256 != self.rubric_sha256
@@ -315,6 +331,11 @@ impl AgentReviewEvidence {
     pub(super) fn validate_scored(&self, evidence: &DrG2Evidence) -> crate::Result<()> {
         self.validate_headers()?;
         validate_scope(evidence)?;
+        match (&self.image_evidence, evidence.vision_primary, evidence.schema_version) {
+            (Some(images), true, 3) => images.validate_scored(self, evidence)?,
+            (None, false, 2) => {}
+            _ => return Err("DR-G2 scored schema or modality disagrees with its reviews.".into()),
+        }
         let count = evidence.thinking_on_prompts.len() + evidence.thinking_off_prompts.len();
         if self.primary.items.len() != count
             || self.secondary.items.len() != count
@@ -378,18 +399,27 @@ impl AgentReviewEvidence {
         Ok(())
     }
 
+    pub(super) fn image_fact_results(&self, evidence: &DrG2Evidence) -> crate::Result<Option<Value>> {
+        self.image_evidence.as_ref().map(|images| images.fact_results(evidence)).transpose()
+    }
+
     pub(super) fn receipt_fields(&self) -> Value {
-        json!({
+        let mut receipt = json!({
             "reviewMethod": METHOD,
             "packetSha256": self.packet_sha256,
             "rubricSha256": self.rubric_sha256,
             "secondReviewSha256": self.secondary_review_sha256,
             "independentReviewerIds": [self.primary.reviewer_id, self.secondary.reviewer_id],
-        })
+        });
+        if let Some(images) = &self.image_evidence {
+            receipt["reviewMethod"] = json!(vision::METHOD);
+            receipt["imageEvidence"] = images.receipt_fields();
+        }
+        receipt
     }
 
     pub(super) fn matches_apply_receipt(&self, receipt: &super::DrG2AppliedReviewReceipt) -> bool {
-        receipt.schema_version == 2
+        receipt.schema_version == if self.image_evidence.is_some() { 3 } else { 2 }
             && receipt.evidence_sha256 == self.capture_sha256
             && receipt.blind_key_sha256 == self.blind_key_sha256
             && receipt.review_sha256 == self.primary_review_sha256
@@ -400,9 +430,8 @@ impl AgentReviewEvidence {
 fn validate_scope(evidence: &DrG2Evidence) -> crate::Result<()> {
     if evidence.base_model != Some(BaseModelProfile::Bonsai25Pq2)
         || evidence.orca_adapter_sha256.is_some()
-        || evidence.include_multimodal_checks
-        || evidence.vision_primary
-        || !evidence.multimodal_prompts.is_empty()
+        || evidence.include_multimodal_checks != evidence.vision_primary
+        || evidence.vision_primary == evidence.multimodal_prompts.is_empty()
         || evidence.selected_scale.to_bits() != 1.0_f64.to_bits()
         || evidence.scale_grid.as_slice() != [0.0, 1.0]
         || evidence.thinking_on_prompts.len() != 3
@@ -411,7 +440,7 @@ fn validate_scope(evidence: &DrG2Evidence) -> crate::Result<()> {
         || evidence.zero_scale_controls[0].prompt_id != ZERO_ID
         || evidence.zero_scale_controls[0].prompt_sha256 != ZERO_PROMPT_SHA
     {
-        return Err("DR-G2 agent review requires the exact text-only active-PQ2 short screen, scale 1.0, and zero-scale control.".into());
+        return Err("DR-G2 agent review requires the active-PQ2 short screen, scale 1.0, and zero-scale control.".into());
     }
     for completion in evidence
         .thinking_on_prompts
@@ -423,6 +452,7 @@ fn validate_scope(evidence: &DrG2Evidence) -> crate::Result<()> {
                 .iter()
                 .map(|p| p.answer_completion),
         )
+        .chain(evidence.multimodal_prompts.iter().map(|p| p.answer_completion))
     {
         if !completion.is_some_and(|pair| {
             matches!(pair.baseline, ScoredAnswerStatus::Complete)
@@ -442,7 +472,8 @@ fn verify_packet(
     evidence: &DrG2Evidence,
     review: &AgentReviewEvidence,
 ) -> crate::Result<()> {
-    let count = evidence.thinking_on_prompts.len() + evidence.thinking_off_prompts.len();
+    let count = evidence.thinking_on_prompts.len() + evidence.thinking_off_prompts.len()
+        + evidence.multimodal_prompts.len();
     if packet.schema_version != 1
         || packet.operation != "dr-g2-blind-packet"
         || packet.contract_sha256 != evidence.contract_sha256
@@ -575,14 +606,18 @@ pub(super) fn apply(
         "rubric",
         MAX_DR_G2_EVIDENCE_BYTES,
     )?;
-    let primary = serde_json::from_slice(crate::bounded_input::strip_utf8_bom(review_bytes))
-        .map_err(|error| crate::cli::bounded_json_error(&error))?;
+    let primary = super::strict_dr_g2_json(review_bytes)?;
     let secondary = read_pinned::<AgentReview>(
         &agent.second_review_path,
         &agent.second_review_sha256,
         "second review",
         MAX_DR_G2_EVIDENCE_BYTES,
     )?;
+    let image_evidence = match (&agent.image_qualifications, evidence.vision_primary) {
+        (Some(pins), true) => Some(vision::ImageEvidence::from_packet(pins, &packet, key, &evidence, &primary)?),
+        (None, false) => None,
+        _ => return Err("DR-G2 image review requires independently pinned U5 controls for both graders.".into()),
+    };
     let review = AgentReviewEvidence {
         capture_sha256: evidence_sha256,
         blind_key_sha256,
@@ -593,9 +628,13 @@ pub(super) fn apply(
         rubric,
         primary,
         secondary,
+        image_evidence,
     };
     review.validate_headers()?;
     verify_packet(&packet, key, &evidence, &review)?;
+    if let Some(images) = &review.image_evidence {
+        images.apply(&review, &mut evidence)?;
+    }
     for pair in &mut evidence.thinking_on_prompts {
         let (baseline, candidate) = review.agreed_pair(
             &pair.prompt_id,
@@ -632,14 +671,15 @@ pub(super) fn apply(
         }
     }
     let receipt_fields = review.receipt_fields();
+    let schema_version = if evidence.vision_primary { 3 } else { 2 };
     let mut receipt = json!({
-        "schemaVersion": 2, "operation": "dr-g2-apply-reviews", "status": "reviews-applied",
-        "promptCount": evidence.thinking_on_prompts.len() + evidence.thinking_off_prompts.len(),
+        "schemaVersion": schema_version, "operation": "dr-g2-apply-reviews", "status": "reviews-applied",
+        "promptCount": evidence.thinking_on_prompts.len() + evidence.thinking_off_prompts.len() + evidence.multimodal_prompts.len(),
         "inputPinsVerified": true, "privateBlindSaltUsed": true,
         "evidenceSha256": review.capture_sha256, "blindKeySha256": review.blind_key_sha256,
         "reviewSha256": review.primary_review_sha256, "agentReview": receipt_fields,
     });
-    evidence.schema_version = 2;
+    evidence.schema_version = schema_version;
     evidence.agent_review = Some(review);
     let scoring = score_dr_g2_evidence(&evidence)?;
     let bytes = crate::bounded_input::pretty_json_bytes(&evidence)?;
@@ -658,7 +698,7 @@ mod tests {
     use super::*;
     use crate::bounded_input::ScratchDir;
 
-    fn write(path: &Path, value: &Value) -> crate::Result<String> {
+    pub(super) fn write(path: &Path, value: &Value) -> crate::Result<String> {
         let bytes = crate::bounded_input::pretty_json_bytes(value)?;
         crate::bounded_input::write_new_synced(path, &bytes)?;
         Ok(crate::identity::sha256(&bytes))
@@ -667,6 +707,15 @@ mod tests {
     #[test]
     fn dr_g2_agent_reviews_preserve_rubric_and_require_reversed_independence() -> crate::Result<()>
     {
+        exercise_reviews(false)
+    }
+
+    #[test]
+    fn zwz2_image_reviews_require_qualified_opposite_order_and_replay_exact_facts() -> crate::Result<()> {
+        exercise_reviews(true)
+    }
+
+    fn exercise_reviews(images: bool) -> crate::Result<()> {
         // Synthetic complete answers only. This verifies admission, not actual
         // model quality or authenticity of any real reviewer.
         let scratch = ScratchDir::new("dr-g2-agent-reviews")?;
@@ -693,7 +742,7 @@ mod tests {
         .sha256;
         let plan = run(json!({
             "schemaVersion": 1, "operation": "dr-g2-plan",
-            "screenConfig": {"baseModel":"bonsai-2.5-pq2", "includeMultimodalChecks":false,
+            "screenConfig": {"baseModel":"bonsai-2.5-pq2", "includeMultimodalChecks":images, "visionPrimary":images,
                 "candidateAdapterSha256":sha, "candidateMaxRank":2, "candidateTargetCount":2,
                 "scaleGrid":[0.0,1.0]}
         }))?;
@@ -737,7 +786,7 @@ mod tests {
             responses[id.as_str()] =
                 json!({"promptText":prompt, "baselineText":baseline, "candidateText":candidate});
         }
-        let evidence = json!({
+        let mut evidence = json!({
             "schemaVersion":1, "baseModel":"bonsai-2.5-pq2", "contractSha256":plan["contractSha256"],
             "baseModelSha256":plan["contract"]["baseModelSha256"], "orcaAdapterSha256":null, "orcaScale":0.0,
             "candidateAdapterSha256":sha,"candidateMaxRank":2,"candidateTargetCount":2,
@@ -745,6 +794,9 @@ mod tests {
             "thinkingOnPrompts":thinking_on, "thinkingOffPrompts":thinking_off,
             "zeroScaleControls":[{"promptId":ZERO_ID,"promptSha256":ZERO_PROMPT_SHA,"noAdapterResponseSha256":"dd".repeat(32),"zeroScaleResponseSha256":"dd".repeat(32)}],
         });
+        if images {
+            vision::tests::add_capture(&mut evidence, &mut responses)?;
+        }
         let evidence_path = scratch.join("capture.json");
         let evidence_pin = write(&evidence_path, &evidence)?;
         let responses_path = scratch.join("responses.json");
@@ -770,6 +822,7 @@ mod tests {
         secondary["independentContextSha256"] = json!("22".repeat(32));
         secondary["orientation"] = json!("reversed-packet-order");
         for entry in &key.entries {
+            if entry.kind == "multimodal" { continue; }
             let arm = |digest: &str, is_candidate: bool| {
                 let mut scores = [2_u8, 2, 2, 2];
                 if !is_candidate && entry.kind == "thinking-on" {
@@ -783,12 +836,15 @@ mod tests {
             primary["items"][entry.prompt_id.as_str()] = json!({"armA":a,"armB":b});
             secondary["items"][entry.prompt_id.as_str()] = json!({"armA":b,"armB":a});
         }
+        let image_pins = if images {
+            Some(vision::tests::add_reviews(&scratch, &key, &responses, &mut primary, &mut secondary)?)
+        } else { None };
         let primary_path = scratch.join("review-1.json");
         let primary_pin = write(&primary_path, &primary)?;
         let secondary_path = scratch.join("review-2.json");
         let secondary_pin = write(&secondary_path, &secondary)?;
         let output_path = scratch.join("scored.json");
-        let request = json!({"schemaVersion":1, "operation":"dr-g2-apply-reviews",
+        let mut request = json!({"schemaVersion":1, "operation":"dr-g2-apply-reviews",
             "evidencePath":evidence_path,"outputPath":output_path,
             "applyConfig":{"reviewPath":primary_path,"blindKeyPath":key_path,
                 "inputPins":{"evidenceSha256":evidence_pin,"blindKeySha256":blind["blindKeySha256"],"reviewSha256":primary_pin},
@@ -797,6 +853,10 @@ mod tests {
                     "secondReviewPath":secondary_path,"secondReviewSha256":secondary_pin}
             }
         });
+        if let Some(pins) = image_pins {
+            request["applyConfig"]["agentReviews"]["imageQualifications"] = json!(pins);
+            return vision::tests::exercise_result(request, &secondary, &scratch, &output_path);
+        }
         for (name, changed, expected) in [
             (
                 "duplicate-context",
