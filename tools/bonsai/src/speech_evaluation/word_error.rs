@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use super::FilePin;
 use crate::{Result, bounded_input, identity};
 
+mod edit_resources;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
@@ -48,6 +50,8 @@ pub(super) struct EditComparison {
     original: FilePin,
     smaller: FilePin,
     edited: FilePin,
+    #[serde(default)]
+    resource_assessment: Option<edit_resources::Request>,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -260,11 +264,27 @@ pub(super) fn compare(request: &EditComparison) -> Result<Value> {
     profile.adapter_sha256 = Some(request.adapter_sha256.clone());
     profile.adapter_scale = Some(request.adapter_scale);
     let edited_errors = score("edited", &request.edited, &profile)?;
+    let resource_screen = request
+        .resource_assessment
+        .as_ref()
+        .map(|assessment| {
+            edit_resources::assess(
+                assessment,
+                request,
+                original_errors,
+                edited_errors,
+                references
+                    .values()
+                    .any(|text| text.split_whitespace().next().is_some()),
+            )
+        })
+        .transpose()?;
     Ok(
         json!({"schemaVersion":1, "metric":"literal-unicode-whitespace-wer-v1",
         "referenceSha256":request.reference.sha256, "arms":arms,
         "editedMinusOriginalWordErrors": i64::from(edited_errors) - i64::from(original_errors),
         "editedMinusSmallerWordErrors": i64::from(edited_errors) - i64::from(smaller_errors),
+        "resourceScreen":resource_screen,
         "productionQualified":false}),
     )
 }
@@ -295,21 +315,25 @@ mod tests {
             &[clip(1, "one"), clip(2, "two")],
         )?;
         let digest = |byte| const_hex::encode([byte; 32]);
-        let arm = |name: &str, model: u8, active: bool, words: [&str; 2]| -> Result<Value> {
+        let lock: Value =
+            serde_json::from_str(include_str!("../../../../src/speech-asr/model.lock.json"))
+                .map_err(|error| error.to_string())?;
+        let reference_model = lock["sha256"].as_str().ok_or("Missing reference digest.")?;
+        let arm = |name: &str, model: &str, active: bool, words: [&str; 2]| -> Result<Value> {
             let path = dir.join(name);
             let corpus = json!({"schemaVersion":2, "role":"recognition", "profile":{
-                "executableSha256":digest(40), "settingsSha256":digest(41), "modelSha256":digest(model),
+                "executableSha256":digest(40), "settingsSha256":digest(41), "modelSha256":model,
                 "adapterSha256":active.then(|| digest(44)), "adapterScale":active.then_some(0.75)
             }, "clips":[clip(2,words[1]),clip(1,words[0])]});
             let bytes = serde_json::to_vec(&corpus).map_err(|error| error.to_string())?;
             fs::write(&path, &bytes).map_err(|error| error.to_string())?;
             Ok(json!({"path":path, "sha256":identity::sha256(&bytes)}))
         };
-        let original = arm("original.json", 42, false, ["one", "two"])?;
-        let smaller = arm("smaller.json", 43, false, ["one", "too"])?;
-        let edited = arm("edited.json", 43, true, ["won", "two"])?;
+        let original = arm("original.json", reference_model, false, ["one", "two"])?;
+        let smaller = arm("smaller.json", &digest(43), false, ["one", "too"])?;
+        let edited = arm("edited.json", &digest(43), true, ["won", "two"])?;
         let mut request = json!({"operation":"asr-edit-compare", "reference":reference,
-            "executableSha256":digest(40), "settingsSha256":digest(41), "referenceModelSha256":digest(42),
+            "executableSha256":digest(40), "settingsSha256":digest(41), "referenceModelSha256":reference_model,
             "smallerModelSha256":digest(43), "adapterSha256":digest(44), "adapterScale":0.75,
             "original":original, "smaller":smaller, "edited":edited});
         let report = super::super::run(request.clone())?;
@@ -320,8 +344,61 @@ mod tests {
         request["adapterScale"] = json!(1);
         assert!(super::super::run(request.clone()).is_err());
         request["adapterScale"] = json!(0.75);
-        request["edited"] = smaller;
-        assert!(super::super::run(request).is_err());
+        request["edited"] = smaller.clone();
+        assert!(super::super::run(request.clone()).is_err());
+        request["edited"] = arm("edited-correct.json", &digest(43), true, ["one", "two"])?;
+        let pin_json = |name: &str, value: &Value| -> Result<Value> {
+            let path = dir.join(name);
+            let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+            fs::write(&path, &bytes).map_err(|error| error.to_string())?;
+            Ok(json!({"path":path, "sha256":identity::sha256(&bytes)}))
+        };
+        let derivation = pin_json(
+            "derivation.json",
+            &json!({
+                "schemaVersion":2,"kind":"bonsai-speech-lora-diff-extract","target":"asr",
+                "sourcePinsVerified":true,"asrRecoveryGeometryCompared":true,
+                "baseGgufSha256":digest(43),"baseGgufBytes":1,
+                "tunedGgufSha256":reference_model,"tunedGgufBytes":lock["bytes"],"artifactSha256":digest(44)
+            }),
+        )?;
+        let plan = pin_json(
+            "resource-plan.json",
+            &json!({
+                "schemaVersion":1,"referenceSha256":reference["sha256"],"executableSha256":digest(40),
+                "settingsSha256":digest(41),"referenceModelSha256":reference_model,
+                "smallerModelSha256":digest(43),"adapterSha256":digest(44),"adapterScale":0.75,
+                "derivation":derivation,"workloadSha256":digest(45),"order":["smaller","original","edited"],
+                "budgetMs":1000,"budgetReason":"Fixed synthetic corpus.","minLatencySavingsBasisPoints":1000,
+                "minPrivateSavingsBytes":10
+            }),
+        )?;
+        let power = json!({"acStatus":"connected","batterySaver":false,"chargePercent":75});
+        let observation = |name: &str, ms: u32, private: u64| {
+            json!({"arm":name,"recognitionSha256":request[name]["sha256"],
+                "totalMs":ms,"peakPrivateBytes":private,"complete":true,
+                "cleanupComplete":true,"before":power,"after":power})
+        };
+        let mut capture = json!({"schemaVersion":1,"planSha256":plan["sha256"],
+            "workloadSha256":digest(45),"aggregateMs":400,"aggregateCleanupComplete":true,
+            "observedPowerChange":false,"before":power,"after":power,
+            "observations":[observation("smaller",75,75),observation("original",100,100),observation("edited",80,80)]});
+        let evaluate = |capture: &Value| -> Result<Value> {
+            let mut request = request.clone();
+            request["resourceAssessment"] =
+                json!({"plan":plan, "capture":pin_json("resources.json",capture)?});
+            super::super::run(request)
+        };
+        let screen = evaluate(&capture)?["resourceScreen"].clone();
+        assert_eq!(screen["screenPassed"], true);
+        assert_eq!(screen["independentProvenanceVerified"], false);
+        capture["observations"][2]["after"]["acStatus"] = json!("unknown");
+        let screen = evaluate(&capture)?["resourceScreen"].clone();
+        assert_eq!(screen["screenPassed"], false);
+        assert!(screen["latencyThresholdMet"].is_null());
+        capture["observations"][2]["after"] = power.clone();
+        capture["observations"][2]["recognitionSha256"] = smaller["sha256"].clone();
+        assert!(evaluate(&capture).is_err());
         Ok(())
     }
 
