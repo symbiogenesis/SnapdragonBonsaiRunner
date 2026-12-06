@@ -439,6 +439,36 @@ pub(super) fn cached_file_matches(path: &Path, bytes: u64, sha256: &str) -> crat
     ))
 }
 
+/// Recover a named generator stage under its destination's lock and held
+/// parent guards. Only an independently verified complete file may replace
+/// the destination. Release the space of an incomplete ordinary stage.
+pub(super) fn recover_generated_stage(
+    stage: &Path,
+    destination: &Path,
+    bytes: u64,
+    sha256: &str,
+) -> crate::Result<bool> {
+    repair_checkpoint()?;
+    validate_external_path(stage).map_err(|error| error.to_string())?;
+    match fs::symlink_metadata(stage) {
+        Ok(meta) if meta.is_file() && !is_redirect(&meta) => {}
+        Ok(_) => return Err("Generated model stage must be an ordinary file.".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    }
+    let mut file = repair_file(stage)?;
+    if file.metadata().map_err(|error| error.to_string())?.len() == bytes
+        && digest_matches(&mut file, bytes, sha256)?
+    {
+        file.sync_all().map_err(|error| error.to_string())?;
+        publish_repair(&file, stage, destination)?;
+        return Ok(true);
+    }
+    drop(file);
+    remove_owned_partial(stage)?;
+    Ok(false)
+}
+
 pub(super) fn repair_parents(path: &Path) -> crate::Result<BTreeMap<PathBuf, File>> {
     #[cfg(windows)]
     {
@@ -686,9 +716,8 @@ pub(super) fn publish_repair(file: &File, partial: &Path, path: &Path) -> crate:
     })
 }
 
-// Call only while holding the destination's download lock and after verifying
-// its final bytes. A leftover partial then has no resume or recovery purpose.
-fn remove_redundant_download(path: &Path) -> crate::Result<()> {
+// Call under the destination lock once the named regular file is obsolete.
+pub(super) fn remove_owned_partial(path: &Path) -> crate::Result<()> {
     repair_checkpoint()?;
     validate_external_path(path).map_err(|error| error.to_string())?;
     match fs::symlink_metadata(path) {
@@ -703,7 +732,7 @@ fn remove_redundant_download(path: &Path) -> crate::Result<()> {
     }
     fs::remove_file(path).map_err(|error| {
         format!(
-            "The artifact is verified, but its obsolete download cache at {} could not be removed. Close other apps using it and retry: {error}",
+            "The obsolete preparation file at {} could not be removed. Close other apps using it and retry: {error}",
             path.display()
         )
     })
@@ -781,7 +810,7 @@ fn repair_from(
     let original = match cached_artifact(path, bytes, sha256)? {
         CachedArtifact::Verified(mut file) => {
             validate(&mut file)?;
-            return remove_redundant_download(&partial);
+            return remove_owned_partial(&partial);
         }
         CachedArtifact::Invalid(file) => Some(file),
         CachedArtifact::Missing => None,
@@ -886,7 +915,7 @@ fn receive_with(
     let (_parents, _guard, partial) = prepare_receive(path, bytes, sha256, working, None, false)?;
     if path.exists() {
         verify(path, bytes, sha256)?;
-        return remove_redundant_download(&partial);
+        return remove_owned_partial(&partial);
     }
     let (completed, quarantined) = verified_partial(
         &partial,
@@ -905,9 +934,9 @@ fn receive_with(
         Err(error) => return Err(format!("Cannot publish verified artifact: {error}")),
     }
     drop(completed);
-    remove_redundant_download(&partial)?;
+    remove_owned_partial(&partial)?;
     if let Some(quarantined) = quarantined {
-        remove_redundant_download(&quarantined)?;
+        remove_owned_partial(&quarantined)?;
     }
     Ok(())
 }

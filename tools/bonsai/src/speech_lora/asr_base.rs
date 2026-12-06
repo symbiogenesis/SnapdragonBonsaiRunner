@@ -18,6 +18,7 @@ use crate::{Result, identity::hash_reader_checked};
 const DONOR_BYTES: u64 = 1_319_830_496;
 const DONOR_SHA256: &str = "b7afe3674f653fa84f712ed2440353c6e7cf7f93697fef76b05a26538b24844e";
 const DONOR_FILENAME: &str = "Qwen3-ASR-1.7B-Q4_K_M.gguf";
+const MODEL_STAGE_EXTENSION: &str = "prepare.partial";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -74,7 +75,17 @@ pub(super) fn provision(reference_plan: &Value, output: &Path, working: &Path) -
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     let _parents = crate::startup_download::repair_parents(output)?;
     let _owner = crate::startup_cache::lock_file(&output.with_added_extension("prepare.lock"))?;
+    let stage = output.with_added_extension(MODEL_STAGE_EXTENSION);
     if crate::startup_download::cached_file_matches(output, frozen.bytes, &frozen.sha256)? {
+        crate::startup_download::remove_owned_partial(&stage)?;
+        return Ok(true);
+    }
+    if crate::startup_download::recover_generated_stage(
+        &stage,
+        output,
+        frozen.bytes,
+        &frozen.sha256,
+    )? {
         return Ok(true);
     }
     crate::startup_cancel::checkpoint()?;
@@ -134,8 +145,12 @@ pub(super) fn provision(reference_plan: &Value, output: &Path, working: &Path) -
             |_, _| {},
             |_| Ok(()),
         )
+    } else if crate::startup_download::cached_file_matches(&donor_path, DONOR_BYTES, DONOR_SHA256)?
+    {
+        Ok(())
     } else {
-        crate::startup_download::verify(&donor_path, DONOR_BYTES, DONOR_SHA256)
+        // Leave the user's donor in place. The verified original is ready.
+        return Ok(false);
     };
     if let Err(error) = acquired {
         crate::startup_cancel::checkpoint()?;
@@ -440,13 +455,17 @@ fn prepare_pinned(
     )?;
     let mut donor = pinned(&request.donor_gguf_path, "donorGgufPath", donor_pin)?;
     let sites = selection(&reference.index, &donor.index, request.sites.as_deref())?;
-    let stage = path.with_extension(format!("{}.partial", crate::startup_process::unique()));
+    let stage = if installed.is_some() {
+        path.with_added_extension(MODEL_STAGE_EXTENSION)
+    } else {
+        path.with_extension(format!("{}.partial", crate::startup_process::unique()))
+    };
     let mut options = OpenOptions::new();
     options.create_new(true).read(true).write(true);
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt as _;
-        options.share_mode(0);
+        options.share_mode(0).custom_flags(0x0020_0000);
         if installed.is_some() {
             // DELETE permits renaming this same exclusive verified handle.
             options.access_mode(0xc001_0000);
@@ -570,6 +589,43 @@ mod tests {
             .as_str()
             .ok_or("Missing decoder digest.")?
             .into();
+        // A killed generator can leave an ordinary partial or a fully written
+        // decoder. Only the exact stage is eligible for cleanup/publication.
+        let stage = request
+            .output_path
+            .with_added_extension(MODEL_STAGE_EXTENSION);
+        let unrelated = root.join("unrelated.partial");
+        fs::write(&unrelated, b"unrelated").map_err(|e| e.to_string())?;
+        fs::write(&stage, b"killed").map_err(|e| e.to_string())?;
+        let recover = || {
+            crate::startup_download::recover_generated_stage(
+                &stage,
+                &request.output_path,
+                expected.bytes,
+                &expected.sha256,
+            )
+        };
+        assert!(!recover()?);
+        assert!(!stage.exists());
+        let mut damaged = fs::read(&candidate_path).map_err(|e| e.to_string())?;
+        damaged[0] ^= 1;
+        fs::write(&stage, damaged).map_err(|e| e.to_string())?;
+        assert!(!recover()?);
+        assert_eq!(
+            fs::read(&request.output_path).map_err(|e| e.to_string())?,
+            b"previous"
+        );
+        fs::create_dir(&stage).map_err(|e| e.to_string())?;
+        assert!(recover().is_err());
+        fs::remove_dir(&stage).map_err(|e| e.to_string())?;
+        fs::copy(&candidate_path, &stage).map_err(|e| e.to_string())?;
+        assert!(recover()?);
+        assert!(!stage.exists());
+        crate::startup_download::verify(&request.output_path, expected.bytes, &expected.sha256)?;
+        assert_eq!(
+            fs::read(&unrelated).map_err(|e| e.to_string())?,
+            b"unrelated"
+        );
         prepare_pinned(&request, &ref_pin, &donor_pin, Some(&expected))?;
         crate::startup_download::verify(&request.output_path, expected.bytes, &expected.sha256)?;
         request.output_path = candidate_path;
