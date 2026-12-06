@@ -1624,7 +1624,10 @@ fn frozen_capture_image(prompt: &CaptureMultimodalPromptInput) -> crate::Result<
         &prompt.image_sha256,
     )?;
     if case.category != prompt.category {
-        return Err(format!("Wrong frozen image category for '{}'.", prompt.prompt_id));
+        return Err(format!(
+            "Wrong frozen image category for '{}'.",
+            prompt.prompt_id
+        ));
     }
     Ok(case.png())
 }
@@ -3649,7 +3652,8 @@ mod tests {
         input["modelPath"] = json!("model");
         input["candidateAdapterPath"] = json!("adapter");
         input["selectedScale"] = json!(1);
-        let mut config: DrG2CaptureConfig = serde_json::from_value(input).map_err(|e| e.to_string())?;
+        let mut config: DrG2CaptureConfig =
+            serde_json::from_value(input).map_err(|e| e.to_string())?;
         assert_eq!(config.thinking_on_prompts.len(), 3);
         assert_eq!(config.thinking_off_prompts.len(), 3);
         assert_eq!(config.zero_scale_controls.len(), 1);
@@ -3659,12 +3663,16 @@ mod tests {
             assert!(prompt.image_path.is_none());
             assert_eq!(prompt.prompt_id, case.prompt_id);
             assert_eq!(prompt.max_completion_tokens, Some(128));
-            assert_eq!(capture_image_url(prompt)?, format!("data:image/png;base64,{}", STANDARD.encode(case.png())));
+            assert_eq!(
+                capture_image_url(prompt)?,
+                format!("data:image/png;base64,{}", STANDARD.encode(case.png()))
+            );
         }
         let prompt = &mut config.multimodal_prompts[0];
         prompt.prompt_text.push(' ');
         assert!(capture_image_url(prompt).is_err());
-        let discovery: CaptureMultimodalPromptInput = crate::zwz2::cases("discovery")?.remove(0).into();
+        let discovery: CaptureMultimodalPromptInput =
+            crate::zwz2::cases("discovery")?.remove(0).into();
         assert!(capture_image_url(&discovery).is_err());
         Ok(())
     }

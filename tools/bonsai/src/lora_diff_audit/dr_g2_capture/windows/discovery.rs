@@ -19,9 +19,9 @@ use super::super::{
 };
 use super::{
     CaptureScratchRoot, SERVER_JOB_MEMORY_LIMIT_BYTES, build_server_arguments, capture_deadlines,
-    capture_settings, observe_vision_capture_memory, original_owner_expired,
-    server_memory, stop_server, unexpected_server_exit_error, validate_regular_external_file,
-    verify_helper, verify_model, verify_projector, verify_server,
+    capture_settings, observe_vision_capture_memory, original_owner_expired, server_memory,
+    stop_server, unexpected_server_exit_error, validate_regular_external_file, verify_helper,
+    verify_model, verify_projector, verify_server,
 };
 use crate::lora_diff_audit::readiness::capture_admission::locked_server;
 

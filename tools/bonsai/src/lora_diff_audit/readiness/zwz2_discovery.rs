@@ -406,7 +406,10 @@ mod tests {
             ("/cases/1/promptId", receipt["cases"][0]["promptId"].clone()),
             ("/scratchRemoved", json!(false)),
             ("/ownerDeadlineExceeded", json!(true)),
-            ("/memoryBeforeIntake/observedAvailablePhysicalBytes", json!(1)),
+            (
+                "/memoryBeforeIntake/observedAvailablePhysicalBytes",
+                json!(1),
+            ),
             ("/memoryAdmission/observedAvailablePhysicalBytes", json!(1)),
             ("/memoryAdmission/requiredAvailablePhysicalBytes", json!(1)),
             ("/repeatableGap", json!(false)),

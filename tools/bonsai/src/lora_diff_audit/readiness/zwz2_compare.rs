@@ -320,7 +320,9 @@ mod tests {
         daisy.scoring["agentReview"]["imageEvidence"]["qualificationSha256s"] = pins;
         daisy.evidence.multimodal_prompts[0].baseline.score = 1.0;
         assert!(require_matched_reviews(&candidate, &daisy).is_err());
-        daisy.evidence.multimodal_prompts[0].baseline.response_sha256 = "8".repeat(64);
+        daisy.evidence.multimodal_prompts[0]
+            .baseline
+            .response_sha256 = "8".repeat(64);
         require_matched_reviews(&candidate, &daisy)
     }
 

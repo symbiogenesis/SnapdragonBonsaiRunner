@@ -53,11 +53,16 @@ impl VisionCapturePrompts {
             }],
             thinking_on_prompts: Vec::new(),
             thinking_off_prompts: Vec::new(),
-            multimodal_prompts: crate::zwz2::cases("heldout")?.into_iter().map(Into::into).collect(),
+            multimodal_prompts: crate::zwz2::cases("heldout")?
+                .into_iter()
+                .map(Into::into)
+                .collect(),
         };
         for (id, item) in rubric.items {
             if crate::identity::sha256(item.prompt_text.as_bytes()) != item.prompt_sha256 {
-                return Err(format!("Prepared text differs from its review pin for {id}."));
+                return Err(format!(
+                    "Prepared text differs from its review pin for {id}."
+                ));
             }
             let (group, cap) = if item.category == super::THINKING_OFF_CATEGORY {
                 (&mut prompts.thinking_off_prompts, 112)
