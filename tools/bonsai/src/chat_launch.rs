@@ -84,6 +84,8 @@ struct Request {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     no_tts_weight_edit: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    asr_weight_edit: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     no_asr_weight_edit: bool,
     #[serde(default, rename = "DaisyRoseLora")]
     daisyrose_lora: Option<PathBuf>,
@@ -854,6 +856,9 @@ fn prepare_for_host_with_capabilities(
     if request.tts_threads > 256 {
         return Err("TtsThreads must be between zero and 256.".into());
     }
+    if request.asr_weight_edit && request.no_asr_weight_edit {
+        return Err("AsrWeightEdit cannot be combined with NoAsrWeightEdit.".into());
+    }
     if [
         request.frontend_port,
         request.backend_port,
@@ -1174,7 +1179,7 @@ impl LaunchOperations for NativeLaunchOperations {
             &request.data_directory,
             model,
             &request.tts_quantization,
-            request.no_asr_weight_edit,
+            request.asr_weight_edit,
             working,
         )
     }

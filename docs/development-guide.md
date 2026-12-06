@@ -658,8 +658,9 @@ selected context and memory admission with a 4 GiB host reserve; speech failure
 preserves text chat and answers.
 [Streaming resources](streaming-resources.md) owns queue, segmentation and playback bounds.
 
-App-owned transcription defaults to the 169-projection mixed decoder and
-its rank-one recovery factors. First setup can download 3,504,861,120 bytes
+App-owned transcription defaults to the Q8_0 reference. Use `--asr-weight-edit`
+to select the 169-projection mixed decoder and its rank-one recovery factors.
+First setup for the mixed decoder can download 3,504,861,120 bytes
 of ASR source weights and writes a 1,463,747,552-byte GGUF. Successful setup
 releases its newly downloaded donor, leaving the Q8_0 reference available
 for rollback. A verified mixed

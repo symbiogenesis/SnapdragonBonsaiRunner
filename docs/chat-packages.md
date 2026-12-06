@@ -199,7 +199,8 @@ The Q8_0 TTS companion includes the frozen VoiceDesign-to-Base adapter.
 Set `NoTtsWeightEdit: true` in installed launch options to restore the
 original Q8_0 Base talker on the next app launch.
 
-ASR uses the mixed decoder and its embedded rank-one recovery factors.
+ASR defaults to the locked Q8_0 recognizer. Set `AsrWeightEdit: true`
+to select the mixed decoder and its embedded rank-one recovery factors.
 Set `NoAsrWeightEdit: true` to select the original Q8_0 recognizer at next launch.
 
 [Runtime selection](development-guide.md#runtime-selection) owns worker, cache and
