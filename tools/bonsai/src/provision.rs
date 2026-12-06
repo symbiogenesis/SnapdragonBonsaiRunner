@@ -77,6 +77,7 @@ struct Request {
     operation: Operation,
     data_directory: PathBuf,
     lock_path: Option<PathBuf>,
+    source_path: Option<PathBuf>,
     working_directory: Option<PathBuf>,
     #[serde(default)]
     verify_only: bool,
@@ -446,7 +447,9 @@ fn daisyrose_lora(request: &Request, working: &Path) -> crate::Result<Value> {
     use bonsai_cpu_policy::Bonsai25Variant;
 
     let pq2 = Bonsai25Variant::Pq2;
-    let selected = if let Some(lock_path) = request.lock_path.as_deref() {
+    let selected = if request.source_path.is_some() {
+        DaisyRoseLoraArtifact::local_install_destination(&request.data_directory)?
+    } else if let Some(lock_path) = request.lock_path.as_deref() {
         if !lock_path.is_absolute() {
             return Err("LockPath must be expanded and absolute.".into());
         }
@@ -474,7 +477,17 @@ fn daisyrose_lora(request: &Request, working: &Path) -> crate::Result<Value> {
     if !request.verify_only && !request.data_directory.is_dir() {
         return Err("The external DataDirectory must already exist.".into());
     }
-    if request.verify_only || !selected.has_remote_source() {
+    if let Some(source) = &request.source_path {
+        validate_external_path(source).map_err(|error| error.to_string())?;
+        crate::startup_download::install_local(
+            source,
+            &selected.path,
+            selected.bytes,
+            &selected.sha256,
+            working,
+            |file| validate_daisyrose_contents(file, &selected),
+        )?;
+    } else if request.verify_only || !selected.has_remote_source() {
         crate::startup_download::verify_checked(
             &selected.path,
             selected.bytes,
@@ -1561,11 +1574,18 @@ fn reference_speech(request: &Request, working: &Path) -> crate::Result<Value> {
 pub fn run(value: Value) -> crate::Result<Value> {
     let request: Request = serde_json::from_value(value).map_err(|error| error.to_string())?;
     validate_external_path(&request.data_directory).map_err(|error| error.to_string())?;
-    if request.lock_path.is_some()
-        && !matches!(
-            request.operation,
-            Operation::Model | Operation::DaisyroseLora | Operation::Engine | Operation::Inference
-        )
+    if request.source_path.is_some()
+        && (request.operation != Operation::DaisyroseLora
+            || request.lock_path.is_some()
+            || request.verify_only)
+        || request.lock_path.is_some()
+            && !matches!(
+                request.operation,
+                Operation::Model
+                    | Operation::DaisyroseLora
+                    | Operation::Engine
+                    | Operation::Inference
+            )
         || request.include_capabilities
             && (request.operation != Operation::Inference || request.lock_path.is_some())
         || request.include_help && request.operation != Operation::Engine
@@ -2529,6 +2549,7 @@ mod tests {
             operation: Operation::Inference,
             data_directory: explicit.clone(),
             lock_path: None,
+            source_path: None,
             working_directory: None,
             verify_only: true,
             include_capabilities: false,

@@ -121,6 +121,18 @@ pub struct DaisyRoseLoraArtifact {
 }
 
 impl DaisyRoseLoraArtifact {
+    /// Destination for installing the compiled adapter from local media.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid data directory or compiled lock.
+    pub fn local_install_destination(data: &Path) -> Result<Self, String> {
+        validate_data_dir(data)?;
+        let lock = DaisyRoseLoraLock::compiled()?;
+        let path = local_pinned_cache_path(data, &lock.sha256);
+        let scale = lock.verified_copy_scale_tenths(&lock.base_model_sha256, &lock.sha256);
+        Ok(local_artifact(lock, path, scale))
+    }
+
     /// Effective default inference scale in tenths (`0..=20`), gated by `default_enabled`.
     ///
     /// Returns `0` when the artifact is not promoted (`default_enabled == false`) or when
@@ -278,7 +290,15 @@ fn resolve_pinned_artifact(
         }
         installed
     };
-    Some(DaisyRoseLoraArtifact {
+    Some(local_artifact(lock, path, scale_tenths))
+}
+
+fn local_artifact(
+    lock: DaisyRoseLoraLock,
+    path: PathBuf,
+    scale_tenths: u8,
+) -> DaisyRoseLoraArtifact {
+    DaisyRoseLoraArtifact {
         path,
         bytes: lock.bytes,
         sha256: lock.sha256.clone(),
@@ -292,9 +312,9 @@ fn resolve_pinned_artifact(
         revision: lock.sha256,
         filename: LOCAL_PINNED_DAISYROSE_FILENAME.to_owned(),
         url: String::new(),
-        default_enabled: true,
+        default_enabled: scale_tenths > 0,
         default_scale_tenths: Some(scale_tenths),
-    })
+    }
 }
 
 fn reusable_local_cache(data: &Path, path: &Path) -> bool {

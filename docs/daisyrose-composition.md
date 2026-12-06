@@ -1094,6 +1094,20 @@ Use [the portable package contract](chat-packages.md) for package identity and
 lifecycle. Collect independent, matched-power X1/X2 complete-request throughput,
 memory and quality under the [owner device rules](../AGENTS.md#owner-device-execution-budgets).
 
+Install the locked adapter from local media or an existing data folder with
+the native maintenance tool.
+
+```powershell
+$request = @{ operation = 'daisyrose-lora'; dataDirectory = $newDataDirectory; sourcePath = $adapterFile }
+bonsai-tools provision --json ($request | ConvertTo-Json -Compress)
+```
+
+Use expanded absolute paths and an existing destination data directory.
+The installer verifies the supplied copy, then installs or repairs the
+SHA-keyed cache by checking the staged bytes before atomic publication.
+Launching PQ2 picks up that copy at scale 1.0. Use `--no-daisyrose-lora`
+for standalone PQ2.
+
 When an approved immutable HTTPS source is available, exercise its candidate
 lock explicitly with `bonsai-tools provision` and `operation: "daisyrose-lora"`.
 Supply `dataDirectory` and the expanded absolute candidate `lockPath`. Verify

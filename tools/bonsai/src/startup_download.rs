@@ -448,7 +448,6 @@ fn repair_parents(path: &Path) -> crate::Result<BTreeMap<PathBuf, File>> {
 }
 
 fn prepare_receive(
-    uri: &str,
     path: &Path,
     bytes: u64,
     sha256: &str,
@@ -458,7 +457,6 @@ fn prepare_receive(
 ) -> crate::Result<(BTreeMap<PathBuf, File>, File, PathBuf)> {
     repair_checkpoint()?;
     validate_artifact_pin(bytes, sha256)?;
-    validate_download_uri(uri)?;
     validate_external_path(path).map_err(|error| error.to_string())?;
     validate_external_path(working).map_err(|error| error.to_string())?;
     fs::create_dir_all(path.parent().ok_or("Artifact has no parent directory.")?).map_err(
@@ -737,10 +735,34 @@ fn receive_repair_observed_with(
     working: &Path,
     mut transfer: impl FnMut(&str, &Path, u64, u64, &Path) -> crate::Result<()>,
     observe: &mut (impl FnMut(RepairActivity) -> crate::Result<()> + ?Sized),
+    validate: impl FnMut(&mut File) -> crate::Result<()>,
+) -> crate::Result<()> {
+    validate_download_uri(uri)?;
+    repair_from(
+        path,
+        bytes,
+        sha256,
+        working,
+        |partial, offset| {
+            transfer(uri, partial, offset, bytes, working).map_err(|error| {
+            format!("Setup could not finish the download. Check the internet connection, free disk space and folder permissions, then select Retry setup. Partial downloads resume automatically. {error}")
+        })
+        },
+        observe,
+        validate,
+    )
+}
+
+fn repair_from(
+    path: &Path,
+    bytes: u64,
+    sha256: &str,
+    working: &Path,
+    mut transfer: impl FnMut(&Path, u64) -> crate::Result<()>,
+    observe: &mut (impl FnMut(RepairActivity) -> crate::Result<()> + ?Sized),
     mut validate: impl FnMut(&mut File) -> crate::Result<()>,
 ) -> crate::Result<()> {
     let (_parents, _guard, partial) = prepare_receive(
-        uri,
         path,
         bytes,
         sha256,
@@ -762,13 +784,7 @@ fn receive_repair_observed_with(
         bytes,
         sha256,
         PartialPolicy::Repair,
-        |offset| {
-            transfer(uri, &partial, offset, bytes, working).map_err(|error| {
-                format!(
-                    "Setup could not finish the download. Check the internet connection, free disk space and folder permissions, then select Retry setup. Partial downloads resume automatically. {error}"
-                )
-            })
-        },
+        |offset| transfer(&partial, offset),
         observe,
     )?;
     validate(&mut completed)?;
@@ -778,6 +794,54 @@ fn receive_repair_observed_with(
     // handle and all destination ancestors remain owned during publication.
     drop(original);
     publish_repair(&completed, &partial, path)
+}
+
+/// Installs a local, independently pinned artifact using the same verified
+/// publication and corrupt-cache repair as first-run downloads.
+pub(crate) fn install_local(
+    source: &Path,
+    path: &Path,
+    bytes: u64,
+    sha256: &str,
+    working: &Path,
+    mut validate: impl FnMut(&mut File) -> crate::Result<()>,
+) -> crate::Result<()> {
+    use std::io::{Read as _, Write as _};
+
+    with_repair_deadline(Duration::from_mins(2), |_| {
+        let mut input = open_locked_artifact(source)?;
+        verify_open_artifact(&mut input, bytes, sha256)?;
+        validate(&mut input)?;
+        repair_from(
+            path,
+            bytes,
+            sha256,
+            working,
+            |partial, offset| {
+                let mut stage = repair_file_with_creation(partial, offset == 0)?;
+                input
+                    .seek(SeekFrom::Start(offset))
+                    .map_err(|error| error.to_string())?;
+                stage
+                    .seek(SeekFrom::Start(offset))
+                    .map_err(|error| error.to_string())?;
+                let mut buffer = vec![0_u8; 1024 * 1024];
+                loop {
+                    repair_checkpoint()?;
+                    let count = input.read(&mut buffer).map_err(|error| error.to_string())?;
+                    if count == 0 {
+                        break;
+                    }
+                    stage
+                        .write_all(&buffer[..count])
+                        .map_err(|error| error.to_string())?;
+                }
+                stage.sync_all().map_err(|error| error.to_string())
+            },
+            &mut |_| Ok(()),
+            validate,
+        )
+    })
 }
 
 /// Shares one absolute allowance across cached verification, transfer and publication.
@@ -811,8 +875,8 @@ fn receive_with(
     working: &Path,
     mut transfer: impl FnMut(&str, &Path, u64, u64, &Path) -> crate::Result<()>,
 ) -> crate::Result<()> {
-    let (_parents, _guard, partial) =
-        prepare_receive(uri, path, bytes, sha256, working, None, false)?;
+    validate_download_uri(uri)?;
+    let (_parents, _guard, partial) = prepare_receive(path, bytes, sha256, working, None, false)?;
     if path.exists() {
         verify(path, bytes, sha256)?;
         return remove_redundant_download(&partial);
@@ -1199,6 +1263,24 @@ mod tests {
             b"wrong"
         );
         assert_eq!(REPAIR_DEADLINE.with(Cell::get), None);
+        Ok(())
+    }
+
+    #[test]
+    fn local_install_verifies_source_and_repairs_a_partial_cache() -> crate::Result<()> {
+        let (working, path, partial, hash) = recovery_fixture()?;
+        let cleanup = crate::fs_guard::TempDirGuard::new(working.clone());
+        let source = working.join("source");
+        fs::write(&source, b"right").map_err(|error| error.to_string())?;
+        fs::write(&path, b"wrong").map_err(|error| error.to_string())?;
+        fs::write(&partial, b"ri").map_err(|error| error.to_string())?;
+        install_local(&source, &path, 5, &hash, &working, |_| Ok(()))?;
+        verify(&path, 5, &hash)?;
+        assert!(!partial.exists());
+        fs::write(&source, b"other").map_err(|error| error.to_string())?;
+        assert!(install_local(&source, &path, 5, &hash, &working, |_| Ok(())).is_err());
+        verify(&path, 5, &hash)?;
+        drop(cleanup);
         Ok(())
     }
 
