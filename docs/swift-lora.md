@@ -82,17 +82,17 @@ The historical Swift paired contract
 ([swift-lora.qualification.json](../config/swift-lora.qualification.json) for
 `standard-scale-one`, and
 [swift-lora.app-qualification.json](../config/swift-lora.app-qualification.json)
-for `app-scale-1.3`) required decode throughput and independent human-reviewed
-quality each to match or improve on the unmodified model. Planning and offline
-scoring remain active solely for
+for `app-scale-1.3`) required decode throughput and independently reviewed
+quality each to match or improve on the unmodified model. Its plans, fixtures
+and score operations are retained solely for
 [historical scorer replay](validation.md#historical-scorer-replay):
 
 ```powershell
-& $env:BONSAI_TOOLS_PATH qualification --json (@{
+& $retainedEvaluator qualification --json (@{
     operation = 'plan'; qualificationProfile = 'app-scale-1.3'
     weightRepresentation = 'current-repacked-PTQ1_0'
 } | ConvertTo-Json -Depth 64 -Compress) | ConvertFrom-Json -AsHashtable
-& $env:BONSAI_TOOLS_PATH qualification --json (@{
+& $retainedEvaluator qualification --json (@{
     operation = 'file-score'; qualificationProfile = 'standard-scale-one'
     evidencePath = 'C:/external/evidence.json'; reviewPath = 'C:/external/review.json'
     evidenceSha256 = $independentlyRetainedEvidenceDigest
@@ -109,26 +109,27 @@ batch/microbatch, and four CPU threads, every prompt required:
 | Measure | Historical requirement |
 | --- | --- |
 | Decode throughput | Median ratio **≥ 1.0** vs. no LoRA. |
-| Human-reviewed quality | Every applicable `0–4` dimension **≥ 3/4** (including `creativeUsefulness` on creative prompts), median ≥ baseline, zero unwanted refusals. |
+| Independently reviewed quality | Every applicable `0–4` dimension **≥ 3/4** (including `creativeUsefulness` on creative prompts), median ≥ baseline, zero unwanted refusals. |
 | Memory | Median peak Job-commit premium **≤ 768 MiB** inside **11.5 GiB** Job cap and **4 GiB** available physical RAM floor. |
 
 ### Capture on the target device
 
-Hosted Swift/Orca capture (`run`, `capture`) is retired; `bonsai-tools qualification`
-rejects capture operations and admits only `plan` and `file-score`. Use the
-original producing revision to inspect legacy capture supervision, job-commit
+Hosted Swift/Orca capture is retired; `bonsai-tools qualification`
+rejects capture operations. Use the
+original producing revision to inspect capture supervision, job-commit
 receipts, `--lora-scaled` parsing, and timing counters, or
 [performance expectations](performance-expectations.md#measurement-and-comparison)
 for current active-model measurements.
 
 ### Independent review and correctness evidence
 
-`file-score` binds LF-normalized UTF-8 `evidence.json` and external human
-`review.json` (`schemaVersion: 1`, `source: "external-human-review"`) by exact
-SHA-256 including any BOM, rejecting duplicate fields and hash mismatches.
-Missing human reviews, native writer-basis records, or zero/nonzero logits proofs
-stay pending; known regressions reject, and `StandardProfileMayEnable` stays false
-for `app-scale-1.3`.
+The archived `file-score` invocation consumes the original evidence and review
+files without reinterpretation. Follow the producing revision and independently
+retained evaluator's exact schema and raw SHA-256 pins (including any BOM).
+The source-bound historical fixtures preserve duplicate-field rejection,
+known regressions and missing-review or missing-proof outcomes. Neither an
+archived verdict nor the historical contract qualifies an active Bonsai 2.5
+representation or adapter.
 
 ## Orca runtime residual projection (opt-in)
 

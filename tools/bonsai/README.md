@@ -1426,23 +1426,10 @@ Upstream partitioning and baseline policy are owned by Prism's
 [conformance policy tool](https://github.com/symbiogenesis/prism-inference/blob/main/tools/conformance-policy/README.md).
 They are not maintenance commands in this application repository.
 
-Qualification `invocations` requests take `modelPath` and validated `controls`.
-They return all 24 paired and four zero-scale argument vectors with the same
-`ControlsSha256` used for scoring. Qualification `plan` optionally accepts
-`weightRepresentation` to include the shared capture memory policy. The sampler
-and reasoning settings of ordinary CPU checks remain distinct from qualification.
-
-Qualification `capture` retains the CI/device and admission requirements, derives
-the fixed batch in Rust and uses the existing completion supervisor once. It saves
-initial evidence, reconciles only completed sample receipts after ordinary batch
-failures, and retains pending human/logits/basis checks. Abrupt termination leaves
-the durable per-sample records and initial summary for inspection.
-
 Completion supervision retains verified artifact handles and owns the complete
 child Job lifetime. It checks parent PID/creation time/liveness, physical/process
-memory, deadlines and caller-specific output limits. LoRA batches share
-verification across samples. Restricted tokens, filesystem/egress isolation and
-daily-service security remain unqualified.
+memory, deadlines and caller-specific output limits. Restricted tokens,
+filesystem/egress isolation and daily-service security remain unqualified.
 
 `runtime-verify` verifies the whole pinned archive, the complete installation and
 ARM64 EXE/DLL headers through `bonsai-artifacts`, then runs bounded version and
@@ -1471,16 +1458,15 @@ inspection; the completed `supervision.json` is published after the capture
 records. Native qualification joins these records without rereading stdout. Failed
 and incomplete samples never contribute completed response records to scoring.
 
-Qualification scoring reads bounded original evidence/reviews directly.
-[Committed fixtures](../../tests/fixtures/lora-qualification-v1.json) bind control
-serialization, Unicode response hashes and accepted/pending/rejected reports.
-Missing human reviews, native logits or basis evidence remain pending; known
-regressions still reject. Scoring never launches inference.
-
 Original Swift/Orca paired LoRA and PTQ1 prefix-screen capture is retired.
-Current `qualification` rejects `run`, `capture`, `screen-run` and `screen-capture`
-before preparation. Its `plan` and `screen-plan` operations inspect the frozen
-contracts, and `file-score` and `screen-file-score` admit retained evidence.
+The retained `qualification` command rejects the capture operations before
+preparation. Its `plan` and `screen-plan` operations inspect the frozen original
+contracts, and `file-score` and `screen-file-score` support offline replay only.
+Use the producing revision and independently retained evaluator for replay;
+these contracts and their
+[frozen fixtures](../../tests/fixtures/lora-qualification-v1.json) preserve
+original evidence, control serialization, Unicode response identity and
+accepted/pending/rejected outcomes without qualifying the active model.
 Those file operations report exact original byte lengths and SHA-256 digests in
 `EvidenceFile` and `ReviewFile`. `ReviewFile` is null when `reviewPath` is null.
 Supply an independently retained lowercase `evidenceSha256` and, for a paired

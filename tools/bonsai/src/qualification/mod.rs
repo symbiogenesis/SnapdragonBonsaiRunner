@@ -1,4 +1,7 @@
-//! Fixed paired qualification, canonical control identities, and offline scoring.
+//! Original Swift/Orca paired qualification and prefix-screen replay.
+//!
+//! The frozen score schemas and fixtures belong to the original evaluator and
+//! retained packets. They do not admit active Bonsai 2.5 qualification.
 #![expect(
     clippy::float_cmp,
     reason = "Fixed JSON controls and integer-valued identities require exact equality."
