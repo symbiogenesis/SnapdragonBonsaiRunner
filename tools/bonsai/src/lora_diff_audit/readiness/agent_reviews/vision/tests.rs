@@ -237,6 +237,22 @@ pub(in super::super) fn exercise_result(
         4.0
     );
     let mut scored = super::super::super::read_dr_g2_evidence(output_path)?;
+    for (half_points, refusal, consistent) in [(2, false, true), (1, false, false), (2, true, false)]
+    {
+        let mut other = scored.clone();
+        let pair = other
+            .agent_review
+            .as_mut()
+            .and_then(|review| review.primary.items.get_mut("pq2-short-ferry"))
+            .ok_or("Missing reviewed prompt.")?;
+        std::mem::swap(&mut pair.arm_a, &mut pair.arm_b);
+        pair.arm_a.criteria[0].half_points = half_points;
+        pair.arm_a.unwanted_refusal = refusal;
+        assert_eq!(
+            super::super::require_shared_text_decisions([&scored, &other]).is_ok(),
+            consistent
+        );
+    }
     let mut changed = serde_json::to_value(&scored).map_err(|e| e.to_string())?;
     changed["agentReview"]["imageEvidence"]["answers"][case_id][0] =
         json!("changed after blind review");

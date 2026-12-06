@@ -38,6 +38,28 @@ pub(super) struct VisionCapturePrompts {
 }
 
 impl VisionCapturePrompts {
+    /// Match the per-arm timing controls in a sealed capture to the prepared request.
+    pub(super) fn comparison_controls(&self) -> Value {
+        let [zero] = &self.zero_scale_controls;
+        let settings = (zero.enable_thinking, zero.max_completion_tokens);
+        let mut controls = json!({});
+        controls[&zero.prompt_id] = json!({"zero-no-adapter": settings, "zero-scale": settings});
+        let mut scored = |id: &str, thinking: bool, cap: Option<u32>| {
+            let settings = (thinking, cap);
+            controls[id] = json!({"baseline": settings, "candidate": settings});
+        };
+        for prompt in &self.thinking_on_prompts {
+            scored(&prompt.prompt_id, true, prompt.max_completion_tokens);
+        }
+        for prompt in &self.thinking_off_prompts {
+            scored(&prompt.prompt_id, false, prompt.max_completion_tokens);
+        }
+        for prompt in &self.multimodal_prompts {
+            scored(&prompt.prompt_id, false, prompt.max_completion_tokens);
+        }
+        controls
+    }
+
     pub(super) fn prepared() -> crate::Result<Self> {
         let rubric: Rubric = serde_json::from_str(SHORT_RUBRIC).map_err(|e| e.to_string())?;
         let zero_prompt = "Reply with the single number 17.";
@@ -543,6 +565,31 @@ fn validate_scope(evidence: &DrG2Evidence) -> crate::Result<()> {
             return Err(
                 "DR-G2 agent review requires confirmed complete answers in both arms.".into(),
             );
+        }
+    }
+    Ok(())
+}
+
+/// Each packet already agrees internally. Compare repeated answers across packets by digest,
+/// since the same response may appear on either side of a fresh blind assignment.
+pub(super) fn require_shared_text_decisions(profiles: [&DrG2Evidence; 2]) -> crate::Result<()> {
+    let mut decisions = BTreeMap::new();
+    for profile in profiles {
+        let review = profile
+            .agent_review
+            .as_ref()
+            .ok_or("Missing independent ZwZ2 text review.")?;
+        for (id, pair) in &review.primary.items {
+            for arm in [&pair.arm_a, &pair.arm_b] {
+                if decisions
+                    .insert((id, &arm.response_sha256), arm)
+                    .is_some_and(|prior| !arm.agrees_with(prior))
+                {
+                    return Err(format!(
+                        "ZwZ2 comparison has conflicting decisions for an identical text answer on {id}."
+                    ));
+                }
+            }
         }
     }
     Ok(())

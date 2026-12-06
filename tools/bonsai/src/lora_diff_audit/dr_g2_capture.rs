@@ -73,14 +73,14 @@ pub(super) struct CapturePromptInput {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct CaptureMultimodalPromptInput {
-    prompt_id: String,
+    pub(super) prompt_id: String,
     category: String,
     prompt_text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     image_path: Option<PathBuf>,
     image_sha256: String,
     #[serde(default)]
-    max_completion_tokens: Option<u32>,
+    pub(super) max_completion_tokens: Option<u32>,
 }
 
 impl From<crate::zwz2::Case> for CaptureMultimodalPromptInput {
