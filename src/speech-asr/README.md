@@ -13,7 +13,9 @@ as needed and constructs the mixed GGUF. The two sources and the generated
 file occupy 4,968,608,672 bytes during setup. After publication, setup removes
 its freshly downloaded donor and retains the 3,648,778,176-byte reference
 and mixed-model pair. Preinstalled donors remain in place. Later launches verify the
-generated file directly. If the donor transfer or disk allowance prevents
+generated file directly. Interrupted setup can publish a fully verified stage
+or reclaim an incomplete stage before checking free space. If a preinstalled
+donor fails its digest, or the donor transfer or disk allowance prevents
 derivation, setup can use the verified Q8_0 reference. The Diagnostics view
 records the selected recognizer. Use `--no-asr-weight-edit` with the chat launcher to
 select the original Q8_0 model and omit recovery. The companion holds the
