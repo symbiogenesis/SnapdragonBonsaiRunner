@@ -508,11 +508,12 @@ thresholds, required modalities and owner authorization boundaries.
   suppression on older suffix runtimes and text-only profiles, composer loading,
   draft staging during model preparation and encrypted attachment persistence.
   Collect the adapter-free ZwZ2 baseline during X1/X2 projector qualification
-  when the native memory admission fits. The closed X2 attempt verified its
-  inputs and stopped before launch with 15.16 GiB available of 16.47 GiB
-  required. Both devices still need six responses on three frozen discovery
-  cases. Retain repeated named misses and reserve the held-out cases for the
-  adapter comparison. [X2 receipt](docs/evidence/zwz2-pq2-x2-discovery.json) ·
+  when the 4,352-token discovery profile fits (16.41 GiB before intake,
+  16.16 GiB before launch). The closed 8,192-token X2 attempt recorded
+  15.16 GiB available and zero answers. Both devices still need six
+  responses on three frozen discovery cases. Retain repeated named misses
+  and reserve the held-out cases for the adapter comparison.
+  [X2 receipt](docs/evidence/zwz2-pq2-x2-discovery.json) ·
   [ZwZ2 baseline procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
 - [ ] Qualify full selected context/output, long histories, speech, offline
   restart, memory pressure and recovery. Independently exercise requested
@@ -1517,9 +1518,9 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   before runtime work.
   All 13 known weight-bearing public Qwen revisions share the tokenizer
   that failed the ZwZ2 combining-mark case. Reopen this donor only after a
-  measured PQ2 image gap and publisher evidence for the raw weight terms and
-  a compatible exact training base. For an admitted pairing, qualify the
-  writer basis and low-rank signal. Replay both schema-3 DR-G2 applications
+  measured PQ2 image gap and publisher evidence for the raw weight terms,
+  exact training base and tokenizer/template used in training. For an admitted
+  pairing, qualify the writer basis and low-rank signal. Replay both schema-3 DR-G2 applications
   against matched PQ2 and DaisyRose held-out captures with fresh blinded
   graders bound to their U5 qualifications. Require visual improvement,
   text nonregression and bit-exact zero-scale behavior before testing composition.

@@ -5,6 +5,8 @@ work and links to the acceptance contracts.
 
 ## 2026-12-06
 
+- Reduced ZwZ2 discovery to Prism's 4,352-token context, bound vision capture to the loaded PQ2, projector and adapter identities, and verified that donor replay uses the frozen per-arm settings and consistent grades for identical answers. [Donor screen](daisyrose-composition.md#zwz2-vision-donor-screen)
+
 - Prepared the exact ZwZ2 held-out capture inputs, added physical-memory admission before model intake and at launch, and required fresh matched grading sessions for donor comparison. The mirror confirms the same raw shards and supplies no exact training revision. [Donor screen](daisyrose-composition.md#zwz2-vision-donor-screen)
 
 - Measured a tokenizer parity failure for the public ZwZ2/Qwen pair (37 vs. 34 IDs on combining marks), qualified both image graders at 12/12 U5 decisions, and bound new donor comparisons to a replayed discovery miss on the same device family. [Tokenizer receipt](evidence/zwz2-tokenizer-reference.json) · [Grader receipts and donor decision](daisyrose-composition.md#zwz2-vision-donor-screen)

@@ -331,8 +331,10 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   The result identifies the reviewers, configurations, policy and number of
   matching judgments. For the schema-2 donor comparison, use those same two
   qualifications for both packets. Give each grader a fresh session for each
-  packet, for four held-out sessions in total. A conflicting score for the
-  same answer to the same image prompt leaves the comparison unresolved.
+  packet, for four held-out sessions in total. Replay checks Thinking mode and
+  token caps against the prepared prompts in both arms. For identical answers
+  to the same prompt, text criterion and refusal decisions must agree across
+  packets, as must image scores and grounding decisions.
 
   Image-answer fields contribute three points in proportion to exact matches.
   An invalid answer schema earns zero field points. Agreed grounded, partial

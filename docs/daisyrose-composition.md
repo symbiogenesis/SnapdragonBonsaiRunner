@@ -447,6 +447,13 @@ inference, quality and low-rank transfer remain unmeasured.
    the fixed workload does not fit. After verifying the inputs, the helper takes
    a fresh `memoryAdmission` snapshot immediately before server launch. Both
    observations include the required footprint and its component reserves.
+   Current discovery receipts use schema 2. The single-image requests fit
+   Prism's minimum 4,352-token context. This requires 17,616,429,056 bytes
+   before intake and 17,347,993,600 bytes at launch. The difference is the
+   256 MiB startup reserve. Both checks include the projector and 4 GiB for
+   the host. Schema-1 discovery receipts replay with the original 8,192-token
+   context. Before sending an image, the helper checks the PQ2 and projector
+   digests reported by the server and verifies the expected adapter state.
 
    The [frozen image cases](fixtures/zwz2/README.md) contain three discovery
    cases and three disjoint held-out cases. The single CPU server runs two fresh requests per discovery PNG with the
