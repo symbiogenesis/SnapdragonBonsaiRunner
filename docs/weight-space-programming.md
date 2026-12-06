@@ -540,6 +540,21 @@ answer identities and independent review. At normal effort, hold prompt,
 sampler and effort settings fixed across the original, omission-only and frozen
 compensated graphs; use these arms for absolute quality, latency and RAM gates.
 
+The native `w8Assessment` declaration includes `sealedPacketSha256` and the
+task-to-group inventory for all three splits, not merely the held-out tasks.
+Admission requires four distinct content groups per category in each split and
+rejects groups shared across a split or primary category. The `w8-screen`
+observation denominator is the held-out subset only. Supply an affirmative
+`infrastructureValid` observation and the independent review's
+`mandatoryChecksPassed` and `objectiveChecksPassed` observations for the
+complete original and compensated answers. Normal and equal-resource candidate
+ratings must meet the 3/4 floor, paired-loss cap and objective nonregression.
+Category comparisons weight content groups equally; extra variants cannot
+outvote other groups. Each normal-effort category must also meet the 1.05
+latency ratio cap in every ordering in addition to the overall W8 resource
+targets. These are offline receipt checks: digest syntax and internally
+consistent declarations do not authenticate reviewers, captures or measurements.
+
 For relative ability, declare a separate paired equal-resource comparison with
 the same frozen tasks/rubric and shared task-level time and memory ceilings.
 Freeze both arms' effort policies, including prompting, Thinking, output limits,

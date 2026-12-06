@@ -711,6 +711,9 @@ fn validate_plan_core(
     validate_pair_orderings(ordering_mode, pair_orderings)?;
 
     if !graph_identities.is_empty() {
+        if graph_identities.len() != arms.len() {
+            return Err("graphIdentities must contain exactly one entry per control arm.".into());
+        }
         let mut distinct_ids = BTreeSet::new();
         for arm in arms {
             let id = graph_identities
@@ -3025,6 +3028,10 @@ mod tests {
         overlap["splits"]["heldout"] = json!([hex_fill('1')]);
         assert!(run(overlap).is_err());
 
+        let mut extra_graph = base_plan_request();
+        extra_graph["graphIdentities"]["unplanned"] = json!("graph-orig-dense");
+        assert!(run(extra_graph).is_err());
+
         // Deadline > 900 must fail; > 300 without reason must fail; > 300 with reason succeeds.
         let mut too_long = base_plan_request();
         too_long["aggregateDeadlineSeconds"] = json!(901);
@@ -3142,6 +3149,9 @@ mod tests {
             "pairs":[pair("p1","AB","facts","g1",1000.0,800.0,1000,800,4,4)]});
         assert_eq!(run(seed.clone())?["decision"], "ineligible");
         let complete = with_frozen_w1_assessment(seed)?;
+        let mut unpinned = complete["frozenPlan"].clone();
+        unpinned["pins"]["runtimeSha256"] = Value::Null;
+        assert!(run(unpinned).is_err());
         let mut missing = complete.clone();
         missing["pairs"]
             .as_array_mut()

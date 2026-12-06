@@ -50,8 +50,9 @@ impl Assessment {
             ]
             || plan.graph_identities.len() != 3
             || plan.pins.checker_sha256.is_none()
+            || plan.pins.runtime_sha256.is_none()
         {
-            return Err("W1 requires canonical original/edited dense/sparse arms, three graph identities and checkerSha256.".into());
+            return Err("W1 requires canonical original/edited dense/sparse arms, three graph identities, runtimeSha256 and checkerSha256.".into());
         }
         if !plan.numerical_tolerances.is_some_and(|t| {
             t.max_correction_abs_error.is_some() && t.max_logit_abs_error.is_some()
