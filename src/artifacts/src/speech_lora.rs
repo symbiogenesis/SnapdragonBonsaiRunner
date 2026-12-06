@@ -480,7 +480,7 @@ pub fn from_json_str(json: &str, target: SpeechTarget) -> io::Result<SpeechLoraA
         return Err(invalid_input("Speech LoRA JSON exceeds 64 MiB limit."));
     }
     let root: Value =
-        serde_json::from_str(json).map_err(|error| invalid_data(&error.to_string()))?;
+        crate::strict_json::decode(json.as_bytes()).map_err(|_| invalid_data("Ambiguous or invalid speech LoRA JSON."))?;
     parse_artifact_value(&root, target)
 }
 
@@ -530,4 +530,26 @@ pub fn load_from_file(
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| invalid_data("LoRA artifact must be valid UTF-8 JSON."))?;
     from_json_str(text, target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speech_lora_rejects_duplicate_json_fields_at_every_depth() -> io::Result<()> {
+        let patch = r#"{"inDim":1,"outDim":1,"rank":1,"alphaOverRank":1.0,"scale":1.0,"loraA":{"format":"dense","values":[1.0]},"loraB":[1.0]}"#;
+        let envelope = |patches: &str| {
+            format!(
+                r#"{{"schemaVersion":1,"kind":"bonsai-speech-lora-v1","target":"asr","name":"edit","patches":{{{patches}}}}}"#
+            )
+        };
+        let site = "dec.token_embd.weight";
+        let valid = envelope(&format!(r#""{site}":{patch}"#));
+        from_json_str(&valid, SpeechTarget::Asr)?;
+        assert!(from_json_str(&valid.replace(r#""name":"edit""#, r#""name":"edit","name":"other""#), SpeechTarget::Asr).is_err());
+        assert!(from_json_str(&envelope(&format!(r#""{site}":{patch},"{site}":{patch}"#)), SpeechTarget::Asr).is_err());
+        assert!(from_json_str(&valid.replace(r#""values":[1.0]"#, r#""values":[0.0],"values":[1.0]"#), SpeechTarget::Asr).is_err());
+        Ok(())
+    }
 }
