@@ -133,18 +133,23 @@ fn power() -> Value {
     json!({"acOnline":null,"batterySaver":null,"batteryPercent":null})
 }
 
-fn arm(path: &Path, bytes: u64, pin: &str, cases: &[Case]) -> Result<(Vec<Vec<u32>>, Value)> {
+fn arm(
+    path: &Path,
+    bytes: u64,
+    pin: &str,
+    cases: &[Case],
+    receipt: &mut Value,
+) -> Result<Vec<Vec<u32>>> {
     let start = power();
-    let tokenizer = Tokenizer::from_bytes(pinned_bytes(path, bytes, pin)?)?;
-    let ids: Vec<_> = cases
-        .iter()
-        .map(|case| encode(&tokenizer, case))
-        .collect::<Result<_>>()?;
-    drop(tokenizer);
-    Ok((
-        ids,
-        json!({"tokenizerSha256":pin,"powerBefore":start,"powerAfter":power()}),
-    ))
+    let result = (|| {
+        let tokenizer = Tokenizer::from_bytes(pinned_bytes(path, bytes, pin)?)?;
+        cases
+            .iter()
+            .map(|case| encode(&tokenizer, case))
+            .collect::<Result<_>>()
+    })();
+    *receipt = json!({"expectedTokenizerSha256":pin,"powerBefore":start,"powerAfter":power(),"completed":result.is_ok()});
+    result
 }
 
 fn ids_digest(ids: &[u32]) -> Result<String> {
@@ -152,8 +157,7 @@ fn ids_digest(ids: &[u32]) -> Result<String> {
     digest(&bytes)
 }
 
-fn main() -> Result<()> {
-    let before = power();
+fn compare(result: &mut Value) -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let [template, donor, comparison] = args.as_slice() else {
         return Err(
@@ -164,9 +168,20 @@ fn main() -> Result<()> {
     let source = pinned_bytes(Path::new(template), 64 * 1024, TEMPLATE_SHA)?;
     let template = ChatTemplate::new(std::str::from_utf8(&source)?, "<|endoftext|>", "<|im_end|>")?;
     let cases = cases(&template)?;
-    let (donor_ids, donor_arm) = arm(Path::new(donor), 19_989_325, DONOR_SHA, &cases)?;
-    let (comparison_ids, comparison_arm) =
-        arm(Path::new(comparison), 12_809_320, COMPARISON_SHA, &cases)?;
+    let donor_ids = arm(
+        Path::new(donor),
+        19_989_325,
+        DONOR_SHA,
+        &cases,
+        &mut result["donor"],
+    )?;
+    let comparison_ids = arm(
+        Path::new(comparison),
+        12_809_320,
+        COMPARISON_SHA,
+        &cases,
+        &mut result["comparison"],
+    )?;
     let mut rows = Vec::new();
     for ((case, left), right) in cases.iter().zip(&donor_ids).zip(&comparison_ids) {
         let mismatch = (0..left.len().max(right.len())).find(|&i| left.get(i) != right.get(i));
@@ -178,13 +193,21 @@ fn main() -> Result<()> {
             "firstDifference":mismatch.map(|i|json!({"index":i,"donor":left.get(i),"comparison":right.get(i)}))
         }));
     }
-    let result = json!({
-        "schemaVersion":1,"operation":"zwz2-tokenizer-reference","allCaseIdsMatch":donor_ids == comparison_ids,
-        "templateSha256":TEMPLATE_SHA,"powerBefore":before,"powerAfter":power(),
-        "donor":donor_arm,"comparison":comparison_arm,"cases":rows
-    });
+    result["cases"] = json!(rows);
+    result["allCaseIdsMatch"] = json!(donor_ids == comparison_ids);
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let mut result = json!({"schemaVersion":1,"operation":"zwz2-tokenizer-reference",
+        "templateSha256":TEMPLATE_SHA,"powerBefore":power(),"allCaseIdsMatch":null});
+    let outcome = compare(&mut result);
+    result["powerAfter"] = power();
+    if let Err(error) = &outcome {
+        result["error"] = json!(error.to_string());
+    }
     let mut out = io::stdout().lock();
     serde_json::to_writer_pretty(&mut out, &result)?;
     writeln!(out)?;
-    Ok(())
+    outcome
 }
