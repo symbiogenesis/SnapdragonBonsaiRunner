@@ -740,9 +740,11 @@ boundaries under [AGENTS.md](../AGENTS.md); qualification never grants them.
    Bind each criterion score or defect to a passage, observable feature or
    timestamp and include an explicit abstention for insufficient evidence.
    Freeze assessments and their digests before unblinding. Require agreement
-   on the applicable threshold verdict and material defects; use the more
-   conservative score per dimension for aggregation and record disagreement
-   as unresolved, never a pass or a dropped denominator. Order reversal reduces
+   on the applicable threshold verdict and material defects. Evaluate absolute
+   and paired thresholds independently for each assessment and report the
+   least favorable margin; both must pass. Record gate-changing disagreement
+   as unresolved, never a pass or a dropped denominator. Do not reroll judges
+   to obtain a favorable decision. Order reversal reduces
    but cannot eliminate judge bias (see [MT-Bench judge evaluation](https://arxiv.org/abs/2306.05685)
    and [position bias study](https://arxiv.org/abs/2406.07791)).
 3. Qualify each replacement on predeclared independent known passes, failures
