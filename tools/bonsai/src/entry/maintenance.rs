@@ -33,7 +33,8 @@ fn startup_command(command: &str, request: &Value) -> bool {
             | "artifact"
             | "doctor"
             | "release-package"
-    ) || (command == "speech-build"
+    ) || (command == "zwz2-screen" && request["operation"] == "discover")
+        || (command == "speech-build"
         && matches!(request["operation"].as_str(), Some("models" | "build")))
         || (command == "speech-evaluation" && request["operation"] == "evaluate")
         || (command == "steering-extract" && request["operation"] == "capture")
@@ -90,6 +91,7 @@ fn dispatch(command: &str, request: Value) -> bonsai_tools::Result<Value> {
         "adapter-edit" => bonsai_tools::adapter_edit::run(request),
         "adapter-stack" => bonsai_tools::adapter_stack::run(request),
         "lora-diff-audit" => bonsai_tools::lora_diff_audit::run(request),
+        "zwz2-screen" => bonsai_tools::lora_diff_audit::zwz2_screen(request),
         "steering-extract" => bonsai_tools::steering_extract::run(request),
         "weight-edit-eval" => bonsai_tools::weight_edit_eval::run(request),
         "runtime-promotion" => bonsai_tools::runtime_promotion::run(request),

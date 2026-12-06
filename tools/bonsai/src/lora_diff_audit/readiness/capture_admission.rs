@@ -1,7 +1,7 @@
 //! Exact-runtime capture binding for the prepared DR-G2 enablement candidate.
 //! Authentication of the independently supplied pins remains an external gate.
 
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -110,6 +110,16 @@ struct CaptureReceipt {
     cred_dir_exists_after: bool,
     #[serde(default)]
     supplement: Option<Value>,
+    #[serde(default)]
+    completed_multimodal: usize,
+    projector_identity: Option<Value>,
+    candidate_factor_profile: Option<Value>,
+    host_identity: Option<Value>,
+    #[serde(default)]
+    prompt_timings: Vec<Value>,
+    reasoning_effort: Option<String>,
+    reasoning_budget: Option<u32>,
+    request_training_prompt_inventory_sha256: Option<String>,
 }
 
 fn locked_server() -> crate::Result<(String, u64, String)> {
@@ -160,7 +170,8 @@ impl PromotionCapture {
     pub(super) fn verify(
         &self,
         profile: BaseModelProfile,
-        lock: &bonsai_cpu_policy::DaisyRoseLoraLock,
+        adapter_sha256: &str,
+        adapter_bytes: u64,
         evidence: &DrG2Evidence,
         review: &DrG2AppliedReviewReceipt,
     ) -> crate::Result<Value> {
@@ -199,13 +210,13 @@ impl PromotionCapture {
         capture.owner_clock.verify(capture.time_budget_seconds)?;
         if capture.base_model != profile
             || profile != BaseModelProfile::Bonsai25Pq2
-            || capture.base_model_sha256 != lock.base_model_sha256
-            || capture.model_identity.sha256 != lock.base_model_sha256
+            || capture.base_model_sha256 != profile.base_model_sha256()?
+            || capture.model_identity.sha256 != capture.base_model_sha256
             || capture.model_identity.bytes
                 != bonsai_cpu_policy::Bonsai25Variant::Pq2.weight_bytes()
             || !capture.model_identity.matched_expected_sha256
-            || capture.candidate_adapter_sha256 != lock.sha256
-            || capture.candidate_adapter_bytes != lock.bytes
+            || capture.candidate_adapter_sha256 != adapter_sha256
+            || capture.candidate_adapter_bytes != adapter_bytes
             || capture.contract_sha256 != evidence.contract_sha256
             || capture.evidence_sha256 != review.evidence_sha256
             || capture.responses_sha256 != self.responses_sha256
@@ -220,6 +231,7 @@ impl PromotionCapture {
         if capture.completed_zero_controls != evidence.zero_scale_controls.len()
             || capture.completed_thinking_on != evidence.thinking_on_prompts.len()
             || capture.completed_thinking_off != evidence.thinking_off_prompts.len()
+            || capture.completed_multimodal != evidence.multimodal_prompts.len()
             || !capture.server_launch_settings["absent"].is_object()
             || capture.server_launch_settings["absent"]
                 .as_object()
@@ -246,11 +258,17 @@ impl PromotionCapture {
                     .iter()
                     .map(|pair| pair.prompt_id.as_str()),
             )
+            .chain(evidence.multimodal_prompts.iter().map(|pair| pair.prompt_id.as_str()))
         {
             for arm in ["baseline", "candidate"] {
                 expected.insert((id.to_owned(), arm.to_owned()));
             }
         }
+        let vision_settings = if evidence.vision_primary {
+            Some(capture.vision_settings(evidence, &expected, &self.receipt_path)?)
+        } else {
+            None
+        };
         let mut power_samples = Vec::new();
         for arm in capture.arm_power_observations {
             if !arm.completed || !expected.remove(&(arm.prompt_id, arm.arm)) {
@@ -264,7 +282,7 @@ impl PromotionCapture {
         }
         // Only endpoint context is retained here: DR-C1/DR-C2 own any performance claim.
         let power = bonsai_cpu_policy::power::compare_samples(&power_samples);
-        Ok(json!({
+        let mut result = json!({
             "receiptSha256": digest,
             "serverSha256": server_sha,
             "prismCommit": commit,
@@ -275,6 +293,78 @@ impl PromotionCapture {
                 &capture.owner_power_before, &capture.owner_power_after),
             "armPowerEndpoints": power,
             "scope": "structural current-capture binding; independent authentication and DR-C1/DR-C2 are still required",
+        });
+        if let Some(settings) = vision_settings {
+            result["visionComparisonSettings"] = settings;
+            result["candidateFactorProfile"] = capture.candidate_factor_profile.ok_or("Missing verified vision adapter factor inventory.")?;
+        }
+        Ok(result)
+    }
+}
+
+impl CaptureReceipt {
+    // Record only configured inputs for matching. Answers and runtimes are measured outputs.
+    fn vision_settings(
+        &self,
+        evidence: &DrG2Evidence,
+        expected: &BTreeSet<(String, String)>,
+        receipt_path: &std::path::Path,
+    ) -> crate::Result<Value> {
+        let projector = bonsai_cpu_policy::bonsai25_mmproj_artifact(
+            receipt_path.parent().ok_or("Missing capture receipt directory.")?,
+        )?;
+        let identity = self.projector_identity.as_ref().ok_or("Missing captured projector.")?;
+        let host = self.host_identity.as_ref().ok_or("Missing observed vision capture host.")?;
+        let settings = &self.server_launch_settings["absent"];
+        if identity["sha256"] != projector.sha256 || identity["bytes"] != projector.bytes
+            || identity["matchedExpectedSha256"] != true
+            || identity["imageMaxTokens"] != bonsai_cpu_policy::DEFAULT_IMAGE_MAX_TOKENS
+            || host["status"] != "observed"
+            || host["processor_name"].as_str().and_then(
+                bonsai_cpu_policy::hardware::SnapdragonFamily::from_processor_name
+            ).is_none()
+            || settings["imageMaxTokens"] != bonsai_cpu_policy::DEFAULT_IMAGE_MAX_TOKENS.to_string()
+            || settings["seed"] != "42"
+            || settings["admissionPolicy"] != "calibrated-cow"
+            || ["rowWorkers", "kvCache", "contextTokens", "memoryLimitBytes"]
+                .iter().any(|key| settings[*key].as_str().is_none_or(str::is_empty))
+        {
+            return Err("ZwZ2 capture needs the locked projector, a supported observed host and paired vision settings.".into());
+        }
+        let inventory: BTreeSet<_> = evidence.training_prompt_sha256s.iter().map(String::as_str).collect();
+        let digest = crate::identity::sha256(inventory.into_iter().collect::<Vec<_>>().join("\n").as_bytes());
+        if self.request_training_prompt_inventory_sha256.as_ref() != Some(&digest) {
+            return Err("ZwZ2 capture requires its frozen training exclusion inventory pin.".into());
+        }
+        let mut controls: BTreeMap<&str, BTreeMap<&str, (bool, u64)>> = BTreeMap::new();
+        let mut missing = expected.clone();
+        for row in &self.prompt_timings {
+            let id = row["promptId"].as_str().ok_or("Missing timing prompt ID.")?;
+            let arm = row["arm"].as_str().ok_or("Missing timing arm.")?;
+            let thinking = row["enableThinking"].as_bool().ok_or("Missing arm thinking mode.")?;
+            let cap = row["maxCompletionTokens"].as_u64().filter(|n| (1..=4096).contains(n))
+                .ok_or("Missing or invalid arm completion cap.")?;
+            if !missing.remove(&(id.to_owned(), arm.to_owned())) {
+                return Err("Unexpected or duplicate ZwZ2 timing arm.".into());
+            }
+            controls.entry(id).or_default().insert(arm, (thinking, cap));
+        }
+        if !missing.is_empty() || controls.values().any(|pair| {
+            pair.len() != 2 || pair.values().next() != pair.values().last()
+        }) || evidence.multimodal_prompts.iter().any(|case| {
+            controls[case.prompt_id.as_str()]["baseline"].0
+        }) {
+            return Err("ZwZ2 capture requires matching completion controls for every arm and Thinking OFF on images.".into());
+        }
+        let effort = self.reasoning_effort.as_ref().filter(|v| !v.is_empty())
+            .ok_or("Missing ZwZ2 reasoning effort.")?;
+        Ok(json!({
+            "projectorSha256": projector.sha256, "host": host, "launch": settings,
+            "reasoningEffort": effort, "reasoningBudget": self.reasoning_budget,
+            "promptControls": controls, "trainingInventorySha256": digest,
+            "ownerStartedTick": self.owner_clock.started_tick, "ownerStartedUtc": self.owner_clock.started_utc,
+            "ownerClockFrequency": self.owner_clock.clock_frequency, "timeBudgetSeconds": self.time_budget_seconds,
+            "ownerDeadlineTick": self.owner_clock.deadline_tick,
         }))
     }
 }

@@ -5,6 +5,19 @@ mod dr_g2_capture;
 pub(crate) mod gguf_adapter;
 mod peft_import;
 mod readiness;
+
+/// Captures repeatable plain-PQ2 image misses or replays a matched donor comparison.
+///
+/// # Errors
+/// Rejects incomplete requests, unsupported platforms and unbound screen evidence.
+pub fn zwz2_screen(request: serde_json::Value) -> crate::Result<serde_json::Value> {
+    match request["operation"].as_str() {
+        Some("discover") => dr_g2_capture::discover(request),
+        Some("compare") => readiness::zwz2_compare::run(request),
+        _ => Err("zwz2-screen requires operation discover or compare.".into()),
+    }
+}
+
 mod reallocate;
 mod refit_a;
 pub(crate) use crate::safetensors::{

@@ -33,6 +33,7 @@ const SERVER_JOB_MEMORY_LIMIT_BYTES: usize = 12_348_030_976;
 struct VerifiedCandidate {
     metadata: CandidateAdapterMeta,
     bytes: u64,
+    factor_profile: Value,
     _guard: VerifiedFile,
     _orca_guard: Option<VerifiedFile>,
 }
@@ -136,6 +137,11 @@ fn verify_capture_inputs(
             target_count: Some(verified_target_count),
         },
         bytes,
+        factor_profile: json!({
+            "envelope": verification["detectedEnvelope"],
+            "dtypes": verification["dtypes"],
+            "preservesHexagonFfnChains": verification["preservesHexagonFfnChains"],
+        }),
         _guard: guard,
         _orca_guard: orca_guard,
     })
@@ -603,6 +609,8 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
     });
     receipt["serverLaunchSettings"] = settings;
     if let Some((artifact, _guard)) = projector {
+        receipt["hostIdentity"] = crate::host_cpu::host_identity_snapshot();
+        receipt["candidateFactorProfile"] = candidate.factor_profile;
         receipt["projectorIdentity"] = json!({
             "bytes": artifact.bytes,
             "sha256": artifact.sha256,

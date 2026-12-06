@@ -13,6 +13,7 @@ use super::{Operation, Request, TargetEnvelope, effective_envelope, select_tenso
 
 mod agent_reviews;
 mod capture_admission;
+pub(super) mod zwz2_compare;
 
 const SWIFT_ASSESSMENT_LOCK: &str = include_str!("../../../../config/swift-assessment.lock.json");
 const SWIFT_LORA_LOCK: &str = include_str!("../../../../config/swift-lora.lock.json");
@@ -282,7 +283,7 @@ impl DrG2PromotionReview {
             .capture
             .as_ref()
             .ok_or("DR-G2 promotion requires an independently pinned current capture receipt and helper identity.")?
-            .verify(base_profile, lock, &evidence, &receipt)?;
+            .verify(base_profile, &lock.sha256, lock.bytes, &evidence, &receipt)?;
         Ok(json!({
             "applyReceiptSha256": receipt_sha256,
             "scoredEvidenceSha256": evidence_sha256,

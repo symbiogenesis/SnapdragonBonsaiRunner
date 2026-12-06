@@ -8,7 +8,7 @@ mod cache_placement;
 pub(super) const HOST_IDENTITY_SOURCE: &str =
     "HKLM/HARDWARE/DESCRIPTION/System/CentralProcessor/0;RtlGetVersion;IsProcessorFeaturePresent";
 
-fn host_identity_snapshot() -> Value {
+pub(crate) fn host_identity_snapshot() -> Value {
     #[cfg(windows)]
     if let Ok(host) = bonsai_windows_process::native_build_host() {
         return observed_host_identity(&host);

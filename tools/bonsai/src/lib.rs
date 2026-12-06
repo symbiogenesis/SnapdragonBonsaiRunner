@@ -45,6 +45,7 @@ pub const COMMANDS: &[&str] = &[
     "adapter-edit",
     "adapter-stack",
     "lora-diff-audit",
+    "zwz2-screen",
     "steering-extract",
     "weight-edit-eval",
     "runtime-promotion",
