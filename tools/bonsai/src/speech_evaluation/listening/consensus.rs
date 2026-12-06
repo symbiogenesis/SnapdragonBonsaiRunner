@@ -580,4 +580,30 @@ mod tests {
         ]));
         Ok(())
     }
+
+    #[test]
+    fn tts_consensus_treats_dimension_threshold_disagreement_as_material() {
+        let rating = json!({"score":3});
+        let arm = json!({
+            "ratings":{"designAdherence":rating,"intelligibility":rating,"voiceConsistency":rating,
+                "pronunciation":rating,"prosody":rating,"continuity":rating},
+            "dropouts":0,"missingWords":0,"truncated":false
+        });
+        let report = json!({
+            "sourceBoundHeldOutScreenPassed":false,
+            "pairs":[{
+                "requestSha256":"one",
+                "candidatePreservesAllDimensionsAndHasNoReportedDefects":false,
+                "editedMinusOriginalDesignAdherence":0,
+                "original":arm,"edited":arm
+            }]
+        });
+        let mut second = report.clone();
+        second["pairs"][0]["edited"]["ratings"]["intelligibility"]["score"] = json!(2);
+        assert!(material_disagreement(&[report.clone(), second]));
+        let mut second = report.clone();
+        second["pairs"][0]["original"]["ratings"]["prosody"]["score"] = json!(4);
+        assert!(material_disagreement(&[report.clone(), second]));
+        assert!(!material_disagreement(&[report.clone(),report]));
+    }
 }
