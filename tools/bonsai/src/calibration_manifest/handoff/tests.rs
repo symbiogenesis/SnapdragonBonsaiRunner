@@ -1,6 +1,30 @@
 use super::{Path, Value, json, prefix_sha256, sha256};
 use crate::calibration_manifest::{run, tests::fixture};
 
+#[test]
+fn w8_handoff_preserves_the_original_owner_clock_and_cleanup_reserve() -> crate::Result<()> {
+    use super::{check_deadline, owner_deadline, remaining_handoff_seconds};
+    use std::time::Instant;
+
+    assert_eq!(
+        remaining_handoff_seconds(301_000, 1_000, 1_000, 1_000)?,
+        285
+    );
+    assert_eq!(remaining_handoff_seconds(47_999, 1_000, 1_000, 1_000)?, 31);
+    // No retry may supply a different frequency or extend the 15-minute
+    // aggregate allowance. The reserved cleanup interval is not fit time.
+    for deadline in [1_000, 900, 16_999, 901_001] {
+        assert!(remaining_handoff_seconds(deadline, 1_000, 1_000, 1_000).is_err());
+    }
+    assert!(remaining_handoff_seconds(301_000, 999, 1_000, 1_000).is_err());
+    assert!(remaining_handoff_seconds(301_000, 0, 1_000, 0).is_err());
+    assert!(owner_deadline(None, Some(1000)).is_err());
+    assert!(owner_deadline(Some(301_000), None).is_err());
+    assert!(check_deadline(Some(Instant::now())).is_err());
+    assert!(owner_deadline(None, None)?.is_none());
+    Ok(())
+}
+
 fn write(path: &Path, value: &Value) -> crate::Result<String> {
     let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     std::fs::write(path, &bytes).map_err(|e| e.to_string())?;

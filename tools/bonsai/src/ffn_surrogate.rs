@@ -268,7 +268,7 @@ fn factor_hash(values: &[Vec<f32>]) -> crate::Result<String> {
 pub fn run(request: Value) -> crate::Result<Value> {
     let started = Instant::now();
     if request["schemaVersion"].as_u64() == Some(2) {
-        return structured::run(request, started);
+        return structured::run(request, started, None);
     }
     let request: Request = serde_json::from_value(request).map_err(|error| error.to_string())?;
     request.validate()?;
@@ -333,4 +333,14 @@ pub fn run(request: Value) -> crate::Result<Value> {
         "runtimeImplemented":false,"behaviorQualified":false,"performanceQualified":false,
         "processMemoryQualified":false,"installed":false}),
     )
+}
+
+/// Fits the manifest-selected schema-2 candidate without renewing the original
+/// owner deadline. Synchronous input/publication and process cleanup remain
+/// subject to the aggregate supervisor.
+pub(super) fn run_structured_before(
+    request: Value,
+    owner_deadline: Option<Instant>,
+) -> crate::Result<Value> {
+    structured::run(request, Instant::now(), owner_deadline)
 }

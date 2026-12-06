@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -38,6 +39,69 @@ struct Handoff {
     selected_sites: Option<Vec<Value>>,
     plan_representation: Option<String>,
     output_path: Option<PathBuf>,
+    owner_deadline_tick: Option<u64>,
+    tick_frequency: Option<u64>,
+}
+
+// Live fitting and replay both share the owner's original monotonic budget.
+// Preserve the final 15 seconds for synchronous publication, output,
+// power snapshots and teardown; the fitter's internal clock never renews it.
+#[cfg(any(windows, test))]
+fn remaining_handoff_seconds(
+    deadline_tick: u64,
+    tick_frequency: u64,
+    now_tick: u64,
+    frequency: u64,
+) -> crate::Result<u64> {
+    if frequency == 0 || tick_frequency != frequency {
+        return Err("Invalid W8 handoff monotonic clock.".into());
+    }
+    deadline_tick
+        .checked_sub(now_tick)
+        .filter(|remaining| {
+            frequency
+                .checked_mul(900)
+                .is_some_and(|limit| *remaining <= limit)
+        })
+        .and_then(|remaining| (remaining / frequency).checked_sub(15))
+        .filter(|remaining| *remaining > 0)
+        .ok_or_else(|| "Original W8 deadline cannot fit handoff and cleanup.".into())
+}
+
+fn owner_deadline(
+    deadline_tick: Option<u64>,
+    tick_frequency: Option<u64>,
+) -> crate::Result<Option<Instant>> {
+    match (deadline_tick, tick_frequency) {
+        (None, None) => Ok(None), // Independent, offline replay without a device trial.
+        (Some(deadline), Some(frequency)) => {
+            #[cfg(windows)]
+            {
+                let started = Instant::now();
+                let (now_tick, actual_frequency) =
+                    bonsai_windows_process::monotonic_ticks().map_err(|e| e.to_string())?;
+                let seconds =
+                    remaining_handoff_seconds(deadline, frequency, now_tick, actual_frequency)?;
+                started
+                    .checked_add(std::time::Duration::from_secs(seconds))
+                    .map(Some)
+                    .ok_or_else(|| "W8 handoff clock overflow.".into())
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (deadline, frequency);
+                Err("Live W8 handoff requires the Windows monotonic clock.".into())
+            }
+        }
+        _ => Err("W8 handoff requires both original monotonic deadline fields.".into()),
+    }
+}
+
+fn check_deadline(deadline: Option<Instant>) -> crate::Result<()> {
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Err("Original W8 handoff deadline expired.".into());
+    }
+    Ok(())
 }
 
 fn read(path: &Path, limit: u64) -> crate::Result<Vec<u8>> {
@@ -378,7 +442,9 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
     {
         return Err("Invalid W8 handoff schema or SHA-256.".into());
     }
+    let deadline = owner_deadline(req.owner_deadline_tick, req.tick_frequency)?;
     let plan = reviewed_plan(&req.manifest_path, &req.manifest_sha256)?;
+    check_deadline(deadline)?;
     let bytes = read(&req.capture_path, 32 * 1024 * 1024)?;
     let file_sha256 = sha256(&bytes);
     if !is_lower_hex(&file_sha256, 64)
@@ -391,6 +457,7 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
     }
     let mut packet = decode(&bytes)?;
     verify_rows(&plan, &packet)?;
+    check_deadline(deadline)?;
     let mut result = match req.operation {
         Operation::FitCapture => {
             if packet["schemaVersion"] != 2
@@ -425,7 +492,7 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
             if let Some(path) = req.output_path {
                 packet["outputPath"] = json!(path);
             }
-            let mut fit = crate::ffn_surrogate::run(packet)?;
+            let mut fit = crate::ffn_surrogate::run_structured_before(packet, deadline)?;
             fit["selectedGeometrySha256"] = json!(selection_sha);
             fit["fitPlanSha256"] = json!(fit_plan_sha);
             fit
@@ -454,6 +521,7 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
                 .recovery_artifact_path
                 .as_deref()
                 .ok_or("Missing frozen recovery artifact.")?;
+            check_deadline(deadline)?;
             let factors = read(path, 8 * 1024 * 1024)?;
             if sha256(&factors) != recovery {
                 return Err("Replay recovery file differs from the frozen artifact.".into());
@@ -489,6 +557,7 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
                 .as_deref()
                 .filter(|sha| is_lower_hex(sha, 64))
                 .ok_or("Missing uncompensated capture file SHA-256.")?;
+            check_deadline(deadline)?;
             let original_bytes = read(original_path, 32 * 1024 * 1024)?;
             if sha256(&original_bytes) != original_digest {
                 return Err(
@@ -497,8 +566,12 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
             }
             let original = decode(&original_bytes)?;
             verify_rows(&plan, &original)?;
-            let replay =
-                crate::ffn_surrogate::check_replay_factors(&mut artifact, original, &mut packet)?;
+            let replay = crate::ffn_surrogate::check_replay_factors(
+                &mut artifact,
+                original,
+                &mut packet,
+                deadline,
+            )?;
             let passed = replay["developmentScreen"]["passed"] == true;
             let compacted_plan_sha256 = if let Some(path) =
                 req.compacted_plan_output_path.filter(|_| passed)
@@ -515,6 +588,7 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
                 if !is_lower_hex(&digest, 64) {
                     return Err("Could not hash the compacted FFN plan.".into());
                 }
+                check_deadline(deadline)?;
                 crate::weight_patch::publish(&path, &bytes)?;
                 Some(digest)
             } else {
@@ -534,8 +608,13 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
                 "recoveryArtifactSha256":recovery, "behaviorQualified":false, "performanceQualified":false})
         }
     };
+    check_deadline(deadline)?;
     result["calibrationManifestSha256"] = json!(req.manifest_sha256);
     result["captureFileSha256"] = json!(file_sha256);
+    if let (Some(tick), Some(frequency)) = (req.owner_deadline_tick, req.tick_frequency) {
+        result["ownerDeadlineTick"] = json!(tick);
+        result["clockFrequency"] = json!(frequency);
+    }
     Ok(result)
 }
 

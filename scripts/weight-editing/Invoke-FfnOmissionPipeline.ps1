@@ -257,6 +257,8 @@ function Invoke-SupervisedW8Probe {
         supervisorStatus = $arm.supervisorStatus
         ownedJobEmpty = $arm.ownedJobEmpty
         cleanupSucceeded = $arm.cleanupSucceeded
+        retentionCleanupSucceeded = $arm.retentionCleanupSucceeded
+        retentionCleanupFailures = $arm.retentionCleanupFailures
         privateRequestRemoved = $arm.privateRequestRemoved
         captureSha256 = if ($arm.PSObject.Properties['producerReceipt']) { $arm.producerReceipt.captureArtifact.sha256 }
     }
@@ -689,6 +691,8 @@ $fitReq = [ordered]@{
     planRepresentation = $planRep
     controls = $fitControls
     fitPlanSha256 = $fitPlanDigest
+    ownerDeadlineTick = $ownerDeadlineTick
+    tickFrequency = $tickFrequency
     captureFileSha256 = if ($SurrogateCaptureSha256) {
         $SurrogateCaptureSha256
     } elseif ($PrintRequestOnly) {
@@ -699,6 +703,10 @@ $fitReq = [ordered]@{
 }
 $surrogateReceipt = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -Request $fitReq `
     -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+if (-not $PrintRequestOnly -and ($surrogateReceipt.ownerDeadlineTick -ne $ownerDeadlineTick -or
+    $surrogateReceipt.clockFrequency -ne $tickFrequency)) {
+    throw 'The native fitting receipt does not bind the original owner deadline.'
+}
 if (-not $PrintRequestOnly -and $surrogateReceipt.published) {
     $surrogateReceipt.PSObject.Properties.Remove('artifact')
 }
@@ -715,6 +723,8 @@ $gateVerification = if ($PrintRequestOnly) {
 if (-not $PrintRequestOnly) {
     $stageLedger['fit'] = [ordered]@{
         captureFileSha256 = $fitReq.captureFileSha256
+        ownerDeadlineTick = $surrogateReceipt.ownerDeadlineTick
+        clockFrequency = $surrogateReceipt.clockFrequency
         published = $surrogateReceipt.published
         artifactSha256 = if ($surrogateReceipt.PSObject.Properties['artifactSha256']) { $surrogateReceipt.artifactSha256 }
         developmentScreen = $surrogateReceipt.developmentScreen
@@ -760,6 +770,11 @@ if ($wantsCompensatedReplay -and ($PrintRequestOnly -or $gateVerification.allGat
         $ffnCompensatedReplayReceipt = $ffnReplaySupervision.producerReceipt
         $ffnReplaySupervision.PSObject.Properties.Remove('producerReceipt')
         $stageName = 'check-replay'
+        # Independent scalar replay has its own 30-second maximum, not a
+        # renewed owner allowance. Reserve that work and terminal cleanup
+        # before admitting it; otherwise preserve the completed capture and
+        # stop with an incomplete/rejected handoff.
+        [void](Assert-WithinBudget -Tracker $tracker -Stage 'check-replay' -RequiredRemainingSeconds 45)
         $replayCheck = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -BonsaiToolsPath $BonsaiToolsPath -Request ([ordered]@{
             schemaVersion = 1
             operation = 'check-replay'
@@ -772,16 +787,23 @@ if ($wantsCompensatedReplay -and ($PrintRequestOnly -or $gateVerification.allGat
             selectedSites = @($selectedSites)
             planRepresentation = $planRep
             fitPlanSha256 = $fitPlanDigest
+            ownerDeadlineTick = $ownerDeadlineTick
+            tickFrequency = $tickFrequency
             recoveryArtifactSha256 = $surrogateReceipt.artifactSha256
             recoveryArtifactPath = $resolvedSurrogateOut
             compactedPlanOutputPath = if ($CompactedPlanOutputPath) { [IO.Path]::GetFullPath($CompactedPlanOutputPath) }
         })
+        if ($replayCheck.ownerDeadlineTick -ne $ownerDeadlineTick -or $replayCheck.clockFrequency -ne $tickFrequency) {
+            throw 'The native replay receipt does not bind the original owner deadline.'
+        }
         $ffnCompensatedReplayReceipt | Add-Member -NotePropertyName verification -NotePropertyValue $replayCheck
         $gateVerification | Add-Member -NotePropertyName replayDevelopmentScreen -NotePropertyValue $replayCheck.developmentScreen
         $gateVerification.allGatesPassed = $gateVerification.allGatesPassed -and $replayCheck.developmentScreen.passed
         $stageLedger['replay'] = [ordered]@{
             developmentScreen = $replayCheck.developmentScreen
             captureFileSha256 = $replayCheck.captureFileSha256
+            ownerDeadlineTick = $replayCheck.ownerDeadlineTick
+            clockFrequency = $replayCheck.clockFrequency
             compactedPlanSha256 = $replayCheck.compactedPlanSha256
         }
     }
@@ -800,6 +822,8 @@ $summary = [ordered]@{
     weightRepresentation = $WeightRepresentation
     splitManifest        = $splitManifest
     budget               = $finalBudget
+    ownerDeadlineTick    = $ownerDeadlineTick
+    clockFrequency       = $tickFrequency
     power                = [ordered]@{
         before      = $powerBefore
         after       = $powerAfter
@@ -839,6 +863,8 @@ if (-not $PrintRequestOnly -and -not $gateVerification.allGatesPassed -and -not 
             manifestSha256 = $CalibrationManifestSha256
             fitPlanSha256 = $FitPlanSha256
             budgetSeconds = $BudgetSeconds
+            ownerDeadlineTick = $ownerDeadlineTick
+            clockFrequency = $tickFrequency
             elapsedSeconds = [Math]::Max($tracker.stopwatch.Elapsed.TotalSeconds, ([DateTimeOffset]::UtcNow - $tracker.startedUtc).TotalSeconds)
             power = @{ before = $powerBefore; after = $failurePower; eligibility = (Test-PowerEligibility -Snapshots @($powerBefore, $failurePower)) }
             failure = $_.Exception.Message
