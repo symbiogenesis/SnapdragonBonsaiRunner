@@ -208,8 +208,9 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   JSON receipt and `promotionReview.applyReceiptSha256` from an independent
   integrity record. Include the current `dr-g2-capture` receipt with
   `promotionReview.capture: {"receiptPath": "...", "receiptSha256": "...",
-  "helperSha256": "..."}`, using independently authenticated receipt and
-  source-bound helper pins. New enablement requires schema-2 independent reviewer provenance, a passing result, verified review
+  "responsesSha256": "...", "helperSha256": "..."}`, using independently
+  authenticated receipt, raw response and source-bound helper pins. New
+  enablement requires schema-2 independent reviewer provenance, a passing result, verified review
   input pins and a private 32-byte blind salt. The scorer replays the exact
   scored bytes and checks the text-quality verdict against the lock's base,
   adapter digest, rank, target count and configured scale. Bonsai 2.5 evidence

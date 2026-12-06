@@ -2909,6 +2909,7 @@ mod tests {
             "receiptPath": capture_path,
             "receiptSha256": crate::identity::sha256(&capture_bytes),
             "helperSha256": helper_sha,
+            "responsesSha256": capture["responsesSha256"],
         });
         for (name, bad_capture, expected) in [
             (
@@ -2925,6 +2926,15 @@ mod tests {
                 {
                     let mut capture = capture.clone();
                     capture["evidenceSha256"] = json!("00".repeat(32));
+                    capture
+                },
+                "reviewed capture",
+            ),
+            (
+                "responses",
+                {
+                    let mut capture = capture.clone();
+                    capture["responsesSha256"] = json!("00".repeat(32));
                     capture
                 },
                 "reviewed capture",

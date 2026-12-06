@@ -1108,7 +1108,8 @@ bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"generate-lo
    for an enablement candidate. Set `promotionReview.scoredEvidencePath`,
    `promotionReview.applyReceiptPath` and `promotionReview.applyReceiptSha256`
    from the independently reviewed result. Also set
-   `promotionReview.capture.receiptPath`, `receiptSha256` and `helperSha256`
+   `promotionReview.capture.receiptPath`, `receiptSha256`, `responsesSha256`
+   and `helperSha256`
    from the authenticated current short-screen capture and independently
    selected source-bound Runner helper. The command verifies the receipts,
    replays the passing DR-G2 score against the exact evidence bytes, and checks

@@ -19,6 +19,7 @@ pub(super) struct PromotionCapture {
     receipt_path: PathBuf,
     receipt_sha256: String,
     helper_sha256: String,
+    responses_sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -42,6 +43,38 @@ struct Arm {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct OwnerClock {
+    started_tick: u64,
+    started_utc: String,
+    clock_frequency: u64,
+    inherited_deadline_tick: Option<u64>,
+    deadline_tick: u64,
+    effective_deadline_tick: u64,
+}
+
+impl OwnerClock {
+    fn verify(&self, budget_seconds: u64) -> crate::Result<()> {
+        crate::native_acceptance_budget::utc_ticks(&self.started_utc)?;
+        let deadline = budget_seconds
+            .checked_mul(self.clock_frequency)
+            .and_then(|span| self.started_tick.checked_add(span))
+            .ok_or("DR-G2 promotion capture owner clock overflows.")?
+            .min(self.inherited_deadline_tick.unwrap_or(u64::MAX));
+        if !(1..=1_000_000_000_000).contains(&self.clock_frequency)
+            || deadline != self.deadline_tick
+            || self.effective_deadline_tick <= self.started_tick
+            || self.effective_deadline_tick > deadline
+        {
+            return Err(
+                "DR-G2 promotion capture does not retain the original owner deadline.".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CaptureReceipt {
     schema_version: u32,
     operation: String,
@@ -52,6 +85,7 @@ struct CaptureReceipt {
     elapsed_milliseconds: u64,
     owner_elapsed_milliseconds: u64,
     time_budget_seconds: u64,
+    owner_clock: OwnerClock,
     base_model: BaseModelProfile,
     base_model_sha256: String,
     candidate_adapter_sha256: String,
@@ -113,8 +147,12 @@ impl PromotionCapture {
             .map_err(|error| error.to_string())?;
         if !crate::identity::is_lower_hex(&self.receipt_sha256, 64)
             || !crate::identity::is_lower_hex(&self.helper_sha256, 64)
+            || !crate::identity::is_lower_hex(&self.responses_sha256, 64)
         {
-            return Err("DR-G2 promotion capture and helper pins must be lowercase 64-hex.".into());
+            return Err(
+                "DR-G2 promotion capture, responses and helper pins must be lowercase 64-hex."
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -158,6 +196,7 @@ impl PromotionCapture {
         {
             return Err("DR-G2 promotion requires one completed, in-budget capture with confirmed teardown.".into());
         }
+        capture.owner_clock.verify(capture.time_budget_seconds)?;
         if capture.base_model != profile
             || profile != BaseModelProfile::Bonsai25Pq2
             || capture.base_model_sha256 != lock.base_model_sha256
@@ -169,7 +208,7 @@ impl PromotionCapture {
             || capture.candidate_adapter_bytes != lock.bytes
             || capture.contract_sha256 != evidence.contract_sha256
             || capture.evidence_sha256 != review.evidence_sha256
-            || !crate::identity::is_lower_hex(&capture.responses_sha256, 64)
+            || capture.responses_sha256 != self.responses_sha256
             || capture.helper_identity.sha256 != self.helper_sha256
             || capture.helper_identity.bytes == 0
             || capture.server_identity.sha256 != server_sha
@@ -275,6 +314,9 @@ pub(super) fn fixture(
         "schemaVersion": 1, "operation": "dr-g2-capture", "status": "capture-completed",
         "completed": true, "budgetExceeded": false, "ownerDeadlineExceeded": false,
         "elapsedMilliseconds": 1, "ownerElapsedMilliseconds": 2, "timeBudgetSeconds": 30,
+        "ownerClock":{"startedTick":1000,"startedUtc":"2026-12-01T00:00:00.0000000Z",
+            "clockFrequency":1000,"inheritedDeadlineTick":null,"deadlineTick":31000,
+            "effectiveDeadlineTick":31000},
         "baseModel": evidence.base_model, "baseModelSha256": evidence.base_model_sha256,
         "candidateAdapterSha256": evidence.candidate_adapter_sha256,
         "candidateAdapterBytes": adapter_bytes, "contractSha256": evidence.contract_sha256,
