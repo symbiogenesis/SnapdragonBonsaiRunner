@@ -26,6 +26,8 @@ use crate::{
     identity::{Hasher, hash_reader_checked, is_lower_hex},
 };
 
+mod asr_base;
+
 const SCHEMA_VERSION: u32 = 1;
 const MAX_GGUF_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 const MAX_GGUF_METADATA_BUDGET: usize = 128 * 1024 * 1024;
@@ -39,6 +41,7 @@ enum Request {
     Prune(Box<PruneRequest>),
     InspectGguf(Box<InspectGgufRequest>),
     DiffExtract(Box<DiffExtractRequest>),
+    PrepareAsrBase(Box<asr_base::PrepareRequest>),
 }
 
 #[derive(Deserialize)]
@@ -1030,6 +1033,7 @@ fn run_prune(request: PruneRequest) -> Result<Value> {
 pub fn run(request: Value) -> Result<Value> {
     let parsed: Request = serde_json::from_value(request).map_err(|err| err.to_string())?;
     match parsed {
+        Request::PrepareAsrBase(req) => asr_base::prepare(&req),
         Request::Inspect(req) => run_inspect(*req),
         Request::Build(req) => run_build(*req),
         Request::Prune(req) => run_prune(*req),
@@ -2249,7 +2253,10 @@ mod tests {
         out.extend_from_slice(s.as_bytes());
     }
 
-    fn build_synthetic_gguf(arch: &str, tensors: &[(&str, &[u64], u32, &[u8])]) -> Vec<u8> {
+    pub(super) fn build_synthetic_gguf(
+        arch: &str,
+        tensors: &[(&str, &[u64], u32, &[u8])],
+    ) -> Vec<u8> {
         let mut out = b"GGUF\x03\0\0\0".to_vec();
         let tensor_count = u64::try_from(tensors.len()).unwrap_or(0);
         out.extend_from_slice(&tensor_count.to_le_bytes());
