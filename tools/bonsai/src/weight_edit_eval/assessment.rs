@@ -1,8 +1,8 @@
 use super::review::AnswerReview;
 use super::{
     ArmKind, BTreeMap, BTreeSet, ComparisonFamily, NumericalCheck, NumericalTolerances,
-    OrderingMode, PlanRequest, Result, ScoreRequest, Value, json, require_nonempty_token,
-    require_sha256, validate_plan,
+    OrderingMode, PlanRequest, PromptSplits, Result, ScoreRequest, Value, json,
+    require_nonempty_token, require_sha256, validate_plan,
 };
 use serde::{Deserialize, Serialize};
 
@@ -23,22 +23,22 @@ const CATEGORIES: [&str; 5] = [
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Assessment {
-    sealed_packet_sha256: String,
-    execution_settings_sha256: String,
+    pub(super) sealed_packet_sha256: String,
+    pub(super) execution_settings_sha256: String,
     // Keep legacy plans replayable but ineligible for the typed review gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    rubric_sha256: Option<String>,
-    tasks: BTreeMap<String, Task>,
+    pub(super) rubric_sha256: Option<String>,
+    pub(super) tasks: BTreeMap<String, Task>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Task {
-    group_id: String,
-    category: String,
-    dimensions: Vec<String>,
+pub(super) struct Task {
+    pub(super) group_id: String,
+    pub(super) category: String,
+    pub(super) dimensions: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    objective_policy_sha256: Option<String>,
+    pub(super) objective_policy_sha256: Option<String>,
 }
 
 impl Assessment {
@@ -78,6 +78,10 @@ impl Assessment {
         }) {
             return Err("W1 requires frozen correction and logit max-abs tolerances.".into());
         }
+        self.validate_tasks(&plan.splits)
+    }
+
+    pub(super) fn validate_tasks(&self, splits: &PromptSplits) -> Result<()> {
         require_sha256(&self.sealed_packet_sha256, "sealedPacketSha256")?;
         require_sha256(&self.execution_settings_sha256, "executionSettingsSha256")?;
         if let Some(digest) = &self.rubric_sha256 {
@@ -86,9 +90,9 @@ impl Assessment {
         let mut groups = BTreeMap::new();
         let mut task_count = 0;
         for (split, ids) in [
-            ("fit", &plan.splits.fit),
-            ("development", &plan.splits.development),
-            ("heldout", &plan.splits.heldout),
+            ("fit", &splits.fit),
+            ("development", &splits.development),
+            ("heldout", &splits.heldout),
         ] {
             let mut per_category: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
             for id in ids {

@@ -83,7 +83,7 @@ fn check_ids<'a>(ids: impl Iterator<Item = &'a str>) -> Result<()> {
 }
 
 impl Policy {
-    fn digest(&self) -> Result<String> {
+    pub(super) fn digest(&self) -> Result<String> {
         if self.schema_version != 1 {
             return Err("Objective policy requires schemaVersion 1.".into());
         }

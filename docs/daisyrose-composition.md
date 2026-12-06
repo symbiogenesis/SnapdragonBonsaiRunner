@@ -792,11 +792,39 @@ these thresholds separately to edited-dense and edited-sparse against the
 original dense parent. All four groups, mandatory objectives, W1 quality
 floors and existing capability-preservation checks are required.
 
-Before selecting an expansion edit, an independent assessment custodian must
-join the other W1 categories and split inventories, rule out semantic overlap,
-bind the actual rendered inputs and token IDs, and seal the combined packet
-and rubric under their own digests. Keep prompts and per-task grading material
-away from fitting and candidate selection. Capture and scoring are pending.
+#### Complete W1 assessment packet
+
+The independent custodian sealed 60 content groups under
+`%LOCALAPPDATA%/SnapdragonBonsai/research/weight-editing/daisyrose-w1-assessment-v1`.
+Each of the fit, development and held-out files contains four groups for each
+of the five W1 categories, including standalone and prior-turn requests.
+The first two splits can be shared separately with fitting and selection.
+Keep the held-out split and rubric in assessment custody. The sixteen new
+held-out groups and the four original creative groups have complete request
+bytes, source material, task-specific anchors and exact objective policies.
+The custodian reviewed the intended splits by source and answer family before
+any answers were collected. Coverage of additional historical training or
+diagnostic prompts requires the corresponding source inventories.
+
+The independently recorded SHA-256 of `manifest.json` is
+`5c48ad30e276c625c81b1229279b4fedcc989a74d70cc5d212a0798c6e16160d`.
+It pins the exact three split files and the combined rubric
+(`634572dd3dd0fbcf131601f1630028bfaa7e463d0377bacdec522c2170251ea8`).
+Use `bonsai-tools weight-edit-eval` with operation `w1-inventory`,
+`packetDirectory` set to the expanded absolute packet directory,
+`expectedManifestSha256` set to the published pin and
+`executionSettingsSha256` set to the independently frozen settings digest.
+Copy the resulting `splits` and `w1Assessment` into the W2 plan. The
+native reader verifies the source digests and complete ordered message
+histories, binds each policy to its raw request, rejects duplicate histories
+and applies the W1 category, dimension and group requirements. For capture
+and independent scoring, extract the task's `request` and `policy` strings
+as exact UTF-8 without a BOM or trailing newline. The latter yields the raw
+policy file for W1 source replay.
+
+Bind actual runtime-rendered inputs and token IDs and check all applicable
+historical split exclusions before selecting an expansion edit. Held-out
+capture, independent scoring and system measurements remain open.
 
 ### Active PQ2 review and replacement capture
 
