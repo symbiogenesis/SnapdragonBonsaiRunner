@@ -570,6 +570,31 @@ fn validate_scope(evidence: &DrG2Evidence) -> crate::Result<()> {
     Ok(())
 }
 
+/// Each packet already agrees internally. Compare repeated answers across packets by digest,
+/// since the same response may appear on either side of a fresh blind assignment.
+pub(super) fn require_shared_text_decisions(profiles: [&DrG2Evidence; 2]) -> crate::Result<()> {
+    let mut decisions = BTreeMap::new();
+    for profile in profiles {
+        let review = profile
+            .agent_review
+            .as_ref()
+            .ok_or("Missing independent ZwZ2 text review.")?;
+        for (id, pair) in &review.primary.items {
+            for arm in [&pair.arm_a, &pair.arm_b] {
+                if decisions
+                    .insert((id, &arm.response_sha256), arm)
+                    .is_some_and(|prior| !arm.agrees_with(prior))
+                {
+                    return Err(format!(
+                        "ZwZ2 comparison has conflicting decisions for an identical text answer on {id}."
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn verify_packet(
     packet: &BlindReviewPacket,
     key: &BlindKeyFile,
