@@ -68,6 +68,21 @@ struct Feature {
     bounds: [u16; 4],
 }
 
+/// Remove the single leading reasoning envelope emitted by DR-G2 capture.
+/// Empty output leaves incomplete or ambiguous envelopes unresolved.
+pub(crate) fn final_answer(text: &str) -> &str {
+    let Some(body) = text.trim_start().strip_prefix("<think>") else {
+        return text;
+    };
+    let Some((reasoning, answer)) = body.split_once("</think>") else {
+        return "";
+    };
+    if reasoning.contains("<think>") || answer.contains("<think>") || answer.contains("</think>") {
+        return "";
+    }
+    answer.trim_start()
+}
+
 impl Case {
     pub(crate) fn prompt_sha256(&self) -> String {
         crate::identity::sha256(self.prompt_text.as_bytes())
@@ -80,7 +95,7 @@ impl Case {
     /// A malformed answer is unresolved. A well-formed answer names every
     /// incorrect fact independently so repeated misses can intersect by fact.
     pub(crate) fn missed_facts(&self, text: &str) -> Option<Vec<String>> {
-        let value = crate::strict_json::decode(text.as_bytes()).ok()?;
+        let value = crate::strict_json::decode(final_answer(text).as_bytes()).ok()?;
         let fields = value.as_object()?;
         if fields.len() != self.expected_answer.len() + 1
             || fields.get("grounding")?.as_str()?.trim().is_empty()
@@ -226,6 +241,18 @@ mod tests {
                 fields.insert("grounding".into(), "Compared both regions.".into());
                 let text = serde_json::to_string(&fields).map_err(|e| e.to_string())?;
                 assert_eq!(item.matched_facts(&text), Some(item.expected_answer.len()));
+                let wrapped = format!(" \n<think>private reasoning</think>\n{text}");
+                assert_eq!(final_answer(&wrapped), text);
+                assert_eq!(item.matched_facts(&wrapped), Some(item.expected_answer.len()));
+                for prefix in [
+                    "<think>unfinished",
+                    "<think>nested<think>reason</think>",
+                    "<think>reason</think><think>more</think>",
+                    "<think>reason</think></think>",
+                    "preamble <think>reason</think>",
+                ] {
+                    assert_eq!(item.matched_facts(&format!("{prefix}{text}")), None);
+                }
                 let duplicate = text.replacen('{', r#"{"grounding":"duplicate","#, 1);
                 assert_eq!(item.matched_facts(&duplicate), None);
                 fields.insert("extra".into(), "unknown".into());
