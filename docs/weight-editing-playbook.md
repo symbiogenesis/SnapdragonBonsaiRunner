@@ -282,6 +282,64 @@ The shipping ASR service verifies the pinned Q8_0 model. An end-to-end compariso
 needs independently admitted smaller weights, paired held-out transcripts and
 actual latency and peak process memory for each configuration.
 
+#### Capture the frozen TTS candidate against its parent
+
+The source-bound diagnostic capture is separate from the ordinary TTS
+quantization matrix. Build the native ARM64 `bonsai-tts-replay` binary with
+`rust-qualification` in the owning source lane **before** any device budget
+starts. Authenticate the executable and its source, compiler and model lock
+independently. Use `speech-evaluation` with operation `tts-edit-profile` and
+`workers` (an explicit integer) to derive the compiled Q8_0 model-set digest and
+canonical common settings digest without loading weights. Independently review
+those identities and the executable SHA-256; supply them to
+`tts-edit-plan`. Save and pin its entire JSON result and exact embedded
+`assessmentJson` before capture.
+
+Use `speech-evaluation` with operation `tts-edit-capture` and these fields:
+
+- `plan`: absolute path and SHA-256 of the independently reviewed plan;
+- `executable`, `executableBytes`: the prebuilt, reviewed
+  `bonsai-tts-replay.exe` and its byte count;
+- `dataDirectory`, `adapterPath`: the already provisioned locked Q8_0 speech
+  model set and frozen rank-one candidate (30,460 bytes, scale 1.0);
+- `evidenceDirectory`: a fresh absolute directory outside the checkout;
+- `workers`: the same explicitly reviewed worker count;
+- `ownerStartedTick`, `clockFrequency`: the original owner's monotonic counter
+  and frequency; `totalAllowanceSeconds`, `estimatedSeconds`,
+  `workloadReason`: the original, predeclared allowance, conservative estimate
+  including preparation, both arms, cleanup and retention, and the reason;
+- `parentProcessId`, `parentCreationTimeFileTime`: the live owning process identity.
+
+The operation neither provisions nor compiles. It requires two fresh supervised
+processes, one absent-adapter and one Base-only fixed edit, in that order, each
+capturing both frozen, distinct voice/text pairs under identical settings. The
+unchanged 9 GiB admission, 5 GiB physical reserve and 16 GiB per-process Job
+commit ceiling apply. The native tool owns one inherited clock with 30 seconds
+reserved for teardown and retention. If the fixed work cannot fit the original
+budget, do not run it or split it into repeated trials.
+
+Each successful arm preserves the original canonical mono 24 kHz PCM16 WAVs
+and exact, pre-conditioning Design-reference F32 samples in little-endian
+order. They are not reconstructed or normalized from the edited waveform.
+The native producer verifies that both independently generated Design
+references have identical bytes for each pair, that the child returned every
+requested case, and that both Jobs were torn down. The run summary preserves
+per-arm and aggregate power observations, resource observations, original
+deadline, failure/teardown and exact child receipt/request pins. Incomplete or
+mismatched runs do not publish a usable listening manifest. Retain the producer
+requests, receipt, original reference PCM and WAVs for independent replay.
+
+The resulting `captures.json` schema 2 references the exact plan, run
+summary and per-arm reference PCM. `tts-edit-listening` re-verifies those
+original bytes and the frozen assessment, requires review schema 2 and explicit
+`reviewMethod: "independent-blinded-audio-capable-agent"` before deriving
+`sourceBoundCaptureVerified` and the source-bound rubric screen outcome.
+Historical schema-1 captures remain readable as rubric diagnostics, not
+source-bound capture evidence. This producer does not adjudicate the independent
+blind listening review, uninterrupted power, production parity, performance or
+promotion. Actual clips and qualified audio-capable reviewers remain required
+under the existing [gate decision protocol](validation.md#mechanical-and-agent-decidable-gates).
+
 For either experiment, omit `-PrintRequestOnly` during the declared workload.
 `relativeReconstructionError` measures the residual against the selected weight
 difference using the exported F32 factors and their stored scale, accumulated

@@ -8,7 +8,12 @@ fn main() -> ExitCode {
         || {
             #[cfg(windows)]
             {
-                bonsai_speech_tts::replay_consumer::run()
+                let mut args = std::env::args_os().skip(1);
+                if args.next().as_deref() == Some(std::ffi::OsStr::new("--edit-capture")) {
+                    bonsai_speech_tts::edit_capture::run(args)
+                } else {
+                    bonsai_speech_tts::replay_consumer::run()
+                }
             }
             #[cfg(not(windows))]
             {

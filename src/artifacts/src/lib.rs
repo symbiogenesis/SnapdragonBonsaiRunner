@@ -53,6 +53,8 @@ pub mod speech_lora;
 pub mod speech_quant;
 #[cfg(feature = "speech-lora")]
 pub mod strict_json;
+#[cfg(feature = "speech-lora")]
+pub mod tts_edit_capture;
 
 /// Value-free artifact rejection; no filesystem contents enter diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

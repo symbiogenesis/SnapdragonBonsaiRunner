@@ -22,6 +22,11 @@ mod weights;
 pub mod codec;
 #[cfg(test)]
 mod decode_graph;
+/// Internal source-bound held-out weight-edit capture entrypoint.
+#[cfg(feature = "rust-qualification")]
+#[doc(hidden)]
+#[path = "replay/edit_capture.rs"]
+pub mod edit_capture;
 pub mod engine;
 pub mod lora_io;
 mod numerics;
