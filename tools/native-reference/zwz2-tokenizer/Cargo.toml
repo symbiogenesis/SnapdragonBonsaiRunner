@@ -1,0 +1,20 @@
+[package]
+name = "zwz2-tokenizer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "Model-free reference comparison of the pinned ZwZ2 and Qwen tokenizers"
+
+# Keep the independent Hugging Face oracle out of shipped application dependencies.
+[workspace]
+
+[dependencies]
+bonsai-native-hash = { git = "https://github.com/symbiogenesis/prism-inference", rev = "68146286b4383c1892ff8c20779c9ec7927debbc" }
+prism-inference = { git = "https://github.com/symbiogenesis/prism-inference", rev = "68146286b4383c1892ff8c20779c9ec7927debbc", default-features = false, features = ["cli"] }
+const-hex = { version = "=1.20.0", default-features = false, features = ["alloc"] }
+serde_json = "=1.0.154"
+tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
+
+[target.'cfg(windows)'.dependencies]
+bonsai-windows-process = { path = "../../../src/windows-process" }
