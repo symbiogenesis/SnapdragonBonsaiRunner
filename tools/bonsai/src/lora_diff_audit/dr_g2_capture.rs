@@ -2614,6 +2614,7 @@ fn capture_against_endpoints_inner(
         zero_scale_controls,
     };
 
+    let review_admission = super::readiness::review_admission(config.vision_primary)?;
     let evidence_bytes = crate::bounded_input::pretty_json_bytes(&evidence)?;
     let evidence_sha256 = crate::identity::sha256(&evidence_bytes);
     crate::bounded_input::write_new_synced(output_path, &evidence_bytes)?;
@@ -2640,7 +2641,7 @@ fn capture_against_endpoints_inner(
     let mut receipt = json!({
         "schemaVersion": 1,
         "operation": "dr-g2-capture",
-        "reviewAdmission": {"requiredScoredEvidenceSchemaVersion": 2, "method": "blinded-agent-rubric-v1", "scope": "prepared-active-pq2-text-screen", "captureContractIdentityOnly": true},
+        "reviewAdmission": review_admission,
         "status": status,
         "completed": status == "capture-completed",
         "budgetExceeded": budget_exceeded,

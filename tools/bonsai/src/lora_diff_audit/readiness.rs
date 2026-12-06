@@ -960,6 +960,15 @@ pub(super) fn with_vision_primary(mut contract: Value, vision_primary: bool) -> 
     contract
 }
 
+pub(super) fn review_admission(vision_primary: bool) -> crate::Result<Value> {
+    if vision_primary {
+        return agent_reviews::vision_policy();
+    }
+    Ok(
+        json!({"requiredScoredEvidenceSchemaVersion": 2, "method": "blinded-agent-rubric-v1", "scope": "prepared-active-pq2-text-screen", "captureContractIdentityOnly": true}),
+    )
+}
+
 pub(super) fn hash_contract(contract: &Value) -> crate::Result<String> {
     let bytes = serde_json::to_vec(contract)
         .map_err(|error| format!("Cannot serialize DR-G2 contract: {error}"))?;
@@ -1155,18 +1164,15 @@ pub(super) fn run_dr_g2_plan(request: &Request) -> crate::Result<Value> {
         evidence_template["candidateTargetCount"] = json!(count);
     }
 
-    let mut receipt = json!({
+    let receipt = json!({
         "schemaVersion": 1,
         "operation": "dr-g2-plan",
         "status": "planned-no-io",
         "contractSha256": contract_sha256,
-        "reviewAdmission": {"requiredScoredEvidenceSchemaVersion": 2, "method": "blinded-agent-rubric-v1", "scope": "prepared-active-pq2-text-screen", "captureContractIdentityOnly": true},
+        "reviewAdmission": review_admission(vision_primary)?,
         "contract": contract,
         "evidenceTemplate": evidence_template,
     });
-    if vision_primary {
-        receipt["reviewAdmission"] = agent_reviews::vision_policy()?;
-    }
     if let Some(output) = &request.output_path {
         crate::bounded_input::write_pretty_json_new(output, &receipt)?;
     }
