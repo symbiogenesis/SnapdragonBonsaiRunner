@@ -63,7 +63,9 @@
       "config/prism-inference.lock.json"
     ],
     "bonsai-chat": [
-      "config/prism-inference.lock.json"
+      "config/prism-inference.lock.json",
+      "docs/fixtures/zwz2/source/**",
+      "docs/fixtures/zwz2/normalized/**"
     ],
     "bonsai-tools": [
       "tools/native-reference/reference_numerics.rs",
@@ -86,13 +88,19 @@
       "tests/fixtures/lora-qualification-v1.json",
       "src/broker/tests/fixtures/swift-control-tokens.json",
       "src/chat-ui/assets/bonsai.ico",
+      "src/chat-ui/assets/bonsai.png",
       "src/chat-ui/assets/bonsai.svg",
       "src/speech-asr/model*.lock.json",
       "src/speech-tts/model*.lock.json",
       "tools/qwen-tts/model.lock.json",
       "tools/hexagon/diagnostic.manifest",
       "tools/hexagon/public-qaic-wire.expected.json",
-      "config/prism-inference.lock.json"
+      "config/prism-inference.lock.json",
+      "docs/evidence/zwz2-pq2-x2-context4352.json",
+      "docs/fixtures/zwz2/cases.json",
+      "docs/fixtures/zwz2/grounding-anchors.json",
+      "docs/fixtures/zwz2/grounding-instructions.txt",
+      "docs/fixtures/zwz2/normalized/**"
     ]
   },
   "groups": {

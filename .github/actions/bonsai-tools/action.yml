@@ -11,7 +11,7 @@ runs:
       shell: pwsh
       working-directory: ${{ runner.temp }}
       env:
-        TOOLS_SOURCE_ID: ${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'tools/bonsai/**', 'tools/native-reference/reference_numerics.rs', 'src/audio/**', 'src/artifacts/**', 'src/broker/tests/fixtures/swift-control-tokens.json', 'src/cpu-policy/**', 'src/windows-*/**', 'src/speech-asr/model*.lock.json', 'src/speech-tts/model*.lock.json', 'tools/canary-asr/**', 'tools/qwen-tts/**', 'tools/hexagon/diagnostic.manifest', 'src/chat-ui/assets/bonsai.ico', 'LICENSE', 'NOTICE', '.cargo/**', 'rust-toolchain.toml', 'tools/ci/**', '.github/actions/ci-tool/**', '.github/actions/rust-toolchain/**', 'config/**', '.github/actions/bonsai-tools/action.yml') }}
+        TOOLS_SOURCE_ID: ${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'tools/bonsai/**', 'tools/native-reference/reference_numerics.rs', 'src/audio/**', 'src/artifacts/**', 'src/broker/tests/fixtures/swift-control-tokens.json', 'src/cpu-policy/**', 'src/windows-*/**', 'src/speech-asr/model*.lock.json', 'src/speech-tts/model*.lock.json', 'tools/canary-asr/**', 'tools/qwen-tts/**', 'tools/hexagon/diagnostic.manifest', 'src/chat-ui/assets/bonsai.ico', 'src/chat-ui/assets/bonsai.png', 'docs/evidence/zwz2-pq2-x2-context4352.json', 'docs/fixtures/zwz2/cases.json', 'docs/fixtures/zwz2/grounding-anchors.json', 'docs/fixtures/zwz2/grounding-instructions.txt', 'docs/fixtures/zwz2/normalized/**', 'LICENSE', 'NOTICE', '.cargo/**', 'rust-toolchain.toml', 'tools/ci/**', '.github/actions/ci-tool/**', '.github/actions/rust-toolchain/**', 'config/**', '.github/actions/bonsai-tools/action.yml') }}
         RUNNER_ENVIRONMENT: ${{ runner.environment }}
       run: |
         Set-StrictMode -Version Latest
