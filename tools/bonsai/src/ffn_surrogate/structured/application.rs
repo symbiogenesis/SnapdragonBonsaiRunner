@@ -8,7 +8,12 @@ pub(crate) fn check_replay_factors(
     artifact: &mut Value,
     mut uncompensated: Value,
     packet: &mut Value,
+    owner_deadline: Option<Instant>,
 ) -> crate::Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = owner_deadline.map_or(deadline, |owner| owner.min(deadline));
+    let mut work = 0;
+    solver::charge(&mut work, 0, deadline)?;
     if ["source", "site", "omission"]
         .iter()
         .any(|key| artifact[*key] != packet[*key])
@@ -33,8 +38,6 @@ pub(crate) fn check_replay_factors(
         return Err("Frozen recovery disagrees with its original uncompensated capture.".into());
     }
     let (_, factors) = super::frozen::admit(artifact)?;
-    let mut work = 0;
-    let deadline = Instant::now() + Duration::from_secs(30);
     // The artifact names the typed, path-free fitting input. Reconstruct it
     // independently from the pinned original capture and selected controls,
     // not a receipt declaring that the fit and replay belong together.
@@ -115,6 +118,7 @@ pub(crate) fn check_replay_factors(
     if totals[0].rows < 2 || totals[1].rows == 0 {
         return Err("Compensated replay requires fit and development observations.".into());
     }
+    solver::charge(&mut work, 0, deadline)?;
     Ok(json!({
         "bitwiseVerifiedCompensatedRows":rows.len(),
         "bitwiseVerifiedOriginalPrefixRows":rows.len(),

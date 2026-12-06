@@ -14,6 +14,7 @@ use super::{
 use crate::Result;
 
 const CLEANUP_RESERVE_SECONDS: u64 = 15;
+const MAX_PROBE_REQUEST_BYTES: usize = 256 * 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -91,6 +92,46 @@ fn limits(req: &Request, now_tick: u64, frequency: u64, now_unix_ms: u64) -> Res
     Ok((total, tick))
 }
 
+fn clock_sample() -> Result<(u64, u64, u64)> {
+    let (tick, frequency) = bonsai_windows_process::monotonic_ticks().map_err(|e| e.to_string())?;
+    let unix_ms = u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_millis(),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok((tick, frequency, unix_ms))
+}
+
+fn check_live_probe_fields(probe: &Value) -> Result<()> {
+    // The Prism producer accepts only these named fields. Reject unknown
+    // inputs before allocating a Job or touching the private request file.
+    const REQUIRED: &[&str] = &[
+        "schemaVersion",
+        "captureKind",
+        "modelPath",
+        "adapterScaleBits",
+        "weightRepresentation",
+        "layer",
+        "runtimeSourceCommit",
+        "absoluteDeadlineUnixMs",
+        "capturePath",
+        "omittedGroups",
+        "sequences",
+    ];
+    const OPTIONAL: &[&str] = &["adapterPath", "patchPath"];
+    if probe.as_object().is_none_or(|fields| {
+        REQUIRED.iter().any(|field| !fields.contains_key(*field))
+            || fields.keys().any(|field| {
+                !REQUIRED.contains(&field.as_str()) && !OPTIONAL.contains(&field.as_str())
+            })
+    }) {
+        return Err("W8 live probe request has missing or unknown producer fields.".into());
+    }
+    Ok(())
+}
+
 fn recovery(req: &Request, manifest: &Plan) -> Result<Option<Value>> {
     match (
         &req.check.probe["patchPath"],
@@ -146,6 +187,12 @@ pub(super) fn run(value: Value) -> Result<Value> {
     {
         return Err("Invalid W8 supervision schema.".into());
     }
+    check_live_probe_fields(&req.check.probe)?;
+    // Check that the full fixed arm still fits before any file intake, then
+    // check again immediately before creating the private request. Never
+    // let hashing or preparatory I/O silently renew the owner's clock.
+    let (now_tick, frequency, now_unix_ms) = clock_sample()?;
+    limits(&req, now_tick, frequency, now_unix_ms)?;
     let manifest = reviewed_plan(&req.check.manifest_path, &req.check.manifest_sha256)?;
     let factors = recovery(&req, &manifest)?;
     let patch = req.check.probe["patchPath"].take();
@@ -158,8 +205,13 @@ pub(super) fn run(value: Value) -> Result<Value> {
         return Err("W8 probe model file is missing.".into());
     }
     let capture_path = path(&req.check.probe["capturePath"])?;
-    if fs::symlink_metadata(&capture_path).is_ok() {
-        return Err("W8 capture output must be new.".into());
+    match fs::symlink_metadata(&capture_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Err("W8 capture output must be new.".into()),
+    }
+    let capture_parent = capture_path.parent().ok_or("Missing W8 capture parent.")?;
+    if !capture_parent.is_dir() {
+        return Err("W8 capture output requires an existing directory.".into());
     }
     bonsai_artifacts::validate_external_path(&req.evidence_directory).map_err(|e| e.to_string())?;
     if !req.evidence_directory.is_dir()
@@ -184,7 +236,10 @@ pub(super) fn run(value: Value) -> Result<Value> {
         artifacts.push(factors);
     }
     let request_path = req.evidence_directory.join("probe-request.json");
-    if capture_path.parent() == Some(req.evidence_directory.as_path())
+    let capture_directory = fs::canonicalize(capture_parent).map_err(|e| e.to_string())?;
+    let evidence_directory =
+        fs::canonicalize(&req.evidence_directory).map_err(|e| e.to_string())?;
+    if capture_directory == evidence_directory
         && capture_path
             .file_name()
             .and_then(|name| name.to_str())
@@ -207,17 +262,12 @@ pub(super) fn run(value: Value) -> Result<Value> {
         .parent()
         .ok_or("W8 probe executable has no parent.")?;
     let bytes = serde_json::to_vec(&req.check.probe).map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_PROBE_REQUEST_BYTES {
+        return Err("W8 private producer request exceeds its bound.".into());
+    }
     let request_digest = sha256(&bytes);
     let power_before = crate::host_cpu::power_snapshot();
-    let (now_tick, frequency) =
-        bonsai_windows_process::monotonic_ticks().map_err(|e| e.to_string())?;
-    let now_unix_ms = u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_millis(),
-    )
-    .map_err(|e| e.to_string())?;
+    let (now_tick, frequency, now_unix_ms) = clock_sample()?;
     let (total_timeout_seconds, execution_tick) = limits(&req, now_tick, frequency, now_unix_ms)?;
     crate::bounded_input::write_new_synced(&request_path, &bytes)?;
     // Verify and retain the input request in the same supervisor as the
@@ -239,16 +289,24 @@ pub(super) fn run(value: Value) -> Result<Value> {
     let request_removed = fs::remove_file(&request_path).is_ok();
     // Neither empty diagnostics nor the private token request are evidence.
     let stderr_path = req.evidence_directory.join("stderr.txt");
+    let mut retention_failures = Vec::new();
     if let Ok(bytes) = read(&stderr_path, 64 * 1024)
         && bytes.iter().all(u8::is_ascii_whitespace)
+        && fs::remove_file(&stderr_path).is_err()
     {
-        fs::remove_file(&stderr_path).map_err(|e| e.to_string())?;
+        retention_failures.push("blank-stderr-removal");
     }
     let stdout_path = req.evidence_directory.join("stdout.txt");
     // Preserve the native supervisor's own terminal observations separately
     // from the producer receipt, including explicit unknown on an intake error.
-    let owned_job_empty = result.as_ref().ok().and_then(|value| value["OwnedJobEmpty"].as_bool());
-    let cleanup_succeeded = result.as_ref().ok().and_then(|value| value["CleanupSucceeded"].as_bool());
+    let owned_job_empty = result
+        .as_ref()
+        .ok()
+        .and_then(|value| value["OwnedJobEmpty"].as_bool());
+    let cleanup_succeeded = result
+        .as_ref()
+        .ok()
+        .and_then(|value| value["CleanupSucceeded"].as_bool());
     let terminal_status = result
         .as_ref()
         .ok()
@@ -307,18 +365,29 @@ pub(super) fn run(value: Value) -> Result<Value> {
             receipt["producerReceipt"] = producer;
             // The parsed producer receipt is retained here; no duplicate
             // successful stdout file is needed by the offline handoff.
-            fs::remove_file(&stdout_path).map_err(|e| e.to_string())?;
-            if stderr_path.is_file() {
-                fs::remove_file(&stderr_path).map_err(|e| e.to_string())?;
+            if fs::remove_file(&stdout_path).is_err() {
+                retention_failures.push("successful-stdout-removal");
+            }
+            if stderr_path.is_file() && fs::remove_file(&stderr_path).is_err() {
+                retention_failures.push("successful-stderr-removal");
             }
         }
         Err(error) => {
             receipt["failure"] = json!(error);
             if let Ok(bytes) = read(&stdout_path, 64 * 1024)
                 && bytes.iter().all(u8::is_ascii_whitespace)
+                && fs::remove_file(&stdout_path).is_err()
             {
-                fs::remove_file(&stdout_path).map_err(|e| e.to_string())?;
+                retention_failures.push("blank-stdout-removal");
             }
+        }
+    }
+    receipt["retentionCleanupSucceeded"] = json!(retention_failures.is_empty());
+    receipt["retentionCleanupFailures"] = json!(retention_failures);
+    if !retention_failures.is_empty() {
+        receipt["status"] = json!("failed");
+        if receipt.get("failure").is_none() {
+            receipt["failure"] = json!("W8 evidence cleanup was not confirmed.");
         }
     }
     receipt["powerAfter"] = crate::host_cpu::power_snapshot();
@@ -366,6 +435,29 @@ mod tests {
         assert!(limits(&req, 1000, 999, 1000).is_err());
         req.timeout_seconds = 0;
         assert!(limits(&req, 1000, 1000, 1000).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn supervised_probe_rejects_ambiguous_live_request_fields() -> Result<()> {
+        let probe = json!({
+            "schemaVersion":1,"captureKind":"ffn-group-omission",
+            "modelPath":"model.gguf","adapterPath":null,"adapterScaleBits":"00000000",
+            "weightRepresentation":"Bonsai-2.5-PQ2_0","layer":15,
+            "runtimeSourceCommit":"b".repeat(40),"absoluteDeadlineUnixMs":240_000,
+            "capturePath":"capture.json","omittedGroups":[2,3],
+            "sequences":[]
+        });
+        check_live_probe_fields(&probe)?;
+        let mut missing = probe.clone();
+        missing
+            .as_object_mut()
+            .ok_or("Expected object fixture.")?
+            .remove("absoluteDeadlineUnixMs");
+        assert!(check_live_probe_fields(&missing).is_err());
+        let mut extra = probe;
+        extra["outputPath"] = json!("unexpected.json");
+        assert!(check_live_probe_fields(&extra).is_err());
         Ok(())
     }
 }

@@ -524,7 +524,11 @@ adapter-free arm, or its exact `sha256`, `scaleBits`, `maxRank`,
 `executionMode`, `storageBytes` and `executionIdentity`.
 The reader checks every requested committed token's ordered 64-layer
 attention/FFN brackets and ranks the first and subsequent token cohorts
-separately without selecting one. An incomplete, changed or already-compacted
+separately without selecting one. It verifies the producer's full-token
+workload and bracket scopes, named records, and separate loading and evaluation
+intervals against the encompassing elapsed duration. The residual elapsed time
+is diagnostic only: it includes producer overhead outside those intervals.
+An incomplete, changed or already-compacted
 capture cannot establish the full-graph attribution. Its report is diagnostic
 only and requires the independently retained owner power, original deadline
 and teardown observations; it is not a performance or promotion verdict.
@@ -633,7 +637,18 @@ resource ceilings, original monotonic deadline and per-arm power endpoints
 are distinct from the offline reconstruction screen. The wrapper cannot
 perform a new layer-attribution trial as a hidden precursor to the selected
 site: its `ffn-timing` command preview is for a separately reviewed,
-bounded attribution workload. The new native ownership and receipt paths
+bounded attribution workload. Live `fit-capture` and `check-replay` also
+receive the original `ownerDeadlineTick` and `tickFrequency` and clamp
+their local numerical deadlines to its remaining interval, reserving
+15 seconds for output, synchronous publication and aggregate cleanup.
+The wrapper reserves the entire bounded compensated-replay verification
+and cleanup before beginning that stage. Offline replay without a live
+owner trial may omit both clock fields; supplying only one is invalid.
+Native probe supervision rejects unknown producer fields before launch
+and rechecks the fixed arm's remaining budget after intake. A failure to
+remove duplicate or blank logs is retained as an explicit failed cleanup,
+not mistaken for a completed probe. Synchronous file I/O and final
+publication remain nonpreemptible. The new native ownership and receipt paths
 remain subject to their compiled and actual-device gates.
 
 [TokenGate](https://arxiv.org/abs/2610.26754v1) is a separate long-prefill

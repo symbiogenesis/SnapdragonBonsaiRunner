@@ -442,7 +442,11 @@ fn geometry(request: &Request, rank: usize) -> Value {
         "processMemoryQualified":false,"performanceQualified":false})
 }
 
-pub(super) fn run(value: Value, started: Instant) -> crate::Result<Value> {
+pub(super) fn run(
+    value: Value,
+    started: Instant,
+    owner_deadline: Option<Instant>,
+) -> crate::Result<Value> {
     let request: Request = serde_json::from_value(value).map_err(|error| error.to_string())?;
     if !(1..=super::MAX_RANK).contains(&request.controls.rank)
         || !request.controls.ridge.is_finite()
@@ -456,6 +460,7 @@ pub(super) fn run(value: Value, started: Instant) -> crate::Result<Value> {
             request.controls.time_budget_milliseconds,
         ))
         .ok_or("Structured compensation deadline overflow.")?;
+    let deadline = owner_deadline.map_or(deadline, |owner| deadline.min(owner));
     let mut work = 0;
     request.validate(deadline, &mut work)?;
     let mut rows = Vec::new();
