@@ -26,4 +26,4 @@ This note records the `prism-inference` `v0.1.35` prerelease built from fixed up
 
 - Promoted `REVIEWED_0_1_35 = Some(("0.1.35", "3bc76f135bf23c538b3bb789aef382143ff36839"))` across all existing `0.1.34` gates plus `RSQ4KVF_RELEASE`, `NARIQ_TRELLIS_RELEASE`, and `BONSAI_2_5_RELEASE`.
 - Kept `K4V3_CONTEXT_RELEASE = None` pending dedicated K4/V3 capacity/quality qualification.
-- Kept default model selection at `Swift-Bonsai-2-PQ2_0` + Orca pending owner blinded `DR-G2` review and full acceptance qualification. Reserved `*-mtp` (`866`-tensor `nextn_predict_layers = 1`) Bonsai 2.5 checkpoints remain deferred to `v0.1.36+`.
+- Kept default model selection at `Swift-Bonsai-2-PQ2_0` + Orca pending independent blinded `DR-G2` assessment and full acceptance qualification. Reserved `*-mtp` (`866`-tensor `nextn_predict_layers = 1`) Bonsai 2.5 checkpoints remain deferred to `v0.1.36+`.
