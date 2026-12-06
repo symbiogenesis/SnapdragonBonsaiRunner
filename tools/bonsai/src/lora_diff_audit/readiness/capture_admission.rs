@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
+    time::Duration,
 };
 
 use serde::Deserialize;
@@ -56,7 +57,7 @@ pub(super) struct OwnerClock {
 }
 
 impl OwnerClock {
-    pub(super) fn contains_elapsed(&self, elapsed: std::time::Duration) -> bool {
+    pub(super) fn contains_elapsed(&self, elapsed: Duration) -> bool {
         let span = self
             .effective_deadline_tick
             .saturating_sub(self.started_tick);
@@ -209,7 +210,9 @@ impl PromotionCapture {
             || !(30..=900).contains(&capture.time_budget_seconds)
             || capture.elapsed_milliseconds == 0
             || capture.elapsed_milliseconds > capture.owner_elapsed_milliseconds
-            || capture.owner_elapsed_milliseconds >= capture.time_budget_seconds * 1000
+            || !capture
+                .owner_clock
+                .contains_elapsed(Duration::from_millis(capture.owner_elapsed_milliseconds))
             || capture.lingering_server_count != 0
             || capture.cred_dir_exists_after
             || capture.supplement.is_some()

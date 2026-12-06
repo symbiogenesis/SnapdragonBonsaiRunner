@@ -3005,6 +3005,15 @@ mod tests {
                 "in-budget",
             ),
             (
+                "shortened-deadline",
+                {
+                    let mut capture = capture.clone();
+                    capture["ownerClock"]["effectiveDeadlineTick"] = json!(1002);
+                    capture
+                },
+                "in-budget",
+            ),
+            (
                 "teardown",
                 {
                     let mut capture = capture.clone();
