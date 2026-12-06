@@ -5,6 +5,16 @@ work and links to the acceptance contracts.
 
 ## 2026-12-06
 
+- Sealed the [60-group DaisyRose W1 packet](daisyrose-composition.md#complete-w1-assessment-packet) with 20 groups per split. Native intake binds the ordered requests, rubric and objective policies, and the creative scorer compares each edited execution with the dense parent.
+
+- Added [local installation and repair of pinned DR-W1](daisyrose-composition.md#packaged-dr-c2-qualification), first-turn activation of explicitly selected primary and extra adapters and v2 steering, and restoration of saved extra-adapter scales by artifact digest.
+
+- New [FFN recovery plans](weight-space-programming.md#bounded-native-capacity-screen) select reduced-rank ridge, bind the fitting method into the plan digest and preserve replay of historical pivoted-ridge plans.
+
+- Added native provisioning and serving for the pinned mixed ASR decoder and embedded recovery factors, including Q8 rollback, interruption recovery, donor cleanup and candidate build-input tracking.
+
+- Prepared the [held-out ASR replay inputs](weight-editing-playbook.md#capture-a-frozen-asr-recovery-candidate) from two LibriSpeech test-clean readers, with 183,200 F32 samples and 29 independently sourced reference words per arm. The reference SHA-256 is `1437e6527929fe0031d0c22dd725cb70691bddc8f24c73b2aea569585324f4a3` and the owner's four-worker workload SHA-256 is `66b73d5368f78ca52eae778c0681eabc827cbd3f7dc32cb07fb60c6099537698`.
+
 - Enabled the verified local DR-W1 at scale 1.0 on PQ2 and the embedded 30,460-byte VoiceDesign edit on the app's locked Q8 speech path, with explicit rollback for both. Added exact rank-reduction replay, resource-constrained FFN selection, reproducible three-arm settings and four sealed creative-writing groups. Held-out model, listening and runtime-resource verdicts remain in [PLAN.md](../PLAN.md).
 
 - Generated the [frozen smaller ASR decoder and recovery adapter](weight-editing-playbook.md#prepare-a-smaller-asr-base) at `afd84e99` using native Release `bonsai-tools` SHA-256 `f9274a31648d5fdd95d8e8bcee8fbe8719f9f3e293ea05f3dce143ed7b557651`. Transplanting 169 decoder projections saved 721,283,072 GGUF bytes. Retained the generated base, 44,647-byte recovery adapter and both native receipts in the owner research cache under `weight-editing/asr-decoder-mixed-q0-r1-1206`. Transcription quality, process memory and latency still need measurement.
