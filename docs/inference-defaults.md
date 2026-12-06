@@ -3,7 +3,12 @@
 Chat uses the verified template and the [pinned Rust Prism runtime](../config/prism-inference.lock.json)
 with thinking off by default. [Bonsai 2.5 selection](model-selection.md#default-native-model-representations)
 picks PQ2 or PTQ1 by cached weights and memory. The matching PQ2 base can attach
-verified local DaisyRose at scale `1.0`. Chat uses eight CPU row workers on X1 and
+verified local DaisyRose at scale `1.0`. For an offline install, place
+`daisyrose-npu-r16-drw1.gguf` in the data directory's `adapters` folder.
+The SHA-keyed cache takes precedence when both copies exist. An explicit
+`--daisyrose-lora PATH` to the same verified bytes on PQ2 uses the same scale.
+Use `--no-daisyrose-lora` for standalone PQ2 or set `daisyrose_scale` to zero
+for a single request. Chat uses eight CPU row workers on X1 and
 X2, and four when the host family is unknown. Automatic placement attempts
 [X2 NPU acceleration](hexagon.md) and retains CPU execution if initialization
 is unavailable.

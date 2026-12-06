@@ -60,6 +60,31 @@ pub struct DaisyRoseLoraLock {
     pub default_scale_tenths: Option<u8>,
 }
 
+impl DaisyRoseLoraLock {
+    /// Load the reviewed identity independently of whether its cache entry exists.
+    ///
+    /// # Errors
+    /// Returns an error if the compiled lock is invalid.
+    pub fn compiled() -> Result<Self, String> {
+        parse_daisyrose_lora_lock(PINNED_DAISYROSE_LOCK)
+    }
+
+    /// Default scale for held, digest-verified bytes on the selected base.
+    /// A hosted candidate follows its promotion setting even when supplied locally.
+    #[must_use]
+    pub fn verified_copy_scale_tenths(&self, base_sha256: &str, adapter_sha256: &str) -> u8 {
+        if self.base_model_sha256 == base_sha256
+            && self.sha256 == adapter_sha256
+            && self.envelope == "npu-friendly"
+            && (self.source.is_none() || self.default_enabled)
+        {
+            self.default_scale_tenths.unwrap_or(0)
+        } else {
+            0
+        }
+    }
+}
+
 /// Resolved external path and immutable identity for a verified DaisyRose multi-rank `LoRA` artifact.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DaisyRoseLoraArtifact {
@@ -161,17 +186,20 @@ impl DaisyRoseLoraArtifact {
         !self.url.is_empty()
     }
 
-    /// The other pinned cache location for a hosted adapter that can reuse its SHA-keyed copy.
+    /// The other pinned location recognized by the same launch policy.
     #[must_use]
     pub fn alternate_pinned_cache_path(&self, data: &Path) -> Option<PathBuf> {
-        self.has_remote_source().then(|| {
-            let local = local_pinned_cache_path(data, &self.sha256);
-            if self.path == local {
-                adapter_cache_path(data, &self.revision, &self.filename)
-            } else {
-                local
-            }
-        })
+        let local = local_pinned_cache_path(data, &self.sha256);
+        let other = if self.has_remote_source() {
+            adapter_cache_path(data, &self.revision, &self.filename)
+        } else {
+            local_install_path(data)
+        };
+        if self.path == local {
+            Some(other)
+        } else {
+            (self.path == other).then_some(local)
+        }
     }
 
     /// Resolve the compiled `config/daisyrose-lora.lock.json` against an explicit lowercase
@@ -196,7 +224,7 @@ impl DaisyRoseLoraArtifact {
         )?;
         Ok(resolve_pinned_artifact(
             data,
-            parse_daisyrose_lora_lock(PINNED_DAISYROSE_LOCK)?,
+            DaisyRoseLoraLock::compiled()?,
             expected_base_sha256,
         ))
     }
@@ -212,6 +240,10 @@ fn adapter_cache_path(data: &Path, identity: &str, filename: &str) -> PathBuf {
 
 fn local_pinned_cache_path(data: &Path, sha256: &str) -> PathBuf {
     adapter_cache_path(data, sha256, LOCAL_PINNED_DAISYROSE_FILENAME)
+}
+
+fn local_install_path(data: &Path) -> PathBuf {
+    data.join("adapters").join(LOCAL_PINNED_DAISYROSE_FILENAME)
 }
 
 fn resolve_pinned_artifact(
@@ -233,9 +265,21 @@ fn resolve_pinned_artifact(
         }
         return Some(hosted);
     }
-    let scale_tenths = lock.default_scale_tenths.filter(|tenths| *tenths > 0)?;
-    local_path.is_file().then(|| DaisyRoseLoraArtifact {
-        path: local_path,
+    let scale_tenths = lock.verified_copy_scale_tenths(expected_base_sha256, &lock.sha256);
+    if scale_tenths == 0 {
+        return None;
+    }
+    let path = if local_path.is_file() {
+        local_path
+    } else {
+        let installed = local_install_path(data);
+        if !reusable_local_cache(data, &installed) {
+            return None;
+        }
+        installed
+    };
+    Some(DaisyRoseLoraArtifact {
+        path,
         bytes: lock.bytes,
         sha256: lock.sha256.clone(),
         base_model_sha256: lock.base_model_sha256,
@@ -581,6 +625,12 @@ mod pinned_lock_tests {
             .join(&source.filename);
         promoted.source = Some(source);
         promoted.default_enabled = true;
+        assert_eq!(lock.verified_copy_scale_tenths(pq2_sha, &lock.sha256), 10);
+        assert_eq!(lock.verified_copy_scale_tenths(pq2_sha, &"0".repeat(64)), 0);
+        assert_eq!(
+            lock.verified_copy_scale_tenths(crate::Bonsai25Variant::Ptq1.sha256(), &lock.sha256),
+            0
+        );
         let first_run = resolve_pinned_artifact(&data, promoted.clone(), pq2_sha)
             .ok_or("expected clean-install adapter destination")?;
         assert_eq!(first_run.path, hosted_path);
@@ -597,6 +647,16 @@ mod pinned_lock_tests {
                 .ok_or("missing local adapter parent dir")?,
         )
         .map_err(|error| error.to_string())?;
+        let installed = super::local_install_path(&data);
+        fs::write(&installed, b"local-install-fixture").map_err(|error| error.to_string())?;
+        let flat = resolve_pinned_artifact(&data, lock.clone(), pq2_sha)
+            .ok_or("expected local install to be discoverable")?;
+        assert_eq!(flat.path, installed);
+        assert_eq!(
+            flat.alternate_pinned_cache_path(&data),
+            Some(expected_path.clone())
+        );
+        assert_eq!(flat.effective_default_scale_tenths(), 10);
         fs::write(&expected_path, b"local-daisyrose-placeholder")
             .map_err(|error| error.to_string())?;
 
@@ -617,6 +677,7 @@ mod pinned_lock_tests {
 
         let mut opt_in = promoted.clone();
         opt_in.default_enabled = false;
+        assert_eq!(opt_in.verified_copy_scale_tenths(pq2_sha, &lock.sha256), 0);
         let staged = resolve_pinned_artifact(&data, opt_in, pq2_sha)
             .ok_or("expected staged hosted destination")?;
         assert_eq!(staged.path, hosted_path);

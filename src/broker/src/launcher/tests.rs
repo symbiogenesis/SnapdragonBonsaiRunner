@@ -532,7 +532,10 @@ fn daisyrose_no_flag_and_promoted_selection_rules() -> Result<(), LaunchError> {
     explicit_matching.daisyrose_lora = Some(other_path.clone());
     assert_eq!(
         explicit_matching.resolve_daisyrose_selection_with(Some(promoted)),
-        Some(super::DaisyRoseSelection::Explicit(other_path))
+        Some(super::DaisyRoseSelection::Explicit {
+            path: other_path,
+            base_sha256: bonsai_cpu_policy::Bonsai25Variant::Pq2.sha256(),
+        })
     );
     Ok(())
 }
@@ -621,7 +624,10 @@ fn daisyrose_active_cache_aliases_preserve_explicit_pin() -> std::io::Result<()>
         .ok_or_else(|| std::io::Error::other("Missing custom adapter selection"))?;
     assert_eq!(
         custom_selection,
-        super::DaisyRoseSelection::Explicit(custom)
+        super::DaisyRoseSelection::Explicit {
+            path: custom,
+            base_sha256: bonsai_cpu_policy::Bonsai25Variant::Pq2.sha256(),
+        }
     );
     assert_eq!(
         LaunchConfig::verify_daisyrose_selection(&custom_selection)
@@ -2812,7 +2818,10 @@ fn daisyrose_stacks_with_nariq_cow_reserve_and_ignores_pq2_pinned_lock() -> std:
     let selection = cfg.resolve_daisyrose_selection_with(Some(pq2_promoted));
     assert_eq!(
         selection,
-        Some(super::DaisyRoseSelection::Explicit(gguf_path.clone()))
+        Some(super::DaisyRoseSelection::Explicit {
+            path: gguf_path.clone(),
+            base_sha256: bonsai_cpu_policy::NariqVariant::Bpw2_5.sha256(),
+        })
     );
     let verified = selection
         .as_ref()
@@ -2910,9 +2919,10 @@ fn daisyrose_stacks_with_vulkan_and_with_composite_suffix_speculation() -> std::
     let gguf_path = temp.path().join("daisy-stack.gguf");
     let sha256 = build_test_daisyrose_gguf(&gguf_path, 16)?;
     let bytes = std::fs::metadata(&gguf_path)?.len();
-    let verified = LaunchConfig::verify_daisyrose_selection(&super::DaisyRoseSelection::Explicit(
-        gguf_path.clone(),
-    ))
+    let verified = LaunchConfig::verify_daisyrose_selection(&super::DaisyRoseSelection::Explicit {
+        path: gguf_path.clone(),
+        base_sha256: bonsai_cpu_policy::Bonsai25Variant::Pq2.sha256(),
+    })
     .map_err(|e| std::io::Error::other(format!("{e:?}")))?
     .ok_or_else(|| std::io::Error::other("missing verified daisyrose"))?;
     let reserve = verified.reserve_bytes();

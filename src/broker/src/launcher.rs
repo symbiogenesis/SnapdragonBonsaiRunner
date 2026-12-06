@@ -194,7 +194,10 @@ pub struct LaunchCheck {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum DaisyRoseSelection {
-    Explicit(PathBuf),
+    Explicit {
+        path: PathBuf,
+        base_sha256: &'static str,
+    },
     Pinned {
         artifact: Box<bonsai_cpu_policy::DaisyRoseLoraArtifact>,
         explicitly_passed: bool,
@@ -1223,7 +1226,10 @@ impl LaunchConfig {
                     });
                 }
             }
-            return Some(DaisyRoseSelection::Explicit(explicit.clone()));
+            return Some(DaisyRoseSelection::Explicit {
+                path: explicit.clone(),
+                base_sha256: expected_base_sha256,
+            });
         }
         pinned
             .filter(|artifact| artifact.default_enabled)
@@ -1296,8 +1302,13 @@ impl LaunchConfig {
         selection: &DaisyRoseSelection,
     ) -> Result<Option<VerifiedDaisyRose>, LaunchError> {
         match selection {
-            DaisyRoseSelection::Explicit(path) => {
-                Self::verify_explicit_multi_rank_adapter(path, 0, false).map(Some)
+            DaisyRoseSelection::Explicit { path, base_sha256 } => {
+                let mut verified = Self::verify_explicit_multi_rank_adapter(path, 0, false)?;
+                let lock = bonsai_cpu_policy::DaisyRoseLoraLock::compiled()
+                    .map_err(|_| LaunchError::Policy)?;
+                verified.default_scale_tenths =
+                    lock.verified_copy_scale_tenths(base_sha256, verified.guard.sha256());
+                Ok(Some(verified))
             }
             DaisyRoseSelection::Pinned {
                 artifact,
