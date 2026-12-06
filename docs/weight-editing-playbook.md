@@ -398,8 +398,25 @@ original bytes and the frozen assessment, requires review schema 2 and explicit
 `reviewMethod: "independent-blinded-audio-capable-agent"` before deriving
 `sourceBoundCaptureVerified` and the source-bound rubric screen outcome.
 Historical schema-1 captures remain readable as rubric diagnostics, not
-source-bound capture evidence. This producer does not adjudicate the independent
-blind listening review, uninterrupted power, production parity, performance or
+source-bound capture evidence. For the current two-review comparison use
+`tts-edit-listening-consensus` with `captures`, `assessment`, `policy` and
+exactly two `reviews` (all absolute paths and SHA-256 pins). The independent
+schema-1 policy binds `capturesSha256`, `assessmentSha256`, a rubric file pin,
+two assigned reviewers (`listener`, `modelVersion`, `configurationSha256`,
+`contextSha256`) and one `firstReviewerEditedFirst` boolean per frozen pair
+in capture order. Keep the policy and unblinding key separate from the
+reviewers' isolated contexts; only complete exact neutral-identity clips,
+text/design context and the anchored rubric enter those contexts.
+The second reviewer receives the opposite within-pair order.
+Each schema-3 review extends the schema-2 review with
+`provenance: {reviewer, policySha256, rubricSha256}` and optional ordered
+`abstentions` entries (`position`, `requestSha256`, `wavSha256`, `reason`;
+1-based position in the assigned clip order). A byte-identical pair is
+reviewed once by each reviewer; it cannot establish a design gain. The native
+consensus checks both inventories and assignments, applies the unchanged
+rubric thresholds independently, and leaves abstention or material disagreement
+pending. It does not authenticate external reviewer independence or actual
+audio access, or qualify uninterrupted power, production parity, performance or
 promotion. Actual clips and qualified audio-capable reviewers remain required
 under the existing [gate decision protocol](validation.md#mechanical-and-agent-decidable-gates).
 
