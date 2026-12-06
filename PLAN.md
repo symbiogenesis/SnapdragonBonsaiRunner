@@ -988,7 +988,12 @@ DaisyRose already attaches locally on the matching PQ2 base at scale 1.0 when
 verified; universal automatic provisioning remains gated by DR-G2/DR-C1/DR-C2.
 The other weight-edit routes have no active-base frozen candidate with a complete
 promotion verdict. Do not substitute historical Orca or steering results for
-active-base evidence or reopen closed trials.
+active-base evidence or reopen closed trials. On 2026-12-06 the local 66,930,944-byte
+DR-W1 GGUF and 30,460-byte TTS JSON matched their independently recorded SHA-256
+pins. The historical DR-G2 sealed review inputs and authenticated exclusions
+were still absent from the known staging/cache paths. Obtain them from an
+owner-supplied authenticated archive, or obtain independent exclusions before
+admitting the prepared replacement. No default or production lock changed.
 
 #### Primary: cheaper model execution with small weight edits
 
@@ -1231,10 +1236,16 @@ derivation and held-out evidence.
   prompt, text and sampler. Use `speech-evaluation tts-edit-listening` with
   independently reviewed, blinded WAV pairs across varied texts. Determine
   whether design adherence improves while intelligibility and continuity hold.
-  The native assessment now binds the frozen profile and listening inventory,
+  The native assessment binds the frozen profile and listening inventory,
   independent review identities, decoded-audio identity and frozen plan pin,
-  and defect/nonregression verdicts.
-  Hosted CI and live listening remain open.
+  and defect/nonregression verdicts. Native `speech-evaluation tts-edit-plan`
+  freezes two distinct text/design pairs and exact request bodies with the
+  existing candidate/scale and independently reviewed runtime pins; all three
+  focused listening/plan regressions passed at `e8cbd2d3`. Implement the bounded
+  source-bound paired capture producer (including per-arm Design-reference PCM
+  identity, common settings, original WAVs and teardown), then obtain actual
+  held-out clips and independent listening. The hosted quantization evaluator
+  is not an adapter comparator. Hosted CI and live listening remain open.
 - [ ] **Hand-write a new ASR LoRA for faster transcription within a smaller memory budget.**
   Opt-in `AsrLoraAdapter` (dense/sparse `A` with reusable zero-alloc scratch,
   `step_argmax`/`prefill_argmax`/`dec.token_embd.weight` argmax, JSON loading,

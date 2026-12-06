@@ -3,6 +3,10 @@
 This log summarizes retired entries. [PLAN.md](../PLAN.md) tracks the remaining
 work and links to the acceptance contracts.
 
+## 2026-12-06
+
+- Reverified the cached DR-W1 DaisyRose and frozen rank-one TTS adapter byte identities, prioritized existing candidates without changing defaults, and integrated exact two-pair TTS listening-plan preparation; three selected Windows ARM64 regressions and the language guard passed in 68.2 seconds, with live captures and independent promotion acceptance still in PLAN.
+
 ## 2026-12-05
 
 - Integrated four weight-editing source lanes at `8579d006`: frozen FFN/stack geometry, ordered three-arm and residual-capture evidence, stored-factor LoRA refit and sensitivity, pinned ASR recovery and TTS review; all 19 selected Windows ARM64 regressions and the language guard passed in 175.7 seconds with matched AC endpoints, leaving actual-model, hosted and promotion gates in PLAN.
