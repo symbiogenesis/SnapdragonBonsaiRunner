@@ -1373,7 +1373,11 @@ fn summarize_compacted_ffn(path: &Path) -> Result<CompactedFfnSummary> {
         ) {
             (Some(1), Some(sites), None) => sites,
             (Some(2), None, Some(sites)) => sites,
-            _ => return Err("Compacted FFN receipt has an ambiguous or unsupported site inventory.".into()),
+            _ => {
+                return Err(
+                    "Compacted FFN receipt has an ambiguous or unsupported site inventory.".into(),
+                );
+            }
         }
         .as_array()
         .ok_or("Compacted FFN receipt missing site array.")?;
@@ -1387,7 +1391,9 @@ fn summarize_compacted_ffn(path: &Path) -> Result<CompactedFfnSummary> {
             let groups = site["omittedGroups"]
                 .as_array()
                 .ok_or("Missing FFN omittedGroups array.")?;
-            let rank = site["recoveryRank"].as_u64().ok_or("Missing FFN recoveryRank.")?;
+            let rank = site["recoveryRank"]
+                .as_u64()
+                .ok_or("Missing FFN recoveryRank.")?;
             if selection_receipt && groups.is_empty() && rank == 0 {
                 continue;
             }
@@ -1422,7 +1428,9 @@ fn summarize_compacted_ffn(path: &Path) -> Result<CompactedFfnSummary> {
     let planned_net = agg["netPackedMinusFactorPayloadBytes"]
         .as_u64()
         .ok_or("Missing netPackedMinusFactorPayloadBytes.")?;
-    let sites = evaluated["sites"].as_array().ok_or("Missing sites array.")?;
+    let sites = evaluated["sites"]
+        .as_array()
+        .ok_or("Missing sites array.")?;
     let site_count = sites.len();
     let mut omitted_group_count = 0_usize;
     for site in sites {

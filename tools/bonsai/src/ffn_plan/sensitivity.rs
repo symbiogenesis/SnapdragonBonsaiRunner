@@ -321,7 +321,8 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
                     return Err(format!(
                         "Duplicate U2 FFN option for layer {} and candidate {c_idx}.",
                         site.layer
-                    ).into());
+                    )
+                    .into());
                 }
                 let accounting = option_accounting(
                     &cand.omitted_groups,

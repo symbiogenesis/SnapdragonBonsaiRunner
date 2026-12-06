@@ -71,7 +71,14 @@ fn refit_capture_receipt_binds_original_artifact_and_parent() -> crate::Result<(
     let rows = vec![
         make_row("one", "group-one", 0, "fit", None, vec![1.0, 0.0]),
         make_row("two", "group-two", 0, "fit", None, vec![0.0, 1.0]),
-        make_row("three", "group-three", 0, "development", None, vec![1.0, 1.0]),
+        make_row(
+            "three",
+            "group-three",
+            0,
+            "development",
+            None,
+            vec![1.0, 1.0],
+        ),
     ];
     let bytes = serde_json::to_vec(&rows).map_err(|error| error.to_string())?;
     std::fs::write(&path, &bytes).map_err(|error| error.to_string())?;
@@ -132,7 +139,14 @@ fn refit_split_guards_cover_joint_candidate_and_signed_zero() -> crate::Result<(
     let fixture = vec![
         make_row("sample-a", "group-a", 0, "fit", None, vec![1.0, 0.0]),
         make_row("sample-b", "group-b", 0, "fit", None, vec![0.0, 1.0]),
-        make_row("sample-c", "group-c", 0, "development", None, vec![1.0, 1.0]),
+        make_row(
+            "sample-c",
+            "group-c",
+            0,
+            "development",
+            None,
+            vec![1.0, 1.0],
+        ),
     ];
     let rows: Vec<RefitRow> =
         serde_json::from_value(json!(fixture)).map_err(|error| error.to_string())?;
@@ -146,14 +160,16 @@ fn refit_split_guards_cover_joint_candidate_and_signed_zero() -> crate::Result<(
     assert!(validate_cross_site_splits(&[rows.clone(), second]).is_err());
     let mut zero_variant = rows;
     zero_variant[2].input = vec![1.0, -0.0];
-    assert!(validate_refit_rows(
-        &zero_variant,
-        "synthetic",
-        RefitAMode::ActivationWeightedRidge,
-        false,
-        None,
-    )
-    .is_err());
+    assert!(
+        validate_refit_rows(
+            &zero_variant,
+            "synthetic",
+            RefitAMode::ActivationWeightedRidge,
+            false,
+            None,
+        )
+        .is_err()
+    );
     Ok(())
 }
 

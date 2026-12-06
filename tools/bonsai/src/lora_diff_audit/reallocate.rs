@@ -94,7 +94,8 @@ impl ReallocateRanksConfig {
             {
                 return Err("sensitivityCapturePin requires an independent parent digest and is the exclusive measurement source.".into());
             }
-            bonsai_artifacts::validate_external_path(&pin.path).map_err(|error| error.to_string())?;
+            bonsai_artifacts::validate_external_path(&pin.path)
+                .map_err(|error| error.to_string())?;
             let bytes = crate::bounded_input::read_regular_file(
                 &pin.path,
                 MAX_SENSITIVITY_CAPTURE_BYTES,
@@ -104,7 +105,9 @@ impl ReallocateRanksConfig {
             hasher.update(&bytes)?;
             let sha256 = hasher.finalize_hex()?;
             if sha256 != pin.expected_sha256 {
-                return Err("Site sensitivity capture differs from its independent SHA-256 pin.".into());
+                return Err(
+                    "Site sensitivity capture differs from its independent SHA-256 pin.".into(),
+                );
             }
             let capture: SensitivityCapture = crate::bounded_input::read_json_bytes(&bytes)?;
             self.capture_sha256 = Some(sha256);
@@ -133,7 +136,11 @@ impl ReallocateRanksConfig {
                 .iter()
                 .collect::<BTreeSet<_>>()
                 != capture.diagnostic_prompt_sha256s.iter().collect()
-                || self.diagnostic_prompt_sha256s.iter().collect::<BTreeSet<_>>().len()
+                || self
+                    .diagnostic_prompt_sha256s
+                    .iter()
+                    .collect::<BTreeSet<_>>()
+                    .len()
                     != self.diagnostic_prompt_sha256s.len())
         {
             return Err(
@@ -218,7 +225,9 @@ pub(super) fn validate_reallocate_config(config: &ReallocateRanksConfig) -> crat
             );
         }
         if !seen_digests.insert(digest) {
-            return Err("reallocateConfig.diagnosticPromptSha256s must not repeat a digest.".into());
+            return Err(
+                "reallocateConfig.diagnosticPromptSha256s must not repeat a digest.".into(),
+            );
         }
     }
     if config.site_sensitivities.is_empty() {
@@ -367,7 +376,10 @@ fn evaluate_site_sensitivity(
 
     let weighted_utility = fisher_weight * reasoning_kl_gap - penalty_weight * thinking_off_penalty;
     if !weighted_utility.is_finite() {
-        return Err(format!("Site '{}' weighted sensitivity utility is nonfinite.", entry.target));
+        return Err(format!(
+            "Site '{}' weighted sensitivity utility is nonfinite.",
+            entry.target
+        ));
     }
     Ok(EvaluatedSensitivity {
         reasoning_kl_gap,

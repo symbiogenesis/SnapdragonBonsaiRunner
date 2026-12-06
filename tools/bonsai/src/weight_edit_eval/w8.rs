@@ -1,8 +1,7 @@
 //! W8.4 offline screening of normal and equal-resource complete answers.
 use super::{
-    AcStatus, AggregatePower, ArmKind, ComparisonFamily, OrderingMode, PlanRequest, PowerSnapshot,
-    CATEGORY_MAX_LATENCY_RATIO, MAX_PAIRED_LOSS_CAP, RUBRIC_FLOOR,
-    count_as_f64,
+    AcStatus, AggregatePower, ArmKind, CATEGORY_MAX_LATENCY_RATIO, ComparisonFamily,
+    MAX_PAIRED_LOSS_CAP, OrderingMode, PlanRequest, PowerSnapshot, RUBRIC_FLOOR, count_as_f64,
     median_f64, median_i128, require_sha256, schedule_for_ordering, validate_plan,
     validate_power_snapshot,
 };
@@ -96,7 +95,9 @@ impl Assessment {
                 .iter()
                 .any(|c| per_category.get(*c).is_none_or(|g| g.len() < 4))
             {
-                return Err(format!("W8 {split} needs four distinct groups per category."));
+                return Err(format!(
+                    "W8 {split} needs four distinct groups per category."
+                ));
             }
         }
         if count != self.tasks.len() {
@@ -191,8 +192,12 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
     let mut normal_quality_pass = true;
     let mut equal_quality_pass = true;
     let mut failures = Vec::new();
-    let evidence = serde_json::to_vec(&(&screen.aggregate_power, screen.infrastructure_valid, &screen.observations))
-        .map_err(|e| e.to_string())?;
+    let evidence = serde_json::to_vec(&(
+        &screen.aggregate_power,
+        screen.infrastructure_valid,
+        &screen.observations,
+    ))
+    .map_err(|e| e.to_string())?;
     let observations_sha256 =
         super::hash_domain_bytes(b"bonsai-w8-reviewed-observations-v1\0", &evidence)?;
     for (id, blocks) in &screen.observations {
@@ -215,7 +220,9 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
                 return Err("W8 observations do not follow their frozen normal and equal-resource arm order.".into());
             }
             let points = by_category.entry(&task.category).or_default();
-            let group = group_points.entry((&task.category, &task.group_sha256)).or_default();
+            let group = group_points
+                .entry((&task.category, &task.group_sha256))
+                .or_default();
             group.1 += 1;
             let mut block_scores = [None; 5];
             let mut objective = [None; 5];
@@ -260,7 +267,8 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
                                 .ok_or("Missing independent W8 review digest.")?,
                             "reviewSha256",
                         )?;
-                        let score = run.score
+                        let score = run
+                            .score
                             .filter(|&s| s <= 4)
                             .ok_or("Expected reviewed W8 score in 0..=4.")?;
                         points[slot] += i64::from(score);
@@ -277,10 +285,14 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
             }
             // Do not let improvement elsewhere conceal an individual regression.
             for (candidate, reference) in [(2, 0), (4, 3), (4, 2)] {
-                let passing = block_scores[candidate].zip(block_scores[reference])
-                    .is_some_and(|(c, r)| c >= RUBRIC_FLOOR && i32::from(r) - i32::from(c) <= MAX_PAIRED_LOSS_CAP)
+                let passing = block_scores[candidate]
+                    .zip(block_scores[reference])
+                    .is_some_and(|(c, r)| {
+                        c >= RUBRIC_FLOOR && i32::from(r) - i32::from(c) <= MAX_PAIRED_LOSS_CAP
+                    })
                     && mandatory[candidate] == Some(true)
-                    && objective[candidate].is_some() && objective[reference].is_some()
+                    && objective[candidate].is_some()
+                    && objective[reference].is_some()
                     && !(objective[reference] == Some(true) && objective[candidate] != Some(true));
                 if !passing {
                     if candidate == 4 {
@@ -307,7 +319,10 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
             let ratio = super::i128_to_f64(i128::from(candidate.total_ms))
                 / super::i128_to_f64(i128::from(original.total_ms));
             ratios.push(ratio);
-            category_order_ratios.entry((&task.category, order)).or_default().push(ratio);
+            category_order_ratios
+                .entry((&task.category, order))
+                .or_default()
+                .push(ratio);
             savings.push(
                 i128::from(original.serving_private_bytes)
                     - i128::from(candidate.serving_private_bytes),
@@ -327,7 +342,9 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
         let med = median_f64(&ratios);
         let pass = med.is_some_and(|r| r <= CATEGORY_MAX_LATENCY_RATIO);
         category_cap_passed &= pass;
-        category_resources.entry(category).or_insert_with(BTreeMap::new)
+        category_resources
+            .entry(category)
+            .or_insert_with(BTreeMap::new)
             .insert(order, json!({"medianLatencyRatio":med,"withinCap":pass}));
     }
     resources_pass &= category_cap_passed;
@@ -417,7 +434,10 @@ mod tests {
             }
             plan["splits"][split] = json!(ids);
         }
-        let heldout = plan["splits"]["heldout"].as_array().ok_or("fixture split")?.clone();
+        let heldout = plan["splits"]["heldout"]
+            .as_array()
+            .ok_or("fixture split")?
+            .clone();
         for key in heldout {
             let id = key.as_str().ok_or("fixture ID")?.to_owned();
             let mut blocks = Vec::new();
@@ -444,7 +464,10 @@ mod tests {
         }
         let pin = run(plan.clone())?["planSha256"].clone();
         let mut overlap = plan.clone();
-        let fit_id = overlap["splits"]["fit"][0].as_str().ok_or("fixture fit ID")?.to_owned();
+        let fit_id = overlap["splits"]["fit"][0]
+            .as_str()
+            .ok_or("fixture fit ID")?
+            .to_owned();
         let group = overlap["w8Assessment"]["tasks"][&fit_id]["groupSha256"].clone();
         overlap["w8Assessment"]["tasks"][sha("facts")]["groupSha256"] = group;
         assert!(run(overlap).is_err());
@@ -466,17 +489,25 @@ mod tests {
         assert_eq!(failed["decision"], "no-go");
         assert_eq!(failed["normalReviewedGain"], false);
         let mut objective = screen.clone();
-        objective["observations"][sha("facts")][0]["normal"][2]["objectiveChecksPassed"] = json!(false);
+        objective["observations"][sha("facts")][0]["normal"][2]["objectiveChecksPassed"] =
+            json!(false);
         assert_eq!(run(objective)?["decision"], "no-go");
         let mut slow_category = screen.clone();
         for n in 0..4 {
-            let id = if n == 0 { sha("facts") } else { sha(&format!("heldout-facts-{n}")) };
+            let id = if n == 0 {
+                sha("facts")
+            } else {
+                sha(&format!("heldout-facts-{n}"))
+            };
             slow_category["observations"][&id][0]["normal"][2]["totalMs"] = json!(110);
         }
         assert_eq!(run(slow_category)?["categoryLatencyCapPassed"], false);
         let mut infrastructure = screen.clone();
         infrastructure["infrastructureValid"] = json!(false);
-        assert_eq!(run(infrastructure)?["decision"], "ineligible-infrastructure");
+        assert_eq!(
+            run(infrastructure)?["decision"],
+            "ineligible-infrastructure"
+        );
         let mut unknown = screen;
         unknown["aggregatePower"]["before"]["acStatus"] = json!("unknown");
         assert_eq!(run(unknown)?["decision"], "ineligible-power");

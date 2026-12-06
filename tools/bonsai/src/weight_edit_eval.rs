@@ -3628,7 +3628,9 @@ mod tests {
         assert_eq!(receipt["pathFree"], true);
         assert_eq!(receipt["execution"]["pathFree"], true);
         assert_eq!(receipt["execution"]["scheduledInvocations"], 12);
-        let invocations = receipt["execution"]["invocations"].as_array().ok_or("invocations missing")?;
+        let invocations = receipt["execution"]["invocations"]
+            .as_array()
+            .ok_or("invocations missing")?;
         assert_eq!(invocations.len(), 12);
         assert_eq!(invocations[1]["arm"], "edited-dense");
         assert_eq!(invocations[1]["powerBefore"]["acStatus"], "connected");

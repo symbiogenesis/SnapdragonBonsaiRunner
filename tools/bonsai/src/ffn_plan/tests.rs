@@ -182,10 +182,16 @@ fn omission_only_and_mixed_rank_geometry_uses_same_canonical_groups() -> crate::
     ]);
     let plan = run(request(sites.clone()))?;
     assert_eq!(plan["sites"][0]["accounting"]["newFactorPayloadBytes"], 0);
-    assert_eq!(plan["aggregate"]["grossOmittedPackedPayloadBytes"], 12_533_760);
+    assert_eq!(
+        plan["aggregate"]["grossOmittedPackedPayloadBytes"],
+        12_533_760
+    );
     assert_eq!(plan["aggregate"]["newFactorPayloadBytes"], 655_360);
-    assert_eq!(plan["aggregate"]["netPackedMinusFactorPayloadBytes"], 11_878_400);
-    for groups in [json!([]), json!([0,0]), json!([16,0]), json!([17])] {
+    assert_eq!(
+        plan["aggregate"]["netPackedMinusFactorPayloadBytes"],
+        11_878_400
+    );
+    for groups in [json!([]), json!([0, 0]), json!([16, 0]), json!([17])] {
         let mut invalid = sites.clone();
         invalid[0]["omittedGroups"] = groups;
         assert!(run(request(invalid)).is_err());
@@ -396,8 +402,14 @@ fn sensitivity_rejects_duplicate_split_and_option_evidence() -> crate::Result<()
     let mut heldout = input.clone();
     heldout["heldoutPromptSha256s"] = json!(["d".repeat(64)]);
     let adjusted = run(heldout)?;
-    assert_eq!(adjusted["frozenSelectionSha256"], baseline["frozenSelectionSha256"]);
-    assert_ne!(adjusted["selectionInputSha256"], baseline["selectionInputSha256"]);
+    assert_eq!(
+        adjusted["frozenSelectionSha256"],
+        baseline["frozenSelectionSha256"]
+    );
+    assert_ne!(
+        adjusted["selectionInputSha256"],
+        baseline["selectionInputSha256"]
+    );
     let mut duplicate_split = input.clone();
     duplicate_split["fitPromptSha256s"] = json!(["a".repeat(64), "a".repeat(64)]);
     assert!(run(duplicate_split).is_err());

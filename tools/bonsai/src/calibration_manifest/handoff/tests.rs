@@ -19,10 +19,12 @@ fn seal_policy(manifest: &Value, packet: &mut Value, recovery: &str) -> crate::R
         .as_array()
         .ok_or("Missing sequences.")?
         .iter()
-        .map(|sequence| json!({
-            "sampleId":sequence["sampleId"],"groupId":sequence["groupId"],
-            "split":sequence["split"],"tokenIds":sequence["tokenIds"],
-        }))
+        .map(|sequence| {
+            json!({
+                "sampleId":sequence["sampleId"],"groupId":sequence["groupId"],
+                "split":sequence["split"],"tokenIds":sequence["tokenIds"],
+            })
+        })
         .collect::<Vec<_>>();
     let policy = json!({
         "graphIdentity":packet["studentExecution"]["graphIdentity"],
@@ -134,7 +136,9 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     seal_policy(
         &manifest,
         &mut replay,
-        fitted["artifactSha256"].as_str().ok_or("Missing recovery digest.")?,
+        fitted["artifactSha256"]
+            .as_str()
+            .ok_or("Missing recovery digest.")?,
     )?;
     let coefficient = |key: &str| -> crate::Result<f32> {
         serde_json::from_value(fitted["artifact"]["factors"][key][0][0].clone())

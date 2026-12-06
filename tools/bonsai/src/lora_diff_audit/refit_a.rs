@@ -633,9 +633,12 @@ pub(super) fn validate_refit_a_config(config: &RefitAConfig) -> crate::Result<()
                 return Err("captureReceipt requires rowsPath and expectedInputSha256.".into());
             }
             if !crate::identity::is_lower_hex(&pin.expected_sha256, 64) {
-                return Err("captureReceipt.expectedSha256 must be a lowercase SHA-256 digest.".into());
+                return Err(
+                    "captureReceipt.expectedSha256 must be a lowercase SHA-256 digest.".into(),
+                );
             }
-            bonsai_artifacts::validate_external_path(&pin.receipt_path).map_err(|e| e.to_string())?;
+            bonsai_artifacts::validate_external_path(&pin.receipt_path)
+                .map_err(|e| e.to_string())?;
         }
         if let Some(path) = &site.rows_path {
             bonsai_artifacts::validate_external_path(path).map_err(|e| e.to_string())?;
@@ -722,9 +725,7 @@ fn validate_cross_site_splits(resolved_rows: &[Vec<RefitRow>]) -> crate::Result<
                     row.sample_id.as_str(),
                     (row.group_id.as_str(), row.split, row.label),
                 )
-                .is_some_and(|previous| {
-                    previous != (row.group_id.as_str(), row.split, row.label)
-                })
+                .is_some_and(|previous| previous != (row.group_id.as_str(), row.split, row.label))
         {
             return Err("Refit sample/group identity differs across capture sites or crosses fit/development splits.".into());
         }

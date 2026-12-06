@@ -166,11 +166,7 @@ fn prefix_sha256(graph: &str, tokens: &[u32]) -> crate::Result<String> {
 // Mirror the exact Prism producer policy, not a digest of the captured rows.
 // This binds reset policy, fixed token sequences, groups and the recovery file
 // to each declared student graph; the original producer still needs review.
-fn prefix_policy_sha256(
-    plan: &Plan,
-    student: &Value,
-    recovery: &str,
-) -> crate::Result<String> {
+fn prefix_policy_sha256(plan: &Plan, student: &Value, recovery: &str) -> crate::Result<String> {
     let policy = json!({
         "graphIdentity":student["graphIdentity"],
         "omittedGroups":plan.capture.omitted_groups,
@@ -207,8 +203,12 @@ fn verify_rows(plan: &Plan, packet: &Value) -> crate::Result<()> {
     }
     let student_graph = packet["studentExecution"]["graphIdentity"]
         .as_str()
-        .filter(|g| !g.is_empty() && g.len() <= 1024 && !g.chars().any(char::is_control)
-            && *g != source.graph_identity)
+        .filter(|g| {
+            !g.is_empty()
+                && g.len() <= 1024
+                && !g.chars().any(char::is_control)
+                && *g != source.graph_identity
+        })
         .ok_or("Missing distinct student graph in W8 capture.")?;
     let recovery = match packet["schemaVersion"].as_u64() {
         Some(2) => "none",
@@ -286,16 +286,24 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
             {
                 return Err("W8 fitting requires an uncompensated schema-2 capture.".into());
             }
-            let controls = req.controls.ok_or("W8 fitting needs separately selected controls.")?;
-            let rank = controls["rank"].as_u64().ok_or("Missing selected W8 recovery rank.")?;
+            let controls = req
+                .controls
+                .ok_or("W8 fitting needs separately selected controls.")?;
+            let rank = controls["rank"]
+                .as_u64()
+                .ok_or("Missing selected W8 recovery rank.")?;
             if !controls["ridge"].is_number() || !controls["timeBudgetMilliseconds"].is_u64() {
                 return Err("W8 fitting requires explicit ridge and time controls.".into());
             }
             verify_selection(
                 &plan,
-                req.selected_sites.as_deref().ok_or("Missing selected FFN sites.")?,
+                req.selected_sites
+                    .as_deref()
+                    .ok_or("Missing selected FFN sites.")?,
                 rank,
-                req.plan_representation.as_deref().ok_or("Missing selected FFN representation.")?,
+                req.plan_representation
+                    .as_deref()
+                    .ok_or("Missing selected FFN representation.")?,
             )?;
             packet["controls"] = controls;
             if let Some(path) = req.output_path {
@@ -337,11 +345,15 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
             if artifact["studentExecution"]["prefixPolicySha256"]
                 != prefix_policy_sha256(&plan, &artifact["studentExecution"], "none")?
             {
-                return Err("Frozen recovery was fitted with a different student prefix policy.".into());
+                return Err(
+                    "Frozen recovery was fitted with a different student prefix policy.".into(),
+                );
             }
             let replay = crate::ffn_surrogate::check_replay_factors(&mut artifact, &mut packet)?;
             let passed = replay["developmentScreen"]["passed"] == true;
-            let compacted_plan_sha256 = if let Some(path) = req.compacted_plan_output_path.filter(|_| passed) {
+            let compacted_plan_sha256 = if let Some(path) =
+                req.compacted_plan_output_path.filter(|_| passed)
+            {
                 // A replay covers only this site. Derive a one-site plan from
                 // the observed omission and effective frozen rank.
                 let compacted = json!({"schemaVersion":1,"weightRepresentation":plan.representation()?,
