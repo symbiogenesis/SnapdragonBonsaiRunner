@@ -14,6 +14,7 @@ use super::{Operation, Request, TargetEnvelope, effective_envelope, select_tenso
 mod agent_reviews;
 pub(super) mod capture_admission;
 pub(super) mod zwz2_compare;
+pub(super) mod zwz2_discovery;
 
 const SWIFT_ASSESSMENT_LOCK: &str = include_str!("../../../../config/swift-assessment.lock.json");
 const SWIFT_LORA_LOCK: &str = include_str!("../../../../config/swift-lora.lock.json");

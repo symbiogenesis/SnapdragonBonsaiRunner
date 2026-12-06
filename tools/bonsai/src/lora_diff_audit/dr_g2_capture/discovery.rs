@@ -10,20 +10,7 @@ use super::{
     ScoredAnswerStatus, run_chat_completion,
 };
 
-const COMPLETION_CAP: u32 = 128;
-
-fn repeated_misses(attempts: &[Option<Vec<String>>]) -> Option<Vec<String>> {
-    let [Some(first), Some(second)] = attempts else {
-        return None;
-    };
-    Some(
-        first
-            .iter()
-            .filter(|fact| second.contains(fact))
-            .cloned()
-            .collect(),
-    )
-}
+use crate::lora_diff_audit::readiness::zwz2_discovery::{COMPLETION_CAP, repeated_misses};
 
 pub(super) fn collect(
     cases: &[crate::zwz2::Case],
