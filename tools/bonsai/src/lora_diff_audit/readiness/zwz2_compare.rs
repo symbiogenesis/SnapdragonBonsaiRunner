@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 
 use super::{
     BaseModelProfile, DrG2AppliedReviewReceipt, DrG2Evidence, DrG2PromotionReview,
-    MAX_DR_G2_EVIDENCE_BYTES, read_dr_g2_evidence_with_sha256, score_dr_g2_evidence,
-    strict_dr_g2_json, verify_dr_g2_digest,
+    MAX_DR_G2_EVIDENCE_BYTES, agent_reviews::VisionCapturePrompts, read_dr_g2_evidence_with_sha256,
+    score_dr_g2_evidence, strict_dr_g2_json, verify_dr_g2_digest,
 };
 
 #[derive(Deserialize)]
@@ -35,6 +35,13 @@ fn require_discovery(discovery: &Value, capture: &Value) -> crate::Result<()> {
             "ZwZ2 donor comparison requires a replayed discovery miss on the same device family."
                 .into(),
         );
+    }
+    Ok(())
+}
+
+fn require_prepared_controls(settings: &Value) -> crate::Result<()> {
+    if settings["promptControls"] != VisionCapturePrompts::prepared()?.comparison_controls() {
+        return Err("ZwZ2 donor comparison requires the prepared thinking mode and completion cap for every held-out arm.".into());
     }
     Ok(())
 }
@@ -255,6 +262,7 @@ pub(in super::super) fn run(request: Value) -> crate::Result<Value> {
     if let Some(discovery) = request.discovery {
         let discovery = discovery.verify()?;
         require_discovery(&discovery, &candidate.capture)?;
+        require_prepared_controls(&candidate.capture["visionComparisonSettings"])?;
         require_matched_reviews(&candidate, &daisy)?;
         result["discovery"] = discovery;
         result["schemaVersion"] = json!(2);
@@ -280,6 +288,22 @@ mod tests {
         discovery["repeatableGap"] = json!(true);
         discovery["deviceModel"] = json!("Snapdragon X Elite");
         assert!(require_discovery(&discovery, &capture).is_err());
+    }
+
+    #[test]
+    fn zwz2_matched_controls_must_follow_the_prepared_workload() -> crate::Result<()> {
+        let prepared = VisionCapturePrompts::prepared()?.comparison_controls();
+        let mut settings = json!({"promptControls": prepared});
+        require_prepared_controls(&settings)?;
+        settings["promptControls"]["pq2-short-zero"] =
+            json!({"zero-no-adapter":[true,8],"zero-scale":[true,8]});
+        assert!(require_prepared_controls(&settings).is_err());
+        settings["promptControls"] = prepared;
+        let image_id = crate::zwz2::cases("heldout")?.remove(0).prompt_id;
+        settings["promptControls"][&image_id] =
+            json!({"baseline":[false,512],"candidate":[false,512]});
+        assert!(require_prepared_controls(&settings).is_err());
+        Ok(())
     }
 
     fn profile(median: f64, lost: u64, passed: bool) -> crate::Result<ReviewedProfile> {

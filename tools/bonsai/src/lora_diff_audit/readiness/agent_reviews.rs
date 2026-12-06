@@ -38,6 +38,28 @@ pub(super) struct VisionCapturePrompts {
 }
 
 impl VisionCapturePrompts {
+    /// Match the per-arm timing controls in a sealed capture to the prepared request.
+    pub(super) fn comparison_controls(&self) -> Value {
+        let [zero] = &self.zero_scale_controls;
+        let settings = (zero.enable_thinking, zero.max_completion_tokens);
+        let mut controls = json!({});
+        controls[&zero.prompt_id] = json!({"zero-no-adapter": settings, "zero-scale": settings});
+        let mut scored = |id: &str, thinking: bool, cap: Option<u32>| {
+            let settings = (thinking, cap);
+            controls[id] = json!({"baseline": settings, "candidate": settings});
+        };
+        for prompt in &self.thinking_on_prompts {
+            scored(&prompt.prompt_id, true, prompt.max_completion_tokens);
+        }
+        for prompt in &self.thinking_off_prompts {
+            scored(&prompt.prompt_id, false, prompt.max_completion_tokens);
+        }
+        for prompt in &self.multimodal_prompts {
+            scored(&prompt.prompt_id, false, prompt.max_completion_tokens);
+        }
+        controls
+    }
+
     pub(super) fn prepared() -> crate::Result<Self> {
         let rubric: Rubric = serde_json::from_str(SHORT_RUBRIC).map_err(|e| e.to_string())?;
         let zero_prompt = "Reply with the single number 17.";
