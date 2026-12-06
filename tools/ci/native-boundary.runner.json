@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "7abbabc70ea36ccfe3830cbaa98f115e7f2609f6",
+  "sourceRevision": "ca7ba5eccd1f96c1d79fb0703ae87e2a6efa2396",
   "exclusions": [
     {
       "path": ".git",
@@ -171,14 +171,14 @@
     },
     {
       "path": "src/speech-asr/src/service.rs",
-      "bytes": 8423,
-      "sha256": "dcd4964cb7945fc9c321ddea9bc2c39379f60f24551e50a74b16f9165dca5a2f",
+      "bytes": 10999,
+      "sha256": "20ee3846bf614576059a682291b30f3b3023d70194bfd8eac5203b7a142d4229",
       "family": "native-asr"
     },
     {
       "path": "tools/bonsai/src/build_tools/candidates.rs",
-      "bytes": 15536,
-      "sha256": "f92d01dbe5947440500acfc2a43a22e74437966c8a81cc93740b45ef19429d87",
+      "bytes": 15704,
+      "sha256": "6e2ed2f4f8bd3805aeadbeaf7111787dfcd1c3e84585341f10e12b458c4659cf",
       "family": "compiler-provisioning"
     },
     {
@@ -237,8 +237,8 @@
     },
     {
       "path": "tools/bonsai/src/native_startup.rs",
-      "bytes": 17558,
-      "sha256": "6120feb717d616584a417cb6e2bf3cd647f1051dfb8f2a9845ec1f8f7d175eaa",
+      "bytes": 21143,
+      "sha256": "81ed15f674de31b3c263adb66c3a32238e1b0145d8b8369df8fe794694781c8d",
       "family": "compiler-provisioning"
     },
     {
