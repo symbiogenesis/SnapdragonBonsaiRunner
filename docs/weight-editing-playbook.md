@@ -467,6 +467,13 @@ pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-FfnOmissionPipeline.
     -FfnProbePath C:\External\Tools\ffn_patch_probe.exe -PrintRequestOnly
 ```
 
+Before a live schema-2 pipeline, independently review the complete
+`ffn-plan` sensitivity request and pin its native `selectionInputSha256`
+with `-SensitivityInputSha256`. The separately reviewed
+`-CalibrationManifestSha256` and `-FitPlanSha256` bind the selected site and
+fitting controls; matching geometry alone cannot substitute for the full
+sensitivity evidence pin. The preview produces no actual sensitivity verdict.
+
 ### Recipe D: W2/W8 three-arm evaluation harness (`plan`+`score` or native `-UseNativeExecute`)
 
 ```powershell

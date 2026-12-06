@@ -451,6 +451,14 @@ Invoke-TestCase -Name 'Invoke-FfnOmissionPipeline.ps1 explicit v2 splits, ffn-ti
     Assert-Throws -Message 'Live v2 requires explicit splits' -ExpectedPattern '-FitPrompts, -DevelopmentPrompts, and -HeldoutPrompts are required' -Action {
         [void](& $ffnScript -PlanSchemaVersion 2)
     }
+    Assert-Throws -Message 'Live v2 independently pins all sensitivity evidence' -ExpectedPattern 'independently reviewed -SensitivityInputSha256' -Action {
+        [void](& $ffnScript -PlanSchemaVersion 2 -FitPrompts @('fit') -DevelopmentPrompts @('dev') -HeldoutPrompts @('held'))
+    }
+    Assert-Throws -Message 'Geometry-only v1 does not accept a sensitivity evidence identity' -ExpectedPattern 'applies only to schema-2' -Action {
+        [void](& $ffnScript -PlanSchemaVersion 1 -SensitivityInputSha256 ('e' * 64) -PrintRequestOnly)
+    }
+    $pinned = (& $ffnScript -PlanSchemaVersion 2 -SensitivityInputSha256 ('e' * 64) -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($pinned.expectedSelectionInputSha256 -ceq ('e' * 64)) 'Preview preserves the independently held complete sensitivity input pin.'
 }
 
 Invoke-TestCase -Name 'Merge-ArmObservations and Invoke-ThreeArmEval.ps1 (zero duplicate arms, no dummy metrics, -UseNativeExecute)' -Body {
