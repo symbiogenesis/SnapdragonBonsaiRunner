@@ -482,7 +482,7 @@ pub(super) fn run(request: &Request) -> crate::Result<Value> {
     fs::create_dir(&evidence).map_err(|error| error.to_string())?;
     let path = evidence.join("tts-evaluation.json");
     let mut report = json!({"SchemaVersion": 3, "Revision": std::env::var("GITHUB_SHA").ok(),
-        "Status": "preparing", "Phase": "preparation", "QualityVerdict": "pending-human-listening",
+        "Status": "preparing", "Phase": "preparation", "QualityVerdict": "pending-independent-listening",
         "PowerBefore": power(), "PowerAfter": null,
         "PerformanceQualified": false,
         "PowerObservationLimit": "Per-workload and per-arm endpoint snapshots preserve unknown AC, saver and charge observations. Equal endpoints do not prove uninterrupted stability; performance qualification remains pending.",
@@ -510,7 +510,7 @@ pub(super) fn run(request: &Request) -> crate::Result<Value> {
     save(&path, &report)?;
     result?;
     Ok(
-        json!({"ReportPath": path, "QualityVerdict": "pending-human-listening",
+        json!({"ReportPath": path, "QualityVerdict": "pending-independent-listening",
         "Records": report["Records"].as_array().ok_or("Missing final records.")?.len()}),
     )
 }
