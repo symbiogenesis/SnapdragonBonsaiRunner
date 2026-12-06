@@ -1618,6 +1618,41 @@ single-order screen remains ineligible for production qualification.
 
 ### Offline TTS edit listening
 
+Use the model-free `tts-edit-plan` operation to prepare the frozen two-pair
+public-text/voice-design screen for the existing rank-one
+`voicedesign-to-base-k0-r1` candidate. Pass a request with
+`operation: "tts-edit-plan"`, `executableSha256`, `modelSetSha256` and
+`settingsSha256`. The three digests must identify the independently reviewed
+prebuilt executable, the record of the exact pinned Q8_0 Design/Base/codec
+model files (roles, lengths and SHA-256 values), and the effective common
+runtime settings record (including source, seed, sampler, explicit threads,
+24 kHz WAV output and fixed reference-generation policy). Do not invent a
+placeholder pin; the planner validates digest syntax, not their provenance.
+It fixes the candidate digest and active scale of 1.0, and rejects alternate
+candidate, text, design, scale, rate or inventory inputs.
+
+The report returns `assessmentJson` as the exact UTF-8 JSON document accepted
+by `tts-edit-listening`, with its `assessmentSha256`. Save that string as
+UTF-8 without a BOM or trailing newline, and freeze the pin before capture.
+Each `requests` entry contains the exact `bodyUtf8` HTTP synthesis request
+and its `requestSha256`; use the bytes without reserializing. The
+`inventorySha256` identifies the ordered, reviewed request inventory and stays
+unchanged when another legitimate runtime is bound. No model process starts;
+the report claims neither independent provenance verification nor quality.
+
+The existing hosted `evaluate`/`session` operations compare Q8_0 and Q4_K_M
+with a fixed voice description; they do not produce this adapter comparison.
+The remaining capture work needs a source-bound native prepared helper that
+holds the exact model/adapter files, collects both arms for both requests with
+the same fixed seed, sampler, threads and reference conditioning, binds
+original Design-reference PCM identities across the arms, and retains complete
+WAVs and process teardown. The Rust TTS library already exposes the Design
+PCM observer through `Synthesizer::synthesize_stream_observed_cancellable`.
+Use a fresh, predeclared bounded owner workload only after a conservative
+whole-work estimate and power/cleanup admission; otherwise use the owning
+hosted lane. No existing single-order quantization capture substitutes for
+these four clips, and no live evaluation is authorized by producing this plan.
+
 Pass `{"operation":"tts-edit-listening","captures":{"path":"…","sha256":"…"},"review":{"path":"…","sha256":"…"}}`
 to `bonsai-tools speech-evaluation`. Freeze the capture manifest before
 unblinding. Give the independent listener the requested text and voice design

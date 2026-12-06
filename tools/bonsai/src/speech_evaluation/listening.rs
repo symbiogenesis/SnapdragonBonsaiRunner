@@ -8,6 +8,31 @@ use serde_json::{Value, json};
 use super::FilePin;
 use crate::{Result, bounded_input, identity};
 
+const FROZEN_ADAPTER_SHA256: &str =
+    "ba15dcfd7bd6b285c55794fa389dbd1459c9c5b410415e5156f0f357eff6802a";
+const FROZEN_ADAPTER_SCALE: f32 = 1.0;
+const FROZEN_SAMPLE_RATE: u32 = 24_000;
+const FROZEN_REQUESTS: [(&str, &str); 2] = [
+    (
+        "The library is closed. I left the key beside the blue notebook.",
+        "A warm, low-pitched, patient adult narrator with a steady pace and clear pauses.",
+    ),
+    (
+        "\"Please wait,\" Mira said. \"The next train arrives in seven minutes.\"",
+        "A bright, animated adult speaker with crisp articulation and a lively pace.",
+    ),
+];
+
+/// Independently reviewed runtime identities. The planner never fabricates a
+/// runtime pin or reads a model to infer one from a filename.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct PlanRequest {
+    executable_sha256: String,
+    model_set_sha256: String,
+    settings_sha256: String,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
@@ -19,7 +44,7 @@ pub(super) struct Request {
 
 /// Reviewed identities and held-out inventory, frozen before capture/listening.
 /// The caller is responsible for authenticating this independent document.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Assessment {
     schema_version: u32,
@@ -32,12 +57,67 @@ struct Assessment {
     pairs: Vec<PlannedPair>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PlannedPair {
     request_sha256: String,
     voice_description_sha256: String,
     text_sha256: String,
+}
+
+pub(super) fn plan(request: &PlanRequest) -> Result<Value> {
+    if [
+        &request.executable_sha256,
+        &request.model_set_sha256,
+        &request.settings_sha256,
+    ]
+    .iter()
+    .any(|hash| !identity::is_lower_hex(hash, 64))
+    {
+        return Err("The TTS edit plan requires reviewed lowercase SHA-256 pins.".into());
+    }
+    let mut requests = Vec::with_capacity(FROZEN_REQUESTS.len());
+    let mut pairs = Vec::with_capacity(FROZEN_REQUESTS.len());
+    for (text, voice_description) in FROZEN_REQUESTS {
+        let body = serde_json::to_string(&json!({
+            "model": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+            "input": text,
+            "voice_description": voice_description,
+            "language": "Auto",
+            "response_format": "wav",
+        }))
+        .map_err(|error| error.to_string())?;
+        let pair = PlannedPair {
+            request_sha256: identity::sha256(body.as_bytes()),
+            voice_description_sha256: identity::sha256(voice_description.as_bytes()),
+            text_sha256: identity::sha256(text.as_bytes()),
+        };
+        requests.push(json!({"requestSha256":&pair.request_sha256,"bodyUtf8":body}));
+        pairs.push(pair);
+    }
+    let inventory = serde_json::to_vec(&requests).map_err(|error| error.to_string())?;
+    let assessment = Assessment {
+        schema_version: 1,
+        executable_sha256: request.executable_sha256.clone(),
+        model_set_sha256: request.model_set_sha256.clone(),
+        settings_sha256: request.settings_sha256.clone(),
+        adapter_sha256: FROZEN_ADAPTER_SHA256.to_owned(),
+        adapter_scale: FROZEN_ADAPTER_SCALE,
+        sample_rate: FROZEN_SAMPLE_RATE,
+        pairs,
+    };
+    let assessment_json = serde_json::to_string(&assessment).map_err(|error| error.to_string())?;
+    Ok(json!({
+        "schemaVersion":1,
+        "kind":"bonsai-tts-edit-plan",
+        "inventorySha256":identity::sha256(&inventory),
+        "assessmentSha256":identity::sha256(assessment_json.as_bytes()),
+        "assessmentJson":assessment_json,
+        "requests":requests,
+        "modelProcessStarted":false,
+        "independentProvenanceVerified":false,
+        "productionQualified":false,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -366,6 +446,100 @@ pub(super) fn score(request: &Request) -> Result<Value> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn tts_edit_plan_freezes_exact_requests_and_rejects_changed_capture_identity() -> Result<()> {
+        let request = json!({"operation":"tts-edit-plan",
+            "executableSha256":"1".repeat(64), "modelSetSha256":"2".repeat(64),
+            "settingsSha256":"3".repeat(64)});
+        let report = super::super::run(request.clone())?;
+        let assessment_json = report["assessmentJson"]
+            .as_str()
+            .ok_or("Missing assessment bytes.")?;
+        assert_eq!(
+            report["assessmentSha256"],
+            identity::sha256(assessment_json.as_bytes())
+        );
+        assert_eq!(report["modelProcessStarted"], false);
+        assert_eq!(report["independentProvenanceVerified"], false);
+        assert_eq!(report["productionQualified"], false);
+        let assessment: Assessment =
+            serde_json::from_str(assessment_json).map_err(|error| error.to_string())?;
+        let bodies = report["requests"]
+            .as_array()
+            .ok_or("Missing request bodies.")?;
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(assessment.pairs.len(), 2);
+        assert_eq!(assessment.adapter_sha256, FROZEN_ADAPTER_SHA256);
+        assert_eq!(assessment.sample_rate, FROZEN_SAMPLE_RATE);
+        assert_eq!(
+            assessment.adapter_scale.to_bits(),
+            FROZEN_ADAPTER_SCALE.to_bits()
+        );
+        for ((entry, pair), (text, description)) in
+            bodies.iter().zip(&assessment.pairs).zip(FROZEN_REQUESTS)
+        {
+            let body = entry["bodyUtf8"].as_str().ok_or("Missing body bytes.")?;
+            let value: Value = serde_json::from_str(body).map_err(|error| error.to_string())?;
+            assert_eq!(entry["requestSha256"], pair.request_sha256);
+            assert_eq!(pair.request_sha256, identity::sha256(body.as_bytes()));
+            assert_eq!(pair.text_sha256, identity::sha256(text.as_bytes()));
+            assert_eq!(
+                pair.voice_description_sha256,
+                identity::sha256(description.as_bytes())
+            );
+            assert_eq!(value["input"], text);
+            assert_eq!(value["voice_description"], description);
+            assert_eq!(value["language"], "Auto");
+            assert_eq!(value["response_format"], "wav");
+        }
+        assert_eq!(
+            report["inventorySha256"],
+            identity::sha256(&serde_json::to_vec(bodies).map_err(|error| error.to_string())?)
+        );
+
+        // Metadata-only synthetic capture: the same admission function used by
+        // the listening scorer must accept the generated assessment unchanged.
+        // WAV byte verification and independent listening have separate tests.
+        let mut captures: Value =
+            serde_json::from_str(assessment_json).map_err(|error| error.to_string())?;
+        for pair in captures["pairs"].as_array_mut().ok_or("Missing pairs.")? {
+            pair["original"] = json!({"path":"unused-baseline.wav", "sha256":"a".repeat(64)});
+            pair["edited"] = json!({"path":"unused-edited.wav", "sha256":"b".repeat(64)});
+        }
+        let check_capture = |value: Value| -> Result<()> {
+            let captures: Captures =
+                serde_json::from_value(value).map_err(|error| error.to_string())?;
+            admit_assessment(&assessment, &captures)
+        };
+        check_capture(captures.clone())?;
+        for field in ["executableSha256", "modelSetSha256", "settingsSha256"] {
+            let mut changed = request.clone();
+            changed[field] = json!("9".repeat(64));
+            let next = super::super::run(changed.clone())?;
+            assert_ne!(next["assessmentSha256"], report["assessmentSha256"]);
+            assert_eq!(next["inventorySha256"], report["inventorySha256"]);
+            changed[field] = json!("A".repeat(64));
+            assert!(super::super::run(changed).is_err());
+            let mut mismatched = captures.clone();
+            mismatched[field] = json!("9".repeat(64));
+            assert!(check_capture(mismatched).is_err());
+        }
+        for field in ["adapterSha256", "adapterScale", "sampleRate", "pairs"] {
+            let mut changed = request.clone();
+            changed[field] = Value::Null;
+            assert!(super::super::run(changed).is_err());
+        }
+        let mut mismatched = captures.clone();
+        mismatched["pairs"][0]["textSha256"] = json!("f".repeat(64));
+        assert!(check_capture(mismatched).is_err());
+        captures["pairs"]
+            .as_array_mut()
+            .ok_or("Missing captured pairs.")?
+            .truncate(1);
+        assert!(check_capture(captures).is_err());
+        Ok(())
+    }
 
     #[test]
     fn tts_edit_listening_scores_blind_wav_pairs_and_rejects_substitution() -> Result<()> {
