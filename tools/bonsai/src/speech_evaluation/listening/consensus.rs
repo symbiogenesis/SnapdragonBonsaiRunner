@@ -197,7 +197,9 @@ fn verify_contexts(policy: &Policy, captures: &Captures) -> Result<bool> {
                 if pin.sha256 != reviewer.context_sha256
                     || pin.read(128 * 1024)? != expected.as_bytes()
                 {
-                    return Err("TTS review context differs from its canonical blinded assignment.".into());
+                    return Err(
+                        "TTS review context differs from its canonical blinded assignment.".into(),
+                    );
                 }
             }
             Ok(true)
@@ -318,9 +320,9 @@ fn material_disagreement(reports: &[Value; 2]) -> bool {
                         .any(|dimension| {
                             let first = a[*arm]["ratings"][*dimension]["score"].as_u64();
                             let second = b[*arm]["ratings"][*dimension]["score"].as_u64();
-                            first.zip(second).is_none_or(|(x, y)| {
-                                x.abs_diff(y) > 1 || (x >= 3) != (y >= 3)
-                            })
+                            first
+                                .zip(second)
+                                .is_none_or(|(x, y)| x.abs_diff(y) > 1 || (x >= 3) != (y >= 3))
                         })
                 })
                 || [
@@ -453,13 +455,15 @@ mod tests {
             "schemaVersion":2,"executableSha256":digest('4'),"modelSetSha256":digest('5'),
             "settingsSha256":digest('6'),"adapterSha256":digest('7'),"adapterScale":1.0,
             "sampleRate":24000,"pairs":pairs
-        })).map_err(|error| error.to_string())?;
+        }))
+        .map_err(|error| error.to_string())?;
         let order = [false, true];
         let rubric = digest('0');
         let (first, first_copies) = context(&captures, &rubric, &order, 0)?;
         let (second, second_copies) = context(&captures, &rubric, &order, 1)?;
-        let read = |context: &str| crate::strict_json::decode(context.as_bytes())
-            .map_err(|error| error.to_string());
+        let read = |context: &str| {
+            crate::strict_json::decode(context.as_bytes()).map_err(|error| error.to_string())
+        };
         assert_eq!(read(&first)?["clips"][0]["wavSha256"], digest('a'));
         assert_eq!(read(&second)?["clips"][0]["wavSha256"], digest('b'));
         assert_eq!(read(&first)?["clips"].as_array().map(Vec::len), Some(3));
@@ -469,12 +473,18 @@ mod tests {
         assert_eq!(second_copies[0]["source"]["path"], "edited/private.wav");
         assert!(!first.contains("private.wav"));
         assert!(!second.contains("private.wav"));
-        assert_ne!(identity::sha256(first.as_bytes()), identity::sha256(second.as_bytes()));
+        assert_ne!(
+            identity::sha256(first.as_bytes()),
+            identity::sha256(second.as_bytes())
+        );
         assert!(context(&captures, &rubric, &[false], 0).is_err());
         let pin = |name: &str, context: &str| -> Result<FilePin> {
             let path = dir.join(name);
             std::fs::write(&path, context).map_err(|error| error.to_string())?;
-            Ok(FilePin {path, sha256:identity::sha256(context.as_bytes())})
+            Ok(FilePin {
+                path,
+                sha256: identity::sha256(context.as_bytes()),
+            })
         };
         let first_pin = pin("one.json", &first)?;
         let second_pin = pin("two.json", &second)?;
@@ -604,6 +614,6 @@ mod tests {
         let mut second = report.clone();
         second["pairs"][0]["original"]["ratings"]["prosody"]["score"] = json!(4);
         assert!(material_disagreement(&[report.clone(), second]));
-        assert!(!material_disagreement(&[report.clone(),report]));
+        assert!(!material_disagreement(&[report.clone(), report]));
     }
 }

@@ -2,12 +2,11 @@
 
 use super::{
     Ac, Arm, Artifact, FilePin, Plan, Power, native_budget_seconds, native_clips,
-    native_reference_words,
     native_proof::{
         self, Entry, MEMORY_LIMIT_BYTES, PHYSICAL_RESERVE_BYTES, Proof, REQUIRED_AVAILABLE_BYTES,
         WORK_RESERVE_SECONDS, milliseconds,
     },
-    validated_derivation,
+    native_reference_words, validated_derivation,
 };
 use crate::{Result, bounded_input, identity, startup_cancel};
 use bonsai_artifacts::{ArtifactError, VerifiedFile, asr_edit_capture, validate_external_path};
