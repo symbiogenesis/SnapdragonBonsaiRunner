@@ -196,6 +196,13 @@ fn read_pinned<T: serde::de::DeserializeOwned>(
 }
 
 impl AgentReviewEvidence {
+    pub(super) fn scoring_contexts(&self) -> [&str; 2] {
+        [
+            &self.primary.independent_context_sha256,
+            &self.secondary.independent_context_sha256,
+        ]
+    }
+
     fn validate_headers(&self) -> crate::Result<()> {
         let reviewed_policy: Rubric = serde_json::from_str(SHORT_RUBRIC)
             .map_err(|error| crate::cli::bounded_json_error(&error))?;

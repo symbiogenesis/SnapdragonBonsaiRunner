@@ -329,8 +329,10 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   `schemaVersion: 1`, `operation: "review-controls"`, and
   `imageQualifications` containing both pinned files in the same order.
   The result identifies the reviewers, configurations, policy and number of
-  matching judgments. Actual held-out reviews must bind those qualifications
-  to their own independent scoring sessions.
+  matching judgments. For the schema-2 donor comparison, use those same two
+  qualifications for both packets. Give each grader a fresh session for each
+  packet, for four held-out sessions in total. A conflicting score for the
+  same answer to the same image prompt leaves the comparison unresolved.
 
   Image-answer fields contribute three points in proportion to exact matches.
   An invalid answer schema earns zero field points. Agreed grounded, partial

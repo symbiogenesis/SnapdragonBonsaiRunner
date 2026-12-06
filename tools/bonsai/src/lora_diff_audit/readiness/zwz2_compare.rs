@@ -43,6 +43,7 @@ struct ReviewedProfile {
     evidence: DrG2Evidence,
     scoring: Value,
     capture: Value,
+    scoring_contexts: [String; 2],
     scored_sha256: String,
     apply_sha256: String,
 }
@@ -70,6 +71,10 @@ fn read_profile(
         &scored_sha256,
         &receipt.updated_evidence_sha256,
     )?;
+    let review = evidence
+        .agent_review
+        .as_ref()
+        .ok_or("Missing independent ZwZ2 review.")?;
     if !evidence.vision_primary
         || evidence.schema_version != 3
         || receipt.schema_version != 3
@@ -80,10 +85,7 @@ fn read_profile(
         || evidence.base_model != Some(BaseModelProfile::Bonsai25Pq2)
         || evidence.orca_adapter_sha256.is_some()
         || evidence.candidate_adapter_sha256 != adapter_sha256
-        || !evidence
-            .agent_review
-            .as_ref()
-            .is_some_and(|review| review.matches_apply_receipt(&receipt))
+        || !review.matches_apply_receipt(&receipt)
     {
         return Err("ZwZ2 comparison requires candidate-bound schema-3 independent image decisions, verified review pins, and a private blind key.".into());
     }
@@ -106,12 +108,50 @@ fn read_profile(
             &receipt,
         )?;
     Ok(ReviewedProfile {
+        scoring_contexts: review.scoring_contexts().map(str::to_owned),
         evidence,
         scoring,
         capture,
         scored_sha256,
         apply_sha256: input.apply_receipt_sha256.clone(),
     })
+}
+
+fn require_matched_reviews(
+    candidate: &ReviewedProfile,
+    daisy: &ReviewedProfile,
+) -> crate::Result<()> {
+    if candidate.scoring["agentReview"]["imageEvidence"]["qualificationSha256s"]
+        != daisy.scoring["agentReview"]["imageEvidence"]["qualificationSha256s"]
+        || candidate
+            .scoring_contexts
+            .iter()
+            .any(|context| daisy.scoring_contexts.contains(context))
+    {
+        return Err("ZwZ2 comparison requires the same qualified graders in fresh scoring sessions for each blinded packet.".into());
+    }
+    let mut scores = BTreeMap::new();
+    for pair in candidate
+        .evidence
+        .multimodal_prompts
+        .iter()
+        .chain(&daisy.evidence.multimodal_prompts)
+    {
+        for arm in [&pair.baseline, &pair.candidate] {
+            let key = (&pair.prompt_id, &arm.response_sha256);
+            let score = (arm.score.to_bits(), arm.visual_grounding_preserved);
+            if scores
+                .insert(key, score)
+                .is_some_and(|prior| prior != score)
+            {
+                return Err(format!(
+                    "ZwZ2 comparison has inconsistent scores for an identical image answer on {}.",
+                    pair.prompt_id
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn image_inventory(evidence: &DrG2Evidence) -> BTreeMap<&str, (&str, &str)> {
@@ -215,6 +255,7 @@ pub(in super::super) fn run(request: Value) -> crate::Result<Value> {
     if let Some(discovery) = request.discovery {
         let discovery = discovery.verify()?;
         require_discovery(&discovery, &candidate.capture)?;
+        require_matched_reviews(&candidate, &daisy)?;
         result["discovery"] = discovery;
         result["schemaVersion"] = json!(2);
     }
@@ -251,11 +292,36 @@ mod tests {
         Ok(ReviewedProfile {
             evidence: serde_json::from_value(template).map_err(|e| e.to_string())?,
             capture: json!({"visionComparisonSettings": {"seed":"42"}, "helperSha256":"a".repeat(64)}),
+            scoring_contexts: ["1".repeat(64), "2".repeat(64)],
             scored_sha256: "b".repeat(64),
             apply_sha256: "c".repeat(64),
             scoring: json!({"drG2Passed": passed, "gates": {"multimodalGain": {
                 "candidateMedianScore": median, "candidateVisualGroundingLost": lost}}}),
         })
+    }
+
+    #[test]
+    fn zwz2_donor_requires_fresh_paired_reviews_and_consistent_shared_answers() -> crate::Result<()>
+    {
+        let mut candidate = profile(4.0, 0, true)?;
+        let mut daisy = profile(3.0, 0, true)?;
+        let pins = json!(["3".repeat(64), "4".repeat(64)]);
+        for profile in [&mut candidate, &mut daisy] {
+            profile.scoring["agentReview"]["imageEvidence"]["qualificationSha256s"] = pins.clone();
+        }
+        daisy.scoring_contexts = ["5".repeat(64), "6".repeat(64)];
+        require_matched_reviews(&candidate, &daisy)?;
+        daisy.scoring_contexts[1] = candidate.scoring_contexts[0].clone();
+        assert!(require_matched_reviews(&candidate, &daisy).is_err());
+        daisy.scoring_contexts[1] = "6".repeat(64);
+        daisy.scoring["agentReview"]["imageEvidence"]["qualificationSha256s"][0] =
+            json!("7".repeat(64));
+        assert!(require_matched_reviews(&candidate, &daisy).is_err());
+        daisy.scoring["agentReview"]["imageEvidence"]["qualificationSha256s"] = pins;
+        daisy.evidence.multimodal_prompts[0].baseline.score = 1.0;
+        assert!(require_matched_reviews(&candidate, &daisy).is_err());
+        daisy.evidence.multimodal_prompts[0].baseline.response_sha256 = "8".repeat(64);
+        require_matched_reviews(&candidate, &daisy)
     }
 
     #[test]
