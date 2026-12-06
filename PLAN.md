@@ -1056,6 +1056,21 @@ aggregate endpoint; charge was 72–73%. The older `db038173` trial remains
 closed. These are source checks, not model, performance, uninterrupted-power,
 hosted or quality qualification.
 
+The 2026-12-06 four-lane integrated source at `6705d69c` completed its
+single predeclared 720-second model-free allowance in 165.3 seconds
+(estimated 600 seconds including cold compilation and cleanup).
+The selected PowerShell AST/FFN wrapper cases, owned-language guard,
+`bonsai-speech-tts` qualification-library exact capture regression and
+all-feature Release package build passed. The `bonsai-tools` first selected
+test failed at compilation (`E0382`, partially moved plan SHA-256); no
+tools test executed and the other 14 exact cases were skipped. The ownership
+fix at `438a0a5e` remains uncompiled; the closed trial was not retried.
+AC was connected, energy saver off and charge 90–91% at all aggregate and
+package/wrapper endpoints. The dedicated scratch lane was removed.
+These are source checks, not live capture, performance, quality or
+uninterrupted-power qualification. Run the owning compiled regressions
+against the corrected source before any model intake or promotion.
+
 For near-term default enablement, advance the existing locked DR-W1 DaisyRose
 and frozen speech candidate before deriving additional candidates. This priority
 is for promotion readiness, not a change to W8's primary research objective.

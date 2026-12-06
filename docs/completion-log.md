@@ -5,6 +5,8 @@ work and links to the acceptance contracts.
 
 ## 2026-12-06
 
+- Integrated four ambitious weight-edit source lanes at `6705d69c`: independent FFN fit/replay and Job supervision, W1/W2 control attribution and diagnostic evidence, W8 per-dimension review admission, ASR ordered PCM, and native paired TTS capture; two wrapper cases, language guard, TTS qualification regression and Release build passed in 165.3 seconds, while the tools compiler failure was corrected at `438a0a5e` without retry and all 15 tools regression verdicts and empirical gates remain in PLAN.
+
 - Reverified the cached DR-W1 DaisyRose and frozen rank-one TTS adapter byte identities, prioritized existing candidates without changing defaults, and integrated exact two-pair TTS listening-plan preparation; three selected Windows ARM64 regressions and the language guard passed in 68.2 seconds, with live captures and independent promotion acceptance still in PLAN.
 
 ## 2026-12-05
