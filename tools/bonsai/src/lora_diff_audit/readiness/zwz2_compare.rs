@@ -174,7 +174,11 @@ fn image_inventory(evidence: &DrG2Evidence) -> BTreeMap<&str, (&str, &str)> {
         .collect()
 }
 
-fn compare(candidate: &ReviewedProfile, daisy: &ReviewedProfile) -> crate::Result<Value> {
+fn compare(
+    candidate: &ReviewedProfile,
+    daisy: &ReviewedProfile,
+    schema_version: u32,
+) -> crate::Result<Value> {
     if candidate.capture["visionComparisonSettings"] != daisy.capture["visionComparisonSettings"]
         || candidate.capture["helperSha256"] != daisy.capture["helperSha256"]
         || image_inventory(&candidate.evidence) != image_inventory(&daisy.evidence)
@@ -195,7 +199,26 @@ fn compare(candidate: &ReviewedProfile, daisy: &ReviewedProfile) -> crate::Resul
     let (candidate_median, candidate_lost) = visual(candidate)?;
     let (daisy_median, daisy_lost) = visual(daisy)?;
     let beats_daisy = candidate_median > daisy_median && candidate_lost <= daisy_lost;
-    let passed = candidate.scoring["drG2Passed"] == true && beats_daisy;
+    let mut passed = candidate.scoring["drG2Passed"] == true && beats_daisy;
+    // Both captures measured plain PQ2. Earlier receipts used only the donor capture's PQ2 gate.
+    let mut repeated_pq2 = None;
+    if schema_version == 3 {
+        let gate = &daisy.scoring["gates"]["multimodalGain"];
+        let pq2_median = gate["baselineMedianScore"]
+            .as_f64()
+            .ok_or("Missing repeated plain-PQ2 visual median.")?;
+        let pq2_lost = gate["baselineVisualGroundingLost"]
+            .as_u64()
+            .ok_or("Missing repeated plain-PQ2 grounding count.")?;
+        let beats_pq2 = candidate_median > pq2_median && candidate_lost <= pq2_lost;
+        passed &= beats_pq2;
+        repeated_pq2 = Some(json!({
+            "baselineMedianScore": pq2_median,
+            "baselineVisualGroundingLost": pq2_lost,
+            "visualMedianMargin": candidate_median - pq2_median,
+            "passed": beats_pq2,
+        }));
+    }
     let record = |profile: &ReviewedProfile| {
         json!({
             "adapterSha256": profile.evidence.candidate_adapter_sha256,
@@ -205,8 +228,8 @@ fn compare(candidate: &ReviewedProfile, daisy: &ReviewedProfile) -> crate::Resul
             "visual": profile.scoring["gates"]["multimodalGain"],
         })
     };
-    Ok(json!({
-        "schemaVersion": 1, "operation": "compare",
+    let mut result = json!({
+        "schemaVersion": schema_version, "operation": "compare",
         "status": if passed { "visual-screen-passed" } else { "visual-screen-failed" },
         "passed": passed, "candidate": record(candidate), "daisyRose": record(daisy),
         "candidateTextAndPq2VisualGates": candidate.scoring["gates"],
@@ -214,21 +237,25 @@ fn compare(candidate: &ReviewedProfile, daisy: &ReviewedProfile) -> crate::Resul
         "groundingLosses": { "candidate": candidate_lost, "daisyRose": daisy_lost },
         "visualGainOverDaisyRose": beats_daisy, "performanceQualified": false,
         "scope": "Held-out response quality only. Derivation, DR-C1 logits and rollback, composition and device promotion require separate evidence.",
-    }))
+    });
+    if let Some(control) = repeated_pq2 {
+        result["daisyRoseCapturePq2Control"] = control;
+    }
+    Ok(result)
 }
 
 pub(in super::super) fn run(request: Value) -> crate::Result<Value> {
     let request: Request =
         serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
     let lock = DaisyRoseLoraLock::compiled()?;
-    if !matches!(request.schema_version, 1 | 2)
-        || (request.schema_version == 2) != request.discovery.is_some()
+    if !(1..=3).contains(&request.schema_version)
+        || (request.schema_version >= 2) != request.discovery.is_some()
         || request.operation != "compare"
         || !crate::identity::is_lower_hex(&request.candidate_adapter_sha256, 64)
         || request.candidate_adapter_sha256 == lock.sha256
         || request.candidate_adapter_bytes == 0
     {
-        return Err("ZwZ2 compare requires a distinct candidate identity and a discovery pin for schema 2. Schema 1 accepts only historical quality replay.".into());
+        return Err("ZwZ2 compare requires schema 1, 2 or 3, a distinct candidate identity and a discovery pin for schemas 2 and 3.".into());
     }
     let daisy = read_profile(&request.daisy_rose, &lock.sha256, lock.bytes)?;
     let scale = f64::from(
@@ -258,7 +285,7 @@ pub(in super::super) fn run(request: Value) -> crate::Result<Value> {
             return Err("ZwZ2 comparison requires the verified F16 residual-writer donor and locked DaisyRose factor envelopes.".into());
         }
     }
-    let mut result = compare(&candidate, &daisy)?;
+    let mut result = compare(&candidate, &daisy, request.schema_version)?;
     if let Some(discovery) = request.discovery {
         let discovery = discovery.verify()?;
         require_discovery(&discovery, &candidate.capture)?;
@@ -269,7 +296,6 @@ pub(in super::super) fn run(request: Value) -> crate::Result<Value> {
             &daisy.evidence,
         ])?;
         result["discovery"] = discovery;
-        result["schemaVersion"] = json!(2);
     }
     Ok(result)
 }
@@ -359,17 +385,45 @@ mod tests {
     {
         let mut candidate = profile(4.0, 0, true)?;
         let mut daisy = profile(3.0, 1, false)?;
-        assert_eq!(compare(&candidate, &daisy)?["passed"], true);
+        assert_eq!(compare(&candidate, &daisy, 1)?["passed"], true);
         daisy.scoring["gates"]["multimodalGain"]["candidateMedianScore"] = json!(4.0);
-        assert_eq!(compare(&candidate, &daisy)?["passed"], false);
+        assert_eq!(compare(&candidate, &daisy, 1)?["passed"], false);
         daisy.scoring["gates"]["multimodalGain"]["candidateMedianScore"] = json!(3.0);
         candidate.scoring["gates"]["multimodalGain"]["candidateVisualGroundingLost"] = json!(2);
-        assert_eq!(compare(&candidate, &daisy)?["passed"], false);
+        assert_eq!(compare(&candidate, &daisy, 1)?["passed"], false);
         candidate.scoring["gates"]["multimodalGain"]["candidateVisualGroundingLost"] = json!(0);
         candidate.scoring["drG2Passed"] = json!(false);
-        assert_eq!(compare(&candidate, &daisy)?["passed"], false);
+        assert_eq!(compare(&candidate, &daisy, 1)?["passed"], false);
         daisy.capture["visionComparisonSettings"]["seed"] = json!("17");
-        assert!(compare(&candidate, &daisy).is_err());
+        assert!(compare(&candidate, &daisy, 1).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn zwz2_current_comparison_requires_a_win_against_repeated_plain_pq2() -> crate::Result<()> {
+        let candidate = profile(3.5, 1, true)?;
+        let mut daisy = profile(3.0, 1, false)?;
+        for (pq2_score, pq2_lost, expected) in [
+            (3.0, 1, true),
+            (3.5, 1, false),
+            (4.0, 1, false),
+            (3.0, 0, false),
+        ] {
+            let gate = &mut daisy.scoring["gates"]["multimodalGain"];
+            gate["baselineMedianScore"] = json!(pq2_score);
+            gate["baselineVisualGroundingLost"] = json!(pq2_lost);
+            let result = compare(&candidate, &daisy, 3)?;
+            assert_eq!(result["visualGainOverDaisyRose"], true);
+            assert_eq!(result["passed"], expected);
+            let repeat = &result["daisyRoseCapturePq2Control"];
+            assert_eq!(repeat["visualMedianMargin"], 3.5 - pq2_score);
+            assert_eq!(repeat["passed"], expected);
+            for version in [1, 2] {
+                let historical = compare(&candidate, &daisy, version)?;
+                assert_eq!(historical["passed"], true);
+                assert!(historical.get("daisyRoseCapturePq2Control").is_none());
+            }
+        }
         Ok(())
     }
 }
