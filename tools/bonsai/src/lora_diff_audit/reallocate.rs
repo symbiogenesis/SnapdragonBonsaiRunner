@@ -11,10 +11,14 @@ use crate::calibration_metrics::{
 };
 
 use super::gguf_adapter::{
-    ExportDtype, ExportTensorPair, read_lora_gguf_pairs_with_identity, sort_pairs_canonically,
-    swift_base_dims_map, write_lora_gguf_with_limit,
+    ExportDtype, ExportTensorPair, classify_families, hash_lora_gguf,
+    read_lora_gguf_pairs_with_identity, sort_pairs_canonically, swift_base_dims_map,
+    write_lora_gguf_with_limit,
 };
-use super::transform::{check_factor_value, target_layer_and_family_map, verify_published_adapter};
+use super::transform::{
+    EditOutput, check_factor_value, target_layer_and_family_map, verify_published_adapter,
+    verify_replayed_adapter,
+};
 use super::{Operation, Request, usize_to_f32};
 
 pub(super) const DEFAULT_MAX_PAYLOAD_BYTES: u64 = 64 * 1024 * 1024;
@@ -140,6 +144,13 @@ pub(super) struct ReallocateRanksConfig {
 }
 
 impl ReallocateRanksConfig {
+    pub(super) fn validate_replay(&self) -> crate::Result<()> {
+        if self.capture_sha256.is_none() || !self.require_smaller {
+            return Err("Sensitivity-guided edit replay requires sensitivityCapturePin, preserveUnmeasured and requireSmaller.".into());
+        }
+        validate_reallocate_config(self)
+    }
+
     pub(super) fn consume_capture(&mut self) -> crate::Result<()> {
         let capture = if let Some(pin) = self.sensitivity_capture_pin.take() {
             if self.sensitivity_capture.is_some()
@@ -513,10 +524,6 @@ pub(super) fn run_reallocate_ranks(request: &Request) -> crate::Result<Value> {
 }
 
 /// Run `reallocate-ranks` with explicit tensor dimensions (production and test entry point).
-#[expect(
-    clippy::too_many_lines,
-    reason = "Keep knapsack setup, GGUF export, verification, and split-audit metadata together."
-)]
 pub(super) fn run_reallocate_ranks_with_dims(
     request: &Request,
     base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
@@ -524,24 +531,48 @@ pub(super) fn run_reallocate_ranks_with_dims(
     if request.operation != Operation::ReallocateRanks {
         return Err("run_reallocate_ranks requires reallocate-ranks operation.".into());
     }
-    let adapter_path = request
-        .adapter_path
-        .as_ref()
-        .ok_or("reallocate-ranks requires adapterPath.")?;
     let output_path = request
         .output_path
         .as_ref()
         .ok_or("reallocate-ranks requires outputPath.")?;
+    run_reallocation(request, base_dims, EditOutput::Publish(output_path))
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep allocation, canonical factors and publication or read-only replay together."
+)]
+pub(super) fn run_reallocation(
+    request: &Request,
+    base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
+    output: EditOutput<'_>,
+) -> crate::Result<Value> {
+    let adapter_path = request
+        .adapter_path
+        .as_ref()
+        .ok_or("Rank allocation requires adapterPath.")?;
     let config = request
         .reallocate_config
         .as_ref()
         .ok_or("reallocate-ranks requires reallocateConfig.")?;
-    validate_reallocate_config(config)?;
+    let expected_bytes = match &output {
+        EditOutput::Publish(_) => {
+            validate_reallocate_config(config)?;
+            None
+        }
+        EditOutput::Replay { source, .. } => {
+            config.validate_replay()?;
+            if config.expected_input_sha256.as_deref() != Some(source.sha256.as_str()) {
+                return Err("Rank reduction replay requires the locked DaisyRose parent.".into());
+            }
+            Some(source.bytes)
+        }
+    };
 
     let loaded = read_lora_gguf_pairs_with_identity(
         adapter_path,
         base_dims,
-        None,
+        expected_bytes,
         config.expected_input_sha256.as_deref(),
     )
     .map_err(|error| {
@@ -600,10 +631,15 @@ pub(super) fn run_reallocate_ranks_with_dims(
     let mut selected_dtype_parent_bytes = 0_u64;
 
     for pair in &loaded.pairs {
-        let (modes, cum_fracs) = ranked_mode_energy_profile(pair)?;
         let sensitivity = sensitivity_by_target.get(pair.gguf_base_name.as_str());
+        let fixed = config.preserve_unmeasured && sensitivity.is_none();
+        let (modes, cum_fracs) = if fixed {
+            (Vec::new(), Vec::new())
+        } else {
+            ranked_mode_energy_profile(pair)?
+        };
         let utility = sensitivity.map_or(0.0, |s| s.weighted_utility);
-        let allowed_ranks = if config.preserve_unmeasured && sensitivity.is_none() {
+        let allowed_ranks = if fixed {
             if !(min_rank..=max_rank).contains(&pair.rank) {
                 return Err(format!(
                     "Unmeasured target '{}' has source rank {} outside reallocateConfig rank bounds.",
@@ -639,7 +675,7 @@ pub(super) fn run_reallocate_ranks_with_dims(
                     .checked_mul(u64::try_from(r).map_err(|e| e.to_string())?)
                     .ok_or("Candidate factor byte size overflow.")?
             };
-            let frac = cum_fracs[r];
+            let frac = if fixed { 1.0 } else { cum_fracs[r] };
             let value = if r == 0 { 0.0 } else { utility * frac };
             group_opts.push(KnapsackOption { cost, value });
             group_ranks.push(r);
@@ -669,26 +705,32 @@ pub(super) fn run_reallocate_ranks_with_dims(
         max_payload_bytes
     };
     let chosen_indices = solve_multiple_choice_knapsack_maximize(&groups, allocation_budget)?;
-    struct PendingSite {
-        gguf_base_name: String,
-        in_features: usize,
-        out_features: usize,
-        rank: usize,
-        preserve_factors: bool,
-        a_f64: Vec<f64>,
-        b_f64: Vec<f64>,
+    let max_allocated_rank = chosen_indices
+        .iter()
+        .zip(&site_option_ranks)
+        .map(|(&choice, ranks)| ranks[choice])
+        .max()
+        .unwrap_or(0);
+    if max_allocated_rank == 0 {
+        return Err(
+            "reallocate-ranks zeroed all target sites (increase reasoning sensitivity or budget)."
+                .into(),
+        );
     }
-
-    let mut pending = Vec::new();
+    let new_alpha = if config.preserve_unmeasured {
+        loaded.alpha
+    } else {
+        usize_to_f32(max_allocated_rank)
+    };
+    let mut final_pairs = Vec::with_capacity(loaded.pairs.len());
     let mut per_site_ranks = BTreeMap::new();
     let mut allocations_json = Vec::with_capacity(loaded.pairs.len());
     let mut families_used = BTreeSet::new();
     let mut total_factor_bytes = 0_u64;
     let mut zeroed_sites = 0_usize;
-    let mut max_allocated_rank = 0_usize;
     let mut total_utility = 0.0_f64;
 
-    for (idx, pair) in loaded.pairs.iter().enumerate() {
+    for (idx, pair) in loaded.pairs.into_iter().enumerate() {
         let choice = chosen_indices[idx];
         let alloc_rank = site_option_ranks[idx][choice];
         let option = groups[idx][choice];
@@ -724,80 +766,43 @@ pub(super) fn run_reallocate_ranks_with_dims(
             .get(&pair.gguf_base_name)
             .map_or(inv_family, |&(_, _, f)| f);
         families_used.insert(family);
-        max_allocated_rank = max_allocated_rank.max(alloc_rank);
-
-        let preserve_factors = config.preserve_unmeasured && alloc_rank == pair.rank;
-        let s1 = if preserve_factors {
-            site_modes[idx].sort_unstable();
-            1.0
-        } else {
-            (f64::from(loaded.alpha) / usize_to_f64(pair.rank)).sqrt()
-        };
+        if config.preserve_unmeasured && alloc_rank == pair.rank {
+            final_pairs.push(pair);
+            continue;
+        }
+        let s1 = (f64::from(loaded.alpha) / usize_to_f64(pair.rank)).sqrt();
+        let s2 = (usize_to_f64(alloc_rank) / f64::from(new_alpha)).sqrt();
         let selected = &site_modes[idx][..alloc_rank];
-        let mut a_f64 = Vec::with_capacity(alloc_rank * pair.in_features);
+        let mut lora_a_f32 = Vec::with_capacity(alloc_rank * pair.in_features);
         for &src_k in selected {
             let row_off = src_k * pair.in_features;
             for col in 0..pair.in_features {
-                a_f64.push(f64::from(pair.lora_a_f32[row_off + col]) * s1);
+                let value = f64::from(pair.lora_a_f32[row_off + col]) * s1 * s2;
+                lora_a_f32.push(check_factor_value(value, out_dtype, "reallocated lora_a")?);
             }
         }
-        let mut b_f64 = Vec::with_capacity(pair.out_features * alloc_rank);
+        let mut lora_b_f32 = Vec::with_capacity(pair.out_features * alloc_rank);
         for row in 0..pair.out_features {
             let row_off = row * pair.rank;
             for &src_k in selected {
-                b_f64.push(f64::from(pair.lora_b_f32[row_off + src_k]) * s1);
+                let value = f64::from(pair.lora_b_f32[row_off + src_k]) * s1 * s2;
+                lora_b_f32.push(check_factor_value(value, out_dtype, "reallocated lora_b")?);
             }
         }
-        pending.push(PendingSite {
-            gguf_base_name: pair.gguf_base_name.clone(),
+        final_pairs.push(ExportTensorPair {
+            gguf_base_name: pair.gguf_base_name,
             in_features: pair.in_features,
             out_features: pair.out_features,
             rank: alloc_rank,
-            preserve_factors,
-            a_f64,
-            b_f64,
-        });
-    }
-
-    if pending.is_empty() {
-        return Err(
-            "reallocate-ranks zeroed all target sites (increase reasoning sensitivity or budget)."
-                .into(),
-        );
-    }
-    if config.require_smaller && total_factor_bytes >= selected_dtype_parent_bytes {
-        return Err("Rank reduction did not decrease the parent factor payload.".into());
-    }
-
-    let new_alpha = if config.preserve_unmeasured {
-        loaded.alpha
-    } else {
-        usize_to_f32(max_allocated_rank)
-    };
-    let mut final_pairs = Vec::with_capacity(pending.len());
-    for item in pending {
-        let s2 = if item.preserve_factors {
-            1.0
-        } else {
-            (usize_to_f64(item.rank) / f64::from(new_alpha)).sqrt()
-        };
-        let mut lora_a_f32 = Vec::with_capacity(item.a_f64.len());
-        for v in item.a_f64 {
-            lora_a_f32.push(check_factor_value(v * s2, out_dtype, "reallocated lora_a")?);
-        }
-        let mut lora_b_f32 = Vec::with_capacity(item.b_f64.len());
-        for v in item.b_f64 {
-            lora_b_f32.push(check_factor_value(v * s2, out_dtype, "reallocated lora_b")?);
-        }
-        final_pairs.push(ExportTensorPair {
-            gguf_base_name: item.gguf_base_name,
-            in_features: item.in_features,
-            out_features: item.out_features,
-            rank: item.rank,
             lora_a_f32,
             lora_b_f32,
         });
     }
+
+    if config.require_smaller && total_factor_bytes >= selected_dtype_parent_bytes {
+        return Err("Rank reduction did not decrease the parent factor payload.".into());
+    }
+
     sort_pairs_canonically(&mut final_pairs);
 
     let canonical_digests: BTreeSet<String> =
@@ -850,33 +855,48 @@ pub(super) fn run_reallocate_ranks_with_dims(
     let meta_refs: Vec<(&str, &str)> = meta.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
 
     let max_file_bytes = config.require_smaller.then_some(loaded.bytes - 1);
-    let written = write_lora_gguf_with_limit(
-        output_path,
-        out_dtype,
-        new_alpha,
-        &meta_refs,
-        &final_pairs,
-        max_file_bytes,
-    )?;
-    let verification = verify_published_adapter(
-        output_path,
-        &written.sha256,
-        written.bytes,
-        max_allocated_rank,
-        final_pairs.len(),
-        base_dims,
-    )?;
+    let (written, verification) = match &output {
+        EditOutput::Publish(path) => {
+            let written = write_lora_gguf_with_limit(
+                path,
+                out_dtype,
+                new_alpha,
+                &meta_refs,
+                &final_pairs,
+                max_file_bytes,
+            )?;
+            let verification = verify_published_adapter(
+                path,
+                &written.sha256,
+                written.bytes,
+                max_allocated_rank,
+                final_pairs.len(),
+                base_dims,
+            )?;
+            (written, verification)
+        }
+        EditOutput::Replay { candidate, .. } => {
+            let replayed = hash_lora_gguf(out_dtype, new_alpha, &meta_refs, &final_pairs)?;
+            if replayed.bytes >= loaded.bytes {
+                return Err(
+                    "Replayed candidate does not reduce the parent GGUF byte count.".into(),
+                );
+            }
+            let (envelope, _, _) = classify_families(&families_used);
+            let verification =
+                verify_replayed_adapter(candidate, &loaded.sha256, envelope, &replayed, base_dims)?;
+            (replayed, verification)
+        }
+    };
 
-    Ok(json!({
+    let mut receipt = json!({
         "schemaVersion": 1,
-        "operation": "reallocate-ranks",
-        "published": true,
-        "sourceAdapterPath": adapter_path,
+        "operation": request.operation,
+        "published": matches!(output, EditOutput::Publish(_)),
         "sourceAdapterSha256": loaded.sha256,
         "fitInputSha256": fit_input_sha256,
         "sensitivityCaptureSha256": config.capture_sha256,
         "sourceGgufFileBytes": loaded.bytes,
-        "outputPath": output_path,
         "sha256": written.sha256,
         "ggufFileBytes": written.bytes,
         "factorPayloadBytes": total_factor_bytes,
@@ -895,5 +915,21 @@ pub(super) fn run_reallocate_ranks_with_dims(
         "siteAllocations": allocations_json,
         "trainingPromptSha256s": training_prompt_sha256s,
         "verification": verification,
-    }))
+    });
+    match output {
+        EditOutput::Publish(path) => {
+            receipt["sourceAdapterPath"] = json!(adapter_path);
+            receipt["outputPath"] = json!(path);
+        }
+        EditOutput::Replay { source, .. } => {
+            receipt["status"] = json!("exact-edit-replayed");
+            receipt["editMethod"] = json!("kl-gap-fisher-knapsack-v1");
+            receipt["baseModel"] = json!(request.base_model);
+            receipt["baseModelSha256"] = json!(source.base_model_sha256);
+            receipt["inputSha256"] = json!(loaded.sha256);
+            receipt["inputBytes"] = json!(loaded.bytes);
+            receipt["bytes"] = json!(written.bytes);
+        }
+    }
+    Ok(receipt)
 }

@@ -2347,6 +2347,121 @@ fn captured_sensitivity_selects_a_smaller_measured_rank_when_parent_fits() -> cr
 }
 
 #[test]
+fn verify_edit_replay_reproduces_pinned_rank_reduction_and_site_removal() -> crate::Result<()> {
+    let scratch = ScratchDir::new("Bonsai-RankReductionReplay")?;
+    let parent_path = scratch.join("parent.gguf");
+    let candidate_path = scratch.join("candidate.gguf");
+    let capture_path = scratch.join("sensitivity.json");
+    let measured = "blk.3.attn_k.weight";
+    let fixed = "blk.0.ffn_down.weight";
+    let pair = |name: &str| ExportTensorPair {
+        gguf_base_name: name.into(),
+        in_features: 512,
+        out_features: 2,
+        rank: 2,
+        lora_a_f32: vec![0.25; 1024],
+        lora_b_f32: vec![0.25, 0.5, 0.25, 0.5],
+    };
+    let parent = write_lora_gguf(
+        &parent_path,
+        ExportDtype::F16,
+        2.0,
+        &[],
+        &[pair(fixed), pair(measured)],
+    )?;
+    let dims = BTreeMap::from([
+        (measured.into(), (512, 2, "attn_k")),
+        (fixed.into(), (512, 2, "ffn_down")),
+    ]);
+    let capture = json!({
+        "expectedInputSha256": parent.sha256, "diagnosticPromptSha256s": ["12".repeat(32)],
+        "siteSensitivities": [{"target": measured, "reasoningKlGap": 0.02, "softmaxFisherWeight": 0.5}]
+    });
+    let bytes = serde_json::to_vec(&capture).map_err(|e| e.to_string())?;
+    fs::write(&capture_path, &bytes).map_err(|e| e.to_string())?;
+    let digest = crate::identity::sha256(&bytes);
+    let config = json!({
+        "expectedInputSha256": parent.sha256, "preserveUnmeasured": true,
+        "requireSmaller": true, "maxPayloadBytes": 2056,
+        "sensitivityCapturePin": {"path": capture_path, "expectedSha256": digest}
+    });
+    let parse = |raw: &Value| -> crate::Result<Request> {
+        let mut parsed: Request = serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
+        parsed
+            .reallocate_config
+            .as_mut()
+            .ok_or("Missing reallocation recipe.")?
+            .consume_capture()?;
+        super::validate_request(&parsed)?;
+        Ok(parsed)
+    };
+    let published = super::reallocate::run_reallocate_ranks_with_dims(
+        &parse(&json!({
+            "schemaVersion": 1, "operation": "reallocate-ranks", "adapterPath": parent_path,
+            "outputPath": candidate_path, "reallocateConfig": config
+        }))?,
+        &dims,
+    )?;
+    let raw = json!({
+        "schemaVersion": 1, "operation": "verify-edit-replay", "baseModel": "bonsai-2.5-pq2",
+        "adapterPath": parent_path, "reallocateConfig": config,
+        "editReplay": {"candidatePath": candidate_path, "candidateBytes": published["ggufFileBytes"],
+            "candidateSha256": published["sha256"]}
+    });
+    assert!(run(raw.clone()).is_err_and(|e| e.contains("locked DaisyRose parent")));
+    let source = bonsai_cpu_policy::DaisyRoseLoraLock {
+        bytes: parent.bytes,
+        sha256: parent.sha256,
+        max_rank: 2,
+        target_count: 2,
+        ..bonsai_cpu_policy::parse_daisyrose_lora_lock(include_str!(
+            "../../../../config/daisyrose-lora.lock.json"
+        ))?
+    };
+    let replay = |raw: &Value| -> crate::Result<Value> {
+        let parsed = parse(raw)?;
+        let candidate = parsed.edit_replay.as_ref().ok_or("Missing candidate.")?;
+        super::reallocate::run_reallocation(
+            &parsed,
+            &dims,
+            super::transform::EditOutput::Replay {
+                candidate,
+                source: &source,
+            },
+        )
+    };
+    let receipt = replay(&raw)?;
+    assert_eq!(receipt["status"], "exact-edit-replayed");
+    assert_eq!(receipt["published"], false);
+    assert_eq!(receipt["perSiteRanks"][measured], 0);
+    assert_eq!(receipt["perSiteRanks"][fixed], 2);
+    assert_eq!(receipt["sha256"], published["sha256"]);
+    assert_eq!(receipt["fitInputSha256"], published["fitInputSha256"]);
+    assert_eq!(receipt["sensitivityCaptureSha256"], digest);
+    assert_eq!(
+        receipt["verification"]["detectedEnvelope"],
+        "residual-writers"
+    );
+    assert!(receipt.get("outputPath").is_none() && receipt.get("sourceAdapterPath").is_none());
+
+    let mut changed = raw.clone();
+    changed["reallocateConfig"]["maxPayloadBytes"] = json!(3084);
+    assert!(replay(&changed).is_err_and(|e| e.contains("differs from the replayed edit")));
+    let mut ambiguous = raw.clone();
+    ambiguous["editConfig"] = json!({});
+    assert!(replay(&ambiguous).is_err_and(|e| e.contains("exactly one")));
+    let mut inline = raw.clone();
+    inline["reallocateConfig"]["sensitivityCapturePin"] = Value::Null;
+    inline["reallocateConfig"]["sensitivityCapture"] = capture;
+    assert!(replay(&inline).is_err_and(|e| e.contains("sensitivityCapturePin")));
+    let mut tampered = fs::read(&candidate_path).map_err(|e| e.to_string())?;
+    *tampered.last_mut().ok_or("Missing candidate bytes.")? ^= 1;
+    fs::write(&candidate_path, tampered).map_err(|e| e.to_string())?;
+    assert!(replay(&raw).is_err_and(|e| e.contains("SHA-256 differs")));
+    Ok(())
+}
+
+#[test]
 fn pinned_sensitivity_capture_rejects_mutation_and_ambiguous_measurements() -> crate::Result<()> {
     let scratch = ScratchDir::new("Bonsai-SensitivityCapturePin")?;
     let capture_path = scratch.join("capture.json");

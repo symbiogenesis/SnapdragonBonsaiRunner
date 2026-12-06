@@ -321,13 +321,16 @@ in `ccec6dc`. [Pinned multi-rank storage and loading](https://github.com/symbiog
 The `verify-edit-replay` operation in
 [`bonsai-tools lora-diff-audit`](../tools/bonsai/README.md#command-boundary)
 binds the frozen candidate to the compiled Bonsai 2.5 PQ2 and DaisyRose locks.
-It requires exact original bytes and the original `editConfig`, reruns the
-algebraic edit and matches the canonical serialized result against the supplied
+It requires exact original bytes and the original `editConfig` or
+`reallocateConfig`, reruns the edit and matches the canonical serialized result against the supplied
 candidate length and SHA-256. It independently reads the frozen candidate and
 checks its exact bytes, GGUF structure and target envelope. Its path-free receipt
 records both digests, the base digest, the recipe and any reference digests.
-The operation writes no files and checks that the two adapters share the target
-inventory, envelope, alpha and factor dtype. Model intake and the three-arm
+Algebraic replay requires the same target inventory, envelope, alpha and
+factor dtype. Sensitivity-guided replay admits measured rank reductions and
+target deletion with `sensitivityCapturePin`, `preserveUnmeasured` and
+`requireSmaller`. It checks the retained envelope and both the payload and
+file-size reductions. Model intake and the three-arm
 evaluator remain separate acceptance work.
 
 Use identical base, adapter scale, alpha, tokenizer/template, sampler, cache,

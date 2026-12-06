@@ -413,8 +413,15 @@ fn validate_request(request: &Request) -> crate::Result<()> {
     if request.operation != Operation::VerifyEditReplay && request.edit_replay.is_some() {
         return Err("editReplay is only supported for verify-edit-replay.".into());
     }
-    if request.operation != Operation::ReallocateRanks && request.reallocate_config.is_some() {
-        return Err("reallocateConfig is only supported for reallocate-ranks.".into());
+    if !matches!(
+        request.operation,
+        Operation::ReallocateRanks | Operation::VerifyEditReplay
+    ) && request.reallocate_config.is_some()
+    {
+        return Err(
+            "reallocateConfig is only supported for reallocate-ranks and verify-edit-replay."
+                .into(),
+        );
     }
     if request.operation != Operation::FoldPatch && request.fold_patch_config.is_some() {
         return Err("foldPatchConfig is only supported for fold-patch.".into());
