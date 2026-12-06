@@ -1874,19 +1874,7 @@ impl State {
             }
             Event::ExtraAdaptersAvailable(adapters) => {
                 self.extra_adapters = adapters;
-                for adapter in &self.extra_adapters {
-                    if !self
-                        .extra_lora_states
-                        .iter()
-                        .any(|entry| entry.slot_id == adapter.slot_id)
-                    {
-                        self.extra_lora_states.push(client::ExtraLoraSlotState {
-                            slot_id: adapter.slot_id,
-                            enabled: false,
-                            scale: client::DEFAULT_DAISYROSE_SCALE,
-                        });
-                    }
-                }
+                self.restore_extra_adapter_settings();
             }
             Event::CompactedFfnActive(active) => {
                 self.compacted_ffn_active = active;

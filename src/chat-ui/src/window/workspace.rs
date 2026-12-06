@@ -136,16 +136,46 @@ impl State {
     pub(super) fn effective_extra_loras(&self) -> Vec<client::WireLoraEntry> {
         self.extra_adapters
             .iter()
-            .filter_map(|adapter| {
-                self.extra_lora_states
+            .map(|adapter| {
+                let scale = self
+                    .extra_lora_states
                     .iter()
                     .find(|state| state.slot_id == adapter.slot_id && state.enabled)
-                    .map(|state| client::WireLoraEntry {
-                        id: adapter.slot_id,
-                        scale: state.scale,
-                    })
+                    .map_or(0.0, |state| state.scale);
+                client::WireLoraEntry {
+                    id: adapter.slot_id,
+                    scale,
+                }
             })
             .collect()
+    }
+
+    pub(super) fn restore_extra_adapter_settings(&mut self) {
+        if self.extra_adapters.is_empty() {
+            return;
+        }
+        self.extra_lora_states = self
+            .extra_adapters
+            .iter()
+            .map(|adapter| {
+                let mut state = adapter.initial_state();
+                // Older workspaces recorded only the slot. Bind that preference on first use.
+                if let Some(saved) = self
+                    .extra_lora_states
+                    .iter()
+                    .find(|saved| saved.fingerprint.as_deref() == Some(&adapter.fingerprint))
+                    .or_else(|| {
+                        self.extra_lora_states.iter().find(|saved| {
+                            saved.fingerprint.is_none() && saved.slot_id == adapter.slot_id
+                        })
+                    })
+                {
+                    state.enabled = saved.enabled;
+                    state.scale = saved.scale;
+                }
+                state
+            })
+            .collect();
     }
 
     pub(super) const fn residual_projection_default_enabled(&self) -> bool {
@@ -322,11 +352,7 @@ impl State {
         self.extra_lora_states = self
             .extra_adapters
             .iter()
-            .map(|adapter| client::ExtraLoraSlotState {
-                slot_id: adapter.slot_id,
-                enabled: false,
-                scale: client::DEFAULT_DAISYROSE_SCALE,
-            })
+            .map(client::ExtraAdapterReadiness::initial_state)
             .collect();
         self.residual_projection.enabled = self.residual_projection_default_enabled();
         self.residual_projection.scale = self.residual_projection_default_scale();
@@ -362,19 +388,7 @@ impl State {
         self.daisyrose_scale = snapshot.daisyrose_scale;
         self.daisyrose_customized = true;
         self.extra_lora_states = snapshot.extra_lora_states;
-        for adapter in &self.extra_adapters {
-            if !self
-                .extra_lora_states
-                .iter()
-                .any(|entry| entry.slot_id == adapter.slot_id)
-            {
-                self.extra_lora_states.push(client::ExtraLoraSlotState {
-                    slot_id: adapter.slot_id,
-                    enabled: false,
-                    scale: client::DEFAULT_DAISYROSE_SCALE,
-                });
-            }
-        }
+        self.restore_extra_adapter_settings();
         self.residual_projection.enabled = snapshot.residual_projection_enabled;
         self.residual_projection.scale = snapshot.residual_projection_scale;
         self.residual_projection.norm_preserving = snapshot.residual_projection_norm_preserving;

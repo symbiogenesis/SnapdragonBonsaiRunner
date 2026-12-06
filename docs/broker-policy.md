@@ -91,6 +91,7 @@ send unsupported fields; it does not claim full OpenAI SDK compatibility:
 | Message `content` | String or 1-128 text parts with exactly `type: "text"` and string `text`. Parts concatenate without separators before counting/generation. |
 | Assistant `reasoning_content` | Optional string, preserved/countable even when thinking is off; omitted stays omitted. Rejected on user/system messages. |
 | `daisyrose_scale` | Optional finite number from 0 to 2 when the broker has a verified DaisyRose adapter. Omission uses the configured scale. Zero disables the adapter's correction for that request. |
+| `lora` | With verified extra adapters, an omitted list activates each explicitly launched extra slot at 1.0. A nonempty list selects extra slots by ID (1–3) and scale (0–2). Omitted extra slots in that list are inactive. Slot 0 uses the primary default unless overridden by ID or `daisyrose_scale`. |
 | `residual_projection` | Optional object when the verified direction and runtime expose it. Requires finite `scale` from 0 to 2 and accepts `norm_preserving`, `layer_min` and `layer_max`. |
 | `speculative` | Optional object on an owned native session launched with `--spec-type suffix`. Requires integer `n_max` from 0 to 8. Zero uses ordinary decode for that request, positive values cap suffix drafting at the smaller of the requested and launched widths, and omission uses the launched width. Logprob requests use ordinary decode. |
 
@@ -118,7 +119,7 @@ without committing/replaying it. Control spellings already in committed assistan
 content/reasoning require new or explicitly edited history.
 
 Model selection, token-cap aliases, tools, media, other template or sampling
-controls, arbitrary LoRA selection or arrays, slots and timing overrides are
+controls, undeclared adapter slots and timing overrides are
 unsupported. URLs in strings stay plain text; the broker fetches no remote content.
 
 The exported `MODEL_CAPABILITIES` contract declares legacy default capabilities;

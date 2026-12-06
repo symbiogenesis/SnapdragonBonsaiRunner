@@ -233,16 +233,36 @@ pub(crate) struct DaisyRoseReadiness {
 pub(crate) struct ExtraAdapterReadiness {
     pub(crate) slot_id: u8,
     pub(crate) max_rank: u16,
-    pub(crate) sha256_prefix: Option<String>,
+    pub(crate) fingerprint: String,
 }
 
 /// Per-slot user preference state for an active extra stacked `LoRA` adapter (`id >= 1`).
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ExtraLoraSlotState {
     pub(crate) slot_id: u8,
     pub(crate) enabled: bool,
     pub(crate) scale: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fingerprint: Option<String>,
+}
+
+impl ExtraAdapterReadiness {
+    pub(crate) fn valid_fingerprint(value: &str) -> bool {
+        (12..=64).contains(&value.len())
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    }
+
+    pub(crate) fn initial_state(&self) -> ExtraLoraSlotState {
+        ExtraLoraSlotState {
+            slot_id: self.slot_id,
+            enabled: true,
+            scale: 1.0,
+            fingerprint: Some(self.fingerprint.clone()),
+        }
+    }
 }
 
 /// Canonical `lora` slot weight sent in chat completion requests when multi-slot `LoRA`s are active.
@@ -1909,19 +1929,16 @@ fn extra_lora_adapters_status(output: &[u8]) -> Result<Option<Vec<ExtraAdapterRe
                 let Some(sha_str) = tokens.next() else {
                     return Err(ERR);
                 };
-                let Some(sha256_prefix) = (sha_str.len() <= 64)
-                    .then(|| valid_daisyrose_sha256_prefix(sha_str))
-                    .flatten()
-                else {
+                if !ExtraAdapterReadiness::valid_fingerprint(sha_str) {
                     return Err(ERR);
-                };
+                }
                 if tokens.next().is_some() {
                     return Err(ERR);
                 }
                 adapters.push(ExtraAdapterReadiness {
                     slot_id,
                     max_rank,
-                    sha256_prefix: Some(sha256_prefix),
+                    fingerprint: sha_str.to_owned(),
                 });
             }
             Ok(adapters)
@@ -5737,7 +5754,7 @@ mod tests {
             Some(vec![ExtraAdapterReadiness {
                 slot_id: 1,
                 max_rank: 16,
-                sha256_prefix: Some("aaaaaaaaaaaa".to_owned()),
+                fingerprint: sha,
             }])
         );
         assert_eq!(

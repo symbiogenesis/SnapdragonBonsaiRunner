@@ -106,6 +106,12 @@ When an existing multi-rank adapter already owns suitable output directions `B`:
 
 ### 5. W2 three-arm evaluation (`weight-edit-eval`)
 
+In native chat, each verified adapter supplied with `--extra-lora` starts at
+scale 1.0 in a new conversation. Settings can disable or rescale individual
+slots. Bonsai remembers these choices with the adapter fingerprint when the
+launch order changes. The broker applies the same defaults for API requests
+that omit the `lora` list.
+
 Separating weight-edit quality effects from sparse kernel execution requires three
 frozen controls at identical base, scale, sampler, context, and prompts:
 

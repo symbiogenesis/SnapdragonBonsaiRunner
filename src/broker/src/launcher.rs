@@ -71,7 +71,7 @@ pub const LAUNCH_USAGE: &str = concat!(
     "  [--no-mmproj] (disable multimodal vision projector; native-chat only)\n",
     "  [--daisyrose-lora <absolute-gguf>] (stackable multi-rank NpuFriendly LoRA; native-chat only; request scale 0..2, default 0.0 unless promoted lock)\n",
     "  [--no-daisyrose-lora] (disable any default-enabled DaisyRose adapter; native-chat only)\n",
-    "  [--extra-lora <absolute-gguf>] (repeatable up to 3 extra stacked NpuFriendly LoRAs, slots 1..=3; native-chat >= 0.1.50 only)\n",
+    "  [--extra-lora <absolute-gguf>] (up to 3 stacked NpuFriendly LoRAs at scale 1.0, slots 1..=3; native-chat >= 0.1.50)\n",
     "  [--compacted-ffn-plan <absolute-json>] (compacted FFN pruning plan JSON; native-chat >= 0.1.50 only)\n",
     "  [--ffn-compensation <absolute-json>] (compacted FFN compensation JSON; native-chat >= 0.1.50 only)\n",
     "  Extra LoRAs and compacted FFN require explicit --daisyrose-lora or --no-daisyrose-lora.\n",

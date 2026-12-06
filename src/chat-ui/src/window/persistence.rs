@@ -862,6 +862,10 @@ fn valid_snapshot(saved: &ConversationSnapshot) -> bool {
                     && usize::from(entry.slot_id)
                         <= bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS
                     && client::valid_adapter_scale(entry.scale)
+                    && entry
+                        .fingerprint
+                        .as_deref()
+                        .is_none_or(client::ExtraAdapterReadiness::valid_fingerprint)
                     && saved.extra_lora_states[..idx]
                         .iter()
                         .all(|prior| prior.slot_id != entry.slot_id)
@@ -1252,6 +1256,10 @@ fn salvage_snapshot(
                         && usize::from(entry.slot_id)
                             <= bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS
                         && client::valid_adapter_scale(entry.scale)
+                        && entry
+                            .fingerprint
+                            .as_deref()
+                            .is_none_or(client::ExtraAdapterReadiness::valid_fingerprint)
                 })
                 .take(bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS)
                 .collect()

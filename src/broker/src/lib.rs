@@ -691,6 +691,8 @@ impl AuthorizedHead {
                     });
                 }
             }
+        } else {
+            loras.extend((1..=self.extra_lora_slots).map(|id| PinnedLora { id, scale: 1.0 }));
         }
         if self.daisyrose_lora && !seen_slot_0 {
             loras.push(PinnedLora {
@@ -2229,6 +2231,32 @@ mod tests {
                     .with_header("content-length", len.to_string()),
             )
         };
+
+        let ordinary = br#"{"messages":[{"role":"user","content":"hi"}]}"#;
+        for (primary, expected) in [
+            (
+                true,
+                serde_json::json!([{"id":0,"scale":0.8},{"id":1,"scale":1.0},{"id":2,"scale":1.0}]),
+            ),
+            (
+                false,
+                serde_json::json!([{"id":1,"scale":1.0},{"id":2,"scale":1.0}]),
+            ),
+        ] {
+            policy.daisyrose_lora = primary;
+            let prepared = policy
+                .check_head(&head(ordinary.len())?)?
+                .prepare(ordinary)?;
+            let counted = prepared.body.clone();
+            let admitted = prepared.admit(|body| {
+                assert_eq!(body, counted);
+                Ok(1)
+            })?;
+            let value: serde_json::Value = serde_json::from_slice(admitted.backend_body())
+                .map_err(|_| Rejection::Configuration)?;
+            assert_eq!(value["lora"], expected);
+        }
+        policy.daisyrose_lora = true;
 
         let stacked = br#"{"messages":[{"role":"user","content":"hi"}],"lora":[{"id":2,"scale":1.25},{"id":0,"scale":0.5}]}"#;
         let prepared = policy.check_head(&head(stacked.len())?)?.prepare(stacked)?;

@@ -703,6 +703,56 @@ fn daisyrose_promoted_readiness_enables_fresh_and_new_conversations_without_clob
 }
 
 #[test]
+fn extra_adapter_defaults_follow_verified_weights_and_preserve_saved_opt_out() -> io::Result<()> {
+    let adapter = |slot_id, digit: char| client::ExtraAdapterReadiness {
+        slot_id,
+        max_rank: 16,
+        fingerprint: digit.to_string().repeat(64),
+    };
+    let stack = |a, b| Event::ExtraAdaptersAvailable(vec![adapter(1, a), adapter(2, b)]);
+    let scales = |app: &State| {
+        app.effective_extra_loras()
+            .iter()
+            .map(|entry| (entry.id, entry.scale))
+            .collect::<Vec<_>>()
+    };
+    let mut app = Fixture::new(false).app;
+    app.model = ModelLifecycle::Preparing;
+    app.model_event(stack('a', 'b'));
+    assert_eq!(scales(&app), [(1, 1.0), (2, 1.0)]);
+    app.extra_lora_states[0].enabled = false;
+    app.extra_lora_states[1].scale = 0.5;
+    let saved = app.workspace_bytes()?;
+
+    let mut restored = Fixture::new(false).app;
+    restored.model = ModelLifecycle::Preparing;
+    restored.restore_workspace(&saved)?;
+    restored.model_event(stack('b', 'a'));
+    assert_eq!(scales(&restored), [(1, 0.5), (2, 0.0)]);
+    restored.model_event(stack('c', 'a'));
+    assert_eq!(scales(&restored), [(1, 1.0), (2, 0.0)]);
+    restored.model_event(Event::Ready);
+    restored.new_chat();
+    assert_eq!(scales(&restored), [(1, 1.0), (2, 1.0)]);
+
+    let mut legacy: serde_json::Value = serde_json::from_slice(&saved)?;
+    for state in legacy["active"]["extra_lora_states"]
+        .as_array_mut()
+        .ok_or_else(|| io::Error::other("missing slots"))?
+    {
+        state
+            .as_object_mut()
+            .ok_or_else(|| io::Error::other("invalid slot"))?
+            .remove("fingerprint");
+    }
+    restored.model = ModelLifecycle::Preparing;
+    restored.model_event(stack('a', 'b'));
+    restored.restore_workspace(&serde_json::to_vec(&legacy)?)?;
+    assert_eq!(scales(&restored), [(1, 0.0), (2, 0.5)]);
+    Ok(())
+}
+
+#[test]
 fn orca_residual_projection_settings_default_off_and_reach_next_turn() {
     let mut chat = harness([1180.0, 960.0], false);
     assert!(!chat.state().app.residual_projection.readiness.available);

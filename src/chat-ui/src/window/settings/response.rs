@@ -346,16 +346,12 @@ fn extra_lora_preferences(
         {
             &mut states[index]
         } else {
-            states.push(crate::client::ExtraLoraSlotState {
-                slot_id: adapter.slot_id,
-                enabled: false,
-                scale: crate::client::DEFAULT_DAISYROSE_SCALE,
-            });
+            states.push(adapter.initial_state());
             let index = states.len() - 1;
             &mut states[index]
         };
         let mut header = format!("Slot {} (rank {})", adapter.slot_id, adapter.max_rank);
-        if let Some(prefix) = adapter.sha256_prefix.as_deref() {
+        if let Some(prefix) = adapter.fingerprint.get(..12) {
             header.push_str(" · ");
             header.push_str(prefix);
         }
