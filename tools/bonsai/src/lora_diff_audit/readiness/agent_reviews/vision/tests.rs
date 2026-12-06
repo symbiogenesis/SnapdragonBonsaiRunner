@@ -263,3 +263,47 @@ pub(in super::super) fn exercise_result(
     assert!(super::super::super::score_dr_g2_evidence(&scored).is_err());
     Ok(())
 }
+
+#[test]
+fn zwz2_u5_sealed_grader_receipts_replay() -> crate::Result<()> {
+    const EXPECTED_POLICY_SHA: &str =
+        "8adaefc80718e023933520b0a95e6c83218f8eb79be0beda385ce8d9b0b88308";
+    const ALPHA_SHA: &str = "eabf9baa7f5a58de31a665804c557b9c7f96fb3cac51f0a55631cdbf57380f0c";
+    const BRAVO_SHA: &str = "738a106e664bc7bf1d357d857cdf58573c7752a1e90baa9a4733bc9c54014aa1";
+
+    assert_eq!(policy()?["policySha256"], EXPECTED_POLICY_SHA);
+
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .ok_or("Missing repository root.")?;
+    let scratch = ScratchDir::new("zwz2-u5-sealed-controls")?;
+    let mut staged = Vec::new();
+    for (filename, expected_sha) in [
+        ("zwz2-u5-alpha.json", ALPHA_SHA),
+        ("zwz2-u5-bravo.json", BRAVO_SHA),
+    ] {
+        let bytes = std::fs::read(repo_root.join("docs/evidence").join(filename))
+            .map_err(|e| e.to_string())?;
+        assert_eq!(sha256(&bytes), expected_sha);
+        let dest = scratch.join(filename);
+        crate::bounded_input::write_new_synced(&dest, &bytes)?;
+        staged.push(json!({
+            "path": dest,
+            "sha256": expected_sha,
+        }));
+    }
+
+    let replayed = replay_controls(json!({
+        "schemaVersion": 1,
+        "operation": "review-controls",
+        "imageQualifications": staged,
+    }))?;
+    assert_eq!(replayed["status"], "controls-matched");
+    assert_eq!(replayed["policySha256"], EXPECTED_POLICY_SHA);
+    assert_eq!(replayed["graders"][0]["reviewerId"], "zwz2-visual-alpha");
+    assert_eq!(replayed["graders"][0]["matchedDecisions"], 12);
+    assert_eq!(replayed["graders"][1]["reviewerId"], "zwz2-visual-bravo");
+    assert_eq!(replayed["graders"][1]["matchedDecisions"], 12);
+    Ok(())
+}
