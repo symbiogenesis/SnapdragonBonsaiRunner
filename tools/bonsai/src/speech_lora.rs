@@ -121,6 +121,8 @@ struct DiffExtractRequest {
     name: String,
     tuned_gguf_path: PathBuf,
     base_gguf_path: PathBuf,
+    #[serde(default)]
+    source_binding: Option<SourceBinding>,
     rank: usize,
     #[serde(default)]
     alpha_over_rank: Option<f32>,
@@ -140,6 +142,89 @@ struct DiffExtractRequest {
     sparse_a: bool,
     #[serde(default)]
     output_path: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SourceBinding {
+    base_sha256: String,
+    tuned_sha256: String,
+}
+
+fn asr_semantic_metadata(key: &str) -> bool {
+    key == "general.architecture" || key.starts_with("stt.") || key.starts_with("tokenizer.")
+}
+
+fn check_asr_recovery_geometry(
+    base: &ParsedIndex,
+    base_len: u64,
+    tuned: &ParsedIndex,
+    tuned_len: u64,
+) -> Result<()> {
+    // Same tensor and runtime-metadata inventory, not just the selected
+    // projection. Different token IDs or encoder topology cannot be recovered
+    // by a decoder LoRA. Retain arrays instead of comparing skipped lengths.
+    if base.version != 3
+        || tuned.version != 3
+        || base_len >= tuned_len
+        || base.tensors.is_empty()
+        || base.tensors.len() != tuned.tensors.len()
+        || base.tensors.iter().any(|(name, tensor)| {
+            tuned.tensors.get(name).is_none_or(|expected| {
+                tensor.dimensions != expected.dimensions
+                    || tensor.bytes > expected.bytes
+                    || (tensor.type_id != expected.type_id
+                        && !(matches!(tensor.type_id, 12 | 14) && expected.type_id == 8))
+            })
+        })
+        || !base.tensors.iter().any(|(name, tensor)| {
+            is_asr_lora_eligible(name)
+                && matches!(tensor.type_id, 12 | 14)
+                && tuned
+                    .tensors
+                    .get(name)
+                    .is_some_and(|expected| expected.type_id == 8 && tensor.bytes < expected.bytes)
+        })
+        || base
+            .metadata
+            .iter()
+            .filter(|(key, _)| asr_semantic_metadata(key))
+            .any(|(key, value)| {
+                matches!(value, IndexValue::SkippedArray { .. })
+                    || tuned.metadata.get(key) != Some(value)
+            })
+        || tuned
+            .metadata
+            .keys()
+            .filter(|key| asr_semantic_metadata(key))
+            .any(|key| !base.metadata.contains_key(key))
+    {
+        return Err("ASR recovery requires a smaller Q4_K/Q6_K decoder representation of the same reference tensor geometry and runtime metadata.".into());
+    }
+    Ok(())
+}
+
+fn check_source_binding(request: &DiffExtractRequest) -> Result<()> {
+    match (request.schema_version, &request.source_binding) {
+        (1, None) => Ok(()),
+        (2, Some(binding))
+            if is_lower_hex(&binding.base_sha256, 64)
+                && is_lower_hex(&binding.tuned_sha256, 64)
+                && binding.base_sha256 != binding.tuned_sha256 =>
+        {
+            if request.target == SpeechTarget::Asr {
+                let lock: Value = serde_json::from_str(include_str!(
+                    "../../../src/speech-asr/model.lock.json"
+                ))
+                .map_err(|error| error.to_string())?;
+                if lock["sha256"].as_str() != Some(binding.tuned_sha256.as_str()) {
+                    return Err("ASR recovery donor must be the repository's locked Q8_0 reference.".into());
+                }
+            }
+            Ok(())
+        }
+        _ => Err("Speech diff-extract schema 1 is exploratory; schema 2 requires distinct lowercase source SHA-256 pins.".into()),
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> Result<String> {
@@ -1034,7 +1119,11 @@ const fn stock_gguf_policy() -> IndexPolicy<'static> {
     }
 }
 
-fn open_gguf_and_index(path: &Path, label: &str) -> Result<(File, u64, ParsedIndex)> {
+fn open_gguf_and_index(
+    path: &Path,
+    label: &str,
+    retain_asr_metadata: bool,
+) -> Result<(File, u64, ParsedIndex)> {
     if !path.is_absolute() {
         return Err(format!("{label} must be expanded and absolute."));
     }
@@ -1044,7 +1133,11 @@ fn open_gguf_and_index(path: &Path, label: &str) -> Result<(File, u64, ParsedInd
     if len > MAX_GGUF_BYTES {
         return Err(format!("{label} exceeds {MAX_GGUF_BYTES} bytes."));
     }
-    let policy = stock_gguf_policy();
+    let mut policy = stock_gguf_policy();
+    if retain_asr_metadata {
+        policy.retain_string_array = asr_semantic_metadata;
+        policy.retain_scalar_array = |key, _| asr_semantic_metadata(key);
+    }
     let index = bonsai_gguf::read_index(&mut file, len, &policy).map_err(|err| err.to_string())?;
     Ok((file, len, index))
 }
@@ -1060,7 +1153,7 @@ fn run_inspect_gguf(request: InspectGgufRequest) -> Result<Value> {
     if request.schema_version != SCHEMA_VERSION {
         return Err("speech-lora inspect-gguf requires schemaVersion 1.".into());
     }
-    let (mut file, len, index) = open_gguf_and_index(&request.gguf_path, "ggufPath")?;
+    let (mut file, len, index) = open_gguf_and_index(&request.gguf_path, "ggufPath", false)?;
     file.seek(SeekFrom::Start(0))
         .map_err(|err| err.to_string())?;
     let (_, sha256) = hash_reader_checked(&mut file, Some(len), None, &mut || Ok(()))?;
@@ -1648,9 +1741,7 @@ fn extract_rank_r_factors(
 }
 
 fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
-    if request.schema_version != SCHEMA_VERSION {
-        return Err("speech-lora diff-extract requires schemaVersion 1.".into());
-    }
+    check_source_binding(&request)?;
     if !(1..=MAX_RANK).contains(&request.rank) {
         return Err(format!("rank must be in 1..={MAX_RANK}."));
     }
@@ -1686,10 +1777,11 @@ fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
         None
     };
 
+    let asr_recovery = request.schema_version == 2 && request.target == SpeechTarget::Asr;
     let (mut tuned_file, tuned_len, tuned_index) =
-        open_gguf_and_index(&request.tuned_gguf_path, "tunedGgufPath")?;
+        open_gguf_and_index(&request.tuned_gguf_path, "tunedGgufPath", asr_recovery)?;
     let (mut base_file, base_len, base_index) =
-        open_gguf_and_index(&request.base_gguf_path, "baseGgufPath")?;
+        open_gguf_and_index(&request.base_gguf_path, "baseGgufPath", asr_recovery)?;
 
     let expected_arch = match request.target {
         SpeechTarget::Tts => "qwen3-tts",
@@ -1703,16 +1795,28 @@ fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
         }
     }
 
+    if asr_recovery {
+        check_asr_recovery_geometry(&base_index, base_len, &tuned_index, tuned_len)?;
+    }
+    let binding = request.source_binding.as_ref();
     tuned_file
         .seek(SeekFrom::Start(0))
         .map_err(|err| err.to_string())?;
-    let (_, tuned_sha256) =
-        hash_reader_checked(&mut tuned_file, Some(tuned_len), None, &mut || Ok(()))?;
+    let (_, tuned_sha256) = hash_reader_checked(
+        &mut tuned_file,
+        Some(tuned_len),
+        binding.map(|pin| pin.tuned_sha256.as_str()),
+        &mut || Ok(()),
+    )?;
     base_file
         .seek(SeekFrom::Start(0))
         .map_err(|err| err.to_string())?;
-    let (_, base_sha256) =
-        hash_reader_checked(&mut base_file, Some(base_len), None, &mut || Ok(()))?;
+    let (_, base_sha256) = hash_reader_checked(
+        &mut base_file,
+        Some(base_len),
+        binding.map(|pin| pin.base_sha256.as_str()),
+        &mut || Ok(()),
+    )?;
 
     let selected_sites: Vec<String> = if let Some(explicit) = &request.sites {
         if explicit.is_empty() {
@@ -1742,6 +1846,17 @@ fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
     };
     if selected_sites.is_empty() {
         return Err("No matching LoRA-eligible tensor sites found in both GGUFs.".into());
+    }
+    if asr_recovery
+        && selected_sites.iter().any(|site| {
+            base_index
+                .tensors
+                .get(site)
+                .zip(tuned_index.tensors.get(site))
+                .is_none_or(|(base, tuned)| !matches!(base.type_id, 12 | 14) || tuned.type_id != 8)
+        })
+    {
+        return Err("ASR recovery must select lower-precision Q4_K/Q6_K projections with Q8_0 reference counterparts.".into());
     }
 
     let mut patches = BTreeMap::new();
@@ -1825,12 +1940,16 @@ fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
     };
 
     let mut receipt = json!({
-        "schemaVersion": SCHEMA_VERSION,
+        "schemaVersion": request.schema_version,
         "kind": "bonsai-speech-lora-diff-extract",
         "target": artifact.target,
         "name": artifact.name,
         "tunedGgufSha256": tuned_sha256,
         "baseGgufSha256": base_sha256,
+        "tunedGgufBytes": tuned_len,
+        "baseGgufBytes": base_len,
+        "sourcePinsVerified": binding.is_some(),
+        "asrRecoveryGeometryCompared": asr_recovery,
         "published": published,
         "artifactSha256": sha256,
         "artifactBytes": bytes.len(),
@@ -2174,6 +2293,71 @@ mod tests {
     }
 
     #[test]
+    fn asr_recovery_geometry_checks_whole_inventory_and_retained_metadata() -> Result<()> {
+        let dir = temp_dir("asr-recovery-geometry");
+        let base = dir.join("smaller.gguf");
+        let reference = dir.join("reference.gguf");
+        let site = "dec.blocks.0.attn.q.weight";
+        let q4 = [0_u8; 144];
+        let q8 = [0_u8; 272];
+        for (path, ty, payload) in [(&base, 12, q4.as_slice()), (&reference, 8, q8.as_slice())] {
+            fs::write(
+                path,
+                build_synthetic_gguf("qwen3_asr", &[(site, &[256, 1], ty, payload)]),
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        let (_, base_len, mut base_index) = open_gguf_and_index(&base, "base", true)?;
+        let (_, reference_len, reference_index) =
+            open_gguf_and_index(&reference, "reference", true)?;
+        check_asr_recovery_geometry(&base_index, base_len, &reference_index, reference_len)?;
+        assert!(
+            check_asr_recovery_geometry(
+                &base_index,
+                reference_len,
+                &reference_index,
+                reference_len
+            )
+            .is_err()
+        );
+        base_index.metadata.insert(
+            "tokenizer.ggml.tokens".into(),
+            IndexValue::Metadata(MetadataValue::String("not the reference tokenizer".into())),
+        );
+        assert!(
+            check_asr_recovery_geometry(&base_index, base_len, &reference_index, reference_len)
+                .is_err()
+        );
+        base_index.metadata.remove("tokenizer.ggml.tokens");
+        base_index
+            .tensors
+            .get_mut(site)
+            .ok_or("Missing fixture tensor.")?
+            .dimensions = vec![128, 2];
+        assert!(
+            check_asr_recovery_geometry(&base_index, base_len, &reference_index, reference_len)
+                .is_err()
+        );
+
+        let lock: Value =
+            serde_json::from_str(include_str!("../../../src/speech-asr/model.lock.json"))
+                .map_err(|error| error.to_string())?;
+        let mut request = json!({
+            "operation":"diff-extract", "schemaVersion":2, "target":"asr",
+            "name":"asr-recovery", "baseGgufPath":base, "tunedGgufPath":reference,
+            "rank":1, "sourceBinding":{
+                "baseSha256": "1".repeat(64), "tunedSha256":"2".repeat(64)
+            }
+        });
+        assert!(run(request.clone()).is_err_and(|error| error.contains("locked Q8_0")));
+        request["sourceBinding"]["tunedSha256"] = lock["sha256"].clone();
+        // Structurally compatible synthetic data still cannot impersonate the locked reference.
+        assert!(run(request).is_err_and(|error| error.contains("SHA-256")));
+        fs::remove_dir_all(dir).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
     fn inspect_gguf_and_diff_extract_round_trip_with_synthetic_ggufs() -> Result<()> {
         let dir = temp_dir("gguf-diff");
         let base_path = dir.join("base.gguf");
@@ -2273,6 +2457,15 @@ mod tests {
         assert_eq!(extracted["pathFree"], true);
         let ext_json = serde_json::to_string(&extracted).map_err(|e| e.to_string())?;
         assert!(!ext_json.contains(&dir.to_string_lossy().to_string()));
+        let mut bound = json!({
+            "operation":"diff-extract", "schemaVersion":2, "target":"tts", "name":"bound-tts",
+            "baseGgufPath":base_path, "tunedGgufPath":tuned_path,
+            "sites":["talker.blk.0.attn_q.weight"], "rank":1,
+            "sourceBinding":{"baseSha256":sha256_hex(&base_bytes)?,"tunedSha256":sha256_hex(&tuned_bytes)?}
+        });
+        assert_eq!(run(bound.clone())?["sourcePinsVerified"], true);
+        bound["sourceBinding"]["tunedSha256"] = json!("f".repeat(64));
+        assert!(run(bound).is_err_and(|error| error.contains("SHA-256")));
 
         // Rank-1 Q8_0 diff (with independent per-row Q8 quantization noise) should have very small error at rank 2.
         let sites = extracted["sites"].as_array().ok_or("sites array")?;
