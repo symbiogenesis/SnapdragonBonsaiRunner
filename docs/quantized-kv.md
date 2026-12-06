@@ -232,9 +232,12 @@ canon-sensitive creative continuation. Declare the exact prompts and required
 facts/constraints before generating either arm. The retrieval case must reach at
 least 7,168 occupied tokens within this packet's fixed 8,192-token total bound; keep the
 same reserved output in both arms. Do not tune the codec or replace losing prompts
-after observing results. Use the same immutable original PQ2 model, standard
-adapter at scale 1.3, prompt/template, seed, sampler, worker count, accelerator
-placement and request limits in each arm.
+after observing results. Bind the exact active Bonsai 2.5 PQ2 model from the
+[model lock](../config/bonsai-2-5-27b.lock.json). First use the explicit adapter-free
+profile; qualify the exact configured
+[DaisyRose composition](../config/daisyrose-lora.lock.json) separately. Preserve
+the same selected composition, prompt/template, seed, sampler, worker count,
+accelerator placement and request limits in each arm.
 
 The initial decision margins are deliberately practical:
 
@@ -247,12 +250,15 @@ The initial decision margins are deliberately practical:
 
 Use [`bonsai-tools kv-promotion`](../tools/bonsai/README.md#practical-compressed-kv-review)
 to freeze the packet and review its retained complete answers, matched cache
-positions, quality scores and process-memory observations offline. The current
-scorer reports a scoped owner-review result; K1 in [PLAN.md](../PLAN.md) owns its
-migration to an evidence-derived usability verdict with independent regressions.
-Do not treat its current owner-acceptance field as an automated usability pass.
-Neither scorer captures a model run nor changes defaults. The suggested prompts
-and exact request fields are documented with the command.
+positions, quality scores and process-memory observations offline. The scorer
+verifies two independently pinned rubric assessments with opposite answer order
+and preserves separate capacity, quality and latency verdicts. Missing timing or
+unresolved review leaves the applicable verdict pending; any failed mandatory
+gate is a no-go. The command cannot authenticate the reviewer or observations,
+capture a model run or change defaults. K1 in [PLAN.md](../PLAN.md) owns source and
+device qualification, including independently qualified review and direct
+absolute responsiveness evidence for capacity-led usability. The suggested
+prompts and exact request fields are documented with the command.
 
 `Qwen35::state_memory` and `SwiftSession::state_memory` supply committed cache
 payload, the calculated full-context payload bound and live state capacities;
