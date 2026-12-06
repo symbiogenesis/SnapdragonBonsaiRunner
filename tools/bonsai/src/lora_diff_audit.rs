@@ -13,6 +13,21 @@ mod readiness;
 pub fn zwz2_screen(request: serde_json::Value) -> crate::Result<serde_json::Value> {
     match request["operation"].as_str() {
         Some("discover") => dr_g2_capture::discover(request),
+        Some("replay-discovery") => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Replay {
+                schema_version: u32,
+                operation: String,
+                discovery: readiness::zwz2_discovery::DiscoveryPin,
+            }
+            let replay: Replay = serde_json::from_value(request)
+                .map_err(|e| crate::cli::bounded_json_error(&e))?;
+            if replay.schema_version != 1 || replay.operation != "replay-discovery" {
+                return Err("Expected ZwZ2 replay-discovery schema version 1.".into());
+            }
+            replay.discovery.verify()
+        }
         Some("compare") => readiness::zwz2_compare::run(request),
         Some("review-controls") => readiness::replay_controls(request),
         _ => Err("Unknown zwz2-screen operation.".into()),

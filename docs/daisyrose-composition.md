@@ -531,7 +531,13 @@ inference, quality and low-rank transfer remain unmeasured.
 
    Use `bonsai-tools zwz2-screen --request ABSOLUTE_JSON_PATH` with
    `schemaVersion: 1` and `operation: "compare"` to replay both reviewed
-   captures. Supply the standalone factor file's independently authenticated
+   captures for historical quality-only replay. For the donor screen, set
+   `schemaVersion` to 2 and include a `discovery` object with the absolute
+   plain-PQ2 `receiptPath`, its `receiptSha256` and the discovery
+   `helperSha256`. The screen requires a repeatable named miss on the
+   held-out capture's Snapdragon family. The same object can be replayed
+   separately with schema 1 and `operation: "replay-discovery"`.
+   Supply the standalone factor file's independently authenticated
    `candidateAdapterSha256` and `candidateAdapterBytes`. The `candidate`
    and `daisyRose` objects each take `scoredEvidencePath`, `applyReceiptPath`,
    `applyReceiptSha256` and a `capture` object with `receiptPath`,

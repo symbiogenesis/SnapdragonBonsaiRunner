@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use bonsai_cpu_policy::DaisyRoseLoraLock;
+use bonsai_cpu_policy::hardware::SnapdragonFamily;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -19,8 +20,19 @@ struct Request {
     operation: String,
     candidate_adapter_sha256: String,
     candidate_adapter_bytes: u64,
+    discovery: Option<super::zwz2_discovery::DiscoveryPin>,
     candidate: DrG2PromotionReview,
     daisy_rose: DrG2PromotionReview,
+}
+
+fn require_discovery(discovery: &Value, capture: &Value) -> crate::Result<()> {
+    let family = capture["visionComparisonSettings"]["host"]["processor_name"]
+        .as_str().and_then(SnapdragonFamily::from_processor_name)
+        .ok_or("Missing supported device family in the vision capture.")?;
+    if discovery["repeatableGap"] != true || discovery["deviceModel"] != family.device_model() {
+        return Err("ZwZ2 donor comparison requires a replayed discovery miss on the same device family.".into());
+    }
+    Ok(())
 }
 
 struct ReviewedProfile {
@@ -158,13 +170,14 @@ pub(in super::super) fn run(request: Value) -> crate::Result<Value> {
     let request: Request =
         serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
     let lock = DaisyRoseLoraLock::compiled()?;
-    if request.schema_version != 1
+    if !matches!(request.schema_version, 1 | 2)
+        || (request.schema_version == 2) != request.discovery.is_some()
         || request.operation != "compare"
         || !crate::identity::is_lower_hex(&request.candidate_adapter_sha256, 64)
         || request.candidate_adapter_sha256 == lock.sha256
         || request.candidate_adapter_bytes == 0
     {
-        return Err("ZwZ2 comparison requires schema 1 and an independently identified standalone candidate distinct from locked DaisyRose.".into());
+        return Err("ZwZ2 compare requires a distinct candidate identity and a discovery pin for schema 2. Schema 1 accepts only historical quality replay.".into());
     }
     let daisy = read_profile(&request.daisy_rose, &lock.sha256, lock.bytes)?;
     let scale = f64::from(
@@ -194,12 +207,34 @@ pub(in super::super) fn run(request: Value) -> crate::Result<Value> {
             return Err("ZwZ2 comparison requires the verified F16 residual-writer donor and locked DaisyRose factor envelopes.".into());
         }
     }
-    compare(&candidate, &daisy)
+    let mut result = compare(&candidate, &daisy)?;
+    if let Some(discovery) = request.discovery {
+        let discovery = discovery.verify()?;
+        require_discovery(&discovery, &candidate.capture)?;
+        result["discovery"] = discovery;
+        result["schemaVersion"] = json!(2);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zwz2_requires_positive_discovery_on_the_comparison_family() {
+        let capture = json!({"visionComparisonSettings": {"host": {"processor_name":
+            "Snapdragon(R) X2 Elite Extreme - X2E94100 - Qualcomm Oryon(TM) CPU"}}});
+        let mut discovery = json!({"deviceModel":"Snapdragon X2 Elite Extreme","repeatableGap":true});
+        assert!(require_discovery(&discovery, &capture).is_ok());
+        for gap in [Value::Null, json!(false)] {
+            discovery["repeatableGap"] = gap;
+            assert!(require_discovery(&discovery, &capture).is_err());
+        }
+        discovery["repeatableGap"] = json!(true);
+        discovery["deviceModel"] = json!("Snapdragon X Elite");
+        assert!(require_discovery(&discovery, &capture).is_err());
+    }
 
     fn profile(median: f64, lost: u64, passed: bool) -> crate::Result<ReviewedProfile> {
         let plan = super::super::super::run(json!({
