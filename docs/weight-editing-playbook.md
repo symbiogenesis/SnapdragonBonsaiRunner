@@ -361,6 +361,44 @@ End-to-end word error, latency and process memory still need all three capture a
 
 #### Capture a frozen ASR recovery candidate
 
+The frozen English screen uses two LibriSpeech `test-clean` recordings,
+`1089-134686-0001` and `1221-135766-0002`. They contain 106,000 and
+77,200 mono samples at 16 kHz, or 11.45 seconds per arm. The recordings come
+from different readers and books. Selection and reference preparation used
+the published corpus and book text before running the recovery candidate.
+This small read-speech screen covers 29 words. Exposure of the original ASR
+model to public material during pretraining is unknown. Credit Vassil
+Panayotov, Guoguo Chen, Daniel Povey, Sanjeev Khudanpur and the LibriVox
+readers. The corpus is distributed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+[LibriSpeech SLR12](https://www.openslr.org/12/)
+
+The native example verifies the WAVs and `trans.txt` against their pinned
+digests and converts signed PCM16 to normalized little-endian F32. The
+literal WER references use the original books' capitalization and punctuation.
+The tool also checks their word sequences against the mirror's independent
+utterance labels. [Frozen WAVs and labels](https://huggingface.co/csukuangfj/icefall-asr-librispeech-pruned-transducer-stateless5-2022-05-13/tree/4f87c720a53a66b2b827b8a5fa65b5a21d4e5ed4/test_wavs),
+[A Portrait of the Artist as a Young Man, chapter III](https://www.gutenberg.org/cache/epub/4217/pg4217-images.html),
+[The Scarlet Letter, chapter VI](https://www.gutenberg.org/files/33/33-h/33-h.htm)
+
+In PowerShell, choose a fresh temporary source directory and a fresh external
+output directory under an existing parent. Build the converter before starting
+any model trial. Four workers here fixes the subsequent workload settings.
+
+```powershell
+$source = Join-Path $env:TEMP ("librispeech-test-clean-" + [guid]::NewGuid())
+$output = Join-Path $env:LOCALAPPDATA 'SnapdragonBonsai/research/weight-editing/librispeech-test-clean-pair-v1'
+$upstream = 'https://huggingface.co/csukuangfj/icefall-asr-librispeech-pruned-transducer-stateless5-2022-05-13/resolve/4f87c720a53a66b2b827b8a5fa65b5a21d4e5ed4/test_wavs'
+New-Item -ItemType Directory -Path $source -ErrorAction Stop | Out-Null
+foreach ($leaf in '1089-134686-0001.wav', '1221-135766-0002.wav', 'trans.txt') {
+    Invoke-WebRequest "$upstream/$leaf" -OutFile (Join-Path $source $leaf)
+}
+cargo run --locked --offline -p bonsai-tools --no-default-features --example prepare_asr_edit_pair -- $source $output 4
+```
+
+Keep the two F32 files with the emitted `reference` and `workload` pins for
+the three-arm capture. The reference pin travels with the PCM. The workload
+pin includes absolute PCM paths and changes if the pair is prepared elsewhere.
+
 The native `bonsai-asr-replay --edit-capture` route produces complete,
 source-pinned three-arm recognition corpora rather than independent transcripts
 with matching labels. Build the native ARM64 replay binary with
