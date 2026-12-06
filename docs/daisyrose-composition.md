@@ -494,15 +494,34 @@ inference, quality and low-rank transfer remain unmeasured.
    33 added-token descriptors. The serialized pretokenizer regex differs on
    Unicode combining marks, the byte-level offset-trimming settings differ,
    and the donor chat template supplies its own answer-format instruction.
-   Check the effective token IDs on decomposed Unicode and image-bearing turns
-   under the fixed Runner template before comparing answers.
+   On 2026-12-06 the [native tokenizer reference](../tools/native-reference/zwz2-tokenizer/)
+   compared the complete ID sequences on three frozen Thinking OFF turns using
+   the pinned Prism Swift renderer. The composed/decomposed Latin turn matched
+   at 17 IDs and the normalized queue image matched at 864 IDs, including
+   800 image pads. The multilingual combining-mark turn produced 37 donor
+   IDs and 34 Qwen IDs. The first difference was at zero-based index 9,
+   donor 46215 versus Qwen 165216. This public pairing fails effective
+   tokenizer parity. Hold factor extraction and held-out comparison until
+   admissible publisher evidence identifies a compatible training base.
+   [Measured reference](evidence/zwz2-tokenizer-reference.json) ·
    [Donor tokenizer](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8/blob/9bc0f2dd8b14ed19f3192dd841b5e4306db8d8c0/tokenizer.json) ·
    [Comparison tokenizer](https://huggingface.co/Qwen/Qwen3.8-27B/blob/37561816e66b5b9153b1b64c10968c18c1e6f4a0/tokenizer.json)
+
+   For independent replay, build the reference ahead of the trial with
+   `cargo build --locked --manifest-path tools/native-reference/zwz2-tokenizer/Cargo.toml --target aarch64-pc-windows-msvc`.
+   Run `zwz2-tokenizer.exe SWIFT_TEMPLATE DONOR_TOKENIZER_JSON QWEN_TOKENIZER_JSON`
+   with Prism `68146286`'s `tests/fixtures/swift-chat-template.jinja` and the
+   two pinned tokenizer files above. The program checks each input digest
+   and reports token counts, SHA-256 over little-endian u32 IDs, and the
+   first difference for each turn. The result field is `allCaseIdsMatch`.
 
    Inspect vision encoder and projector deltas separately. Probe
    coherent low-rank signal in the allowed language writers before exporting
    F16 factors against the authenticated upstream checkpoint. Start with
-   `ffn_down` and full-attention `attn_output` in the PQ2 Hadamard basis.
+   `ffn_down` and full-attention `attn_output`. The packed PQ2 base uses the
+   input-side Hadamard/sign transform in projection scratch. Additive A/B
+   factors consume the original unrotated activations and emit unrotated
+   outputs. Verify that boundary for the actual candidate.
    Keep the locked Bonsai projector in the candidate capture. This envelope
    leaves all 64 fused Hexagon FFN chains eligible and targets language-model
    weights. Advance the candidate only if these targets carry a coherent signal.
@@ -521,6 +540,19 @@ inference, quality and low-rank transfer remain unmeasured.
    remaining correctness and visual grounding criteria. Missing access to the
    actual image bytes or disagreements that can reverse the gate leave visual
    scoring unresolved.
+
+   The two image graders each matched all 12 frozen U5 decisions in four
+   fresh sessions, including abstentions on the missing-image control. Each
+   session received the exact control PNG for the two visible-image items.
+   The configuration digest covers the UTF-8 string
+   `Codex 0.174.0-alpha.17 | gpt-6.2-astra | effort=ultra | fresh context | image-and-text`.
+   The session identities are SHA-256 digests of the four UTF-8 thread IDs.
+   The service reported the model identifier as its version. Held-out
+   grounding requires new blinded sessions with matching configuration and
+   policy. To replay calibration, stage the two files outside a Git checkout
+   and supply their pinned digests to `review-controls` in Alpha, Bravo order.
+   [Alpha receipt](evidence/zwz2-u5-alpha.json) (`eabf9baa7f5a58de31a665804c557b9c7f96fb3cac51f0a55631cdbf57380f0c`) ·
+   [Bravo receipt](evidence/zwz2-u5-bravo.json) (`738a106e664bc7bf1d357d857cdf58573c7752a1e90baa9a4733bc9c54014aa1`)
    Require a higher held-out visual score than both baselines while preserving
    visual grounding. Require text capability and creative quality at least as
    strong as plain PQ2, and equal absent and loaded-zero response digests. The

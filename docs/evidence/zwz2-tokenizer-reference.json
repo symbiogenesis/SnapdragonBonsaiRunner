@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "workload": "Three fixed Swift Thinking OFF turns per publisher tokenizer, two Unicode and one normalized image",
+  "allowanceSeconds": 180,
+  "estimatedTotalSeconds": 150,
+  "startedUtc": "2026-12-06T17:21:09.8757653+00:00",
+  "operatorPowerBefore": "AC=Online, 66%, Energy Saver=off",
+  "helperRevision": "a7427afcf6c9dbf043c7bcd3e63eb8d7d4cc125d",
+  "helperSha256": "6f366afc92166710038084b79cc678cac049daeee085fded94c0a3083a9ebb3d",
+  "donorRevision": "9bc0f2dd8b14ed19f3192dd841b5e4306db8d8c0",
+  "comparisonRevision": "37561816e66b5b9153b1b64c10968c18c1e6f4a0",
+  "helperExitCode": 0,
+  "reference": {
+    "allCaseIdsMatch": false,
+    "cases": [
+      {
+        "case": "composed-and-decomposed",
+        "comparisonIdsSha256": "6431552c3ba13d9c28f4a09e023c14b678cc3a6beb48ef88844634811bcb28b5",
+        "comparisonTokenCount": 17,
+        "donorIdsSha256": "6431552c3ba13d9c28f4a09e023c14b678cc3a6beb48ef88844634811bcb28b5",
+        "donorTokenCount": 17,
+        "firstDifference": null,
+        "imageSha256": null,
+        "imageTokenCount": 0,
+        "renderedSha256": "c65c3c763bf04c033d09def759ac3a4a4c7f5461b9180395632183166b5af13a"
+      },
+      {
+        "case": "combining-marks",
+        "comparisonIdsSha256": "a05cfa5837d0a4672fd439d9fabbc28abe9d2262bac4f451f969bd55a9b37a45",
+        "comparisonTokenCount": 34,
+        "donorIdsSha256": "cf1ec554f089444e18100e97f5796af8e8ab650aaa81b45c5807376113130911",
+        "donorTokenCount": 37,
+        "firstDifference": {
+          "comparison": 165216,
+          "donor": 46215,
+          "index": 9
+        },
+        "imageSha256": null,
+        "imageTokenCount": 0,
+        "renderedSha256": "93bb988eb38162c41297bf7f9cfe842f728904d157dd9976005e2b42625262de"
+      },
+      {
+        "case": "queue-cards",
+        "comparisonIdsSha256": "16dcca17d040b93f2d496df3501cca790fa9d932c499ae787062025a75157d6a",
+        "comparisonTokenCount": 864,
+        "donorIdsSha256": "16dcca17d040b93f2d496df3501cca790fa9d932c499ae787062025a75157d6a",
+        "donorTokenCount": 864,
+        "firstDifference": null,
+        "imageSha256": "4b645a446cd907067980d72b9a1fb964b84aced49a5e47082fa6d4ccadcf0320",
+        "imageTokenCount": 800,
+        "renderedSha256": "fedf17e823734dc251262a696cc76292717309e5fc89711a52d50eaea83fdfc0"
+      }
+    ],
+    "comparison": {
+      "completed": true,
+      "expectedTokenizerSha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+      "powerAfter": {
+        "acOnline": true,
+        "batteryPercent": 66,
+        "batterySaver": false
+      },
+      "powerBefore": {
+        "acOnline": true,
+        "batteryPercent": 66,
+        "batterySaver": false
+      }
+    },
+    "donor": {
+      "completed": true,
+      "expectedTokenizerSha256": "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523",
+      "powerAfter": {
+        "acOnline": true,
+        "batteryPercent": 66,
+        "batterySaver": false
+      },
+      "powerBefore": {
+        "acOnline": true,
+        "batteryPercent": 66,
+        "batterySaver": false
+      }
+    },
+    "operation": "zwz2-tokenizer-reference",
+    "powerAfter": {
+      "acOnline": true,
+      "batteryPercent": 66,
+      "batterySaver": false
+    },
+    "powerBefore": {
+      "acOnline": true,
+      "batteryPercent": 66,
+      "batterySaver": false
+    },
+    "schemaVersion": 1,
+    "templateSha256": "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041"
+  },
+  "scratchRemoved": true,
+  "operatorPowerAfter": "AC=Online, 66%, Energy Saver=off",
+  "elapsedMillisecondsBeforeSeal": 5716
+}

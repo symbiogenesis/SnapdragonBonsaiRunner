@@ -1515,20 +1515,14 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   authenticated licensed factors, compatible writer basis and the NPU-friendly
   envelope. Qualify derivation, zero-scale identity and a disjoint DR-G2 profile
   before runtime work.
-  Advance the ZwZ2 Qwen3.8 vision donor after a measured gap in the PQ2 image
-  baseline. Obtain publisher evidence for the raw donor's weight terms and
-  exact training base revision. Qualify effective tokenizer parity, writer
-  basis and low-rank signal against that revision.
-  Compare the standalone candidate against plain PQ2 and the locked DaisyRose
-  profile on matched held-out images. Score the frozen image-specific answer
-  facts, exact normalized image identity and remaining visual rubric criteria
-  with independent blinded image-capable agents. Qualify modality-specific
-  reviewer contexts and decisions with actual independent graders on the frozen
-  U5 controls, and replay both schema-3 DR-G2 applications against the matched
-  capture receipts before accepting a visual rubric verdict.
-  Require the contract's visual
-  improvement, text nonregression and bit-exact zero-scale behavior before
-  testing composition with DaisyRose.
+  The pinned ZwZ2/Qwen public pairing failed effective tokenizer parity on
+  combining marks. Reopen this donor only after a measured PQ2 image gap and
+  publisher evidence for the raw weight terms and a compatible exact training
+  base. For an admitted pairing, qualify the writer basis and low-rank
+  signal. Replay both schema-3 DR-G2 applications against matched PQ2 and
+  DaisyRose held-out captures with fresh blinded graders bound to their U5
+  qualifications. Require visual improvement, text nonregression and
+  bit-exact zero-scale behavior before testing composition.
   [ZwZ2 donor procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
 - [ ] **NQ-1 — Qualify opt-in NariQ trellis on native CPU.** Bind each locked
   `2.0bpw`, `2.5bpw` and `3.0bpw` representation, compatible adapter state

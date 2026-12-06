@@ -5,6 +5,8 @@ work and links to the acceptance contracts.
 
 ## 2026-12-06
 
+- Measured a tokenizer parity failure for the public ZwZ2/Qwen pair (37 vs. 34 IDs on combining marks), qualified both image graders at 12/12 U5 decisions, and bound new donor comparisons to a replayed discovery miss on the same device family. [Tokenizer receipt](evidence/zwz2-tokenizer-reference.json) · [Grader receipts and donor decision](daisyrose-composition.md#zwz2-vision-donor-screen)
+
 - Froze six ZwZ2 image cases, corrected red/blue reversal in Windows image resizing, added plain-PQ2 discovery and matched DaisyRose/donor review, and audited 1,184 shared tensor headers. X2 verified its inputs and stopped at memory admission with zero responses. [Donor screen](daisyrose-composition.md#zwz2-vision-donor-screen) · [X2 receipt](evidence/zwz2-pq2-x2-discovery.json)
 
 - The single X2 integration workload took 830.32 seconds including scratch cleanup (790-second estimate, 840-second cap for three ASR arms, W2 replay, W1 inventory and cold ARM64 builds). Formatting, the three wrapper/language checks, four broker cases and the speech-service recovery-binding case passed. Formatting preceded the final Q8 selection change. The offline Foundation supervisor from `58739f97` stopped the tools build at 290 seconds and the UI build at the remaining 238 seconds, both during dependency compilation. Seven tools cases and two UI cases remain unexecuted. AC was disconnected and battery saver off at every observed endpoint. Charge before/after was 38/38% for ASR intake, W2 intake, W1 inventory, formatting and wrappers, 38/36% for tools, 36/33% for broker, 33/33% for speech, and 33/31% for UI (aggregate 38/31%). Power between snapshots was unobserved. The dedicated check directory was removed.
