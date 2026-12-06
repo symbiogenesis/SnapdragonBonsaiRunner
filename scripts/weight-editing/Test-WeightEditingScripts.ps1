@@ -388,6 +388,17 @@ Invoke-TestCase -Name 'Invoke-FfnOmissionPipeline.ps1 explicit v2 splits, ffn-ti
     Assert-True ($v1.ffnPlan.request.schemaVersion -eq 1) 'Expected ffn-plan v1.'
     Assert-True ($v1.calibrationManifest.command -ceq 'calibration-manifest') 'Expected calibration-manifest.'
     Assert-True ($v1.ffnSurrogate.request.operation -ceq 'fit-capture') 'Expected manifest-bound schema-2 fitting.'
+    Assert-True ($v1.ffnSurrogate.request.selectedSites[0].recoveryRank -eq $v1.ffnSurrogate.request.controls.rank) 'Fit rank must bind selected site.'
+    Assert-True ($v1.ffnSurrogate.request.captureFileSha256 -cmatch '^[0-9a-f]{64}$') 'Expected capture file digest pin.'
+
+    $storedSha = 'a' * 64
+    $stored = (& $ffnScript -SurrogateRequestPath 'C:\External\Captures\stored-ffn.json' `
+        -SurrogateCaptureSha256 $storedSha -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($stored.ffnSurrogate.request.captureFileSha256 -ceq $storedSha) 'Stored capture must use independently supplied digest.'
+    Assert-True ($stored.ffnSurrogate.request.controls.rank -gt 0) 'Stored capture cannot select its own controls.'
+    Assert-Throws -Message 'Stored live captures require a byte pin' -ExpectedPattern '-SurrogateCaptureSha256 must independently pin' -Action {
+        [void](& $ffnScript -SurrogateRequestPath 'C:\External\Captures\stored-ffn.json')
+    }
 
     $v2 = (& $ffnScript -PlanSchemaVersion 2 -FitPrompts @('ffn-fit-0', 'ffn-fit-1') -DevelopmentPrompts @('ffn-dev-0') -HeldoutPrompts @('ffn-hold-0') `
         -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe' -FfnProbePath 'C:\External\Tools\ffn_patch_probe.exe' `

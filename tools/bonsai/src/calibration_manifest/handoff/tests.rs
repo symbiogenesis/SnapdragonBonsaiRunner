@@ -13,6 +13,31 @@ fn vector(first: f32) -> Vec<f32> {
     row
 }
 
+// Reconstruct the producer's policy from the reviewed sequence inventory.
+fn seal_policy(manifest: &Value, packet: &mut Value, recovery: &str) -> crate::Result<()> {
+    let sequences = manifest["capture"]["sequences"]
+        .as_array()
+        .ok_or("Missing sequences.")?
+        .iter()
+        .map(|sequence| json!({
+            "sampleId":sequence["sampleId"],"groupId":sequence["groupId"],
+            "split":sequence["split"],"tokenIds":sequence["tokenIds"],
+        }))
+        .collect::<Vec<_>>();
+    let policy = json!({
+        "graphIdentity":packet["studentExecution"]["graphIdentity"],
+        "executionProfile":packet["studentExecution"]["executionProfile"],
+        "omittedGroups":packet["omission"]["omittedGroups"],
+        "recovery":recovery,
+        "rollout":"fixed-token-ids-teacher-forced","reset":"before-each-sequence",
+        "sequences":sequences,
+    });
+    let mut bytes = b"prism-ffn-student-prefix-policy-v1\0".to_vec();
+    bytes.extend(serde_json::to_vec(&policy).map_err(|e| e.to_string())?);
+    packet["studentExecution"]["prefixPolicySha256"] = json!(sha256(&bytes));
+    Ok(())
+}
+
 fn packet(manifest: &Value) -> crate::Result<Value> {
     let mut source = manifest["source"].clone();
     let fields = source.as_object_mut().ok_or("Missing source.")?;
@@ -35,16 +60,16 @@ fn packet(manifest: &Value) -> crate::Result<Value> {
             "originalPrefixSha256":prefix_sha256("w8-test-graph",&tokens)?}),
         );
     }
-    Ok(
-        json!({"schemaVersion":2,"source":source,"site":{"layer":15,"inputBasis":"original-ffn-normalized-input",
+    let mut packet = json!({"schemaVersion":2,"source":source,"site":{"layer":15,"inputBasis":"original-ffn-normalized-input",
         "targetBasis":"teacher-minus-retained-ffn-branch","inputWidth":5120,"outputWidth":5120},
         "omission":{"groupWidth":1024,"originalHiddenWidth":17408,"omittedGroups":[2,3],
         "transform":"independent-contiguous-1024-signed-hadamard-v1",
         "retainedAdapterPolicy":"zero-omitted-original-hidden-before-standard-adapter",
         "signIdentity":{"fullSignsSha256":"a".repeat(64),"downSignOffset":11264,"downSignCount":17408}},
         "studentExecution":{"executionProfile":"experimental-ffn-group-omission-cpu-scalar-unfused-v1","graphIdentity":"omitted",
-        "prefixPolicySha256":"b".repeat(64)},"captureSha256":"c".repeat(64),"rows":rows}),
-    )
+        "prefixPolicySha256":"b".repeat(64)},"captureSha256":"c".repeat(64),"rows":rows});
+    seal_policy(manifest, &mut packet, "none")?;
+    Ok(packet)
 }
 
 #[test]
@@ -69,14 +94,32 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     let capture = packet(&manifest)?;
     let mut fit = json!({"schemaVersion":1,"operation":"fit-capture","manifestPath":manifest_path,
         "manifestSha256":identity,"capturePath":capture_path,"captureFileSha256":"0".repeat(64),
-        "outputPath":recovery_path,"controls":{"rank":1,"ridge":0.001,"timeBudgetMilliseconds":5000}});
+        "outputPath":recovery_path,"controls":{"rank":1,"ridge":0.001,"timeBudgetMilliseconds":5000},
+        "planRepresentation":"PQ2_0",
+        "selectedSites":[{"layer":15,"omittedGroups":[2,3],"recoveryRank":1}]});
     let mut wrong = capture.clone();
     wrong["rows"][2]["originalPrefixSha256"] = json!("f".repeat(64));
     let wrong_digest = write(&capture_path, &wrong)?;
     assert!(matches!(run(fit.clone()), Err(e) if e.contains("probe receipt")));
     fit["captureFileSha256"] = json!(wrong_digest);
     assert!(matches!(run(fit.clone()), Err(e) if e.contains("prefix differs")));
+    wrong = capture.clone();
+    wrong["studentExecution"]["prefixPolicySha256"] = json!("f".repeat(64));
+    fit["captureFileSha256"] = json!(write(&capture_path, &wrong)?);
+    assert!(matches!(run(fit.clone()), Err(e) if e.contains("prefix policy differs")));
+    wrong = capture.clone();
+    wrong["outputPath"] = json!(scratch.join("injected-destination.json"));
+    fit["captureFileSha256"] = json!(write(&capture_path, &wrong)?);
+    assert!(run(fit.clone()).is_err());
+    assert!(!scratch.join("injected-destination.json").exists());
     fit["captureFileSha256"] = json!(write(&capture_path, &capture)?);
+    let mut unpinned = fit.clone();
+    unpinned["captureFileSha256"] = Value::Null;
+    assert!(run(unpinned).is_err());
+    let mut wrong_rank = fit.clone();
+    wrong_rank["controls"]["rank"] = json!(2);
+    assert!(run(wrong_rank).is_err());
+    assert!(!recovery_path.exists());
     let fitted = run(fit)?;
     assert_eq!(fitted["published"], true);
     assert_eq!(fitted["calibrationManifestSha256"], identity);
@@ -88,6 +131,11 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     replay["kind"] = json!("experimental-structured-ffn-compensated-replay-v1");
     replay["recoveryArtifactSha256"] = fitted["artifactSha256"].clone();
     replay["factorApplicationArithmetic"] = fitted["factorApplicationArithmetic"].clone();
+    seal_policy(
+        &manifest,
+        &mut replay,
+        fitted["artifactSha256"].as_str().ok_or("Missing recovery digest.")?,
+    )?;
     let coefficient = |key: &str| -> crate::Result<f32> {
         serde_json::from_value(fitted["artifact"]["factors"][key][0][0].clone())
             .map_err(|e| e.to_string())
@@ -109,6 +157,7 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     check["compactedPlanOutputPath"] = json!(plan_path);
     let verified = run(check.clone())?;
     assert_eq!(verified["bitwiseVerifiedCompensatedRows"], 3);
+    assert_eq!(verified["developmentScreen"]["passed"], true);
     let budget =
         crate::adapter_stack::run(json!({"operation":"plan","dataDirectory":scratch.path(),
         "compactedFfnPath":plan_path,"ffnCompensationPath":recovery_path}))?;
@@ -126,6 +175,21 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     assert_eq!(budget["ffnCompensation"]["factorPayloadBytes"], 40_960);
     let rejected_path = scratch.join("rejected-plan.json");
     check["compactedPlanOutputPath"] = json!(rejected_path);
+    let mut bad_teacher = replay.clone();
+    bad_teacher["rows"][2]["teacherTarget"] = json!([1.0]);
+    check["captureFileSha256"] = json!(write(&capture_path, &bad_teacher)?);
+    assert!(matches!(run(check.clone()), Err(e) if e.contains("vector width")));
+    // The replay can be bitwise right yet worse than the uncompensated
+    // branch on replay's changed-prefix development input. Keep the losing
+    // diagnostics and do not publish a serving plan.
+    bad_teacher["rows"][2]["teacherTarget"] = json!(vector(1.0));
+    check["captureFileSha256"] = json!(write(&capture_path, &bad_teacher)?);
+    let rejected = run(check.clone())?;
+    assert_eq!(rejected["status"], "replay-development-rejected");
+    assert_eq!(rejected["bitwiseVerifiedCompensatedRows"], 3);
+    assert_eq!(rejected["developmentScreen"]["passed"], false);
+    assert!(rejected["compactedPlanSha256"].is_null());
+    assert!(!rejected_path.exists());
     replay["rows"][0]["compensatedBranch"][1] = json!(1.0);
     check["captureFileSha256"] = json!(write(&capture_path, &replay)?);
     assert!(matches!(run(check),Err(e) if e.contains("source-order F32")));
