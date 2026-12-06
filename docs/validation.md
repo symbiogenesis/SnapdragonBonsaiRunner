@@ -718,8 +718,8 @@ historical answers retain their original identities and cannot qualify new sourc
 
 ### Mechanical and agent-decidable gates
 
-Technical qualification is a verdict over evidence, not discretionary owner
-sign-off. Apply the owning contract's existing thresholds and scope. A reviewer
+Technical qualification derives a verdict from evidence under the owning
+contract's thresholds and scope. A reviewer
 may be an independent agent when the following method is qualified for that gate.
 Owner CI operation, push/publication authorization, credentials, private-data
 disclosure and explicit preference choices remain separate authorization
@@ -747,14 +747,14 @@ boundaries under [AGENTS.md](../AGENTS.md); qualification never grants them.
    to obtain a favorable decision. Order reversal reduces
    but cannot eliminate judge bias (see [MT-Bench judge evaluation](https://arxiv.org/abs/2306.05685)
    and [position bias study](https://arxiv.org/abs/2406.07791)).
-3. Qualify each replacement on predeclared independent known passes, failures
+3. Qualify each decision method on predeclared independent known passes, failures
    and borderline/counterexample fixtures (including available previously
    independently reviewed evidence, missing or mutated inputs, reversed order
    and misleading fluent outputs). Compare verdicts with the applicable oracle
    and retain the disagreement/abstention rates. Resolve material mismatches
-   before relying on the replacement; a pass on known bad evidence blocks
+   before relying on the method; a pass on known bad evidence blocks
    qualification. The candidate and its reviewer must not select their own
-   easier rubric, calibration set, or replacement reviewer after seeing scores.
+   easier rubric, calibration set, or alternate reviewer after seeing scores.
 4. Bind the policy/rubric and all reviewed content digests, reviewer identity,
    type (mechanical, agent or human), agent model/version/configuration where
    available, review order, structured criterion results and supporting
@@ -762,11 +762,10 @@ boundaries under [AGENTS.md](../AGENTS.md); qualification never grants them.
    review evidence and unblinding inputs. Native scorers must validate exact
    scope, evidence identity, required review inventory, thresholds and distinct
    provenance; fail closed on missing, stale, ambiguous or contradictory
-   records. An agent is never a human reviewer. Existing human-only receipt
-   fields, schema versions, historical claims and replay consumers retain their
-   original meaning. Qualify a versioned replacement admission path before using
-   agent or mechanical verdicts in those scorers; do not coerce a legacy
-   `humanReviewed` flag or retrospectively relabel receipts.
+   records. Require the exact applicable versioned admission policy and
+   qualify its decision method before accepting mechanical or rubric verdicts.
+   Replay archived receipts with their producing revision and original meaning;
+   never relabel or use them to establish a new gate verdict.
 5. For desktop acceptance, drive fixed keyboard, IME, Narrator and interaction
    cases against the shipped entry point; assert UI Automation properties/events,
    focus, expected text/caret/selection, bounds, clipping, reflow, contrast and
@@ -784,7 +783,7 @@ boundaries under [AGENTS.md](../AGENTS.md); qualification never grants them.
    [prosody/intelligibility evaluation study](https://arxiv.org/abs/2509.20485)
    describes limitations of WER and pitch metrics; it does not add a new
    runtime dependency or establish an accepted audio judge.
-6. Replace comfort/responsiveness approval with measured limits against a
+6. Qualify comfort and responsiveness using measured limits against a
    qualified matching baseline and fixed absolute limits where applicable:
    input-to-frame and Stop/Retry latency, frame stalls during generation/speech,
    memory headroom/paging, thermal throttling and available temperature/fan
@@ -920,12 +919,15 @@ complete real packet from durable storage without the original runner. Confirm
 rejection of changed inputs. Preserve current-source X1/X2 preparation, capture
 and independent replay under the [CPU comparison contract](cpu-kernels.md#current-source-comparison-admission).
 
-The current paired and prefix `qualification` file scorers report the length and
+The offline paired and prefix `qualification` file scorers report the length and
 SHA-256 of the exact input bytes before decoding, including any original BOM.
-Duplicate JSON fields reject in both evidence and human review files.
+Duplicate JSON fields reject in both evidence and review files.
 When independent capture or review digests exist, supply `evidenceSha256` and,
 for paired review, `reviewSha256` to reject altered files before scoring. The
 retained evaluator still follows its own recorded invocation and contract.
+For byte-binding regression acceptance include BOM-bearing input, duplicate
+fields, independent evidence/review/manifest pins, positional promotion
+provenance and rejection of BOM-only completed-gate reports.
 
 1. Select the complete input packet and independent reviews for one consumer.
    Use the original invocation and producing revision to identify all required

@@ -350,9 +350,8 @@ Bind the executable and toolchain to the review record. Match the original
 prompt and blind reviewer's answer to their hashes. The reviewer still
 checks whether the schedule represents the full plan and scores prose,
 feasibility and usefulness. Use the original Practical ideation prompt and its
-independent rubric review for the original packet; an archived human review
-retains its original identity, and new agent reviews follow the independent
-review controls. Keep objective changes alongside the paired resource
+independent rubric review for the original packet. Apply the independent
+review controls to every new assessment. Keep objective changes alongside the paired resource
 observations and frozen scores.
 
 ## Speech listening packet

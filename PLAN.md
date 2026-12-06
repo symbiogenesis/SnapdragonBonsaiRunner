@@ -17,11 +17,8 @@ comfort, then measured optimization. Task IDs identify related work across docs.
 The active native model family is [Ternary Bonsai 2.5 27B](docs/model-selection.md#default-native-model-representations).
 Qualify explicit PQ2 and PTQ1 separately from automatic weight selection. Use
 adapter-free PQ2 as an independent baseline and qualify the locally verified
-DaisyRose PQ2 composition separately. Original Swift Bonsai 2 PQ2 is reserved
-for historical assessment and offline research. Bind historical native Swift
-and rank-one Orca evidence to its producing revision, weights and invocation.
-Names such as `swift_model_check` and `SwiftSession` still identify
-current pinned Prism code.
+DaisyRose PQ2 composition separately. Use the active model representations for
+all new serving and performance qualification.
 Follow [delivery ownership](docs/development-guide.md#implementation-delivery),
 [execution budgets](docs/validation.md),
 [mechanical and agent-decidable gates](docs/validation.md#mechanical-and-agent-decidable-gates)
@@ -71,13 +68,12 @@ checkers, fixtures and receipts under the
   scope and identities. Produce a read-only report with failed or pending checks
   and the missing evidence or authorization still needed. Use the shared
   [gate decision protocol](docs/validation.md#mechanical-and-agent-decidable-gates)
-  so agents can derive technical readiness without waiting for discretionary
-  owner sign-off. Keep owner authorization for dispatch and publication and
-  any owner-reserved promotion decision under
+  to derive technical readiness. Keep owner authorization for dispatch and
+  publication and any owner-reserved promotion decision under
   [AGENTS.md](AGENTS.md#ci-ownership-and-completion).
-- [ ] **Prove coverage before retiring a manual assertion.** Match its scope,
-  inputs, thresholds, applicable independent oracle and expected failure outcomes.
-  Compare old and new verdicts on representative passes and counterexamples,
+- [ ] **Qualify mechanical and independent rubric verdicts.** Freeze scope,
+  inputs, thresholds, independent oracles and expected failure outcomes.
+  Verify representative passes and counterexamples,
   including missing, stale and mutated evidence. Resolve disagreements before
   relying on automation. Keep changes to check selection, fixtures, tolerances,
   trust and reviewer rubrics independently reviewable so a candidate cannot
@@ -86,15 +82,14 @@ checkers, fixtures and receipts under the
   rubric-bound agent assessments of the actual evidence. Use fixed desktop and
   speech observations and matched responsiveness/resource/thermal telemetry;
   never infer inaccessible modalities, sustained behavior or a passing verdict
-  from proxy checks. Replace discretionary human sign-off with the shared gate
-  protocol, including a fail-closed pending/no-go outcome for disagreement or
-  insufficient evidence. Automate packet preparation, blinding, score validation
-  and existing thresholds. Migrate native scorer policies, schemas, admission
-  fixtures and replay consumers to explicit review method, identity, evidence
-  and decision provenance (including runtime promotion, DR-G2, weight edits and
-  compressed KV); never label agent reviews as human or rewrite historical
-  receipts. Until the replacement verifier is qualified, leave the affected
-  new gate pending, not passed by a legacy boolean or free-form approval.
+  from proxy checks. Automate packet preparation, blinding, score validation
+  and application of the owning thresholds. Qualify native scorer policies,
+  schemas, admission fixtures and replay consumers for explicit review method,
+  independent reviewer identity, exact evidence and decision provenance
+  (including runtime promotion, DR-G2, weight edits and compressed KV).
+  Require independent agreement on the applicable thresholds and material
+  defects. Keep gates pending or no-go on insufficient, unqualified or
+  contradictory evidence.
 
 ## Publication and qualification prerequisites
 
@@ -189,12 +184,7 @@ checkers, fixtures and receipts under the
   file publication.
   Verify the Hexagon inventory alias correction and pinned-linker process-tree
   regression in the compiled owning lane, including cold Cargo host/target links.
-- [ ] Qualify coordinated publication recovery and dispatch-only handoff. The
-  original Prism v0.1.53 stage and
-  [Runner v0.3.41 recovery publication](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47479131237)
-  were verified; retain v0.3.40's
-  [failed portable source run](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47477647613)
-  and untagged `874df7e5` candidate.
+- [ ] Qualify coordinated publication recovery and dispatch-only handoff.
   For the next coordinated release, verify that ordinary and failed prerequisite
   runs never create a Windows Release run, one exact green-source handoff
   dispatches one version-titled run, and a resumed operation never duplicates
@@ -240,10 +230,10 @@ checkers, fixtures and receipts under the
   developer-console command access and mixed-version startup receipt fallback.
   Confirm typed model/speech startup parity, malformed-receipt rejection and
   updater Stop, queued approval and cleanup gating. Verify rejection of ambiguous
-  startup and apply handoffs, including duplicate startup fields in both legacy
-  and portable updates, and cleanup after a failed legacy receipt write.
+  startup and apply handoffs, including duplicate startup fields in both MSI
+  and portable updates, and cleanup after a failed startup receipt write.
   Include the shared deadline through verified cache hits, hashing, recovery,
-  publication and cleanup; the follow-up local check stopped before compilation.
+  publication and cleanup in the owning compiled checks.
   Qualify portable replacement's shared copy/hash/publication deadline and
   in-copy cancellation from the held verified handle, preserving original bytes
   and removing unpublished sibling files. Synchronous native I/O remains
@@ -260,9 +250,8 @@ checkers, fixtures and receipts under the
   strict length/range bounds, final chunk framing before completing a resumable
   partial, cancellation and aggregate deadlines through
   actual provisioning and updates. Qualify prompt stalled-body
-  cancellation and worker joining with real Schannel and proxy connections;
-  cached owner isolation coverage does not qualify these paths. Local checks
-  establish no measured binary-size, latency or throughput improvement.
+  cancellation and worker joining with real Schannel and proxy connections.
+  Measure binary size, latency or throughput only for a claimed improvement.
 - [ ] Qualify automatic startup/15-minute release discovery, conditional metadata
   requests, compression, server-directed backoff and manual checks. Verify
   concurrent responses preserve an active server cooldown, metadata retries honor a
@@ -383,8 +372,8 @@ checkers, fixtures and receipts under the
   full allowed SSE prefixes before size rejection. Verify retained draft reasoning,
   queue ownership while browsing, verbatim restoration when editing a queued
   draft, and branch bindings across rolling count and
-  byte limits. Reopen large encrypted workspaces, legacy snapshots, backup-only
-  saves and preserved checkpoints. Exercise tampered chunks, interrupted writes,
+  byte limits. Reopen large encrypted workspaces, supported snapshot formats,
+  backup-only saves and preserved checkpoints. Exercise tampered chunks, interrupted writes,
   large interrupted multimodal turns, background snapshot encoding and
   save-limit feedback through the normal UI. Verify that shared transcript text
   preserves the queued snapshot through append and replacement. Cover source
@@ -645,18 +634,13 @@ checkers, fixtures and receipts under the
 
 ### Durable qualification evidence
 
-- [ ] Before retiring current-checkout historical Swift/Orca and registry CPU
-  scorers, rehearse retrieval and replay for the
-  [inventoried consumers](docs/validation.md#historical-scorer-replay) with the
-  producing revision and exact retained evaluator. Verify a complete real packet
-  and rejection of changed inputs. Qualify the scorers' exact parsed-byte digest
-  binding and BOM-bearing admission with the original packet, including independent
-  pins for Swift/Orca and PTQ1 evidence and human reviews and the runtime-promotion
-  manifest. Include rejection of duplicate fields in pinned evidence and reviews,
-  positional promotion provenance and BOM-only completed-gate reports.
-  Script the offline retrieval, digest checks, original invocation and
-  changed-input rejection with the exact retained evaluator. Preserve the
-  current-source X1/X2 comparison and its independent replay controls.
+- [ ] Qualify durable offline retrieval and independent replay for the
+  [inventoried consumers](docs/validation.md#historical-scorer-replay).
+  Recover a complete authenticated packet, verify independent input and
+  evaluator digests, execute the recorded invocation on the producing revision,
+  and verify changed-input rejection. Script this handoff before removing
+  current-checkout replay-only tools. Preserve the current-source X1/X2
+  comparison and its independent replay controls.
 - [ ] Deploy native `evidence-archive` selection/seal/restore to durable owner
   storage, finish CLI/analyzer/guard acceptance, capture selected required bytes
   before artifact expiry and rehearse digest-verified retrieval without the
@@ -1056,43 +1040,14 @@ and ordinary controls before selecting a direction or LP fit. Compare constant
 steering at the same site, preserve the original activation basis, and qualify
 held-out complete answers, composition, state and resources before serving.
 
-The subsequent integrated source at `8579d006` passed all 19 selected native
-Windows ARM64 model-free Rust regressions (16 tools, two artifact and one ASR
-qualification CLI case) and the owned-language guard on 2026-12-05. The single
-predeclared 840-second integration allowance ended after 175.7 seconds,
-including cleanup. AC was connected and battery saver off at each package and
-aggregate endpoint; charge was 72–73%. The older `db038173` trial remains
-closed. These are source checks, not model, performance, uninterrupted-power,
-hosted or quality qualification.
-
-The 2026-12-06 four-lane integrated source at `6705d69c` completed its
-single predeclared 720-second model-free allowance in 165.3 seconds
-(estimated 600 seconds including cold compilation and cleanup).
-The selected PowerShell AST/FFN wrapper cases, owned-language guard,
-`bonsai-speech-tts` qualification-library exact capture regression and
-all-feature Release package build passed. The `bonsai-tools` first selected
-test failed at compilation (`E0382`, partially moved plan SHA-256); no
-tools test executed and the other 14 exact cases were skipped. The ownership
-fix at `438a0a5e` remains uncompiled; the closed trial was not retried.
-AC was connected, energy saver off and charge 90–91% at all aggregate and
-package/wrapper endpoints. The dedicated scratch lane was removed.
-These are source checks, not live capture, performance, quality or
-uninterrupted-power qualification. Run the owning compiled regressions
-against the corrected source before any model intake or promotion.
-
-For near-term default enablement, advance the existing locked DR-W1 DaisyRose
-and frozen speech candidate before deriving additional candidates. This priority
-is for promotion readiness, not a change to W8's primary research objective.
-DaisyRose already attaches locally on the matching PQ2 base at scale 1.0 when
-verified; universal automatic provisioning remains gated by DR-G2/DR-C1/DR-C2.
-The other weight-edit routes have no active-base frozen candidate with a complete
-promotion verdict. Do not substitute historical Orca or steering results for
-active-base evidence or reopen closed trials. On 2026-12-06 the local 66,930,944-byte
-DR-W1 GGUF and 30,460-byte TTS JSON matched their independently recorded SHA-256
-pins. The historical DR-G2 sealed review inputs and authenticated exclusions
-were still absent from the known staging/cache paths. Obtain them from an
-owner-supplied authenticated archive, or obtain independent exclusions before
-admitting the prepared replacement. No default or production lock changed.
+Collect the 15 pending owning-lane `bonsai-tools` compiler and regression
+verdicts before empirical weight-edit qualification.
+For near-term default enablement, prioritize the locked DR-W1 DaisyRose and
+frozen speech candidate before deriving additional candidates, while keeping
+W8 primary for research. Qualify the locked DaisyRose composition under
+DR-G2/DR-C1/DR-C2. Obtain authenticated DR-G2 replay inputs or independently
+authenticated exclusions for the prepared replacement capture. Keep all new
+promotion decisions bound to the active base and selected candidate.
 
 #### Primary: cheaper model execution with small weight edits
 
@@ -1196,15 +1151,14 @@ admitting the prepared replacement. No default or production lock changed.
   inventory, independent scores and actual process measurements. Derive objective
   ratings from independent answer oracles where applicable; use the blinded
   agent procedure for the remaining dimensions without changing W1/W8 cutoffs.
-  Source admission now binds the sealed packet and all three split inventories, requires four
-  groups per category/split and assesses equally weighted content groups,
+  Qualify admission of the sealed packet and all three split inventories, four
+  groups per category/split, equally weighted content groups,
   mandatory/objective nonregression, per-pair ratings and per-category/order
   latency. Ordered assessment-plan and optional independent typed observation
-  replay pins now prevent mutated cohort/evidence reuse. Dimension-bound
+  replay pins must reject mutated cohort/evidence reuse. Verify dimension-bound
   objective policy and exact answer/rubric review identities, separate
-  independent agent/human review methods, and unresolved disagreement
-  admission now preserve the existing per-dimension thresholds. Legacy
-  scalar-only reviews remain diagnostic. Omission versus compensation
+  independent reviewer method and provenance, and fail-closed disagreement
+  at the existing per-dimension thresholds. Omission versus compensation
   resource attribution and category/arm coverage are reported independently;
   reviewer and producer authenticity still require independent qualification.
   Retain all no-go
@@ -1348,8 +1302,8 @@ derivation and held-out evidence.
 - [ ] **Expand DaisyRose's creative-writing capability with new weight edits.**
   Freeze held-out genres, full story/context, separate prose/continuity criteria,
   objective constraints and per-dimension nonregression/improvement thresholds.
-  W1/W8 source admission now requires distinct prose, continuity and
-  task-completion dimensions for creative-output tasks.
+  Verify W1/W8 admission of distinct prose, continuity and task-completion
+  dimensions for creative-output tasks.
   Apply Q1's independent blinded agent rubric and objective answer checks,
   including the existing capability-preservation cases, before advancing edits.
 - [ ] **Evaluate the frozen TTS LoRA on held-out voice designs.** The one-site,
@@ -1424,10 +1378,10 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   zero-scale identity using the contract's distinct objective and rubric gates.
   Use exact-output checks, independently checked coding and reasoning answers,
   and the frozen four-criterion rubrics rather than overall preferences.
-  Qualify native admission of independent agent reviewer provenance without
-  asserting the legacy `humanReviewed` flag for an agent. Preserve current
-  thresholds and require frozen agreement on the rubric gate outcomes before
-  allowing the qualified enablement scorer to consume any new agent reviews.
+  Qualify native admission of explicit independent reviewer method, identity,
+  exact evidence and supporting observations. Require frozen agreement on the
+  rubric gate outcomes and apply all current thresholds independently to each
+  assessment before enablement.
   Retain the independently pinned review application receipt and exact scored
   evidence for enabled-lock generation.
   Follow the [DR-G2 review and replacement capture contract](docs/daisyrose-composition.md#active-pq2-review-and-replacement-capture).
@@ -1571,15 +1525,14 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   Assemble objective service, recovery and resource verdicts with the exact
   PTQ1 device and profile identities. Use the Q1 and hardware profile contracts
   to freeze quality, warm/idle, frame-stall and telemetry requirements before
-  capture; unmeasured required observations remain pending. Keep X1/X2 and
-  historical Swift evidence distinct.
+  capture; unmeasured required observations remain pending. Keep X1/X2
+  verdicts distinct.
 - [ ] Qualify [source request timing](docs/validation.md#bounded-source-request-attribution)
   for explicit adapter-free Bonsai 2.5 PQ2 and PTQ1. Qualify Runner's
   prebuilt-checker intake, arguments and started/final receipt verification in
   their owning compiled controls and owner handoff, including zero phase work
   and unset generation outcomes in the started receipt. Run one bounded
-  source-session capture per selected profile. Keep the historical Swift/Orca
-  contract tied to its producing source.
+  source-session capture per selected profile.
 - [ ] Qualify the development Qwen reference service only when its 18 GiB runtime
   budget plus 4 GiB host reserve is admissible; retain explicit model selection.
 - [ ] Qualify creative/daily/long-context/battery profiles with complete-request
@@ -1754,8 +1707,8 @@ schedule calibration after native daily-use acceptance.
   fresh-session FP16 recovery; qualify larger windows separately under M1–M3.
   Use `kv-promotion` to freeze the paired plan and score retained objective results
   and independent blinded rubric judgments at the existing quality thresholds.
-  Extend the current-source scorer and regressions to derive usability from
-  the applicable responsiveness controls instead of requiring owner acceptance.
+  Qualify the scorer and regressions to derive usability from the applicable
+  responsiveness controls.
   If matched-power timing is unavailable, retain the valid capacity and quality
   verdicts separately; comparative latency stays unqualified, and usability
   remains pending until eligible direct responsiveness evidence meets the

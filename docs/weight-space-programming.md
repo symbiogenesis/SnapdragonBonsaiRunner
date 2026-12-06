@@ -637,8 +637,8 @@ Each normal-effort category must also meet the 1.05
 latency ratio cap in every ordering in addition to the overall W8 resource
 targets. These are offline receipt checks: digest syntax and internally
 consistent declarations do not authenticate reviewers, captures or measurements.
-Qualify the provenance and independent agent admission before using new agent
-scores to satisfy these gates; a legacy human evidence marker is not agent provenance.
+Qualify independent review provenance and admission before using scores to
+satisfy these gates.
 
 For relative ability, declare a separate paired equal-resource comparison with
 the same frozen tasks/rubric and shared task-level time and memory ceilings.

@@ -544,7 +544,7 @@ fn receipt(digest: &str, manifest: &Manifest) -> crate::Result<Value> {
         "manifestSha256":digest,"files":manifest.files.len(),
         "bytes":validate(manifest)?,"identities":manifest.identities,"integrityVerified":true,
         "qualificationGranted":false,"defaultPromotionQualified":false,
-        "scope":"Exact selected bytes and archive inventory only. The caller must retain this digest separately and arrange durable storage; this is no execution, provenance, human-review or promotion verdict."}),
+        "scope":"Exact selected bytes and archive inventory only. The caller must retain this digest separately and arrange durable storage; this is no execution, provenance, independent review or promotion verdict."}),
     )
 }
 
