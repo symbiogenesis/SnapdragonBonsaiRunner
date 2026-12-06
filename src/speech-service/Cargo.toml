@@ -15,7 +15,7 @@ doctest = false
 
 [dependencies]
 bonsai-audio.workspace = true
-bonsai-artifacts.workspace = true
+bonsai-artifacts = { workspace = true, features = ["speech-lora"] }
 httparse.workspace = true
 memchr.workspace = true
 serde = { workspace = true, features = ["derive"] }

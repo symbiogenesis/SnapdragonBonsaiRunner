@@ -28,6 +28,74 @@ pub enum SpeechTarget {
     Asr,
 }
 
+/// Source-bound recovery receipt emitted by the ASR extractor. This is a
+/// structural admission check, not independent authentication of its producer.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AsrRecoveryReceipt {
+    schema_version: u32,
+    kind: String,
+    target: SpeechTarget,
+    source_pins_verified: bool,
+    asr_recovery_geometry_compared: bool,
+    asr_recovery_retained_tensor_bytes: u64,
+    published: bool,
+    base_gguf_sha256: String,
+    base_gguf_bytes: u64,
+    tuned_gguf_sha256: String,
+    tuned_gguf_bytes: u64,
+    artifact_sha256: String,
+    artifact_bytes: u64,
+}
+
+impl AsrRecoveryReceipt {
+    /// Admit a pinned extraction receipt against the compiled Q8_0 reference.
+    /// Unrelated extraction diagnostics are permitted; duplicate keys are not.
+    ///
+    /// # Errors
+    /// Rejects incomplete, ambiguous, unrelated or non-smaller derivations.
+    pub fn decode(bytes: &[u8], reference_sha256: &str, reference_bytes: u64) -> io::Result<Self> {
+        let invalid_receipt = || invalid_data("Invalid source-bound ASR recovery derivation.");
+        let value = crate::strict_json::decode(bytes).map_err(|_| invalid_receipt())?;
+        if !value.is_object() {
+            return Err(invalid_receipt());
+        }
+        let receipt: Self = serde_json::from_value(value).map_err(|_| invalid_receipt())?;
+        if receipt.schema_version != 2
+            || receipt.kind != "bonsai-speech-lora-diff-extract"
+            || receipt.target != SpeechTarget::Asr
+            || !receipt.source_pins_verified
+            || !receipt.asr_recovery_geometry_compared
+            || !receipt.published
+            || receipt.base_gguf_bytes == 0
+            || receipt.base_gguf_bytes >= reference_bytes
+            || receipt.asr_recovery_retained_tensor_bytes == 0
+            || receipt.asr_recovery_retained_tensor_bytes >= receipt.base_gguf_bytes
+            || receipt.tuned_gguf_bytes != reference_bytes
+            || receipt.tuned_gguf_sha256 != reference_sha256
+            || receipt.base_gguf_sha256 == receipt.tuned_gguf_sha256
+            || !(1..=MAX_ARTIFACT_BYTES).contains(&receipt.artifact_bytes)
+            || [&receipt.base_gguf_sha256, &receipt.tuned_gguf_sha256, &receipt.artifact_sha256]
+                .iter().any(|hash| crate::parse_sha256_hex(hash).is_err())
+        {
+            return Err(invalid_receipt());
+        }
+        Ok(receipt)
+    }
+
+    /// Exact smaller model byte length and digest from the admitted receipt.
+    #[must_use]
+    pub fn base_pin(&self) -> (u64, &str) {
+        (self.base_gguf_bytes, &self.base_gguf_sha256)
+    }
+
+    /// Exact published adapter byte length and digest from the admitted receipt.
+    #[must_use]
+    pub fn adapter_pin(&self) -> (u64, &str) {
+        (self.artifact_bytes, &self.artifact_sha256)
+    }
+}
+
 impl SpeechTarget {
     const fn wire_name(self) -> &'static str {
         match self {
@@ -480,7 +548,7 @@ pub fn from_json_str(json: &str, target: SpeechTarget) -> io::Result<SpeechLoraA
         return Err(invalid_input("Speech LoRA JSON exceeds 64 MiB limit."));
     }
     let root: Value =
-        serde_json::from_str(json).map_err(|error| invalid_data(&error.to_string()))?;
+        crate::strict_json::decode(json.as_bytes()).map_err(|_| invalid_data("Ambiguous or invalid speech LoRA JSON."))?;
     parse_artifact_value(&root, target)
 }
 
@@ -530,4 +598,60 @@ pub fn load_from_file(
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| invalid_data("LoRA artifact must be valid UTF-8 JSON."))?;
     from_json_str(text, target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asr_recovery_receipt_requires_locked_reference_and_published_retained_payload() -> io::Result<()> {
+        let reference = "a".repeat(64);
+        let base = "b".repeat(64);
+        let adapter = "c".repeat(64);
+        let receipt = serde_json::json!({
+            "schemaVersion": 2, "kind": "bonsai-speech-lora-diff-extract", "target": "asr",
+            "sourcePinsVerified": true, "asrRecoveryGeometryCompared": true,
+            "asrRecoveryRetainedTensorBytes": 40, "published": true,
+            "baseGgufSha256": base, "baseGgufBytes": 80,
+            "tunedGgufSha256": reference, "tunedGgufBytes": 100,
+            "artifactSha256": adapter, "artifactBytes": 20,
+        });
+        let decode = |receipt: &Value| {
+            AsrRecoveryReceipt::decode(receipt.to_string().as_bytes(), &reference, 100)
+        };
+        let admitted = decode(&receipt)?;
+        assert_eq!(admitted.base_pin(), (80, base.as_str()));
+        assert_eq!(admitted.adapter_pin(), (20, adapter.as_str()));
+        for (key, value) in [
+            ("published", Value::Bool(false)),
+            ("asrRecoveryRetainedTensorBytes", 0.into()),
+            ("asrRecoveryRetainedTensorBytes", 80.into()),
+            ("baseGgufBytes", 100.into()),
+            ("artifactBytes", 0.into()),
+            ("tunedGgufSha256", base.as_str().into()),
+        ] {
+            let mut tampered = receipt.clone();
+            tampered[key] = value;
+            assert!(decode(&tampered).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn speech_lora_rejects_duplicate_json_fields_at_every_depth() -> io::Result<()> {
+        let patch = r#"{"inDim":1,"outDim":1,"rank":1,"alphaOverRank":1.0,"scale":1.0,"loraA":{"format":"dense","values":[1.0]},"loraB":[1.0]}"#;
+        let envelope = |patches: &str| {
+            format!(
+                r#"{{"schemaVersion":1,"kind":"bonsai-speech-lora-v1","target":"asr","name":"edit","patches":{{{patches}}}}}"#
+            )
+        };
+        let site = "dec.token_embd.weight";
+        let valid = envelope(&format!(r#""{site}":{patch}"#));
+        from_json_str(&valid, SpeechTarget::Asr)?;
+        assert!(from_json_str(&valid.replace(r#""name":"edit""#, r#""name":"edit","name":"other""#), SpeechTarget::Asr).is_err());
+        assert!(from_json_str(&envelope(&format!(r#""{site}":{patch},"{site}":{patch}"#)), SpeechTarget::Asr).is_err());
+        assert!(from_json_str(&valid.replace(r#""values":[1.0]"#, r#""values":[0.0],"values":[1.0]"#), SpeechTarget::Asr).is_err());
+        Ok(())
+    }
 }

@@ -69,6 +69,8 @@ struct Review {
     schema_version: u32,
     #[serde(default)]
     captures_sha256: Option<String>,
+    #[serde(default)]
+    assessment_sha256: Option<String>,
     listener: String,
     playback_device: String,
     playback_level: String,
@@ -141,7 +143,7 @@ fn checked_rating(
         return Err("Every listening dimension needs a 0..4 score and a concise reason.".into());
     }
     Ok(
-        json!({"wavSha256":clip.sha256, "sampleCount":pcm.len()/2, "reviewPosition":position+1,
+        json!({"wavSha256":clip.sha256, "pcmSha256":identity::sha256(pcm), "sampleCount":pcm.len()/2, "reviewPosition":position+1,
         "ratings":ratings, "allDimensionsAtLeastThree":dimensions.iter().all(|rating| rating.score >= 3),
         "dropouts":observation.dropouts,"missingWords":observation.missing_words,"truncated":observation.truncated}),
     )
@@ -235,15 +237,15 @@ pub(super) fn score(request: &Request) -> Result<Value> {
     if let Some(pin) = &request.assessment {
         let assessment: Assessment = bounded_input::read_json_bytes(&pin.read(128 * 1024)?)?;
         admit_assessment(&assessment, &captures)?;
-        if review.captures_sha256.as_deref() != Some(request.captures.sha256.as_str()) {
+        if review.captures_sha256.as_deref() != Some(request.captures.sha256.as_str())
+            || review.assessment_sha256.as_deref() != Some(pin.sha256.as_str())
+        {
             return Err(
-                "Independent TTS listening review must bind the exact capture manifest.".into(),
+                "Independent TTS listening review must bind the exact capture manifest and frozen assessment.".into(),
             );
         }
-    } else if review
-        .captures_sha256
-        .as_ref()
-        .is_some_and(|hash| hash != &request.captures.sha256)
+    } else if review.assessment_sha256.is_some()
+        || review.captures_sha256.as_ref().is_some_and(|hash| hash != &request.captures.sha256)
     {
         return Err("TTS review refers to a different capture manifest.".into());
     }
@@ -257,6 +259,7 @@ pub(super) fn score(request: &Request) -> Result<Value> {
     let mut seen = BTreeSet::new();
     let mut content = BTreeSet::new();
     let mut wave_texts = BTreeMap::new();
+    let mut pcm_texts = BTreeMap::new();
     let mut pairs = Vec::new();
     let mut improved = 0_u32;
     let mut regressed = 0_u32;
@@ -305,6 +308,16 @@ pub(super) fn score(request: &Request) -> Result<Value> {
                 .ok_or("Missing edited listening observation.")?
         };
         let edited = checked_rating(&pair.edited, captures.sample_rate, &edited_review)?;
+        if request.assessment.is_some() {
+            for report in [&original, &edited] {
+                let pcm_hash = report["pcmSha256"].as_str().ok_or("Missing PCM identity.")?;
+                if pcm_texts.insert(pcm_hash.to_owned(), &pair.text_sha256)
+                    .is_some_and(|previous| previous != &pair.text_sha256)
+                {
+                    return Err("TTS assessment reuses the same PCM across distinct texts.".into());
+                }
+            }
+        }
         let difference =
             i16::from(edited_review.1.ratings.design_adherence.score) - i16::from(baseline);
         let candidate_scores = edited_review
@@ -332,6 +345,7 @@ pub(super) fn score(request: &Request) -> Result<Value> {
     Ok(
         json!({"schemaVersion":1,"capturesSha256":request.captures.sha256,"reviewSha256":request.review.sha256,
         "assessmentSha256":request.assessment.as_ref().map(|pin| &pin.sha256),
+        "listener":review.listener,"playbackDevice":review.playback_device,"playbackLevel":review.playback_level,
         "adapterSha256":captures.adapter_sha256,"adapterScale":captures.adapter_scale,"pairs":pairs,
         "improvedDesignPairs":improved, "regressedDesignPairs":regressed,
         "preservationFailurePairs":preservation_failures,
@@ -449,7 +463,9 @@ mod tests {
         let mut captures = plan.clone();
         captures["pairs"] = json!(captured);
         let capture = pin("captures.json", captures.to_string().as_bytes())?;
+        let assessment = pin("assessment.json", plan.to_string().as_bytes())?;
         let mut review = json!({"schemaVersion":1,"capturesSha256":capture["sha256"],
+            "assessmentSha256":assessment["sha256"],
             "listener":"independent","playbackDevice":"headphones","playbackLevel":"fixed",
             "observations":observations});
         let evaluate = |plan: &Value, review: &Value| -> Result<Value> {
@@ -461,7 +477,11 @@ mod tests {
         };
         let report = evaluate(&plan, &review)?;
         assert_eq!(report["heldOutScreenPassed"], true);
+        assert_eq!(report["listener"], "independent");
         assert_eq!(report["improvedDesignPairs"], 2);
+        review["assessmentSha256"] = json!("f".repeat(64));
+        assert!(evaluate(&plan, &review).is_err());
+        review["assessmentSha256"] = assessment["sha256"].clone();
         review["observations"][0]["missingWords"] = json!(1);
         assert_eq!(evaluate(&plan, &review)?["heldOutScreenPassed"], false);
         review["observations"][0]["missingWords"] = json!(0);

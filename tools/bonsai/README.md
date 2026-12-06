@@ -1565,13 +1565,28 @@ For the ASR weight-recovery screen, derive the candidate with the
 held and hashed against the supplied pins before extraction. For ASR the
 tuned digest must match the compiled Q8_0 reference lock; the base must be
 smaller with the same complete tensor geometry and exact retained tokenizer
-and STT metadata. Type changes are restricted to Q8_0 → Q4_K/Q6_K and the
-selected sites must be such changed decoder projections. Select those sites
-explicitly. The resulting receipt names both file sizes, the verified pins,
-the geometry check and the artifact SHA-256. This is a structural screen,
+and STT metadata. Type changes are restricted to Q8_0 → Q4_K/Q6_K at
+two-dimensional, row-aligned decoder projections. All tensors with unchanged
+types must retain byte-identical payloads, including the encoder. Select changed
+decoder sites explicitly. The resulting receipt names both file sizes, the verified
+pins, the geometry check, the retained tensor bytes compared and the artifact
+SHA-256 and length. This is a structural screen,
 not proof of semantic equivalence, runtime loadability or measured RAM.
 Schema 1 remains exploratory; schema 2 also supports pinned TTS donor and
 base extraction without imposing ASR's same-model geometry requirement.
+
+For the smaller and edited arms, the prebuilt `bonsai-asr-rust-qualification`
+binary accepts its ordinary explicit model/credential/port/threads options plus
+`--recovery-receipt <absolute-path>` and
+`--recovery-receipt-sha256 <independently-reviewed-digest>`. The receipt must
+be the schema-2 extraction receipt for a published artifact with retained
+payload comparison recorded. The smaller arm omits the LoRA flags; the edited
+arm supplies `--lora-path` and an explicit positive `--lora-scale`. The
+qualification binary verifies and holds the exact smaller GGUF, receipt and
+edited-arm adapter through serving. The production companion rejects these
+override flags and retains its original compiled model lock. The independent
+receipt producer identity, model acquisition and full bounded workload remain
+qualification prerequisites.
 
 Optionally include `resourceAssessment: {"plan":{…},"capture":{…}}`
 as two independent file pins in `asr-edit-compare`. The schema-1 frozen plan
@@ -1594,6 +1609,7 @@ optional `chargePercent`. Verify timing, counters, process lifetimes,
 the derivation's producing source and all capture identities independently.
 The scorer rejects invalid identities/order and retains no-go observations.
 It requires no corpus word-error regression against the locked reference
+and fewer word errors than the unedited smaller model
 with a nonempty reference denominator, both frozen resource savings,
 completed cleanup within the original aggregate budget, and matched known
 power with no observed transition. Unknown power is explicitly ineligible;
@@ -1634,9 +1650,10 @@ For an additional held-out edit screen, include the independently frozen
 `sampleRate` from the capture manifest, but its `pairs` contain only
 `requestSha256`, `voiceDescriptionSha256` and `textSha256`. The independent
 review must then additionally contain `capturesSha256`, with the exact
-unblinded capture manifest's digest. The assessment binds the exact
+unblinded capture manifest's digest, and `assessmentSha256` with the original
+frozen assessment's digest. The assessment binds the exact
 denominator and requires at least two distinct texts and voice designs.
-Different texts cannot reuse the same WAV. The conservative
+Different texts cannot reuse the same WAV or decoded PCM. The conservative
 `heldOutScreenPassed` screen requires a design adherence improvement on at
 least one pair, no design regression, every edited dimension at least 3
 and no lower than its baseline score, and no edited dropouts, missing words

@@ -6,7 +6,9 @@ use bonsai_speech_service::{
     launch::{self, Command, ModelGuards},
 };
 use std::{
+    ffi::OsString,
     io::{self, Write as _},
+    path::PathBuf,
     process::ExitCode,
 };
 
@@ -53,19 +55,70 @@ fn version(name: &str, provider: &str) -> serde_json::Value {
     identity
 }
 
+struct RecoveryReceiptPin {
+    path: PathBuf,
+    sha256: String,
+}
+
+fn parse_service_args(
+    provider: &str,
+    arguments: impl IntoIterator<Item = OsString>,
+) -> io::Result<(Command, Option<RecoveryReceiptPin>)> {
+    let mut arguments = arguments.into_iter().peekable();
+    if provider != "rust-qualification" || arguments.peek().is_some_and(|arg| arg == "--version") {
+        return launch::parse(Kind::Canary, arguments).map(|command| (command, None));
+    }
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid ASR recovery arguments.");
+    let (mut receipt_path, mut receipt_sha256) = (None, None);
+    let mut common = Vec::new();
+    while let Some(option) = arguments.next() {
+        let value = arguments.next().ok_or_else(invalid)?;
+        match option.to_str() {
+            Some("--recovery-receipt") if receipt_path.is_none() => {
+                receipt_path = Some(PathBuf::from(value));
+            }
+            Some("--recovery-receipt-sha256") if receipt_sha256.is_none() => {
+                let hash = value.into_string().map_err(|_| invalid())?;
+                if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                    return Err(invalid());
+                }
+                receipt_sha256 = Some(hash);
+            }
+            Some("--recovery-receipt" | "--recovery-receipt-sha256") => return Err(invalid()),
+            _ => common.extend([option, value]),
+        }
+    }
+    let receipt = match (receipt_path, receipt_sha256) {
+        (Some(path), Some(sha256)) if path.is_absolute() => Some(RecoveryReceiptPin { path, sha256 }),
+        (None, None) => None,
+        _ => return Err(invalid()),
+    };
+    Ok((launch::parse(Kind::Canary, common)?, receipt))
+}
+
 fn run(name: &str, provider: &str) -> io::Result<()> {
     launch::require_native_host()?;
-    match launch::parse(Kind::Canary, std::env::args_os().skip(1))? {
+    let (command, recovery) = parse_service_args(provider, std::env::args_os().skip(1))?;
+    match command {
         Command::Version => {
             serde_json::to_writer(io::stdout().lock(), &version(name, provider))?;
             writeln!(io::stdout().lock())
         }
         Command::Serve(arguments) => {
-            let guards = launch::verify_models(
-                Kind::Canary,
-                &arguments,
-                include_str!("../model.lock.json"),
-            )?;
+            let guards = if let Some(receipt) = recovery.as_ref() {
+                launch::verify_asr_recovery_models(
+                    &arguments,
+                    include_str!("../model.lock.json"),
+                    &receipt.path,
+                    &receipt.sha256,
+                )?
+            } else {
+                launch::verify_models(
+                    Kind::Canary,
+                    &arguments,
+                    include_str!("../model.lock.json"),
+                )?
+            };
             let mut recognizer = Recognizer::load_with_threads(&arguments.model, arguments.threads)
                 .map_err(|_| io::Error::other("Qwen3-ASR model loading failed."))?;
             if let Some(lora_path) = &arguments.lora_path {
@@ -115,9 +168,24 @@ pub(super) fn run_main(name: &str, provider: &str) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{ARITHMETIC_IDENTITY, recognition_samples, version};
+    use super::{ARITHMETIC_IDENTITY, parse_service_args, recognition_samples, version};
     use bonsai_speech_service::Request;
-    use std::io;
+    use std::{ffi::OsString, io};
+
+    #[test]
+    fn asr_recovery_cli_rejects_production_overrides_and_incomplete_pins() {
+        let cases = [
+            vec!["--recovery-receipt", "receipt.json"],
+            vec!["--recovery-receipt-sha256", "wrong"],
+            vec!["--version", "--recovery-receipt", "receipt.json"],
+            vec!["--recovery-receipt", "receipt.json", "--recovery-receipt", "receipt.json"],
+        ];
+        for arguments in cases {
+            for provider in ["rust", "rust-qualification"] {
+                assert!(parse_service_args(provider, arguments.iter().copied().map(OsString::from)).is_err());
+            }
+        }
+    }
 
     #[test]
     fn rust_asr_qualification_identity_cannot_match_production_name() {
