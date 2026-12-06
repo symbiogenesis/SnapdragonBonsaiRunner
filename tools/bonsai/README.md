@@ -1517,7 +1517,9 @@ uses proxies/cookies/redirects, checks caller/session liveness while waiting, an
 limits readiness/audio requests to 300/190 seconds. Strict HTTP framing and the
 shared mono PCM16 codec bound every listening clip to 120 seconds at 24 kHz.
 Failure receipts, phase timings, raw clips and separate process-lifetime memory
-counter differences remain available; voice quality stays pending human listening.
+counter differences remain available; voice quality stays pending the
+[independent audio decision](../../docs/validation.md#mechanical-and-agent-decidable-gates)
+on complete clips and, where required, actual-device playback.
 
 ### Offline ASR word error rate
 
@@ -1793,6 +1795,17 @@ and altered checks. Preserve the request containing those exact bytes as the
 replay input, plus the concise result; neither a bare hash nor the result alone
 can replace it. Observations and reviewer identity still need independent review:
 this command cannot authenticate attestations or prove trial provenance.
+
+The human review and owner acceptance descriptions above and below describe the
+current evaluator's legacy contract, not the decision method for new promotion.
+Under PLAN's qualification automation, qualify a versioned successor with the
+same usefulness, objective-check, resource and latency thresholds, explicitly
+typed blinded agent review provenance and separately checked responsiveness
+evidence under the
+[gate decision protocol](../../docs/validation.md#mechanical-and-agent-decidable-gates).
+Until that successor passes its admission and replay controls, the current
+`ready-for-owner-review` result cannot close the replacement technical gate.
+Preserve the original evaluator and evidence for legacy replay.
 
 Timing is qualified only with known matching AC/battery-saver observations and
 attested uninterrupted observation across both arms. Equal endpoints alone are
