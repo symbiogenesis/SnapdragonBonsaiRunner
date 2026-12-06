@@ -766,6 +766,38 @@ across genres and formats and score prose and coherence alongside the unchanged
 capability rubric. Carry a donor into `DR-Alt` only when a measured gap warrants
 it and its licensed factors pass the same writer-basis and zero-scale gates.
 
+#### Sealed creative-writing tasks
+
+The [W1 creative task inventory](evidence/daisyrose-creative-heldout-v1.json)
+identifies four original held-out content groups across four genres. Two use
+complete prior-turn histories. The reference material, exact ordered messages,
+objective policies and grading anchors live under the owner's private
+`%LOCALAPPDATA%/SnapdragonBonsai/research/weight-editing/daisyrose-creative-heldout-v1`
+directory. An assessment custodian can verify `packet.json` and `rubric.json`
+against the inventory's creative packet and rubric SHA-256 values.
+
+For a full W1 plan, append the published `heldout` IDs to `splits.heldout`
+and merge `tasks` into `w1Assessment.tasks`. Each ID hashes the exact UTF-8
+content of its request JSON containing all ordered messages. The private
+packet lists the task filenames in capture order. For each task, join the
+published `policyFiles` filename to the private packet directory and verify
+its raw digest. Run `weight-edit-eval` operation `objective-policy` on that
+file's JSON object and compare its canonical digest with the task's
+`objectivePolicySha256`.
+
+The private rubric freezes a mean prose gain of at least 0.5 points, a
+strict prose gain in at least two of four groups, and nonnegative mean
+changes in continuity and task completion. Each independent reviewer applies
+these thresholds separately to edited-dense and edited-sparse against the
+original dense parent. All four groups, mandatory objectives, W1 quality
+floors and existing capability-preservation checks are required.
+
+Before selecting an expansion edit, an independent assessment custodian must
+join the other W1 categories and split inventories, rule out semantic overlap,
+bind the actual rendered inputs and token IDs, and seal the combined packet
+and rubric under their own digests. Keep prompts and per-task grading material
+away from fitting and candidate selection. Capture and scoring are pending.
+
 ### Active PQ2 review and replacement capture
 
 Look for Trials #3 and #4 in the original `%LOCALAPPDATA%/SwiftBonsai2`

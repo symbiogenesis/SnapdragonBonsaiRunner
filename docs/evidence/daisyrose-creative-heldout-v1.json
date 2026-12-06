@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "component": "daisyrose-creative-heldout-v1",
+  "creativePacketSha256": "7c48bee5a54251ee029c9f1338fe6e9e9ebb348c33587e04ae5d0935958d8fb1",
+  "creativeRubricSha256": "832405318d80b2f62c07816d8d18f53e33a17dcae024e46afc50300d60e9c873",
+  "heldout": [
+    "368046a073947f96cb2dc4340aad390d143b7ae10c0f8c466f320c082000a6f3",
+    "8fba443d679b3deae9a4d6c894f338b8df0503affdbc238a748126d69236f787",
+    "52cc479ddedfeb53fdf40dad24545ea99a84b7f8466eff987db2a427d927dbda",
+    "ee20f038562401fe2ed9495130286756a25a30418a1a3ff4c12b0675977cad8d"
+  ],
+  "tasks": {
+    "368046a073947f96cb2dc4340aad390d143b7ae10c0f8c466f320c082000a6f3": {
+      "groupId": "8eddcc00fa6f23909e0629b09c0a6628157691586bc9092ad604b441c8e3150a",
+      "category": "creative-output",
+      "dimensions": [
+        "prose",
+        "continuity",
+        "task-completion"
+      ],
+      "objectivePolicySha256": "7bf17c457a32d49c998a6c5d602b97421373073952e1bd91257dca901b81c8b0"
+    },
+    "8fba443d679b3deae9a4d6c894f338b8df0503affdbc238a748126d69236f787": {
+      "groupId": "517ab7fb04147c0e11753bbaddbae2112f636593dd8c0f4113ffe5d6d9a64bf9",
+      "category": "creative-output",
+      "dimensions": [
+        "prose",
+        "continuity",
+        "task-completion"
+      ],
+      "objectivePolicySha256": "ad9a1538f9da3263c2195cd9c5ccb5a79480aa93e0c65320b83d32a1533cb601"
+    },
+    "52cc479ddedfeb53fdf40dad24545ea99a84b7f8466eff987db2a427d927dbda": {
+      "groupId": "2fa8f2bc5eb28b15971792af16cbf9fcdca379e95f73e7802a6f5b4a78baffdb",
+      "category": "creative-output",
+      "dimensions": [
+        "prose",
+        "continuity",
+        "task-completion"
+      ],
+      "objectivePolicySha256": "73ab2f05d908e1ebaafc81a57dfa85f8bb3980ee5d9faaa8ebe3875b8e4f2a5a"
+    },
+    "ee20f038562401fe2ed9495130286756a25a30418a1a3ff4c12b0675977cad8d": {
+      "groupId": "2f7a0c7acd10b63829d3c0054f89a2b1b16cfcd408bf747c3c9c29ed899c9e8b",
+      "category": "creative-output",
+      "dimensions": [
+        "prose",
+        "continuity",
+        "task-completion"
+      ],
+      "objectivePolicySha256": "56510bf6488bf635100e1d4c2ad49c520e791d5a5967e16102ed599c906e05ee"
+    }
+  },
+  "policyFiles": {
+    "368046a073947f96cb2dc4340aad390d143b7ae10c0f8c466f320c082000a6f3": {
+      "file": "policy-1.json",
+      "sha256": "5cdc54bc8eae0caff4c7de97f295a86191d134182f3938e5d65fba4fb25af287"
+    },
+    "8fba443d679b3deae9a4d6c894f338b8df0503affdbc238a748126d69236f787": {
+      "file": "policy-2.json",
+      "sha256": "c4feaf5e963d8fec456d88e2299ecc5b5a9532ddb0d5091e2f8db9fd3fa714ed"
+    },
+    "52cc479ddedfeb53fdf40dad24545ea99a84b7f8466eff987db2a427d927dbda": {
+      "file": "policy-3.json",
+      "sha256": "2ad61c81019f10569b49ebc0a982fcb96e79690bb72a49c15a29260473190722"
+    },
+    "ee20f038562401fe2ed9495130286756a25a30418a1a3ff4c12b0675977cad8d": {
+      "file": "policy-4.json",
+      "sha256": "05c8ae32501c07430003404cf80d4f408c9d450f880f9bc8fd790e21be260fc0"
+    }
+  }
+}
