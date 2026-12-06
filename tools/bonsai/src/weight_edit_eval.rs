@@ -4106,6 +4106,10 @@ mod tests {
         let mut legacy = complete.clone();
         legacy["pairs"][0]["middleControl"]["reviewEvidence"] = Value::Null;
         assert_eq!(run(legacy)?["decision"], "ineligible");
+        let mut historical = complete.clone();
+        historical["pairs"][0]["candidateReviewEvidence"]["dimensionReviews"][1]["reviewMethod"] =
+            json!("independent-human");
+        assert_eq!(run(historical)?["decision"], "ineligible");
         let mut disagreement = complete.clone();
         disagreement["pairs"][0]["candidateReviewEvidence"]["dimensionReviews"][1]["ratings"]["adherence"]
             ["score"] = json!(3);

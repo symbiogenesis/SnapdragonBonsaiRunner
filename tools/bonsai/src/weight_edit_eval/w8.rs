@@ -793,6 +793,10 @@ mod tests {
             .ok_or("fixture run")?
             .remove("dimensionReviews");
         assert_eq!(run(legacy)?["decision"], "pending-review-evidence");
+        let mut historical = screen.clone();
+        historical["observations"][sha("facts")][0]["normal"][2]["dimensionReviews"][0]["reviewMethod"] =
+            json!("independent-human");
+        assert_eq!(run(historical)?["decision"], "pending-review-evidence");
         let mut disagreement = screen.clone();
         disagreement["observations"][sha("facts")][0]["normal"][2]["dimensionReviews"][1]["ratings"]
             ["correctness"]["score"] = json!(2);

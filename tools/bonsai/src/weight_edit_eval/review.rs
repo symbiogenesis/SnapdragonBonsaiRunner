@@ -187,5 +187,11 @@ pub(super) fn reviewed_dimensions(
         }
         agreed = Some(ratings);
     }
-    Ok(agreed)
+    // Historical methods remain readable. The current W1/W8 rubric names
+    // two independent agents as its decision method.
+    Ok(agreed.filter(|_| {
+        reviews
+            .iter()
+            .all(|review| review.review_method == ReviewMethod::IndependentAgent)
+    }))
 }
