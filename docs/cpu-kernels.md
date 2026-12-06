@@ -598,6 +598,78 @@ adapter and sampling attribution only where needed for a concrete decision.
 Preserve the existing runtime pin and rollback until the owning gates admit a
 new release; do not infer a measured gain from removed operations or scratch.
 
+#### Further integrated exact-work candidates
+
+A second four-lane source fan-out from Prism `74596ba` integrates at
+`d78c05411496b7b1c909e42cf85791a3467445a0`. This is a source candidate, not
+a measured or compiled improvement over the earlier qualified source:
+
+- Projection (`bc5ddfa`, `ab23f37`): share the scoped PQ2 prefill tile proof
+  across row dispatches, including exact panel bytes, correction sums and scale
+  bits; rebuild from original tokens on fallback. Use integer-magnitude NEON
+  reductions for Q8/Q8_K maxima and nonfinite rejection, preserving the signed
+  leftmost Q8_K maximum and the original quantization and scale arithmetic.
+- Packed attention (`51c84dc`, `e429699`, `0a97b67`, `4d86168`): fuse
+  rotation signs into the initial butterflies using disposable rows, reuse
+  grouped strided scan preparation for long singleton partitions, use native
+  binary32 division for exact binary32-input normalization (independent
+  binary64 oracle retained), and keep pinned softmax pairwise reductions
+  native with an all-head-validated singleton shortcut.
+- Recurrent (`6287b6d`, `8e8f271`): run temporal GDN two-row work directly
+  in unpublished graph deltas, relying on complete query dots to reject
+  nonfinite updated cells; retain immutable-source defensive replay and
+  singleton state-copy/decay fusion. Defensive publication remains separate.
+- Adapter and sampler (`c1d8544`, `9a9e12d`, `b562aef`): finish pinned
+  LoRA prefill token pairs four rows at a time, preserving row-prefix failure
+  behavior; use wide ordered greedy masks, one block finite reduction, and a
+  linear sparse-adjustment cursor without resequencing the pinned heap.
+
+Integrated source formatting completed at `211971b`, followed by the final
+sign-index safety comment in `d78c054`; the final source diff whitespace check
+passed. No independent lane built or ran tests.
+
+The 2026-12-05 integration correctness workload declared 12 minutes total
+(estimated 8–10 minutes anticipating native and feature-disabled test linking,
+strict lint checks and cleanup). The intended fixed commands used the pinned
+`nightly-2026-11-09-aarch64-pc-windows-msvc`, locked offline Cargo, explicit
+ARM64 target and four jobs:
+
+- Native `cargo test -p prism-inference -p bonsai-neon-dot --lib --features prism-inference/parallel-rows --no-fail-fast -- --test-threads=1`,
+  with 33 named filters covering the new PQ2 scoped panel, magnitude, rotation,
+  normalization, singleton scans/softmax, provisional GDN, LoRA and sparse
+  sampler checks plus existing cross-path parity/rejection controls.
+- Strict Release Clippy for both packages, all targets, with the native
+  parallel-rows features and separately with `--no-default-features`, each
+  with `-- -D warnings`; a feature-disabled runtime-only named test command.
+- Final format check and each repository's owned-language guard.
+
+Every command admission returned exit 1, `Artifact storage could not be opened safely.`,
+before any Cargo/test output; no build, lint, compiled regression, formatting
+check or language-guard verdict was obtained from the workload. The native
+maintenance supervisor image SHA-256 was
+`f65e3a697f0175c4f723a56123b1bdc5bea9583c6ded3801ac9416aa1fd0d589`.
+The request files were inadvertently placed beneath the Runner Git checkout;
+the file-request path policy rejects Git ancestry. Use the documented admitted
+external request path or stdin on a separately authorized future workload,
+without relaxing that guard. The closed attempt was not retried.
+
+All aggregate and command endpoint power observations were AC online, charge
+64%, energy saver off, using the digest-verified prebuilt `bonsai-ci` power
+helper from `58739f972aabf7daaa22d2459ef8c0e983fc2a5c`. Continuous stability
+is unknown. Total observed elapsed time including cleanup was 1.47 s; scratch
+was absent at cleanup. No native child-start/closure receipt was available.
+No model, benchmark, complete test suite, CI or publication ran. This concise
+record retains the losing admission; no request files, raw logs or target trees
+are retained from the workload.
+
+Retain final integrated native and feature-disabled compilation, strict lint and
+named test acceptance as open gates, including helper/runtime source identities,
+production linking, generated-code and scratch review, complete-model state,
+logits, adapters, cancellation and matched-power X1/X2 complete requests.
+The earlier `74596ba` verdict applies only to that earlier revision. No
+runtime pin, precision default, performance claim or accelerator promotion has
+changed.
+
 ### Prepared packed-KV queries and CPU preparation reuse
 
 - Prepare each immutable rotated query before scanning keys, moving query/

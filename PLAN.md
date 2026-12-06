@@ -1893,8 +1893,15 @@ backend's existing acceptance sequence govern when to run them.
   Keep projection, packed-KV, recurrent, adapter and sampler controls independent
   while admitting only the final integrated source. Prism `74596ba` passed
   strict native ARM64 and feature-disabled Release analysis and 30 named native
-  regressions, including scalar-bit and failure/retry controls. Remaining gates
-  include production Release linking, feature-disabled execution parity,
+  regressions, including scalar-bit and failure/retry controls. The further
+  four-lane exact-work candidate is Prism `d78c054` (scoped PQ2 and Q8 maxima,
+  packed-KV scans/rotation/normalization/softmax, temporal GDN deltas,
+  LoRA prefill and ordered sampling). Its sole declared integration workload
+  failed at native supervisor request-path admission before Cargo started;
+  no final-source compiled verdict exists. Prepare an admitted external or
+  stdin request for the next independently authorized workload, and collect
+  strict native/fallback Release analysis and the named integrated regressions.
+  Remaining gates include production Release linking, feature-disabled execution parity,
   scratch and generated-code review, full-model state/logit/adapter/cancellation
   parity, and matched-power X1/X2 complete-request comparisons. Keep adapter-free
   PQ2, explicit PTQ1, selected K4/V4 cache and DaisyRose adapter gates separate.
