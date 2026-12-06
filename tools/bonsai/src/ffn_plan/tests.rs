@@ -578,3 +578,68 @@ fn sensitivity_freezes_canonical_ties_and_keeps_input_order_identity() -> crate:
     );
     Ok(())
 }
+
+#[test]
+fn sensitivity_selects_minimum_loss_within_factor_cap_and_net_payload_floor() -> crate::Result<()> {
+    let all_but_one = (0..16).collect::<Vec<_>>();
+    let site = |layer, options: Value| {
+        json!({
+            "layer":layer, "role":"ffn", "magnitudeScore":1, "branchMagnitude":1,
+            "logitDeltaL2":0, "residualDrift":0, "candidates":options
+        })
+    };
+    let mut sites: Vec<Value> = (0..8)
+        .map(|layer| {
+            site(
+                layer,
+                json!([
+                    {"omittedGroups":all_but_one,"recoveryRank":0,"expectedKlLoss":0}
+                ]),
+            )
+        })
+        .collect();
+    // The eight fixed sites omit 510 MiB. Either remaining site suffices;
+    // the lower-loss recovery on layer 8 costs one rank of factor storage.
+    let unchanged = json!({"omittedGroups":[],"recoveryRank":0,"expectedKlLoss":0});
+    sites.push(site(
+        8,
+        json!([
+            unchanged, {"omittedGroups":[0],"recoveryRank":1,"expectedKlLoss":0.1}
+        ]),
+    ));
+    sites.push(site(
+        9,
+        json!([
+            unchanged, {"omittedGroups":[1],"recoveryRank":0,"expectedKlLoss":0.5}
+        ]),
+    ));
+    let mut request = json!({
+        "schemaVersion":2,"weightRepresentation":"PQ2_0","maxRecoveryFactorBytes":40960,
+        "fitPromptSha256s":["a".repeat(64)],"devPromptSha256s":["b".repeat(64)],
+        "heldoutPromptSha256s":["c".repeat(64)],"sites":sites
+    });
+    let unconstrained = run(request.clone())?;
+    assert_eq!(
+        unconstrained["materialTarget"]["payloadEnvelopeReachesTarget"],
+        false
+    );
+    request["requireMaterialTarget"] = json!(true);
+    let selected = run(request.clone())?;
+    assert_eq!(selected["selectedFfnSites"][8]["recoveryRank"], 1);
+    assert_eq!(selected["selectedFfnSites"][9]["omittedGroups"], json!([]));
+    assert_eq!(
+        selected["materialTarget"]["payloadEnvelopeReachesTarget"],
+        true
+    );
+    assert!(selected["baselines"]["uniform"]["knapsackImprovementKl"].is_null());
+    request["maxRecoveryFactorBytes"] = json!(0);
+    let no_factor = run(request.clone())?;
+    assert_eq!(no_factor["selectedFfnSites"][8]["omittedGroups"], json!([]));
+    assert_eq!(
+        no_factor["selectedFfnSites"][9]["omittedGroups"],
+        json!([1])
+    );
+    request["weightRepresentation"] = json!("current-repacked-PTQ1_0");
+    assert!(run(request).is_err_and(|error| error.contains("No finite FFN selection")));
+    Ok(())
+}
