@@ -185,6 +185,15 @@ fn prepare<'a>(request: &'a Request, clock: &'a Clock) -> Result<Prepared<'a>> {
         }
     };
     let (plan, assessment) = listening::admit_plan(&request.plan.read(128 * 1024)?)?;
+    let workload = assessment
+        .workload
+        .as_ref()
+        .ok_or("New TTS capture requires an independently frozen workload allowance.")?;
+    workload.verify_run(&json!({
+        "totalAllowanceSeconds":request.total_allowance_seconds,
+        "estimatedSeconds":request.estimated_seconds,
+        "workloadReason":request.workload_reason,
+    }))?;
     let common = super::profile(request.workers)?;
     if common["settingsSha256"] != assessment.settings_sha256
         || common["modelSetSha256"] != assessment.model_set_sha256
@@ -469,6 +478,12 @@ fn publish(
     };
     let mut captures: Value =
         serde_json::from_str(assessment_json).map_err(|error| error.to_string())?;
+    // The budget belongs to the independently pinned assessment, not a
+    // producer-generated duplicate of that declaration.
+    let _ = captures
+        .as_object_mut()
+        .ok_or("Missing frozen assessment object.")?
+        .remove("workload");
     captures["schemaVersion"] = json!(2);
     captures["producer"] = json!({"plan":request.plan, "run":report_pin});
     let [original, edited] = evidence;

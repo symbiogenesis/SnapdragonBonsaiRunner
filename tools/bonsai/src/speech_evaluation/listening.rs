@@ -23,6 +23,45 @@ pub(super) struct PlanRequest {
     executable_sha256: String,
     model_set_sha256: String,
     settings_sha256: String,
+    #[serde(default)]
+    workload: Option<Workload>,
+}
+
+/// Independently declared full-work allowance, including the fixed two-arm
+/// schedule, intake, cleanup and evidence retention.
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Workload {
+    pub(super) total_allowance_seconds: u64,
+    pub(super) estimated_seconds: u64,
+    pub(super) workload_reason: String,
+}
+
+impl Workload {
+    fn validate(&self) -> Result<()> {
+        if !(60..=900).contains(&self.total_allowance_seconds)
+            || !(30..=self.total_allowance_seconds).contains(&self.estimated_seconds)
+            || self.workload_reason.trim().is_empty()
+            || self.workload_reason.len() > 1024
+            || self.workload_reason.chars().any(char::is_control)
+        {
+            return Err("Invalid frozen TTS capture allowance, estimate or reason.".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify_run(&self, run: &Value) -> Result<()> {
+        self.validate()?;
+        if run["totalAllowanceSeconds"] != self.total_allowance_seconds
+            || run["estimatedSeconds"] != self.estimated_seconds
+            || run["workloadReason"] != self.workload_reason
+        {
+            return Err(
+                "TTS capture substituted the independently declared workload budget.".into(),
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -47,6 +86,10 @@ pub(super) struct Assessment {
     adapter_scale: f32,
     sample_rate: u32,
     pairs: Vec<PlannedPair>,
+    // Earlier receipts can still be replayed, but cannot establish current
+    // independent workload admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) workload: Option<Workload>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -67,6 +110,9 @@ pub(super) fn plan(request: &PlanRequest) -> Result<Value> {
     .any(|hash| !identity::is_lower_hex(hash, 64))
     {
         return Err("The TTS edit plan requires reviewed lowercase SHA-256 pins.".into());
+    }
+    if let Some(workload) = &request.workload {
+        workload.validate()?;
     }
     let mut requests = Vec::with_capacity(FROZEN_REQUESTS.len());
     let mut pairs = Vec::with_capacity(FROZEN_REQUESTS.len());
@@ -90,6 +136,7 @@ pub(super) fn plan(request: &PlanRequest) -> Result<Value> {
         adapter_scale: FROZEN_ADAPTER_SCALE,
         sample_rate: FROZEN_SAMPLE_RATE,
         pairs,
+        workload: request.workload.clone(),
     };
     let assessment_json = serde_json::to_string(&assessment).map_err(|error| error.to_string())?;
     Ok(json!({
@@ -117,6 +164,7 @@ pub(super) fn admit_plan(bytes: &[u8]) -> Result<(Value, Assessment)> {
         executable_sha256: assessment.executable_sha256.clone(),
         model_set_sha256: assessment.model_set_sha256.clone(),
         settings_sha256: assessment.settings_sha256.clone(),
+        workload: assessment.workload.clone(),
     })?;
     if value != expected {
         return Err("TTS capture requires the exact canonical frozen plan.".into());
@@ -298,6 +346,9 @@ fn admit_assessment(assessment: &Assessment, captures: &Captures) -> Result<()> 
         .iter()
         .map(|pair| &pair.text_sha256)
         .collect();
+    if let Some(workload) = &assessment.workload {
+        workload.validate()?;
+    }
     if planned.len() != assessment.pairs.len()
         || planned != actual
         || voices.len() < 2
@@ -312,7 +363,7 @@ fn verify_source_bound(
     captures: &Captures,
     producer: &Producer,
     assessment_pin: &FilePin,
-) -> Result<()> {
+) -> Result<bool> {
     let (plan, assessment) = admit_plan(&producer.plan.read(128 * 1024)?)?;
     if plan["assessmentSha256"] != assessment_pin.sha256
         || plan["assessmentJson"].as_str().map(str::as_bytes)
@@ -343,7 +394,7 @@ fn verify_source_bound(
             );
         }
     }
-    Ok(())
+    Ok(assessment.workload.is_some())
 }
 
 pub(super) fn score(request: &Request) -> Result<Value> {
@@ -395,21 +446,21 @@ fn score_with(request: &Request, consensus: bool) -> Result<Value> {
             "Invalid TTS listening packet identities, extent or playback information.".into(),
         );
     }
-    let source_bound = match (&captures.producer, captures.schema_version) {
+    let (source_bound, frozen_workload_verified) = match (&captures.producer, captures.schema_version)
+    {
         (Some(producer), 2) => {
             let assessment_pin = request
                 .assessment
                 .as_ref()
                 .ok_or("Source-bound TTS captures require the independently pinned assessment.")?;
-            verify_source_bound(&captures, producer, assessment_pin)?;
-            true
+            (true, verify_source_bound(&captures, producer, assessment_pin)?)
         }
         (None, 1)
             if captures.pairs.iter().all(|pair| {
                 pair.original_reference.is_none() && pair.edited_reference.is_none()
             }) =>
         {
-            false
+            (false, false)
         }
         _ => return Err("Missing or unexpected TTS capture producer evidence.".into()),
     };
@@ -535,6 +586,7 @@ fn score_with(request: &Request, consensus: bool) -> Result<Value> {
         "improvedDesignPairs":improved, "regressedDesignPairs":regressed,
         "preservationFailurePairs":preservation_failures,
         "sourceBoundCaptureVerified":source_bound,
+        "independentlyFrozenWorkloadVerified":frozen_workload_verified,
         "sourceBoundHeldOutScreenPassed":source_bound.then_some(
             improved > 0 && regressed == 0 && preservation_failures == 0
         ),
@@ -551,6 +603,36 @@ fn score_with(request: &Request, consensus: bool) -> Result<Value> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn tts_edit_plan_binds_frozen_owner_allowance_estimate_and_reason() -> Result<()> {
+        let mut request = json!({"operation":"tts-edit-plan",
+            "executableSha256":"1".repeat(64), "modelSetSha256":"2".repeat(64),
+            "settingsSha256":"3".repeat(64), "workload":{
+                "totalAllowanceSeconds":300,"estimatedSeconds":240,
+                "workloadReason":"Two fresh arms with both fixed pairs and teardown."
+            }});
+        let plan = super::super::run(request.clone())?;
+        let (_, assessment) = admit_plan(plan.to_string().as_bytes())?;
+        let workload = assessment.workload.ok_or("Missing workload.")?;
+        workload.verify_run(&request["workload"])?;
+        for (field, invalid) in [
+            ("totalAllowanceSeconds", json!(901)),
+            ("estimatedSeconds", json!(301)),
+            ("workloadReason", json!(" ")),
+        ] {
+            let original = request["workload"][field].clone();
+            request["workload"][field] = invalid;
+            assert!(super::super::run(request.clone()).is_err());
+            request["workload"][field] = original;
+        }
+        request["workload"]["totalAllowanceSeconds"] = json!(600);
+        let expanded = super::super::run(request.clone())?;
+        assert_ne!(plan["assessmentSha256"], expanded["assessmentSha256"]);
+        assert_eq!(plan["inventorySha256"], expanded["inventorySha256"]);
+        assert!(workload.verify_run(&request["workload"]).is_err());
+        Ok(())
+    }
 
     #[test]
     fn tts_edit_plan_freezes_exact_requests_and_rejects_changed_capture_identity() -> Result<()> {

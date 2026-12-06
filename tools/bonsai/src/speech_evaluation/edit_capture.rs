@@ -248,6 +248,9 @@ pub(super) fn verify_run(
     let hard = count("hardDeadlineTick")?;
     let estimated = count("estimatedSeconds")?;
     let finished = count("finishedTick")?;
+    if let Some(workload) = &assessment.workload {
+        workload.verify_run(run)?;
+    }
     if start == 0
         || frequency == 0
         || !(60..=900).contains(&allowance)
@@ -364,7 +367,9 @@ mod tests {
         let common = profile(4)?;
         let plan = super::super::run(json!({"operation":"tts-edit-plan",
             "executableSha256":"a".repeat(64),"modelSetSha256": common["modelSetSha256"],
-            "settingsSha256":common["settingsSha256"]}))?;
+            "settingsSha256":common["settingsSha256"],
+            "workload":{"totalAllowanceSeconds":300,"estimatedSeconds":100,
+                "workloadReason":"Two fixed pairs in fresh paired arms."}}))?;
         let plan_bytes = plan.to_string();
         let plan_pin = file(&dir.join("plan.json"), plan_bytes.as_bytes())?;
         let (_, assessment) = listening::admit_plan(plan_bytes.as_bytes())?;
@@ -442,11 +447,20 @@ mod tests {
             "planSha256":plan_pin.sha256,"assessmentSha256":plan["assessmentSha256"],"performanceQualified":false,
             "powerBefore":power,"powerAfter":power,"workers":4,"ownerStartedTick":1000,"workDeadlineTick":271_000,
             "hardDeadlineTick":301_000,"clockFrequency":1000,"totalAllowanceSeconds":300,"estimatedSeconds":100,
+            "workloadReason":"Two fixed pairs in fresh paired arms.",
             "finishedTick":6000,"elapsedTicks":5000,
             "arms":arms});
         let verify = |value: &Value| verify_run(&plan_pin, &plan, &assessment, value);
         let evidence = verify(&run)?;
         assert_eq!(evidence[0].len(), 2);
+        // Internally coherent producer arithmetic cannot replace the
+        // independently reviewed estimate or reason.
+        run["estimatedSeconds"] = json!(101);
+        assert!(verify(&run).is_err());
+        run["estimatedSeconds"] = json!(100);
+        run["workloadReason"] = json!("Different declaration.");
+        assert!(verify(&run).is_err());
+        run["workloadReason"] = json!("Two fixed pairs in fresh paired arms.");
         run["arms"][0]["teardownConfirmed"] = json!(false);
         assert!(verify(&run).is_err());
         run["arms"][0]["teardownConfirmed"] = json!(true);

@@ -152,7 +152,7 @@ pub(in crate::speech_evaluation) fn contexts(request: &ContextsRequest) -> Resul
         return Err("TTS review contexts require source-bound native captures.".into());
     }
     checked_rubric(&request.rubric)?;
-    verify_source_bound(
+    let frozen_workload_verified = verify_source_bound(
         &captures,
         captures.producer.as_ref().ok_or("Missing TTS producer.")?,
         &request.assessment,
@@ -178,6 +178,7 @@ pub(in crate::speech_evaluation) fn contexts(request: &ContextsRequest) -> Resul
         "rubricSha256":request.rubric.sha256,
         "packets":packets,
         "sourceBoundCaptureVerified":true,
+        "independentlyFrozenWorkloadVerified":frozen_workload_verified,
         "independentReviewProvenanceVerified":false,
         "productionQualified":false,
     }))
@@ -366,7 +367,7 @@ pub(in crate::speech_evaluation) fn consensus(request: &ConsensusRequest) -> Res
         return Err("TTS consensus requires distinct frozen reviewers, rubric and exact source-bound pair inventory.".into());
     }
     checked_rubric(&policy.rubric)?;
-    verify_source_bound(
+    let frozen_workload_verified = verify_source_bound(
         &captures,
         captures.producer.as_ref().ok_or("Missing TTS producer.")?,
         &request.assessment,
@@ -419,9 +420,12 @@ pub(in crate::speech_evaluation) fn consensus(request: &ConsensusRequest) -> Res
         "policySha256":request.policy.sha256,"rubricSha256":policy.rubric.sha256,
         "reviewSha256s":request.reviews.iter().map(|pin| &pin.sha256).collect::<Vec<_>>(),
         "reviewBindingsVerified":true,"sourceBoundCaptureVerified":true,
+        "independentlyFrozenWorkloadVerified":frozen_workload_verified,
         "reviewContextsVerified":contexts_verified,
         "reviewScreenVerdict":verdict,
-        "verdict":if verdict == "screen-passed" && !contexts_verified {
+        "verdict":if verdict == "screen-passed" && !frozen_workload_verified {
+            "pending-frozen-workload"
+        } else if verdict == "screen-passed" && !contexts_verified {
             "pending-review-contexts"
         } else { verdict },
         "reviews":reports,"independentReviewProvenanceVerified":false,
