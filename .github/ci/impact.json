@@ -38,6 +38,10 @@
     ]
   },
   "package_inputs": {
+    "bonsai-artifacts": [
+      "src/speech-asr/model.lock.json",
+      "src/speech-tts/model.lock.json"
+    ],
     "bonsai-cpu-policy": [
       "config/runtime.lock.json",
       "config/swift-assessment.lock.json",
