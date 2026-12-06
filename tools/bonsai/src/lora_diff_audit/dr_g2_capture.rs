@@ -76,10 +76,24 @@ pub(super) struct CaptureMultimodalPromptInput {
     prompt_id: String,
     category: String,
     prompt_text: String,
-    image_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_path: Option<PathBuf>,
     image_sha256: String,
     #[serde(default)]
     max_completion_tokens: Option<u32>,
+}
+
+impl From<crate::zwz2::Case> for CaptureMultimodalPromptInput {
+    fn from(case: crate::zwz2::Case) -> Self {
+        Self {
+            prompt_id: case.prompt_id,
+            category: case.category,
+            prompt_text: case.prompt_text,
+            image_sha256: case.image_sha256,
+            image_path: None,
+            max_completion_tokens: Some(super::readiness::zwz2_discovery::COMPLETION_CAP),
+        }
+    }
 }
 
 /// Zero-scale identity control prompt specification for `dr-g2-capture`.
@@ -773,8 +787,14 @@ pub(super) fn validate_capture_request(
         if !crate::identity::is_lower_hex(&prompt.image_sha256, 64) {
             return Err("Multimodal imageSha256 must be a lowercase SHA-256 digest.".into());
         }
-        bonsai_artifacts::validate_external_path(&prompt.image_path)
-            .map_err(|error| error.to_string())?;
+        if let Some(path) = &prompt.image_path {
+            bonsai_artifacts::validate_external_path(path).map_err(|error| error.to_string())?;
+        } else {
+            if !config.vision_primary {
+                return Err("An imagePath is required outside a vision-primary capture.".into());
+            }
+            frozen_capture_image(prompt)?;
+        }
         validate_max_tokens(
             prompt.max_completion_tokens,
             DEFAULT_IMAGE_COMPLETION_TOKENS,
@@ -1596,8 +1616,25 @@ fn wait_endpoint_ready(
     }
 }
 
+fn frozen_capture_image(prompt: &CaptureMultimodalPromptInput) -> crate::Result<&'static [u8]> {
+    let case = crate::zwz2::case(
+        "heldout",
+        &prompt.prompt_id,
+        &crate::identity::sha256(prompt.prompt_text.as_bytes()),
+        &prompt.image_sha256,
+    )?;
+    if case.category != prompt.category {
+        return Err(format!("Wrong frozen image category for '{}'.", prompt.prompt_id));
+    }
+    Ok(case.png())
+}
+
 fn capture_image_url(prompt: &CaptureMultimodalPromptInput) -> crate::Result<String> {
-    let file = crate::bounded_input::open_plain_regular_file(&prompt.image_path)?;
+    let Some(path) = &prompt.image_path else {
+        let bytes = frozen_capture_image(prompt)?;
+        return Ok(format!("data:image/png;base64,{}", STANDARD.encode(bytes)));
+    };
+    let file = crate::bounded_input::open_plain_regular_file(path)?;
     let bytes = crate::bounded_input::read_open_file(file, MAX_IMAGE_BYTES, "PNG exceeds 8 MiB.")?;
     if crate::identity::sha256(&bytes) != prompt.image_sha256 {
         return Err(format!(
@@ -3574,6 +3611,39 @@ mod tests {
     }
 
     #[test]
+    fn zwz2_capture_plan_supplies_the_reviewed_text_and_heldout_image_bytes() -> crate::Result<()> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+        let plan = crate::lora_diff_audit::run(json!({
+            "schemaVersion": 1, "operation": "dr-g2-plan",
+            "screenConfig": {"includeMultimodalChecks": true, "visionPrimary": true, "scaleGrid": [0, 1]}
+        }))?;
+        let mut input = plan["capturePrompts"].clone();
+        input["serverPath"] = json!("server");
+        input["modelPath"] = json!("model");
+        input["candidateAdapterPath"] = json!("adapter");
+        input["selectedScale"] = json!(1);
+        let mut config: DrG2CaptureConfig = serde_json::from_value(input).map_err(|e| e.to_string())?;
+        assert_eq!(config.thinking_on_prompts.len(), 3);
+        assert_eq!(config.thinking_off_prompts.len(), 3);
+        assert_eq!(config.zero_scale_controls.len(), 1);
+        let expected = crate::zwz2::cases("heldout")?;
+        assert_eq!(config.multimodal_prompts.len(), expected.len());
+        for (prompt, case) in config.multimodal_prompts.iter().zip(&expected) {
+            assert!(prompt.image_path.is_none());
+            assert_eq!(prompt.prompt_id, case.prompt_id);
+            assert_eq!(prompt.max_completion_tokens, Some(128));
+            assert_eq!(capture_image_url(prompt)?, format!("data:image/png;base64,{}", STANDARD.encode(case.png())));
+        }
+        let prompt = &mut config.multimodal_prompts[0];
+        prompt.prompt_text.push(' ');
+        assert!(capture_image_url(prompt).is_err());
+        let discovery: CaptureMultimodalPromptInput = crate::zwz2::cases("discovery")?.remove(0).into();
+        assert!(capture_image_url(&discovery).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn dr_g2_capture_uses_the_same_pinned_png_for_both_arms() -> crate::Result<()> {
         let scratch = ScratchDir::new("Bonsai-VisionCaptureMock")?;
         let image_path = scratch.join("chart.png");
@@ -3592,7 +3662,7 @@ mod tests {
             prompt_id: "chart-001".into(),
             category: "chart".into(),
             prompt_text: "What color is the chart legend?".into(),
-            image_path,
+            image_path: Some(image_path),
             image_sha256: "00".repeat(32),
             max_completion_tokens: None,
         };

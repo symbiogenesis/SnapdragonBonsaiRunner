@@ -1166,7 +1166,7 @@ pub(super) fn run_dr_g2_plan(request: &Request) -> crate::Result<Value> {
         evidence_template["candidateTargetCount"] = json!(count);
     }
 
-    let receipt = json!({
+    let mut receipt = json!({
         "schemaVersion": 1,
         "operation": "dr-g2-plan",
         "status": "planned-no-io",
@@ -1175,6 +1175,9 @@ pub(super) fn run_dr_g2_plan(request: &Request) -> crate::Result<Value> {
         "contract": contract,
         "evidenceTemplate": evidence_template,
     });
+    if vision_primary {
+        receipt["capturePrompts"] = json!(agent_reviews::VisionCapturePrompts::prepared()?);
+    }
     if let Some(output) = &request.output_path {
         crate::bounded_input::write_pretty_json_new(output, &receipt)?;
     }

@@ -380,9 +380,16 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   For a fresh `bonsai-2.5-pq2` image capture, supply `mmprojPath` and
   `multimodalPrompts` together, with `visionPrimary: true` for the donor
   objective. Each image prompt takes `promptId`, `category`, `promptText`,
-  an absolute `imagePath` to a static PNG (at most 1,280 pixels per edge and
-  8 MiB), lowercase `imageSha256`, and optional `maxCompletionTokens` (default
-  512). Prepare the PNG at Runner's image intake size. Both arms use those
+  lowercase `imageSha256`, and optional `maxCompletionTokens` (default 512).
+  For ZwZ2, run `dr-g2-plan` with `screenConfig` set to
+  `{"includeMultimodalChecks":true,"visionPrimary":true,"scaleGrid":[0,1]}`.
+  Copy the four arrays from the returned `capturePrompts` into each profile's
+  `captureConfig`. Set `selectedScale` to 1 and `scaleGrid` to `[0,1]` in both.
+  The helper supplies the three embedded held-out PNGs and checks each
+  prompt, category and image identity. Each profile runs 20 requests capped
+  at 2,800 generated tokens in total. Include both profiles in the workload estimate.
+  For other images supply an absolute `imagePath` to a static PNG (at most
+  1,280 pixels per edge and 8 MiB). Both arms use those
   exact bytes, Thinking OFF and the locked projector with a 1,024-token image
   cap. Image prompts use the same deadline and per-arm observations as text
   prompts. The receipt records the verified projector and total vision memory

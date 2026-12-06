@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Value, json};
 
+use super::super::dr_g2_capture::{
+    CaptureMultimodalPromptInput, CapturePromptInput, CaptureZeroControlInput,
+};
 use super::{
     BaseModelProfile, BlindKeyFile, BlindReviewItem, BlindReviewPacket, DrG2Evidence,
     MAX_DR_G2_EVIDENCE_BYTES, MAX_DR_G2_RESPONSES_BYTES, ScoredAnswerStatus, score_dr_g2_evidence,
@@ -23,6 +26,54 @@ const METHOD: &str = "blinded-agent-rubric-v1";
 const SHORT_RUBRIC: &str = include_str!("short_rubric.json");
 const ZERO_ID: &str = "pq2-short-zero";
 const ZERO_PROMPT_SHA: &str = "c8bbbb809cfaf0f7722d54a72e106c8fc74f8b3c95b459151063a734ee66987f";
+
+/// Request-ready prompts for the source-bound ZwZ2 review policy.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct VisionCapturePrompts {
+    zero_scale_controls: [CaptureZeroControlInput; 1],
+    thinking_on_prompts: Vec<CapturePromptInput>,
+    thinking_off_prompts: Vec<CapturePromptInput>,
+    multimodal_prompts: Vec<CaptureMultimodalPromptInput>,
+}
+
+impl VisionCapturePrompts {
+    pub(super) fn prepared() -> crate::Result<Self> {
+        let rubric: Rubric = serde_json::from_str(SHORT_RUBRIC).map_err(|e| e.to_string())?;
+        let zero_prompt = "Reply with the single number 17.";
+        if crate::identity::sha256(zero_prompt.as_bytes()) != ZERO_PROMPT_SHA {
+            return Err("Prepared zero-scale prompt differs from its review pin.".into());
+        }
+        let mut prompts = Self {
+            zero_scale_controls: [CaptureZeroControlInput {
+                prompt_id: ZERO_ID.into(),
+                prompt_text: zero_prompt.into(),
+                enable_thinking: Some(false),
+                max_completion_tokens: Some(8),
+            }],
+            thinking_on_prompts: Vec::new(),
+            thinking_off_prompts: Vec::new(),
+            multimodal_prompts: crate::zwz2::cases("heldout")?.into_iter().map(Into::into).collect(),
+        };
+        for (id, item) in rubric.items {
+            if crate::identity::sha256(item.prompt_text.as_bytes()) != item.prompt_sha256 {
+                return Err(format!("Prepared text differs from its review pin for {id}."));
+            }
+            let (group, cap) = if item.category == super::THINKING_OFF_CATEGORY {
+                (&mut prompts.thinking_off_prompts, 112)
+            } else {
+                (&mut prompts.thinking_on_prompts, 224)
+            };
+            group.push(CapturePromptInput {
+                prompt_id: id,
+                category: item.category,
+                prompt_text: item.prompt_text,
+                max_completion_tokens: Some(cap),
+            });
+        }
+        Ok(prompts)
+    }
+}
 
 fn unique_map<'de, D, V>(deserializer: D) -> Result<BTreeMap<String, V>, D::Error>
 where
