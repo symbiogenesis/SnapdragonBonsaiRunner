@@ -1554,9 +1554,45 @@ fn loopback_http_exchange(
     Ok((status, body_bytes))
 }
 
+fn verify_vision_model(
+    models: &[Value],
+    projector_sha256: &str,
+    candidate: Option<&CandidateAdapterMeta>,
+) -> crate::Result<()> {
+    let [model] = models else {
+        return Err("Vision capture requires exactly one model in /v1/models.".into());
+    };
+    let pq2 = bonsai_cpu_policy::Bonsai25Variant::Pq2;
+    if model["id"] != pq2.model_id()
+        || model["weight_representation"] != pq2.representation_name()
+        || model["model_sha256"] != pq2.sha256()
+        || model["vision"] != true
+        || model["mmproj_sha256"] != projector_sha256
+        || model["image_max_tokens"] != bonsai_cpu_policy::DEFAULT_IMAGE_MAX_TOKENS
+    {
+        return Err("Vision readiness differs from the locked PQ2 base, projector or image budget.".into());
+    }
+    let adapter_matches = match candidate {
+        Some(adapter) => {
+            model["supports_daisyrose_scale"] == true
+                && model["daisyrose_scale_range"] == json!([0, 2])
+                && model["daisyrose_adapter_sha256"] == adapter.sha256
+                && adapter.max_rank.is_some_and(|rank| model["daisyrose_adapter_max_rank"] == rank)
+        }
+        None => [
+            "supports_daisyrose_scale", "daisyrose_scale_range",
+            "daisyrose_adapter_sha256", "daisyrose_adapter_max_rank",
+        ].iter().all(|key| model.get(*key).is_none()),
+    };
+    if !adapter_matches || model.get("extra_lora_adapters").is_some() {
+        return Err("Vision readiness differs from the requested adapter identity or rank.".into());
+    }
+    Ok(())
+}
+
 fn wait_endpoint_ready(
     endpoint: &CaptureEndpoint<'_>,
-    expect_daisyrose: bool,
+    candidate: Option<&CandidateAdapterMeta>,
     mmproj_sha256: Option<&str>,
     deadline: Instant,
     check: impl Fn() -> crate::Result<()>,
@@ -1592,19 +1628,12 @@ fn wait_endpoint_ready(
                 .as_array()
                 .ok_or("/v1/models response missing data array.")?;
             let model = data.first().ok_or("/v1/models data array is empty.")?;
-            if expect_daisyrose && model["supports_daisyrose_scale"] != true {
+            if let Some(expected) = mmproj_sha256 {
+                verify_vision_model(data, expected, candidate)?;
+            } else if candidate.is_some() && model["supports_daisyrose_scale"] != true {
                 return Err(
                     "Candidate server /v1/models readiness did not advertise supports_daisyrose_scale=true."
                         .into(),
-                );
-            }
-            if let Some(expected) = mmproj_sha256
-                && (model["vision"] != true
-                    || model["mmproj_sha256"].as_str() != Some(expected)
-                    || model["image_max_tokens"] != bonsai_cpu_policy::DEFAULT_IMAGE_MAX_TOKENS)
-            {
-                return Err(
-                    "/v1/models did not advertise the locked projector and image budget.".into(),
                 );
             }
             return Ok(());
@@ -2059,14 +2088,14 @@ fn capture_against_endpoints_inner(
     let mmproj_sha256 = projector.as_ref().map(|artifact| artifact.sha256.as_str());
     wait_endpoint_ready(
         server_a,
-        false,
+        None,
         mmproj_sha256,
         inference_deadline,
         &check_servers,
     )?;
     wait_endpoint_ready(
         server_b,
-        true,
+        Some(candidate_meta),
         mmproj_sha256,
         inference_deadline,
         &check_servers,
@@ -3447,6 +3476,54 @@ mod tests {
         std::io::ErrorKind::WouldBlock
     }
 
+    fn mock_vision_model(projector_sha256: &str, candidate: bool) -> Value {
+        let pq2 = bonsai_cpu_policy::Bonsai25Variant::Pq2;
+        let mut model = json!({
+            "id": pq2.model_id(), "weight_representation": pq2.representation_name(),
+            "model_sha256": pq2.sha256(), "vision": true, "mmproj_sha256": projector_sha256,
+            "image_max_tokens": bonsai_cpu_policy::DEFAULT_IMAGE_MAX_TOKENS,
+        });
+        if candidate {
+            model["supports_daisyrose_scale"] = json!(true);
+            model["daisyrose_scale_range"] = json!([0, 2]);
+            model["daisyrose_adapter_sha256"] = json!("cd".repeat(32));
+            model["daisyrose_adapter_max_rank"] = json!(16);
+        }
+        model
+    }
+
+    #[test]
+    fn zwz2_readiness_binds_each_arm_to_its_loaded_weights() -> crate::Result<()> {
+        let projector = "ab".repeat(32);
+        let adapter = CandidateAdapterMeta {
+            sha256: "cd".repeat(32),
+            max_rank: Some(16),
+            target_count: None,
+        };
+        let verify = |model: &Value, candidate| {
+            super::verify_vision_model(std::slice::from_ref(model), &projector, candidate)
+        };
+        let baseline = mock_vision_model(&projector, false);
+        let loaded = mock_vision_model(&projector, true);
+        verify(&baseline, None)?;
+        verify(&loaded, Some(&adapter))?;
+        assert!(verify(&baseline, Some(&adapter)).is_err());
+        assert!(verify(&loaded, None).is_err());
+        for (key, value) in [
+            ("model_sha256", json!("00".repeat(32))),
+            ("mmproj_sha256", json!("00".repeat(32))),
+            ("daisyrose_adapter_sha256", json!("00".repeat(32))),
+            ("daisyrose_adapter_max_rank", json!(8)),
+            ("extra_lora_adapters", json!([{"id":1}])),
+        ] {
+            let mut wrong = loaded.clone();
+            wrong[key] = value;
+            assert!(verify(&wrong, Some(&adapter)).is_err(), "{key}");
+        }
+        assert!(super::verify_vision_model(&[baseline, loaded], &projector, None).is_err());
+        Ok(())
+    }
+
     fn handle_mock_conn(
         mut stream: TcpStream,
         expected_token: &str,
@@ -3497,15 +3574,7 @@ mod tests {
                 bonsai_cpu_policy::bonsai25_mmproj_artifact(Path::new(env!("CARGO_MANIFEST_DIR")))?;
             (
                 "200 OK",
-                json!({
-                    "data": [{
-                        "id": "Swift-Bonsai-2-PQ2_0",
-                        "supports_daisyrose_scale": is_candidate_server,
-                        "vision": true,
-                        "mmproj_sha256": projector.sha256,
-                        "image_max_tokens": bonsai_cpu_policy::DEFAULT_IMAGE_MAX_TOKENS,
-                    }]
-                }),
+                json!({"data": [mock_vision_model(&projector.sha256, is_candidate_server)]}),
             )
         } else if request_line.starts_with("POST /reset ") {
             if has_content_type || content_length != 0 {

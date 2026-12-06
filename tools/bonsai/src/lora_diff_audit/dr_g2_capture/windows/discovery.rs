@@ -226,7 +226,7 @@ fn run(
         port,
         token: credentials.backend_key(),
     };
-    let result = wait_endpoint_ready(&endpoint, false, Some(&projector.sha256), inference, check)
+    let result = wait_endpoint_ready(&endpoint, None, Some(&projector.sha256), inference, check)
         .and_then(|()| collect(&cases, &endpoint, inference, check, receipt));
     receipt["serverMemory"] = server_memory(&process);
     let stop = stop_server(&process, shutdown);
