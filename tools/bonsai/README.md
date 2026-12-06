@@ -1770,21 +1770,31 @@ from these fixed device probes.
 [compressed-KV development promotion](../../docs/quantized-kv.md). It never starts a
 model, changes the runtime pin or enables compression. It accepts approximate
 answer equivalence; exact FP16 answers/logits are not required. A result of
-`ready-for-owner-review` is a bounded practical finding, not release qualification.
+`packet-gates-met` means the supplied packet meets the offline threshold and
+integrity checks, not source, device or release qualification. Missing or
+unresolved review/timing returns `pending`, while failing mandatory checks
+return `no-go`.
 
-First freeze a `declaration` with `identities` and exactly three ordered
-`workloads`. All names below are case-sensitive JSON fields:
+First freeze a `declaration` with `identities`, concrete `candidateAuthorId` and
+`captureProducerId`, and exactly three ordered `workloads`. All names below are
+case-sensitive JSON fields:
 
 - `identities`: full lowercase `runnerRevision` and `prismRevision` Git commits;
-  lowercase SHA-256 `runtimeSha256`, `modelSha256`, `adapterSha256`,
+  lowercase SHA-256 `runtimeSha256`, `modelSha256`,
   `templateSha256`, `codecIdentity` and `samplerSha256`; concrete
   `compilerIdentity`, unique `deviceIdentity`, observed `processorName`,
-  `driverIdentity` and `projectionBackend`; `adapterScale: 1.3`, `seed: 42`,
+  `driverIdentity` and `projectionBackend`; `seed: 42`,
   `contextTokens: 8192`, declared `maxCompletionTokens` in 1..4096 and
-  `rowWorkers` of 1 or 4. `codecIdentity` hashes the complete reviewed codec
+  `rowWorkers` of 1, 4, 8 or 12. `codecIdentity` hashes the complete reviewed codec
   numerical/layout descriptor. `samplerSha256` hashes the complete sampler
   settings. Runtime digest identifies the actual executable used by both arms.
-- Each workload: `id`, `promptSha256` over exact UTF-8 prompt bytes, and an array
+  `modelSha256` must match the active Bonsai 2.5 PQ2 lock. Declare
+  `adapterProfile: "adapter-free"` with null `adapterSha256` and `adapterScale`,
+  or separately declare `adapterProfile: "daisyrose"` with its exact verified
+  digest and configured scale from the DaisyRose lock.
+- Each workload: `id`, `promptSha256` over exact UTF-8 prompt bytes,
+  `rubricSha256` over the independently frozen anchored 1..5 usefulness rubric,
+  and an array
   `objectiveChecks` of unique predefined check labels. The IDs, in order, are
   `deep-retrieval`, `instructions`, `creative-continuation`.
 
@@ -1813,13 +1823,43 @@ $plan = (& $bonsai kv-promotion --json ($planRequest | ConvertTo-Json -Depth 30 
 The emitted policy fixes K4/V4 (`rsq4`) against FP16, at least 65% lower deep-task
 peak KV bytes including scales, at least 128 MiB lower deep-task whole-process
 peak private bytes, no individual usefulness drop over one point, and no average
-drop over half a point on a blind human 1..5 rubric; three means usable and both arms must reach
-it. The owner may review anonymous shuffled answers. Every objective check
+drop over half a point on a blind independent 1..5 rubric; three means usable
+and both arms must reach it. Both independent assessments must meet the
+individual and mean thresholds and agree on material defects. Every objective check
 must pass in both arms; a failing baseline needs investigation rather than a
 candidate pass. A qualified complete-task latency regression above 10% is a no-go;
 no speedup or energy saving is required.
 
-A `review` request has the same `declaration` and an `evidence` object:
+Prepare two label-free packets in opposite answer order for each workload using
+`blind-packet` with a `packet` object containing `planSha256`, `workloadId`,
+exact `prompt`, `rubricSha256`, and two ordered `answers` records with
+`answer` and `answerSha256`. The returned `blindPacketSha256` covers that
+complete packet. Provide each isolated reviewer their own packet and the
+exact independently frozen rubric, but no arm mapping, author, prior verdict
+or performance information. Keep the mapping private until assessments are
+frozen.
+
+A frozen assessment contains the following fields:
+
+- `reviewMethod`: `independent-agent` or `independent-human`, a concrete
+  `reviewerId` distinct from the author, producer and other reviewer, nullable
+  `reviewerModel` and `reviewerConfigurationSha256` (retain when available).
+- `rubricSha256`, `blindPacketSha256`, and two `answers` entries in the
+  order of that packet, each with `answerSha256` and a `judgment` object.
+- A scored judgment has `status: "scored"`, integer `usefulness` in 1..5,
+  `materialDefect` (a material factual, task or canon failure),
+  `observation` (the criterion-specific explanation), and an exact
+  nonempty `supportingPassage` from the answer. An abstention has
+  `status: "abstained"` and a concrete `reason`.
+
+Use `review-identity` with the `assessment` object to freeze its
+`decisionSha256` before revealing the arm mapping. Retain the packet,
+assessment, independent decision/packet pins and private unblinding mapping.
+Use the same pair of independent reviewers across the three tasks and the
+[gate decision protocol](../../docs/validation.md#mechanical-and-agent-decidable-gates).
+
+A `review` request has the same `declaration`, independent `reviewPins` and an
+`evidence` object:
 
 - `planSha256`: the emitted plan digest. `controls`: booleans `exactPackedRestore`,
   `cancellationRecovery`, `editedPrefixRecovery`, `adapterScaleRecovery`,
@@ -1842,41 +1882,44 @@ actual distinct raw `graphIdentity` including its matching `kv-f16` or `kv-rsq4`
   identical input counts and the same predeclared output limit, with that limit and the 64-token
   reserve fitting inside 8K. Cache memory is compared at the same observed position; natural
   answer lengths may differ.
-- `quality`: `reviewerId`, `blind: true`, exact
-  `baselineAnswerSha256`, `candidateAnswerSha256`, integer
-  `baselineUsefulness`/`candidateUsefulness` in 1..5, and `majorRegression`.
-  Major fact, task or canon failure is a regression even if average scores pass.
+- `quality`: the two frozen assessments in a consistent reviewer order
+  across workloads. Retain available partial assessments without fabricating
+  missing scores; these cannot establish a passing review.
 - `objectiveChecks`: records with `id`, `baselinePassed`, `candidatePassed`, in
   the declaration's exact order. Record losing results instead of dropping them.
 
+`reviewPins` is a three-element array in declaration order, each element
+containing the independently retained pin records aligned with that pair's
+assessments: `decisionSha256`, `blindPacketSha256`, and the unblinded
+`firstArm` (`baseline` or `candidate`). The two assessments must have opposite
+arm order. Do not recompute expected pins from mutable evidence at score time.
+
 ```powershell
-$reviewRequest = @{ operation = 'review'; declaration = $declaration; evidence = $evidence }
+$reviewRequest = @{ operation = 'review'; declaration = $declaration; evidence = $evidence; reviewPins = $independentReviewPins }
 $reviewRequest | ConvertTo-Json -Depth 40 | & $bonsai kv-promotion --request -
 ```
 
-The reviewer recomputes prompt and complete-answer digests and binds review to
-those answer bytes. It rejects mismatched identities, missing or partial answers
-and altered checks. Preserve the request containing those exact bytes as the
+The scorer recomputes prompt, complete-answer, packet and decision digests and
+binds the rubric and supporting passages to those answer bytes. It rejects
+mismatched identities, missing or partial captured answers, altered checks,
+duplicate reviewers, repeated order or changed decision pins. Preserve the
+request containing those exact bytes as the
 replay input, plus the concise result; neither a bare hash nor the result alone
 can replace it. Observations and reviewer identity still need independent review:
 this command cannot authenticate attestations or prove trial provenance.
 
-The human review and owner acceptance descriptions above and below describe the
-current evaluator's legacy contract, not the decision method for new promotion.
-Under PLAN's qualification automation, qualify a versioned successor with the
-same usefulness, objective-check, resource and latency thresholds, explicitly
-typed blinded agent review provenance and separately checked responsiveness
-evidence under the
-[gate decision protocol](../../docs/validation.md#mechanical-and-agent-decidable-gates).
-Until that successor passes its admission and replay controls, the current
-`ready-for-owner-review` result cannot close the replacement technical gate.
-Preserve the original evaluator and evidence for legacy replay.
+Qualify admission and independent replay against known passes, failures and
+counterexamples before relying on the reported threshold verdicts. The original
+evaluator and evidence remain bound to their producing revision for historical
+replay; this schema does not reinterpret archived review receipts.
 
 Timing is qualified only with known matching AC/battery-saver observations and
 attested uninterrupted observation across both arms. Equal endpoints alone are
 insufficient. Unknown or mismatched power leaves timing unqualified, while valid
-capacity/quality evidence remains available; the owner must separately record
-acceptance of observed responsiveness before choosing a capacity-only default.
+capacity/quality evidence remains available. Capacity-led usability stays
+pending until eligible direct responsiveness observations meet independently
+declared absolute limits. The offline scorer cannot establish that distinct
+absolute responsiveness verdict in the absence of those observations.
 X1 and X2 results stay separate. Retain FP16 recovery, the fixed 8K limit and
 existing admission reserves. Full release and hosted gates remain independent.
 
