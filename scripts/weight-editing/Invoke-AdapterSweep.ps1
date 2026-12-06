@@ -87,6 +87,8 @@ param(
     [string]$RefitRowsPath,
     [string]$RefitCaptureReceiptPath,
     [string]$RefitCaptureReceiptSha256,
+    [string]$RefitProducerRequestPath,
+    [string]$RefitProducerRequestSha256,
     [ValidateRange(0, 65536)]
     [int]$MaxNonzeroPerRank = 0,
     [string]$DirectionPath,
@@ -542,6 +544,15 @@ switch ($Mode) {
             $siteEntry['captureReceipt'] = [ordered]@{
                 receiptPath = Resolve-ExistingLeafPath -Path $RefitCaptureReceiptPath -Label 'RefitCaptureReceiptPath' -AllowPlaceholder:$PrintRequestOnly
                 expectedSha256 = $RefitCaptureReceiptSha256
+            }
+        }
+        if ($RefitProducerRequestPath -or $RefitProducerRequestSha256) {
+            if (-not $RefitProducerRequestPath -or -not $RefitProducerRequestSha256 -or -not $siteEntry['captureReceipt']) {
+                throw 'Producer request replay requires -RefitProducerRequestPath, -RefitProducerRequestSha256 and the pinned capture receipt.'
+            }
+            $siteEntry['captureReceipt']['producerRequest'] = [ordered]@{
+                path = Resolve-ExistingLeafPath -Path $RefitProducerRequestPath -Label 'RefitProducerRequestPath' -AllowPlaceholder:$PrintRequestOnly
+                expectedSha256 = $RefitProducerRequestSha256
             }
         }
 

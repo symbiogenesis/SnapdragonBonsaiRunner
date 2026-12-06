@@ -136,6 +136,63 @@ pub(super) struct RefitSiteInput {
 pub(super) struct RefitCaptureReceiptPin {
     receipt_path: PathBuf,
     expected_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    producer_request: Option<ProducerRequestPin>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProducerRequestPin {
+    path: PathBuf,
+    expected_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProducerRequest {
+    schema_version: u32,
+    capture_kind: String,
+    model_path: PathBuf,
+    adapter_path: Option<PathBuf>,
+    adapter_scale_bits: String,
+    weight_representation: String,
+    layer: usize,
+    runtime_source_commit: String,
+    absolute_deadline_unix_ms: u64,
+    capture_path: PathBuf,
+    patch_path: Option<PathBuf>,
+    #[serde(default)]
+    omitted_groups: Option<Vec<usize>>,
+    sequences: Vec<ProducerSequence>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProducerSequence {
+    sample_id: String,
+    group_id: String,
+    split: RefitSplit,
+    #[serde(default)]
+    label: Option<RefitLabel>,
+    token_ids: Vec<u32>,
+    capture_token_indices: Vec<u32>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureSampleBinding {
+    token_sha256: String,
+    split: RefitSplit,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProducerRequestBinding {
+    request_sha256: String,
+    runtime_source_commit: String,
+    weight_representation: String,
+    sequence_inventory_sha256: String,
+    samples: BTreeMap<String, CaptureSampleBinding>,
 }
 
 #[derive(Deserialize)]
@@ -170,12 +227,133 @@ struct CaptureBinding {
     rows_sha256: String,
     execution_profile: String,
     adapter_scale_bits: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    producer_request: Option<ProducerRequestBinding>,
 }
 
 fn bytes_sha256(bytes: &[u8]) -> crate::Result<String> {
     let mut hasher = crate::identity::Hasher::new()?;
     hasher.update(bytes)?;
     hasher.finalize_hex()
+}
+
+fn load_producer_request(
+    pin: &ProducerRequestPin,
+    receipt: &CaptureReceipt,
+    rows: &[RefitRow],
+) -> crate::Result<ProducerRequestBinding> {
+    let bytes = crate::bounded_input::read_regular_file(
+        &pin.path,
+        256 * 1024,
+        "Refit producer request exceeds its 256 KiB limit.",
+    )?;
+    let request_sha256 = bytes_sha256(&bytes)?;
+    if request_sha256 != pin.expected_sha256 {
+        return Err("Refit producer request differs from its independent SHA-256 pin.".into());
+    }
+    let request: ProducerRequest = crate::bounded_input::read_json_bytes(&bytes)?;
+    if request.schema_version != 1
+        || request.capture_kind != "refit-a-ffn"
+        || !request.model_path.is_absolute()
+        || !request
+            .adapter_path
+            .as_ref()
+            .is_some_and(|path| path.is_absolute())
+        || request.adapter_scale_bits != receipt.adapter_scale_bits
+        || !matches!(
+            request.weight_representation.as_str(),
+            "Bonsai-2.5-PQ2_0" | "Bonsai-2.5-PTQ1_0"
+        )
+        || request.layer >= 64
+        || receipt.target != format!("blk.{}.ffn_down.weight", request.layer)
+        || !crate::identity::is_lower_hex(&request.runtime_source_commit, 40)
+        || request.absolute_deadline_unix_ms == 0
+        || !request.capture_path.is_absolute()
+        || request
+            .capture_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            != Some(receipt.capture_artifact.name.as_str())
+        || request.patch_path.is_some()
+        || request.omitted_groups.is_some()
+        || !(1..=16).contains(&request.sequences.len())
+        || !(MIN_REFIT_ROWS..=64).contains(&rows.len())
+    {
+        return Err("Refit producer request differs from the captured site, profile, scale or bounded inventory.".into());
+    }
+    let mut expected_rows = rows.iter();
+    let mut samples = BTreeMap::new();
+    let mut token_splits = BTreeMap::new();
+    let mut tokens = 0_usize;
+    let valid_id = |id: &str| {
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    };
+    for sequence in &request.sequences {
+        tokens = tokens
+            .checked_add(sequence.token_ids.len())
+            .ok_or("Refit token count overflow.")?;
+        let selected: BTreeSet<_> = sequence.capture_token_indices.iter().copied().collect();
+        if !valid_id(&sequence.sample_id)
+            || !valid_id(&sequence.group_id)
+            || sequence.token_ids.is_empty()
+            || tokens > 256
+            || selected.is_empty()
+            || selected.len() != sequence.capture_token_indices.len()
+            || selected.iter().any(|&index| {
+                usize::try_from(index).map_or(true, |index| index >= sequence.token_ids.len())
+            })
+            || sequence.token_ids.iter().any(|&token| token >= 248_320)
+        {
+            return Err("Invalid or unbounded refit producer sequence inventory.".into());
+        }
+        let digest = bytes_sha256(
+            &serde_json::to_vec(&sequence.token_ids).map_err(|error| error.to_string())?,
+        )?;
+        if token_splits
+            .insert(digest.clone(), sequence.split)
+            .is_some_and(|prior| prior != sequence.split)
+            || samples
+                .insert(
+                    sequence.sample_id.clone(),
+                    CaptureSampleBinding {
+                        token_sha256: digest,
+                        split: sequence.split,
+                    },
+                )
+                .is_some()
+        {
+            return Err("Refit producer repeats a sample or places the exact token sequence in both splits.".into());
+        }
+        for index in selected {
+            let row = expected_rows
+                .next()
+                .ok_or("Missing selected refit producer row.")?;
+            if row.sample_id != sequence.sample_id
+                || row.group_id != sequence.group_id
+                || row.token_index != index
+                || row.split != sequence.split
+                || row.label != sequence.label
+            {
+                return Err("Refit row sample, group, token position, split or label differs from the pinned producer sequence order.".into());
+            }
+        }
+    }
+    if expected_rows.next().is_some() {
+        return Err("Surplus row outside pinned refit producer sequence inventory.".into());
+    }
+    let sequence_inventory_sha256 =
+        bytes_sha256(&serde_json::to_vec(&request.sequences).map_err(|error| error.to_string())?)?;
+    Ok(ProducerRequestBinding {
+        request_sha256,
+        runtime_source_commit: request.runtime_source_commit,
+        weight_representation: request.weight_representation,
+        sequence_inventory_sha256,
+        samples,
+    })
 }
 
 fn load_capture_rows(
@@ -233,6 +411,11 @@ fn load_capture_rows(
             "Refit rows differ from the producer's activation-only artifact contract.".into(),
         );
     }
+    let producer_request = pin
+        .producer_request
+        .as_ref()
+        .map(|pin| load_producer_request(pin, &receipt, &rows))
+        .transpose()?;
     Ok((
         rows,
         CaptureBinding {
@@ -240,6 +423,7 @@ fn load_capture_rows(
             rows_sha256: receipt.capture_artifact.sha256,
             execution_profile: receipt.execution_profile,
             adapter_scale_bits: receipt.adapter_scale_bits,
+            producer_request,
         },
     ))
 }
@@ -632,6 +816,13 @@ pub(super) fn validate_refit_a_config(config: &RefitAConfig) -> crate::Result<()
             }
             bonsai_artifacts::validate_external_path(&pin.receipt_path)
                 .map_err(|e| e.to_string())?;
+            if let Some(request) = &pin.producer_request {
+                if !crate::identity::is_lower_hex(&request.expected_sha256, 64) {
+                    return Err("captureReceipt.producerRequest.expectedSha256 must be a lowercase SHA-256 digest.".into());
+                }
+                bonsai_artifacts::validate_external_path(&request.path)
+                    .map_err(|e| e.to_string())?;
+            }
         }
         if let Some(path) = &site.rows_path {
             bonsai_artifacts::validate_external_path(path).map_err(|e| e.to_string())?;
@@ -732,6 +923,8 @@ fn validate_cross_site_splits(resolved_rows: &[Vec<RefitRow>]) -> crate::Result<
 fn validate_capture_bindings(bindings: &[Option<CaptureBinding>]) -> crate::Result<()> {
     if let Some(first) = bindings.iter().flatten().next() {
         let mut receipts = BTreeSet::new();
+        let mut samples = BTreeMap::new();
+        let mut token_splits = BTreeMap::new();
         for binding in bindings {
             let binding = binding
                 .as_ref()
@@ -741,6 +934,22 @@ fn validate_capture_bindings(bindings: &[Option<CaptureBinding>]) -> crate::Resu
                 || !receipts.insert(&binding.receipt_sha256)
             {
                 return Err("Refit capture receipts must be distinct and use one adapter scale and execution profile across all sites.".into());
+            }
+            match (&first.producer_request, &binding.producer_request) {
+                (Some(expected), Some(request)) if expected.runtime_source_commit == request.runtime_source_commit
+                    && expected.weight_representation == request.weight_representation => {
+                        for (sample, observation) in &request.samples {
+                            if samples.insert(sample, (&observation.token_sha256, observation.split))
+                                .is_some_and(|prior| prior != (&observation.token_sha256, observation.split))
+                                || token_splits.insert(&observation.token_sha256, observation.split)
+                                    .is_some_and(|prior| prior != observation.split)
+                            {
+                                return Err("Refit capture requests disagree on sample tokens or leak exact token sequences across splits.".into());
+                            }
+                        }
+                    }
+                (None, None) => {}
+                _ => return Err("Refit capture requests must all be pinned with one declared source revision and representation, or all be legacy receipts.".into()),
             }
         }
     }

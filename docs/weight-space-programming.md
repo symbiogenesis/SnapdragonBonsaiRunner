@@ -341,6 +341,18 @@ alpha and untouched sites. Plain inline rows or an unpinned rows file are
 research inputs only. The current producer receipt does not independently
 authenticate the model, executable, source revision, prompt groups or graph;
 retain their original source-bound intake separately for qualification.
+For sequence-bound replay, additionally provide `captureReceipt.producerRequest`
+with the original probe request `path` and independently retained
+`expectedSha256` (`-RefitProducerRequestPath` and
+`-RefitProducerRequestSha256` in the wrapper). This option replays the declared
+site, source revision, representation, scale and exact ordered sample/group,
+selected token positions, splits and labels against the rows. It rejects
+cross-site sample token changes and exact token-sequence leakage between fit
+and development. Record the original request identity without its local paths.
+Do not mix sequence-bound and legacy receipts across sites; legacy captures may
+remain exploratory. Matching a pinned request is not proof that the producer
+actually loaded the declared model or executed the declared tokens; independent
+producer/executable/model and capture qualification still apply.
 
 The evaluator reuses native process supervision and owns typed admission,
 derivation/source validation, original aggregate deadlines, comparison eligibility
