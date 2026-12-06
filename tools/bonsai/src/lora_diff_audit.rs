@@ -12,6 +12,7 @@ mod readiness;
 /// Rejects incomplete requests, unsupported platforms and unbound screen evidence.
 pub fn zwz2_screen(request: serde_json::Value) -> crate::Result<serde_json::Value> {
     match request["operation"].as_str() {
+        Some("plan-discovery") => dr_g2_capture::discovery_budget::plan(request),
         Some("discover") => dr_g2_capture::discover(request),
         Some("replay-discovery") => {
             #[derive(Deserialize)]

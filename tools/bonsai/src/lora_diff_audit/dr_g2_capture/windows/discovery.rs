@@ -15,7 +15,10 @@ use serde_json::{Value, json};
 
 use super::super::{
     CLEANUP_RESERVE_SECONDS, CaptureEndpoint, DiscoveryProfile, DrG2CaptureConfig,
-    MAX_TIME_BUDGET_SECONDS, MIN_TIME_BUDGET_SECONDS, VisionMemoryStage, discovery::collect,
+    MAX_TIME_BUDGET_SECONDS, MIN_TIME_BUDGET_SECONDS, VisionMemoryStage,
+    capture_projector_artifact,
+    discovery::collect,
+    discovery_budget::{REQUESTS, TimingReference, admit_remaining},
     wait_endpoint_ready,
 };
 use super::{
@@ -168,6 +171,29 @@ fn run(
     let _awake = SystemAwakeGuard::acquire().map_err(|e| e.to_string())?;
     let (helper_bytes, helper_sha) = verify_helper(checkpoint)?;
     receipt["helperIdentity"] = json!({"bytes":helper_bytes, "sha256":helper_sha});
+    let reference = TimingReference::x2()?;
+    let projector_path = config
+        .mmproj_path
+        .as_deref()
+        .ok_or("Missing discovery projector path.")?;
+    let pace = reference.matching_pace(
+        &receipt["hostIdentity"],
+        &receipt["ownerPowerBefore"],
+        config
+            .server_sha256
+            .as_deref()
+            .ok_or("Missing discovery server digest.")?,
+        &capture_projector_artifact(projector_path)?.sha256,
+        &DiscoveryProfile::SingleImage.launch_settings()?,
+    );
+    if let Some(pace) = pace {
+        receipt["referenceCompletionMilliseconds"] = json!(pace.as_millis());
+        admit_remaining(
+            pace,
+            REQUESTS,
+            inference.saturating_duration_since(Instant::now()),
+        )?;
+    }
     let preflight = observe_vision_capture_memory(config, None, VisionMemoryStage::Selection)?;
     receipt["memoryBeforeIntake"] = json!(preflight);
     preflight.admit()?;
@@ -209,6 +235,13 @@ fn run(
     receipt["memoryAdmission"] = json!(prelaunch);
     prelaunch.admit()?;
     checkpoint()?;
+    if let Some(pace) = pace {
+        admit_remaining(
+            pace,
+            REQUESTS,
+            inference.saturating_duration_since(Instant::now()),
+        )?;
+    }
     drop(socket);
     let process =
         OwnedProcess::start(&spec).map_err(|e| format!("Launch discovery server: {e}"))?;
@@ -228,7 +261,7 @@ fn run(
         token: credentials.backend_key(),
     };
     let result = wait_endpoint_ready(&endpoint, None, Some(&projector.sha256), inference, check)
-        .and_then(|()| collect(&cases, &endpoint, inference, check, receipt));
+        .and_then(|()| collect(&cases, &endpoint, inference, pace, check, receipt));
     receipt["serverMemory"] = server_memory(&process);
     let stop = stop_server(&process, shutdown);
     let lingering = process.active_processes().ok();

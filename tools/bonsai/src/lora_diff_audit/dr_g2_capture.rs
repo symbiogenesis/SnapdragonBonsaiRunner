@@ -31,6 +31,7 @@ use super::{Operation, Request, validate_output_path};
 
 #[cfg(windows)]
 mod discovery;
+pub(super) mod discovery_budget;
 mod server_arguments;
 #[cfg(windows)]
 mod windows;

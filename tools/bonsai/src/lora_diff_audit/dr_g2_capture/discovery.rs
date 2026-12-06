@@ -1,13 +1,15 @@
 //! Fixed, adapter-free PQ2 discovery cases. Each request resets the same server.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 use super::{
     CaptureEndpoint, ChatRequestControls, DEFAULT_REASONING_EFFORT, HttpExchangeError,
-    ScoredAnswerStatus, run_chat_completion,
+    ScoredAnswerStatus,
+    discovery_budget::{REQUESTS, admit_remaining},
+    run_chat_completion,
 };
 
 use crate::lora_diff_audit::readiness::zwz2_discovery::{COMPLETION_CAP, repeated_misses};
@@ -16,6 +18,7 @@ pub(super) fn collect(
     cases: &[crate::zwz2::Case],
     endpoint: &CaptureEndpoint<'_>,
     deadline: Instant,
+    reference_pace: Option<Duration>,
     check: impl Fn() -> crate::Result<()>,
     receipt: &mut Value,
 ) -> crate::Result<()> {
@@ -24,6 +27,8 @@ pub(super) fn collect(
     let mut resolved = 0;
     let mut repeated = 0;
     let mut failure = None;
+    let mut remaining = REQUESTS;
+    let mut observed_pace: Option<Duration> = None;
     for case in cases {
         let image_url = format!("data:image/png;base64,{}", STANDARD.encode(case.png()));
         let controls = ChatRequestControls {
@@ -41,7 +46,18 @@ pub(super) fn collect(
                 failure = Some(error);
                 break;
             }
+            if let Some(pace) = observed_pace.or(reference_pace)
+                && let Err(error) = admit_remaining(
+                    pace,
+                    remaining,
+                    deadline.saturating_duration_since(Instant::now()),
+                )
+            {
+                failure = Some(error);
+                break;
+            }
             let before = crate::host_cpu::power_snapshot();
+            let started = Instant::now();
             let response = run_chat_completion(
                 endpoint,
                 &case.prompt_text,
@@ -54,11 +70,15 @@ pub(super) fn collect(
                 deadline,
                 &check,
             );
+            let elapsed = started.elapsed();
             let after = crate::host_cpu::power_snapshot();
             power.push(json!({"powerBefore": before, "powerAfter": after}));
             let mut attempt = json!({"arm": arm, "powerBefore": before, "powerAfter": after});
+            attempt["requestWallMilliseconds"] = json!(elapsed.as_millis());
             match response {
                 Ok(outcome) => {
+                    remaining -= 1;
+                    observed_pace = Some(observed_pace.unwrap_or_default().max(elapsed));
                     let facts = if matches!(outcome.answer_status, ScoredAnswerStatus::Complete) {
                         case.missed_facts(&outcome.canonical_text)
                     } else {
