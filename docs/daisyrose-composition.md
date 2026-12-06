@@ -588,8 +588,11 @@ inference, quality and low-rank transfer remain unmeasured.
    selected scale `1.0`. Each capture uses one zero-scale pair, six text pairs
    and three held-out image pairs. The prepared requests bind the embedded
    PNGs by ID, prompt, category and SHA-256. Each profile has a ceiling of
-   2,800 generated tokens. Budget for both profiles and their prefills before
-   starting the comparison. Give each independent
+   2,800 generated tokens. At the observed X2 discovery pace, the twelve
+   image requests across both captures would take about 23 minutes before
+   the 28 text and zero-scale requests, setup and cleanup. This projection
+   exceeds the 15-minute owner allowance. Budget the full comparison again
+   when a faster configuration has measured timings. Give each independent
    image-capable agent the exact hash-matched PNG and the frozen answer rubric with the blinded
    packet. Check known image facts and expected answer fields mechanically
    when an oracle exists; use independent image-capable agents for the
@@ -619,8 +622,8 @@ inference, quality and low-rank transfer remain unmeasured.
 
    Use `bonsai-tools zwz2-screen --request ABSOLUTE_JSON_PATH` with
    `schemaVersion: 1` and `operation: "compare"` to replay both reviewed
-   captures for historical quality-only replay. For the donor screen, set
-   `schemaVersion` to 2 and include a `discovery` object with the absolute
+   captures for historical quality-only replay. For a new donor decision, set
+   `schemaVersion` to 3 and include a `discovery` object with the absolute
    plain-PQ2 `receiptPath`, its `receiptSha256` and the discovery
    `helperSha256`. The screen requires a repeatable named miss on the
    held-out capture's Snapdragon family. The same object can be replayed
@@ -634,7 +637,10 @@ inference, quality and low-rank transfer remain unmeasured.
    per-prompt completion controls must match. DaisyRose uses its compiled
    digest and scale. Keep its scores even when it loses to PQ2. The receipt
    records the donor's visual median margin over DaisyRose, grounding losses
-   and the text, visual and response-identity gates against PQ2.
+   and the text, visual and response-identity gates against PQ2. Schema 3
+   also requires a positive visual median margin and at most as many grounding
+   losses against the second plain-PQ2 observation in the DaisyRose capture.
+   Schema 2 remains available for replay of its original decision.
    [Capture and review inputs](../tools/bonsai/README.md#packaged-use) ·
    [Shared gates](#shared-acceptance-gates-dr-g2-dr-c1-dr-c2)
 5. **Qualify resources and composition.** Predeclare one fixed workload, a
