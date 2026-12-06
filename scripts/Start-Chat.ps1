@@ -46,6 +46,7 @@ param(
     [string]$Bonsai25,
     [string]$DaisyRoseLora,
     [switch]$NoDaisyRoseLora,
+    [switch]$NoTtsWeightEdit,
     [string]$ResidualDirection,
     [switch]$NoResidualDirection,
     [ValidateSet('dx12', 'vulkan', 'gl')]
@@ -176,6 +177,7 @@ try {
     if ($Bonsai25) { $launchArguments.AddRange([string[]]@('--bonsai-2-5', $Bonsai25.ToLowerInvariant())) }
     if ($DaisyRoseLora) { $launchArguments.AddRange([string[]]@('--daisyrose-lora', $DaisyRoseLora)) }
     if ($NoDaisyRoseLora) { $launchArguments.Add('--no-daisyrose-lora') }
+    if ($NoTtsWeightEdit) { $launchArguments.Add('--no-tts-weight-edit') }
     if ($ResidualDirection) { $launchArguments.AddRange([string[]]@('--residual-direction', $ResidualDirection)) }
     if ($NoResidualDirection) { $launchArguments.Add('--no-residual-direction') }
     if ($GraphicsBackend) { $launchArguments.AddRange([string[]]@('--graphics-backend', $GraphicsBackend.ToLowerInvariant())) }
