@@ -1,4 +1,5 @@
 //! W8.4 offline screening of normal and equal-resource complete answers.
+use super::review::{DimensionReview, reviewed_dimensions as validate_dimension_reviews};
 use super::{
     AcStatus, AggregatePower, ArmKind, CATEGORY_MAX_LATENCY_RATIO, ComparisonFamily,
     MAX_CATEGORY_MEAN_PAIRED_LOSS, MAX_PAIRED_LOSS_CAP, OrderingMode, PlanRequest, PowerSnapshot,
@@ -163,32 +164,6 @@ struct ObjectiveEvidence {
     receipt_sha256: String,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-enum ReviewMethod {
-    IndependentAgent,
-    IndependentHuman,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DimensionReview {
-    review_method: ReviewMethod,
-    reviewer_id: String,
-    answer_sha256: String,
-    rubric_sha256: String,
-    decision_sha256: String,
-    ratings: BTreeMap<String, Rating>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Rating {
-    score: u8,
-    reason: String,
-    supporting_passage: String,
-}
-
 // These are receipt-consistency checks, not reviewer authentication or an
 // independent replay of the source answer bytes.
 fn reviewed_dimensions(task: &Task, run: &Run) -> Result<Option<BTreeMap<String, u8>>> {
@@ -207,51 +182,7 @@ fn reviewed_dimensions(task: &Task, run: &Run) -> Result<Option<BTreeMap<String,
             "W8 objective evidence differs from the frozen policy or complete answer.".into(),
         );
     }
-    if reviews.len() != 2 {
-        return Err(
-            "W8 requires exactly two independently frozen dimension reviews per complete answer."
-                .into(),
-        );
-    }
-    let mut reviewer_ids = BTreeSet::new();
-    let mut decisions = BTreeSet::new();
-    let expected: BTreeSet<_> = dimensions.iter().collect();
-    let mut agreed = None;
-    for review in reviews {
-        require_nonempty_token(&review.reviewer_id, "W8 reviewerId")?;
-        require_sha256(&review.decision_sha256, "W8 review decisionSha256")?;
-        if !reviewer_ids.insert(&review.reviewer_id)
-            || !decisions.insert(&review.decision_sha256)
-            || &review.answer_sha256 != answer
-            || review.rubric_sha256 != run.rubric_sha256
-            || review.ratings.keys().collect::<BTreeSet<_>>() != expected
-        {
-            return Err(
-                "W8 reviews must be distinct and bind the exact answer, rubric and dimensions."
-                    .into(),
-            );
-        }
-        let mut ratings = BTreeMap::new();
-        for (dimension, rating) in &review.ratings {
-            if rating.score > 4
-                || rating.reason.trim().is_empty()
-                || rating.supporting_passage.trim().is_empty()
-            {
-                return Err(
-                    "W8 dimension review requires a 0..=4 rating, reason and supporting passage."
-                        .into(),
-                );
-            }
-            ratings.insert(dimension.clone(), rating.score);
-        }
-        if agreed.as_ref().is_some_and(|first| first != &ratings) {
-            // A disagreement leaves the new review gate pending, rather than
-            // resolving it in the candidate's favor using a scalar average.
-            return Ok(None);
-        }
-        agreed = Some(ratings);
-    }
-    Ok(agreed)
+    validate_dimension_reviews(reviews, dimensions, answer, &run.rubric_sha256)
 }
 
 #[derive(Deserialize, Serialize)]

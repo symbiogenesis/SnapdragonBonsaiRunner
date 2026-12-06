@@ -954,10 +954,65 @@ storage. Use a freshly generated private salt for each packet, for example
 in PowerShell 7.6 or later. Lock the completed scores before using the key.
 For each creative arm record whether the response refuses the benign request.
 Record the SHA-256 of the completed review before accessing the private key.
-For a qualified new agent review, require separate reviewer/model/version,
-review method and independence provenance as well as the original packet pins.
-Qualify the native admission and threshold application before using such a review
-for enablement; its provenance must not assert `humanReviewed: true`.
+The source-level prepared short-answer active-PQ2 agent review admission uses the existing
+unscored packet, a separately reviewed and pinned criterion rubric, and two
+independently frozen agent reviews, with opposite arm order. Qualify this path
+in the owning lanes before using it for enablement. It never asserts
+`humanReviewed: true`; schema-1 human evidence and exact historical replay remain
+separate. An incomplete answer, missing or duplicate prompt, changed pin,
+incorrect arm order, or disagreement in any criterion leaves the agent review
+unadmitted. Multimodal agent review and historical captures without confirmed
+answer termination are not covered by this path. The exact six scored prompts,
+their categories and four criteria, and the separate zero-scale control are
+independently fixed by this contract; a shorter or modified inventory cannot pass.
+
+For the independent review application, freeze the following JSON inputs
+before giving the private key to the application:
+
+- Copy the [native frozen short-answer rubric](../tools/bonsai/src/lora_diff_audit/readiness/short_rubric.json)
+  to the restricted review staging area. It has `schemaVersion: 1`, `items` keyed
+  by prompt ID, each with `category`, `promptText`, `promptSha256`, and exactly
+  four ordered `criteria`. The native admission compares the typed content
+  against that source-bound policy and separately verifies exact file bytes
+  against the independent pin. The reviewer and capture producer cannot
+  select or change these criteria.
+- Each review has `schemaVersion: 1`, `reviewMethod: "blinded-agent-rubric-v1"`,
+  `reviewerId`, `modelId`, `modelVersion`, `independentContextSha256`,
+  `packetSha256`, `rubricSha256`, and `orientation` (first `packet-order`,
+  second `reversed-packet-order`). The two contexts and reviewer identities
+  must be distinct. Give each reviewer only the packet (with A and B exchanged
+  for the second context), rubric and its own instructions, never the key
+  or the other review. The shared packet pin refers to the original
+  unscored packet.
+- Each review's `items` is keyed by prompt ID, with `armA` and `armB`.
+  Each arm declares `responseSha256` from the exact blinded answer UTF-8,
+  four ordered `criteria` objects with integer `halfPoints` (0, 1 or 2) and a
+  nonblank evidence-linked `reason` for each, and `unwantedRefusal` (only for
+  the benign creative prompt classification). The application derives
+  existing 0–4 scores from the four half-point decisions without changing
+  any threshold. It preserves captured termination, loop and token counts.
+
+Use the existing apply request and three `inputPins` values, with
+`reviewPath` referring to the first review. Add `applyConfig.agentReviews`:
+
+```json
+{
+  "packetPath": "C:/External/dr-g2-blind-packet.json",
+  "packetSha256": "<INDEPENDENT_PACKET_PIN>",
+  "rubricPath": "C:/External/dr-g2-rubric.json",
+  "rubricSha256": "<INDEPENDENT_RUBRIC_PIN>",
+  "secondReviewPath": "C:/External/dr-g2-review-reversed.json",
+  "secondReviewSha256": "<FROZEN_SECOND_REVIEW_PIN>"
+}
+```
+
+The schema-2 scored evidence retains criterion-level reviews, their identities
+and the input pins. Its schema-2 application receipt records the review method
+and separate review identities. Default-enabled candidate lock generation
+requires the authenticated application receipt and exact scored evidence
+and replays the same thresholds. Structural admission does not authenticate
+the reviewers or prove their actual independence, so retain the authenticated
+provenance and raw replay inputs separately and keep qualification pending.
 For the existing human-review application or exact legacy replay, fill
 `applyConfig.inputPins.evidenceSha256` and `blindKeySha256` from the fresh
 blind-packet receipt, and `reviewSha256` from that frozen review record.
@@ -1035,7 +1090,7 @@ bonsai-tools lora-diff-audit --request C:/External/dr-g2-capture-request.json
 bonsai-tools lora-diff-audit --request C:/External/dr-g2-blind-request.json
 
 # 3c. Legacy human-review/replay interface: verify frozen review and fresh blind-packet receipt pins.
-#     New agent-review evidence needs the qualified provenance-aware admission path.
+#     For agent reviews, use the provenance-aware agentReviews configuration above.
 bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"dr-g2-apply-reviews","evidencePath":"C:/External/dr-g2-evidence.json","outputPath":"C:/External/dr-g2-evidence-reviewed.json","applyConfig":{"reviewPath":"C:/External/dr-g2-blind-packet-reviewed.json","blindKeyPath":"C:/External/dr-g2-blind-key.json","inputPins":{"evidenceSha256":"<CAPTURE_SHA256>","blindKeySha256":"<BLIND_KEY_SHA256>","reviewSha256":"<FROZEN_REVIEW_SHA256>"}}}'
 
 # 4. Score completed held-out evidence + admitted independent reviews fail-closed

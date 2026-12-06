@@ -293,6 +293,58 @@ workload bytes or order evidence leaves performance eligibility pending;
 mismatched order or modified bytes reject. This replay checks input identity,
 not that the recorded native process actually consumed those bytes.
 
+#### Capture a frozen ASR recovery candidate
+
+The native `bonsai-asr-replay --edit-capture` route produces complete,
+source-pinned three-arm recognition corpora rather than independent transcripts
+with matching labels. Build the native ARM64 replay binary with
+`rust-qualification` in its owning source lane **before** starting a device
+allowance. Independently authenticate its source/executable, the existing
+locked Q8_0 ASR model, smaller model and extraction receipt before selecting
+the experiment. No model is provisioned or production lock changed.
+
+Use `speech-evaluation` operation `asr-edit-profile` with `workers` (1–18,
+explicit for every arm) for the canonical native settings digest. Prepare the
+independent schema-1 reference transcripts, PCM workload and resource plan
+described above. For actual native capture each PCM clip must contain
+201–480,000 finite normalized F32 samples in `[-1, 1]`, with its exact
+little-endian bytes pinned. The resource plan freezes a permutation of
+`original`, `smaller` and `edited`, the original `budgetMs` (whole seconds,
+between 60 and 900 seconds), reason, model/adapter/derivation/settings and
+workload identities, and positive latency/private-commit savings thresholds.
+
+Use operation `asr-edit-capture` with these fields:
+
+- `plan`, `reference`, `workload`: independent absolute file paths and
+  SHA-256 pins to the frozen inputs;
+- `executable`, `executableBytes`: absolute path and reviewed length of the
+  prebuilt `bonsai-asr-replay.exe`;
+- `referenceModel`, `smallerModel`, `adapter`: absolute local paths to the
+  admitted locked reference, smaller base and recovery adapter;
+- `evidenceDirectory`: fresh external absolute output directory;
+- `workers`, `ownerStartedTick`, `clockFrequency`, `estimatedSeconds`:
+  common worker count, original monotonic start/frequency and predeclared
+  conservative estimate covering intake, all three arms, cleanup and retention;
+- `parentProcessId`, `parentCreationTimeFileTime`: live owning process identity.
+
+Each arm is one fresh single-process Job, with 9 GiB initial available RAM,
+5 GiB ongoing physical reserve and 16 GiB memory limit, under the same inherited
+deadline (30 seconds reserved for teardown/retention). Keep the guards on all
+reviewed inputs, per-arm request/receipt/corpus pins, per-arm and aggregate clock
+and power observations, and failed/no-go outcomes. Stop if the selected workload
+cannot fit; never reset the clock or rerun a failed arm in that allowance.
+
+On completion, the producer returns a pinned-input `comparisonRequest` for
+`asr-edit-compare`. The schema-2 resource record now references the native run,
+which independently replays each exact child handoff, ordered complete corpus,
+receipt, compiled model/derivation identities, timing and teardown. The
+reported sampled private-commit peak is a 25 ms lower bound, not mapped model
+residency or a measured continuous peak. Equal power endpoints do not establish
+uninterrupted stability. Legacy resource screens remain diagnostics;
+`sourceBoundCaptureVerified` and `sourceBoundScreenPassed` distinguish the
+native replay. External authentication, held-out acceptance, hosted/actual
+device evidence and production qualification remain separate and required.
+
 #### Capture the frozen TTS candidate against its parent
 
 The source-bound diagnostic capture is separate from the ordinary TTS
@@ -346,8 +398,25 @@ original bytes and the frozen assessment, requires review schema 2 and explicit
 `reviewMethod: "independent-blinded-audio-capable-agent"` before deriving
 `sourceBoundCaptureVerified` and the source-bound rubric screen outcome.
 Historical schema-1 captures remain readable as rubric diagnostics, not
-source-bound capture evidence. This producer does not adjudicate the independent
-blind listening review, uninterrupted power, production parity, performance or
+source-bound capture evidence. For the current two-review comparison use
+`tts-edit-listening-consensus` with `captures`, `assessment`, `policy` and
+exactly two `reviews` (all absolute paths and SHA-256 pins). The independent
+schema-1 policy binds `capturesSha256`, `assessmentSha256`, a rubric file pin,
+two assigned reviewers (`listener`, `modelVersion`, `configurationSha256`,
+`contextSha256`) and one `firstReviewerEditedFirst` boolean per frozen pair
+in capture order. Keep the policy and unblinding key separate from the
+reviewers' isolated contexts; only complete exact neutral-identity clips,
+text/design context and the anchored rubric enter those contexts.
+The second reviewer receives the opposite within-pair order.
+Each schema-3 review extends the schema-2 review with
+`provenance: {reviewer, policySha256, rubricSha256}` and optional ordered
+`abstentions` entries (`position`, `requestSha256`, `wavSha256`, `reason`;
+1-based position in the assigned clip order). A byte-identical pair is
+reviewed once by each reviewer; it cannot establish a design gain. The native
+consensus checks both inventories and assignments, applies the unchanged
+rubric thresholds independently, and leaves abstention or material disagreement
+pending. It does not authenticate external reviewer independence or actual
+audio access, or qualify uninterrupted power, production parity, performance or
 promotion. Actual clips and qualified audio-capable reviewers remain required
 under the existing [gate decision protocol](validation.md#mechanical-and-agent-decidable-gates).
 

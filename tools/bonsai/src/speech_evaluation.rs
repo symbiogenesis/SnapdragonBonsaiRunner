@@ -44,8 +44,15 @@ enum Request {
     AsrWordError(word_error::Request),
     #[serde(rename = "asr-edit-compare")]
     AsrEditCompare(Box<word_error::EditComparison>),
+    #[serde(rename = "asr-edit-profile")]
+    AsrEditProfile { workers: usize },
+    #[cfg(windows)]
+    #[serde(rename = "asr-edit-capture")]
+    AsrEditCapture(Box<word_error::CaptureRequest>),
     #[serde(rename = "tts-edit-listening")]
     TtsEditListening(listening::Request),
+    #[serde(rename = "tts-edit-listening-consensus")]
+    TtsEditListeningConsensus(Box<listening::ConsensusRequest>),
     #[serde(rename = "tts-edit-plan")]
     TtsEditPlan(listening::PlanRequest),
     #[serde(rename = "tts-edit-profile")]
@@ -157,7 +164,11 @@ pub fn run(request: Value) -> crate::Result<Value> {
     match serde_json::from_value(request).map_err(|error| error.to_string())? {
         Request::AsrWordError(request) => word_error::score(&request),
         Request::AsrEditCompare(request) => word_error::compare(&request),
+        Request::AsrEditProfile { workers } => word_error::profile(workers),
+        #[cfg(windows)]
+        Request::AsrEditCapture(request) => word_error::capture(&request),
         Request::TtsEditListening(request) => listening::score(&request),
+        Request::TtsEditListeningConsensus(request) => listening::consensus(&request),
         Request::TtsEditPlan(request) => listening::plan(&request),
         Request::TtsEditProfile { workers } => edit_capture::profile(workers),
         #[cfg(windows)]

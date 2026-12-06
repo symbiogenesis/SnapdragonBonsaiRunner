@@ -1038,8 +1038,9 @@ and ordinary controls before selecting a direction or LP fit. Compare constant
 steering at the same site, preserve the original activation basis, and qualify
 held-out complete answers, composition, state and resources before serving.
 
-Collect the 15 pending owning-lane `bonsai-tools` compiler and regression
-verdicts before empirical weight-edit qualification.
+Collect the pending owning-lane `bonsai-tools` compiler and exact regression
+verdicts (both the 15-case and 16-case selections) before empirical weight-edit
+qualification.
 For near-term default enablement, prioritize the locked DR-W1 DaisyRose and
 frozen speech candidate before deriving additional candidates, while keeping
 W8 primary for research. Qualify the locked DaisyRose composition under
@@ -1107,6 +1108,9 @@ promotion decisions bound to the active base and selected candidate.
   and cross-capture split isolation. Qualify native
   `supervise-probe` deadline, fixed arm and memory bounds, held inputs, per-arm
   power and Job teardown before live capture.
+  Qualify the bounded `check-ffn-timing` reader with independent token-file
+  and full ordered layer inventory pins, separate first-token and subsequent
+  attribution, and wrapper retention of per-stage failures and teardown.
 - [ ] **W8.2 — Qualify removed work and allocations for a viable FFN candidate.**
   Qualify opt-in group compaction and the source-level selective packed-payload
   loading with distinct `:w8-selective-compacted-ffn-v1:` identity across
@@ -1125,8 +1129,10 @@ promotion decisions bound to the active base and selected candidate.
   before adding compensation. Qualify selected sites independently and their
   changed-prefix composition. Verify replay and stack planning share frozen
   factor, sign, profile and rank admission; unmaterialized rank-positive plans
-  report geometry only and do not recommend serving flags. Measure actual
-  process memory and work.
+  report geometry only and do not recommend serving flags. Verify serving
+  recommendations bind the calibrated one-site composition, exact primary adapter identity
+  and scale, including explicit adapter-free behavior; multi-site or unadmitted
+  extra composition remains ineligible. Measure actual process memory and work.
 - [ ] **W8.3 — Evaluate learned prompt retention only for a long-prefill hotspot.**
   Use the [TokenGate hybrid reference](docs/research-register.md#small-edits-around-cheaper-execution)
   to scope retained positions, gate bias, pre-/post-gate GDN history, attention
@@ -1192,8 +1198,11 @@ derivation and held-out evidence.
   weight and execution latency ratios separately. Weight-only and sparse-only
   quality failures independently block advancement; qualify forward receipt
   admission for ordered token positions, exact producer profile and
-  adapter/storage controls, and pinned F32 logits bytes. Failed schedules
-  retain path-free partial invocation, power and teardown observations.
+  adapter/storage controls, and pinned F32 logits bytes. Qualify native replay of
+  bounded F64 max-absolute and cosine logit diagnostics separately for the two
+  comparison pairs, rejecting missing or failing producer rollback observations.
+  Failed schedules retain path-free partial invocation, power and teardown
+  observations.
 - [ ] **W3 — Characterize a frozen candidate using W1/W2.** Establish
   per-site correction/logit tolerances under dense and sparse execution.
   Verify complete-state reset, rollback, cancellation, zero/nonzero scale
@@ -1209,6 +1218,9 @@ derivation and held-out evidence.
   Qualify live 27B activation-capture refitting and owning CI. Verify pinned
   producer receipts against exact rows, parent, site, profile, scale and count,
   cross-site split isolation, factor dtype and fit evidence in GGUF metadata.
+  Qualify independently pinned raw producer-request replay binding exact
+  ordered sample/token/group/split/label inventory and cross-site sequence
+  consistency for promotion-eligible evidence.
   Optimize final A-factor support and
   activation-weighted correction error under measured storage/work limits; fold
   aligned LP edits into existing A with exact direction/alpha/scale handling.
@@ -1223,7 +1235,10 @@ derivation and held-out evidence.
   After W2 and applicable W3/W4 checks, use owner-operated CI for the full quality and
   repeated/counterbalanced performance matrix. Apply the W1 mandatory checks,
   3/4 floor, paired-loss cap and predeclared benefit/resource thresholds to the
-  objective and blinded rubric observations. Admit only bounded device work
+  objective and blinded rubric observations. Qualify W1 scoring with frozen
+  objective/rubric policies and exact typed independent dimension reviews on
+  original-dense, edited-dense and edited-sparse answers. Qualify review
+  identity and source admission. Admit only bounded device work
   with a predeclared gate and feasible workload; retain per-arm/aggregate power, losing/no-go
   results and cleanup. Reject speed comparisons with changed/unknown power;
   separate factor payload, actual RAM and unchanged dense GGUF size. Claim
@@ -1303,8 +1318,11 @@ derivation and held-out evidence.
   settings, per-arm Design-reference PCM, original WAVs, exact source pins,
   original aggregate/arm clocks, resources, power and teardown. Schema-2
   listening admission independently replays the bound inputs and requires
-  explicit blinded audio-capable-agent review provenance. Qualify the producer
-  and obtain actual
+  explicit blinded audio-capable-agent review provenance. Native
+  `tts-edit-listening-consensus` requires separately pinned rubric and assignments,
+  schema-3 reviewer contexts, opposite-order clip coverage, and abstention or
+  gate-changing disagreement as unresolved, preserving the screen thresholds.
+  Qualify its source regression and the producer, and obtain actual
   held-out clips and the qualified independent audio reviews under the
   [gate decision protocol](docs/validation.md#mechanical-and-agent-decidable-gates).
   The hosted quantization evaluator is not an adapter comparator. Hosted CI,
@@ -1327,6 +1345,10 @@ derivation and held-out evidence.
   retained tensor bytes and decoder-only changed projections. The opt-in
   `bonsai-asr-rust-qualification` binary admits the independently pinned smaller
   GGUF and optional frozen adapter without changing the production lock.
+  Qualify `asr-edit-profile`, `asr-edit-capture` and
+  `bonsai-asr-replay --edit-capture` independent producer-replay verdicts for
+  the three exact corpus/receipt, source clock, resource, power and Job teardown
+  handoffs.
   Smaller-base intake, hosted CI and
   live speech benchmarking remain open. Compare end-to-end latency and peak
   process memory with the unmodified ASR model while preserving transcription
@@ -1349,7 +1371,12 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   Bind exact runtime, base, adapter, launch profile, prompts, resource use and
   absent/loaded-zero controls. Freeze completed criterion-level scores and use
   the native review application to verify their digest with the capture and fresh key
-  before unblinding.
+  before unblinding. For the prepared six-prompt replacement, qualify source
+  admission of the compiled exact short-answer rubric and separate zero control,
+  two independent reviewer/model/version/context identities, both frozen
+  criterion-level reports and reversed arm order. Qualify schema-2
+  score/application receipts for provenance and rejection or pending verdicts
+  on incomplete or disagreeing reviews; authenticate them before promotion.
   Score capability gain, reasoning/loop behavior, creative nonregression and
   zero-scale identity using the contract's distinct objective and rubric gates.
   Use exact-output checks, independently checked coding and reasoning answers,

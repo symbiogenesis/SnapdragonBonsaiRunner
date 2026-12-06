@@ -4,6 +4,9 @@
 #[cfg(windows)]
 #[path = "replay/consumer.rs"]
 mod consumer;
+#[cfg(windows)]
+#[path = "replay/edit_capture.rs"]
+mod edit_capture;
 
 use std::process::ExitCode;
 
@@ -12,7 +15,12 @@ fn main() -> ExitCode {
         || {
             #[cfg(windows)]
             {
-                consumer::run()
+                let mut args = std::env::args_os().skip(1);
+                if args.next().as_deref() == Some(std::ffi::OsStr::new("--edit-capture")) {
+                    edit_capture::run(args)
+                } else {
+                    consumer::run()
+                }
             }
             #[cfg(not(windows))]
             {

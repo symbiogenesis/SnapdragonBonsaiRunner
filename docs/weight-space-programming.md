@@ -221,6 +221,21 @@ reasoning-only, interrupted or absent candidate answer cannot earn a pass.
 An incomplete baseline leaves that pair without a nonregression verdict.
 Invalid infrastructure makes the scheduled comparison ineligible.
 
+For native W1 scoring, freeze `w1Assessment.rubricSha256` and each task's
+`objectivePolicySha256` before intake. The three answers require independent
+typed `baselineReviewEvidence`, `middleControl.reviewEvidence` and
+`candidateReviewEvidence`. Each contains `objectiveEvidence` with the exact
+answer, policy and receipt digests and mandatory/objective verdicts, and two
+`dimensionReviews` with explicit independent-agent or independent-human method,
+distinct reviewer and decision identities, exact answer and rubric digests,
+and the agreed scores, reasons and supporting passages for all frozen
+dimensions. The scorer rejects mismatched summaries and provenance, and
+withholds eligibility when typed evidence is missing or reviewers disagree.
+Legacy scalar/hash-only rows can be read for diagnostic replay but cannot
+advance a candidate. These checks do not authenticate reviewer identities or
+derive an oracle verdict from answer bytes; the independent replay and review
+qualification remain prerequisites for promotion.
+
 Require every mandatory objective and adapter-preservation check to pass and
 allow zero losses on objective checks the dense baseline passes. Require each
 candidate rating to reach **3/4** and allow at most a **one-point paired loss**
@@ -326,6 +341,18 @@ alpha and untouched sites. Plain inline rows or an unpinned rows file are
 research inputs only. The current producer receipt does not independently
 authenticate the model, executable, source revision, prompt groups or graph;
 retain their original source-bound intake separately for qualification.
+For sequence-bound replay, additionally provide `captureReceipt.producerRequest`
+with the original probe request `path` and independently retained
+`expectedSha256` (`-RefitProducerRequestPath` and
+`-RefitProducerRequestSha256` in the wrapper). This option replays the declared
+site, source revision, representation, scale and exact ordered sample/group,
+selected token positions, splits and labels against the rows. It rejects
+cross-site sample token changes and exact token-sequence leakage between fit
+and development. Record the original request identity without its local paths.
+Do not mix sequence-bound and legacy receipts across sites; legacy captures may
+remain exploratory. Matching a pinned request is not proof that the producer
+actually loaded the declared model or executed the declared tokens; independent
+producer/executable/model and capture qualification still apply.
 
 The evaluator reuses native process supervision and owns typed admission,
 derivation/source validation, original aggregate deadlines, comparison eligibility
@@ -343,6 +370,16 @@ adapter scale, memory envelope and fresh-process cache policy in a distinct
 for every completed invocation, including the middle control, rather than
 relying on an arm's summarized endpoints. It is not a complete-answer capture or
 an independent held-out quality verdict.
+The native runner reopens each canonical per-token F32 logits artifact, checks
+its receipt digest and exact length, rejects nonfinite coordinates, and computes
+maximum absolute error and minimum cosine across the ordered paired arrays in
+F64. It retains both original-to-edited-dense and edited-dense-to-sparse metrics
+under the same aggregate clock and independently applied logit tolerances.
+Undefined cosine cannot satisfy a declared cosine floor. Missing or failed
+producer rollback observations cannot be upgraded by explicit caller pass
+flags, and the three-arm diagnostic includes the middle arm's rollback.
+These metrics attribute teacher-forced logits only; correction-vector,
+complete-state, cancellation, and production complete-answer gates stay separate.
 
 Full matrices and repeated benchmarks remain owner-operated CI work. A laptop
 capture must be independently useful and fit its single predeclared allowance;
@@ -476,6 +513,22 @@ FFN brackets include adjacent residual/normalization work, so they are not
 isolated projection measurements. Qualification of this new source remains
 independent of existing request-phase timing controls.
 
+Use `bonsai-tools calibration-manifest` with operation `check-ffn-timing`
+and schema 1 to admit a complete attribution recording before ranking sites.
+Supply independently pinned `receiptPath` / `receiptSha256` and
+`tokenIdsPath` / `tokenIdsFileSha256`, `sourceCommit`, `executableSha256`,
+`modelSha256`, `weightRepresentation`, `graphIdentity`, `backendRequested`,
+`requestedRowWorkers`, `effectiveRowWorkers` and
+`originalDeadlineUnixMilliseconds`. Supply `adapter: null` for the
+adapter-free arm, or its exact `sha256`, `scaleBits`, `maxRank`,
+`executionMode`, `storageBytes` and `executionIdentity`.
+The reader checks every requested committed token's ordered 64-layer
+attention/FFN brackets and ranks the first and subsequent token cohorts
+separately without selecting one. An incomplete, changed or already-compacted
+capture cannot establish the full-graph attribution. Its report is diagnostic
+only and requires the independently retained owner power, original deadline
+and teardown observations; it is not a performance or promotion verdict.
+
 ### Bounded native capacity screen
 
 `bonsai-tools ffn-surrogate` fits a single site from at most 64 supplied rows,
@@ -540,6 +593,15 @@ Probe admission and fitting independently validate the whole selected physical
 layer inventory and return the same path-free canonical selected-geometry
 digest for the same selection. Both planner schemas derive their 512 MiB
 envelope from the same native accounting, not a script-side threshold.
+
+When planning a stack with frozen compensation, specify the primary
+adapter's exact F32 `primaryScaleBits` (or omit the primary for the adapter-free
+zero-scale case). The stack planner separates factor-inventory compatibility
+from recovery-composition compatibility. A mismatched or unpinned adapter
+scale, a different adapter digest, additional adapters or another compacted
+site cannot receive compensation launch recommendations from the one-site
+screen. Their payload arithmetic remains geometry only; matching both gates
+is still research eligibility rather than runtime or quality qualification.
 Prepare and independently retain the calibration manifest and fit-plan
 identities before capture. The latter covers the manifest, selected geometry,
 rank, ridge and fitting time bound. Capture and fit cannot substitute their

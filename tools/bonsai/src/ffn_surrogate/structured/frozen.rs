@@ -10,6 +10,8 @@ pub(crate) struct RecoveryGeometry {
     pub(crate) layer: u32,
     pub(crate) omitted_groups: Vec<usize>,
     pub(crate) rank: usize,
+    pub(crate) adapter_sha256: Option<String>,
+    pub(crate) adapter_scale_bits: String,
 }
 
 fn fixed_screen(screen: &Value) -> bool {
@@ -161,6 +163,8 @@ pub(super) fn admit(artifact: &mut Value) -> crate::Result<(RecoveryGeometry, so
             layer: request.site.layer,
             omitted_groups: request.omission.omitted_groups,
             rank,
+            adapter_sha256: request.source.adapter_sha256,
+            adapter_scale_bits: request.source.adapter_scale_bits,
         },
         factors,
     ))

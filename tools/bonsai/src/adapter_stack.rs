@@ -71,6 +71,10 @@ struct PlanRequest {
     data_directory: PathBuf,
     #[serde(default)]
     primary_path: Option<PathBuf>,
+    /// Exact F32 scale used by the calibrated primary adapter, not a slider
+    /// default or a human-readable rounded value.
+    #[serde(default)]
+    primary_scale_bits: Option<String>,
     #[serde(default)]
     extra_paths: Vec<PathBuf>,
     #[serde(default)]
@@ -1511,6 +1515,22 @@ fn match_recovery(
     }
 }
 
+fn recovery_composition_matches(
+    plan: &CompactedFfnSummary,
+    recovery: &FfnCompensationSummary,
+    primary_sha256: Option<&str>,
+    primary_scale_bits: Option<&str>,
+    extra_count: usize,
+) -> bool {
+    // The fitter observes one omitted site and at most one standard adapter.
+    // It cannot establish the changed-prefix behavior of a larger stack.
+    let geometry = &recovery.geometry;
+    plan.site_count == 1
+        && extra_count == 0
+        && geometry.adapter_sha256.as_deref() == primary_sha256
+        && primary_scale_bits == Some(geometry.adapter_scale_bits.as_str())
+}
+
 fn run_plan(req: &PlanRequest) -> Result<Value> {
     if req.schema_version != SCHEMA_VERSION {
         return Err("adapter-stack plan requires schemaVersion 1.".into());
@@ -1524,6 +1544,18 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
             "adapter-stack plan supports at most {MAX_EXTRA_ADAPTERS} --extra adapters."
         ));
     }
+    let primary_scale_bits = match (req.primary_path.is_some(), req.primary_scale_bits.as_deref()) {
+        (false, None | Some("00000000")) => Some("00000000"),
+        (true, None) => None,
+        (true, Some(bits))
+            if crate::identity::is_lower_hex(bits, 8)
+                && u32::from_str_radix(bits, 16)
+                    .is_ok_and(|bits| (0.0..=2.0).contains(&f32::from_bits(bits))) =>
+        {
+            Some(bits)
+        }
+        _ => return Err("primaryScaleBits must be a canonical finite F32 scale in 0..=2, or zero without a primary adapter.".into()),
+    };
 
     let mut all_adapters = Vec::new();
     let mut primary_report: Option<Value> = None;
@@ -1585,7 +1617,19 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
         .transpose()?;
     // A positive-rank plan without a factor artifact is geometry only. Do not
     // recommend runtime options for a profile the current consumer cannot form.
-    let ffn_flags_eligible = match_recovery(compacted_ffn.as_ref(), ffn_compensation.as_ref())?;
+    let ffn_inventory_matched = match_recovery(compacted_ffn.as_ref(), ffn_compensation.as_ref())?;
+    let ffn_composition_matched = compacted_ffn.as_ref().zip(ffn_compensation.as_ref()).map(
+        |(plan, recovery)| {
+            recovery_composition_matches(
+                plan,
+                recovery,
+                req.primary_path.as_ref().and_then(|_| all_adapters.first()).map(|a| a.sha256.as_str()),
+                primary_scale_bits,
+                req.extra_paths.len(),
+            )
+        },
+    );
+    let ffn_flags_eligible = ffn_inventory_matched && ffn_composition_matched != Some(false);
     let steering_inspection = req
         .steering_path
         .as_deref()
@@ -1640,6 +1684,10 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
     if let Some(primary) = &req.primary_path {
         recommended_flags.push("--daisyrose-lora".to_owned());
         recommended_flags.push(primary.display().to_string());
+    } else if ffn_compensation.is_some() && ffn_flags_eligible {
+        // An adapter-free recovery must not silently acquire an automatic
+        // DaisyRose attachment on the matched PQ2 base.
+        recommended_flags.push("--no-daisyrose-lora".to_owned());
     }
     for extra in &req.extra_paths {
         recommended_flags.push("--extra-lora".to_owned());
@@ -1689,7 +1737,9 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
             "grossOmittedPackedPayloadBytes": f.gross_omitted_packed_payload_bytes,
             "plannedRecoveryFactorBytes": f.planned_recovery_factor_bytes,
             "plannedNetSavingsBytes": f.planned_net_savings_bytes,
-            "runtimeFactorInventoryMatched": ffn_flags_eligible,
+            "runtimeFactorInventoryMatched": ffn_inventory_matched,
+            "recoveryCompositionMatched": ffn_composition_matched,
+            "researchLauncherFlagsEligible": ffn_flags_eligible,
         })),
         "ffnCompensation": ffn_compensation.as_ref().map(|c| json!({
             "path": req.ffn_compensation_path,
@@ -1697,6 +1747,12 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
             "sha256": c.sha256,
             "siteCount": 1,
             "factorPayloadBytes": c.factor_payload_bytes,
+            "sourceAdapterSha256": c.geometry.adapter_sha256,
+            "sourceAdapterScaleBits": c.geometry.adapter_scale_bits,
+            "plannedPrimaryScaleBits": primary_scale_bits,
+            "requiredRequestScaleBits": c.geometry.adapter_scale_bits,
+            "behaviorQualified": false,
+            "performanceQualified": false,
         })),
         "steering": steering_inspection,
         "interference": {
@@ -2204,6 +2260,52 @@ mod tests {
         selection_receipt["selectedFfnSites"][2]["layer"] = json!(1);
         write(&selection_receipt)?;
         assert!(summarize_compacted_ffn(&path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_composition_requires_exact_primary_scale_and_one_site() -> Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-Stack-Recovery")?;
+        let path = scratch.join("compacted.json");
+        fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "schemaVersion":1,"weightRepresentation":"PQ2_0",
+                "sites":[{"layer":15,"omittedGroups":[0,8,16],"recoveryRank":4}]
+            }))
+            .map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        let mut plan = summarize_compacted_ffn(&path)?;
+        let digest = "a".repeat(64);
+        let mut recovery = FfnCompensationSummary {
+            file_bytes: 1,
+            sha256: "b".repeat(64),
+            factor_payload_bytes: 4 * 2 * 5_120 * 4,
+            geometry: crate::ffn_surrogate::RecoveryGeometry {
+                representation: crate::ffn_plan::Representation::Pq2,
+                layer: 15,
+                omitted_groups: vec![0, 8, 16],
+                rank: 4,
+                adapter_sha256: Some(digest.clone()),
+                adapter_scale_bits: "3f800000".into(),
+            },
+        };
+        let matches = |p: &CompactedFfnSummary, r: &FfnCompensationSummary, sha, bits, count| {
+            recovery_composition_matches(p, r, sha, bits, count)
+        };
+        assert!(match_recovery(Some(&plan), Some(&recovery))?);
+        assert!(matches(&plan, &recovery, Some(digest.as_str()), Some("3f800000"), 0));
+        assert!(!matches(&plan, &recovery, Some(digest.as_str()), None, 0));
+        assert!(!matches(&plan, &recovery, Some(digest.as_str()), Some("00000000"), 0));
+        assert!(!matches(&plan, &recovery, None, Some("3f800000"), 0));
+        assert!(!matches(&plan, &recovery, Some(digest.as_str()), Some("3f800000"), 1));
+        plan.site_count = 2;
+        assert!(!matches(&plan, &recovery, Some(digest.as_str()), Some("3f800000"), 0));
+        plan.site_count = 1;
+        recovery.geometry.adapter_sha256 = None;
+        recovery.geometry.adapter_scale_bits = "00000000".into();
+        assert!(matches(&plan, &recovery, None, Some("00000000"), 0));
         Ok(())
     }
 }

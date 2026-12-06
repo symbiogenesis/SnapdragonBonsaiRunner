@@ -2592,6 +2592,7 @@ fn capture_against_endpoints_inner(
 
     let evidence = DrG2Evidence {
         schema_version: 1,
+        agent_review: None,
         base_model: (profile != BaseModelProfile::SwiftPq2).then_some(profile),
         include_multimodal_checks: !config.multimodal_prompts.is_empty(),
         vision_primary: config.vision_primary,
