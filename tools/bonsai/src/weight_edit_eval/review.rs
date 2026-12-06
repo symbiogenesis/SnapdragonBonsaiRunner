@@ -5,14 +5,14 @@ use super::objective_replay::{self, CheckResult};
 use super::{BTreeMap, BTreeSet, Result, require_nonempty_token, require_sha256};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 enum ReviewMethod {
     IndependentAgent,
     IndependentHuman,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct DimensionReview {
     review_method: ReviewMethod,
@@ -23,7 +23,7 @@ pub(super) struct DimensionReview {
     ratings: BTreeMap<String, Rating>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Rating {
     score: u8,
@@ -51,6 +51,39 @@ struct ObjectiveEvidence {
 }
 
 impl AnswerReview {
+    pub(super) fn verify_source(
+        &self,
+        policy: &objective_replay::Policy,
+        policy_pin: &str,
+        answer: &str,
+        answer_pin: &str,
+        reviews: &[DimensionReview; 2],
+    ) -> Result<()> {
+        // Unlike receipt consistency, this step executes every frozen check
+        // again on the original answer bytes supplied by independent intake.
+        let objective = &self.objective_evidence;
+        let checks = objective
+            .check_results
+            .as_deref()
+            .ok_or("Source replay requires every ordered objective check result.")?;
+        if objective.policy_sha256 != policy_pin || objective.answer_sha256 != answer_pin {
+            return Err("Source replay differs from the reported policy or answer identity.".into());
+        }
+        policy.verify_source(policy_pin, answer, answer_pin, checks)?;
+        objective_replay::verify_receipt(
+            policy_pin,
+            answer_pin,
+            &objective.receipt_sha256,
+            checks,
+            objective.mandatory_checks_passed,
+            objective.objective_checks_passed,
+        )?;
+        if self.dimension_reviews.as_slice() != reviews {
+            return Err("Dimension reviews differ from their independently pinned source records.".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn objective_losses_against(&self, candidate: &Self) -> Result<Option<usize>> {
         let baseline = &self.objective_evidence;
         let candidate = &candidate.objective_evidence;
