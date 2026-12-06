@@ -71,7 +71,10 @@ The original Swift PTQ1 decision required all nineteen gates for one frozen
 candidate. Those included application and adapter-basis acceptance, full
 context/output and recovery, independent quality, eligible performance,
 resource/comfort and original-PQ2 rollback. The historical score still uses this
-contract. Current Bonsai 2.5 PTQ1 acceptance follows P2–P5 in [PLAN.md](../PLAN.md).
+contract. Current Bonsai 2.5 PTQ1 acceptance follows P2–P5 in [PLAN.md](../PLAN.md),
+including the prospective [mechanical and agent-decidable gates](validation.md#mechanical-and-agent-decidable-gates)
+for quality, responsiveness and thermal behavior. Do not reinterpret the original
+Swift contract or its retained review records under the new criteria.
 
 ### Vetting the CPU option
 

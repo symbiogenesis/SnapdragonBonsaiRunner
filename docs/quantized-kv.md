@@ -240,16 +240,19 @@ The initial decision margins are deliberately practical:
 
 | Observation | Passing margin |
 | --- | --- |
-| Useful answer quality | A human reviewer, with candidate labels hidden, scores complete answers from 1 (unusable) to 5 (fully useful), with both arms at least 3 (usable). Mean compressed quality may be at most 0.5 lower, with no individual task more than 1 lower. All predeclared objective checks passed by FP16 remain passing; no new material factual, canon or task-completion failure is accepted. |
+| Useful answer quality | Independent rubric-constrained reviewers (agents permitted), with candidate labels hidden, score complete answers from 1 (unusable) to 5 (fully useful), with both arms at least 3 (usable). Apply the [blinded review controls](validation.md#mechanical-and-agent-decidable-gates); unresolved review disagreement leaves quality pending. Mean compressed quality may be at most 0.5 lower, with no individual task more than 1 lower. All predeclared objective checks passed by FP16 remain passing; no new material factual, canon or task-completion failure is accepted. |
 | Cache memory | Actual packed K/V storage, including scales, is at most 35% of matched FP16 K/V storage at the same occupied positions. Verify that no full-history FP16/F32 mirror remains. |
 | Process memory | Near-full-context complete-task peak private bytes fall by at least 128 MiB, with matched measurement coverage and checkpoint/recovery costs included. Report absolute peaks and the actual saved fraction of total process memory. |
-| Responsiveness and reliability | Where matched-power timing is available, no complete task is more than 10% slower. Otherwise retain an unqualified latency result and require the owner to accept observed responsiveness before recording capacity-only qualification. No extra failed/retried request or selected-profile state, cancellation or recovery regression is accepted. A speedup or energy improvement is not required for a memory-led decision. |
+| Responsiveness and reliability | Where matched-power timing is available, no complete task is more than 10% slower. Otherwise retain valid capacity and quality results but leave comparative latency unqualified. For capacity-led usability, require eligible direct observations passing frozen absolute responsiveness limits under the [shared controls](validation.md#mechanical-and-agent-decidable-gates); missing evidence leaves usability pending. No extra failed/retried request or selected-profile state, cancellation or recovery regression is accepted. A speedup or energy improvement is not required for a memory-led decision. |
 
 Use [`bonsai-tools kv-promotion`](../tools/bonsai/README.md#practical-compressed-kv-review)
 to freeze the packet and review its retained complete answers, matched cache
-positions, quality scores and process-memory observations offline. It reports a
-scoped owner-review result; it neither captures a model run nor changes defaults.
-The suggested prompts and exact request fields are documented with the command.
+positions, quality scores and process-memory observations offline. The current
+scorer reports a scoped owner-review result; K1 in [PLAN.md](../PLAN.md) owns its
+migration to an evidence-derived usability verdict with independent regressions.
+Do not treat its current owner-acceptance field as an automated usability pass.
+Neither scorer captures a model run nor changes defaults. The suggested prompts
+and exact request fields are documented with the command.
 
 `Qwen35::state_memory` and `SwiftSession::state_memory` supply committed cache
 payload, the calculated full-context payload bound and live state capacities;
@@ -261,14 +264,14 @@ full-context calculation as a measured saving.
 
 Bind the declaration and complete paired answers to immutable source, executable,
 model/adapter and profile identities. Retain every pair, objective result and
-human score, including losing cases. Report cache storage separately from process
-peaks: the projected 8K K4/V4 saving is 380 MiB of attention payload, not a 74%
+bound independent rubric score, including losing cases. Report cache storage
+separately from process peaks: the projected 8K K4/V4 saving is 380 MiB of attention payload, not a 74%
 reduction of the whole model process. Missing memory observations, quality review
 or a comparison arm leave the decision pending; source tests alone cannot pass it.
 A baseline that fails its own required task is not positive equivalence evidence.
 Unknown or mismatched power prevents a latency/energy verdict; it does not erase
 valid directly measured cache/process memory and answer-quality observations.
-Keep that capacity-only result and its usability-acceptance limit explicit.
+Keep that capacity-only result and its usability-evidence limit explicit.
 
 This small packet supports a scoped measured qualification, with limited confidence
 about unseen tasks; it does not establish universal quality equivalence. It is

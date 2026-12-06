@@ -1422,8 +1422,10 @@ runner concurrency group; unrelated applications may still contend. Emit candida
 ratios only when both reach 16 tokens with matching prompt/decode counts. Natural early
 completion stays visible without a fixed-length ratio; response equality is separate from quality.
 Two short pairs give an initial smoke, not significance or sustained qualification.
-Retain losses/failures; promising phases need complete-task, quality, responsiveness and comfort
-follow-up. The screen supplies no energy verdict, accelerator enablement or new default.
+Retain losses/failures; advance only phases with a measured benefit exceeding
+the predeclared screening threshold. Their follow-up needs complete-task quality
+and the [measured responsiveness and thermal verdicts](validation.md#mechanical-and-agent-decidable-gates).
+The screen supplies no energy verdict, accelerator enablement or new default.
 
 #### Headless startup prerequisite
 
@@ -1492,8 +1494,9 @@ pending; source parallelism supplies no measured acceleration verdict.
   8-lane `i32` block dots directly from packed `Q2_K`–`Q6_K` bytes without temporary block
   unpacking, preserving bit-exact binary32 parity with `unpack()` across all five K-quant kinds.
 - **Pending qualification gates**: These land source implementations and unit parity controls
-  only; owning hosted CI and actual-model `fp64`/teacher-forced/WER/human-listening and X1/X2
-  device qualification remain open in [PLAN.md](../PLAN.md#complete-c-retirement).
+  only; owning hosted CI and actual-model `fp64`/teacher-forced/WER/independent
+  listening-rubric and X1/X2 device qualification remain open in
+  [PLAN.md](../PLAN.md#complete-c-retirement).
 
 [fearless]: https://docs.rs/fearless_simd/1.1.0/fearless_simd/
 [target-feature]: https://doc.rust-lang.org/reference/attributes/codegen.html#the-target_feature-attribute
