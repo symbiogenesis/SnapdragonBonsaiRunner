@@ -594,13 +594,23 @@ The native `w8Assessment` declaration includes `sealedPacketSha256` and the
 task-to-group inventory for all three splits, not merely the held-out tasks.
 Admission requires four distinct content groups per category in each split and
 rejects groups shared across a split or primary category. The `w8-screen`
-observation denominator is the held-out subset only. Supply an affirmative
-`infrastructureValid` observation and the independent review's
-`mandatoryChecksPassed` and `objectiveChecksPassed` observations for the
-complete original and compensated answers. Normal and equal-resource candidate
-ratings must meet the 3/4 floor, paired-loss cap and objective nonregression.
-Category comparisons weight content groups equally; extra variants cannot
-outvote other groups. Each normal-effort category must also meet the 1.05
+observation denominator is the held-out subset only. Freeze each task's
+`dimensions` and `objectivePolicySha256` in the declaration. Creative-output
+tasks must separately rate prose, continuity and task completion. Supply an
+affirmative `infrastructureValid` observation and mandatory/objective verdicts
+for each complete answer, with `objectiveEvidence` identifying the frozen
+policy, exact answer and oracle receipt. Each arm's `dimensionReviews` must
+include two distinct independent reviewers, each with explicit agent or human
+method, reviewer identity, exact answer and rubric digests, decision digest,
+and ratings with reasons and supporting passages. A missing typed review or
+unresolved dimension disagreement produces a pending review-evidence screen;
+historical scalar scores remain diagnostic only and are not rewritten.
+Normal and equal-resource candidate ratings must meet the 3/4 floor, paired-loss
+cap and objective nonregression in each rated dimension. Category/dimension
+comparisons weight content groups equally; extra variants cannot outvote other
+groups. Report omission and compensation latency/memory effects separately,
+with planned, complete and reviewed counts by category and arm.
+Each normal-effort category must also meet the 1.05
 latency ratio cap in every ordering in addition to the overall W8 resource
 targets. These are offline receipt checks: digest syntax and internally
 consistent declarations do not authenticate reviewers, captures or measurements.
