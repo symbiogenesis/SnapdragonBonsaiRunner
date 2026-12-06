@@ -981,6 +981,15 @@ aggregate endpoint; charge was 72–73%. The older `db038173` trial remains
 closed. These are source checks, not model, performance, uninterrupted-power,
 hosted or quality qualification.
 
+For near-term default enablement, advance the existing locked DR-W1 DaisyRose
+and frozen speech candidate before deriving additional candidates. This priority
+is for promotion readiness, not a change to W8's primary research objective.
+DaisyRose already attaches locally on the matching PQ2 base at scale 1.0 when
+verified; universal automatic provisioning remains gated by DR-G2/DR-C1/DR-C2.
+The other weight-edit routes have no active-base frozen candidate with a complete
+promotion verdict. Do not substitute historical Orca or steering results for
+active-base evidence or reopen closed trials.
+
 #### Primary: cheaper model execution with small weight edits
 
 - [ ] **W8 — Use small editable adapters to preserve quality under substantially
