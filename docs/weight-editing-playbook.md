@@ -313,6 +313,21 @@ little-endian bytes pinned. The resource plan freezes a permutation of
 between 60 and 900 seconds), reason, model/adapter/derivation/settings and
 workload identities, and positive latency/private-commit savings thresholds.
 
+Prepare this plan without loading a model using `asr-edit-plan`. Supply
+`reference`, `workload` and `derivation` as independently reviewed file pins,
+`executableSha256`, `workers`, `adapterScale`, `order`, `budgetMs`,
+`budgetReason`, `estimatedSeconds`, `minLatencySavingsBasisPoints` and
+`minPrivateSavingsBytes`. The tool derives the model identities from the
+compiled reference lock and pinned extraction receipt, replays the native PCM
+extent/normalization and reference identities, rejects a zero reference-word
+denominator, and emits a schema-2 `planJson` with its exact `planSha256`. Save
+the embedded bytes without reserializing and use that pin for capture. Review
+the ordered clips, sample counts and conservative estimate before starting
+the declared allowance. Schema 2 binds the estimate for capture and retained
+native-run replay; changing it requires a new reviewed plan before the trial.
+The plan does not verify actual model/executable bytes, authenticate provenance,
+or establish that the workload will fit on hardware.
+
 Use operation `asr-edit-capture` with these fields:
 
 - `plan`, `reference`, `workload`: independent absolute file paths and

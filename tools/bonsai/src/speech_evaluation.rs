@@ -46,6 +46,8 @@ enum Request {
     AsrEditCompare(Box<word_error::EditComparison>),
     #[serde(rename = "asr-edit-profile")]
     AsrEditProfile { workers: usize },
+    #[serde(rename = "asr-edit-plan")]
+    AsrEditPlan(Box<word_error::PlanRequest>),
     #[cfg(windows)]
     #[serde(rename = "asr-edit-capture")]
     AsrEditCapture(Box<word_error::CaptureRequest>),
@@ -54,7 +56,7 @@ enum Request {
     #[serde(rename = "tts-edit-listening-consensus")]
     TtsEditListeningConsensus(Box<listening::ConsensusRequest>),
     #[serde(rename = "tts-edit-review-contexts")]
-    TtsEditReviewContexts(listening::ContextsRequest),
+    TtsEditReviewContexts(Box<listening::ContextsRequest>),
     #[serde(rename = "tts-edit-plan")]
     TtsEditPlan(listening::PlanRequest),
     #[serde(rename = "tts-edit-profile")]
@@ -167,6 +169,7 @@ pub fn run(request: Value) -> crate::Result<Value> {
         Request::AsrWordError(request) => word_error::score(&request),
         Request::AsrEditCompare(request) => word_error::compare(&request),
         Request::AsrEditProfile { workers } => word_error::profile(workers),
+        Request::AsrEditPlan(request) => word_error::plan(&request),
         #[cfg(windows)]
         Request::AsrEditCapture(request) => word_error::capture(&request),
         Request::TtsEditListening(request) => listening::score(&request),

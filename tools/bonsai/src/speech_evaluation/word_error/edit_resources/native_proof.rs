@@ -1,6 +1,9 @@
 //! Replay exact source-bound ASR process handoffs, receipts, and resource clocks.
 
-use super::{Arm, Artifact, Capture, EditComparison, FilePin, Plan, Power, recognition_pin};
+use super::{
+    Arm, Artifact, Capture, EditComparison, FilePin, Plan, Power, native_budget_seconds,
+    recognition_pin,
+};
 use crate::{Result, identity};
 use bonsai_artifacts::asr_edit_capture::{self, CORPUS_LIMIT};
 use serde::{Deserialize, Serialize};
@@ -164,7 +167,7 @@ pub(super) fn verify(
     clips: &[Artifact],
 ) -> Result<()> {
     let proof: Proof = decode(&run.read(256 * 1024)?)?;
-    let budget_seconds = u64::from(plan.budget_ms) / 1000;
+    let budget_seconds = native_budget_seconds(plan, proof.estimated_seconds)?;
     let deadline = |seconds: u64| {
         proof
             .clock_frequency
@@ -180,9 +183,6 @@ pub(super) fn verify(
             != plan.settings_sha256
         || proof.owner_started_tick == 0
         || proof.clock_frequency == 0
-        || plan.budget_ms % 1000 != 0
-        || !(60..=900).contains(&budget_seconds)
-        || !(WORK_RESERVE_SECONDS..=budget_seconds).contains(&proof.estimated_seconds)
         || deadline(budget_seconds) != Some(proof.hard_deadline_tick)
         || deadline(budget_seconds.saturating_sub(WORK_RESERVE_SECONDS))
             != Some(proof.work_deadline_tick)

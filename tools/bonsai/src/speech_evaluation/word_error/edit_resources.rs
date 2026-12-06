@@ -36,7 +36,7 @@ pub(super) struct Request {
     workload: Option<FilePin>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Plan {
     schema_version: u32,
@@ -52,8 +52,103 @@ struct Plan {
     order: [Arm; 3],
     budget_ms: u32,
     budget_reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    estimated_seconds: Option<u64>,
     min_latency_savings_basis_points: u32,
     min_private_savings_bytes: u64,
+}
+
+/// Model-free native schedule preparation. Callers supply the independently
+/// frozen reference, derivation and exact PCM inventory, not arbitrary model
+/// labels; model file and executable authentication remain capture obligations.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::speech_evaluation) struct PlanRequest {
+    reference: FilePin,
+    workload: FilePin,
+    derivation: FilePin,
+    executable_sha256: String,
+    workers: usize,
+    adapter_scale: f32,
+    order: [Arm; 3],
+    budget_ms: u32,
+    budget_reason: String,
+    estimated_seconds: u64,
+    min_latency_savings_basis_points: u32,
+    min_private_savings_bytes: u64,
+}
+
+fn native_budget_seconds(plan: &Plan, estimated_seconds: u64) -> Result<u64> {
+    let budget = u64::from(plan.budget_ms) / 1000;
+    if plan.budget_ms % 1000 != 0
+        || !(60..=900).contains(&budget)
+        || !(native_proof::WORK_RESERVE_SECONDS..=budget).contains(&estimated_seconds)
+        || plan.estimated_seconds.is_some_and(|frozen| frozen != estimated_seconds)
+    {
+        return Err("Invalid predeclared ASR aggregate budget or estimate.".into());
+    }
+    Ok(budget)
+}
+
+fn native_reference_words(references: &BTreeMap<String, String>) -> Result<usize> {
+    let words = references
+        .values()
+        .map(|text| text.split_whitespace().count())
+        .sum();
+    if words == 0 {
+        return Err("Native ASR recovery requires a nonempty reference-word denominator.".into());
+    }
+    Ok(words)
+}
+
+pub(in crate::speech_evaluation) fn plan(request: &PlanRequest) -> Result<Value> {
+    let (reference_model_sha256, derivation) = locked_derivation(&request.derivation)?;
+    let plan = Plan {
+        schema_version: 2,
+        reference_sha256: request.reference.sha256.clone(),
+        executable_sha256: request.executable_sha256.clone(),
+        settings_sha256: asr_edit_capture::settings_sha256(request.workers)
+            .map_err(|error| error.to_string())?,
+        reference_model_sha256,
+        smaller_model_sha256: derivation.base_pin().1.to_owned(),
+        adapter_sha256: derivation.adapter_pin().1.to_owned(),
+        adapter_scale: request.adapter_scale,
+        derivation: FilePin {
+            path: request.derivation.path.clone(),
+            sha256: request.derivation.sha256.clone(),
+        },
+        workload_sha256: request.workload.sha256.clone(),
+        order: request.order,
+        budget_ms: request.budget_ms,
+        budget_reason: request.budget_reason.clone(),
+        estimated_seconds: Some(request.estimated_seconds),
+        min_latency_savings_basis_points: request.min_latency_savings_basis_points,
+        min_private_savings_bytes: request.min_private_savings_bytes,
+    };
+    validated_derivation(&plan)?;
+    let references = super::read_corpus(&request.reference, super::Role::Reference, None)?;
+    let reference_words = native_reference_words(&references)?;
+    let clips = native_clips(&request.workload, &plan, &references)?;
+    let samples = clips.iter().map(|clip| clip.bytes / 4).sum::<u64>();
+    let plan_json = serde_json::to_string(&plan).map_err(|error| error.to_string())?;
+    Ok(json!({
+        "schemaVersion":1,
+        "kind":"bonsai-asr-edit-plan",
+        "planJson":plan_json,
+        "planSha256":identity::sha256(plan_json.as_bytes()),
+        "referenceSha256":plan.reference_sha256,
+        "workloadSha256":plan.workload_sha256,
+        "derivationSha256":request.derivation.sha256,
+        "workers":request.workers,
+        "estimatedSeconds":request.estimated_seconds,
+        "referenceWords":reference_words,
+        "pcmSha256s":clips.iter().map(|clip| &clip.sha256).collect::<Vec<_>>(),
+        "samplesPerArm":samples,
+        "samplesAllArms":3*samples,
+        "modelProcessStarted":false,
+        "independentProvenanceVerified":false,
+        "productionQualified":false,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -210,7 +305,7 @@ fn admit_plan(plan: &Plan, comparison: &EditComparison) -> Result<()> {
 }
 
 fn validated_derivation(plan: &Plan) -> Result<bonsai_artifacts::speech_lora::AsrRecoveryReceipt> {
-    if plan.schema_version != 1
+    if !matches!((plan.schema_version, plan.estimated_seconds), (1, None) | (2, Some(_)))
         || [
             &plan.reference_sha256,
             &plan.executable_sha256,
@@ -235,22 +330,10 @@ fn validated_derivation(plan: &Plan) -> Result<bonsai_artifacts::speech_lora::As
     {
         return Err("ASR resource plan must bind the comparison, a fixed three-arm workload, budget and positive savings thresholds.".into());
     }
-    let reference: Value = serde_json::from_str(include_str!(
-        "../../../../../src/speech-asr/model.lock.json"
-    ))
-    .map_err(|error| error.to_string())?;
-    let reference_sha256 = reference["sha256"]
-        .as_str()
-        .ok_or("Missing ASR reference digest.")?;
-    let reference_bytes = reference["bytes"]
-        .as_u64()
-        .ok_or("Missing ASR reference size.")?;
-    let derivation = bonsai_artifacts::speech_lora::AsrRecoveryReceipt::decode(
-        &plan.derivation.read(16 * 1024 * 1024)?,
-        reference_sha256,
-        reference_bytes,
-    )
-    .map_err(|error| error.to_string())?;
+    if let Some(estimate) = plan.estimated_seconds {
+        native_budget_seconds(plan, estimate)?;
+    }
+    let (reference_sha256, derivation) = locked_derivation(&plan.derivation)?;
     if derivation.base_pin().1 != plan.smaller_model_sha256
         || reference_sha256 != plan.reference_model_sha256
         || derivation.adapter_pin().1 != plan.adapter_sha256
@@ -260,6 +343,26 @@ fn validated_derivation(plan: &Plan) -> Result<bonsai_artifacts::speech_lora::As
         );
     }
     Ok(derivation)
+}
+
+fn locked_derivation(
+    pin: &FilePin,
+) -> Result<(String, bonsai_artifacts::speech_lora::AsrRecoveryReceipt)> {
+    let reference: Value = serde_json::from_slice(asr_edit_capture::MODEL_LOCK)
+        .map_err(|error| error.to_string())?;
+    let reference_sha256 = reference["sha256"]
+        .as_str()
+        .ok_or("Missing ASR reference digest.")?;
+    let reference_bytes = reference["bytes"]
+        .as_u64()
+        .ok_or("Missing ASR reference size.")?;
+    let derivation = bonsai_artifacts::speech_lora::AsrRecoveryReceipt::decode(
+        &pin.read(16 * 1024 * 1024)?,
+        reference_sha256,
+        reference_bytes,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok((reference_sha256.to_owned(), derivation))
 }
 
 fn recognition_pin(arm: Arm, comparison: &EditComparison) -> &str {
@@ -431,4 +534,91 @@ pub(super) fn assess(
         "independentProvenanceVerified":false,
         "productionQualified":false
     }))
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+
+    #[test]
+    fn asr_edit_plan_freezes_native_workload_derivation_budget_and_estimate() -> Result<()> {
+        let dir = crate::bounded_input::ScratchDir::new("asr-edit-plan")?;
+        let pin = |name: &str, bytes: &[u8]| -> Result<Value> {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+            Ok(json!({"path":path,"sha256":identity::sha256(bytes)}))
+        };
+        let pin_json = |name: &str, value: &Value| -> Result<Value> {
+            let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+            pin(name, &bytes)
+        };
+        let pcm = pin("one.f32le", &0.25_f32.to_le_bytes().repeat(201))?;
+        let reference = pin_json("reference.json", &json!({
+            "schemaVersion":1,"role":"reference",
+            "clips":[{"pcmSha256":pcm["sha256"],"text":"fixed words"}]
+        }))?;
+        let settings = asr_edit_capture::settings_sha256(4).map_err(|error| error.to_string())?;
+        let workload = pin_json("workload.json", &json!({
+            "schemaVersion":1,"settingsSha256":settings,"referenceSha256":reference["sha256"],
+            "clips":[{"pcm":pcm,"sampleCount":201}]
+        }))?;
+        let lock: Value = serde_json::from_slice(asr_edit_capture::MODEL_LOCK)
+            .map_err(|error| error.to_string())?;
+        let digest = |c: char| c.to_string().repeat(64);
+        let derivation = pin_json("derivation.json", &json!({
+            "schemaVersion":2,"kind":"bonsai-speech-lora-diff-extract","target":"asr",
+            "sourcePinsVerified":true,"asrRecoveryGeometryCompared":true,
+            "asrRecoveryRetainedTensorBytes":1,"published":true,
+            "baseGgufSha256":digest('a'),"baseGgufBytes":10,
+            "tunedGgufSha256":lock["sha256"],"tunedGgufBytes":lock["bytes"],
+            "artifactSha256":digest('b'),"artifactBytes":100
+        }))?;
+        let mut request = json!({
+            "operation":"asr-edit-plan","reference":reference,"workload":workload,
+            "derivation":derivation,"executableSha256":digest('c'),"workers":4,
+            "adapterScale":1.0,"order":["smaller","original","edited"],
+            "budgetMs":300_000,"budgetReason":"Fixed synthetic fixture.","estimatedSeconds":120,
+            "minLatencySavingsBasisPoints":1000,"minPrivateSavingsBytes":1024
+        });
+        let report = crate::speech_evaluation::run(request.clone())?;
+        let bytes = report["planJson"].as_str().ok_or("Missing ASR plan JSON.")?.as_bytes();
+        let plan: Plan = bounded_input::read_json_bytes(bytes)?;
+        assert_eq!(report["planSha256"], identity::sha256(bytes));
+        assert_eq!(plan.schema_version, 2);
+        assert_eq!(
+            plan.reference_model_sha256,
+            lock["sha256"].as_str().ok_or("Missing locked digest.")?
+        );
+        assert_eq!(plan.smaller_model_sha256, digest('a'));
+        assert_eq!(plan.estimated_seconds, Some(120));
+        assert_eq!(native_budget_seconds(&plan, 120)?, 300);
+        assert!(native_budget_seconds(&plan, 121).is_err());
+        assert_eq!(report["samplesPerArm"], 201);
+        assert_eq!(report["samplesAllArms"], 603);
+        assert_eq!(report["referenceWords"], 2);
+        assert_eq!(report["productionQualified"], false);
+        for (field, bad) in [
+            ("workers", json!(5)),
+            ("order", json!(["original","original","edited"])),
+            ("estimatedSeconds", json!(301)),
+            ("budgetMs", json!(300_001)),
+        ] {
+            let mut mutated = request.clone();
+            mutated[field] = bad;
+            assert!(crate::speech_evaluation::run(mutated).is_err(), "{field}");
+        }
+        let short = pin("short.f32le", &0.25_f32.to_le_bytes())?;
+        let short_reference = pin_json("short-reference.json", &json!({
+            "schemaVersion":1,"role":"reference",
+            "clips":[{"pcmSha256":short["sha256"],"text":"short"}]
+        }))?;
+        request["reference"] = short_reference.clone();
+        request["workload"] = pin_json("short-workload.json", &json!({
+            "schemaVersion":1,"settingsSha256":settings,
+            "referenceSha256":short_reference["sha256"],
+            "clips":[{"pcm":short,"sampleCount":1}]
+        }))?;
+        assert!(crate::speech_evaluation::run(request).is_err());
+        Ok(())
+    }
 }
