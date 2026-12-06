@@ -45,6 +45,8 @@ enum Request {
     AsrEditCompare(Box<word_error::EditComparison>),
     #[serde(rename = "tts-edit-listening")]
     TtsEditListening(listening::Request),
+    #[serde(rename = "tts-edit-plan")]
+    TtsEditPlan(listening::PlanRequest),
     #[serde(rename = "host-plan")]
     HostPlan { repetitions: u8 },
     #[serde(rename = "evaluate")]
@@ -150,6 +152,7 @@ pub fn run(request: Value) -> crate::Result<Value> {
         Request::AsrWordError(request) => word_error::score(&request),
         Request::AsrEditCompare(request) => word_error::compare(&request),
         Request::TtsEditListening(request) => listening::score(&request),
+        Request::TtsEditPlan(request) => listening::plan(&request),
         Request::HostPlan { repetitions } => {
             let available = std::thread::available_parallelism()
                 .map_err(|error| error.to_string())?
