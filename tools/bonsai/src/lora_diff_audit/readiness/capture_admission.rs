@@ -194,7 +194,7 @@ impl PromotionCapture {
         let mut expected = BTreeSet::new();
         for pair in &evidence.zero_scale_controls {
             for arm in ["zero-no-adapter", "zero-scale"] {
-                expected.insert((pair.prompt_id.as_str(), arm));
+                expected.insert((pair.prompt_id.clone(), arm.to_owned()));
             }
         }
         for id in evidence
@@ -209,12 +209,12 @@ impl PromotionCapture {
             )
         {
             for arm in ["baseline", "candidate"] {
-                expected.insert((id, arm));
+                expected.insert((id.to_owned(), arm.to_owned()));
             }
         }
         let mut power_samples = Vec::new();
         for arm in capture.arm_power_observations {
-            if !arm.completed || !expected.remove(&(arm.prompt_id.as_str(), arm.arm.as_str())) {
+            if !arm.completed || !expected.remove(&(arm.prompt_id, arm.arm)) {
                 return Err("DR-G2 promotion capture has duplicate, unexpected or incomplete arm observations.".into());
             }
             power_samples
