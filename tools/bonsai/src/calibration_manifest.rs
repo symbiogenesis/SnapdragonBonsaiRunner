@@ -2,6 +2,7 @@
 
 #[cfg(feature = "linalg")]
 mod handoff;
+mod timing;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -406,6 +407,9 @@ impl Plan {
 /// # Errors
 /// Rejects invalid schema, source identity, split overlap, coverage or capture bounds.
 pub fn run(request: Value) -> crate::Result<Value> {
+    if request["operation"] == "check-ffn-timing" {
+        return timing::run(request);
+    }
     #[cfg(feature = "linalg")]
     if request["operation"] == "plan-fit" {
         return handoff::plan_fit(request);

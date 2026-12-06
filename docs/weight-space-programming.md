@@ -476,6 +476,22 @@ FFN brackets include adjacent residual/normalization work, so they are not
 isolated projection measurements. Qualification of this new source remains
 independent of existing request-phase timing controls.
 
+Use `bonsai-tools calibration-manifest` with operation `check-ffn-timing`
+and schema 1 to admit a complete attribution recording before ranking sites.
+Supply independently pinned `receiptPath` / `receiptSha256` and
+`tokenIdsPath` / `tokenIdsFileSha256`, `sourceCommit`, `executableSha256`,
+`modelSha256`, `weightRepresentation`, `graphIdentity`, `backendRequested`,
+`requestedRowWorkers`, `effectiveRowWorkers` and
+`originalDeadlineUnixMilliseconds`. Supply `adapter: null` for the
+adapter-free arm, or its exact `sha256`, `scaleBits`, `maxRank`,
+`executionMode`, `storageBytes` and `executionIdentity`.
+The reader checks every requested committed token's ordered 64-layer
+attention/FFN brackets and ranks the first and subsequent token cohorts
+separately without selecting one. An incomplete, changed or already-compacted
+capture cannot establish the full-graph attribution. Its report is diagnostic
+only and requires the independently retained owner power, original deadline
+and teardown observations; it is not a performance or promotion verdict.
+
 ### Bounded native capacity screen
 
 `bonsai-tools ffn-surrogate` fits a single site from at most 64 supplied rows,
@@ -540,6 +556,15 @@ Probe admission and fitting independently validate the whole selected physical
 layer inventory and return the same path-free canonical selected-geometry
 digest for the same selection. Both planner schemas derive their 512 MiB
 envelope from the same native accounting, not a script-side threshold.
+
+When planning a stack with frozen compensation, specify the primary
+adapter's exact F32 `primaryScaleBits` (or omit the primary for the adapter-free
+zero-scale case). The stack planner separates factor-inventory compatibility
+from recovery-composition compatibility. A mismatched or unpinned adapter
+scale, a different adapter digest, additional adapters or another compacted
+site cannot receive compensation launch recommendations from the one-site
+screen. Their payload arithmetic remains geometry only; matching both gates
+is still research eligibility rather than runtime or quality qualification.
 Prepare and independently retain the calibration manifest and fit-plan
 identities before capture. The latter covers the manifest, selected geometry,
 rank, ridge and fitting time bound. Capture and fit cannot substitute their
