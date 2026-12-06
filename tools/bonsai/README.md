@@ -1559,6 +1559,47 @@ in corpus word errors. A positive difference means the edit made more errors.
 The producer's capture provenance, actual memory and latency require separate
 verification.
 
+For the ASR weight-recovery screen, derive the candidate with the
+`speech-lora diff-extract` schema-2 request (set `schemaVersion: 2` and
+`sourceBinding: {"baseSha256":"…","tunedSha256":"…"}`). Both files are
+held and hashed against the supplied pins before extraction. For ASR the
+tuned digest must match the compiled Q8_0 reference lock; the base must be
+smaller with the same complete tensor geometry and exact retained tokenizer
+and STT metadata. Type changes are restricted to Q8_0 → Q4_K/Q6_K and the
+selected sites must be such changed decoder projections. Select those sites
+explicitly. The resulting receipt names both file sizes, the verified pins,
+the geometry check and the artifact SHA-256. This is a structural screen,
+not proof of semantic equivalence, runtime loadability or measured RAM.
+Schema 1 remains exploratory; schema 2 also supports pinned TTS donor and
+base extraction without imposing ASR's same-model geometry requirement.
+
+Optionally include `resourceAssessment: {"plan":{…},"capture":{…}}`
+as two independent file pins in `asr-edit-compare`. The schema-1 frozen plan
+binds all comparison profile fields and `referenceSha256`, the schema-2
+ASR extraction receipt pin `derivation`, `workloadSha256`, a permutation
+`order` of `original`, `smaller`, `edited`, `budgetMs` (1–900,000),
+`budgetReason`, and positive `minLatencySavingsBasisPoints` (1–9,999)
+and `minPrivateSavingsBytes`. Use at most 300,000 ms by default and
+justify any larger allowance before capture. Freeze the exact workload and
+thresholds before opening the held-out recognition captures.
+
+The schema-1 resource capture names `planSha256`, `workloadSha256`,
+`aggregateMs`, `aggregateCleanupComplete`, `observedPowerChange`,
+`before`, `after`, and three ordered `observations`. Each observation
+names its `arm`, `recognitionSha256`, end-to-end `totalMs`, actual
+process `peakPrivateBytes`, `complete`, `cleanupComplete`, and
+`before`/`after` power snapshots. A snapshot has `acStatus`
+(`connected`, `disconnected`, `unknown`), optional `batterySaver` and
+optional `chargePercent`. Verify timing, counters, process lifetimes,
+the derivation's producing source and all capture identities independently.
+The scorer rejects invalid identities/order and retains no-go observations.
+It requires no corpus word-error regression against the locked reference
+with a nonempty reference denominator, both frozen resource savings,
+completed cleanup within the original aggregate budget, and matched known
+power with no observed transition. Unknown power is explicitly ineligible;
+endpoint agreement does not prove uninterrupted power stability. A passing
+single-order screen remains ineligible for production qualification.
+
 ### Offline TTS edit listening
 
 Pass `{"operation":"tts-edit-listening","captures":{"path":"…","sha256":"…"},"review":{"path":"…","sha256":"…"}}`
@@ -1587,6 +1628,23 @@ rejects missing or extra observations and reports each pair's change in
 design adherence, the dimension floors and any reported defects. Preserve
 losing pairs and ties. Held-out coverage and independent listening remain
 reviewer decisions. [Listening rubric](../../docs/daily-use-review.md#speech-listening-packet)
+
+For an additional held-out edit screen, include the independently frozen
+`assessment` file pin. This schema-1 plan repeats the profile fields and
+`sampleRate` from the capture manifest, but its `pairs` contain only
+`requestSha256`, `voiceDescriptionSha256` and `textSha256`. The independent
+review must then additionally contain `capturesSha256`, with the exact
+unblinded capture manifest's digest. The assessment binds the exact
+denominator and requires at least two distinct texts and voice designs.
+Different texts cannot reuse the same WAV. The conservative
+`heldOutScreenPassed` screen requires a design adherence improvement on at
+least one pair, no design regression, every edited dimension at least 3
+and no lower than its baseline score, and no edited dropouts, missing words
+or truncation. A failure retains the pair-level outcomes; when the plan is
+absent, the screen verdict is null and only descriptive scores are returned.
+The scorer cannot independently verify blinding, content disjointness,
+human rating accuracy or producer provenance; those remain required before
+qualification.
 
 ## Hexagon preparation and bounded device probes
 
