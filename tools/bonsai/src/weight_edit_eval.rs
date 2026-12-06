@@ -3473,7 +3473,7 @@ fn run_execute_with_runner(
     let aggregate_after = runner.power_snapshot();
     let score_request = ScoreRequest {
         schema_version: SCHEMA_VERSION,
-        plan_sha256: Some(validated.plan_sha256),
+        plan_sha256: Some(validated.plan_sha256.clone()),
         expected_observations_sha256: None,
         frozen_plan: None,
         comparison_family: Some(validated.family),
