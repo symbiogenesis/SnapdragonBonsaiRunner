@@ -100,6 +100,10 @@ struct Plan {
     operation: String,
     setup_and_control_seconds: u64,
     time_budget_seconds: Option<u64>,
+    #[serde(default)]
+    profile: Option<String>,
+    #[serde(default)]
+    measured_pace_milliseconds: Option<u64>,
 }
 
 pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
@@ -113,9 +117,32 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
     {
         return Err("Expected a schema-1 discovery plan with a positive setupAndControlSeconds estimate and a 30..=900 second allowance.".into());
     }
+    let profile = plan.profile.as_deref().unwrap_or("single-image");
+    if !matches!(profile, "single-image" | "single-image-tiled") {
+        return Err(format!(
+            "Unsupported discovery plan profile '{profile}'; expected 'single-image' or 'single-image-tiled'."
+        ));
+    }
+    if plan.measured_pace_milliseconds == Some(0) {
+        return Err("measuredPaceMilliseconds must be positive.".into());
+    }
+    if profile == "single-image" && plan.measured_pace_milliseconds.is_some() {
+        return Err(
+            "measuredPaceMilliseconds is only valid for the single-image-tiled discovery profile."
+                .into(),
+        );
+    }
     let reference = TimingReference::x2()?;
+    let (pace, pace_source) = match (profile, plan.measured_pace_milliseconds) {
+        ("single-image", None) => (reference.longest, "x2-reference-single-image"),
+        ("single-image-tiled", Some(millis)) => (Duration::from_millis(millis), "measured-tiled"),
+        ("single-image-tiled", None) => (reference.longest, "unmeasured-tiled"),
+        _ => return Err("Invalid discovery plan profile configuration.".into()),
+    };
     let reserve = CLEANUP_RESERVE_SECONDS.min(budget / 3);
-    let requests = reference.longest * REQUESTS;
+    let requests = pace
+        .checked_mul(REQUESTS)
+        .ok_or("Discovery estimate overflow.")?;
     let total = requests.as_millis().div_ceil(1000)
         + u128::from(plan.setup_and_control_seconds)
         + u128::from(reserve);
@@ -123,6 +150,9 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
     let receipt = &reference.receipt;
     Ok(json!({
         "schemaVersion": 1, "operation": "plan-discovery",
+        "profile": profile,
+        "paceSource": pace_source,
+        "measuredPaceMilliseconds": plan.measured_pace_milliseconds,
         "receiptSha256": crate::identity::sha256(X2_RECEIPT),
         "processor": receipt["hostIdentity"]["processor_name"],
         "serverSha256": receipt["serverIdentity"]["sha256"],
@@ -211,6 +241,70 @@ mod tests {
         assert!(admit_remaining(pace, 6, Duration::from_secs(702)).is_ok());
         assert!(admit_remaining(pace, 1, pace).is_err());
         assert!(admit_remaining(pace, 1, pace + Duration::from_millis(1)).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn zwz2_discovery_plans_single_image_tiled_with_and_without_measured_pace() -> crate::Result<()>
+    {
+        let unmeasured = plan(json!({
+            "schemaVersion": 1,
+            "operation": "plan-discovery",
+            "setupAndControlSeconds": 55,
+            "timeBudgetSeconds": 800,
+            "profile": "single-image-tiled",
+        }))?;
+        assert_eq!(unmeasured["profile"], "single-image-tiled");
+        assert_eq!(unmeasured["paceSource"], "unmeasured-tiled");
+        assert_eq!(unmeasured["measuredPaceMilliseconds"], Value::Null);
+        assert_eq!(unmeasured["estimatedCompletionMilliseconds"], 701_220);
+        assert_eq!(unmeasured["estimatedTotalSeconds"], 787);
+        assert_eq!(unmeasured["estimateFits"], true);
+
+        let measured = plan(json!({
+            "schemaVersion": 1,
+            "operation": "plan-discovery",
+            "setupAndControlSeconds": 55,
+            "timeBudgetSeconds": 300,
+            "profile": "single-image-tiled",
+            "measuredPaceMilliseconds": 25_000,
+        }))?;
+        assert_eq!(measured["profile"], "single-image-tiled");
+        assert_eq!(measured["paceSource"], "measured-tiled");
+        assert_eq!(measured["measuredPaceMilliseconds"], 25_000);
+        assert_eq!(measured["estimatedCompletionMilliseconds"], 150_000);
+        assert_eq!(measured["estimatedTotalSeconds"], 235);
+        assert_eq!(measured["estimateFits"], true);
+
+        assert!(
+            plan(json!({
+                "schemaVersion": 1,
+                "operation": "plan-discovery",
+                "setupAndControlSeconds": 55,
+                "profile": "legacy-8k",
+            }))
+            .is_err()
+        );
+        assert!(
+            plan(json!({
+                "schemaVersion": 1,
+                "operation": "plan-discovery",
+                "setupAndControlSeconds": 55,
+                "profile": "single-image-tiled",
+                "measuredPaceMilliseconds": 0,
+            }))
+            .is_err()
+        );
+        assert!(
+            plan(json!({
+                "schemaVersion": 1,
+                "operation": "plan-discovery",
+                "setupAndControlSeconds": 55,
+                "profile": "single-image",
+                "measuredPaceMilliseconds": 25_000,
+            }))
+            .is_err()
+        );
         Ok(())
     }
 }
