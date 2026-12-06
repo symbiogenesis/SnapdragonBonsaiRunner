@@ -1077,29 +1077,19 @@ and ordinary controls before selecting a direction or LP fit. Compare constant
 steering at the same site, preserve the original activation basis, and qualify
 held-out complete answers, composition, state and resources before serving.
 
-Collect the pending owning-lane `bonsai-tools` compiler and exact regression
-verdicts (both earlier 15-case and 16-case selections and the new combined
-selection below) before empirical weight-edit qualification.
-For near-term default enablement, prioritize the locked DR-W1 DaisyRose and
-frozen speech candidate before deriving additional candidates, while keeping
-W8 primary for research. Qualify the locked DaisyRose composition under
-DR-G2/DR-C1/DR-C2. Obtain authenticated DR-G2 replay inputs or independently
-authenticated exclusions for the prepared replacement capture. Keep all new
-promotion decisions bound to the active base and selected candidate.
+Qualify the locked DaisyRose composition under DR-G2/DR-C1/DR-C2. Obtain
+authenticated DR-G2 replay inputs or independently authenticated exclusions
+for the prepared replacement capture. Qualify the frozen Q8 voice edit on
+held-out speech and the generated smaller ASR base and recovery adapter on
+the same independently transcribed clips.
 
-Qualify the merged source-only lanes from the latest model-free integration.
-Workspace formatting, PowerShell AST, FFN wrapper request and owned-language
-checks, the two LoRA artifact verification cases, the two broker launch cases
-and the native UI configuration case passed at the integrated source recorded
-in the [completion log](docs/completion-log.md). The tools compile stopped on
-a missing test-module path; the scope repair is uncompiled, all 16 latest
-tools cases remain pending. Include the new W8 sensitivity and tie controls,
-strict DR-G2 command/response admission, independent W1 source replay, frozen
-TTS/ASR owner workload and producer-replay cases, source-launch and stack
-planning, as well as the still-pending earlier FFN timing/handoff/replay,
-DR-G2 agent admission, W1 objective, stack, TTS consensus/context and ASR plan
-selections. Do not reopen closed trials; owning compiled CI may establish these
-verdicts. Actual-model, hosted and promotion gates remain open.
+Collect owning-lane Release and analyzer verdicts, including exact earlier
+cases outside the local integration selection recorded in the
+[completion log](docs/completion-log.md). Cover FFN timing, coherent sensitivity
+and ties, DR-G2 capture/agent admission, W1 objective policies, mixed-rank
+stacking, TTS listening consensus/context and frozen ASR workload planning.
+Bind further quality and resource decisions to the exact base, profile and
+candidate. Closed device trials stay closed.
 
 #### Primary: cheaper model execution with small weight edits
 
@@ -1362,10 +1352,11 @@ derivation and held-out evidence.
   hosted verdicts. Follow the
   [paired edit evaluation](docs/daisyrose-composition.md#zero-retraining-extraction-direct-edit-remediation-and-split-disjointness-discipline).
 - [ ] **Expand DaisyRose's creative-writing capability with new weight edits.**
-  Freeze held-out genres, full story/context, separate prose/continuity criteria,
-  objective constraints and per-dimension nonregression/improvement thresholds.
-  Verify W1/W8 admission of distinct prose, continuity and task-completion
-  dimensions for creative-output tasks.
+  Use the [four sealed creative groups](docs/daisyrose-composition.md#sealed-creative-writing-tasks)
+  and their frozen prose, continuity, task-completion and objective criteria.
+  Complete the remaining W1 inventory, verify actual rendered inputs and
+  cross-split semantic separation, then capture and score all three arms.
+  Verify W1/W8 admission of the three creative dimensions.
   Apply Q1's independent blinded agent rubric and objective answer checks,
   including the existing capability-preservation cases, before advancing edits.
 - [ ] **Evaluate the frozen TTS LoRA on held-out voice designs.** The one-site,
@@ -1401,16 +1392,18 @@ derivation and held-out evidence.
   Qualify its source regression and the producer, and obtain actual
   held-out clips and the qualified independent audio reviews under the
   [gate decision protocol](docs/validation.md#mechanical-and-agent-decidable-gates).
-  The hosted quantization evaluator is not an adapter comparator. Hosted CI,
-  actual-device audio capture and qualified audio review remain open.
+  The Q8 app-owned voice path now selects these frozen factors. Include the
+  original Base rollback in packaged acceptance. Hosted CI, actual-device
+  audio capture and qualified audio review remain open.
 - [ ] **Hand-write a new ASR LoRA for faster transcription within a smaller memory budget.**
   Opt-in `AsrLoraAdapter` (dense/sparse `A` with reusable zero-alloc scratch,
   `step_argmax`/`prefill_argmax`/`dec.token_embd.weight` argmax, JSON loading,
   and `--lora-path`/`--lora-scale` CLI wiring in `bonsai-speech-asr` and
   `bonsai-speech-service`), Q4_K/Q6_K GGUF difference extraction and
   `speech-evaluation asr-edit-compare` are the selected paths. Acquire a compatible
-  smaller ASR base and bind it to the Q8_0 reference before deriving a recovery
-  adapter. Schema-2 extraction admission binds independent file digests, the
+  held-out PCM corpus for the [frozen 169-projection base and rank-one recovery
+  adapter](docs/weight-editing-playbook.md#prepare-a-smaller-asr-base).
+  Schema-2 extraction admission binds independent file digests, the
   locked Q8_0 reference and exact compatible tensor/runtime geometry; the
   three-arm ASR resource screen ties measured resource and power observations
   to the admitted extraction receipt and reference, requiring recovery over the
@@ -1427,8 +1420,8 @@ derivation and held-out evidence.
   handoffs. Qualify model-free `asr-edit-plan` generation binding exact PCM,
   locked derivation, three-arm order, budget and independently frozen conservative
   estimate before live capture; legacy plan proofs are diagnostic only.
-  Smaller-base intake, hosted CI and
-  live speech benchmarking remain open. Compare end-to-end latency and peak
+  Qualify the frozen decoder and adapter in hosted CI and live speech
+  benchmarking. Compare end-to-end latency and peak
   process memory with the unmodified ASR model while preserving transcription
   accuracy on held-out speech.
 

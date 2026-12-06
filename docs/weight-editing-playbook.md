@@ -346,6 +346,19 @@ come from the reference. Use the output GGUF and its `baseSha256` for the
 separate schema-2 `diff-extract` step. The donor digest identifies a different
 file and cannot stand in for the generated base in capture.
 
+The frozen `asr-decoder-mixed-q0-r1` candidate uses all 169 eligible
+projections. The mixed GGUF is 1,463,747,552 bytes, SHA-256
+`825a522ce3373256513bbc092a00d3306090824b211f73d462cea7dc1ec20b3f`.
+With that base, use schema-2 `diff-extract`, `name: "asr-decoder-mixed-q0-r1"`,
+`target: "asr"`, the original Q8_0 as `tunedGgufPath` and both source
+pins. Select only `dec.blocks.0.attn.q.weight`, rank 1, scale 1.0,
+`keepNumerator: 1`, `keepDenominator: 2` and `sparseA: true`.
+The resulting adapter is 44,647 bytes, SHA-256
+`99aee45ec23273fe27bcc3e90f2af3d22211ad413127d71b9735bbb8dfb4c2fc`.
+The extractor verified 475,853,376 bytes of retained tensors. At the selected
+projection the exported correction's relative reconstruction error is 0.998154.
+End-to-end word error, latency and process memory still need all three capture arms.
+
 #### Capture a frozen ASR recovery candidate
 
 The native `bonsai-asr-replay --edit-capture` route produces complete,
