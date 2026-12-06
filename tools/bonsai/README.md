@@ -344,15 +344,23 @@ The command changes no graph and implements no selective loading; passing this
 necessary geometry screen does not satisfy any serving or promotion gate.
 
 The schema-2 sensitivity selector rejects duplicate split digests and duplicate
-whole-group/rank options at one physical site. Its
+whole-group/rank options at one physical site. Raw logit comparisons must share
+the exact ordered teacher rows; candidates at the same site with the same
+omitted groups must share their uncompensated rows. The rank-zero option cannot
+change that arm, and an unchanged (empty omission, rank-zero) option must have
+zero KL and retain the teacher rows exactly. Raw tuples and asserted KL metrics
+are mutually exclusive; summary-only observations remain unauthenticated.
+A zero recovery-factor budget permits omission-only options. Its
 `selectionInputSha256` binds the complete canonical JSON request, including the
 sealed held-out inventory and unselected options, under the
 `bonsai-ffn-sensitivity-input-v1` domain. The separate
 `frozenSelectionSha256` (`bonsai-ffn-frozen-selection-v2` domain) hashes the
-representation, budget, fit/development digest sets and ordered selected
-layer/target/group/rank geometry. Changing the held-out inventory does not
-change the selection-only digest. Neither digest proves independent evidence
-or authorizes a candidate.
+representation, budget, fit/development digest sets and selected
+layer/target/group/rank geometry in physical layer order. Equal-cost/equal-loss
+options have a deterministic rank/group order. Reordering request arrays or
+changing the held-out inventory can change the complete input pin without
+changing the selected-geometry digest. Neither digest proves independent
+evidence or authorizes a candidate.
 
 `ffn-surrogate` fits an offline low-rank replacement of a whole FFN branch for
 W8, or a recovery adapter for structured FFN omission. Unlike an FFN-down LoRA,

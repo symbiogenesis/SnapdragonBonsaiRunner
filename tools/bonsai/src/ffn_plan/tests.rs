@@ -225,9 +225,9 @@ fn u2_sensitivity_screen_enforces_splits_separates_roles_and_beats_baselines() -
                 "logitDeltaL2": 0.4,
                 "residualDrift": 0.1,
                 "candidates": [
-                    { "omittedGroups": [0], "recoveryRank": 0, "expectedKlLoss": 0.05, "klGap": 0.01 },
-                    { "omittedGroups": [0], "recoveryRank": 2, "expectedKlLoss": 0.04, "klGap": 0.02 },
-                    { "omittedGroups": [0], "recoveryRank": 4, "expectedKlLoss": 0.03, "klGap": 0.03 }
+                    { "omittedGroups": [0], "recoveryRank": 0, "expectedKlLoss": 0.05, "klGap": 0.0 },
+                    { "omittedGroups": [0], "recoveryRank": 2, "expectedKlLoss": 0.04, "klGap": 0.01 },
+                    { "omittedGroups": [0], "recoveryRank": 4, "expectedKlLoss": 0.03, "klGap": 0.02 }
                 ]
             },
             {
@@ -344,8 +344,8 @@ fn u2_sensitivity_screen_enforces_splits_separates_roles_and_beats_baselines() -
                 "logitDeltaL2": 0.4,
                 "residualDrift": 0.1,
                 "candidates": [
-                    { "omittedGroups": [0], "recoveryRank": 0, "expectedKlLoss": 0.05, "klGap": 0.01 },
-                    { "omittedGroups": [0], "recoveryRank": 4, "expectedKlLoss": 0.03, "klGap": 0.03 }
+                    { "omittedGroups": [0], "recoveryRank": 0, "expectedKlLoss": 0.05, "klGap": 0.0 },
+                    { "omittedGroups": [0], "recoveryRank": 4, "expectedKlLoss": 0.03, "klGap": 0.02 }
                 ]
             },
             {
@@ -477,5 +477,92 @@ fn accepts_bonsai_25_representation_aliases_and_rejects_unknown_fields() -> crat
     let mut bad_repr = request(json!([{"layer":0,"omittedGroups":[0],"recoveryRank":1}]));
     bad_repr["weightRepresentation"] = json!("Bonsai-2.5-UNKNOWN");
     assert!(run(bad_repr).is_err());
+    Ok(())
+}
+
+#[test]
+fn sensitivity_rejects_conflicting_raw_controls_and_impossible_zero_rank() -> crate::Result<()> {
+    let teacher = json!([[3.0, 1.0], [1.0, 2.0]]);
+    let omitted = json!([[1.0, 1.0], [2.0, 1.0]]);
+    let candidate = |rank, recovered: &Value| {
+        json!({"omittedGroups":[0],"recoveryRank":rank,
+            "teacherDevLogits":teacher,"baseDevLogits":omitted,"recoveredDevLogits":recovered})
+    };
+    let original = json!({
+        "schemaVersion":2,"weightRepresentation":"PQ2_0","maxRecoveryFactorBytes":40960,
+        "fitPromptSha256s":["a".repeat(64)],"devPromptSha256s":["b".repeat(64)],
+        "heldoutPromptSha256s":["c".repeat(64)],
+        "sites":[{"layer":0,"role":"ffn","magnitudeScore":1.0,"branchMagnitude":1.0,
+            "logitDeltaL2":0.1,"residualDrift":0.1,
+            "candidates":[candidate(0, &omitted),candidate(1, &teacher)]}]
+    });
+    assert_eq!(run(original.clone())?["selectedFfnSites"][0]["recoveryRank"], 1);
+    let mut omission_only = original.clone();
+    omission_only["maxRecoveryFactorBytes"] = json!(0);
+    let plan = run(omission_only)?;
+    assert_eq!(plan["selectedFfnSites"][0]["recoveryRank"], 0);
+    assert_eq!(plan["aggregate"]["newFactorPayloadBytes"], 0);
+
+    for (index, field, value) in [
+        (0, "recoveredDevLogits", teacher.clone()),
+        (1, "teacherDevLogits", json!([[3.0, 1.0], [1.0, 3.0]])),
+        (1, "baseDevLogits", json!([[1.0, 1.0], [2.0, 2.0]])),
+        (1, "expectedKlLoss", json!(0.0)),
+        (0, "omittedGroups", json!([])),
+    ] {
+        let mut altered = original.clone();
+        altered["sites"][0]["candidates"][index][field] = value;
+        assert!(run(altered).is_err(), "candidate {index}: {field}");
+    }
+
+    let mut changed_site = original.clone();
+    let mut second = changed_site["sites"][0].clone();
+    second["layer"] = json!(1);
+    second["candidates"][0]["teacherDevLogits"] = json!([[1.0, 3.0], [1.0, 2.0]]);
+    second["candidates"][1]["teacherDevLogits"] = second["candidates"][0]["teacherDevLogits"].clone();
+    changed_site["sites"] = json!([original["sites"][0],second]);
+    assert!(run(changed_site).is_err());
+
+    for candidate in [
+        json!({"omittedGroups":[0],"recoveryRank":0,"expectedKlLoss":0.1,"klGap":0.1}),
+        json!({"omittedGroups":[],"recoveryRank":0,"expectedKlLoss":0.1}),
+        json!({"omittedGroups":[0],"recoveryRank":1,"expectedKlLoss":0.1,"klGap":-0.2}),
+    ] {
+        let mut altered = original.clone();
+        altered["sites"][0]["candidates"] = json!([candidate]);
+        assert!(run(altered).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn sensitivity_freezes_canonical_ties_and_keeps_input_order_identity() -> crate::Result<()> {
+    let site = |layer| json!({"layer":layer,"role":"ffn","magnitudeScore":1.0,
+        "branchMagnitude":1.0,"logitDeltaL2":0.1,"residualDrift":0.1,
+        "candidates":[
+            {"omittedGroups":[1],"recoveryRank":0,"expectedKlLoss":0.1},
+            {"omittedGroups":[0],"recoveryRank":0,"expectedKlLoss":0.1}
+        ]});
+    let original = json!({
+        "schemaVersion":2,"weightRepresentation":"PQ2_0","maxRecoveryFactorBytes":0,
+        "fitPromptSha256s":["a".repeat(64)],"devPromptSha256s":["b".repeat(64)],
+        "heldoutPromptSha256s":["c".repeat(64)],
+        "sites":[site(2),site(1)]
+    });
+    let first = run(original.clone())?;
+    assert_eq!(first["selectedFfnSites"][0]["layer"], 1);
+    assert_eq!(first["selectedFfnSites"][0]["omittedGroups"], json!([0]));
+    let mut reordered = original.clone();
+    reordered["sites"] = json!([site(1), site(2)]);
+    for i in 0..2 {
+        reordered["sites"][i]["candidates"] = json!([
+            original["sites"][i]["candidates"][1],
+            original["sites"][i]["candidates"][0]
+        ]);
+    }
+    let second = run(reordered)?;
+    assert_eq!(first["selectedFfnSites"], second["selectedFfnSites"]);
+    assert_eq!(first["frozenSelectionSha256"], second["frozenSelectionSha256"]);
+    assert_ne!(first["selectionInputSha256"], second["selectionInputSha256"]);
     Ok(())
 }
