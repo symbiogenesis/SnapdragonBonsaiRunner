@@ -276,7 +276,7 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
                 }
             }
             // Do not let improvement elsewhere conceal an individual regression.
-            for (candidate, reference) in [(2, 0), (4, 3)] {
+            for (candidate, reference) in [(2, 0), (4, 3), (4, 2)] {
                 let passing = block_scores[candidate].zip(block_scores[reference])
                     .is_some_and(|(c, r)| c >= RUBRIC_FLOOR && i32::from(r) - i32::from(c) <= MAX_PAIRED_LOSS_CAP)
                     && mandatory[candidate] == Some(true)
@@ -288,7 +288,9 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
                     } else {
                         normal_quality_pass = false;
                     }
-                    quality_failures.push(json!({"taskSha256":id,"repeat":repeat,"equalResource":candidate == 4, "reason":"missing review/objective evidence, required check failure or paired score regression"}));
+                    quality_failures.push(json!({"taskSha256":id,"repeat":repeat,"equalResource":candidate == 4,
+                        "reference":if reference == 2 {"compensated-normal"} else {"original"},
+                        "reason":"missing review/objective evidence, required check failure or paired score regression"}));
                 }
             }
             let original = block
