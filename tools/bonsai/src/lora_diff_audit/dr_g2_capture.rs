@@ -2714,6 +2714,53 @@ pub(super) fn discovery_launch_settings() -> crate::Result<Value> {
     Ok(server_arguments::capture_settings(&args))
 }
 
+pub(super) fn discovery_memory_admission(available_bytes: u64) -> crate::Result<Value> {
+    vision_memory_admission(
+        &discovery_config(PathBuf::from("projector")),
+        None,
+        available_bytes,
+    )
+}
+
+fn vision_memory_admission(
+    config: &DrG2CaptureConfig,
+    candidate: Option<u64>,
+    available_bytes: u64,
+) -> crate::Result<Value> {
+    use bonsai_cpu_policy::{
+        DAISYROSE_SCRATCH_HEADROOM_BYTES, MMPROJ_RESERVE_BYTES,
+        context::{HOST_RESERVE_BYTES, STARTUP_RESERVE_BYTES},
+    };
+    let (base_bytes, _) = server_arguments::calibrated_server_memory_bytes(config)?;
+    let server_count = if candidate.is_some() { 2 } else { 1 };
+    let candidate_bytes = candidate.unwrap_or(0);
+    let adapter_scratch = candidate.map_or(0, |_| DAISYROSE_SCRATCH_HEADROOM_BYTES);
+    let required_bytes = base_bytes
+        .checked_add(MMPROJ_RESERVE_BYTES)
+        .and_then(|bytes| bytes.checked_add(STARTUP_RESERVE_BYTES))
+        .and_then(|bytes| bytes.checked_mul(server_count))
+        .and_then(|bytes| bytes.checked_add(candidate_bytes))
+        .and_then(|bytes| bytes.checked_add(adapter_scratch))
+        .and_then(|bytes| bytes.checked_add(HOST_RESERVE_BYTES))
+        .ok_or("DR-G2 vision memory admission calculation overflowed.")?;
+    if available_bytes < required_bytes {
+        return Err(format!(
+            "Vision capture requires {required_bytes} available physical bytes for {server_count} server(s); observed {available_bytes}."
+        ));
+    }
+    Ok(json!({
+        "baseWorkingSetBytesPerServer": base_bytes,
+        "projectorReserveBytesPerServer": MMPROJ_RESERVE_BYTES,
+        "startupReserveBytesPerServer": STARTUP_RESERVE_BYTES,
+        "adapterPayloadBytes": candidate_bytes,
+        "serverCount": server_count,
+        "adapterScratchReserveBytes": adapter_scratch,
+        "hostReserveBytes": HOST_RESERVE_BYTES,
+        "requiredAvailablePhysicalBytes": required_bytes,
+        "observedAvailablePhysicalBytes": available_bytes,
+    }))
+}
+
 #[cfg(not(windows))]
 fn run_capture(_request: &Request) -> crate::Result<Value> {
     Err("dr-g2-capture requires native Windows process and power supervision.".into())

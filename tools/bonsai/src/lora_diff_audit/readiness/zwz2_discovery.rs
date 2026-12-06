@@ -129,11 +129,15 @@ impl DiscoveryPin {
 }
 
 fn power_recorded(snapshot: &Value) -> bool {
-    matches!(snapshot["status"].as_str(), Some("unknown" | "observed"))
-        && snapshot["source"] == "GetSystemPowerStatus"
-        && ["ac_online", "battery_saver", "battery_percent"]
-            .iter()
-            .all(|key| snapshot.get(*key).is_some())
+    use bonsai_cpu_policy::power::{observed_snapshot, unknown_snapshot};
+    let Some(saver) = snapshot["battery_saver"].as_bool() else {
+        return *snapshot == unknown_snapshot();
+    };
+    let charge = snapshot["battery_percent"]
+        .as_u64()
+        .filter(|percent| *percent <= 100)
+        .and_then(|percent| u8::try_from(percent).ok());
+    *snapshot == observed_snapshot(snapshot["ac_online"].as_bool(), saver, charge)
 }
 
 fn verify_owner_record(owner: &Value, receipt: &Value, helper_sha: &str) -> crate::Result<()> {
@@ -211,17 +215,10 @@ fn verify_completed_workload(receipt: &Value) -> crate::Result<()> {
         }
     }
     let memory = &receipt["memoryAdmission"];
-    let required = memory["requiredAvailablePhysicalBytes"]
+    let available = memory["observedAvailablePhysicalBytes"]
         .as_u64()
-        .filter(|v| *v > 0)
-        .ok_or("Missing discovery memory requirement.")?;
-    if memory["serverCount"] != 1
-        || memory["adapterPayloadBytes"] != 0
-        || memory["adapterScratchReserveBytes"] != 0
-        || memory["observedAvailablePhysicalBytes"]
-            .as_u64()
-            .is_none_or(|bytes| bytes < required)
-    {
+        .ok_or("Missing observed available physical memory.")?;
+    if *memory != super::super::dr_g2_capture::discovery_memory_admission(available)? {
         return Err(
             "Discovery lacks physical-memory admission for the adapter-free server.".into(),
         );
@@ -370,8 +367,8 @@ mod tests {
             super::super::super::dr_g2_capture::discovery_launch_settings()?;
         receipt["lingeringServerCount"] = json!(0);
         receipt["serverStopError"] = Value::Null;
-        receipt["memoryAdmission"] = json!({"serverCount":1, "adapterPayloadBytes":0, "adapterScratchReserveBytes":0,
-            "requiredAvailablePhysicalBytes":17682169856_u64, "observedAvailablePhysicalBytes":20000000000_u64});
+        receipt["memoryAdmission"] =
+            super::super::super::dr_g2_capture::discovery_memory_admission(20_000_000_000)?;
         let cases = crate::zwz2::cases("discovery")?;
         receipt["resolvedCases"] = json!(cases.len());
         for missed in [false, true] {
@@ -396,11 +393,13 @@ mod tests {
             ("/cases/0/attempts/1/responseSha256", json!("00".repeat(32))),
             ("/cases/0/attempts/1/answer", json!("{}")),
             ("/cases/0/attempts/1/missedFacts", json!([])),
+            ("/cases/0/attempts/1/powerBefore/ac_online", json!("online")),
             ("/cases/0/repeatedMissedFacts", json!([])),
             ("/cases/1/promptId", receipt["cases"][0]["promptId"].clone()),
             ("/scratchRemoved", json!(false)),
             ("/ownerDeadlineExceeded", json!(true)),
             ("/memoryAdmission/observedAvailablePhysicalBytes", json!(1)),
+            ("/memoryAdmission/requiredAvailablePhysicalBytes", json!(1)),
             ("/repeatableGap", json!(false)),
         ] {
             let mut changed = receipt.clone();

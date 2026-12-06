@@ -9,11 +9,7 @@ use std::{
 };
 
 use bonsai_artifacts::{ArtifactError, VerifiedFile};
-use bonsai_cpu_policy::{
-    DAISYROSE_SCRATCH_HEADROOM_BYTES, DEFAULT_IMAGE_MAX_TOKENS, MMPROJ_RESERVE_BYTES,
-    MmprojArtifact,
-    context::{HOST_RESERVE_BYTES, STARTUP_RESERVE_BYTES},
-};
+use bonsai_cpu_policy::{DEFAULT_IMAGE_MAX_TOKENS, MMPROJ_RESERVE_BYTES, MmprojArtifact};
 use bonsai_windows_process::{OwnedProcess, available_memory_bytes};
 use serde_json::{Value, json};
 
@@ -26,7 +22,7 @@ use super::{
     OwnerClockBudget, Request, bounded_utf8_preview, capture_against_endpoints_inner,
     capture_projector_artifact, compiled_orca_adapter_sha256, effective_time_budget_seconds,
     load_supplement_inputs,
-    server_arguments::{build_server_arguments, calibrated_server_memory_bytes, capture_settings},
+    server_arguments::{build_server_arguments, capture_settings},
 };
 
 const SERVER_STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -276,36 +272,9 @@ fn admit_vision_capture_memory(
     config: &DrG2CaptureConfig,
     candidate: Option<u64>,
 ) -> crate::Result<Value> {
-    let (base_bytes, _) = calibrated_server_memory_bytes(config)?;
-    let server_count = if candidate.is_some() { 2 } else { 1 };
-    let candidate_bytes = candidate.unwrap_or(0);
-    let adapter_scratch = candidate.map_or(0, |_| DAISYROSE_SCRATCH_HEADROOM_BYTES);
-    let required_bytes = base_bytes
-        .checked_add(MMPROJ_RESERVE_BYTES)
-        .and_then(|bytes| bytes.checked_add(STARTUP_RESERVE_BYTES))
-        .and_then(|bytes| bytes.checked_mul(server_count))
-        .and_then(|bytes| bytes.checked_add(candidate_bytes))
-        .and_then(|bytes| bytes.checked_add(adapter_scratch))
-        .and_then(|bytes| bytes.checked_add(HOST_RESERVE_BYTES))
-        .ok_or("DR-G2 vision memory admission calculation overflowed.")?;
     let available_bytes = available_memory_bytes()
         .map_err(|error| format!("Read DR-G2 vision capture available physical memory: {error}"))?;
-    if available_bytes < required_bytes {
-        return Err(format!(
-            "Vision capture requires {required_bytes} available physical bytes for {server_count} server(s); observed {available_bytes}."
-        ));
-    }
-    Ok(json!({
-        "baseWorkingSetBytesPerServer": base_bytes,
-        "projectorReserveBytesPerServer": MMPROJ_RESERVE_BYTES,
-        "startupReserveBytesPerServer": STARTUP_RESERVE_BYTES,
-        "adapterPayloadBytes": candidate_bytes,
-        "serverCount": server_count,
-        "adapterScratchReserveBytes": adapter_scratch,
-        "hostReserveBytes": HOST_RESERVE_BYTES,
-        "requiredAvailablePhysicalBytes": required_bytes,
-        "observedAvailablePhysicalBytes": available_bytes,
-    }))
+    super::vision_memory_admission(config, candidate, available_bytes)
 }
 
 fn verify_server(

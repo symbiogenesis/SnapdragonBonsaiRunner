@@ -119,6 +119,7 @@ pub fn request(command: &str, arguments: &[OsString]) -> crate::Result<Value> {
             | "speech-lora"
             | "steering-extract"
             | "weight-edit-eval"
+            | "zwz2-screen"
     ) {
         return json_request_with(arguments, MAX_REQUEST_BYTES, crate::strict_json::decode);
     }
@@ -699,6 +700,12 @@ mod tests {
         assert!(!error.contains("SUPER_SECRET_SCALAR_VALUE_DO_NOT_ECHO"));
         assert!(error.contains("line 1"));
         Ok(())
+    }
+
+    #[test]
+    fn zwz2_cli_rejects_duplicate_discovery_pins() {
+        let duplicate = r#"{"schemaVersion":2,"operation":"compare","discovery":{"receiptSha256":"one","receiptSha256":"two"}}"#;
+        assert!(request("zwz2-screen", &["--json".into(), duplicate.into()]).is_err());
     }
 
     #[test]

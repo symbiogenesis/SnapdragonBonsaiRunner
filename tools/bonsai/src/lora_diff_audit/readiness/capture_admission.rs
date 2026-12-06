@@ -343,6 +343,7 @@ impl CaptureReceipt {
             .as_ref()
             .ok_or("Missing observed vision capture host.")?;
         let settings = &self.server_launch_settings["absent"];
+        let image_token_limit = bonsai_cpu_policy::DEFAULT_IMAGE_MAX_TOKENS.to_string();
         if identity["sha256"] != projector.sha256
             || identity["bytes"] != projector.bytes
             || identity["matchedExpectedSha256"] != true
@@ -352,7 +353,7 @@ impl CaptureReceipt {
                 .as_str()
                 .and_then(bonsai_cpu_policy::hardware::SnapdragonFamily::from_processor_name)
                 .is_none()
-            || settings["imageMaxTokens"] != bonsai_cpu_policy::DEFAULT_IMAGE_MAX_TOKENS.to_string()
+            || settings["imageMaxTokens"] != image_token_limit
             || settings["seed"] != "42"
             || settings["admissionPolicy"] != "calibrated-cow"
             || ["rowWorkers", "kvCache", "contextTokens", "memoryLimitBytes"]
