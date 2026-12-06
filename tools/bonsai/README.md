@@ -406,6 +406,20 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   child working set, projector and 4 GiB host reserve. Replay also accepts
   earlier schema-1 discovery receipts under their original 8,192-token policy.
 
+  To budget the six requests, run `zwz2-screen` with a model-free request such
+  as `{"schemaVersion":1,"operation":"plan-discovery","setupAndControlSeconds":55,"timeBudgetSeconds":720}`.
+  The command reads the retained X2 observation and projects 701.22 seconds
+  of completion work from the longest of its five completed requests.
+  Include model intake, startup, resets, token counts and a margin for longer
+  answers in the supplied estimate. The example totals 787 seconds including
+  the 30-second cleanup and retention reserve and exceeds the example allowance.
+  The receipt identifies the runtime, model, projector, launch settings and
+  power conditions. Discovery uses that pace before intake and launch on the
+  matching host and profile. After the first complete request, it budgets the
+  remaining arms from the longest elapsed request in the current workload,
+  including reset and token count. An estimated overrun stops collection with
+  the answers already returned and an unresolved overall verdict.
+
 `ffn-plan` screens the packed-payload envelope of an explicit structured FFN
 omission plan without reading a model or choosing important sites. Supply
 `schemaVersion: 1`, `weightRepresentation` (`PQ2_0` or
