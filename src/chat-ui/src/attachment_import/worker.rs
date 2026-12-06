@@ -510,3 +510,6 @@ mod tests {
         assert_eq!(hns_to_ms(-5), 0);
     }
 }
+
+#[cfg(test)]
+mod zwz2;

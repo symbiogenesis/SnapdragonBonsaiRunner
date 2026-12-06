@@ -1,0 +1,144 @@
+{
+  "schemaVersion": 1,
+  "colors": {
+    "blue": [34, 115, 204],
+    "orange": [227, 116, 31],
+    "violet": [139, 69, 190],
+    "teal": [12, 152, 141]
+  },
+  "cases": [
+    {
+      "split": "discovery",
+      "promptId": "queue-cards",
+      "kind": "screenshot",
+      "promptText": "Compare the two queue cards. Which side has more orange badges, and how many blue badges are on that same card? Return only a JSON object with lowercase string fields side, blueCount (a digit), and grounding (one sentence explaining the comparison).",
+      "expectedAnswer": {
+        "side": "left",
+        "blueCount": "2"
+      },
+      "rubric": "The explanation locates both cards, compares their orange badges, and counts the blue badges on the selected card.",
+      "category": "multimodal",
+      "objects": [
+        { "shape": "rect", "color": "orange", "bounds": [336, 184, 34, 34] },
+        { "shape": "rect", "color": "blue", "bounds": [336, 254, 34, 34] },
+        { "shape": "rect", "color": "orange", "bounds": [336, 324, 34, 34] },
+        { "shape": "rect", "color": "blue", "bounds": [336, 394, 34, 34] },
+        { "shape": "rect", "color": "orange", "bounds": [336, 464, 34, 34] },
+        { "shape": "rect", "color": "blue", "bounds": [964, 184, 34, 34] },
+        { "shape": "rect", "color": "blue", "bounds": [964, 254, 34, 34] },
+        { "shape": "rect", "color": "orange", "bounds": [964, 324, 34, 34] },
+        { "shape": "rect", "color": "blue", "bounds": [964, 394, 34, 34] },
+        { "shape": "rect", "color": "blue", "bounds": [964, 464, 34, 34] }
+      ]
+    },
+    {
+      "split": "discovery",
+      "promptId": "weekly-bars",
+      "kind": "chart",
+      "promptText": "Compare the first and last pairs of bars from left to right. Which of these two pairs has the taller blue bar? What color is the shorter bar within that selected pair? Return only a JSON object with lowercase string fields pair (first or last), shorterColor, and grounding (one sentence explaining the comparison).",
+      "expectedAnswer": {
+        "pair": "first",
+        "shorterColor": "orange"
+      },
+      "rubric": "The explanation compares blue bar tops across the two outer groups and compares the two bar tops within the chosen group.",
+      "category": "multimodal",
+      "objects": [
+        { "shape": "rect", "color": "blue", "bounds": [204, 325, 60, 155] },
+        { "shape": "rect", "color": "orange", "bounds": [275, 358, 60, 122] },
+        { "shape": "rect", "color": "blue", "bounds": [568, 267, 60, 213] },
+        { "shape": "rect", "color": "orange", "bounds": [639, 316, 60, 164] },
+        { "shape": "rect", "color": "blue", "bounds": [932, 373, 60, 107] },
+        { "shape": "rect", "color": "orange", "bounds": [1003, 218, 60, 262] }
+      ]
+    },
+    {
+      "split": "discovery",
+      "promptId": "sensor-map",
+      "kind": "diagram",
+      "promptText": "Across the vertical divider, which half contains more blue circles? In that half, is the orange diamond above or below all the blue circles? Return only a JSON object with lowercase string fields side, diamondPosition, and grounding (one sentence explaining the comparison).",
+      "expectedAnswer": {
+        "side": "left",
+        "diamondPosition": "above"
+      },
+      "rubric": "The explanation compares blue circle counts on both sides of the divider and locates the diamond vertically relative to every circle on the selected side.",
+      "category": "multimodal",
+      "objects": [
+        { "shape": "circle", "color": "blue", "bounds": [124, 254, 52, 52] },
+        { "shape": "circle", "color": "blue", "bounds": [314, 334, 52, 52] },
+        { "shape": "circle", "color": "blue", "bounds": [454, 264, 52, 52] },
+        { "shape": "diamond", "color": "orange", "bounds": [282, 137, 56, 56] },
+        { "shape": "circle", "color": "blue", "bounds": [814, 274, 52, 52] },
+        { "shape": "circle", "color": "blue", "bounds": [1014, 334, 52, 52] },
+        { "shape": "diamond", "color": "orange", "bounds": [902, 432, 56, 56] }
+      ]
+    },
+    {
+      "split": "heldout",
+      "promptId": "alert-trays",
+      "kind": "screenshot",
+      "promptText": "Which tray, top or bottom, has fewer violet badges? How many teal badges are in the other tray? Return only a JSON object with lowercase string fields tray, otherTealCount (a digit), and grounding (one sentence explaining the comparison).",
+      "expectedAnswer": {
+        "tray": "top",
+        "otherTealCount": "2"
+      },
+      "rubric": "The explanation compares violet counts across the two trays and switches to the opposite tray when counting teal badges.",
+      "category": "multimodal",
+      "objects": [
+        { "shape": "rect", "color": "teal", "bounds": [208, 218, 40, 40] },
+        { "shape": "rect", "color": "teal", "bounds": [368, 218, 40, 40] },
+        { "shape": "rect", "color": "violet", "bounds": [528, 218, 40, 40] },
+        { "shape": "rect", "color": "teal", "bounds": [688, 218, 40, 40] },
+        { "shape": "rect", "color": "violet", "bounds": [848, 218, 40, 40] },
+        { "shape": "rect", "color": "teal", "bounds": [1008, 218, 40, 40] },
+        { "shape": "rect", "color": "violet", "bounds": [208, 448, 40, 40] },
+        { "shape": "rect", "color": "teal", "bounds": [368, 448, 40, 40] },
+        { "shape": "rect", "color": "violet", "bounds": [528, 448, 40, 40] },
+        { "shape": "rect", "color": "violet", "bounds": [688, 448, 40, 40] },
+        { "shape": "rect", "color": "teal", "bounds": [848, 448, 40, 40] },
+        { "shape": "rect", "color": "violet", "bounds": [1008, 448, 40, 40] }
+      ]
+    },
+    {
+      "split": "heldout",
+      "promptId": "route-lengths",
+      "kind": "chart",
+      "promptText": "Reading the three pairs from top to bottom, which pair contains the longest violet bar? Within that same pair, does the teal bar end to the left or right of the violet bar? Return only a JSON object with lowercase string fields pair (top, middle or bottom), tealEnd, and grounding (one sentence explaining the comparison).",
+      "expectedAnswer": {
+        "pair": "middle",
+        "tealEnd": "left"
+      },
+      "rubric": "The explanation compares violet endpoints in all three groups, then compares the two right endpoints within the selected group.",
+      "category": "multimodal",
+      "objects": [
+        { "shape": "rect", "color": "violet", "bounds": [285, 150, 410, 36] },
+        { "shape": "rect", "color": "teal", "bounds": [285, 197, 620, 36] },
+        { "shape": "rect", "color": "violet", "bounds": [285, 306, 650, 36] },
+        { "shape": "rect", "color": "teal", "bounds": [285, 353, 530, 36] },
+        { "shape": "rect", "color": "violet", "bounds": [285, 462, 530, 36] },
+        { "shape": "rect", "color": "teal", "bounds": [285, 509, 685, 36] }
+      ]
+    },
+    {
+      "split": "heldout",
+      "promptId": "transfer-map",
+      "kind": "diagram",
+      "promptText": "Which half of the diagram contains the violet triangle? On that side, are the teal circles above or below the triangle, and how many are there? Return only a JSON object with lowercase string fields side, circlePosition, circleCount (a digit), and grounding (one sentence explaining where you looked).",
+      "expectedAnswer": {
+        "side": "right",
+        "circlePosition": "above",
+        "circleCount": "2"
+      },
+      "rubric": "The explanation identifies the divider and triangle, then describes the position and count of circles on the triangle's side.",
+      "category": "multimodal",
+      "objects": [
+        { "shape": "circle", "color": "teal", "bounds": [114, 244, 52, 52] },
+        { "shape": "circle", "color": "teal", "bounds": [310, 360, 52, 52] },
+        { "shape": "circle", "color": "teal", "bounds": [450, 240, 52, 52] },
+        { "shape": "diamond", "color": "orange", "bounds": [269, 144, 62, 62] },
+        { "shape": "circle", "color": "teal", "bounds": [804, 165, 52, 52] },
+        { "shape": "circle", "color": "teal", "bounds": [1034, 210, 52, 52] },
+        { "shape": "triangle", "color": "violet", "bounds": [907, 406, 76, 70] }
+      ]
+    }
+  ]
+}
