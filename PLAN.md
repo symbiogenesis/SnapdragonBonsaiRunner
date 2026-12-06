@@ -1048,17 +1048,19 @@ DR-G2/DR-C1/DR-C2. Obtain authenticated DR-G2 replay inputs or independently
 authenticated exclusions for the prepared replacement capture. Keep all new
 promotion decisions bound to the active base and selected candidate.
 
-Qualify the merged source-only lanes from the latest model-free integration
-attempt, which stopped at formatting. Formatting was repaired; the repair and
-all subsequent planned checks remain unverified. The pending selection is
-workspace Rust formatting, PowerShell AST and FFN wrapper request cases,
-owned-language guard, and 16 exact `bonsai-tools` regressions: current DR-G2
-agent admission, five FFN timing/handoff/replay cases, three independent W1
-objective cases, three stack planner cases, three TTS consensus/context cases
-and one ASR plan case. Include the two LoRA artifact verification cases and
-the broker DaisyRose launch-argument case. Do not reopen the closed trial;
-owning compiled CI may establish these verdicts. Actual-model, hosted and
-promotion gates remain open.
+Qualify the merged source-only lanes from the latest model-free integration.
+Workspace formatting, PowerShell AST, FFN wrapper request and owned-language
+checks, the two LoRA artifact verification cases, the two broker launch cases
+and the native UI configuration case passed at the integrated source recorded
+in the [completion log](docs/completion-log.md). The tools compile stopped on
+a missing test-module path; the scope repair is uncompiled, all 16 latest
+tools cases remain pending. Include the new W8 sensitivity and tie controls,
+strict DR-G2 command/response admission, independent W1 source replay, frozen
+TTS/ASR owner workload and producer-replay cases, source-launch and stack
+planning, as well as the still-pending earlier FFN timing/handoff/replay,
+DR-G2 agent admission, W1 objective, stack, TTS consensus/context and ASR plan
+selections. Do not reopen closed trials; owning compiled CI may establish these
+verdicts. Actual-model, hosted and promotion gates remain open.
 
 #### Primary: cheaper model execution with small weight edits
 
@@ -1125,7 +1127,10 @@ promotion gates remain open.
   attribution, and wrapper retention of per-stage failures and teardown.
   Include exact workload/adapter-mode attribution and enclosing timing checks,
   original monotonic fit/replay deadline and cleanup reserve, ambiguous live
-  request rejection, and supervised capture publication and teardown.
+  request rejection, and supervised capture publication and teardown. Qualify
+  independently pinned schema-2 sensitivity input before live capture, coherent
+  raw teacher/omission controls, zero-rank loss invariants and canonical ties,
+  including the omission-only zero-factor budget.
 - [ ] **W8.2 — Qualify removed work and allocations for a viable FFN candidate.**
   Qualify opt-in group compaction and the source-level selective packed-payload
   loading with distinct `:w8-selective-compacted-ffn-v1:` identity across
@@ -1256,6 +1261,10 @@ derivation and held-out evidence.
   identity and source admission, including the new frozen
   `objective-policy`/`objective-replay` exact-answer checks, independent
   receipt pins and per-check nonregression even when aggregate failures match.
+  Qualify `sourceReplay` against the independent manifest, rubric, complete
+  per-arm answer bytes, per-task policy and typed reviewer records; reject
+  mutated, ambiguous and surplus records. Source binding is not reviewer or
+  producer authentication.
   Admit only bounded device work
   with a predeclared gate and feasible workload; retain per-arm/aggregate power, losing/no-go
   results and cleanup. Reject speed comparisons with changed/unknown power;
@@ -1271,7 +1280,9 @@ derivation and held-out evidence.
   including mixed ranks and enforces three additional adapter slots. Qualify
   the shared explicit adapter artifact verifier, suppressed launch flags for
   incompatible geometry and explicit opt-out of automatic attachment for a
-  stack without a primary adapter.
+  stack without a primary adapter. Verify the shared explicit-primary choice
+  through packaged launch and Retry for both adapter stacking and compacted FFN;
+  duplicate adapter digests cannot occupy separate slots.
   After W3/W5 and standard-profile gates, bind the accepted artifact and profile
   to the reviewed packaged runtime.
   Bind derivation and sparse arithmetic, invalidate state/prefixes on changes,
@@ -1333,11 +1344,13 @@ derivation and held-out evidence.
   review identities, decoded-audio identity and frozen plan pin, and
   defect/nonregression verdicts. Native `speech-evaluation tts-edit-plan`
   freezes two distinct text/design pairs and exact request bodies with the
-  existing candidate/scale and independently reviewed runtime pins. Qualify
+  existing candidate/scale and independently reviewed runtime pins, aggregate
+  allowance, conservative estimate and workload reason. Qualify
   the native `tts-edit-profile` and `tts-edit-capture` producer and opt-in
   `bonsai-tts-replay --edit-capture`: frozen common
   settings, per-arm Design-reference PCM, original WAVs, exact source pins,
-  original aggregate/arm clocks, resources, power and teardown. Schema-2
+  original aggregate/arm clocks, positive bounded process observations, physical
+  reserve, verified held plan bytes, resources, power and teardown. Schema-2
   listening admission independently replays the bound inputs and requires
   explicit blinded audio-capable-agent review provenance. Native
   `tts-edit-listening-consensus` requires separately pinned rubric and assignments,
@@ -1373,8 +1386,8 @@ derivation and held-out evidence.
   `bonsai-asr-replay --edit-capture` independent producer-replay verdicts for
   the three exact corpus/receipt, source clock, resource, power and Job teardown
   handoffs. Qualify model-free `asr-edit-plan` generation binding exact PCM,
-  locked derivation, three-arm order, budget and conservative estimate before
-  live capture.
+  locked derivation, three-arm order, budget and independently frozen conservative
+  estimate before live capture; legacy plan proofs are diagnostic only.
   Smaller-base intake, hosted CI and
   live speech benchmarking remain open. Compare end-to-end latency and peak
   process memory with the unmodified ASR model while preserving transcription
