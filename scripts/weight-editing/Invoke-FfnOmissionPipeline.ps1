@@ -189,6 +189,10 @@ $tickFrequency = [System.Diagnostics.Stopwatch]::Frequency
 $ownerDeadlineTick = $originTick + [long]$BudgetSeconds * $tickFrequency
 $toolGuard = $null
 $summaryCommitted = $false
+$stageName = 'preflight'
+# Keep the independently usable outcome identities even when a later stage
+# fails. Do not duplicate raw captures, factor arrays or private requests.
+$stageLedger = [ordered]@{}
 function Publish-W8Summary {
     param([string]$JsonText)
     if ($SummaryOutputPath) {
@@ -220,7 +224,7 @@ if (-not $PrintRequestOnly) {
 }
 
 function Invoke-SupervisedW8Probe {
-    param($Check, [string]$EvidenceDirectory, [string]$RecoverySha256)
+    param($Check, [string]$EvidenceDirectory, [string]$RecoverySha256, [string]$LedgerKey)
     $nativeReq = [ordered]@{
         schemaVersion = 1
         operation = 'supervise-probe'
@@ -238,6 +242,24 @@ function Invoke-SupervisedW8Probe {
         parentCreationTimeFileTime = (Get-Process -Id $PID).StartTime.ToFileTimeUtc()
     }
     $arm = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -BonsaiToolsPath $BonsaiToolsPath -Request $nativeReq
+    $stageLedger[$LedgerKey] = [ordered]@{
+        status = $arm.status
+        requestSha256 = $arm.requestSha256
+        fitPlanSha256 = $arm.fitPlanSha256
+        runtimeSha256 = $arm.runtimeSha256
+        recoveryArtifactSha256 = $arm.recoveryArtifactSha256
+        ownerDeadlineTick = $arm.ownerDeadlineTick
+        executionDeadlineTick = $arm.executionDeadlineTick
+        finishedTick = $arm.finishedTick
+        clockFrequency = $arm.clockFrequency
+        powerBefore = $arm.powerBefore
+        powerAfter = $arm.powerAfter
+        supervisorStatus = $arm.supervisorStatus
+        ownedJobEmpty = $arm.ownedJobEmpty
+        cleanupSucceeded = $arm.cleanupSucceeded
+        privateRequestRemoved = $arm.privateRequestRemoved
+        captureSha256 = if ($arm.PSObject.Properties['producerReceipt']) { $arm.producerReceipt.captureArtifact.sha256 }
+    }
     if ($arm.status -cne 'captured') {
         throw 'The native FFN probe failed; review its bounded supervision and arm receipt before any further work.'
     }
@@ -325,6 +347,7 @@ if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath)) {
 }
 
 # 1. ffn-plan (v1 geometry or v2 U2 MCKP sensitivity)
+$stageName = 'ffn-plan'
 [void](Assert-WithinBudget -Tracker $tracker -Stage 'ffn-plan')
 $planSites = Read-JsonPathOptional -Path $PlanSitesPath -Label 'PlanSites'
 $planRequest = $null
@@ -410,12 +433,14 @@ if (-not $PrintRequestOnly) {
         netPayloadBytes     = $netBytes
         reaches512MiBTarget = $reaches512
     }
+    $stageLedger['geometry'] = $envelopeCheck
     if ($Require512MiBEnvelope -and -not $reaches512) {
         throw "ffn-plan net packed-minus-factor payload ($netBytes bytes) is below the $targetBytes byte material envelope."
     }
 }
 
 # 2. calibration-manifest verification
+$stageName = 'calibration-manifest'
 [void](Assert-WithinBudget -Tracker $tracker -Stage 'calibration-manifest')
 $calibReq = Read-JsonPathOptional -Path $CalibrationPlanRequestPath -Label 'CalibrationPlanRequest'
 if ($null -eq $calibReq) {
@@ -519,6 +544,7 @@ $manifestDigest = if ($CalibrationManifestSha256) { $CalibrationManifestSha256 }
 if (-not $PrintRequestOnly -and $calibrationReceipt.manifestSha256 -cne $manifestDigest) {
     throw 'Calibration manifest differs from the independently reviewed plan.'
 }
+$stageName = 'plan-fit'
 $fitControls = [ordered]@{ rank = $RecoveryRank; ridge = $Ridge; timeBudgetMilliseconds = $TimeBudgetMilliseconds }
 $fitPlanReq = [ordered]@{
     schemaVersion = 1
@@ -535,10 +561,18 @@ $fitPlanDigest = if ($FitPlanSha256) { $FitPlanSha256 } elseif ($PrintRequestOnl
 if (-not $PrintRequestOnly -and $fitPlanReceipt.fitPlanSha256 -cne $fitPlanDigest) {
     throw 'Selected W8 geometry or fitting controls differ from the independently reviewed fit plan.'
 }
+if (-not $PrintRequestOnly) {
+    $stageLedger['fitPlan'] = [ordered]@{
+        manifestSha256 = $manifestDigest
+        fitPlanSha256 = $fitPlanDigest
+        selectedGeometrySha256 = $fitPlanReceipt.selectedGeometrySha256
+    }
+}
 $resolvedProbeExe = $null
 $probeSequences = $null
 
 if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
+    $stageName = 'uncompensated-probe'
     $probeBudget = Assert-WithinBudget -Tracker $tracker -Stage 'ffn-probe-group-omission'
     $resolvedProbeExe = Resolve-ExistingFileOrTemplate -Path $FfnProbePath -Label 'FfnProbePath' `
         -TemplateDefault 'C:\External\Tools\ffn_patch_probe.exe' -AllowPlaceholder:$PrintRequestOnly
@@ -618,13 +652,14 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
             fitPlanSha256 = $fitPlanDigest
             planRepresentation = $planReceipt.weightRepresentation
         }
-        $ffnProbeSupervision = Invoke-SupervisedW8Probe -Check $probeCheck -EvidenceDirectory $ProbeEvidenceDirectory
+        $ffnProbeSupervision = Invoke-SupervisedW8Probe -Check $probeCheck -EvidenceDirectory $ProbeEvidenceDirectory -LedgerKey 'uncompensatedProbe'
         $ffnProbeCaptureReceipt = $ffnProbeSupervision.producerReceipt
         $ffnProbeSupervision.PSObject.Properties.Remove('producerReceipt')
     }
 }
 
 # 3. ffn-surrogate schema-2 recovery fit
+$stageName = 'fit-capture'
 [void](Assert-WithinBudget -Tracker $tracker -Stage 'ffn-surrogate' -RequiredRemainingSeconds ([Math]::Ceiling($TimeBudgetMilliseconds / 1000.0) + 15))
 $resolvedSurrogateOut = if (-not [string]::IsNullOrWhiteSpace($SurrogateOutputPath)) {
     [System.IO.Path]::GetFullPath($SurrogateOutputPath)
@@ -677,12 +712,23 @@ $gateVerification = if ($PrintRequestOnly) {
         sourceOrderF32Gates = $surrogateReceipt.sourceOrderF32DevelopmentScreen
     }
 }
+if (-not $PrintRequestOnly) {
+    $stageLedger['fit'] = [ordered]@{
+        captureFileSha256 = $fitReq.captureFileSha256
+        published = $surrogateReceipt.published
+        artifactSha256 = if ($surrogateReceipt.PSObject.Properties['artifactSha256']) { $surrogateReceipt.artifactSha256 }
+        developmentScreen = $surrogateReceipt.developmentScreen
+        exportedFactorF64DevelopmentScreen = $surrogateReceipt.exportedFactorF64DevelopmentScreen
+        sourceOrderF32DevelopmentScreen = $surrogateReceipt.sourceOrderF32DevelopmentScreen
+    }
+}
 
 # 5. Optional ffn_patch_probe schema-3 compensated replay hook
 $ffnCompensatedReplayReceipt = $null
 $ffnReplaySupervision = $null
 $wantsCompensatedReplay = (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) -and ($IncludeCompensatedReplay -or $CompactedPlanOutputPath -or -not [string]::IsNullOrWhiteSpace($CompensatedReplayOutputPath) -or $PrintRequestOnly)
 if ($wantsCompensatedReplay -and ($PrintRequestOnly -or $gateVerification.allGatesPassed)) {
+    $stageName = 'compensated-probe'
     $replayBudget = Assert-WithinBudget -Tracker $tracker -Stage 'ffn-probe-schema3-replay'
     $resolvedReplayOut = if (-not [string]::IsNullOrWhiteSpace($CompensatedReplayOutputPath)) {
         [System.IO.Path]::GetFullPath($CompensatedReplayOutputPath)
@@ -710,9 +756,10 @@ if ($wantsCompensatedReplay -and ($PrintRequestOnly -or $gateVerification.allGat
         }
     } else {
         $probeCheck.probe = $replayReq
-        $ffnReplaySupervision = Invoke-SupervisedW8Probe -Check $probeCheck -EvidenceDirectory $ReplayEvidenceDirectory -RecoverySha256 $surrogateReceipt.artifactSha256
+        $ffnReplaySupervision = Invoke-SupervisedW8Probe -Check $probeCheck -EvidenceDirectory $ReplayEvidenceDirectory -RecoverySha256 $surrogateReceipt.artifactSha256 -LedgerKey 'compensatedProbe'
         $ffnCompensatedReplayReceipt = $ffnReplaySupervision.producerReceipt
         $ffnReplaySupervision.PSObject.Properties.Remove('producerReceipt')
+        $stageName = 'check-replay'
         $replayCheck = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -BonsaiToolsPath $BonsaiToolsPath -Request ([ordered]@{
             schemaVersion = 1
             operation = 'check-replay'
@@ -732,9 +779,15 @@ if ($wantsCompensatedReplay -and ($PrintRequestOnly -or $gateVerification.allGat
         $ffnCompensatedReplayReceipt | Add-Member -NotePropertyName verification -NotePropertyValue $replayCheck
         $gateVerification | Add-Member -NotePropertyName replayDevelopmentScreen -NotePropertyValue $replayCheck.developmentScreen
         $gateVerification.allGatesPassed = $gateVerification.allGatesPassed -and $replayCheck.developmentScreen.passed
+        $stageLedger['replay'] = [ordered]@{
+            developmentScreen = $replayCheck.developmentScreen
+            captureFileSha256 = $replayCheck.captureFileSha256
+            compactedPlanSha256 = $replayCheck.compactedPlanSha256
+        }
     }
 }
 
+$stageName = 'summary'
 $powerAfter = Get-HostPowerSnapshot
 $powerCheck = Test-PowerEligibility -Snapshots @($powerBefore, $powerAfter)
 $finalBudget = Assert-WithinBudget -Tracker $tracker -Stage 'summary'
@@ -781,6 +834,8 @@ if (-not $PrintRequestOnly -and -not $gateVerification.allGatesPassed -and -not 
             schemaVersion = 1
             kind = 'weight-editing-ffn-omission-receipt'
             status = 'failed'
+            failedStage = $stageName
+            completedStages = $stageLedger
             manifestSha256 = $CalibrationManifestSha256
             fitPlanSha256 = $FitPlanSha256
             budgetSeconds = $BudgetSeconds
