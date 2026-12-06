@@ -595,6 +595,19 @@ fn packed_artifact(
         return Err("Temporary extractor differs from reviewed source.".into());
     }
     context.environment.extend(BTreeMap::from([
+        // The pinned workspace lock names Runner before its repository rename.
+        // Git resolves the old URL to the public repository at the same locked commit.
+        ("CARGO_NET_GIT_FETCH_WITH_CLI".into(), "true".into()),
+        ("GIT_CONFIG_COUNT".into(), "1".into()),
+        (
+            "GIT_CONFIG_KEY_0".into(),
+            "url.https://github.com/symbiogenesis/SnapdragonBonsaiRunner.insteadOf".into(),
+        ),
+        (
+            "GIT_CONFIG_VALUE_0".into(),
+            "https://github.com/symbiogenesis/SwiftBonsai2Runner".into(),
+        ),
+        ("GIT_TERMINAL_PROMPT".into(), "0".into()),
         ("RUSTC".into(), rustc.to_string_lossy().into_owned()),
         ("RUSTC_WRAPPER".into(), String::new()),
         ("RUSTC_WORKSPACE_WRAPPER".into(), String::new()),
