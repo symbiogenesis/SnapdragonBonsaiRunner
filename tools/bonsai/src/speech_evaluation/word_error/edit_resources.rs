@@ -7,6 +7,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{EditComparison, FilePin};
 use crate::{Result, bounded_input, identity};
+use bonsai_artifacts::asr_edit_capture::{self, ArmKind as Arm, Artifact};
+
+#[cfg(windows)]
+mod native;
+mod native_proof;
+#[cfg(windows)]
+pub(in crate::speech_evaluation) use native::{Request as CaptureRequest, capture};
+
+pub(in crate::speech_evaluation) fn profile(workers: usize) -> Result<Value> {
+    Ok(json!({
+        "schemaVersion":1,
+        "settings":asr_edit_capture::settings(workers).map_err(|error| error.to_string())?,
+        "settingsSha256":asr_edit_capture::settings_sha256(workers).map_err(|error| error.to_string())?,
+        "modelProcessStarted":false,
+        "productionQualified":false
+    }))
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,14 +34,6 @@ pub(super) struct Request {
     // workload digest, but cannot pass the current exact-input gate.
     #[serde(default)]
     workload: Option<FilePin>,
-}
-
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-enum Arm {
-    Original,
-    Smaller,
-    Edited,
 }
 
 #[derive(Deserialize)]
@@ -114,7 +123,7 @@ enum Ac {
     Unknown,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Power {
     ac_status: Ac,
@@ -151,18 +160,69 @@ struct Capture {
     before: Power,
     after: Power,
     observations: [Observation; 3],
+    #[serde(default)]
+    native_run: Option<FilePin>,
+}
+
+fn native_clips(
+    pin: &FilePin,
+    plan: &Plan,
+    references: &BTreeMap<String, String>,
+) -> Result<Vec<Artifact>> {
+    let order = admit_workload(pin, plan, references)?;
+    let workload: Workload = bounded_input::read_json_bytes(&pin.read(64 * 1024)?)?;
+    workload
+        .clips
+        .into_iter()
+        .zip(order)
+        .map(|(clip, expected)| {
+            if clip.pcm.sha256 != expected {
+                return Err("ASR native workload order changed.".into());
+            }
+            let bytes = u64::from(clip.sample_count) * 4;
+            let original = clip.pcm.read(bytes)?;
+            if original.len() != usize::try_from(bytes).map_err(|e| e.to_string())? {
+                return Err("ASR native workload clip extent changed.".into());
+            }
+            asr_edit_capture::pcm(&original).map_err(|error| error.to_string())?;
+            Ok(Artifact {
+                path: clip.pcm.path,
+                bytes,
+                sha256: clip.pcm.sha256,
+            })
+        })
+        .collect()
 }
 
 fn admit_plan(plan: &Plan, comparison: &EditComparison) -> Result<()> {
-    if plan.schema_version != 1
-        || plan.reference_sha256 != comparison.reference.sha256
+    if plan.reference_sha256 != comparison.reference.sha256
         || plan.executable_sha256 != comparison.executable_sha256
         || plan.settings_sha256 != comparison.settings_sha256
         || plan.reference_model_sha256 != comparison.reference_model_sha256
         || plan.smaller_model_sha256 != comparison.smaller_model_sha256
         || plan.adapter_sha256 != comparison.adapter_sha256
         || plan.adapter_scale != comparison.adapter_scale
-        || !identity::is_lower_hex(&plan.workload_sha256, 64)
+    {
+        return Err("ASR resource plan differs from the comparison profiles.".into());
+    }
+    validated_derivation(plan)?;
+    Ok(())
+}
+
+fn validated_derivation(plan: &Plan) -> Result<bonsai_artifacts::speech_lora::AsrRecoveryReceipt> {
+    if plan.schema_version != 1
+        || [
+            &plan.reference_sha256,
+            &plan.executable_sha256,
+            &plan.settings_sha256,
+            &plan.reference_model_sha256,
+            &plan.smaller_model_sha256,
+            &plan.adapter_sha256,
+            &plan.workload_sha256,
+        ]
+        .into_iter()
+        .any(|hash| !identity::is_lower_hex(hash, 64))
+        || !(0.0 < plan.adapter_scale && plan.adapter_scale <= 2.0)
         || ![Arm::Original, Arm::Smaller, Arm::Edited]
             .iter()
             .all(|arm| plan.order.contains(arm))
@@ -199,7 +259,7 @@ fn admit_plan(plan: &Plan, comparison: &EditComparison) -> Result<()> {
             "ASR resource plan requires the source-bound recovery derivation receipt.".into(),
         );
     }
-    Ok(())
+    Ok(derivation)
 }
 
 fn recognition_pin(arm: Arm, comparison: &EditComparison) -> &str {
@@ -216,8 +276,10 @@ fn admit_capture(
     plan_hash: &str,
     comparison: &EditComparison,
 ) -> Result<()> {
-    if capture.schema_version != 1
-        || capture.plan_sha256 != plan_hash
+    if !matches!(
+        (capture.schema_version, capture.native_run.is_some()),
+        (1, false) | (2, true)
+    ) || capture.plan_sha256 != plan_hash
         || capture.workload_sha256 != plan.workload_sha256
         || capture.aggregate_ms == 0
         || capture
@@ -323,6 +385,23 @@ pub(super) fn assess(
         .checked_sub(edited.peak_private_bytes)
         .is_some_and(|savings| savings >= plan.min_private_savings_bytes);
     let performance_eligible = matched_power && within_budget && complete && capture_order_verified;
+    let source_bound = if let Some(native) = &capture.native_run {
+        let workload = request
+            .workload
+            .as_ref()
+            .ok_or("Source-bound ASR capture requires the independently pinned PCM workload.")?;
+        native_proof::verify(
+            native,
+            &request.plan,
+            &plan,
+            &capture,
+            comparison,
+            &native_clips(workload, &plan, references)?,
+        )?;
+        true
+    } else {
+        false
+    };
     Ok(json!({
         "planSha256":request.plan.sha256,
         "captureSha256":request.capture.sha256,
@@ -345,6 +424,10 @@ pub(super) fn assess(
         "latencyThresholdMet":performance_eligible.then_some(latency_pass),
         "memoryThresholdMet":performance_eligible.then_some(memory_pass),
         "screenPassed":performance_eligible && accuracy_preserved && edit_improved_smaller && latency_pass && memory_pass,
+        "sourceBoundCaptureVerified":source_bound,
+        "sourceBoundScreenPassed":source_bound.then_some(performance_eligible && accuracy_preserved && edit_improved_smaller && latency_pass && memory_pass),
+        "nativePrivateMemoryDefinition":source_bound.then_some("25 ms sampled root-process private commit peak; lower bound, excludes mapped residency"),
+        "powerStability":"unknown-between-endpoints",
         "independentProvenanceVerified":false,
         "productionQualified":false
     }))
