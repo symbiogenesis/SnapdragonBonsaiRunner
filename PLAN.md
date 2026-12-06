@@ -331,8 +331,18 @@ checkers, fixtures and receipts under the
   entry points and check UI Automation roles, names, focus, state and input
   ownership, real IME composition/commit/cancel, bidi selection and clipboard,
   and the measurable layout and contrast checks. Keep preview and packaged
-  verdicts scoped to their entry points. Use fixed scripts for direct Narrator,
-  system IME and bidirectional review of what the user hears, sees and can do.
+  verdicts scoped to their entry points. Drive fixed desktop scripts and check
+  expected Narrator utterance content/order from actual captured announcements,
+  system IME text/selection transitions and bidirectional glyph/selection
+  positions against known fixtures. Check control visibility, bounds, overlap,
+  clipping, reachable actions and the existing 4.5:1 text contrast minimum at
+  declared sizes and DPI/theme combinations, using theme-resolved colors. Measure
+  input-to-present and frame latency against frozen responsiveness bounds. Use
+  an independent vision/audio-capable agent with captured
+  pixels/audio and a frozen rubric for residual appearance/announcement checks
+  not covered by instrumentation; keep missing observations pending rather than
+  inferring accessibility from UI Automation alone. Follow the [mechanical and
+  agent-decidable gates](docs/validation.md#mechanical-and-agent-decidable-gates).
   Complete final-source native UI analysis and named ergonomics, appearance,
   profile, reader-size, Settings, deletion, context/Thinking and iteration controls.
   Verify first-frame shortcut and Escape ownership in audio setup help and
@@ -412,9 +422,13 @@ checkers, fixtures and receipts under the
   when diagnosing failed startup or pipe exchange.
 - [ ] Qualify Settings scope, compact/wrapped navigation, persistence, generation
   locks, adapter disclosure, diagnostics, scrolling and Close/Escape focus return.
+  Assert the documented visible/reachable navigation, focus and enabled-state
+  matrix at normal and minimum dimensions, not a subjective style preference.
 - [ ] Qualify responsive sidebar/drawer/hide/reopen behavior, stable manual width,
   branding/footer contrast, narrow composer controls, reading size/width and
   appearance persistence across restart and conversation-saving opt-out.
+  Check documented sidebar mode/width, reading size/width and theme transitions
+  from geometry, resolved colors and persisted values.
 - [ ] Qualify more than 16 conversations, branching/saving/reopening, virtualized
   live search and bounded encrypted storage while preserving drafts, settings,
   history, selection and keyboard focus.
@@ -466,7 +480,7 @@ checkers, fixtures and receipts under the
   final native analysis on the settled source.
 - [ ] Qualify speech after X1/X2 data-directory moves, CPU-feature or Windows
   changes, retaining pinned-model loading/tokenization/sampling, workspace/lease,
-  listening and lifecycle gates.
+  the S1 audio quality and S3 transcript gates and lifecycle checks.
 - [ ] Qualify [Bonsai 2.5 `mmproj`](config/bonsai-2-5-27b.lock.json)
   verification and provisioning, offline reuse of verified cached projectors,
   the `768 MiB` reserve, and `--no-mmproj` across X1/X2 memory configurations.
@@ -475,8 +489,10 @@ checkers, fixtures and receipts under the
   Qualify suffix/projector coexistence on the pinned Prism release, projector
   suppression on older suffix runtimes and text-only profiles, composer loading,
   draft staging during model preparation and encrypted attachment persistence.
-  Use repeatable PQ2 visual-reasoning misses with the required details still
-  visible in Runner's normalized images to decide whether `DR-Alt` is warranted.
+  Use repeated PQ2 failures against held-out known image answers to decide whether
+  `DR-Alt` is warranted. Check the required features survive Runner's normalization
+  against fixed region/feature fixtures or independent image-capable agent review
+  of the exact normalized bytes; missing or ambiguous feature evidence stays pending.
   [ZwZ2 baseline procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
 - [ ] Qualify full selected context/output, long histories, speech, offline
   restart, memory pressure and recovery. Independently exercise requested
@@ -506,7 +522,10 @@ checkers, fixtures and receipts under the
 - [ ] Complete signed-distribution acceptance: binary provenance, dependency and
   license notices, clean-machine prerequisites, installation, upgrades and rollback.
   Compare signatures, artifact and dependency locks, and shipped notice inventories
-  automatically. Surface changes in trust or license obligations for review.
+  automatically. Check changed trust or license obligations against independently
+  pinned policy and primary-source license/notice evidence; unexplained or
+  unsupported changes fail admission, while changing policy requires separate
+  authorization.
 
 ### Native application improvements
 
@@ -568,8 +587,9 @@ checkers, fixtures and receipts under the
   end-to-end. Qualify `inference-authority-v1` in sandbox CI and verify actual-model
   X1/MXC loading, atomic Job limits and exact identity without weaker fallback.
   Evaluate typed effective-policy, case and teardown receipts against the reviewed
-  authority matrix. Require the matching sandbox and actual-model verdicts and
-  surface changed permissions or unexplained results for review.
+  authority matrix. Require the matching sandbox and actual-model verdicts;
+  changed permissions outside the declared matrix or unexplained results fail
+  admission rather than relying on an informal sign-off.
 - [ ] Qualify trusted-host artifact ancestor sharing and nested rename/DELETE
   regressions through native/AppContainer integration; host guards must outlive
   contained readers and preserve their narrower rights. Exercise successful
@@ -598,12 +618,14 @@ checkers, fixtures and receipts under the
   Stop/recovery, task latency and peak memory. Include `#8` `Worker::settled_within`
   and the `speech-tts` cooperative `CancelHook`, plus `#50` incremental TTS
   segmentation, in owning compiled checks and actual-model use.
-- [ ] Generate and independently review exact-artifact Bonsai 2.5 and NariQ
+- [ ] Generate and independently verify exact-artifact Bonsai 2.5 and NariQ
   inventories with [`gguf` control-inventory](tools/bonsai/README.md#control-token-inventory).
   Use the compiled exact-set comparison to verify both directions against the
-  broker's independently pinned guard fixture. Review new or reclassified
-  spellings and bind the reviewed decisions to regression cases. Qualify native
-  count/generation sessions for escaped and
+  broker's independently pinned guard fixture. Classify new or reclassified
+  spellings from immutable tokenizer metadata, template use and independent
+  parser/tokenizer controls; bind each agent decision and its source evidence to
+  positive and negative regression cases. Leave unexplained differences pending.
+  Qualify native count/generation sessions for escaped and
   split text, history and reasoning, accepted lookalikes, fixed-400 recovery and
   canonical request parity. Retain the existing 33-spelling Swift fixture for
   its bound tokenizer and keep the Qwen reference vocabulary controls independent.
@@ -635,8 +657,11 @@ checkers, fixtures and receipts under the
   scorer/restore tamper controls in owning CI. Use the original evaluator and
   authentic packet for the independent offline handoff.
   Validate typed records against the native selection from each reviewed
-  consumer inventory before sealing. Route unstructured output and uncertain
-  sensitivity for review before retention.
+  consumer inventory before sealing. Require allowed credential-free fields
+  and known replay consumers; exclude unstructured or potentially sensitive
+  output until independently classified from its exact bytes. Never treat a
+  redaction scan as authorization to retain private data; if required replay
+  bytes cannot be admitted, keep the associated gate pending.
   Verify retrieval and independent replay with the separately retained manifest
   digest. Keep required raw bytes, including review inputs and losing outcomes.
 
@@ -651,8 +676,10 @@ checkers, fixtures and receipts under the
   hosted images, preserving complete correctness, input mutation, packaging
   and independent ABI/SDK obligations. Compare named reference cases, inputs,
   geometry and order, numerical tolerances, exclusions and unsupported outcomes
-  with independently pinned inventories. Keep review on changed coverage and
-  assumptions and preserve the linked gates' independent execution and replay.
+  with independently pinned inventories. Report changed coverage and assumptions
+  as explicit differences; require independent source-backed justification and
+  counterexamples before admitting a revised inventory, or retain the original
+  gate. Preserve the linked gates' independent execution and replay.
 - [ ] Qualify released private HTTP and internal-worker counting, adapter
   readiness/scales, active-graph cancellation, reset/rollback and stale-state
   rejection, with independently retained Prism-owned receipts.
@@ -782,8 +809,15 @@ checkers, fixtures and receipts under the
   complete graph/cache/code/PCM observations using the
   [speech acceptance workloads](docs/cpp-retirement.md#speech-acceptance).
   Close tokenizer/sampler, voice identity, Design/Base lifetime, cancellation,
-  recovery, listening and resources; diagnose the latency regression with matched
-  power. Mathematical controls and replay tooling do not close model acceptance.
+  recovery, audio quality and resources; diagnose the latency regression with
+  matched power. Apply objective spoken-coverage, waveform, gap/underrun and
+  timing checks to the complete clips and live playback under the [speech
+  packet](docs/daily-use-review.md#speech-listening-packet). Apply the existing
+  rubric to the remaining intelligibility, pronunciation, prosody, voice
+  consistency and audible continuity dimensions using independent blinded
+  audio-capable agent review of exact audio; absent suitable audio observations
+  remain pending. Mathematical controls and replay tooling do not close model
+  acceptance.
   Include owning compiled CI and actual-model validation of `#8` (`synthesize_*_cancellable`)
   and `#45`–`#48` (`sampling.rs` finite/`f64`/`Option<usize>` greedy and repetition-penalty
   ordering, GGUF `TYPE_BOOL`/UTF-8/`INT32` `general.alignment`/bounds, and scalar-boundary
@@ -797,8 +831,9 @@ checkers, fixtures and receipts under the
   First supply a reviewed session-bound provider for exact loaded-DSP bytes and
   effective usable VTCM; package/URI selection and capacity attributes cannot
   supply those missing observations. `Q8HvxQuantizationOracle` covers independent
-  host HVX (`0x2008` binary16/QF16) quantization arithmetic controls; still review
-  predeclared scalar projection-error tolerances for ordinary speech activations,
+  host HVX (`0x2008` binary16/QF16) quantization arithmetic controls; still derive
+  and freeze independently justified scalar projection-error tolerances for
+  ordinary speech activations from numerical/reference controls before capture,
   then qualify actual signed-path error on device independently of the exact diagnostic
   subset. Verify cancellation and the original absolute work deadline through
   controlled oracle preparation and final review, preserving native cleanup reserves.
@@ -847,9 +882,11 @@ checkers, fixtures and receipts under the
   scalar fallback and cancellation. Measure X1 first audio, streaming
   supply gaps, Rust ASR model intake and long-clip encoder peak memory and latency
   with matched power. Complete compiled CI,
-  actual-model `fp64`/teacher-forced/listening and X1/X2 device gates before
-  promotion. Score paired, independently pinned human and ASR transcripts with
-  the [offline word error rate scorer](tools/bonsai/README.md#offline-asr-word-error-rate).
+  actual-model `fp64`/teacher-forced/S1 audio quality and X1/X2 device gates before
+  promotion. Score paired ASR transcripts with the [offline word error rate
+  scorer](tools/bonsai/README.md#offline-asr-word-error-rate) against independently
+  pinned known spoken scripts or separately verified reference transcriptions
+  (never the ASR under test). Keep ambiguous or unverified references pending.
 - [ ] Retire the remaining Windows queue ABI, Prism reference and external
   reference runtime native/DLL families
   [file by file](docs/cpp-retirement.md): replace source assertions, geometry IDs,
