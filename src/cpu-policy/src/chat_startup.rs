@@ -406,6 +406,9 @@ pub struct Synthesis {
     pub voice_model: PathBuf,
     /// Canonical synthesis model quantization.
     pub quantization: String,
+    /// Restore the adapter-free Base talker for an owned Q8 speech launch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_weight_edit: bool,
     /// Optional override of synthesis threads.
     pub threads: Option<usize>,
 }

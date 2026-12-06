@@ -519,6 +519,7 @@ pub(crate) fn check_launch_option_names(
                 | "HexagonPollMs"
                 | "TtsQuantization"
                 | "TtsThreads"
+                | "NoTtsWeightEdit"
                 | "FrontendPort"
                 | "BackendPort"
                 | "CanaryPort"

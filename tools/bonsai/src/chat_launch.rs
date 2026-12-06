@@ -81,6 +81,8 @@ struct Request {
     tts_quantization: String,
     #[serde(default)]
     tts_threads: u16,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_tts_weight_edit: bool,
     #[serde(default, rename = "DaisyRoseLora")]
     daisyrose_lora: Option<PathBuf>,
     #[serde(default, rename = "NoDaisyRoseLora")]
@@ -1449,6 +1451,9 @@ fn legacy_arguments(prepared: &PreparedChat) -> crate::Result<Vec<String>> {
         argument(&mut arguments, "--tts-codec", &owned.codec);
         argument(&mut arguments, "--tts-voice-model", &owned.voice_model);
         argument(&mut arguments, "--tts-quantization", &owned.quantization);
+        if owned.no_weight_edit {
+            arguments.push("--no-tts-weight-edit".into());
+        }
         if let Some(threads) = owned.threads {
             argument(&mut arguments, "--tts-threads", threads.to_string());
         }
@@ -1494,6 +1499,7 @@ fn prepared_configuration(
             codec: path_field(models, "TtsCodecPath")?,
             voice_model: path_field(models, "TtsVoiceModelPath")?,
             quantization: request.tts_quantization.clone(),
+            no_weight_edit: request.no_tts_weight_edit,
             threads: (request.tts_threads != 0).then(|| usize::from(request.tts_threads)),
         })
     } else {

@@ -48,6 +48,40 @@ pub fn from_json_str(json: &str) -> io::Result<TalkerLoraAdapter> {
     into_adapter(speech_lora::from_json_str(json, SpeechTarget::Tts)?)
 }
 
+/// Load the frozen rank-one Base edit against the service's verified model lock.
+///
+/// # Errors
+/// Rejects a changed talker or codec identity, candidate bytes or artifact schema.
+pub fn voice_design_edit(verified_lock: &str) -> io::Result<TalkerLoraAdapter> {
+    use bonsai_artifacts::tts_edit_capture::{ADAPTER_SHA256, sha256};
+    const CANDIDATE: &str = include_str!("../voicedesign-to-base-k0-r1.json");
+    let lock: serde_json::Value = serde_json::from_str(verified_lock)?;
+    for (role, digest) in [
+        (
+            "talker",
+            "575610ab1ddcca4dca6bd9a64bcd859d93bbad8764f9cab24e1dbc0c51f62276",
+        ),
+        (
+            "voice_talker",
+            "4b9a33a236908dd9435a42f7a396e38038329d053b704342a6413c08544c4fda",
+        ),
+        (
+            "codec",
+            "1883beeed99348fc35e23dd225e9082f93f6f8c109330a33d935baa8acdbfd94",
+        ),
+    ] {
+        if lock["files"][role]["sha256"].as_str() != Some(digest) {
+            return Err(io::Error::other("Incompatible VoiceDesign edit model set."));
+        }
+    }
+    if sha256(CANDIDATE.as_bytes())? != ADAPTER_SHA256 {
+        return Err(io::Error::other(
+            "Invalid embedded VoiceDesign edit digest.",
+        ));
+    }
+    from_json_str(CANDIDATE)
+}
+
 /// Reads a Talker LoRA artifact from an absolute path with an optional SHA-256 pin.
 ///
 /// # Errors
@@ -105,6 +139,20 @@ mod tests {
             }
         })
         .to_string()
+    }
+
+    #[test]
+    fn embedded_voice_design_edit_matches_frozen_factors_and_locked_models() -> io::Result<()> {
+        let lock = include_str!("../model.lock.json");
+        let adapter = voice_design_edit(lock)?;
+        assert_eq!(adapter.name, "voicedesign-to-base-k0-r1");
+        assert_eq!(adapter.patches.len(), 1);
+        let patch = &adapter.patches["talker.blk.0.attn_k.weight"];
+        assert_eq!((patch.in_dim, patch.out_dim, patch.rank), (2048, 1024, 1));
+        assert_eq!(patch.scale.to_bits(), 1.0_f32.to_bits());
+        assert!(voice_design_edit(include_str!("../model-q4.lock.json")).is_err());
+        assert!(voice_design_edit(&lock.replace("1883beeed99348fc", "9883beeed99348fc")).is_err());
+        Ok(())
     }
 
     fn sparse_json(scale: f32) -> String {

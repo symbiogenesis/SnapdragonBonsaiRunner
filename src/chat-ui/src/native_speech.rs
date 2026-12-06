@@ -81,6 +81,7 @@ pub(crate) struct Launch {
     pub(crate) codec: Option<PathBuf>,
     pub(crate) voice_model: Option<PathBuf>,
     pub(crate) quantization: Option<String>,
+    pub(crate) no_weight_edit: bool,
     pub(crate) threads: Option<usize>,
     pub(crate) evidence: PathBuf,
 }
@@ -163,6 +164,9 @@ impl Launch {
                 OsString::from("--voice-model"),
                 voice_model.clone().into_os_string(),
             ]);
+            if !self.no_weight_edit && self.quantization.as_deref().unwrap_or("Q8_0") == "Q8_0" {
+                arguments.push("--voice-design-edit".into());
+            }
         }
         if let Some(quantization) = &self.quantization {
             arguments.extend([
@@ -729,6 +733,7 @@ fn main() -> std::io::Result<()> {
             codec: Some(codec),
             voice_model: Some(voice.clone()),
             quantization: None,
+            no_weight_edit: false,
             threads: None,
             evidence: directory,
         };
@@ -742,6 +747,25 @@ fn main() -> std::io::Result<()> {
                 .any(|[flag, value]| flag == "--voice-model" && value == voice.as_os_str())
         );
         assert!(policy.readonly_paths.contains(&voice));
+        assert!(
+            specification
+                .arguments
+                .iter()
+                .any(|arg| arg == "--voice-design-edit")
+        );
+        for (disabled, quantization) in [(true, "Q8_0"), (false, "Q4_K_M")] {
+            launch.no_weight_edit = disabled;
+            launch.quantization = Some(quantization.into());
+            let (spec, _, _private) = launch
+                .specification(&key, 8767)
+                .map_err(|_| io::Error::other("Could not prepare TTS rollback"))?;
+            assert!(
+                !spec
+                    .arguments
+                    .iter()
+                    .any(|arg| arg == "--voice-design-edit")
+            );
+        }
         launch.voice_model = None;
         assert!(launch.validate().is_err());
         Ok(())
@@ -972,6 +996,7 @@ fn main() -> std::io::Result<()> {
             voice_model: None,
             quantization: None,
             threads: Some(8),
+            no_weight_edit: false,
             evidence: directory.clone(),
         };
         let (specification, policy, _private) = launch

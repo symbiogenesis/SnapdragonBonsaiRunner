@@ -890,6 +890,7 @@ fn packaged_preparation_requires_opt_in_and_matches_legacy_model_and_speech() ->
         let mut fixture = fixture("typed-preparation")?;
         fixture.request["PreparationStage"] = json!(stage);
         fixture.request["PreparedOutput"] = json!(PreparedOutput::AdvertisedV1);
+        fixture.request["NoTtsWeightEdit"] = json!(true);
         let legacy = prepare_backend(
             plan(fixture.request.clone())?,
             &mut Recorder::new(fixture.root.clone()),
@@ -910,6 +911,14 @@ fn packaged_preparation_requires_opt_in_and_matches_legacy_model_and_speech() ->
         assert_eq!(legacy["Arguments"], json!(legacy_arguments(&prepared)?));
         assert_eq!(prepared.canary.is_some(), stage == "speech");
         assert_eq!(prepared.tts.is_some(), stage == "speech");
+        if let Some(tts) = &prepared.tts {
+            assert!(tts.owned.as_ref().is_some_and(|owned| owned.no_weight_edit));
+            assert!(
+                legacy_arguments(&prepared)?
+                    .iter()
+                    .any(|arg| arg == "--no-tts-weight-edit")
+            );
+        }
     }
     Ok(())
 }

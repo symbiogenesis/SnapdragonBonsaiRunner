@@ -37,6 +37,8 @@ pub struct ServiceArgs {
     pub lora_path: Option<PathBuf>,
     /// Optional runtime `LoRA` adapter scale override in `0.0..=2.0`.
     pub lora_scale: Option<f32>,
+    /// Apply the embedded VoiceDesign-to-Base edit to the locked Q8 TTS talker.
+    pub voice_design_edit: bool,
 }
 
 /// Reviewed TTS talker artifact selection, independent of checkpoint identity.
@@ -78,7 +80,8 @@ pub fn require_native_host() -> io::Result<()> {
 /// `--version` must appear alone. ASR accepts `--model`, `--token-file`, optional
 /// `--port`, bounded `--threads`, optional `--lora-path` and `--lora-scale`; TTS
 /// additionally requires `--codec` and `--voice-model`, and accepts bounded `--threads`,
-/// pinned `--quantization Q8_0|Q4_K_M`, optional `--lora-path` and `--lora-scale`.
+/// pinned `--quantization Q8_0|Q4_K_M` and the Q8-only `--voice-design-edit`
+/// as an alternative to an external adapter.
 /// Every supplied path must already name an external regular non-reparse file.
 ///
 /// # Errors
@@ -98,6 +101,7 @@ pub fn parse(kind: Kind, arguments: impl IntoIterator<Item = OsString>) -> io::R
     let mut voice_model = None;
     let (mut threads, mut quantization) = (None, None);
     let (mut lora_path, mut lora_scale) = (None, None);
+    let mut voice_design_edit = false;
     while let Some(option) = arguments.next() {
         match option.to_str() {
             Some("--model") if model.is_none() => {
@@ -147,13 +151,19 @@ pub fn parse(kind: Kind, arguments: impl IntoIterator<Item = OsString>) -> io::R
             Some("--lora-scale") if lora_scale.is_none() => {
                 lora_scale = Some(parse_lora_scale_arg(&mut arguments)?);
             }
+            Some("--voice-design-edit") if kind == Kind::QwenTts && !voice_design_edit => {
+                voice_design_edit = true;
+            }
             _ => return Err(invalid_arguments()),
         }
     }
     if kind == Kind::QwenTts && (codec.is_none() || voice_model.is_none()) {
         return Err(invalid_arguments());
     }
-    if lora_scale.is_some() && lora_path.is_none() {
+    if (lora_scale.is_some() && lora_path.is_none())
+        || (voice_design_edit
+            && (lora_path.is_some() || quantization == Some(TtsQuantization::Q4KM)))
+    {
         return Err(invalid_arguments());
     }
     let arguments = ServiceArgs {
@@ -169,6 +179,7 @@ pub fn parse(kind: Kind, arguments: impl IntoIterator<Item = OsString>) -> io::R
         quantization: quantization.unwrap_or_default(),
         lora_path,
         lora_scale,
+        voice_design_edit,
     };
     if arguments.port < 1024 {
         return Err(invalid_arguments());
@@ -759,6 +770,7 @@ mod tests {
             quantization: super::TtsQuantization::default(),
             lora_path: None,
             lora_scale: None,
+            voice_design_edit: false,
         };
         assert!(verify_models(Kind::QwenTts, &wrong, pin).is_err());
         Ok(())
@@ -1105,6 +1117,40 @@ mod tests {
 
         let _ = fs::remove_dir_all(&directory);
         Ok(())
+    }
+
+    #[test]
+    fn frozen_voice_design_edit_requires_q8_tts_without_an_external_adapter() -> io::Result<()> {
+        let (directory, mut arguments) = fixture()?;
+        let file = directory.join("codec.gguf");
+        fs::write(&file, b"fixture")?;
+        let mut asr = arguments.clone();
+        asr.push("--voice-design-edit".into());
+        assert!(parse(Kind::Canary, asr).is_err());
+        arguments.extend([
+            "--codec".into(),
+            file.clone().into_os_string(),
+            "--voice-model".into(),
+            file.clone().into_os_string(),
+        ]);
+        let Command::Serve(baseline) = parse(Kind::QwenTts, arguments.clone())? else {
+            return Err(io::Error::other("Expected TTS arguments."));
+        };
+        assert!(!baseline.voice_design_edit);
+        arguments.push("--voice-design-edit".into());
+        let Command::Serve(edited) = parse(Kind::QwenTts, arguments.clone())? else {
+            return Err(io::Error::other("Expected TTS arguments."));
+        };
+        assert!(edited.voice_design_edit);
+        for extra in [
+            vec![OsString::from("--voice-design-edit")],
+            vec!["--quantization".into(), "Q4_K_M".into()],
+            vec!["--lora-path".into(), file.into_os_string()],
+            vec!["--lora-scale".into(), "0".into()],
+        ] {
+            assert!(parse(Kind::QwenTts, arguments.iter().cloned().chain(extra)).is_err());
+        }
+        fs::remove_dir_all(directory)
     }
 
     #[test]

@@ -188,21 +188,19 @@ fn run() -> io::Result<()> {
                     bonsai_speech_tts::format_startup_failure("Rust model loading", error)
                 );
             })?;
-            if let Some(lora_path) = &arguments.lora_path {
-                let adapter = startup_step("LoRA adapter loading", || {
+            if arguments.voice_design_edit {
+                startup_step("embedded VoiceDesign edit", || {
+                    let adapter = bonsai_speech_tts::lora_io::voice_design_edit(lock_json)?;
+                    synthesizer.set_lora(Some(adapter))
+                })?;
+            } else if let Some(lora_path) = &arguments.lora_path {
+                startup_step("LoRA adapter loading", || {
                     let mut adapter =
                         bonsai_speech_tts::load_talker_lora_from_file(lora_path, None)?;
                     if let Some(scale) = arguments.lora_scale {
                         adapter.apply_scale(scale)?;
                     }
-                    Ok(adapter)
-                })?;
-                synthesizer.set_lora(Some(adapter)).inspect_err(|error| {
-                    let _written = writeln!(
-                        io::stderr().lock(),
-                        "{}",
-                        bonsai_speech_tts::format_startup_failure("LoRA adapter loading", error)
-                    );
+                    synthesizer.set_lora(Some(adapter))
                 })?;
             }
             let engine = NativeEngine {

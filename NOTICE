@@ -25,6 +25,13 @@ revision 5916bf7c79dbb4e66fc059cdc507a79a23a28bb4.
 Copyright (c) 2023-2026 The omnivoice.cpp authors.
 MIT permission terms are retained in src/speech-tts/LICENSE.qwen-core.
 
+The embedded voicedesign-to-base-k0-r1.json adapter derives from Alibaba
+Cloud's Qwen3-TTS-12Hz-1.7B-VoiceDesign and Qwen3-TTS-12Hz-1.7B-Base
+weights under Apache License 2.0. Runner extracted a rank-one difference
+from their Q8_0 talker key projections and pruned half the input coefficients.
+GGUF source: https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF
+(revision b7ee2e8c7459c3bea99da23e3d178125a7d1713c).
+
 The Rust PTQ1 reference collector's ABI declarations and immutable controls use
 the pinned llama.cpp public headers at
 73bfe6cc485554822f80c473a3c0c4f25e80f41b from
