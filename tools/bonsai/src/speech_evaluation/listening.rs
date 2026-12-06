@@ -2,26 +2,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use bonsai_artifacts::tts_edit_capture::{
+    ADAPTER_SCALE as FROZEN_ADAPTER_SCALE, ADAPTER_SHA256 as FROZEN_ADAPTER_SHA256,
+    REQUESTS as FROZEN_REQUESTS, SAMPLE_RATE as FROZEN_SAMPLE_RATE, request_body,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::FilePin;
 use crate::{Result, bounded_input, identity};
-
-const FROZEN_ADAPTER_SHA256: &str =
-    "ba15dcfd7bd6b285c55794fa389dbd1459c9c5b410415e5156f0f357eff6802a";
-const FROZEN_ADAPTER_SCALE: f32 = 1.0;
-const FROZEN_SAMPLE_RATE: u32 = 24_000;
-const FROZEN_REQUESTS: [(&str, &str); 2] = [
-    (
-        "The library is closed. I left the key beside the blue notebook.",
-        "A warm, low-pitched, patient adult narrator with a steady pace and clear pauses.",
-    ),
-    (
-        "\"Please wait,\" Mira said. \"The next train arrives in seven minutes.\"",
-        "A bright, animated adult speaker with crisp articulation and a lively pace.",
-    ),
-];
 
 /// Independently reviewed runtime identities. The planner never fabricates a
 /// runtime pin or reads a model to infer one from a filename.
@@ -46,11 +35,11 @@ pub(super) struct Request {
 /// The caller is responsible for authenticating this independent document.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Assessment {
+pub(super) struct Assessment {
     schema_version: u32,
-    executable_sha256: String,
-    model_set_sha256: String,
-    settings_sha256: String,
+    pub(super) executable_sha256: String,
+    pub(super) model_set_sha256: String,
+    pub(super) settings_sha256: String,
     adapter_sha256: String,
     adapter_scale: f32,
     sample_rate: u32,
@@ -78,15 +67,8 @@ pub(super) fn plan(request: &PlanRequest) -> Result<Value> {
     }
     let mut requests = Vec::with_capacity(FROZEN_REQUESTS.len());
     let mut pairs = Vec::with_capacity(FROZEN_REQUESTS.len());
-    for (text, voice_description) in FROZEN_REQUESTS {
-        let body = serde_json::to_string(&json!({
-            "model": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
-            "input": text,
-            "voice_description": voice_description,
-            "language": "Auto",
-            "response_format": "wav",
-        }))
-        .map_err(|error| error.to_string())?;
+    for (index, (text, voice_description)) in FROZEN_REQUESTS.into_iter().enumerate() {
+        let body = request_body(index).map_err(|error| error.to_string())?;
         let pair = PlannedPair {
             request_sha256: identity::sha256(body.as_bytes()),
             voice_description_sha256: identity::sha256(voice_description.as_bytes()),
@@ -120,6 +102,25 @@ pub(super) fn plan(request: &PlanRequest) -> Result<Value> {
     }))
 }
 
+/// Recompute the entire frozen plan, including original embedded assessment and
+/// exact request bytes, rather than accepting matching digest-shaped labels.
+pub(super) fn admit_plan(bytes: &[u8]) -> Result<(Value, Assessment)> {
+    let value = crate::strict_json::decode(bytes).map_err(|error| error.to_string())?;
+    let assessment_json = value["assessmentJson"]
+        .as_str()
+        .ok_or("Missing frozen TTS assessment.")?;
+    let assessment: Assessment = bounded_input::read_json_bytes(assessment_json.as_bytes())?;
+    let expected = plan(&PlanRequest {
+        executable_sha256: assessment.executable_sha256.clone(),
+        model_set_sha256: assessment.model_set_sha256.clone(),
+        settings_sha256: assessment.settings_sha256.clone(),
+    })?;
+    if value != expected {
+        return Err("TTS capture requires the exact canonical frozen plan.".into());
+    }
+    Ok((value, assessment))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Captures {
@@ -131,6 +132,15 @@ struct Captures {
     adapter_scale: f32,
     sample_rate: u32,
     pairs: Vec<Pair>,
+    #[serde(default)]
+    producer: Option<Producer>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Producer {
+    plan: FilePin,
+    run: FilePin,
 }
 
 #[derive(Deserialize)]
@@ -141,6 +151,10 @@ struct Pair {
     text_sha256: String,
     original: FilePin,
     edited: FilePin,
+    #[serde(default)]
+    original_reference: Option<FilePin>,
+    #[serde(default)]
+    edited_reference: Option<FilePin>,
 }
 
 #[derive(Deserialize)]
@@ -151,6 +165,8 @@ struct Review {
     captures_sha256: Option<String>,
     #[serde(default)]
     assessment_sha256: Option<String>,
+    #[serde(default)]
+    review_method: Option<String>,
     listener: String,
     playback_device: String,
     playback_level: String,
@@ -285,11 +301,57 @@ fn admit_assessment(assessment: &Assessment, captures: &Captures) -> Result<()> 
     Ok(())
 }
 
+fn verify_source_bound(
+    captures: &Captures,
+    producer: &Producer,
+    assessment_pin: &FilePin,
+) -> Result<()> {
+    let (plan, assessment) = admit_plan(&producer.plan.read(128 * 1024)?)?;
+    if plan["assessmentSha256"] != assessment_pin.sha256
+        || plan["assessmentJson"].as_str().map(str::as_bytes)
+            != Some(assessment_pin.read(128 * 1024)?.as_slice())
+    {
+        return Err("TTS producer plan does not bind the independently frozen assessment.".into());
+    }
+    admit_assessment(&assessment, captures)?;
+    let run = super::edit_capture::read_run(&producer.run)?;
+    let [original, edited] =
+        super::edit_capture::verify_run(&producer.plan, &plan, &assessment, &run)?;
+    for (index, pair) in captures.pairs.iter().enumerate() {
+        let same = |a: &FilePin, b: &FilePin| a.path == b.path && a.sha256 == b.sha256;
+        if pair.request_sha256 != assessment.pairs[index].request_sha256
+            || !same(&pair.original, &original[index].wav)
+            || !same(&pair.edited, &edited[index].wav)
+            || !pair
+                .original_reference
+                .as_ref()
+                .is_some_and(|pin| same(pin, &original[index].reference))
+            || !pair
+                .edited_reference
+                .as_ref()
+                .is_some_and(|pin| same(pin, &edited[index].reference))
+        {
+            return Err(
+                "TTS listening manifest substitutes or reorders captured arm evidence.".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn score(request: &Request) -> Result<Value> {
     let captures: Captures = bounded_input::read_json_bytes(&request.captures.read(256 * 1024)?)?;
     let review: Review = bounded_input::read_json_bytes(&request.review.read(1024 * 1024)?)?;
-    if captures.schema_version != 1
-        || review.schema_version != 1
+    if !matches!(captures.schema_version, 1 | 2)
+        || !matches!(
+            (captures.schema_version, review.schema_version),
+            (1, 1) | (2, 2)
+        )
+        || if captures.schema_version == 2 {
+            review.review_method.as_deref() != Some("independent-blinded-audio-capable-agent")
+        } else {
+            review.review_method.is_some()
+        }
         || !(1..=32).contains(&captures.pairs.len())
         || review.observations.len() > 2 * captures.pairs.len()
         || !matches!(captures.sample_rate, 24_000 | 48_000)
@@ -314,6 +376,24 @@ pub(super) fn score(request: &Request) -> Result<Value> {
             "Invalid TTS listening packet identities, extent or playback information.".into(),
         );
     }
+    let source_bound = match (&captures.producer, captures.schema_version) {
+        (Some(producer), 2) => {
+            let assessment_pin = request
+                .assessment
+                .as_ref()
+                .ok_or("Source-bound TTS captures require the independently pinned assessment.")?;
+            verify_source_bound(&captures, producer, assessment_pin)?;
+            true
+        }
+        (None, 1)
+            if captures.pairs.iter().all(|pair| {
+                pair.original_reference.is_none() && pair.edited_reference.is_none()
+            }) =>
+        {
+            false
+        }
+        _ => return Err("Missing or unexpected TTS capture producer evidence.".into()),
+    };
     if let Some(pin) = &request.assessment {
         let assessment: Assessment = bounded_input::read_json_bytes(&pin.read(128 * 1024)?)?;
         admit_assessment(&assessment, &captures)?;
@@ -435,6 +515,12 @@ pub(super) fn score(request: &Request) -> Result<Value> {
         "adapterSha256":captures.adapter_sha256,"adapterScale":captures.adapter_scale,"pairs":pairs,
         "improvedDesignPairs":improved, "regressedDesignPairs":regressed,
         "preservationFailurePairs":preservation_failures,
+        "sourceBoundCaptureVerified":source_bound,
+        "sourceBoundHeldOutScreenPassed":source_bound.then_some(
+            improved > 0 && regressed == 0 && preservation_failures == 0
+        ),
+        "reviewMethod":review.review_method,
+        "independentReviewProvenanceVerified":false,
         "heldOutScreenPassed":request.assessment.as_ref().map(|_| {
             improved > 0 && regressed == 0 && preservation_failures == 0
         }),

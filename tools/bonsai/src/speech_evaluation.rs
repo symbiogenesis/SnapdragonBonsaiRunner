@@ -1,8 +1,9 @@
 //! Paired TTS resource evaluation and offline ASR transcript scoring.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod edit_capture;
 mod evaluate;
 #[cfg(any(windows, test))]
 mod http;
@@ -11,7 +12,7 @@ mod listening;
 mod windows;
 mod word_error;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct FilePin {
     path: std::path::PathBuf,
@@ -47,6 +48,11 @@ enum Request {
     TtsEditListening(listening::Request),
     #[serde(rename = "tts-edit-plan")]
     TtsEditPlan(listening::PlanRequest),
+    #[serde(rename = "tts-edit-profile")]
+    TtsEditProfile { workers: usize },
+    #[cfg(windows)]
+    #[serde(rename = "tts-edit-capture")]
+    TtsEditCapture(edit_capture::Request),
     #[serde(rename = "host-plan")]
     HostPlan { repetitions: u8 },
     #[serde(rename = "evaluate")]
@@ -153,6 +159,9 @@ pub fn run(request: Value) -> crate::Result<Value> {
         Request::AsrEditCompare(request) => word_error::compare(&request),
         Request::TtsEditListening(request) => listening::score(&request),
         Request::TtsEditPlan(request) => listening::plan(&request),
+        Request::TtsEditProfile { workers } => edit_capture::profile(workers),
+        #[cfg(windows)]
+        Request::TtsEditCapture(request) => edit_capture::run(&request),
         Request::HostPlan { repetitions } => {
             let available = std::thread::available_parallelism()
                 .map_err(|error| error.to_string())?
