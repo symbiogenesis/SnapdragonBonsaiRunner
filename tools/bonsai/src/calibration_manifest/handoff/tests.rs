@@ -92,14 +92,18 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     let probe = run(check_probe.clone())?;
     assert_eq!(probe["status"], "probe-plan-matched");
     let mut malformed = check_probe.clone();
-    malformed["selectedSites"].as_array_mut().ok_or("Missing sites.")?
+    malformed["selectedSites"]
+        .as_array_mut()
+        .ok_or("Missing sites.")?
         .extend([
             json!({"layer":14,"omittedGroups":[1],"recoveryRank":0}),
             json!({"layer":14,"omittedGroups":[],"recoveryRank":0}),
         ]);
     assert!(run(malformed).is_err());
     let mut malformed = check_probe.clone();
-    malformed["selectedSites"].as_array_mut().ok_or("Missing sites.")?
+    malformed["selectedSites"]
+        .as_array_mut()
+        .ok_or("Missing sites.")?
         .push(json!({"layer":14,"omittedGroups":[17],"recoveryRank":0}));
     assert!(run(malformed).is_err());
     let mut mismatched = check_probe;
@@ -137,7 +141,10 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     let fitted = run(fit)?;
     assert_eq!(fitted["published"], true);
     assert_eq!(fitted["calibrationManifestSha256"], identity);
-    assert_eq!(fitted["selectedGeometrySha256"], probe["selectedGeometrySha256"]);
+    assert_eq!(
+        fitted["selectedGeometrySha256"],
+        probe["selectedGeometrySha256"]
+    );
     let mut replay = capture;
     replay["schemaVersion"] = json!(3);
     replay["studentExecution"]["graphIdentity"] = json!("compensated");
@@ -190,7 +197,10 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     assert_eq!(budget["compactedFfn"]["omittedGroupCount"], 2);
     assert_eq!(budget["compactedFfn"]["plannedRecoveryFactorBytes"], 40_960);
     assert_eq!(budget["ffnCompensation"]["factorPayloadBytes"], 40_960);
-    assert_eq!(budget["compactedFfn"]["runtimeFactorInventoryMatched"], true);
+    assert_eq!(
+        budget["compactedFfn"]["runtimeFactorInventoryMatched"],
+        true
+    );
     let stack_request = json!({"operation":"plan","dataDirectory":scratch.path(),
         "compactedFfnPath":plan_path,"ffnCompensationPath":recovery_path});
     let mut orphan = stack_request.clone();
@@ -201,7 +211,10 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     let mut geometry_only = stack_request.clone();
     geometry_only["ffnCompensationPath"] = Value::Null;
     let unmaterialized = crate::adapter_stack::run(geometry_only)?;
-    assert_eq!(unmaterialized["compactedFfn"]["runtimeFactorInventoryMatched"], false);
+    assert_eq!(
+        unmaterialized["compactedFfn"]["runtimeFactorInventoryMatched"],
+        false
+    );
     let alternate_path = scratch.join("alternate-plan.json");
     let mut alternate_request = stack_request.clone();
     alternate_request["compactedFfnPath"] = json!(alternate_path);
@@ -209,20 +222,30 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
         "sites":[{"layer":15,"omittedGroups":[2,3],"recoveryRank":1}]});
     for (pointer, value) in [
         ("/sites/0/layer", json!(14)),
-        ("/sites/0/omittedGroups", json!([1,3])),
+        ("/sites/0/omittedGroups", json!([1, 3])),
         ("/sites/0/recoveryRank", json!(2)),
         ("/weightRepresentation", json!("current-repacked-PTQ1_0")),
     ] {
         let mut different = same_plan.clone();
-        *different.pointer_mut(pointer).ok_or("Missing test geometry.")? = value;
+        *different
+            .pointer_mut(pointer)
+            .ok_or("Missing test geometry.")? = value;
         write(&alternate_path, &different)?;
-        assert!(crate::adapter_stack::run(alternate_request.clone()).is_err(), "{pointer}");
+        assert!(
+            crate::adapter_stack::run(alternate_request.clone()).is_err(),
+            "{pointer}"
+        );
     }
     let mut mixed = same_plan.clone();
-    mixed["sites"].as_array_mut().ok_or("Missing sites.")?
+    mixed["sites"]
+        .as_array_mut()
+        .ok_or("Missing sites.")?
         .push(json!({"layer":16,"omittedGroups":[1],"recoveryRank":0}));
     write(&alternate_path, &mixed)?;
-    assert_eq!(crate::adapter_stack::run(alternate_request.clone())?["compactedFfn"]["runtimeFactorInventoryMatched"], true);
+    assert_eq!(
+        crate::adapter_stack::run(alternate_request.clone())?["compactedFfn"]["runtimeFactorInventoryMatched"],
+        true
+    );
     mixed["sites"][1]["recoveryRank"] = json!(1);
     write(&alternate_path, &mixed)?;
     assert!(crate::adapter_stack::run(alternate_request).is_err());
@@ -230,18 +253,29 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     let mut invalid_artifact = stack_request;
     invalid_artifact["ffnCompensationPath"] = json!(alternate_artifact);
     for (pointer, val) in [
-        ("/factors/a/0", json!([1.0,2.0])),
+        ("/factors/a/0", json!([1.0, 2.0])),
         ("/factors/b/0/0", json!(1e100)),
         ("/factors/bSha256", json!("f".repeat(64))),
         ("/modelBoundSignSha256", json!("f".repeat(64))),
         ("/source/modelSha256", json!("f".repeat(64))),
-        ("/developmentScreen/maximumDevelopmentRelativeSquaredError", json!(0.5)),
-        ("/omission/retainedAdapterPolicy", json!("skip-all-standard-adapters")),
+        (
+            "/developmentScreen/maximumDevelopmentRelativeSquaredError",
+            json!(0.5),
+        ),
+        (
+            "/omission/retainedAdapterPolicy",
+            json!("skip-all-standard-adapters"),
+        ),
     ] {
         let mut corrupt = fitted["artifact"].clone();
-        *corrupt.pointer_mut(pointer).ok_or("Missing artifact fixture field.")? = val;
+        *corrupt
+            .pointer_mut(pointer)
+            .ok_or("Missing artifact fixture field.")? = val;
         write(&alternate_artifact, &corrupt)?;
-        assert!(crate::adapter_stack::run(invalid_artifact.clone()).is_err(), "{pointer}");
+        assert!(
+            crate::adapter_stack::run(invalid_artifact.clone()).is_err(),
+            "{pointer}"
+        );
     }
     let rejected_path = scratch.join("rejected-plan.json");
     check["compactedPlanOutputPath"] = json!(rejected_path);

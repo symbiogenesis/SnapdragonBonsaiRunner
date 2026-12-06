@@ -330,7 +330,9 @@ pub fn verify_asr_recovery_models(
         || arguments.voice_model.is_some()
         || arguments.quantization != TtsQuantization::Q8
         || arguments.lora_path.is_some() != arguments.lora_scale.is_some()
-        || arguments.lora_scale.is_some_and(|scale| !(scale > 0.0 && scale <= 2.0))
+        || arguments
+            .lora_scale
+            .is_some_and(|scale| !(scale > 0.0 && scale <= 2.0))
         || !is_lower_sha256_hex(receipt_sha256)
     {
         return Err(invalid_models());
@@ -357,10 +359,15 @@ pub fn verify_asr_recovery_models(
     let mut models = vec![receipt_guard, model];
     if let Some(adapter_path) = &arguments.lora_path {
         let (adapter_bytes, adapter_hash) = receipt.adapter_pin();
-        models.push(VerifiedFile::verify(adapter_path, adapter_bytes, adapter_hash)
-            .map_err(|_| invalid_models())?);
+        models.push(
+            VerifiedFile::verify(adapter_path, adapter_bytes, adapter_hash)
+                .map_err(|_| invalid_models())?,
+        );
     }
-    Ok(ModelGuards { _models: models, _credential: credential })
+    Ok(ModelGuards {
+        _models: models,
+        _credential: credential,
+    })
 }
 
 /// Verify compiled TTS checkpoint pins and pipeline verified model loading safely.

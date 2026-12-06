@@ -1034,7 +1034,9 @@ fn validate_score_request(request: &ScoreRequest) -> Result<ComparisonFamily> {
                 || middle.peak_private_bytes == 0
                 || middle.ratings.values().any(|&r| r > RUBRIC_CEILING)
             {
-                return Err("Invalid middleControl latency, private-byte peak or rubric rating.".into());
+                return Err(
+                    "Invalid middleControl latency, private-byte peak or rubric rating.".into(),
+                );
             }
         }
         let mut dimensions = BTreeSet::new();
@@ -1612,11 +1614,14 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
         request.numerical_tolerances,
     ))
     .map_err(|err| err.to_string())?;
-    let observations_sha256 = hash_domain_bytes(b"bonsai-w1-reviewed-observations-v2\0", &evidence)?;
+    let observations_sha256 =
+        hash_domain_bytes(b"bonsai-w1-reviewed-observations-v2\0", &evidence)?;
     if let Some(expected) = &request.expected_observations_sha256 {
         require_sha256(expected, "expectedObservationsSha256")?;
         if expected != &observations_sha256 {
-            return Err("Score observations differ from their independently retained digest.".into());
+            return Err(
+                "Score observations differ from their independently retained digest.".into(),
+            );
         }
     }
     let arm_map: BTreeMap<ArmKind, &ArmObservation> =
@@ -3355,7 +3360,8 @@ mod tests {
     }
 
     #[test]
-    fn score_retains_three_arm_captures_ordered_plan_and_independent_observation_pin() -> Result<()> {
+    fn score_retains_three_arm_captures_ordered_plan_and_independent_observation_pin() -> Result<()>
+    {
         let seed = json!({"operation":"score","schemaVersion":1,
             "aggregatePower":{"before":ac_snap("connected"),"after":ac_snap("connected")},
             "arms":base_arms("connected"),
@@ -3364,7 +3370,10 @@ mod tests {
         let scored = run(complete.clone())?;
         assert_eq!(scored["decision"], "advance-latency");
         assert_eq!(scored["heldoutCoverage"]["facts"]["editedDenseReviewed"], 8);
-        assert_eq!(scored["pairs"][0]["editedDenseOverOriginalLatencyRatio"], 0.9);
+        assert_eq!(
+            scored["pairs"][0]["editedDenseOverOriginalLatencyRatio"],
+            0.9
+        );
         let mut pinned = complete.clone();
         pinned["expectedObservationsSha256"] = scored["observationsSha256"].clone();
         assert_eq!(run(pinned.clone())?["observationsPinMatched"], true);
@@ -3377,13 +3386,20 @@ mod tests {
         middle_power["pairs"][0]["middleControl"]["powerAfter"] = ac_snap("disconnected");
         assert_eq!(run(middle_power)?["decision"], "pending-power");
         let mut reused = complete.clone();
-        reused["pairs"][0]["middleControl"]["captureSha256"] = reused["pairs"][0]["baselineCaptureSha256"].clone();
+        reused["pairs"][0]["middleControl"]["captureSha256"] =
+            reused["pairs"][0]["baselineCaptureSha256"].clone();
         assert!(run(reused).is_err());
         let mut reordered = complete.clone();
-        reordered["pairs"].as_array_mut().ok_or("Expected pairs")?.swap(0,1);
+        reordered["pairs"]
+            .as_array_mut()
+            .ok_or("Expected pairs")?
+            .swap(0, 1);
         assert!(run(reordered).is_err());
         let mut reordered_plan = complete;
-        reordered_plan["frozenPlan"]["splits"]["heldout"].as_array_mut().ok_or("Expected heldout")?.swap(0,1);
+        reordered_plan["frozenPlan"]["splits"]["heldout"]
+            .as_array_mut()
+            .ok_or("Expected heldout")?
+            .swap(0, 1);
         assert!(run(reordered_plan).is_err());
         Ok(())
     }

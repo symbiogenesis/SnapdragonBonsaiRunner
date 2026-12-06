@@ -18,7 +18,9 @@ fn fixed_screen(screen: &Value) -> bool {
         && screen["maximumDevelopmentRelativeSquaredError"] == 0.1
         && screen["maximumDevelopmentMinusFitRelativeSquaredError"] == 0.05
         && screen["requireNoWorseThanUncompensatedDevelopment"] == true
-        && screen["rejectionReasons"].as_array().is_some_and(Vec::is_empty)
+        && screen["rejectionReasons"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
         && screen["thresholdsAreDesignChoices"] == true
         && screen["answerQualityQualified"] == false
         && screen["changedPrefixDriftRecoveryQualified"] == false
@@ -28,14 +30,36 @@ pub(super) fn admit(artifact: &mut Value) -> crate::Result<(RecoveryGeometry, so
     // The serving consumer uses a closed artifact schema. In particular,
     // do not allow a multi-site container to masquerade as a single artifact.
     const FIELDS: &[&str] = &[
-        "schemaVersion", "kind", "enabled", "qualification", "source", "studentExecution",
-        "captureSha256", "site", "omission", "modelBoundSignSha256", "signPayloadArithmetic",
-        "signBindingRecipe", "composition", "teacherAndRetainedTargetsIncludeStandardAdapter",
-        "applyStandardAdapterAgain", "formula", "factorApplicationArithmetic", "fitTargetArithmetic",
-        "fitInputSha256", "controls", "rank", "factors", "developmentScreen",
-        "exportedFactorF64DevelopmentScreen", "sourceOrderF32DevelopmentScreen",
-        "sourceAuthenticated", "changedPrefixDriftRecoveryQualified", "runtimeImplemented",
-        "runtimeImplementedScope", "behaviorQualified",
+        "schemaVersion",
+        "kind",
+        "enabled",
+        "qualification",
+        "source",
+        "studentExecution",
+        "captureSha256",
+        "site",
+        "omission",
+        "modelBoundSignSha256",
+        "signPayloadArithmetic",
+        "signBindingRecipe",
+        "composition",
+        "teacherAndRetainedTargetsIncludeStandardAdapter",
+        "applyStandardAdapterAgain",
+        "formula",
+        "factorApplicationArithmetic",
+        "fitTargetArithmetic",
+        "fitInputSha256",
+        "controls",
+        "rank",
+        "factors",
+        "developmentScreen",
+        "exportedFactorF64DevelopmentScreen",
+        "sourceOrderF32DevelopmentScreen",
+        "sourceAuthenticated",
+        "changedPrefixDriftRecoveryQualified",
+        "runtimeImplemented",
+        "runtimeImplementedScope",
+        "behaviorQualified",
     ];
     if artifact.as_object().is_none_or(|fields| {
         fields.len() != FIELDS.len() || FIELDS.iter().any(|key| !fields.contains_key(*key))
@@ -77,7 +101,8 @@ pub(super) fn admit(artifact: &mut Value) -> crate::Result<(RecoveryGeometry, so
             != "complete metadata sign_values array in original order, I32-le +/-1"
         || artifact["signBindingRecipe"]
             != "SHA256(domain bonsai-ffn-model-bound-signs-v1 NUL || modelSha256 ASCII || layer U32-le || fullSignsSha256 ASCII || downSignOffset U32-le || downSignCount U32-le)"
-        || artifact["composition"] != "retained-ffn-branch-plus-normalized-input-low-rank-compensation"
+        || artifact["composition"]
+            != "retained-ffn-branch-plus-normalized-input-low-rank-compensation"
         || artifact["teacherAndRetainedTargetsIncludeStandardAdapter"] != true
         || artifact["applyStandardAdapterAgain"] != false
         || artifact["formula"]
@@ -104,7 +129,9 @@ pub(super) fn admit(artifact: &mut Value) -> crate::Result<(RecoveryGeometry, so
         || !(1..=30_000).contains(&request.controls.time_budget_milliseconds)
         || artifact["factors"]["layout"] != "rank-major-f32-le"
     {
-        return Err("Frozen recovery failed model, basis, sign or development-screen admission.".into());
+        return Err(
+            "Frozen recovery failed model, basis, sign or development-screen admission.".into(),
+        );
     }
     let mut factor = |name: &str| -> crate::Result<Vec<Vec<f32>>> {
         let rows: Vec<Vec<f32>> = serde_json::from_value(artifact["factors"][name].take())

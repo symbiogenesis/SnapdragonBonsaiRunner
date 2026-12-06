@@ -42,23 +42,28 @@ fn separated_rows_recover_known_l1_optimum() -> Result<(), String> {
 #[test]
 fn stored_lp_recertification_detects_changed_factors_and_mask() -> Result<(), String> {
     let rows = [
-        Row { target: true, activation: &[1.0, 0.0] },
-        Row { target: false, activation: &[0.0, 1.0] },
+        Row {
+            target: true,
+            activation: &[1.0, 0.0],
+        },
+        Row {
+            target: false,
+            activation: &[0.0, 1.0],
+        },
     ];
     let selected = controls();
     let mask = [true, false];
     let solved = solve_lp_with_offsets(&rows, None, Some(&mask), selected)?;
-    let repeated = recertify_stored_factors(
-        &rows, None, Some(&mask), &solved.factors, &solved, selected,
-    )?;
+    let repeated =
+        recertify_stored_factors(&rows, None, Some(&mask), &solved.factors, &solved, selected)?;
     assert!(repeated.relative_gap <= selected.relative_gap_tolerance);
-    let rounded_away = recertify_stored_factors(
-        &rows, None, Some(&mask), &[0.0, 0.0], &solved, selected,
-    )?;
+    let rounded_away =
+        recertify_stored_factors(&rows, None, Some(&mask), &[0.0, 0.0], &solved, selected)?;
     assert!(rounded_away.relative_gap > selected.relative_gap_tolerance);
-    assert!(recertify_stored_factors(
-        &rows, None, Some(&mask), &[-1.0, 0.25], &solved, selected,
-    ).is_err());
+    assert!(
+        recertify_stored_factors(&rows, None, Some(&mask), &[-1.0, 0.25], &solved, selected,)
+            .is_err()
+    );
     Ok(())
 }
 

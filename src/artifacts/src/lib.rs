@@ -49,10 +49,10 @@ pub mod lora_adapter;
 pub use lora_adapter::{MultiRankEnvelope, VerifiedMultiRankAdapter, verify_multi_rank_lora_gguf};
 #[cfg(feature = "speech-lora")]
 pub mod speech_lora;
-#[cfg(feature = "speech-lora")]
-pub mod strict_json;
 #[cfg(feature = "speech-quant")]
 pub mod speech_quant;
+#[cfg(feature = "speech-lora")]
+pub mod strict_json;
 
 /// Value-free artifact rejection; no filesystem contents enter diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

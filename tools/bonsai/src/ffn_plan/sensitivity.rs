@@ -164,7 +164,14 @@ fn option_accounting(
     if recovery_rank > 16 {
         return Err(format!("U2 recoveryRank {recovery_rank} exceeds 16.").into());
     }
-    Accounting::site(&Site { layer: 0, omitted_groups: omitted_groups.to_vec(), recovery_rank }, representation)
+    Accounting::site(
+        &Site {
+            layer: 0,
+            omitted_groups: omitted_groups.to_vec(),
+            recovery_rank,
+        },
+        representation,
+    )
 }
 
 fn evaluate_kl_metrics(

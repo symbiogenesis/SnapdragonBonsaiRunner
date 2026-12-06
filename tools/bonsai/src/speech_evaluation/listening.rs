@@ -245,7 +245,10 @@ pub(super) fn score(request: &Request) -> Result<Value> {
             );
         }
     } else if review.assessment_sha256.is_some()
-        || review.captures_sha256.as_ref().is_some_and(|hash| hash != &request.captures.sha256)
+        || review
+            .captures_sha256
+            .as_ref()
+            .is_some_and(|hash| hash != &request.captures.sha256)
     {
         return Err("TTS review refers to a different capture manifest.".into());
     }
@@ -310,8 +313,11 @@ pub(super) fn score(request: &Request) -> Result<Value> {
         let edited = checked_rating(&pair.edited, captures.sample_rate, &edited_review)?;
         if request.assessment.is_some() {
             for report in [&original, &edited] {
-                let pcm_hash = report["pcmSha256"].as_str().ok_or("Missing PCM identity.")?;
-                if pcm_texts.insert(pcm_hash.to_owned(), &pair.text_sha256)
+                let pcm_hash = report["pcmSha256"]
+                    .as_str()
+                    .ok_or("Missing PCM identity.")?;
+                if pcm_texts
+                    .insert(pcm_hash.to_owned(), &pair.text_sha256)
                     .is_some_and(|previous| previous != &pair.text_sha256)
                 {
                     return Err("TTS assessment reuses the same PCM across distinct texts.".into());

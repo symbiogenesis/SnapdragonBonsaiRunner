@@ -147,9 +147,13 @@ fn refit_capture_bindings_require_one_profile_and_distinct_receipts() {
     assert!(super::validate_capture_bindings(&[Some(first()), Some(second())]).is_ok());
     assert!(super::validate_capture_bindings(&[Some(first()), None]).is_err());
     assert!(super::validate_capture_bindings(&[Some(first()), Some(first())]).is_err());
-    assert!(super::validate_capture_bindings(&[
-        Some(first()), Some(binding("cd".repeat(32), "3f000000")),
-    ]).is_err());
+    assert!(
+        super::validate_capture_bindings(&[
+            Some(first()),
+            Some(binding("cd".repeat(32), "3f000000")),
+        ])
+        .is_err()
+    );
     assert!(super::validate_capture_bindings(&[None, None]).is_ok());
 }
 
@@ -157,7 +161,10 @@ fn refit_capture_bindings_require_one_profile_and_distinct_receipts() {
 fn refit_stored_f16_support_counts_rounded_zeros() -> crate::Result<()> {
     let (a, evaluated) = super::round_trip_a_factors(&[1e-10, 1.0, -1e-10, 0.0], ExportDtype::F16)?;
     assert_eq!(super::per_rank_nonzero_counts(&a, 1, 4), vec![1]);
-    assert_eq!(evaluated, a.iter().copied().map(f64::from).collect::<Vec<_>>());
+    assert_eq!(
+        evaluated,
+        a.iter().copied().map(f64::from).collect::<Vec<_>>()
+    );
     Ok(())
 }
 

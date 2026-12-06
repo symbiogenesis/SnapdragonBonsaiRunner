@@ -9,8 +9,8 @@ pub(crate) fn check_replay_factors(
     packet: &mut Value,
 ) -> crate::Result<Value> {
     if ["source", "site", "omission"]
-            .iter()
-            .any(|key| artifact[*key] != packet[*key])
+        .iter()
+        .any(|key| artifact[*key] != packet[*key])
         || packet["studentExecution"]["graphIdentity"]
             == artifact["studentExecution"]["graphIdentity"]
     {
@@ -61,7 +61,10 @@ pub(crate) fn check_replay_factors(
             Some("development") => 1,
             _ => return Err("Invalid compensated replay split.".into()),
         };
-        if inputs.insert(digest, split).is_some_and(|previous| previous != split) {
+        if inputs
+            .insert(digest, split)
+            .is_some_and(|previous| previous != split)
+        {
             return Err("Replay input crosses fit/development splits.".into());
         }
         record_row(&mut totals[split], &teacher, &retained, &original, &actual)?;

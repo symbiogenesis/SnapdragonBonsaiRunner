@@ -293,8 +293,14 @@ fn u2_sensitivity_screen_enforces_splits_separates_roles_and_beats_baselines() -
     assert_eq!(plan["behaviorQualified"], false);
     assert_eq!(plan["splitCounts"]["pairwiseDisjoint"], true);
     assert_eq!(plan["aggregate"]["newFactorPayloadBytes"], budget_bytes);
-    assert_eq!(plan["materialTarget"]["netPackedMinusFactorPayloadBytes"], 536_870_912);
-    assert_eq!(plan["materialTarget"]["payloadEnvelopeReachesTarget"], false);
+    assert_eq!(
+        plan["materialTarget"]["netPackedMinusFactorPayloadBytes"],
+        536_870_912
+    );
+    assert_eq!(
+        plan["materialTarget"]["payloadEnvelopeReachesTarget"],
+        false
+    );
     // MCKP must give rank 4 to critical high-KL layer 63 (not high-magnitude layer 0!).
     assert_eq!(plan["selectedFfnSites"][0]["recoveryRank"], 0);
     assert_eq!(plan["selectedFfnSites"][1]["recoveryRank"], 4);

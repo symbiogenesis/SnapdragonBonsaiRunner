@@ -544,7 +544,9 @@ pub(super) fn run_reallocate_ranks_with_dims(
         None,
         config.expected_input_sha256.as_deref(),
     )
-    .map_err(|error| format!("Cannot admit reallocation parent against expectedInputSha256: {error}"))?;
+    .map_err(|error| {
+        format!("Cannot admit reallocation parent against expectedInputSha256: {error}")
+    })?;
     if config
         .expected_input_sha256
         .as_ref()

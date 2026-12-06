@@ -492,7 +492,9 @@ mod tests {
         assert!(run(pinned).is_err());
         let mut changed_order = screen.clone();
         changed_order["frozenPlan"]["splits"]["heldout"]
-            .as_array_mut().ok_or("Expected heldout")?.swap(0,1);
+            .as_array_mut()
+            .ok_or("Expected heldout")?
+            .swap(0, 1);
         assert!(run(changed_order).is_err());
         let mut over = screen.clone();
         over["observations"][sha("facts")][0]["equalResource"][1]["totalMs"] = json!(151);

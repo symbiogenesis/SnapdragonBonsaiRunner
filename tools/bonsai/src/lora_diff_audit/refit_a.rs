@@ -229,7 +229,9 @@ fn load_capture_rows(
     }
     let rows: Vec<RefitRow> = crate::bounded_input::read_json_bytes(&bytes)?;
     if rows.len() != receipt.rows || rows.iter().any(|row| row.target_output.is_some()) {
-        return Err("Refit rows differ from the producer's activation-only artifact contract.".into());
+        return Err(
+            "Refit rows differ from the producer's activation-only artifact contract.".into(),
+        );
     }
     Ok((
         rows,
@@ -513,7 +515,10 @@ pub(super) fn validate_refit_a_config(config: &RefitAConfig) -> crate::Result<()
         .filter(|site| site.capture_receipt.is_some())
         .count();
     if pinned_count != 0 && pinned_count != config.sites.len() {
-        return Err("Choose pinned capture receipts for all refit sites or exploratory rows for all sites.".into());
+        return Err(
+            "Choose pinned capture receipts for all refit sites or exploratory rows for all sites."
+                .into(),
+        );
     }
 
     match (config.keep_numerator, config.keep_denominator) {
@@ -728,7 +733,9 @@ fn validate_capture_bindings(bindings: &[Option<CaptureBinding>]) -> crate::Resu
     if let Some(first) = bindings.iter().flatten().next() {
         let mut receipts = BTreeSet::new();
         for binding in bindings {
-            let binding = binding.as_ref().ok_or("Mixed pinned and exploratory refit capture bindings.")?;
+            let binding = binding
+                .as_ref()
+                .ok_or("Mixed pinned and exploratory refit capture bindings.")?;
             if binding.adapter_scale_bits != first.adapter_scale_bits
                 || binding.execution_profile != first.execution_profile
                 || !receipts.insert(&binding.receipt_sha256)
@@ -1722,7 +1729,10 @@ fn solve_cans_neuron_scale_site(
     let max_rank_nnz = nnz_per_rank.iter().copied().max().unwrap_or(0);
     let keep_per_rank = resolve_keep_per_rank(config, in_f)?;
     if max_rank_nnz > keep_per_rank {
-        return Err(format!("Site '{}' neuron scaling cannot satisfy final A support budget ({max_rank_nnz} > {keep_per_rank}).", pair.gguf_base_name));
+        return Err(format!(
+            "Site '{}' neuron scaling cannot satisfy final A support budget ({max_rank_nnz} > {keep_per_rank}).",
+            pair.gguf_base_name
+        ));
     }
 
     let eval_split_cans = |a_mat: &[f64],
@@ -1819,7 +1829,10 @@ fn solve_cans_neuron_scale_site(
         || !after_dev_align.is_finite()
         || after_fit_dist > dist_budget * (1.0 + 1e-6) + 1e-12
     {
-        return Err(format!("Site '{}' exported neuron scaling exceeds its finite fit preserve-distortion contract.", pair.gguf_base_name));
+        return Err(format!(
+            "Site '{}' exported neuron scaling exceeds its finite fit preserve-distortion contract.",
+            pair.gguf_base_name
+        ));
     }
 
     let regressed = (dev_p_count > 0 && after_dev_dist > dist_budget * (1.0 + 1e-6) + 1e-12)

@@ -113,13 +113,18 @@ fn admit_plan(plan: &Plan, comparison: &EditComparison) -> Result<()> {
         "../../../../../src/speech-asr/model.lock.json"
     ))
     .map_err(|error| error.to_string())?;
-    let reference_sha256 = reference["sha256"].as_str().ok_or("Missing ASR reference digest.")?;
-    let reference_bytes = reference["bytes"].as_u64().ok_or("Missing ASR reference size.")?;
+    let reference_sha256 = reference["sha256"]
+        .as_str()
+        .ok_or("Missing ASR reference digest.")?;
+    let reference_bytes = reference["bytes"]
+        .as_u64()
+        .ok_or("Missing ASR reference size.")?;
     let derivation = bonsai_artifacts::speech_lora::AsrRecoveryReceipt::decode(
         &plan.derivation.read(16 * 1024 * 1024)?,
         reference_sha256,
         reference_bytes,
-    ).map_err(|error| error.to_string())?;
+    )
+    .map_err(|error| error.to_string())?;
     if derivation.base_pin().1 != plan.smaller_model_sha256
         || reference_sha256 != plan.reference_model_sha256
         || derivation.adapter_pin().1 != plan.adapter_sha256

@@ -125,9 +125,15 @@ fn verify_selection(
     let mut layers = BTreeSet::new();
     let mut explicit_sites = Vec::new();
     for site in selected_sites {
-        let layer = site["layer"].as_u64().ok_or("Missing selected FFN layer.")?;
-        let rank = site["recoveryRank"].as_u64().ok_or("Missing selected FFN rank.")?;
-        let groups = site["omittedGroups"].as_array().ok_or("Missing selected FFN groups.")?;
+        let layer = site["layer"]
+            .as_u64()
+            .ok_or("Missing selected FFN layer.")?;
+        let rank = site["recoveryRank"]
+            .as_u64()
+            .ok_or("Missing selected FFN rank.")?;
+        let groups = site["omittedGroups"]
+            .as_array()
+            .ok_or("Missing selected FFN groups.")?;
         if layer >= 64 || !layers.insert(layer) {
             return Err("W8 selection requires unique physical FFN layers 0..63.".into());
         }

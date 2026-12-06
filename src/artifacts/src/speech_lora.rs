@@ -75,8 +75,13 @@ impl AsrRecoveryReceipt {
             || receipt.tuned_gguf_sha256 != reference_sha256
             || receipt.base_gguf_sha256 == receipt.tuned_gguf_sha256
             || !(1..=MAX_ARTIFACT_BYTES).contains(&receipt.artifact_bytes)
-            || [&receipt.base_gguf_sha256, &receipt.tuned_gguf_sha256, &receipt.artifact_sha256]
-                .iter().any(|hash| crate::parse_sha256_hex(hash).is_err())
+            || [
+                &receipt.base_gguf_sha256,
+                &receipt.tuned_gguf_sha256,
+                &receipt.artifact_sha256,
+            ]
+            .iter()
+            .any(|hash| crate::parse_sha256_hex(hash).is_err())
         {
             return Err(invalid_receipt());
         }
@@ -547,8 +552,8 @@ pub fn from_json_str(json: &str, target: SpeechTarget) -> io::Result<SpeechLoraA
     if u64::try_from(json.len()).is_ok_and(|size| size > MAX_ARTIFACT_BYTES) {
         return Err(invalid_input("Speech LoRA JSON exceeds 64 MiB limit."));
     }
-    let root: Value =
-        crate::strict_json::decode(json.as_bytes()).map_err(|_| invalid_data("Ambiguous or invalid speech LoRA JSON."))?;
+    let root: Value = crate::strict_json::decode(json.as_bytes())
+        .map_err(|_| invalid_data("Ambiguous or invalid speech LoRA JSON."))?;
     parse_artifact_value(&root, target)
 }
 
@@ -605,7 +610,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn asr_recovery_receipt_requires_locked_reference_and_published_retained_payload() -> io::Result<()> {
+    fn asr_recovery_receipt_requires_locked_reference_and_published_retained_payload()
+    -> io::Result<()> {
         let reference = "a".repeat(64);
         let base = "b".repeat(64);
         let adapter = "c".repeat(64);
@@ -649,9 +655,27 @@ mod tests {
         let site = "dec.token_embd.weight";
         let valid = envelope(&format!(r#""{site}":{patch}"#));
         from_json_str(&valid, SpeechTarget::Asr)?;
-        assert!(from_json_str(&valid.replace(r#""name":"edit""#, r#""name":"edit","name":"other""#), SpeechTarget::Asr).is_err());
-        assert!(from_json_str(&envelope(&format!(r#""{site}":{patch},"{site}":{patch}"#)), SpeechTarget::Asr).is_err());
-        assert!(from_json_str(&valid.replace(r#""values":[1.0]"#, r#""values":[0.0],"values":[1.0]"#), SpeechTarget::Asr).is_err());
+        assert!(
+            from_json_str(
+                &valid.replace(r#""name":"edit""#, r#""name":"edit","name":"other""#),
+                SpeechTarget::Asr
+            )
+            .is_err()
+        );
+        assert!(
+            from_json_str(
+                &envelope(&format!(r#""{site}":{patch},"{site}":{patch}"#)),
+                SpeechTarget::Asr
+            )
+            .is_err()
+        );
+        assert!(
+            from_json_str(
+                &valid.replace(r#""values":[1.0]"#, r#""values":[0.0],"values":[1.0]"#),
+                SpeechTarget::Asr
+            )
+            .is_err()
+        );
         Ok(())
     }
 }

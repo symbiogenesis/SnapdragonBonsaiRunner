@@ -2144,7 +2144,8 @@ mod tests {
         wrong_receipt["captureEvidence"]["negative"][0]["sha256"] = json!("f".repeat(64));
         assert!(run(wrong_receipt).is_err_and(|e| e.contains("pinned SHA-256")));
         let mut wrong_prompt = request.clone();
-        wrong_prompt["captureEvidence"]["negative"][0]["promptTokensSha256"] = json!("f".repeat(64));
+        wrong_prompt["captureEvidence"]["negative"][0]["promptTokensSha256"] =
+            json!("f".repeat(64));
         assert!(run(wrong_prompt).is_err_and(|e| e.contains("independent pin")));
         request["negativeCapturePaths"] = request["positiveCapturePaths"].clone();
         assert!(run(request).is_err_and(|e| e.contains("repeated SB2CAP01")));

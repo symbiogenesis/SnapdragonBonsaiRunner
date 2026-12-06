@@ -68,7 +68,12 @@ fn parse_service_args(
     if provider != "rust-qualification" || arguments.peek().is_some_and(|arg| arg == "--version") {
         return launch::parse(Kind::Canary, arguments).map(|command| (command, None));
     }
-    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid ASR recovery arguments.");
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid ASR recovery arguments.",
+        )
+    };
     let (mut receipt_path, mut receipt_sha256) = (None, None);
     let mut common = Vec::new();
     while let Some(option) = arguments.next() {
@@ -79,7 +84,11 @@ fn parse_service_args(
             }
             Some("--recovery-receipt-sha256") if receipt_sha256.is_none() => {
                 let hash = value.into_string().map_err(|_| invalid())?;
-                if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                if hash.len() != 64
+                    || !hash
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
                     return Err(invalid());
                 }
                 receipt_sha256 = Some(hash);
@@ -89,7 +98,9 @@ fn parse_service_args(
         }
     }
     let receipt = match (receipt_path, receipt_sha256) {
-        (Some(path), Some(sha256)) if path.is_absolute() => Some(RecoveryReceiptPin { path, sha256 }),
+        (Some(path), Some(sha256)) if path.is_absolute() => {
+            Some(RecoveryReceiptPin { path, sha256 })
+        }
         (None, None) => None,
         _ => return Err(invalid()),
     };
@@ -113,11 +124,7 @@ fn run(name: &str, provider: &str) -> io::Result<()> {
                     &receipt.sha256,
                 )?
             } else {
-                launch::verify_models(
-                    Kind::Canary,
-                    &arguments,
-                    include_str!("../model.lock.json"),
-                )?
+                launch::verify_models(Kind::Canary, &arguments, include_str!("../model.lock.json"))?
             };
             let mut recognizer = Recognizer::load_with_threads(&arguments.model, arguments.threads)
                 .map_err(|_| io::Error::other("Qwen3-ASR model loading failed."))?;
@@ -178,11 +185,19 @@ mod tests {
             vec!["--recovery-receipt", "receipt.json"],
             vec!["--recovery-receipt-sha256", "wrong"],
             vec!["--version", "--recovery-receipt", "receipt.json"],
-            vec!["--recovery-receipt", "receipt.json", "--recovery-receipt", "receipt.json"],
+            vec![
+                "--recovery-receipt",
+                "receipt.json",
+                "--recovery-receipt",
+                "receipt.json",
+            ],
         ];
         for arguments in cases {
             for provider in ["rust", "rust-qualification"] {
-                assert!(parse_service_args(provider, arguments.iter().copied().map(OsString::from)).is_err());
+                assert!(
+                    parse_service_args(provider, arguments.iter().copied().map(OsString::from))
+                        .is_err()
+                );
             }
         }
     }

@@ -228,20 +228,30 @@ fn check_asr_retained_payloads(
         if tensor.bytes != expected.bytes {
             return Err("Retained ASR tensor extents differ from the locked reference.".into());
         }
-        base_file.seek(SeekFrom::Start(tensor.offset)).map_err(|error| error.to_string())?;
-        tuned_file.seek(SeekFrom::Start(expected.offset)).map_err(|error| error.to_string())?;
+        base_file
+            .seek(SeekFrom::Start(tensor.offset))
+            .map_err(|error| error.to_string())?;
+        tuned_file
+            .seek(SeekFrom::Start(expected.offset))
+            .map_err(|error| error.to_string())?;
         let mut remaining = tensor.bytes;
         while remaining != 0 {
-            let amount = usize::try_from(remaining.min(1024 * 1024))
+            let amount =
+                usize::try_from(remaining.min(1024 * 1024)).map_err(|error| error.to_string())?;
+            base_file
+                .read_exact(&mut left[..amount])
                 .map_err(|error| error.to_string())?;
-            base_file.read_exact(&mut left[..amount]).map_err(|error| error.to_string())?;
-            tuned_file.read_exact(&mut right[..amount]).map_err(|error| error.to_string())?;
+            tuned_file
+                .read_exact(&mut right[..amount])
+                .map_err(|error| error.to_string())?;
             if left[..amount] != right[..amount] {
                 return Err("Retained ASR tensor bytes differ from the locked reference.".into());
             }
             remaining -= u64::try_from(amount).map_err(|error| error.to_string())?;
         }
-        retained = retained.checked_add(tensor.bytes).ok_or("ASR retained byte count overflow.")?;
+        retained = retained
+            .checked_add(tensor.bytes)
+            .ok_or("ASR retained byte count overflow.")?;
     }
     Ok(retained)
 }
@@ -1862,7 +1872,9 @@ fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
 
     let retained_asr_bytes = if asr_recovery {
         if request.sites.is_none() {
-            return Err("ASR recovery requires explicit selection of changed decoder projections.".into());
+            return Err(
+                "ASR recovery requires explicit selection of changed decoder projections.".into(),
+            );
         }
         Some(check_asr_retained_payloads(
             &mut base_file,
@@ -2426,18 +2438,32 @@ mod tests {
         let q8 = [0_u8; 272];
         let norm_bytes = [0_u8; 4];
         let changed_norm = [1_u8, 0, 0, 0];
-        fs::write(&reference, build_synthetic_gguf("qwen3_asr", &[
-            (selected, &[256, 1], 8, &q8),
-            (encoder, &[256, 1], 8, &q8),
-            (norm, &[1], 0, &norm_bytes),
-        ])).map_err(|error| error.to_string())?;
+        fs::write(
+            &reference,
+            build_synthetic_gguf(
+                "qwen3_asr",
+                &[
+                    (selected, &[256, 1], 8, &q8),
+                    (encoder, &[256, 1], 8, &q8),
+                    (norm, &[1], 0, &norm_bytes),
+                ],
+            ),
+        )
+        .map_err(|error| error.to_string())?;
         // Different physical order is legitimate; match payloads by tensor identity.
         let write_base = |norm_bytes: &[u8], encoder_type, encoder_payload: &[u8]| -> Result<()> {
-            fs::write(&base, build_synthetic_gguf("qwen3_asr", &[
-                (norm, &[1], 0, norm_bytes),
-                (encoder, &[256, 1], encoder_type, encoder_payload),
-                (selected, &[256, 1], 12, &q4),
-            ])).map_err(|error| error.to_string())
+            fs::write(
+                &base,
+                build_synthetic_gguf(
+                    "qwen3_asr",
+                    &[
+                        (norm, &[1], 0, norm_bytes),
+                        (encoder, &[256, 1], encoder_type, encoder_payload),
+                        (selected, &[256, 1], 12, &q4),
+                    ],
+                ),
+            )
+            .map_err(|error| error.to_string())
         };
         write_base(&norm_bytes, 8, &q8)?;
         let (mut reference_file, reference_len, reference_index) =
@@ -2445,17 +2471,36 @@ mod tests {
         {
             let (mut base_file, base_len, base_index) = open_gguf_and_index(&base, "base", true)?;
             check_asr_recovery_geometry(&base_index, base_len, &reference_index, reference_len)?;
-            assert_eq!(check_asr_retained_payloads(&mut base_file, &base_index, &mut reference_file, &reference_index)?, 276);
+            assert_eq!(
+                check_asr_retained_payloads(
+                    &mut base_file,
+                    &base_index,
+                    &mut reference_file,
+                    &reference_index
+                )?,
+                276
+            );
         }
         write_base(&changed_norm, 8, &q8)?;
         {
             let (mut base_file, base_len, base_index) = open_gguf_and_index(&base, "base", true)?;
             check_asr_recovery_geometry(&base_index, base_len, &reference_index, reference_len)?;
-            assert!(check_asr_retained_payloads(&mut base_file, &base_index, &mut reference_file, &reference_index).is_err());
+            assert!(
+                check_asr_retained_payloads(
+                    &mut base_file,
+                    &base_index,
+                    &mut reference_file,
+                    &reference_index
+                )
+                .is_err()
+            );
         }
         write_base(&norm_bytes, 12, &q4)?;
         let (_, base_len, base_index) = open_gguf_and_index(&base, "base", true)?;
-        assert!(check_asr_recovery_geometry(&base_index, base_len, &reference_index, reference_len).is_err());
+        assert!(
+            check_asr_recovery_geometry(&base_index, base_len, &reference_index, reference_len)
+                .is_err()
+        );
         Ok(())
     }
 

@@ -1471,8 +1471,8 @@ struct FfnCompensationSummary {
 fn summarize_ffn_compensation(path: &Path) -> Result<FfnCompensationSummary> {
     let (file_bytes, sha256, mut val) = read_json_file_checked(path, "--ffn-compensation")?;
     let geometry = crate::ffn_surrogate::recovery_geometry(&mut val)?;
-    let factor_payload_bytes = u64::try_from(geometry.rank).map_err(|_| "Recovery rank overflow.")?
-        * 2 * 5_120 * 4;
+    let factor_payload_bytes =
+        u64::try_from(geometry.rank).map_err(|_| "Recovery rank overflow.")? * 2 * 5_120 * 4;
 
     Ok(FfnCompensationSummary {
         file_bytes,
@@ -1492,12 +1492,16 @@ fn match_recovery(
         (Some(plan), None) => Ok(plan.planned_recovery_factor_bytes == 0),
         (Some(plan), Some(recovery)) => {
             let geometry = &recovery.geometry;
-            let single_ranked_site = plan.sites.values().filter(|(_, rank)| *rank != 0).count() == 1;
+            let single_ranked_site =
+                plan.sites.values().filter(|(_, rank)| *rank != 0).count() == 1;
             if !single_ranked_site
                 || plan.representation != geometry.representation
-                || plan.sites.get(&geometry.layer).is_none_or(|(groups, rank)| {
-                    groups != &geometry.omitted_groups || *rank != geometry.rank
-                })
+                || plan
+                    .sites
+                    .get(&geometry.layer)
+                    .is_none_or(|(groups, rank)| {
+                        groups != &geometry.omitted_groups || *rank != geometry.rank
+                    })
                 || plan.planned_recovery_factor_bytes != recovery.factor_payload_bytes
             {
                 return Err("Frozen compensation must match the compacted plan's only nonzero-rank site, groups, representation and rank.".into());
@@ -2112,7 +2116,10 @@ mod tests {
         );
         assert_eq!(ledger["grossOmittedFfnBytes"], 12_533_760);
         assert_eq!(ledger["compensationFactorBytes"], 655_360);
-        assert_eq!(ledger["compactedFfnNetRamSavingsBytes"], 12_533_760 - 655_360);
+        assert_eq!(
+            ledger["compactedFfnNetRamSavingsBytes"],
+            12_533_760 - 655_360
+        );
         assert_eq!(ledger["compensationArtifactFactorBytes"], 0);
         assert_eq!(plan["compactedFfn"]["runtimeFactorInventoryMatched"], false);
         assert_eq!(ledger["steeringArtifactBytes"], 20_480);
