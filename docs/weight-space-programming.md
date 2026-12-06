@@ -529,6 +529,11 @@ canonical I32-le digest and the normalized, sign-before-transform recipe to the
 model/source identity. Group omission changes accumulation order, so it has a
 distinct numerical profile even when each group's algebra is preserved.
 
+Probe admission and fitting independently validate the whole selected physical
+layer inventory and return the same path-free canonical selected-geometry
+digest for the same selection. Both planner schemas derive their 512 MiB
+envelope from the same native accounting, not a script-side threshold.
+
 The model-free `adapter-stack plan` and compensated replay share frozen
 recovery-artifact admission: the selected representation's locked model,
 activation basis, original Hadamard stride/sign binding, fixed development gates,

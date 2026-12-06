@@ -1,5 +1,6 @@
 //! Check the actual probe file against the reviewed manifest before fitting or replay intake.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -72,7 +73,7 @@ struct ProbeCheck {
 pub(super) fn check_probe(value: Value) -> crate::Result<Value> {
     let req: ProbeCheck = serde_json::from_value(value).map_err(|_| "Invalid W8 probe check.")?;
     let manifest = reviewed_plan(&req.manifest_path, &req.manifest_sha256)?;
-    verify_selection(
+    let selection_sha = verify_selection(
         &manifest,
         &req.selected_sites,
         req.rank,
@@ -100,7 +101,8 @@ pub(super) fn check_probe(value: Value) -> crate::Result<Value> {
         );
     }
     Ok(
-        json!({"schemaVersion":1,"status":"probe-plan-matched","manifestSha256":req.manifest_sha256}),
+        json!({"schemaVersion":1,"status":"probe-plan-matched","manifestSha256":req.manifest_sha256,
+            "selectedGeometrySha256":selection_sha}),
     )
 }
 
@@ -109,7 +111,7 @@ fn verify_selection(
     selected_sites: &[Value],
     rank: u64,
     plan_representation: &str,
-) -> crate::Result<()> {
+) -> crate::Result<String> {
     let capture = &manifest.capture;
     let rep = manifest.representation()?;
     let plan_rep = match rep {
@@ -117,11 +119,30 @@ fn verify_selection(
         "Bonsai-2.5-PTQ1_0" => "current-repacked-PTQ1_0",
         _ => return Err("Unsupported W8 representation.".into()),
     };
-    let mut sites = selected_sites
+    if selected_sites.is_empty() || selected_sites.len() > 64 {
+        return Err("W8 selection requires 1..=64 unique physical FFN layers.".into());
+    }
+    let mut layers = BTreeSet::new();
+    let mut explicit_sites = Vec::new();
+    for site in selected_sites {
+        let layer = site["layer"].as_u64().ok_or("Missing selected FFN layer.")?;
+        let rank = site["recoveryRank"].as_u64().ok_or("Missing selected FFN rank.")?;
+        let groups = site["omittedGroups"].as_array().ok_or("Missing selected FFN groups.")?;
+        if layer >= 64 || !layers.insert(layer) {
+            return Err("W8 selection requires unique physical FFN layers 0..63.".into());
+        }
+        // U2 may include an unchanged layer as an explicit zero-rank option.
+        if groups.is_empty() && rank == 0 {
+            continue;
+        }
+        explicit_sites.push(json!({"layer":layer,"recoveryRank":rank,"omittedGroups":groups}));
+    }
+    explicit_sites.sort_by_key(|site| site["layer"].as_u64());
+    let geometry = json!({"schemaVersion":1,"weightRepresentation":plan_representation,"sites":explicit_sites});
+    crate::ffn_plan::run(geometry.clone())?;
+    let selected = explicit_sites
         .iter()
-        .filter(|site| site["layer"] == capture.layer);
-    let selected = sites
-        .next()
+        .find(|site| site["layer"] == capture.layer)
         .ok_or("W8 calibration site missing from FFN plan.")?;
     let fit_rows: usize = capture
         .sequences
@@ -129,8 +150,7 @@ fn verify_selection(
         .filter(|s| s.split == super::Split::Fit)
         .map(|s| s.capture_token_indices.len())
         .sum();
-    if sites.next().is_some()
-        || plan_representation != plan_rep
+    if plan_representation != plan_rep
         || selected["omittedGroups"] != json!(capture.omitted_groups)
         || selected["recoveryRank"] != rank
         || !(1..=16).contains(&rank)
@@ -140,7 +160,8 @@ fn verify_selection(
             "W8 rank, representation and selected FFN site must match the reviewed calibration plan.".into(),
         );
     }
-    Ok(())
+    let bytes = serde_json::to_vec(&geometry).map_err(|error| error.to_string())?;
+    super::digest(b"bonsai-w8-selected-geometry-v1\0", &bytes)
 }
 
 fn prefix_sha256(graph: &str, tokens: &[u32]) -> crate::Result<String> {
@@ -295,7 +316,7 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
             if !controls["ridge"].is_number() || !controls["timeBudgetMilliseconds"].is_u64() {
                 return Err("W8 fitting requires explicit ridge and time controls.".into());
             }
-            verify_selection(
+            let selection_sha = verify_selection(
                 &plan,
                 req.selected_sites
                     .as_deref()
@@ -309,7 +330,9 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
             if let Some(path) = req.output_path {
                 packet["outputPath"] = json!(path);
             }
-            crate::ffn_surrogate::run(packet)?
+            let mut fit = crate::ffn_surrogate::run(packet)?;
+            fit["selectedGeometrySha256"] = json!(selection_sha);
+            fit
         }
         Operation::CheckReplay => {
             let recovery = req

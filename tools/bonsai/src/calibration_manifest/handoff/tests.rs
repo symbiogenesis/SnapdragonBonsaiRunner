@@ -89,7 +89,19 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
         "probe":{"schemaVersion":1,"captureKind":"ffn-group-omission","runtimeSourceCommit":"c".repeat(40),
             "weightRepresentation":"Bonsai-2.5-PQ2_0","adapterPath":null,"adapterScaleBits":"00000000",
             "layer":15,"omittedGroups":[2,3],"sequences":manifest["capture"]["sequences"]}});
-    assert_eq!(run(check_probe.clone())?["status"], "probe-plan-matched");
+    let probe = run(check_probe.clone())?;
+    assert_eq!(probe["status"], "probe-plan-matched");
+    let mut malformed = check_probe.clone();
+    malformed["selectedSites"].as_array_mut().ok_or("Missing sites.")?
+        .extend([
+            json!({"layer":14,"omittedGroups":[1],"recoveryRank":0}),
+            json!({"layer":14,"omittedGroups":[],"recoveryRank":0}),
+        ]);
+    assert!(run(malformed).is_err());
+    let mut malformed = check_probe.clone();
+    malformed["selectedSites"].as_array_mut().ok_or("Missing sites.")?
+        .push(json!({"layer":14,"omittedGroups":[17],"recoveryRank":0}));
+    assert!(run(malformed).is_err());
     let mut mismatched = check_probe;
     mismatched["selectedSites"][0]["recoveryRank"] = json!(2);
     assert!(run(mismatched).is_err());
@@ -125,6 +137,7 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     let fitted = run(fit)?;
     assert_eq!(fitted["published"], true);
     assert_eq!(fitted["calibrationManifestSha256"], identity);
+    assert_eq!(fitted["selectedGeometrySha256"], probe["selectedGeometrySha256"]);
     let mut replay = capture;
     replay["schemaVersion"] = json!(3);
     replay["studentExecution"]["graphIdentity"] = json!("compensated");

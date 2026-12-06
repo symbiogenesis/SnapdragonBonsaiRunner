@@ -117,6 +117,12 @@ impl Accounting {
         )?;
         Ok(())
     }
+
+    fn material_target(self) -> Value {
+        json!({"netPackedMinusFactorPayloadBytes":TARGET_BYTES,
+            "payloadEnvelopeReachesTarget":self.net_packed_minus_factor_payload_bytes >= TARGET_BYTES,
+            "scope":"necessary packed-payload-minus-F32-factor envelope; actual serving private commit remains unmeasured"})
+    }
 }
 
 /// Accounts for one explicit heterogeneous whole-group FFN omission plan.
@@ -162,7 +168,6 @@ pub fn run(value: Value) -> crate::Result<Value> {
             "recoveryRank":site.recovery_rank,"accounting":accounting}),
         );
     }
-    let reaches_target = aggregate.net_packed_minus_factor_payload_bytes >= TARGET_BYTES;
     Ok(
         json!({"schemaVersion":1,"kind":"experimental-structured-ffn-payload-plan-v1",
         "status":"geometry-only","weightRepresentation":request.weight_representation,
@@ -170,9 +175,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
             "groupWidth":GROUP_WIDTH,"groupsPerSite":GROUPS,"packedBlockCoefficients":BLOCK_COEFFICIENTS,
             "packedBlockBytes":request.weight_representation.block_bytes(),"factorBytesPerCoefficient":4},
         "selectedSiteCount":sites.len(),"sites":sites,"aggregate":aggregate,
-        "materialTarget":{"netPackedMinusFactorPayloadBytes":TARGET_BYTES,
-            "payloadEnvelopeReachesTarget":reaches_target,
-            "scope":"necessary packed-payload-minus-F32-factor envelope; actual serving private commit remains unmeasured"},
+        "materialTarget":aggregate.material_target(),
         "packedAndF32MacsHaveDifferentCosts":true,"bottleneckSelected":false,
         "sourceAuthenticated":false,"runtimeImplemented":false,"selectiveLoadingImplemented":false,
         "performanceQualified":false,"processMemoryQualified":false,"behaviorQualified":false,

@@ -11,7 +11,7 @@ use crate::calibration_metrics::{
 };
 use crate::identity::{Hasher, is_lower_hex};
 
-use super::{Accounting, BLOCK_COEFFICIENTS, GROUP_WIDTH, Representation, WIDTH, multiply};
+use super::{Accounting, Representation, Site};
 
 /// Distinct parameter role categories reported separately during U2 screening.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -164,24 +164,7 @@ fn option_accounting(
     if recovery_rank > 16 {
         return Err(format!("U2 recoveryRank {recovery_rank} exceeds 16.").into());
     }
-    let omitted_len = u64::try_from(omitted_groups.len()).map_err(|e| e.to_string())?;
-    let omitted_macs = multiply(multiply(3 * WIDTH, GROUP_WIDTH)?, omitted_len)?;
-    let factor_macs = multiply(2 * WIDTH, u64::from(recovery_rank))?;
-    let gross_bytes = multiply(
-        omitted_macs / BLOCK_COEFFICIENTS,
-        representation.block_bytes(),
-    )?;
-    let factor_bytes = multiply(factor_macs, 4)?;
-    let net_bytes = gross_bytes
-        .checked_sub(factor_bytes)
-        .ok_or("U2 FFN recovery factors exceed omitted packed payload.")?;
-    Ok(Accounting {
-        gross_omitted_packed_payload_bytes: gross_bytes,
-        new_factor_payload_bytes: factor_bytes,
-        net_packed_minus_factor_payload_bytes: net_bytes,
-        omitted_base_projection_multiply_accumulates_per_token: omitted_macs,
-        new_factor_projection_multiply_accumulates_per_token: factor_macs,
-    })
+    Accounting::site(&Site { layer: 0, omitted_groups: omitted_groups.to_vec(), recovery_rank }, representation)
 }
 
 fn evaluate_kl_metrics(
@@ -497,6 +480,7 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
         "screenedSites": screened_sites_json,
         "selectedFfnSites": selected_ffn_json,
         "aggregate": mckp_aggregate,
+        "materialTarget": mckp_aggregate.material_target(),
         "knapsackObjectiveKlLoss": mckp_total_kl,
         "baselines": {
             "uniform": {
