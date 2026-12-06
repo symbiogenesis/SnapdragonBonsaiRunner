@@ -85,6 +85,15 @@ impl Assessment {
                         return Err("Repeated dimension in W1 task.".into());
                     }
                 }
+                if task.category == "creative-output"
+                    && ["prose", "continuity", "task-completion"]
+                        .iter()
+                        .any(|required| {
+                            !task.dimensions.iter().any(|dimension| dimension == *required)
+                        })
+                {
+                    return Err("W1 creative-output tasks require separate prose, continuity and task-completion dimensions.".into());
+                }
                 let assignment = (split, task.category.as_str());
                 if groups
                     .insert(&task.group_id, assignment)

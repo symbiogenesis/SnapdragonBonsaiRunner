@@ -1397,7 +1397,17 @@ struct QualityReport {
     category_dimension_mean_loss: BTreeMap<String, f64>,
 }
 
-fn evaluate_quality(request: &ScoreRequest) -> Result<QualityReport> {
+#[derive(Clone, Copy)]
+enum QualityComparison {
+    EndToEnd,
+    WeightOnly,
+    ExecutionOnly,
+}
+
+fn evaluate_quality(
+    request: &ScoreRequest,
+    comparison: QualityComparison,
+) -> Result<QualityReport> {
     let mut reasons = Vec::new();
     let mut objective_regressions = 0_usize;
     let mut incomplete_candidates = 0_usize;
@@ -1408,21 +1418,48 @@ fn evaluate_quality(request: &ScoreRequest) -> Result<QualityReport> {
     let mut grouped_losses: BTreeMap<(&str, &str), BTreeMap<&str, Vec<i32>>> = BTreeMap::new();
 
     for pair in &request.pairs {
-        if !pair.candidate_complete {
+        let mut baseline_objective = pair.objective_baseline_passed;
+        let mut candidate_objective = pair.objective_candidate_passed;
+        let mut candidate_complete = pair.candidate_complete;
+        let mut mandatory = pair.mandatory_checks_passed;
+        let middle = match comparison {
+            QualityComparison::EndToEnd => None,
+            QualityComparison::WeightOnly | QualityComparison::ExecutionOnly => {
+                let Some(middle) = pair.middle_control.as_ref() else {
+                    reasons.push(format!(
+                        "Pair '{}' lacks edited-dense quality controls.",
+                        pair.pair_id
+                    ));
+                    continue;
+                };
+                match comparison {
+                    QualityComparison::WeightOnly => {
+                        candidate_complete = middle.complete;
+                        candidate_objective = middle.objective_checks_passed;
+                        mandatory = middle.mandatory_checks_passed;
+                    }
+                    QualityComparison::ExecutionOnly => {
+                        baseline_objective = middle.objective_checks_passed;
+                    }
+                    QualityComparison::EndToEnd => {}
+                }
+                Some(middle)
+            }
+        };
+        if !candidate_complete {
             incomplete_candidates += 1;
             reasons.push(format!(
                 "Pair '{}' candidate answer was incomplete/truncated/interrupted.",
                 pair.pair_id
             ));
         }
-        if pair.mandatory_checks_passed == Some(false) {
+        if mandatory == Some(false) {
             reasons.push(format!(
                 "Pair '{}' failed mandatory objective checks.",
                 pair.pair_id
             ));
         }
-        if pair.objective_baseline_passed == Some(true)
-            && pair.objective_candidate_passed == Some(false)
+        if baseline_objective == Some(true) && candidate_objective == Some(false)
         {
             objective_regressions += 1;
             reasons.push(format!(
@@ -1431,17 +1468,33 @@ fn evaluate_quality(request: &ScoreRequest) -> Result<QualityReport> {
             ));
         }
         for rating in &pair.rubric_ratings {
+            let (baseline_score, candidate_score) = if let Some(middle) = middle {
+                let Some(&middle_score) = middle.ratings.get(&rating.dimension) else {
+                    reasons.push(format!(
+                        "Pair '{}' lacks edited-dense rating for '{}'.",
+                        pair.pair_id, rating.dimension
+                    ));
+                    continue;
+                };
+                match comparison {
+                    QualityComparison::WeightOnly => (rating.baseline_score, middle_score),
+                    QualityComparison::ExecutionOnly => (middle_score, rating.candidate_score),
+                    QualityComparison::EndToEnd => (rating.baseline_score, rating.candidate_score),
+                }
+            } else {
+                (rating.baseline_score, rating.candidate_score)
+            };
             min_candidate_rating = Some(match min_candidate_rating {
-                Some(prev) => prev.min(rating.candidate_score),
-                None => rating.candidate_score,
+                Some(prev) => prev.min(candidate_score),
+                None => candidate_score,
             });
-            if rating.candidate_score < RUBRIC_FLOOR {
+            if candidate_score < RUBRIC_FLOOR {
                 reasons.push(format!(
                     "Pair '{}' dimension '{}' candidate rating {} is below 3/4 floor.",
-                    pair.pair_id, rating.dimension, rating.candidate_score
+                    pair.pair_id, rating.dimension, candidate_score
                 ));
             }
-            let loss = i32::from(rating.baseline_score) - i32::from(rating.candidate_score);
+            let loss = i32::from(baseline_score) - i32::from(candidate_score);
             max_paired_loss = Some(match max_paired_loss {
                 Some(prev) => prev.max(loss),
                 None => loss,
@@ -1489,6 +1542,20 @@ fn evaluate_quality(request: &ScoreRequest) -> Result<QualityReport> {
         max_paired_loss,
         category_dimension_mean_loss,
     })
+}
+
+impl QualityReport {
+    fn as_json(&self) -> Value {
+        json!({
+            "passed": self.passed,
+            "objectiveRegressions": self.objective_regressions,
+            "incompleteCandidates": self.incomplete_candidates,
+            "minCandidateRating": self.min_candidate_rating,
+            "maxPairedLoss": self.max_paired_loss,
+            "categoryDimensionMeanPairedLoss": self.category_dimension_mean_loss,
+            "reasons": self.reasons,
+        })
+    }
 }
 
 struct PairedMetrics<'a> {
@@ -1553,6 +1620,12 @@ fn collect_metrics<'a>(
                 .zip(pair.baseline_latency_ms).map(|(middle, base)| middle.latency_ms / base),
             "editedSparseOverEditedDenseLatencyRatio": pair.middle_control.as_ref()
                 .zip(pair.candidate_latency_ms).map(|(middle, candidate)| candidate / middle.latency_ms),
+            "originalMinusEditedDensePrivateBytes": pair.middle_control.as_ref()
+                .zip(pair.baseline_peak_private_bytes).and_then(|(middle, base)|
+                    i64::try_from(i128::from(base) - i128::from(middle.peak_private_bytes)).ok()),
+            "editedDenseMinusEditedSparsePrivateBytes": pair.middle_control.as_ref()
+                .zip(pair.candidate_peak_private_bytes).and_then(|(middle, candidate)|
+                    i64::try_from(i128::from(middle.peak_private_bytes) - i128::from(candidate)).ok()),
             "baselinePowerBefore": pair.baseline_power_before,
             "baselinePowerAfter": pair.baseline_power_after,
             "candidatePowerBefore": pair.candidate_power_before,
@@ -1602,6 +1675,49 @@ fn collect_metrics<'a>(
     }
 }
 
+fn control_benefit(request: &ScoreRequest, comparison: QualityComparison) -> Value {
+    let mut ratios = Vec::new();
+    let mut savings = Vec::new();
+    for pair in &request.pairs {
+        let Some(middle) = &pair.middle_control else {
+            continue;
+        };
+        let (baseline_latency, candidate_latency, baseline_bytes, candidate_bytes) =
+            match comparison {
+                QualityComparison::WeightOnly => (
+                    pair.baseline_latency_ms,
+                    Some(middle.latency_ms),
+                    pair.baseline_peak_private_bytes,
+                    Some(middle.peak_private_bytes),
+                ),
+                QualityComparison::ExecutionOnly => (
+                    Some(middle.latency_ms),
+                    pair.candidate_latency_ms,
+                    Some(middle.peak_private_bytes),
+                    pair.candidate_peak_private_bytes,
+                ),
+                QualityComparison::EndToEnd => (
+                    pair.baseline_latency_ms,
+                    pair.candidate_latency_ms,
+                    pair.baseline_peak_private_bytes,
+                    pair.candidate_peak_private_bytes,
+                ),
+            };
+        if let (Some(base), Some(candidate)) = (baseline_latency, candidate_latency) {
+            ratios.push(candidate / base);
+        }
+        if let (Some(base), Some(candidate)) = (baseline_bytes, candidate_bytes) {
+            savings.push(i128::from(base) - i128::from(candidate));
+        }
+    }
+    json!({
+        "latencyPairCount": ratios.len(),
+        "privateBytePairCount": savings.len(),
+        "medianLatencyRatio": median_f64(&ratios),
+        "medianPrivateByteSavings": median_i128(&savings),
+    })
+}
+
 fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Result<Value> {
     let family = validate_score_request(&request)?;
     let evidence = serde_json::to_vec(&(
@@ -1631,7 +1747,21 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
     let coverage = assessment::check_score(&request, family, &mut eligibility_reasons)?;
     let eligible = eligibility_reasons.is_empty();
 
-    let quality = evaluate_quality(&request)?;
+    let quality = evaluate_quality(&request, QualityComparison::EndToEnd)?;
+    let (weight_quality, execution_quality) = if family == ComparisonFamily::W2WeightEdit {
+        (
+            Some(evaluate_quality(&request, QualityComparison::WeightOnly)?),
+            Some(evaluate_quality(&request, QualityComparison::ExecutionOnly)?),
+        )
+    } else {
+        (None, None)
+    };
+    // The fully edited answer cannot hide a measured failure of either
+    // independent control. In particular, a sparse implementation is not
+    // evidence for the intended weight effect when the dense edit loses it.
+    let quality_passed = quality.passed
+        && weight_quality.as_ref().is_none_or(|report| report.passed)
+        && execution_quality.as_ref().is_none_or(|report| report.passed);
 
     let mut power_reasons = Vec::new();
     let (power_matched, observed_ac) = check_power(&request, &mut power_reasons);
@@ -1720,13 +1850,13 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
     }
 
     let latency_path_passed =
-        latency_path_raw && power_matched && quality.passed && !latency_order_reversal;
+        latency_path_raw && power_matched && quality_passed && !latency_order_reversal;
     let capacity_path_passed =
-        capacity_path_raw && power_matched && quality.passed && !capacity_order_reversal;
+        capacity_path_raw && power_matched && quality_passed && !capacity_order_reversal;
 
     let decision = if !eligible {
         Decision::Ineligible
-    } else if !quality.passed {
+    } else if !quality_passed {
         Decision::NoGo
     } else if !power_matched {
         Decision::PendingPower
@@ -1783,13 +1913,16 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
             "reasons": power_reasons,
         },
         "quality": {
-            "passed": quality.passed,
+            "passed": quality_passed,
+            "endToEndPassed": quality.passed,
             "objectiveRegressions": quality.objective_regressions,
             "incompleteCandidates": quality.incomplete_candidates,
             "minCandidateRating": quality.min_candidate_rating,
             "maxPairedLoss": quality.max_paired_loss,
             "categoryDimensionMeanPairedLoss": quality.category_dimension_mean_loss,
             "reasons": quality.reasons,
+            "weightOnly": weight_quality.as_ref().map(QualityReport::as_json),
+            "executionOnly": execution_quality.as_ref().map(QualityReport::as_json),
         },
         "benefit": {
             "medianLatencyRatio": median_latency_ratio,
@@ -1799,6 +1932,10 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
             "capacityPathPassed": capacity_path_passed,
             "byOrdering": ordering_summaries,
             "byCategory": category_summaries,
+            "weightOnly": (family == ComparisonFamily::W2WeightEdit)
+                .then(|| control_benefit(&request, QualityComparison::WeightOnly)),
+            "executionOnly": (family == ComparisonFamily::W2WeightEdit)
+                .then(|| control_benefit(&request, QualityComparison::ExecutionOnly)),
             "reasons": benefit_reasons,
         },
         "arms": arm_summaries,
@@ -3251,9 +3388,14 @@ mod tests {
                     let task_id =
                         crate::identity::sha256(format!("{split}-{category}-{group}").as_bytes());
                     let group_id = crate::identity::sha256(format!("group-{task_id}").as_bytes());
+                    let dimensions = if category == "creative-output" {
+                        vec!["prose", "continuity", "task-completion"]
+                    } else {
+                        vec!["adherence"]
+                    };
                     tasks.insert(
                         task_id.clone(),
-                        json!({"groupId":group_id,"category":category,"dimensions":["adherence"]}),
+                        json!({"groupId":group_id,"category":category,"dimensions":dimensions}),
                     );
                     if split == "heldout" {
                         for (index, order) in ["AB", "BA"].into_iter().enumerate() {
@@ -3263,6 +3405,12 @@ mod tests {
                             row["ordering"] = json!(order);
                             row["groupId"] = json!(group_id);
                             row["category"] = json!(category);
+                            let seed_rating = row["rubricRatings"][0].clone();
+                            row["rubricRatings"] = json!(dimensions.iter().map(|dimension| {
+                                let mut rating = seed_rating.clone();
+                                rating["dimension"] = json!(dimension);
+                                rating
+                            }).collect::<Vec<_>>());
                             for key in [
                                 "reviewSha256",
                                 "baselineAnswerSha256",
@@ -3289,7 +3437,7 @@ mod tests {
                                 "powerBefore":ac_snap("connected"), "powerAfter":ac_snap("connected"),
                                 "latencyMs":900.0, "peakPrivateBytes":1200, "complete":true,
                                 "mandatoryChecksPassed":true, "objectiveChecksPassed":true,
-                                "ratings":{"adherence":4}
+                                "ratings":dimensions.iter().map(|dimension| (*dimension, 4)).collect::<BTreeMap<_, _>>()
                             });
                             rows.push(row);
                         }
@@ -3401,6 +3549,64 @@ mod tests {
             .ok_or("Expected heldout")?
             .swap(0, 1);
         assert!(run(reordered_plan).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn score_cannot_hide_quality_losses_in_edited_dense_or_sparse_control() -> Result<()> {
+        let seed = json!({"operation":"score","schemaVersion":1,
+            "aggregatePower":{"before":ac_snap("connected"),"after":ac_snap("connected")},
+            "arms":base_arms("connected"),
+            "pairs":[pair("p1","AB","facts","g1",1000.0,800.0,1400,800,4,4)]});
+        let complete = with_frozen_w1_assessment(seed)?;
+        let scored = run(complete.clone())?;
+        assert_eq!(scored["decision"], "advance-latency");
+        assert_eq!(scored["quality"]["weightOnly"]["passed"], true);
+        assert_eq!(scored["quality"]["executionOnly"]["passed"], true);
+        assert_eq!(scored["benefit"]["weightOnly"]["medianPrivateByteSavings"], 200.0);
+        assert_eq!(scored["benefit"]["executionOnly"]["medianPrivateByteSavings"], 400.0);
+        for (field, value) in [
+            ("mandatoryChecksPassed", json!(false)),
+            ("objectiveChecksPassed", json!(false)),
+            ("ratings", json!({"adherence":2})),
+        ] {
+            let mut losing_dense = complete.clone();
+            losing_dense["pairs"][0]["middleControl"][field] = value;
+            let scored = run(losing_dense)?;
+            assert_eq!(scored["decision"], "no-go", "{field}");
+            assert_eq!(scored["quality"]["endToEndPassed"], true);
+            assert_eq!(scored["quality"]["weightOnly"]["passed"], false, "{field}");
+        }
+        // Even when the original does not pass an objective check, the
+        // sparse execution cannot lose an objective check the edited dense
+        // control did pass.
+        let mut losing_sparse = complete;
+        losing_sparse["pairs"][0]["objectiveBaselinePassed"] = json!(false);
+        losing_sparse["pairs"][0]["objectiveCandidatePassed"] = json!(false);
+        let scored = run(losing_sparse)?;
+        assert_eq!(scored["decision"], "no-go");
+        assert_eq!(scored["quality"]["endToEndPassed"], true);
+        assert_eq!(scored["quality"]["weightOnly"]["passed"], true);
+        assert_eq!(scored["quality"]["executionOnly"]["objectiveRegressions"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn plan_rejects_missing_creative_quality_dimension() -> Result<()> {
+        let seed = json!({"operation":"score","schemaVersion":1,
+            "aggregatePower":{"before":ac_snap("connected"),"after":ac_snap("connected")},
+            "arms":base_arms("connected"),
+            "pairs":[pair("p1","AB","facts","g1",1000.0,800.0,1000,800,4,4)]});
+        let complete = with_frozen_w1_assessment(seed)?;
+        let mut plan = complete["frozenPlan"].clone();
+        let creative_task = plan["w1Assessment"]["tasks"]
+            .as_object_mut()
+            .ok_or("Expected tasks object")?
+            .values_mut()
+            .find(|task| task["category"] == "creative-output")
+            .ok_or("Missing creative-output task")?;
+        creative_task["dimensions"] = json!(["prose", "continuity"]);
+        assert!(run(plan).is_err());
         Ok(())
     }
 
