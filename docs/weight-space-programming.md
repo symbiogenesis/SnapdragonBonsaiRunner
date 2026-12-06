@@ -524,7 +524,11 @@ adapter-free arm, or its exact `sha256`, `scaleBits`, `maxRank`,
 `executionMode`, `storageBytes` and `executionIdentity`.
 The reader checks every requested committed token's ordered 64-layer
 attention/FFN brackets and ranks the first and subsequent token cohorts
-separately without selecting one. An incomplete, changed or already-compacted
+separately without selecting one. It verifies the producer's full-token
+workload and bracket scopes, named records, and separate loading and evaluation
+intervals against the encompassing elapsed duration. The residual elapsed time
+is diagnostic only: it includes producer overhead outside those intervals.
+An incomplete, changed or already-compacted
 capture cannot establish the full-graph attribution. Its report is diagnostic
 only and requires the independently retained owner power, original deadline
 and teardown observations; it is not a performance or promotion verdict.

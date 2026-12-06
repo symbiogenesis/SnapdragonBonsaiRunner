@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 use super::{VOCAB_SIZE, current_model_matches, is_lower_hex};
 use crate::identity::sha256;
 
+const MAX_ELAPSED_MS: f64 = 240_000.0;
+const ROUNDING_TOLERANCE_MS: f64 = 1e-6;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
@@ -80,7 +83,7 @@ fn valid_identity(text: &str) -> bool {
 }
 
 fn valid_duration(value: f64) -> bool {
-    value.is_finite() && value >= 0.0
+    value.is_finite() && (0.0..=MAX_ELAPSED_MS).contains(&value)
 }
 
 impl Bracket {
@@ -108,7 +111,10 @@ fn adapter_matches(adapter: Option<&Adapter>, receipt: &Value) -> bool {
                     .is_ok_and(|bits| (0.0..=2.0).contains(&f32::from_bits(bits)))
                 && (1..=64).contains(&adapter.max_rank)
                 && adapter.storage_bytes > 0
-                && valid_identity(&adapter.execution_mode)
+                && matches!(
+                    adapter.execution_mode.as_str(),
+                    "dense" | "sparse-a" | "auto"
+                )
                 && valid_identity(&adapter.execution_identity)
                 && receipt["multiRankAdapterSha256"] == adapter.sha256
                 && receipt["multiRankAdapterMaxRank"] == adapter.max_rank
@@ -129,7 +135,7 @@ fn assess(req: &Request, receipt: &Value, token_count: usize) -> crate::Result<V
         || !current_model_matches(&req.weight_representation, &req.model_sha256)
         || !valid_identity(&req.graph_identity)
         || !matches!(req.backend_requested.as_str(), "auto" | "scalar" | "neon")
-        || req.requested_row_workers > 18
+        || !(1..=18).contains(&req.requested_row_workers)
         || !(1..=18).contains(&req.effective_row_workers)
         || req.original_deadline_unix_milliseconds == 0
         || receipt["schemaVersion"] != 1
@@ -149,18 +155,47 @@ fn assess(req: &Request, receipt: &Value, token_count: usize) -> crate::Result<V
         || receipt["effectiveRowWorkers"] != req.effective_row_workers
         || receipt["originalDeadlineUnixMilliseconds"] != req.original_deadline_unix_milliseconds
         || receipt["requestedTokens"] != token_count
+        || receipt["workload"]
+            != "fixed supplied IDs; full logits on every token; no sampling, tiling or narrowed ingestion"
+        || receipt["attentionScope"]
+            != "input normalization and full/recurrent attention, excluding attention residual add"
+        || receipt["ffnScope"]
+            != "attention residual add, post-attention normalization, actual FFN/fusion/standard adapter and FFN residual add"
+        || receipt["counterScope"]
+            != "completed layer brackets are provisional; only token committed=true establishes graph-state commit"
         || receipt["compacted_ffn_saved_bytes"] != 0
         || receipt.get("selective_loading_identity") != Some(&Value::Null)
         || !adapter_matches(req.adapter.as_ref(), receipt)
         || receipt["performanceComparisonEligible"] != false
         || receipt["processMemoryQualified"] != false
         || receipt["answerQualityQualified"] != false
-        || !receipt["loadMilliseconds"].as_f64().is_some_and(valid_duration)
+        || !receipt["loadMilliseconds"]
+            .as_f64()
+            .is_some_and(valid_duration)
         || !receipt["elapsedMilliseconds"]
             .as_f64()
-            .is_some_and(|ms| valid_duration(ms) && ms <= 240_000.0)
+            .is_some_and(valid_duration)
     {
-        return Err("FFN timing receipt is not a complete matching unmodified-graph observation.".into());
+        return Err(
+            "FFN timing receipt is not a complete matching unmodified-graph observation.".into(),
+        );
+    }
+    // A producer assertion is not independent evidence of the inventory.
+    // Require named records before serde can interpret a positional array as
+    // a Rust struct, and reject physically incompatible timing scopes.
+    if receipt["tokens"].as_array().is_none_or(|tokens| {
+        tokens.iter().any(|token| {
+            !token.is_object()
+                || token["layers"].as_array().is_none_or(|layers| {
+                    layers.iter().any(|layer| {
+                        !layer.is_object()
+                            || !layer["attention"].is_object()
+                            || !layer["ffn"].is_object()
+                    })
+                })
+        })
+    }) {
+        return Err("FFN timing token/layer/bracket records must use named fields.".into());
     }
     let tokens: Vec<Token> = serde_json::from_value(receipt["tokens"].clone())
         .map_err(|_| "Invalid FFN token/layer timing inventory.")?;
@@ -172,15 +207,21 @@ fn assess(req: &Request, receipt: &Value, token_count: usize) -> crate::Result<V
     let mut evaluation_ms = [0.0_f64; 2];
     for (index, token) in tokens.iter().enumerate() {
         let cohort = usize::from(index != 0);
-        if !token.entered || !token.committed || !valid_duration(token.evaluation_milliseconds)
+        if !token.entered
+            || !token.committed
+            || !valid_duration(token.evaluation_milliseconds)
             || token.layers.len() != 64
         {
-            return Err("FFN timing requires every committed full-token 64-layer evaluation.".into());
+            return Err(
+                "FFN timing requires every committed full-token 64-layer evaluation.".into(),
+            );
         }
         let mut total_brackets = 0.0;
         for (layer, entry) in token.layers.iter().enumerate() {
             if entry.layer != layer || !entry.ffn.valid() || !entry.attention.valid() {
-                return Err("FFN timing layer inventory is reordered, incomplete or invalid.".into());
+                return Err(
+                    "FFN timing layer inventory is reordered, incomplete or invalid.".into(),
+                );
             }
             ffn_ms[cohort][layer] += entry.ffn.milliseconds;
             attention_ms[cohort][layer] += entry.attention.milliseconds;
@@ -188,10 +229,26 @@ fn assess(req: &Request, receipt: &Value, token_count: usize) -> crate::Result<V
         }
         // The brackets are disjoint subintervals of the complete evaluation.
         // Allow only rounding from representing exact durations as f64 ms.
-        if total_brackets > token.evaluation_milliseconds + 1e-6 {
+        if total_brackets > token.evaluation_milliseconds + ROUNDING_TOLERANCE_MS {
             return Err("FFN and attention brackets exceed the encompassing token time.".into());
         }
         evaluation_ms[cohort] += token.evaluation_milliseconds;
+    }
+    // Model loading and full-token evaluations are distinct sequential
+    // intervals within the producer's encompassing elapsed time. Recheck the
+    // aggregate as well as individual brackets; otherwise an impossible
+    // receipt with individually valid layers could nominate a false hotspot.
+    let load_ms = receipt["loadMilliseconds"]
+        .as_f64()
+        .ok_or("Missing FFN timing load duration.")?;
+    let elapsed_ms = receipt["elapsedMilliseconds"]
+        .as_f64()
+        .ok_or("Missing FFN timing elapsed duration.")?;
+    let accounted_ms = load_ms + evaluation_ms.iter().sum::<f64>();
+    if accounted_ms > elapsed_ms + ROUNDING_TOLERANCE_MS {
+        return Err(
+            "FFN loading and full-token evaluation exceed the encompassing elapsed time.".into(),
+        );
     }
     let summarize = |cohort: usize, count: usize| {
         if count == 0 {
@@ -199,7 +256,9 @@ fn assess(req: &Request, receipt: &Value, token_count: usize) -> crate::Result<V
         }
         let mut ranking: Vec<_> = (0..64).collect();
         ranking.sort_by(|&left, &right| {
-            ffn_ms[cohort][right].total_cmp(&ffn_ms[cohort][left]).then(left.cmp(&right))
+            ffn_ms[cohort][right]
+                .total_cmp(&ffn_ms[cohort][left])
+                .then(left.cmp(&right))
         });
         json!({
             "tokenCount":count,
@@ -219,6 +278,11 @@ fn assess(req: &Request, receipt: &Value, token_count: usize) -> crate::Result<V
         "tokenIdsFileSha256":req.token_ids_file_sha256,
         "modelSha256":req.model_sha256,"graphIdentity":req.graph_identity,
         "sourceCommit":req.source_commit,"executableSha256":req.executable_sha256,
+        "weightRepresentation":req.weight_representation,"backendRequested":req.backend_requested,
+        "requestedRowWorkers":req.requested_row_workers,"effectiveRowWorkers":req.effective_row_workers,
+        "originalDeadlineUnixMilliseconds":req.original_deadline_unix_milliseconds,
+        "loadMilliseconds":load_ms,"elapsedMilliseconds":elapsed_ms,
+        "otherElapsedMilliseconds":(elapsed_ms-accounted_ms).max(0.0),
         "firstToken":summarize(0,1),
         "subsequentTokens":summarize(1,token_count-1),
         "scope":"Full-token CPU attention and FFN brackets, including adjacent residual/normalization work.",
@@ -229,7 +293,8 @@ fn assess(req: &Request, receipt: &Value, token_count: usize) -> crate::Result<V
 }
 
 pub(super) fn run(value: Value) -> crate::Result<Value> {
-    let req: Request = serde_json::from_value(value).map_err(|_| "Invalid FFN timing admission request.")?;
+    let req: Request =
+        serde_json::from_value(value).map_err(|_| "Invalid FFN timing admission request.")?;
     let token_bytes = read_pinned(&req.token_ids_path, &req.token_ids_file_sha256, 4096)?;
     let token_ids: Vec<u32> = serde_json::from_slice(&token_bytes)
         .map_err(|_| "FFN timing token input must be a bounded integer array.")?;
@@ -237,7 +302,8 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
         return Err("FFN timing token input exceeds the locked vocabulary.".into());
     }
     let bytes = read_pinned(&req.receipt_path, &req.receipt_sha256, 1024 * 1024)?;
-    let receipt = crate::strict_json::decode(&bytes).map_err(|_| "Invalid FFN timing receipt JSON.")?;
+    let receipt =
+        crate::strict_json::decode(&bytes).map_err(|_| "Invalid FFN timing receipt JSON.")?;
     assess(&req, &receipt, token_ids.len())
 }
 
@@ -273,6 +339,10 @@ mod tests {
             "weightRepresentation":"Bonsai-2.5-PQ2_0","graphIdentity":"synthetic",
             "backendRequested":"scalar","requestedRowWorkers":1,"effectiveRowWorkers":1,
             "originalDeadlineUnixMilliseconds":1000,"requestedTokens":2,
+            "workload":"fixed supplied IDs; full logits on every token; no sampling, tiling or narrowed ingestion",
+            "attentionScope":"input normalization and full/recurrent attention, excluding attention residual add",
+            "ffnScope":"attention residual add, post-attention normalization, actual FFN/fusion/standard adapter and FFN residual add",
+            "counterScope":"completed layer brackets are provisional; only token committed=true establishes graph-state commit",
             "compacted_ffn_saved_bytes":0,"selective_loading_identity":null,
             "multiRankAdapterSha256":null,"multiRankAdapterMaxRank":null,
             "multiRankAdapterScaleBits":null,"multiRankAdapterExecutionMode":null,
@@ -296,15 +366,37 @@ mod tests {
         };
         req["receiptSha256"] = json!(write_receipt(&receipt)?);
         let output = run(req.clone())?;
-        assert_eq!(output["firstToken"]["sitesByDescendingFfnMilliseconds"][0]["layer"], 20);
-        assert_eq!(output["subsequentTokens"]["sitesByDescendingFfnMilliseconds"][0]["layer"], 21);
+        assert_eq!(
+            output["firstToken"]["sitesByDescendingFfnMilliseconds"][0]["layer"],
+            20
+        );
+        assert_eq!(
+            output["subsequentTokens"]["sitesByDescendingFfnMilliseconds"][0]["layer"],
+            21
+        );
         assert_eq!(output["performanceQualified"], false);
+        assert_eq!(output["otherElapsedMilliseconds"], 68.0);
+        assert_eq!(output["originalDeadlineUnixMilliseconds"], 1000);
         let mut altered = receipt.clone();
         altered["tokens"][1]["layers"][0]["layer"] = json!(1);
         req["receiptSha256"] = json!(write_receipt(&altered)?);
         assert!(run(req.clone()).is_err());
         let mut altered = receipt.clone();
         altered["tokens"][1]["committed"] = json!(false);
+        req["receiptSha256"] = json!(write_receipt(&altered)?);
+        assert!(run(req.clone()).is_err());
+        // Individually valid layer timings cannot legitimately sum to more
+        // than the entire sequential load/evaluation interval.
+        let mut altered = receipt.clone();
+        altered["elapsedMilliseconds"] = json!(500.0);
+        req["receiptSha256"] = json!(write_receipt(&altered)?);
+        assert!(run(req.clone()).is_err());
+        let mut altered = receipt.clone();
+        altered["workload"] = json!("narrowed ingestion");
+        req["receiptSha256"] = json!(write_receipt(&altered)?);
+        assert!(run(req.clone()).is_err());
+        let mut altered = receipt.clone();
+        altered["tokens"][0]["layers"][0]["attention"] = json!([true, true, 1.0]);
         req["receiptSha256"] = json!(write_receipt(&altered)?);
         assert!(run(req.clone()).is_err());
         req["receiptSha256"] = json!(write_receipt(&receipt)?);
