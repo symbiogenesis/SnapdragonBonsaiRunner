@@ -254,6 +254,10 @@ function Build-SwiftModelCheckArmSpec {
         $args.Add('--row-workers')
         $args.Add("$Workers")
     }
+    if ($ArmName -cin @('original', 'omitted', 'compensated') -and $OrigAdapter) {
+        $args.Add('--multi-rank-adapter')
+        $args.Add("${OrigAdapter}:${Scale}")
+    }
     switch ($ArmName) {
         'original-dense' {
             $args.Add('--multi-rank-adapter')
@@ -430,11 +434,11 @@ if ($UseNativeExecute) {
         if ($ComparisonFamily -eq 'w2-weight-edit' -or -not [string]::IsNullOrWhiteSpace($OriginalAdapterPath)) {
             $executeRequest['parentAdapterPath'] = Resolve-ExistingFilePath -Path $OriginalAdapterPath -Label 'OriginalAdapterPath' `
                 -TemplateDefault 'C:\External\Artifacts\original-adapter.gguf' -AllowPlaceholder:$PrintRequestOnly
+            $executeRequest['adapterScale'] = $AdapterScale
         }
         if ($ComparisonFamily -eq 'w2-weight-edit') {
             $executeRequest['candidateAdapterPath'] = Resolve-ExistingFilePath -Path $EditedAdapterPath -Label 'EditedAdapterPath' `
                 -TemplateDefault 'C:\External\Artifacts\edited-adapter.gguf' -AllowPlaceholder:$PrintRequestOnly
-            $executeRequest['adapterScale'] = $AdapterScale
         } elseif (-not [string]::IsNullOrWhiteSpace($EditedAdapterPath)) {
             throw '-EditedAdapterPath cannot be specified when ComparisonFamily is w8-omitted-ffn.'
         }
@@ -619,7 +623,7 @@ if ($useSwiftModelCheck) {
         -TemplateDefault 'C:\External\Tools\swift_model_check.exe' -AllowPlaceholder:$PrintRequestOnly
     $resolvedModel = Resolve-ExistingFilePath -Path $BaseModelPath -Label 'BaseModelPath' `
         -TemplateDefault 'C:\External\Models\Ternary-Bonsai-2.5-27B-PQ2_0.gguf' -AllowPlaceholder:$PrintRequestOnly
-    $resolvedOrigAdapter = if ($ComparisonFamily -eq 'w2-weight-edit') {
+    $resolvedOrigAdapter = if ($ComparisonFamily -eq 'w2-weight-edit' -or $OriginalAdapterPath) {
         Resolve-ExistingFilePath -Path $OriginalAdapterPath -Label 'OriginalAdapterPath' `
             -TemplateDefault 'C:\External\Artifacts\original-adapter.gguf' -AllowPlaceholder:$PrintRequestOnly
     } else { '' }

@@ -525,6 +525,7 @@ Invoke-TestCase -Name 'Merge-ArmObservations and Invoke-ThreeArmEval.ps1 (zero d
 
     # 4. -UseNativeExecute dry-run (W2 and W8)
     $execW8 = (& $evalScript -UseNativeExecute -ComparisonFamily w8-omitted-ffn `
+        -OriginalAdapterPath 'C:\External\Artifacts\primary.gguf' -CommonAdapterSha256 ('e' * 64) -AdapterScale 0.5 `
         -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe' `
         -CompactedFfnPlanPath 'C:\External\Artifacts\compacted-ffn.json' `
         -FfnCompensationPath 'C:\External\Artifacts\ffn-comp.json' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
@@ -536,6 +537,15 @@ Invoke-TestCase -Name 'Merge-ArmObservations and Invoke-ThreeArmEval.ps1 (zero d
     Assert-True ($execW8.execute.request.ffnCompensationPath -like '*ffn-comp.json') 'Expected ffnCompensationPath.'
     Assert-True ($execW8.execute.request.evidenceDirectory -like '*weight-edit-eval*') 'Expected evidenceDirectory.'
     Assert-True ($execW8.execute.request.prompts.Count -eq 1) 'Expected prompts array.'
+    Assert-True ($execW8.execute.request.adapterScale -eq 0.5) 'W8 must retain the frozen common adapter scale.'
+    Assert-True ($execW8.execute.request.pins.commonAdapterSha256 -ceq ('e' * 64)) 'W8 must retain the common adapter pin.'
+    $w8Commands = (& $evalScript -ComparisonFamily w8-omitted-ffn -OrderingMode fixed `
+        -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe' -OriginalAdapterPath 'C:\External\Artifacts\primary.gguf' `
+        -CommonAdapterSha256 ('e' * 64) -AdapterScale 0.5 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    foreach ($arm in $w8Commands.swiftArmCommands) {
+        $adapterIndex = [Array]::IndexOf($arm.arguments, '--multi-rank-adapter')
+        Assert-True ($adapterIndex -ge 0 -and $arm.arguments[$adapterIndex + 1] -ceq 'C:\External\Artifacts\primary.gguf:0.5') 'All three W8 arms must reproduce the frozen common adapter.'
+    }
 
     $execW2 = (& $evalScript -UseNativeExecute -ComparisonFamily w2-weight-edit `
         -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe' `
