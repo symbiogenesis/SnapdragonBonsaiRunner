@@ -84,9 +84,20 @@ pub(super) fn build_server_arguments(
         OsString::from("42"),
         OsString::from("--row-workers"),
         OsString::from(row_workers.to_string()),
+    ];
+
+    if let Some(workers) = config.prefill_row_workers {
+        if !(1..=18).contains(&workers) {
+            return Err("captureConfig.prefillRowWorkers must be in 1..=18.".into());
+        }
+        args.push(OsString::from("--prefill-row-workers"));
+        args.push(OsString::from(workers.to_string()));
+    }
+
+    args.extend([
         OsString::from("--kv-cache"),
         OsString::from(kv_cache),
-    ];
+    ]);
 
     if let Some(placement) = &config.placement {
         args.push(OsString::from("--placement"));
@@ -164,6 +175,7 @@ pub(super) fn capture_settings(arguments: &[OsString]) -> serde_json::Value {
     let settings: serde_json::Map<_, _> = [
         ("--seed", "seed"),
         ("--row-workers", "rowWorkers"),
+        ("--prefill-row-workers", "prefillRowWorkers"),
         ("--kv-cache", "kvCache"),
         ("--placement", "requestedPlacement"),
         ("--admission-policy", "admissionPolicy"),
@@ -254,6 +266,43 @@ mod tests {
             for private_value in ["18080", "key", "bonsai-pq2.gguf", "candidate.gguf"] {
                 assert!(!encoded.contains(private_value));
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn single_image_tiled_emits_and_validates_prefill_row_workers() -> crate::Result<()> {
+        use super::super::DiscoveryProfile;
+
+        for workers in [12_u8, 16_u8] {
+            let profile = DiscoveryProfile::SingleImageTiled {
+                prefill_row_workers: workers,
+            };
+            let settings = profile.launch_settings()?;
+            assert_eq!(settings["rowWorkers"], "8");
+            assert_eq!(settings["prefillRowWorkers"], workers.to_string());
+            assert_eq!(settings["cpuPrefillTokens"], "32");
+            assert_eq!(settings["cpuPrefillGdn"], "wy-f32");
+            assert_eq!(
+                settings["contextTokens"],
+                bonsai_cpu_policy::context::MIN_CONTEXT_TOKENS.to_string()
+            );
+            assert!(settings["cpuPrefillScratchBytes"].as_str().is_some());
+        }
+
+        let untiled = DiscoveryProfile::SingleImage.launch_settings()?;
+        assert!(untiled.get("prefillRowWorkers").is_none());
+
+        for invalid in [0_u8, 19_u8] {
+            let mut cfg = DiscoveryProfile::SingleImageTiled {
+                prefill_row_workers: 16,
+            }
+            .config(PathBuf::from("projector"));
+            cfg.prefill_row_workers = Some(invalid);
+            assert!(
+                build_server_arguments(&cfg, 18080, Path::new("key"), false, 0, "").is_err(),
+                "prefillRowWorkers={invalid} should be rejected"
+            );
         }
         Ok(())
     }
