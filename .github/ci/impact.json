@@ -39,7 +39,7 @@
   },
   "package_inputs": {
     "bonsai-artifacts": [
-      "src/speech-asr/model.lock.json",
+      "src/speech-asr/model*.lock.json",
       "src/speech-tts/model.lock.json"
     ],
     "bonsai-cpu-policy": [
@@ -87,7 +87,7 @@
       "src/broker/tests/fixtures/swift-control-tokens.json",
       "src/chat-ui/assets/bonsai.ico",
       "src/chat-ui/assets/bonsai.svg",
-      "src/speech-asr/model.lock.json",
+      "src/speech-asr/model*.lock.json",
       "src/speech-tts/model*.lock.json",
       "tools/qwen-tts/model.lock.json",
       "tools/hexagon/diagnostic.manifest",
