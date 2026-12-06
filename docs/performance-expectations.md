@@ -84,12 +84,17 @@ client-observed delivery rate is not isolated kernel decode throughput.
 | Actual placement | Bind effective CPU/GPU/NPU execution, device/SKU, driver, source/build and immutable artifacts. Requested acceleration or readiness alone does not prove offload. |
 | Complete task | Charge initialization, loading, repack/compile, migration, prefill, decode, retries and revisions to the workload that pays them. Separate profiled attribution from unprofiled timing. |
 | Memory | Separate persistent payload, temporary peak, private/Job commit, file-backed residency, device allocations and machine headroom. Charge scales, scratch, snapshots and retained high-precision copies. Never add overlapping counters. |
-| Power and comfort | Record aggregate/per-arm AC, saver and charge observations; missing/mismatched conditions disqualify performance comparisons. Matching endpoints do not prove continuous stability or energy use. Measure useful-answer energy only with valid telemetry. Retain responsiveness, heat/fan and idle observations. |
+| Power, responsiveness and thermal behavior | Record aggregate/per-arm AC, saver and charge observations; missing/mismatched conditions disqualify performance comparisons. Matching endpoints do not prove continuous stability or energy use. Measure useful-answer energy only with valid telemetry. Check predeclared input-to-frame latency, stall, idle-work, temperature/throttling and fan/noise limits using available observations. Unobserved facts stay unknown; do not infer comfort from throughput. |
 
 Two short reversed pairs can supply a smoke comparison, not statistical or sustained
 qualification. Stable TPS can coexist with worse desktop responsiveness under
 shared memory/power contention. Include uncertainty and losing/no-go results;
 use predeclared acceptance limits and [promotion criteria](validation.md#promotion-criteria).
+Separate measurable performance, power and thermal acceptance from individual
+comfort preferences under the [mechanical and agent-decidable gates](validation.md#mechanical-and-agent-decidable-gates).
+Freeze required telemetry, measured limits and applicable workload duration
+before capture. A missing measurement required for a gate leaves that gate
+unresolved; optional unavailable observations are not evidence of absence.
 
 Benchmarks and complete suites remain CI-only. Owner-device trials share one
 predeclared allowance across setup, intake, loading, every arm, power, cleanup and
@@ -102,19 +107,25 @@ The [daily-use review packet](daily-use-review.md#creative-writing-packet) suppl
 fixed original writing tasks, objective checks and independent prose/continuity
 rubrics. Its [speech packet](daily-use-review.md#speech-listening-packet) defines
 complete synthetic listening texts and sample/reviewer identities. These are
-capture specifications; missing captures or human reviews remain pending.
+capture specifications; missing captures or qualified rubric reviews remain pending.
 
 The [Longform Writing Bench rubric organization](https://github.com/EQ-bench/longform-writing-bench/tree/main/data)
 is a candidate source for independent creative review. Separate scene/chapter prose
 quality from whole-narrative coherence: character consistency, chronology, world
 rules and unresolved plot promises need the complete relevant story. Declare the
 criteria, weights, negative criteria and review scope before comparing complete
-held-out answers, including Thinking and Extra effort settings. Retain independent
-human review and distinguish prose quality from token count or completion speed.
+held-out answers, including Thinking and Extra effort settings. Score objective
+criteria mechanically and use independent, blinded agents for the residual
+rubric dimensions under the [review controls](validation.md#mechanical-and-agent-decidable-gates).
+Keep score reasons grounded in the exact complete answer/story. Do not equate
+prose quality with token count or completion speed; disagreements capable of
+changing the declared gate leave the verdict unresolved.
 
-Adapted short packets are not leaderboard-equivalent. Its Python harness and
-automatic external judging are outside this proposal; private prompts and prose
-stay local unless the owner separately authorizes an external review. Source and
+Adapted short packets are not leaderboard-equivalent. The Python harness and
+automatic external judge service are outside this proposal. Agent rubric review
+does not authorize exporting private prompts or prose; use synthetic or otherwise
+authorized evidence and keep private content local unless the owner separately
+authorizes an external review. Source and
 reuse limits live in the [speech and creative review references](research-register.md#speech-and-creative-review-references).
 Existing trial budgets, per-arm power eligibility and evidence retention still
 govern any selected capture.
@@ -143,16 +154,21 @@ benefit. Keep Job commit and mapped residency distinct and retain the physical r
 Measure voice bootstrap, warm talker prefill, residual-code steps, codec chunks
 and playback. First generated PCM and first audible sound are separate endpoints.
 Include chunk supply gaps/underruns, long-read memory and simultaneous chat/speech.
-Average faster-than-real-time synthesis can still stall playback. Framing/ownership
-checks cannot replace real-device audio or independent listening for timbre,
-continuity, timing and prosody. See [speech controls](../tools/qwen-tts/README.md).
+Average faster-than-real-time synthesis can still stall playback. Check the
+actual playback path for timing, underruns, clipping and gaps, and use pinned
+reference transcripts for automated speech coverage/error observations. For
+timbre, voice consistency, pronunciation and prosody retain independent
+audio-capable agent review on complete identified audio under the
+[speech packet](daily-use-review.md#speech-listening-packet). Numerical proxies
+cannot establish perceptual audio quality, nor can generated samples alone
+establish device-path acceptance. See [speech controls](../tools/qwen-tts/README.md).
 
 Runner's `bonsai-audio` crate (`src/audio/src/loudness.rs`) implements a
 dependency-free ITU-R BS.1770-4 / EBU R128 loudness and 4x Kaiser-sinc true-peak
 analyzer (`LoudnessObservation`, `measure_loudness_f32`,
 `measure_loudness_mono_pcm16_wav`, and `build_loudness_matched_listening_wav`)
 for integrated/momentary/short-term loudness, LRA, sample peak and true peak;
-actual speech packet capture and human listening reviews remain pending.
+actual speech packet capture and qualified audio review remain pending.
 If loudness matching is used for listening, apply the declared gain only to
 separately identified listening copies and record their relationship to the
 original samples. The gain reserves true-peak headroom for PCM16 rounding and

@@ -32,9 +32,10 @@ answer or repeated token alone does not diagnose a correctable defect.
 ## Practical investigation order
 
 For a behavioral correction, use existing complete reasoning/answer captures
-and independent human review, with exact model/runtime/template, sampler,
-adapter, effective Thinking and termination identities. Diagnose a reproducible
-concentrated failure before
+and independent objective/rubric assessment under the
+[mechanical and agent-decidable gates](validation.md#mechanical-and-agent-decidable-gates),
+with exact model/runtime/template, sampler, adapter, effective Thinking and
+termination identities. Diagnose a reproducible concentrated failure before
 capturing activations or fitting a correction. Keep tuning data separate from
 held-out evaluation and freeze candidates before scoring. Compression/refitting
 instead follows the direct-edit contract below; it need not invent a reasoning
@@ -181,11 +182,12 @@ Unicode in each split. Use these task families to build disjoint groups:
 | Creative output | Scene, dialogue and constrained revision | New briefs with perspective, continuity and ending constraints | Original scenes and revisions with separate checks for prose, continuity and task completion |
 | Intended adapter behavior | Examples of the declared behavior and adjacent preservation cases | New examples that probe the boundary and neighboring ordinary tasks | Fresh positive and preservation cases with a frozen rubric derived from the approved adapter's stated purpose |
 
-A reviewer independent of fitting and candidate selection seals the held-out
-prompt, history, reference and rubric bytes before selection. Bind their digests
+A reviewer (human or agent) independent of fitting and candidate selection
+seals the held-out prompt, history, reference and rubric bytes before selection. Bind their digests
 and compare rendered input identities for exact duplicates across splits. Review
-semantic overlap by group. Freeze candidate bytes, source, settings, score
-extraction, task order and resource accounting before opening the held-out set
+semantic overlap by group against the frozen sources, answer families and
+group membership; exclude uncertain groups before selection. Freeze candidate
+bytes, source, settings, score extraction, task order and resource accounting before opening the held-out set
 for capture. Any edit chosen after viewing held-out answers or scores requires
 a fresh untouched set. The four exact prompts for Paris, 2 + 2, `H2O` and
 Jupiter stay in the [historical factual smoke](evidence/lora-weight-edit.md#storage-and-answers)
@@ -203,12 +205,17 @@ W1 quality-set coverage. The plan's work bound counts both passes and captures
 one site. Capture setup, source verification, power, deadline and retention
 remain in the selected native workload's acceptance.
 
-Independently review the exact final answer bytes under blinded, balanced arm
-labels using the [0–4 rubric anchors](daily-use-review.md#creative-writing-packet).
+Score exact-reference checks mechanically. Independently review the remaining
+criteria on the exact final answer bytes under blinded, balanced arm labels
+using the [0–4 rubric anchors](daily-use-review.md#creative-writing-packet) and
+the independent agent review controls. Record the criteria that admit an exact
+oracle and the residual rubric criteria before opening any answers.
 Score category-specific correctness, reasoning consistency, instruction
 adherence, creative usefulness or preservation of intended adapter behavior
 as declared by the task. Record each score with the answer hash, reviewer,
-reason and supporting passage. Fix the task denominator in advance and report
+reason and supporting passage. Freeze separate reviewers' scores before
+unblinding; do not accept disagreement that can reverse a per-pair or aggregate
+gate. Fix the task denominator in advance and report
 planned, completed, scored and missing counts by category and arm. A truncated,
 reasoning-only, interrupted or absent candidate answer cannot earn a pass.
 An incomplete baseline leaves that pair without a nonregression verdict.
@@ -247,7 +254,7 @@ bounds pass, an adapter edit may advance through one of these paths:
 Both paths cap the median latency regression in each task category at **5%**.
 Record variability by order and withhold the benefit verdict when order or
 unresolved measurement uncertainty can reverse a gate. Keep paging, Job and
-owner comfort limits from the [promotion criteria](validation.md#promotion-criteria).
+measured responsiveness/thermal limits from the [promotion criteria](validation.md#promotion-criteria).
 Stop the candidate on a failed quality, lifecycle or material-benefit gate.
 Retain ineligible or incomplete runs with their original reason and deadline.
 The contract freezes coverage and thresholds; the exact sealed tasks and the
@@ -567,9 +574,9 @@ An intermediate two-way win may justify research, but does not meet this target.
 
 Compensation that restores teacher behavior establishes recovery, not increased
 cognitive ability. Keep reasoning, knowledge, instruction following, complete
-creative work and intended adapter behavior separate, with independent human
-review where required. A capability edit must start from a diagnosed failure
-and survive untouched complete-answer evaluation against the original model,
+creative work and intended adapter behavior separate, with independent exact
+answer checks and blinded agent rubric assessment where required. A capability
+edit must start from a diagnosed failure and survive untouched complete-answer evaluation against the original model,
 the cheaper graph without compensation, and the frozen compensated graph.
 If a separate behavioral edit is composed, also compare the compensated graph
 before that edit to attribute the gain. Report recovery and capability outcomes
@@ -597,6 +604,8 @@ outvote other groups. Each normal-effort category must also meet the 1.05
 latency ratio cap in every ordering in addition to the overall W8 resource
 targets. These are offline receipt checks: digest syntax and internally
 consistent declarations do not authenticate reviewers, captures or measurements.
+Qualify the provenance and independent agent admission before using new agent
+scores to satisfy these gates; a legacy human evidence marker is not agent provenance.
 
 For relative ability, declare a separate paired equal-resource comparison with
 the same frozen tasks/rubric and shared task-level time and memory ceilings.
@@ -740,9 +749,10 @@ every selected CPU/accelerator path, including fused work. Synthetic or CPU-only
 success cannot qualify NPU/tiled execution or the complete app. Reuse applicable
 [LoRA controls](swift-lora.md#standard-profile-qualification), while retaining
 their fixed-workload limits. Held-out complete-answer correctness, instruction
-following, creative quality and independent human review remain mandatory.
-Measure useful-answer latency, resources and comfort with matched power; shorter
-or incomplete output cannot supply benefit.
+following, creative quality and independent objective/rubric assessment remain
+mandatory. Measure useful-answer latency, resources, responsiveness and
+available thermal behavior with matched power; shorter or incomplete output
+cannot supply benefit.
 
 ## Laptop and future-model scope
 

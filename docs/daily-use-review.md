@@ -6,6 +6,8 @@ It contains task specifications, not captured results or an acceptance receipt.
 [Validation](validation.md) owns execution, power, cleanup and promotion rules;
 [performance measurement](performance-expectations.md) owns timing and listening
 interpretation. Full matrices remain in their owning CI.
+Apply the prospective [mechanical and agent-decidable gates](validation.md#mechanical-and-agent-decidable-gates)
+to new reviews; retain historical reviews and their original provenance.
 
 ## Source and acceptance handoff
 
@@ -194,6 +196,11 @@ fallback, unavailable handoff, completed empty results and nonempty results
 without useful evidence separately. An empty appendix alone cannot distinguish
 an unavailable handoff from a completed empty lookup. Observe the final answer
 and transcript for leaked lookup commands or raw appendices.
+Check exact fixture-defined lookup IDs, facts, cited titles and formatted answers
+mechanically wherever the fixture admits an unambiguous oracle. For open answer
+wording or evidence relevance, blind the complete answer and retrieved excerpts
+for independent rubric judgments using the seeded facts as the reference;
+require the decision to remain unchanged under the independent review controls.
 
 Record time to first useful answer and to complete answer for each branch.
 Where source-bound diagnostics permit, attribute the work to history fitting
@@ -234,13 +241,16 @@ for a declared collection; do not split a matrix into repeated laptop trials.
 Count words as nonempty runs separated by Unicode whitespace in the complete
 final answer, including any headings; punctuation within a run does not split it.
 Record the count and independent reviewer's identity with each exact answer hash.
-An independent human reviews the exact hashed final answer. Score each applicable
+Check deterministic requirements against the frozen oracles first. For residual
+judgments, independent blinded agents review the exact hashed final answer with
+the complete relevant context and frozen rubric. Score each applicable
 dimension from 0 to 4: 0 unusable, 1 major defects, 2 material defects, 3 useful with
 minor defects, 4 fully satisfies the task with no identified defect. Record a
 reason and supporting passage for every score; unknown or missing review remains
-pending. For this baseline packet, every applicable dimension must reach 3 and
-every objective check must pass. This is a declared packet threshold, not a change
-to independent LoRA/default-promotion gates.
+pending, as does disagreement that could change a required verdict. Freeze the
+independent scores before unblinding. For this baseline packet, every applicable
+dimension must reach 3 and every objective check must pass. This is a declared
+packet threshold, not a change to independent LoRA/default-promotion gates.
 
 | Dimension | Question |
 | --- | --- |
@@ -340,8 +350,10 @@ Bind the executable and toolchain to the review record. Match the original
 prompt and blind reviewer's answer to their hashes. The reviewer still
 checks whether the schedule represents the full plan and scores prose,
 feasibility and usefulness. Use the original Practical ideation prompt and its
-human review for the original packet. Keep objective changes alongside the paired
-resource observations and independent human scores.
+independent rubric review for the original packet; an archived human review
+retains its original identity, and new agent reviews follow the independent
+review controls. Keep objective changes alongside the paired resource
+observations and frozen scores.
 
 ## Speech listening packet
 
@@ -361,7 +373,7 @@ these fixed texts with `speechPacket: "daily-narrative"` or
 `speechPacket: "daily-instructions"`; it accepts no arbitrary text. The existing
 fixed-text comparison (`The quick brown fox crossed the quiet garden.`) remains
 the default `control` packet. All selections retain the complete hosted-only
-matrix and supply listening captures, with independent human review still pending:
+matrix and supply listening captures, with qualified audio review still pending:
 
 ```powershell
 gh workflow run tts-evaluation.yml --ref main -f target=hosted-arm64 -f repetitions=1 -f response_format=pcm -f speech_packet=daily-narrative
@@ -377,14 +389,22 @@ digest, length, sample rate, channel count and sample count. Review the named
 hashed clip; successful HTTP/audio framing does not establish intelligibility,
 pronunciation or complete spoken coverage.
 
-An independent listener reviews the identified complete clip for intelligibility,
+Use the fixed text as the independent reference for automated ASR word-error and
+spoken-coverage checks; measure clipping, packet/sample continuity, gaps and
+underruns where the actual playback path can supply those observations. These
+are distinct from perceptual criteria. For those criteria, independent
+audio-capable agents review the identified complete clip (and device playback
+capture where required), blinded to the arm identity, for intelligibility,
 voice consistency, pronunciation, punctuation/prosody and audible cuts/gaps,
-using the same 0..4 anchors and a reason for each dimension. Every applicable
-dimension must reach 3 for this packet; record dropouts, missing words and
-truncation separately. Listener/device, playback level and review order must be
-identified. Loudness-matched copies require a declared gain and separate hashes;
-original samples remain the numerical authority. No loudness helper is required
-or presumed installed by this packet.
+using the same 0..4 anchors and a reason linked to a time range for each
+dimension. Every applicable dimension must reach 3 for this packet; record
+dropouts, missing words and truncation separately. Unknown audio access or
+gate-changing disagreement leaves the perceptual gate unresolved. Identify the
+reviewer/version, playback device, level and review order as applicable, and
+do not claim actual-device playback acceptance from generated WAV alone.
+Loudness-matched copies require a declared gain and separate hashes; original
+samples remain the numerical authority. No loudness helper is required or
+presumed installed by this packet.
 
 ## Retained result
 
