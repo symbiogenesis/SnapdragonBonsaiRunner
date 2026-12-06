@@ -2027,7 +2027,32 @@ struct ArmRunOutput {
     logit_digests: Vec<String>,
     forward_complete: bool,
     rollback_state_parity: Option<bool>,
+    teardown_confirmed: Option<bool>,
 }
+
+struct ArmRunFailure {
+    stage: &'static str,
+    detail: String,
+    exit_code: Option<u32>,
+    teardown_confirmed: Option<bool>,
+    peak_private_bytes: Option<u64>,
+    working_set_bytes: Option<u64>,
+}
+
+impl ArmRunFailure {
+    fn new(stage: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            stage,
+            detail: detail.into(),
+            exit_code: None,
+            teardown_confirmed: None,
+            peak_private_bytes: None,
+            working_set_bytes: None,
+        }
+    }
+}
+
+type ArmRunResult = std::result::Result<ArmRunOutput, ArmRunFailure>;
 
 struct ForwardExpectation<'a> {
     tokens: &'a [u32],
@@ -2081,6 +2106,10 @@ struct ArmInvocation<'a> {
         )
     )]
     memory_limit_bytes: usize,
+    #[cfg_attr(
+        all(not(windows), not(test)),
+        expect(dead_code, reason = "The Windows process runner reports the selected arm.")
+    )]
     arm: ArmKind,
     #[cfg_attr(
         not(test),
@@ -2107,7 +2136,7 @@ trait ExecutionRunner {
         &mut self,
         invocation: &ArmInvocation<'_>,
         remaining_budget: Duration,
-    ) -> Result<ArmRunOutput>;
+    ) -> ArmRunResult;
 }
 
 struct HostExecutionRunner;
@@ -2121,7 +2150,7 @@ impl ExecutionRunner for HostExecutionRunner {
         &mut self,
         invocation: &ArmInvocation<'_>,
         remaining_budget: Duration,
-    ) -> Result<ArmRunOutput> {
+    ) -> ArmRunResult {
         run_swift_process(invocation, remaining_budget)
     }
 }
@@ -2154,6 +2183,7 @@ fn parse_forward_stdout(
     let mut eval_ms_sum = 0.0_f64;
     let mut eval_ms_count = 0_usize;
     let mut rollback_state_parity: Option<bool> = None;
+    let mut parity_observation_count = 0_usize;
 
     for line in stdout.lines() {
         let trimmed = line.trim();
@@ -2229,6 +2259,7 @@ fn parse_forward_stdout(
             require_sha256(digest, "forward-step logits.sha256")?;
             logit_digests.push(digest.to_owned());
             if let Some(parity) = record["rollback_state_parity"].as_bool() {
+                parity_observation_count += 1;
                 rollback_state_parity = Some(rollback_state_parity.unwrap_or(true) && parity);
             }
         }
@@ -2239,6 +2270,9 @@ fn parse_forward_stdout(
         (eval_ms_count == expected.tokens.len() && eval_ms_count > 0).then_some(eval_ms_sum);
     if !forward_complete {
         return Err("Missing scheduled forward-step receipts.".into());
+    }
+    if rollback_state_parity == Some(true) && parity_observation_count != expected.tokens.len() {
+        rollback_state_parity = None;
     }
 
     Ok(ArmRunOutput {
@@ -2251,6 +2285,7 @@ fn parse_forward_stdout(
         logit_digests,
         forward_complete,
         rollback_state_parity,
+        teardown_confirmed: None,
     })
 }
 
@@ -2282,11 +2317,14 @@ fn verify_forward_artifacts(
 fn run_swift_process(
     invocation: &ArmInvocation<'_>,
     remaining_budget: Duration,
-) -> Result<ArmRunOutput> {
+) -> ArmRunResult {
     use bonsai_windows_process::{OwnedProcess, ProcessSpec};
 
     if remaining_budget.is_zero() {
-        return Err("Aggregate weight-edit evaluation budget exhausted before arm launch.".into());
+        return Err(ArmRunFailure::new(
+            "deadline-before-launch",
+            "Aggregate weight-edit evaluation budget exhausted before arm launch.",
+        ));
     }
     let spec = ProcessSpec {
         executable: invocation.executable.to_path_buf(),
@@ -2299,24 +2337,24 @@ fn run_swift_process(
     };
     let started = Instant::now();
     let process = OwnedProcess::start(&spec)
-        .map_err(|err| format!("Failed to start arm '{}': {err}", invocation.arm.as_str()))?;
+        .map_err(|err| ArmRunFailure::new("process-start", err.to_string()))?;
     let mut peak_private_bytes: Option<u64> = None;
     let mut peak_working_set_bytes: Option<u64> = None;
 
-    let wait_result: Result<u32> = (|| loop {
-        crate::startup_cancel::checkpoint()?;
+    let wait_result: std::result::Result<u32, (&'static str, String)> = (|| loop {
+        crate::startup_cancel::checkpoint().map_err(|err| ("cancelled", err))?;
         let elapsed = started.elapsed();
         if elapsed >= remaining_budget {
-            return Err(format!(
+            return Err(("deadline-during-arm", format!(
                 "Arm '{}' exceeded remaining aggregate budget ({:.2}s).",
                 invocation.arm.as_str(),
                 remaining_budget.as_secs_f64()
-            ));
+            )));
         }
         let step = remaining_budget.saturating_sub(elapsed).min(POLL_INTERVAL);
         if let Some(code) = process
             .wait_for_exit(step)
-            .map_err(|err| format!("Waiting for arm '{}': {err}", invocation.arm.as_str()))?
+            .map_err(|err| ("process-wait", format!("Waiting for arm '{}': {err}", invocation.arm.as_str())))?
         {
             if let Ok(mem) = process.memory_usage() {
                 let priv_u64 = u64::try_from(mem.private_bytes).unwrap_or(u64::MAX);
@@ -2339,27 +2377,36 @@ fn run_swift_process(
         .stop(STOP_TIMEOUT.min(remaining_budget.saturating_sub(started.elapsed())))
         .map_err(|err| format!("Stopping arm '{}' Job: {err}", invocation.arm.as_str()));
 
+    let failure = |stage, detail, exit_code, teardown_confirmed| ArmRunFailure {
+        stage,
+        detail,
+        exit_code,
+        teardown_confirmed: Some(teardown_confirmed),
+        peak_private_bytes,
+        working_set_bytes: peak_working_set_bytes,
+    };
     let exit_code = match (wait_result, stop_result) {
-        (Err(e), Err(s)) => return Err(format!("{e}; {s}")),
-        (Err(e), Ok(())) | (Ok(_), Err(e)) => return Err(e),
+        (Err((_, e)), Err(s)) => return Err(failure("process-teardown", format!("{e}; {s}"), None, false)),
+        (Err((stage, e)), Ok(())) => return Err(failure(stage, e, None, true)),
+        (Ok(code), Err(e)) => return Err(failure("process-teardown", e, Some(code), false)),
         (Ok(code), Ok(())) => code,
     };
 
     if exit_code != 0 {
-        return Err(format!(
-            "Arm '{}' exited with non-zero code {exit_code}.",
-            invocation.arm.as_str()
-        ));
+        return Err(failure("process-exit", format!("Nonzero exit code {exit_code}."), Some(exit_code), true));
     }
-    let stdout = read_bounded_utf8(invocation.stdout_path, MAX_STDOUT_BYTES, "arm stdout")?;
-    let mut parsed = parse_forward_stdout(&stdout, &invocation.expected, wall_ms)?;
+    let stdout = read_bounded_utf8(invocation.stdout_path, MAX_STDOUT_BYTES, "arm stdout")
+        .map_err(|err| failure("stdout-intake", err, Some(exit_code), true))?;
+    let mut parsed = parse_forward_stdout(&stdout, &invocation.expected, wall_ms)
+        .map_err(|err| failure("forward-receipt", err, Some(exit_code), true))?;
     verify_forward_artifacts(
         invocation.working_directory,
         &parsed,
         started + remaining_budget,
-    )?;
+    ).map_err(|err| failure("forward-artifact", err, Some(exit_code), true))?;
     parsed.peak_private_bytes = peak_private_bytes;
     parsed.working_set_bytes = peak_working_set_bytes;
+    parsed.teardown_confirmed = Some(true);
     Ok(parsed)
 }
 
@@ -2367,16 +2414,19 @@ fn run_swift_process(
 fn run_swift_process(
     invocation: &ArmInvocation<'_>,
     remaining_budget: Duration,
-) -> Result<ArmRunOutput> {
+) -> ArmRunResult {
     use std::process::{Command, Stdio};
 
     if remaining_budget.is_zero() {
-        return Err("Aggregate weight-edit evaluation budget exhausted before arm launch.".into());
+        return Err(ArmRunFailure::new(
+            "deadline-before-launch",
+            "Aggregate weight-edit evaluation budget exhausted before arm launch.",
+        ));
     }
     let stdout_file = File::create(invocation.stdout_path)
-        .map_err(|err| format!("Failed to create arm stdout file: {err}"))?;
+        .map_err(|err| ArmRunFailure::new("stdout-create", err.to_string()))?;
     let stderr_file = File::create(invocation.stderr_path)
-        .map_err(|err| format!("Failed to create arm stderr file: {err}"))?;
+        .map_err(|err| ArmRunFailure::new("stderr-create", err.to_string()))?;
 
     let started = Instant::now();
     let mut child = Command::new(invocation.executable)
@@ -2385,47 +2435,47 @@ fn run_swift_process(
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))
         .spawn()
-        .map_err(|err| format!("Failed to start arm '{}': {err}", invocation.arm.as_str()))?;
+        .map_err(|err| ArmRunFailure::new("process-start", err.to_string()))?;
 
     let status = loop {
         if let Err(cancel_err) = crate::startup_cancel::checkpoint() {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(cancel_err);
+            return Err(ArmRunFailure::new("cancelled", cancel_err));
         }
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|err| format!("Waiting for arm '{}': {err}", invocation.arm.as_str()))?
-        {
-            break status;
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ArmRunFailure::new("process-wait", err.to_string()));
+            }
         }
         let elapsed = started.elapsed();
         if elapsed >= remaining_budget {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!(
-                "Arm '{}' exceeded remaining aggregate budget ({:.2}s).",
-                invocation.arm.as_str(),
-                remaining_budget.as_secs_f64()
-            ));
+            return Err(ArmRunFailure::new("deadline-during-arm", "Arm exceeded remaining aggregate budget."));
         }
         std::thread::sleep(remaining_budget.saturating_sub(elapsed).min(POLL_INTERVAL));
     };
 
     let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
     if !status.success() {
-        return Err(format!(
-            "Arm '{}' failed with exit status {status}.",
-            invocation.arm.as_str()
-        ));
+        let mut failure = ArmRunFailure::new("process-exit", status.to_string());
+        failure.exit_code = status.code().and_then(|code| u32::try_from(code).ok());
+        return Err(failure);
     }
-    let stdout = read_bounded_utf8(invocation.stdout_path, MAX_STDOUT_BYTES, "arm stdout")?;
-    let parsed = parse_forward_stdout(&stdout, &invocation.expected, wall_ms)?;
+    let stdout = read_bounded_utf8(invocation.stdout_path, MAX_STDOUT_BYTES, "arm stdout")
+        .map_err(|err| ArmRunFailure::new("stdout-intake", err))?;
+    let parsed = parse_forward_stdout(&stdout, &invocation.expected, wall_ms)
+        .map_err(|err| ArmRunFailure::new("forward-receipt", err))?;
     verify_forward_artifacts(
         invocation.working_directory,
         &parsed,
         started + remaining_budget,
-    )?;
+    ).map_err(|err| ArmRunFailure::new("forward-artifact", err))?;
     Ok(parsed)
 }
 
@@ -2820,6 +2870,86 @@ struct ArmRunRecord {
     combined_logit_digest: String,
 }
 
+fn invocation_receipt(
+    record: &ArmRunRecord,
+    request: &ExecuteRequest,
+    prompt_sha256s: &[String],
+) -> Value {
+    json!({
+        "promptSha256": prompt_sha256s[record.prompt_idx],
+        "ordering": request.pair_orderings[record.ordering_idx],
+        "repeatIndex": record.ordering_idx,
+        "arm": record.arm,
+        "powerBefore": record.power_before,
+        "powerAfter": record.power_after,
+        "latencyMs": record.output.latency_ms,
+        "evaluationMs": record.output.evaluation_ms,
+        "peakPrivateBytes": record.output.peak_private_bytes,
+        "workingSetBytes": record.output.working_set_bytes,
+        "runtimeAdapterStorageBytes": record.output.adapter_storage_bytes,
+        "graphIdentity": record.output.graph_identity,
+        "forwardComplete": record.output.forward_complete,
+        "rollbackStateParity": record.output.rollback_state_parity,
+        "teardownConfirmed": record.output.teardown_confirmed,
+        "forwardLogitsSha256": record.combined_logit_digest,
+    })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep the original declaration, observations and failure identity together."
+)]
+fn incomplete_execution_receipt(
+    request: &ExecuteRequest,
+    validated: &ValidatedPlan,
+    execution_sha256: &str,
+    prompt_sha256s: &[String],
+    started: Instant,
+    power: AggregatePower,
+    records: &[ArmRunRecord],
+    failure_stage: &'static str,
+    failure: Value,
+) -> Value {
+    let scheduled_count = request.prompts.len() * request.pair_orderings.len() * request.arms.len();
+    json!({
+        "schemaVersion": SCHEMA_VERSION,
+        "kind": "bonsai-weight-edit-eval-verdict",
+        "decision": "ineligible",
+        "comparisonFamily": validated.family,
+        "planSha256": validated.plan_sha256,
+        "eligible": false,
+        "promotionQualified": false,
+        "eligibilityReasons": ["Teacher-forced diagnostic schedule incomplete; no advancement verdict."],
+        "power": {"matched": false, "aggregateBefore": power.before, "aggregateAfter": power.after,
+            "reasons": ["Incomplete schedule cannot qualify matched power."]},
+        "quality": {"passed": false},
+        "benefit": {"latencyPathPassed": false, "capacityPathPassed": false},
+        "execution": {
+            "status": "incomplete",
+            "failureStage": failure_stage,
+            "failedInvocation": failure,
+            "evidenceKind": "teacher-forced-forward",
+            "executionDeclarationSha256": execution_sha256,
+            "promptSha256s": prompt_sha256s,
+            "cachePolicy": "fresh-process-per-arm",
+            "backend": request.backend,
+            "rowWorkers": request.row_workers.unwrap_or(1),
+            "weightRepresentation": request.weight_representation.as_deref().unwrap_or("pq2"),
+            "pairOrderings": request.pair_orderings,
+            "aggregateDeadlineSeconds": validated.deadline_seconds,
+            "deadlineExpired": started.elapsed() >= Duration::from_secs(validated.deadline_seconds),
+            "elapsedMs": started.elapsed().as_secs_f64() * 1000.0,
+            "scheduledInvocations": scheduled_count,
+            "completedInvocations": records.len(),
+            "verifiedInputPins": request.pins,
+            "invocations": records.iter().map(|r| invocation_receipt(r, request, prompt_sha256s))
+                .collect::<Vec<_>>(),
+            "pathFree": true,
+        },
+        "pathFree": true,
+    })
+}
+
 fn aggregate_arm_power(runs: &[&ArmRunRecord]) -> (PowerSnapshot, PowerSnapshot) {
     let first = runs[0].power_before;
     let last = runs[runs.len() - 1].power_after;
@@ -3015,37 +3145,49 @@ fn run_execute_with_runner(
     let input_guards = verify_execute_inputs(&request, validated.family, deadline)?;
 
     let mut records: Vec<ArmRunRecord> = Vec::new();
-    for (prompt_idx, prompt) in request.prompts.iter().enumerate() {
+    let mut execution_failure = None;
+    'workload: for (prompt_idx, prompt) in request.prompts.iter().enumerate() {
         for (ordering_idx, ordering) in request.pair_orderings.iter().enumerate() {
             let sequence = schedule_for_ordering(&request.arms, ordering)?;
             for (step_idx, arm) in sequence.into_iter().enumerate() {
+                let failure_invocation = |stage: &'static str| json!({
+                    "promptSha256": prompt_sha256s[prompt_idx],
+                    "ordering": ordering,
+                    "repeatIndex": ordering_idx,
+                    "arm": arm,
+                    "failureStage": stage,
+                });
                 let elapsed = started.elapsed();
                 if elapsed >= total_budget {
-                    return Err(format!(
-                        "Weight-edit evaluation aggregate budget ({}s) exhausted before prompt '{}' arm '{}'.",
-                        validated.deadline_seconds,
-                        prompt.prompt_id,
-                        arm.as_str()
-                    ));
+                    execution_failure = Some(("deadline-before-arm", failure_invocation("deadline-before-arm")));
+                    break 'workload;
                 }
                 let arm_dir = request.evidence_directory.join(format!(
                     "p{prompt_idx:02}-o{ordering_idx:02}-s{step_idx}-{}",
                     arm.as_str()
                 ));
-                fs::create_dir(&arm_dir).map_err(|err| {
-                    format!(
-                        "Cannot create fresh per-arm evidence directory for '{}': {err}",
-                        arm.as_str()
-                    )
-                })?;
-                let (args, cli_flags) = build_arm_arguments(
+                if let Err(err) = fs::create_dir(&arm_dir) {
+                    let mut failed = failure_invocation("evidence-directory");
+                    failed["detailSha256"] = json!(crate::identity::sha256(err.to_string().as_bytes()));
+                    execution_failure = Some(("evidence-directory", failed));
+                    break 'workload;
+                }
+                let (args, cli_flags) = match build_arm_arguments(
                     &request,
                     arm,
                     repr_flags,
                     scale,
                     &arm_dir,
                     &prompt.token_ids,
-                )?;
+                ) {
+                    Ok(value) => value,
+                    Err(err) => {
+                        let mut failed = failure_invocation("arm-arguments");
+                        failed["detailSha256"] = json!(crate::identity::sha256(err.as_bytes()));
+                        execution_failure = Some(("arm-arguments", failed));
+                        break 'workload;
+                    }
+                };
                 let stdout_path = arm_dir.join("stdout.txt");
                 let stderr_path = arm_dir.join("stderr.txt");
                 let invocation = ArmInvocation {
@@ -3063,30 +3205,37 @@ fn run_execute_with_runner(
                 let power_before = runner.power_snapshot();
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
-                    return Err("Aggregate weight-edit deadline expired before arm launch.".into());
+                    let mut failed = failure_invocation("deadline-before-launch");
+                    failed["powerBefore"] = json!(power_before);
+                    failed["powerAfter"] = json!(runner.power_snapshot());
+                    execution_failure = Some(("deadline-before-launch", failed));
+                    break 'workload;
                 }
+                let arm_started = Instant::now();
                 let output = runner.run_arm(&invocation, remaining);
                 let power_after = runner.power_snapshot();
-                let output = output?;
-                if Instant::now() >= deadline {
-                    return Err(
-                        "Aggregate weight-edit deadline expired during arm execution.".into(),
-                    );
-                }
-                if let Some(expected) = request.graph_identities.get(arm.as_str())
-                    && output.graph_identity.as_ref() != Some(expected)
-                {
-                    return Err(format!(
-                        "Arm '{}' did not report its planned graph identity.",
-                        arm.as_str()
-                    ));
-                }
+                let output = match output {
+                    Ok(output) => output,
+                    Err(failure) => {
+                        let mut failed = failure_invocation(failure.stage);
+                        failed["powerBefore"] = json!(power_before);
+                        failed["powerAfter"] = json!(power_after);
+                        failed["elapsedMs"] = json!(arm_started.elapsed().as_secs_f64() * 1000.0);
+                        failed["exitCode"] = json!(failure.exit_code);
+                        failed["teardownConfirmed"] = json!(failure.teardown_confirmed);
+                        failed["peakPrivateBytes"] = json!(failure.peak_private_bytes);
+                        failed["workingSetBytes"] = json!(failure.working_set_bytes);
+                        failed["detailSha256"] = json!(crate::identity::sha256(failure.detail.as_bytes()));
+                        execution_failure = Some((failure.stage, failed));
+                        break 'workload;
+                    }
+                };
                 let joined_digests = output.logit_digests.join("\n");
                 let combined_logit_digest = hash_domain_bytes(
                     b"bonsai-weight-edit-forward-logits-v1\0",
                     joined_digests.as_bytes(),
                 )?;
-                records.push(ArmRunRecord {
+                let record = ArmRunRecord {
                     prompt_idx,
                     ordering_idx,
                     arm,
@@ -3095,12 +3244,45 @@ fn run_execute_with_runner(
                     output,
                     cli_flags,
                     combined_logit_digest,
-                });
+                };
+                let failure = if Instant::now() >= deadline {
+                    Some("deadline-during-arm")
+                } else if request.graph_identities.get(arm.as_str())
+                    .is_some_and(|expected| record.output.graph_identity.as_ref() != Some(expected)) {
+                    Some("graph-identity")
+                } else {
+                    None
+                };
+                if let Some(stage) = failure {
+                    let mut failed = invocation_receipt(&record, &request, &prompt_sha256s);
+                    failed["failureStage"] = json!(stage);
+                    execution_failure = Some((stage, failed));
+                    break 'workload;
+                }
+                records.push(record);
             }
         }
     }
 
-    let (arm_observations, arm_exec_summaries) = aggregate_arms(&request, &records)?;
+    if let Some((stage, failure)) = execution_failure {
+        drop(input_guards);
+        let power = AggregatePower { before: aggregate_before, after: runner.power_snapshot() };
+        return Ok(incomplete_execution_receipt(
+            &request, &validated, &execution_sha256, &prompt_sha256s, started, power,
+            &records, stage, failure,
+        ));
+    }
+    let (arm_observations, arm_exec_summaries) = match aggregate_arms(&request, &records) {
+        Ok(value) => value,
+        Err(err) => {
+            drop(input_guards);
+            let power = AggregatePower { before: aggregate_before, after: runner.power_snapshot() };
+            return Ok(incomplete_execution_receipt(
+                &request, &validated, &execution_sha256, &prompt_sha256s, started, power,
+                &records, "aggregate-arms", json!({"detailSha256":crate::identity::sha256(err.as_bytes())}),
+            ));
+        }
+    };
 
     let baseline_arm = request.arms[0];
     let middle_arm = request.arms[1];
@@ -3231,6 +3413,7 @@ fn run_execute_with_runner(
         vec!["Teacher-forced forward diagnostics cannot supply complete answers or useful-answer latency.".into()],
     )?;
     receipt["execution"] = json!({
+        "status": "completed",
         "evidenceKind": "teacher-forced-forward",
         "executionDeclarationSha256": execution_sha256,
         "promptSha256s": prompt_sha256s,
@@ -3250,26 +3433,12 @@ fn run_execute_with_runner(
             "commonAdapterSha256": request.pins.common_adapter_sha256,
         },
         "scheduledInvocations": records.len(),
+        "completedInvocations": records.len(),
         // Preserve the individual observations for the middle control as well
         // as the end-to-end pair. Arm summary endpoints alone can hide a
         // power change between individual invocations.
-        "invocations": records.iter().map(|record| json!({
-            "promptSha256": prompt_sha256s[record.prompt_idx],
-            "ordering": request.pair_orderings[record.ordering_idx],
-            "repeatIndex": record.ordering_idx,
-            "arm": record.arm,
-            "powerBefore": record.power_before,
-            "powerAfter": record.power_after,
-            "latencyMs": record.output.latency_ms,
-            "evaluationMs": record.output.evaluation_ms,
-            "peakPrivateBytes": record.output.peak_private_bytes,
-            "workingSetBytes": record.output.working_set_bytes,
-            "runtimeAdapterStorageBytes": record.output.adapter_storage_bytes,
-            "graphIdentity": record.output.graph_identity,
-            "forwardComplete": record.output.forward_complete,
-            "rollbackStateParity": record.output.rollback_state_parity,
-            "forwardLogitsSha256": record.combined_logit_digest,
-        })).collect::<Vec<_>>(),
+        "invocations": records.iter().map(|r| invocation_receipt(r, &request, &prompt_sha256s))
+            .collect::<Vec<_>>(),
         "promptCount": request.prompts.len(),
         "arms": arm_exec_summaries,
         "intermediatePairDiagnostics": intermediate_pair_diagnostics,
@@ -3278,7 +3447,11 @@ fn run_execute_with_runner(
         "pathFree": true,
     });
     if Instant::now() >= deadline {
-        return Err("Aggregate weight-edit deadline expired during final scoring.".into());
+        return Ok(incomplete_execution_receipt(
+            &request, &validated, &execution_sha256, &prompt_sha256s, started,
+            AggregatePower { before: aggregate_before, after: aggregate_after }, &records,
+            "deadline-final-scoring", Value::Null,
+        ));
     }
     Ok(receipt)
 }
@@ -3891,7 +4064,7 @@ mod tests {
             &mut self,
             invocation: &ArmInvocation<'_>,
             remaining_budget: Duration,
-        ) -> Result<ArmRunOutput> {
+        ) -> ArmRunResult {
             let call_idx = self.recorded_invocations.len();
             self.recorded_invocations.push((
                 invocation.arm,
@@ -3900,16 +4073,16 @@ mod tests {
                 invocation.arguments.to_vec(),
             ));
             if self.sleep_or_fail_on_call == Some(call_idx) || remaining_budget.is_zero() {
-                return Err(format!(
-                    "Arm '{}' exceeded remaining aggregate budget.",
-                    invocation.arm.as_str()
+                return Err(ArmRunFailure::new(
+                    "process-wait",
+                    format!("Arm '{}' exceeded remaining aggregate budget.", invocation.arm.as_str()),
                 ));
             }
             let (latency_ms, peak_private_bytes, digest_char) = self
                 .metrics_by_arm
                 .get(&invocation.arm)
                 .cloned()
-                .ok_or_else(|| format!("Missing stub metrics for {}", invocation.arm.as_str()))?;
+                .ok_or_else(|| ArmRunFailure::new("stub-metrics", format!("Missing stub metrics for {}", invocation.arm.as_str())))?;
             let step_digest = std::iter::repeat_n(digest_char, 64).collect::<String>();
             let per_step_eval_ms = (latency_ms * 0.9)
                 / f64::from(u32::try_from(invocation.expected.tokens.len().max(1)).unwrap_or(1));
@@ -3926,9 +4099,11 @@ mod tests {
                 stdout.push_str(&stdout_line.to_string());
                 stdout.push('\n');
             }
-            let mut parsed = parse_forward_stdout(&stdout, &invocation.expected, latency_ms)?;
+            let mut parsed = parse_forward_stdout(&stdout, &invocation.expected, latency_ms)
+                .map_err(|err| ArmRunFailure::new("forward-receipt", err))?;
             parsed.peak_private_bytes = Some(peak_private_bytes);
             parsed.working_set_bytes = Some(peak_private_bytes - 50_000_000);
+            parsed.teardown_confirmed = Some(true);
             Ok(parsed)
         }
     }
@@ -4260,10 +4435,10 @@ mod tests {
         let metrics =
             BTreeMap::from([(ArmKind::OriginalDense, (1000.0, 2_000_000_000, "a".into()))]);
         let mut runner = StubRunner::new(vec![connected_power()], metrics);
-        assert!(
-            run_execute_with_runner(request, &mut runner)
-                .is_err_and(|error| error.contains("did not report its planned graph identity"))
-        );
+        let rejected = run_execute_with_runner(request, &mut runner)?;
+        assert_eq!(rejected["decision"], "ineligible");
+        assert_eq!(rejected["execution"]["failureStage"], "graph-identity");
+        assert_eq!(rejected["execution"]["completedInvocations"], 0);
         assert_eq!(runner.recorded_invocations.len(), 1);
         Ok(())
     }
@@ -4326,7 +4501,16 @@ mod tests {
         ]);
         let mut budget_runner = StubRunner::new(vec![connected_power()], metrics.clone());
         budget_runner.sleep_or_fail_on_call = Some(2);
-        assert!(run_execute_with_runner(req_budget, &mut budget_runner).is_err());
+        let failed = run_execute_with_runner(req_budget, &mut budget_runner)?;
+        assert_eq!(failed["decision"], "ineligible");
+        assert_eq!(failed["execution"]["status"], "incomplete");
+        assert_eq!(failed["execution"]["scheduledInvocations"], 12);
+        assert_eq!(failed["execution"]["completedInvocations"], 2);
+        assert_eq!(failed["execution"]["failedInvocation"]["arm"], "edited-sparse");
+        assert_eq!(failed["execution"]["failedInvocation"]["powerBefore"]["acStatus"], "connected");
+        assert_eq!(failed["execution"]["failedInvocation"]["powerAfter"]["acStatus"], "connected");
+        assert_eq!(failed["power"]["aggregateAfter"]["acStatus"], "connected");
+        assert_eq!(budget_runner.recorded_invocations.len(), 3);
 
         // 4. Preserve the observed power transition on the diagnostic receipt.
         let scratch2 = crate::bounded_input::ScratchDir::new("Bonsai-WeightEditPower")?;
