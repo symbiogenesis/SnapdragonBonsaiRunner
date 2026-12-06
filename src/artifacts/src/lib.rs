@@ -32,6 +32,11 @@ const MAX_ENTRIES: usize = 4096;
 // every read; small standalone files need no full-size allocation.
 const HASH_BUFFER_BYTES: usize = 1024 * 1024;
 
+/// Largest structured FFN plan JSON accepted by the native Prism loader.
+pub const MAX_COMPACTED_FFN_PLAN_BYTES: u64 = 4 * 1024 * 1024;
+/// Largest frozen FFN compensation JSON accepted by the native Prism loader.
+pub const MAX_FFN_COMPENSATION_BYTES: u64 = 8 * 1024 * 1024;
+
 fn verification_buffer(bytes: u64) -> Vec<u8> {
     vec![
         0;

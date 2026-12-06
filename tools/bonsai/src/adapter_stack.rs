@@ -24,7 +24,6 @@ const SCHEMA_VERSION: u32 = 1;
 const MAX_AUDIT_ADAPTERS: usize = 4;
 const MAX_EXTRA_ADAPTERS: usize = bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS;
 const MAX_ADAPTER_FILE_BYTES: u64 = 1_073_741_824;
-const MAX_JSON_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_LORA_RANK: usize = 64;
 const SPARSE_A_MAX_IN_FEATURES: usize = 65_536;
 const SPARSE_A_ENTRY_BYTES: u64 = 6; // u16 index (2) + f32 value (4)
@@ -1334,18 +1333,17 @@ fn run_orthogonalize(req: &OrthogonalizeRequest) -> Result<Value> {
     }))
 }
 
-fn read_json_file_checked(path: &Path, label: &str) -> Result<(u64, String, Value)> {
+fn read_json_file_checked(path: &Path, label: &str, limit: u64) -> Result<(u64, String, Value)> {
     validate_existing_external_path(path, label)?;
     let mut file = crate::bounded_input::open_regular_file(path)?;
     let file_len = file.metadata().map_err(|err| err.to_string())?.len();
-    if file_len == 0 || file_len > MAX_JSON_FILE_BYTES {
+    if file_len == 0 || file_len > limit {
         return Err(format!(
-            "{label} length {file_len} outside 1..={MAX_JSON_FILE_BYTES} bytes."
+            "{label} length {file_len} outside 1..={limit} bytes."
         ));
     }
-    let bytes = crate::bounded_input::read(&mut file, MAX_JSON_FILE_BYTES).map_err(|err| {
-        err.into_message(&format!("{label} exceeds {MAX_JSON_FILE_BYTES} bytes."))
-    })?;
+    let bytes = crate::bounded_input::read(&mut file, limit)
+        .map_err(|err| err.into_message(&format!("{label} exceeds {limit} bytes.")))?;
     let sha256 = crate::identity::sha256(&bytes);
     let parsed = crate::strict_json::decode(&bytes)
         .map_err(|err| format!("{label}: {}", crate::cli::bounded_json_error(&err)))?;
@@ -1365,12 +1363,19 @@ struct CompactedFfnSummary {
 }
 
 fn summarize_compacted_ffn(path: &Path) -> Result<CompactedFfnSummary> {
-    let (file_bytes, sha256, val) = read_json_file_checked(path, "--compacted-ffn")?;
+    let (file_bytes, sha256, val) = read_json_file_checked(
+        path,
+        "--compacted-ffn",
+        bonsai_artifacts::MAX_COMPACTED_FFN_PLAN_BYTES,
+    )?;
 
     // One canonical geometry implementation, including zero-recovery and mixed
     // plans. For a planner *receipt*, do not trust the supplied accounting:
     // reconstruct the explicit plan and compare its recomputed aggregate.
     let evaluated = if let Some(claimed) = val.get("aggregate") {
+        if val.get("layers").is_some() {
+            return Err("Compacted FFN receipt has an ambiguous layer inventory.".into());
+        }
         let selection_receipt = val["schemaVersion"] == 2;
         let sites = match (
             val["schemaVersion"].as_u64(),
@@ -1390,6 +1395,9 @@ fn summarize_compacted_ffn(path: &Path) -> Result<CompactedFfnSummary> {
         let mut explicit_sites = Vec::new();
         let mut seen_layers = BTreeSet::new();
         for site in sites {
+            if site.get("omitted_groups").is_some() {
+                return Err("Compacted FFN receipt has ambiguous omitted groups.".into());
+            }
             let layer = site["layer"].as_u64().ok_or("Missing FFN layer.")?;
             if layer >= 64 || !seen_layers.insert(layer) {
                 return Err("Compacted FFN receipt requires distinct layers in 0..64.".into());
@@ -1473,7 +1481,11 @@ struct FfnCompensationSummary {
 }
 
 fn summarize_ffn_compensation(path: &Path) -> Result<FfnCompensationSummary> {
-    let (file_bytes, sha256, mut val) = read_json_file_checked(path, "--ffn-compensation")?;
+    let (file_bytes, sha256, mut val) = read_json_file_checked(
+        path,
+        "--ffn-compensation",
+        bonsai_artifacts::MAX_FFN_COMPENSATION_BYTES,
+    )?;
     let geometry = crate::ffn_surrogate::recovery_geometry(&mut val)?;
     let factor_payload_bytes =
         u64::try_from(geometry.rank).map_err(|_| "Recovery rank overflow.")? * 2 * 5_120 * 4;
@@ -1581,15 +1593,16 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
     let primary_scale_bits = match (req.primary_path.is_some(), req.primary_scale_bits.as_deref()) {
         (false, None | Some("00000000")) => Some("00000000"),
         (true, None) => None,
-        (true, Some(bits))
-            if crate::identity::is_lower_hex(bits, 8)
-                && u32::from_str_radix(bits, 16)
-                    .is_ok_and(|bits| (0.0..=2.0).contains(&f32::from_bits(bits))) =>
-        {
-            Some(bits)
-        }
+        (true, Some(bits)) if crate::identity::is_lower_hex(bits, 8) => Some(bits),
         _ => return Err("primaryScaleBits must be a canonical finite F32 scale in 0..=2, or zero without a primary adapter.".into()),
     };
+    let primary_scale = primary_scale_bits
+        .map(|bits| u32::from_str_radix(bits, 16).map(f32::from_bits))
+        .transpose()
+        .map_err(|_| "Invalid primaryScaleBits.")?;
+    if primary_scale.is_some_and(|scale| !(0.0..=2.0).contains(&scale)) {
+        return Err("primaryScaleBits must encode a finite F32 scale in 0..=2.".into());
+    }
 
     let mut all_adapters = Vec::new();
     let mut primary_report: Option<Value> = None;
@@ -1740,11 +1753,13 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
             recommended_flags.push(extra.display().to_string());
         }
     }
-    if let Some(compacted) = &req.compacted_ffn_path
+    if let Some((path, plan)) = req.compacted_ffn_path.as_ref().zip(compacted_ffn.as_ref())
         && ffn_flags_eligible
     {
+        recommended_flags.push("--bonsai-2-5".to_owned());
+        recommended_flags.push(plan.representation.variant().as_str().to_owned());
         recommended_flags.push("--compacted-ffn-plan".to_owned());
-        recommended_flags.push(compacted.display().to_string());
+        recommended_flags.push(path.display().to_string());
     }
     if let Some(comp) = &req.ffn_compensation_path
         && ffn_flags_eligible
@@ -1835,6 +1850,10 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
             "calibratedMemoryDeltaMiB": bytes_to_mib(calibrated_memory_delta_bytes.unsigned_abs()),
         },
         "recommendedLauncherFlags": recommended_flags,
+        "requiredChatRequestOverrides": if stack_flags_eligible {
+            primary_scale.filter(|_| req.primary_path.is_some())
+                .map_or_else(|| json!({}), |scale| json!({"daisyrose_scale": f64::from(scale)}))
+        } else { Value::Null },
         "optionalOptimizationFlags": optional_flags,
     }))
 }
@@ -2302,6 +2321,13 @@ mod tests {
             ])
         );
         assert_eq!(result["memoryLedger"]["primaryLoraFileBytes"], 0);
+        assert_eq!(result["requiredChatRequestOverrides"], json!({}));
+        let primary = run(json!({"operation":"plan","dataDirectory":data,
+            "primaryPath":extra_path,"primaryScaleBits":"3f000000"}))?;
+        assert_eq!(
+            primary["requiredChatRequestOverrides"],
+            json!({"daisyrose_scale":0.5})
+        );
         Ok(())
     }
 
@@ -2344,6 +2370,14 @@ mod tests {
             expected.planned_net_savings_bytes
         );
         let mut forged = receipt.clone();
+        forged["layers"] = json!([]);
+        write(&forged)?;
+        assert!(summarize_compacted_ffn(&path).is_err());
+        let mut forged = receipt.clone();
+        forged["sites"][0]["omitted_groups"] = json!([1]);
+        write(&forged)?;
+        assert!(summarize_compacted_ffn(&path).is_err());
+        let mut forged = receipt.clone();
         forged["aggregate"]["grossOmittedPackedPayloadBytes"] = json!(u64::MAX);
         write(&forged)?;
         assert!(summarize_compacted_ffn(&path).is_err());
@@ -2362,6 +2396,37 @@ mod tests {
         selection_receipt["selectedFfnSites"][2]["layer"] = json!(1);
         write(&selection_receipt)?;
         assert!(summarize_compacted_ffn(&path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn omission_launch_pins_the_planned_representation() -> Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-Stack-Omission")?;
+        let path = scratch.join("omission.json");
+        for (representation, variant) in [("PQ2_0", "pq2"), ("Bonsai-2.5-PTQ1_0", "ptq1")] {
+            let plan = json!({"schemaVersion":1,"weightRepresentation":representation,
+                "sites":[{"layer":15,"omittedGroups":[0],"recoveryRank":0}]});
+            fs::write(&path, plan.to_string()).map_err(|err| err.to_string())?;
+            let result = run(json!({"operation":"plan","dataDirectory":scratch.path(),
+                "compactedFfnPath":path}))?;
+            assert_eq!(
+                result["recommendedLauncherFlags"],
+                json!([
+                    "--no-daisyrose-lora",
+                    "--bonsai-2-5",
+                    variant,
+                    "--compacted-ffn-plan",
+                    path
+                ])
+            );
+            assert_eq!(result["requiredChatRequestOverrides"], json!({}));
+        }
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_len(bonsai_artifacts::MAX_COMPACTED_FFN_PLAN_BYTES + 1))
+            .map_err(|err| err.to_string())?;
+        assert!(summarize_compacted_ffn(&path).is_err_and(|err| err.contains("length")));
         Ok(())
     }
 
