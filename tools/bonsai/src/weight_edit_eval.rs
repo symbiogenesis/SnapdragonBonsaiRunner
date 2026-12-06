@@ -4188,9 +4188,8 @@ mod tests {
             }
             Ok::<_, String>(json!({"path": path, "sha256": sha}))
         };
-        let write_json_pin = |value: &Value| {
-            write_pin(&crate::bounded_input::pretty_json_bytes(value)?)
-        };
+        let write_json_pin =
+            |value: &Value| write_pin(&crate::bounded_input::pretty_json_bytes(value)?);
         let seed = json!({"operation":"score","schemaVersion":1,
             "aggregatePower":{"before":ac_snap("connected"),"after":ac_snap("connected")},
             "arms":base_arms("connected"),
@@ -4210,22 +4209,26 @@ mod tests {
             let policy = json!({"schemaVersion":1,"taskSha256":id,"checks":[
                 {"id":"fixture","mandatory":true,"condition":{"kind":"contains","text":"Fixture answer"}}
             ]});
-            let digest = run(json!({"operation":"objective-policy","policy":policy}))?["policySha256"]
-                .as_str()
-                .ok_or("Missing policy digest.")?
-                .to_owned();
+            let digest =
+                run(json!({"operation":"objective-policy","policy":policy}))?["policySha256"]
+                    .as_str()
+                    .ok_or("Missing policy digest.")?
+                    .to_owned();
             policies.insert(id.to_owned(), write_json_pin(&policy)?);
             complete["frozenPlan"]["w1Assessment"]["tasks"][id]["objectivePolicySha256"] =
                 json!(digest);
             let objective = run(json!({
                 "operation":"objective-replay","policy":policy,"expectedPolicySha256":digest,
                 "answer":"Fixture answer","expectedAnswerSha256":answer["sha256"]
-            }))?["objectiveEvidence"].clone();
+            }))?["objectiveEvidence"]
+                .clone();
             let rows = complete["pairs"].as_array_mut().ok_or("Missing pairs.")?;
             for row in rows.iter_mut().filter(|row| row["taskSha256"] == task) {
                 let mut review = row["baselineReviewEvidence"].clone();
                 review["objectiveEvidence"] = objective.clone();
-                let reviewers = review["dimensionReviews"].as_array_mut().ok_or("Missing reviewers.")?;
+                let reviewers = review["dimensionReviews"]
+                    .as_array_mut()
+                    .ok_or("Missing reviewers.")?;
                 for (index, reviewer) in reviewers.iter_mut().enumerate() {
                     reviewer["answerSha256"] = answer["sha256"].clone();
                     reviewer["rubricSha256"] = rubric["sha256"].clone();
@@ -4239,7 +4242,10 @@ mod tests {
                 ];
                 let mut add = |capture: &Value| -> Result<()> {
                     captures.insert(
-                        capture.as_str().ok_or("Missing capture digest.")?.to_owned(),
+                        capture
+                            .as_str()
+                            .ok_or("Missing capture digest.")?
+                            .to_owned(),
                         json!({"answer": answer, "reviews": review_pins}),
                     );
                     Ok(())
@@ -4256,7 +4262,8 @@ mod tests {
             }
         }
         complete["planSha256"] = run(complete["frozenPlan"].clone())?["planSha256"].clone();
-        complete["expectedObservationsSha256"] = run(complete.clone())?["observationsSha256"].clone();
+        complete["expectedObservationsSha256"] =
+            run(complete.clone())?["observationsSha256"].clone();
         let mut manifest = json!({
             "schemaVersion":1, "planSha256":complete["planSha256"],
             "rubric":rubric, "policies":policies, "captures":captures,
@@ -4265,7 +4272,10 @@ mod tests {
         let result = run(complete.clone())?;
         assert_eq!(result["decision"], "advance-latency");
         assert_eq!(result["sourceReplay"]["verifiedAnswers"], 120);
-        assert_eq!(result["sourceReplay"]["verifiedDimensionReviewRecords"], 240);
+        assert_eq!(
+            result["sourceReplay"]["verifiedDimensionReviewRecords"],
+            240
+        );
         assert_eq!(result["sourceReplay"]["verifiedTaskPolicies"], 20);
         assert_eq!(result["sourceReplay"]["sourceBindingsVerified"], true);
         assert_eq!(result["promotionQualified"], false);
@@ -4283,13 +4293,17 @@ mod tests {
         let capture = complete["pairs"][0]["baselineCaptureSha256"]
             .as_str()
             .ok_or("Missing capture.")?;
-        let mut substituted = complete["pairs"][0]["baselineReviewEvidence"]["dimensionReviews"][0].clone();
+        let mut substituted =
+            complete["pairs"][0]["baselineReviewEvidence"]["dimensionReviews"][0].clone();
         substituted["ratings"]["adherence"]["reason"] = json!("Different decision");
         manifest["captures"][capture]["reviews"][0] = write_json_pin(&substituted)?;
         let mut changed = complete.clone();
         changed["sourceReplay"] = write_json_pin(&manifest)?;
         assert!(run(changed).is_err());
-        manifest["captures"].as_object_mut().ok_or("Missing captures.")?.remove(capture);
+        manifest["captures"]
+            .as_object_mut()
+            .ok_or("Missing captures.")?
+            .remove(capture);
         complete["sourceReplay"] = write_json_pin(&manifest)?;
         assert!(run(complete).is_err());
         Ok(())

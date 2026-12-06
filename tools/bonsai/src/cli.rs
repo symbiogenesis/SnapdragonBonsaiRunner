@@ -726,8 +726,8 @@ mod tests {
     fn lora_diff_audit_cli_rejects_ambiguous_weight_edit_evidence() -> crate::Result<()> {
         let valid = r#"{"operation":"dr-g2-apply-reviews","drG2ApplyConfig":{"inputPins":{"evidenceSha256":"pin"}}}"#;
         assert_eq!(
-            request("lora-diff-audit", &["--json".into(), valid.into()])?
-                ["drG2ApplyConfig"]["inputPins"]["evidenceSha256"],
+            request("lora-diff-audit", &["--json".into(), valid.into()])?["drG2ApplyConfig"]["inputPins"]
+                ["evidenceSha256"],
             "pin"
         );
         let duplicate = r#"{"operation":"dr-g2-apply-reviews","drG2ApplyConfig":{"inputPins":{"evidenceSha256":"pin","evidence\u0053ha256":"other"}}}"#;

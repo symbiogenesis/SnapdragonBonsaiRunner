@@ -496,7 +496,10 @@ fn sensitivity_rejects_conflicting_raw_controls_and_impossible_zero_rank() -> cr
             "logitDeltaL2":0.1,"residualDrift":0.1,
             "candidates":[candidate(0, &omitted),candidate(1, &teacher)]}]
     });
-    assert_eq!(run(original.clone())?["selectedFfnSites"][0]["recoveryRank"], 1);
+    assert_eq!(
+        run(original.clone())?["selectedFfnSites"][0]["recoveryRank"],
+        1
+    );
     let mut omission_only = original.clone();
     omission_only["maxRecoveryFactorBytes"] = json!(0);
     let plan = run(omission_only)?;
@@ -519,8 +522,9 @@ fn sensitivity_rejects_conflicting_raw_controls_and_impossible_zero_rank() -> cr
     let mut second = changed_site["sites"][0].clone();
     second["layer"] = json!(1);
     second["candidates"][0]["teacherDevLogits"] = json!([[1.0, 3.0], [1.0, 2.0]]);
-    second["candidates"][1]["teacherDevLogits"] = second["candidates"][0]["teacherDevLogits"].clone();
-    changed_site["sites"] = json!([original["sites"][0],second]);
+    second["candidates"][1]["teacherDevLogits"] =
+        second["candidates"][0]["teacherDevLogits"].clone();
+    changed_site["sites"] = json!([original["sites"][0], second]);
     assert!(run(changed_site).is_err());
 
     for candidate in [
@@ -537,12 +541,14 @@ fn sensitivity_rejects_conflicting_raw_controls_and_impossible_zero_rank() -> cr
 
 #[test]
 fn sensitivity_freezes_canonical_ties_and_keeps_input_order_identity() -> crate::Result<()> {
-    let site = |layer| json!({"layer":layer,"role":"ffn","magnitudeScore":1.0,
+    let site = |layer| {
+        json!({"layer":layer,"role":"ffn","magnitudeScore":1.0,
         "branchMagnitude":1.0,"logitDeltaL2":0.1,"residualDrift":0.1,
         "candidates":[
             {"omittedGroups":[1],"recoveryRank":0,"expectedKlLoss":0.1},
             {"omittedGroups":[0],"recoveryRank":0,"expectedKlLoss":0.1}
-        ]});
+        ]})
+    };
     let original = json!({
         "schemaVersion":2,"weightRepresentation":"PQ2_0","maxRecoveryFactorBytes":0,
         "fitPromptSha256s":["a".repeat(64)],"devPromptSha256s":["b".repeat(64)],
@@ -562,7 +568,13 @@ fn sensitivity_freezes_canonical_ties_and_keeps_input_order_identity() -> crate:
     }
     let second = run(reordered)?;
     assert_eq!(first["selectedFfnSites"], second["selectedFfnSites"]);
-    assert_eq!(first["frozenSelectionSha256"], second["frozenSelectionSha256"]);
-    assert_ne!(first["selectionInputSha256"], second["selectionInputSha256"]);
+    assert_eq!(
+        first["frozenSelectionSha256"],
+        second["frozenSelectionSha256"]
+    );
+    assert_ne!(
+        first["selectionInputSha256"],
+        second["selectionInputSha256"]
+    );
     Ok(())
 }

@@ -644,7 +644,9 @@ fn finalize_configuration(
         config.daisyrose_lora.as_deref(),
         config.no_daisyrose_lora,
     ) {
-        return Err("Extra LoRAs and compacted FFN require --daisyrose-lora or --no-daisyrose-lora.");
+        return Err(
+            "Extra LoRAs and compacted FFN require --daisyrose-lora or --no-daisyrose-lora.",
+        );
     }
     if config.no_residual_direction && config.residual_direction.is_some() {
         return Err("--no-residual-direction cannot be combined with --residual-direction.");
@@ -1447,7 +1449,9 @@ mod tests {
         assert!(configuration(ambiguous_stack.clone()).is_err());
         ambiguous_stack.push("--no-daisyrose-lora".into());
         assert_eq!(
-            configuration(ambiguous_stack).map_err(io::Error::other)?.extra_loras,
+            configuration(ambiguous_stack)
+                .map_err(io::Error::other)?
+                .extra_loras,
             vec![daisy_gguf.clone()]
         );
         let mut conflict_daisy = with_daisy.clone();

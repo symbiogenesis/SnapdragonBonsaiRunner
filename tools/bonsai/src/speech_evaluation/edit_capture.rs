@@ -504,9 +504,21 @@ mod tests {
         run["privateMemoryLimitBytes"] = json!(MEMORY_LIMIT_BYTES);
         for (field, invalid, original) in [
             ("processId", json!(0), json!(1)),
-            ("sampledPeakPrivateBytes", json!(MEMORY_LIMIT_BYTES + 1), json!(1)),
-            ("minimumAvailablePhysicalBytes", json!(PHYSICAL_RESERVE_BYTES - 1), json!(PHYSICAL_RESERVE_BYTES)),
-            ("peakJobMemoryBytes", json!(MEMORY_LIMIT_BYTES + 1), json!(1)),
+            (
+                "sampledPeakPrivateBytes",
+                json!(MEMORY_LIMIT_BYTES + 1),
+                json!(1),
+            ),
+            (
+                "minimumAvailablePhysicalBytes",
+                json!(PHYSICAL_RESERVE_BYTES - 1),
+                json!(PHYSICAL_RESERVE_BYTES),
+            ),
+            (
+                "peakJobMemoryBytes",
+                json!(MEMORY_LIMIT_BYTES + 1),
+                json!(1),
+            ),
         ] {
             run["arms"][0][field] = invalid;
             assert!(verify(&run).is_err());

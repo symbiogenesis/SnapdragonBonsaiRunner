@@ -48,8 +48,7 @@ struct ReadBudget(u64);
 impl FilePin {
     fn read(&self, budget: &mut ReadBudget, limit: u64) -> Result<Vec<u8>> {
         require_sha256(&self.sha256, "source replay file SHA-256")?;
-        bonsai_artifacts::validate_external_path(&self.path)
-            .map_err(|error| error.to_string())?;
+        bonsai_artifacts::validate_external_path(&self.path).map_err(|error| error.to_string())?;
         if !self.path.is_absolute() {
             return Err("W1 source replay requires expanded absolute paths.".into());
         }
@@ -68,11 +67,7 @@ impl FilePin {
         Ok(bytes)
     }
 
-    fn read_json<T: DeserializeOwned>(
-        &self,
-        budget: &mut ReadBudget,
-        limit: u64,
-    ) -> Result<T> {
+    fn read_json<T: DeserializeOwned>(&self, budget: &mut ReadBudget, limit: u64) -> Result<T> {
         let bytes = self.read(budget, limit)?;
         let value = crate::strict_json::decode(crate::bounded_input::strip_utf8_bom(&bytes))
             .map_err(|error| crate::cli::bounded_json_error(&error))?;
@@ -118,7 +113,10 @@ pub(super) fn verify(request: &ScoreRequest, family: ComparisonFamily) -> Result
     let Some(pin) = &request.source_replay else {
         return Ok(Value::Null);
     };
-    let plan = request.frozen_plan.as_deref().ok_or("W1 source replay requires frozenPlan.")?;
+    let plan = request
+        .frozen_plan
+        .as_deref()
+        .ok_or("W1 source replay requires frozenPlan.")?;
     let assessment: &Assessment = plan
         .w1_assessment
         .as_ref()
@@ -127,7 +125,9 @@ pub(super) fn verify(request: &ScoreRequest, family: ComparisonFamily) -> Result
         return Err("W1 source replay does not apply to the W8 screen.".into());
     }
     if request.expected_observations_sha256.is_none() {
-        return Err("W1 source replay requires the independently retained observations pin.".into());
+        return Err(
+            "W1 source replay requires the independently retained observations pin.".into(),
+        );
     }
     let mut budget = ReadBudget(MAX_SOURCE_BYTES);
     let manifest: Manifest = pin.read_json(&mut budget, MAX_MANIFEST_BYTES)?;
@@ -143,9 +143,15 @@ pub(super) fn verify(request: &ScoreRequest, family: ComparisonFamily) -> Result
         || request.pairs.len() != planned_pairs
         || Some(manifest.captures.len()) != planned_pairs.checked_mul(3)
     {
-        return Err("W1 source manifest differs from the frozen plan, rubric or held-out inventory.".into());
+        return Err(
+            "W1 source manifest differs from the frozen plan, rubric or held-out inventory.".into(),
+        );
     }
-    if manifest.rubric.read(&mut budget, MAX_RUBRIC_BYTES)?.is_empty() {
+    if manifest
+        .rubric
+        .read(&mut budget, MAX_RUBRIC_BYTES)?
+        .is_empty()
+    {
         return Err("W1 source rubric must not be empty.".into());
     }
     let mut replay = Replay {
@@ -156,7 +162,10 @@ pub(super) fn verify(request: &ScoreRequest, family: ComparisonFamily) -> Result
     // underlying read even if identical content is intentionally reused.
     let mut verified = 0_usize;
     for pair in &request.pairs {
-        let task = pair.task_sha256.as_deref().ok_or("Missing W1 task identity.")?;
+        let task = pair
+            .task_sha256
+            .as_deref()
+            .ok_or("Missing W1 task identity.")?;
         let policy: Policy = manifest
             .policies
             .get(task)
@@ -164,7 +173,10 @@ pub(super) fn verify(request: &ScoreRequest, family: ComparisonFamily) -> Result
             .read_json(&mut replay.budget, MAX_POLICY_BYTES)?;
         policy.verify_task(task)?;
         let policy_pin = assessment.source_policy(task)?;
-        let middle = pair.middle_control.as_ref().ok_or("Missing W1 edited-dense control.")?;
+        let middle = pair
+            .middle_control
+            .as_ref()
+            .ok_or("Missing W1 edited-dense control.")?;
         if !pair.baseline_complete || !middle.complete || !pair.candidate_complete {
             return Err("W1 source replay requires complete answers in all three arms.".into());
         }

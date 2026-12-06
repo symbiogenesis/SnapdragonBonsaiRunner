@@ -67,7 +67,9 @@ impl AnswerReview {
             .as_deref()
             .ok_or("Source replay requires every ordered objective check result.")?;
         if objective.policy_sha256 != policy_pin || objective.answer_sha256 != answer_pin {
-            return Err("Source replay differs from the reported policy or answer identity.".into());
+            return Err(
+                "Source replay differs from the reported policy or answer identity.".into(),
+            );
         }
         policy.verify_source(policy_pin, answer, answer_pin, checks)?;
         objective_replay::verify_receipt(
@@ -79,7 +81,9 @@ impl AnswerReview {
             objective.objective_checks_passed,
         )?;
         if self.dimension_reviews.as_slice() != reviews {
-            return Err("Dimension reviews differ from their independently pinned source records.".into());
+            return Err(
+                "Dimension reviews differ from their independently pinned source records.".into(),
+            );
         }
         Ok(())
     }

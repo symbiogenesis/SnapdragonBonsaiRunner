@@ -234,10 +234,8 @@ fn replay_checks(
             Condition::WordCount { min, max } => {
                 (*min..=*max).contains(&answer.split_whitespace().count())
             }
-            Condition::ExactJson { expected } => {
-                crate::strict_json::decode(answer.as_bytes())
-                    .is_ok_and(|actual| &actual == expected)
-            }
+            Condition::ExactJson { expected } => crate::strict_json::decode(answer.as_bytes())
+                .is_ok_and(|actual| &actual == expected),
         };
         results.push(CheckResult {
             id: check.id.clone(),

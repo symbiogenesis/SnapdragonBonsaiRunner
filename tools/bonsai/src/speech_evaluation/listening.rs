@@ -446,24 +446,26 @@ fn score_with(request: &Request, consensus: bool) -> Result<Value> {
             "Invalid TTS listening packet identities, extent or playback information.".into(),
         );
     }
-    let (source_bound, frozen_workload_verified) = match (&captures.producer, captures.schema_version)
-    {
-        (Some(producer), 2) => {
-            let assessment_pin = request
-                .assessment
-                .as_ref()
-                .ok_or("Source-bound TTS captures require the independently pinned assessment.")?;
-            (true, verify_source_bound(&captures, producer, assessment_pin)?)
-        }
-        (None, 1)
-            if captures.pairs.iter().all(|pair| {
-                pair.original_reference.is_none() && pair.edited_reference.is_none()
-            }) =>
-        {
-            (false, false)
-        }
-        _ => return Err("Missing or unexpected TTS capture producer evidence.".into()),
-    };
+    let (source_bound, frozen_workload_verified) =
+        match (&captures.producer, captures.schema_version) {
+            (Some(producer), 2) => {
+                let assessment_pin = request.assessment.as_ref().ok_or(
+                    "Source-bound TTS captures require the independently pinned assessment.",
+                )?;
+                (
+                    true,
+                    verify_source_bound(&captures, producer, assessment_pin)?,
+                )
+            }
+            (None, 1)
+                if captures.pairs.iter().all(|pair| {
+                    pair.original_reference.is_none() && pair.edited_reference.is_none()
+                }) =>
+            {
+                (false, false)
+            }
+            _ => return Err("Missing or unexpected TTS capture producer evidence.".into()),
+        };
     if let Some(pin) = &request.assessment {
         let assessment: Assessment = bounded_input::read_json_bytes(&pin.read(128 * 1024)?)?;
         admit_assessment(&assessment, &captures)?;
@@ -607,11 +609,11 @@ mod tests {
     #[test]
     fn tts_edit_plan_binds_frozen_owner_allowance_estimate_and_reason() -> Result<()> {
         let mut request = json!({"operation":"tts-edit-plan",
-            "executableSha256":"1".repeat(64), "modelSetSha256":"2".repeat(64),
-            "settingsSha256":"3".repeat(64), "workload":{
-                "totalAllowanceSeconds":300,"estimatedSeconds":240,
-                "workloadReason":"Two fresh arms with both fixed pairs and teardown."
-            }});
+        "executableSha256":"1".repeat(64), "modelSetSha256":"2".repeat(64),
+        "settingsSha256":"3".repeat(64), "workload":{
+            "totalAllowanceSeconds":300,"estimatedSeconds":240,
+            "workloadReason":"Two fresh arms with both fixed pairs and teardown."
+        }});
         let plan = super::super::run(request.clone())?;
         let (_, assessment) = admit_plan(plan.to_string().as_bytes())?;
         let workload = assessment.workload.ok_or("Missing workload.")?;

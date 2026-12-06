@@ -244,7 +244,9 @@ fn evaluate_kl_metrics(
     let raw_any = teacher.is_some() || base.is_some() || recovered.is_some();
     if raw_any {
         if expected_kl_loss.is_some() || kl_gap.is_some() {
-            return Err(format!("U2 {site_label} mixes raw logits with asserted KL metrics.").into());
+            return Err(
+                format!("U2 {site_label} mixes raw logits with asserted KL metrics.").into(),
+            );
         }
         let t = teacher.ok_or_else(|| {
             format!("U2 {site_label} requires teacherDevLogits when raw logits are supplied.")
@@ -266,7 +268,10 @@ fn evaluate_kl_metrics(
     validate_nonneg_finite(rec_kl, "expectedKlLoss")?;
     let gap = kl_gap.unwrap_or(0.0);
     if !gap.is_finite() || !(rec_kl + gap).is_finite() || rec_kl + gap < 0.0 {
-        return Err(format!("U2 {site_label} klGap must imply a finite nonnegative uncompensated KL.").into());
+        return Err(format!(
+            "U2 {site_label} klGap must imply a finite nonnegative uncompensated KL."
+        )
+        .into());
     }
     if let Some(fisher) = softmax_fisher_mean {
         validate_nonneg_finite(fisher, "softmaxFisherMean")?;
@@ -376,7 +381,9 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
                 || site.base_dev_logits.is_some()
                 || site.recovered_dev_logits.is_some()
             {
-                return Err("U2 FFN KL observations must belong to explicit candidate options.".into());
+                return Err(
+                    "U2 FFN KL observations must belong to explicit candidate options.".into(),
+                );
             }
             if site.candidates.is_empty() {
                 return Err(format!(
@@ -416,7 +423,9 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
                 }
                 if let Some(base) = cand.base_dev_logits.as_deref() {
                     bind_logits(
-                        uncompensated.entry(cand.omitted_groups.as_slice()).or_insert(None),
+                        uncompensated
+                            .entry(cand.omitted_groups.as_slice())
+                            .or_insert(None),
                         base,
                         "uncompensated",
                     )?;
@@ -549,7 +558,10 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
         &ffn_site_meta,
         request.max_recovery_factor_bytes,
     );
-    if [mckp_total_kl, uniform_kl, magnitude_kl].iter().any(|n| !n.is_finite()) {
+    if [mckp_total_kl, uniform_kl, magnitude_kl]
+        .iter()
+        .any(|n| !n.is_finite())
+    {
         return Err("U2 aggregate KL metrics are not finite.".into());
     }
 

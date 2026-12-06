@@ -2246,8 +2246,7 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
             config.blind_salt.as_deref(),
         )?;
     }
-    let mut responses: BTreeMap<String, BlindResponseEntry> =
-        strict_dr_g2_json(&responses_bytes)?;
+    let mut responses: BTreeMap<String, BlindResponseEntry> = strict_dr_g2_json(&responses_bytes)?;
 
     let mut seen_ids = BTreeSet::new();
     let total_prompts = evidence

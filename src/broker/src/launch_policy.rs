@@ -215,7 +215,10 @@ impl LaunchPlan {
         adapter: DaisyRoseLoraPlan,
     ) -> Result<(), PolicyError> {
         if self.daisyrose_lora.is_some()
-            || self.extra_loras.iter().any(|extra| extra.sha256 == adapter.sha256)
+            || self
+                .extra_loras
+                .iter()
+                .any(|extra| extra.sha256 == adapter.sha256)
         {
             return Err(PolicyError::Configuration);
         }
@@ -240,7 +243,10 @@ impl LaunchPlan {
                 .daisyrose_lora
                 .as_ref()
                 .is_some_and(|primary| primary.sha256 == adapter.sha256)
-            || self.extra_loras.iter().any(|extra| extra.sha256 == adapter.sha256)
+            || self
+                .extra_loras
+                .iter()
+                .any(|extra| extra.sha256 == adapter.sha256)
         {
             return Err(PolicyError::Configuration);
         }
