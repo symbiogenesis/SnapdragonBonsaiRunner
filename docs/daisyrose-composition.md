@@ -448,7 +448,13 @@ inference, quality and low-rank transfer remain unmeasured.
    A case has a repeatable miss only when both completed, structurally valid
    answers miss the same named fact. Each case retains its attempts, response
    digests, and power observations. An unresolved case, failed cleanup or
-   expired allowance leaves the overall gap unknown.
+   expired allowance leaves the overall gap unknown. On 2026-12-06 the X2
+   verified the helper, model, projector and server. Its physical-memory check
+   found 16,281,993,216 available bytes against 17,682,169,856 required. It
+   stopped before launch, recorded zero responses and removed scratch. The
+   receipt was sealed after 7.29 seconds of the 720-second allowance. AC was
+   connected at both outer endpoints, charge rose from 61% to 62%, and battery
+   saver was off at both. No request arm began. [X2 discovery receipt](evidence/zwz2-pq2-x2-discovery.json)
 2. **Resolve donor provenance before extraction.** The pinned raw checkpoint
    names `Qwen/Qwen3.8-27B` as its base without an immutable upstream revision.
    Its README refers to the accompanying weights license, and the pinned raw

@@ -1,0 +1,144 @@
+{
+  "schemaVersion": 1,
+  "workload": "ZwZ2 plain Bonsai 2.5 PQ2 X2 CPU discovery",
+  "runnerRevision": "9dd3d07e597abab32818b1a0086a6074eb08a844",
+  "prebuiltHelperSha256": "1660ab634c3e52a9d6e99633969156243d61bc8b48cc43191519d95c13caa4fc",
+  "estimatedTotalSeconds": 707,
+  "allowanceSeconds": 720,
+  "budgetReason": "Six single-image CPU prefills and up to 768 total generated tokens. Planning allows 55 seconds for intake and startup, 55 seconds per image prefill, 292 seconds for generation and 30 seconds for teardown and retention.",
+  "originalStartUtc": "2026-12-06T17:09:04.2797076Z",
+  "operatorPowerBefore": {
+    "ac_online": true,
+    "battery_percent": 61,
+    "battery_saver": false,
+    "source": "GetSystemPowerStatus",
+    "status": "observed"
+  },
+  "operatorPowerAfter": {
+    "ac_online": true,
+    "battery_percent": 62,
+    "battery_saver": false,
+    "source": "GetSystemPowerStatus",
+    "status": "observed"
+  },
+  "helperExitCode": 0,
+  "operatorError": null,
+  "discovery": {
+    "budgetReason": "Six single-image CPU prefills and up to 768 total generated tokens. Planning allows 55 seconds for intake and startup, 55 seconds per image prefill, 292 seconds for generation and 30 seconds for teardown and retention.",
+    "cases": [],
+    "cleanupReserveSeconds": 30,
+    "deviceModel": "Snapdragon X2 Elite Extreme",
+    "error": "Vision capture requires 17682169856 available physical bytes for 1 server(s); observed 16281993216.",
+    "estimatedTotalSeconds": 707,
+    "expectedPrismRevision": "68146286b4383c1892ff8c20779c9ec7927debbc",
+    "helperIdentity": {
+      "bytes": 29394944,
+      "sha256": "1660ab634c3e52a9d6e99633969156243d61bc8b48cc43191519d95c13caa4fc"
+    },
+    "hostIdentity": {
+      "processor_features": [
+        2,
+        12,
+        18,
+        19,
+        20,
+        21,
+        23,
+        24,
+        25,
+        27,
+        29,
+        30,
+        31,
+        34,
+        43,
+        44,
+        45,
+        46,
+        47,
+        49,
+        52,
+        55,
+        56,
+        57,
+        62,
+        64,
+        65,
+        66,
+        67,
+        68,
+        70,
+        91,
+        92
+      ],
+      "processor_identifier": "ARMv8 (64-bit) Family 8 Model 2 Revision 201",
+      "processor_name": "Snapdragon(R) X2 Elite Extreme - X2E94100 - Qualcomm Oryon(TM) CPU",
+      "source": "HKLM/HARDWARE/DESCRIPTION/System/CentralProcessor/0;RtlGetVersion;IsProcessorFeaturePresent",
+      "status": "observed",
+      "vendor_identifier": "Qualcomm Technologies Inc",
+      "windows_version": [
+        10,
+        0,
+        28000
+      ]
+    },
+    "lingeringServerCount": null,
+    "modelIdentity": {
+      "bytes": 7253354848,
+      "sha256": "103a11c94324029d8bae3f8152f30bba414730064cfb77438f8589db72e1aa85"
+    },
+    "operation": "discover",
+    "ownerClock": {
+      "clockFrequency": 10000000,
+      "deadlineTick": 444441682258,
+      "effectiveDeadlineTick": 444441682258,
+      "inheritedDeadlineTick": null,
+      "startedTick": 437241682258,
+      "startedUtc": "2026-12-06T17:09:04.2797076Z"
+    },
+    "ownerDeadlineExceeded": false,
+    "ownerElapsedMilliseconds": 5581,
+    "ownerPowerAfter": {
+      "ac_online": true,
+      "battery_percent": 62,
+      "battery_saver": false,
+      "source": "GetSystemPowerStatus",
+      "status": "observed"
+    },
+    "ownerPowerBefore": {
+      "ac_online": true,
+      "battery_percent": 62,
+      "battery_saver": false,
+      "source": "GetSystemPowerStatus",
+      "status": "observed"
+    },
+    "projectorIdentity": {
+      "bytes": 629246976,
+      "filename": "Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf",
+      "repository": "prism-ml/Ternary-Bonsai-2.5-27B-GGUF",
+      "revision": "28a7093cc25bc151cc2b284c5570f12ce343fdcf",
+      "sha256": "6807ede61d570bb86ba34b756a0fa109edc33668604de867c6ea6d8f1d631903"
+    },
+    "repeatableGap": null,
+    "schemaVersion": 1,
+    "scratchRemoved": true,
+    "serverIdentity": {
+      "bytes": 10014720,
+      "sha256": "621ce91a3fa0dbc94a4bf2cd4890ed4c285bc8aa41bf7005733bde79214edd37"
+    },
+    "serverLaunchSettings": {
+      "admissionPolicy": "calibrated-cow",
+      "contextTokens": "8192",
+      "imageMaxTokens": "1024",
+      "kvCache": "rsq4",
+      "memoryLimitBytes": "12313460736",
+      "requestedPlacement": "cpu",
+      "rowWorkers": "8",
+      "seed": "42"
+    },
+    "status": "unresolved",
+    "timeBudgetSeconds": 720,
+    "workload": "Plain PQ2, three frozen discovery images, two reset requests per image, 128 completion tokens per request."
+  },
+  "elapsedMillisecondsBeforeSeal": 7280.0
+}

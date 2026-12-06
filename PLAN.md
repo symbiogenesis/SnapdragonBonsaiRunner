@@ -507,10 +507,12 @@ thresholds, required modalities and owner authorization boundaries.
   Qualify suffix/projector coexistence on the pinned Prism release, projector
   suppression on older suffix runtimes and text-only profiles, composer loading,
   draft staging during model preparation and encrypted attachment persistence.
-  Run the adapter-free ZwZ2 discovery screen on X1/X2 under the projector
-  qualification budget. Retain the six responses and repeated named misses on
-  the three frozen discovery cases. Keep ambiguous observations pending and
-  reserve the separate held-out cases for the adapter comparison.
+  Collect the adapter-free ZwZ2 baseline during X1/X2 projector qualification
+  when the native memory admission fits. The closed X2 attempt verified its
+  inputs and stopped before launch with 15.16 GiB available of 16.47 GiB
+  required. Both devices still need six responses on three frozen discovery
+  cases. Retain repeated named misses and reserve the held-out cases for the
+  adapter comparison. [X2 receipt](docs/evidence/zwz2-pq2-x2-discovery.json) ·
   [ZwZ2 baseline procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
 - [ ] Qualify full selected context/output, long histories, speech, offline
   restart, memory pressure and recovery. Independently exercise requested
