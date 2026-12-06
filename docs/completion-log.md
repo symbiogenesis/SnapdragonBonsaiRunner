@@ -5,6 +5,7 @@ work and links to the acceptance contracts.
 
 ## 2026-12-05
 
+- Finished the selected local integration checks for Prism `74596ba`: strict native and feature-disabled Release Clippy and all 30 named native regressions passed after panel-identity, failure-order, recurrent and adapter controls; physical/model qualification remains in PLAN.
 - Integrated Prism's scoped projection/Q8, exact packed-KV, temporal GDN, LoRA and sampler headroom candidates at `05506fd`; native Release library type-check passed, while combined tests and strict native/fallback lint qualification remain open after source fixes.
 - Integrated source-side FFN handoff/geometry, frozen W1/W8 screening, pinned refit/sensitivity and speech-edit provenance/review controls; the native compile, nine named Rust cases, three focused wrapper cases and language guard passed, with six Rust verdicts and actual-model acceptance pending.
 - Exported a 30,460-byte, rank-one Talker VoiceDesign-to-Base candidate and verified its digest; the single projection retained 0.99316 relative reconstruction error after pruning, with listening still pending.

@@ -456,10 +456,11 @@ collector with one of the three commits applied per candidate.
 
 ### Combined token-inference headroom candidates
 
-The local Prism fan-out starts at `c10c205` and is integrated in
-`05506fdb1b8f485649381bebe51c3ad57866c1c8`. It makes these exact-execution
-source candidates independent of the published runtime pin; no measured
-throughput or capacity increase is implied:
+The local Prism fan-out starts at `c10c205`, first integrated in
+`05506fdb1b8f485649381bebe51c3ad57866c1c8`. The reviewed follow-up candidate is
+`74596baf1521d002be08508b4d55e339cf660b35`. These exact-execution source
+candidates are independent of the published runtime pin; no measured throughput
+or capacity increase is implied:
 
 - Projection (`2dd5ab8`, `8022b51`): scope immutable PTQ1 and Q8 prefill tile
   validation across output rows, retain panel/token extents and odd tails, and
@@ -480,6 +481,13 @@ throughput or capacity increase is implied:
   64-logit blocks without changing ties or adjustment order, and share LoRA A
   input loads across pairs while using idle row workers when the existing work
   threshold and pair geometry admit it.
+
+The follow-up source review adds exact active prefill panel identity against
+borrowed tokens (`e67f8bb`), retains the portable paired-key first-error order
+and strengthens threshold/softmax rejection controls (`768a3af`, `bd1e473`),
+consolidates singleton recurrent phases and narrows singleton provisional
+output scratch (`10970eb`), and independently checks late LoRA worker failure
+and retry (`6bb7906`). No new numerical profile or backend is enabled.
 
 The 2026-12-05 integrated local correctness pass used the pinned
 `nightly-2026-11-09-aarch64-pc-windows-msvc`, locked offline Cargo, explicit
@@ -512,13 +520,78 @@ including generated-target cleanup and final power observation, took 9m47s.
 The four started command-shell PIDs were absent at cleanup; no independent
 native-Job closure receipt was collected. No model, benchmark, complete test
 suite or CI ran. Only this concise record is retained; the two generated target
-directories were removed. The failed and missing verdicts remain pending.
+directories were removed. This earlier record supplies no test or strict-analysis
+verdict.
 
-The owning
-qualification still requires exact-source strict Release analysis and linking,
-native and feature-disabled paths, independent scalar-bit and failure controls,
-generated-code and scratch-accounting review, and full-model logits, state,
-adapters, cancellation and replay. Use the same reviewed collector, prompt,
+In the subsequent owner-requested follow-up, the three independent source lanes
+ran no validation. The one integration workload declared a 15-minute maximum,
+estimated 13–14 minutes including cold named-test linking, strict native and
+fallback analysis, power, cleanup and evidence retention. It used the same
+pinned compiler, locked offline Cargo, explicit ARM64 target and four Cargo
+jobs. Results:
+
+- The 30-filter test build at `fd89af4` stopped with exit 101 before any test
+  executed on denied trivial empty-array casts; fixed in `1f60af8`. The first
+  native strict analysis at `1f60af8` stopped with exit 101 on two typed tuple
+  conversions; corrected in `74596ba`. No failed executed test was replayed,
+  and no clock was restarted.
+- At exact final source `74596ba`, Release `cargo clippy -p prism-inference
+  -p bonsai-neon-dot --all-targets --features prism-inference/parallel-rows
+  -- -D warnings` passed (30.10 s). The same explicit packages and all targets
+  with separate output and `--no-default-features` passed (10.12 s).
+  Only native ARM64 was installed; non-ARM cross-target analysis was skipped.
+- At the same revision, `cargo test -p prism-inference -p bonsai-neon-dot --lib
+  --features prism-inference/parallel-rows --no-fail-fast -- --test-threads=1`
+  with the following 30 unique filters linked and passed all 30 cases (8 helper,
+  22 runtime, zero failed or ignored). Build/link elapsed 1m36s; test execution
+  was 0.08s and 0.07s respectively. The other tests were filtered out.
+
+  - Projection/Q8: `scoped_ptq1_prefill_matches_scalar_with_odd_tails_and_panel_extent_checks`,
+    `scoped_q8_prefill_matches_scalar_with_odd_tails_and_panel_extent_checks`,
+    `scoped_ptq1_prefill_rejects_stale_pair_panels_before_dispatch`,
+    `scoped_q8_prefill_rejects_stale_pair_panels_before_dispatch`,
+    `tiled_ptq1_and_q8_0_16_and_32_token_tiles_match_scalar_bits_and_reject_nonfinite`,
+    `exact_q8_code_conversion_matches_scalar_rounding_and_rejects_range`,
+    `pinned_q8_preparation_matches_independent_native_rounding_capture`.
+  - Attention/KV: `bounded_ordered_pack_matches_exhaustive_rounded_distances`,
+    `strided_scanners_and_accumulators_match_portable_0_ulp_across_pages`,
+    `strided_v4_group_rejects_late_malformed_scales_without_publishing`,
+    `neon_assisted_encode_matches_scalar_bit_for_bit_across_sweeps`,
+    `scalar_paired_group_dot_shares_codes_without_changing_lane_order`,
+    `scalar_pair_strided_scores_preserve_first_failure_and_unpublished_row`,
+    `pinned_softmax_partial_rows_match_scalar_padded_order`,
+    `pinned_softmax_rejects_nonfinite_full_and_partial_groups_atomically`,
+    `pinned_attention_softmax_matches_native_masked_physical_rows`.
+  - Recurrent: `pinned_gdn_temporal_pipeline_fuses_distinct_tokens_and_preserves_group_bits`,
+    `pinned_gdn_staged_rows_match_independent_scalar_bits`,
+    `pinned_gdn_grouped_finite_masks_replay_original_row_failure_bits`,
+    `singleton_state_only_decode_group_matches_defensive_rows_and_retries`,
+    `chunkwise_gdn_four_row_and_vector_update_matches_single_row_bits`,
+    `borrowed_gdn_hadamard_heads_match_gathered_bits_with_token_stride`.
+  - Adapter and sampling: `lora_multi_b_decode_quad_finish_preserves_zero_bits_and_late_rejection`,
+    `lora_multi_b_decode_pinned_ranks_match_scalar_bit_exact`,
+    `lora_multi_b_decode_late_rejection_keeps_output_and_retries`,
+    `lora_multi_a_decode_pairs_match_scalar_and_clear_late_failure`,
+    `lora_multi_4way_a_matches_scalar_bits_across_ranks_and_tokens`,
+    `wide_heap_lane_mask_preserves_every_lane_and_signed_zero_tie`,
+    `wide_heap_pruning_preserves_sparse_adjustments_at_block_boundaries`,
+    `lane_pruned_heap_preserves_native_ties_threshold_advances_and_tails`.
+- Formatting, final source diff whitespace check and both owned-language
+  guards passed. The checked comparison collector files and manifests match
+  the baseline; the matching-source pair is named in the
+  [comparison guide](../tools/cpu-bundle/README.md#current-source-preparation-and-capture).
+
+The X2E94100 laptop was on battery at both observed endpoints (66% to 56%,
+battery saver off); continuous power stability is unknown. Workload and cleanup
+finished in 5m57s, well before the 15-minute ceiling. All four command-shell
+PIDs were absent at cleanup; no independent native-Job receipt was collected.
+The two generated target directories were removed, with no raw logs or binary
+evidence retained. No model inference, benchmark, complete test suite or CI ran.
+
+The owning qualification still requires production Release linking,
+feature-disabled execution parity, generated-code and scratch-accounting review,
+and full-model logits, state, adapters, cancellation and replay. Use the same
+reviewed collector, prompt,
 completion extent, cache, worker and tile configuration on both X1 and X2,
 with matched aggregate and per-arm power. Separate prefill, decode, cache-write,
 adapter and sampling attribution only where needed for a concrete decision.

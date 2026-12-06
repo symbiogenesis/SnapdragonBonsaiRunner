@@ -83,6 +83,17 @@ reusing initialized projection outputs, fusing the last two packed-cache
 Hadamard stages and reducing two GDN rows together. Per-kernel attribution
 requires separate evidence.
 
+For the integrated token-inference headroom follow-up, review baseline
+`c10c205a18e139ee63328aa7d57713a1eca9a023` and candidate
+`74596baf1521d002be08508b4d55e339cf660b35`. The three collector files match each
+other and the file set reviewed at `77ce1af2`; the root and helper manifests,
+lockfile and compiler pin also match between these arms. Use adapter-free PQ2,
+K4/V4, four workers and the same explicit 16-token tile on X1 and X2. This
+compares the combined projection, packed attention, recurrent and sampling
+changes, not any individual optimization. Run the exact checked-build phases
+and retain the independent provenance under the procedure above before device
+capture. Explicit PTQ1 and DaisyRose adapter requests require separate gates.
+
 ## Current-source offline admission
 
 Pass a JSON request on stdin to `bonsai-tools cpu-evaluation --request -`:

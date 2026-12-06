@@ -1891,11 +1891,13 @@ backend's existing acceptance sequence govern when to run them.
   the pinned runtime as rollback until exact-source qualification and publication.
 - [ ] Qualify [combined token-inference headroom candidates](docs/cpu-kernels.md#combined-token-inference-headroom-candidates).
   Keep projection, packed-KV, recurrent, adapter and sampler controls independent
-  while admitting only the final integrated source. Require native ARM64 Release
-  analysis and production linking, scalar and disabled-feature parity, scratch
-  and generated-code review, full-model state/logit/adapter/cancellation parity,
-  and matched-power X1/X2 complete-request comparisons. Keep adapter-free PQ2,
-  explicit PTQ1, selected K4/V4 cache and DaisyRose adapter gates separate.
+  while admitting only the final integrated source. Prism `74596ba` passed
+  strict native ARM64 and feature-disabled Release analysis and 30 named native
+  regressions, including scalar-bit and failure/retry controls. Remaining gates
+  include production Release linking, feature-disabled execution parity,
+  scratch and generated-code review, full-model state/logit/adapter/cancellation
+  parity, and matched-power X1/X2 complete-request comparisons. Keep adapter-free
+  PQ2, explicit PTQ1, selected K4/V4 cache and DaisyRose adapter gates separate.
 - [ ] Qualify direct PTQ1-by-Q8_K arithmetic separately from original-PQ2 and
   scalar controls; preserve packed scales, transforms, block boundaries and FMA order.
 
