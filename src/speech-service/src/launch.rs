@@ -306,6 +306,63 @@ pub fn verify_models(
     })
 }
 
+/// Verify a smaller model and its optional frozen recovery adapter for the
+/// explicitly named ASR qualification binary only. The production companion
+/// continues to call [`verify_models`] with its compiled model lock.
+///
+/// The caller supplies an independently reviewed extraction receipt SHA-256
+/// and owns its source/provenance and the original workload budget. The receipt
+/// is checked against the compiled Q8_0 reference and every admitted file stays
+/// held through model loading and request teardown.
+///
+/// # Errors
+/// Rejects invalid credentials, unsafe paths, incomplete receipts, unexpected
+/// options, changed bytes and nonpositive or unspecified edited-arm scale.
+pub fn verify_asr_recovery_models(
+    arguments: &ServiceArgs,
+    compiled_lock: &str,
+    receipt_path: &Path,
+    receipt_sha256: &str,
+) -> io::Result<ModelGuards> {
+    const MAX_RECEIPT_BYTES: u64 = 16 * 1024 * 1024;
+    let credential = Credential::open(&arguments.token_file).map_err(|_| invalid_models())?;
+    if arguments.codec.is_some()
+        || arguments.voice_model.is_some()
+        || arguments.quantization != TtsQuantization::Q8
+        || arguments.lora_path.is_some() != arguments.lora_scale.is_some()
+        || arguments.lora_scale.is_some_and(|scale| !(scale > 0.0 && scale <= 2.0))
+        || !is_lower_sha256_hex(receipt_sha256)
+    {
+        return Err(invalid_models());
+    }
+    validate_file(receipt_path)?;
+    let receipt_bytes = fs::metadata(receipt_path)?.len();
+    if !(1..=MAX_RECEIPT_BYTES).contains(&receipt_bytes) {
+        return Err(invalid_models());
+    }
+    let receipt_guard = VerifiedFile::verify(receipt_path, receipt_bytes, receipt_sha256)
+        .map_err(|_| invalid_models())?;
+    let receipt_contents = fs::read(receipt_guard.path()).map_err(|_| invalid_models())?;
+    let lock = parse_lock_document(Kind::Canary, compiled_lock)?;
+    let reference_hash = lock["sha256"].as_str().ok_or_else(invalid_models)?;
+    let reference_bytes = lock["bytes"].as_u64().ok_or_else(invalid_models)?;
+    let receipt = bonsai_artifacts::speech_lora::AsrRecoveryReceipt::decode(
+        &receipt_contents,
+        reference_hash,
+        reference_bytes,
+    )?;
+    let (model_bytes, model_hash) = receipt.base_pin();
+    let model = VerifiedFile::verify(&arguments.model, model_bytes, model_hash)
+        .map_err(|_| invalid_models())?;
+    let mut models = vec![receipt_guard, model];
+    if let Some(adapter_path) = &arguments.lora_path {
+        let (adapter_bytes, adapter_hash) = receipt.adapter_pin();
+        models.push(VerifiedFile::verify(adapter_path, adapter_bytes, adapter_hash)
+            .map_err(|_| invalid_models())?);
+    }
+    Ok(ModelGuards { _models: models, _credential: credential })
+}
+
 /// Verify compiled TTS checkpoint pins and pipeline verified model loading safely.
 ///
 /// No loader closure is invoked before its corresponding artifact completes full SHA-256

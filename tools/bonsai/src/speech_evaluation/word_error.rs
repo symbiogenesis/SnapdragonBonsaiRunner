@@ -272,6 +272,7 @@ pub(super) fn compare(request: &EditComparison) -> Result<Value> {
                 assessment,
                 request,
                 original_errors,
+                smaller_errors,
                 edited_errors,
                 references
                     .values()
@@ -358,8 +359,9 @@ mod tests {
             &json!({
                 "schemaVersion":2,"kind":"bonsai-speech-lora-diff-extract","target":"asr",
                 "sourcePinsVerified":true,"asrRecoveryGeometryCompared":true,
-                "baseGgufSha256":digest(43),"baseGgufBytes":1,
-                "tunedGgufSha256":reference_model,"tunedGgufBytes":lock["bytes"],"artifactSha256":digest(44)
+                "asrRecoveryRetainedTensorBytes":1,"published":true,
+                "baseGgufSha256":digest(43),"baseGgufBytes":10,
+                "tunedGgufSha256":reference_model,"tunedGgufBytes":lock["bytes"],"artifactSha256":digest(44),"artifactBytes":100
             }),
         )?;
         let plan = pin_json(
@@ -391,6 +393,7 @@ mod tests {
         };
         let screen = evaluate(&capture)?["resourceScreen"].clone();
         assert_eq!(screen["screenPassed"], true);
+        assert_eq!(screen["editImprovedSmaller"], true);
         assert_eq!(screen["independentProvenanceVerified"], false);
         capture["observations"][2]["after"]["acStatus"] = json!("unknown");
         let screen = evaluate(&capture)?["resourceScreen"].clone();

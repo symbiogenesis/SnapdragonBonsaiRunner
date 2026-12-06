@@ -109,28 +109,20 @@ fn admit_plan(plan: &Plan, comparison: &EditComparison) -> Result<()> {
     {
         return Err("ASR resource plan must bind the comparison, a fixed three-arm workload, budget and positive savings thresholds.".into());
     }
-    let derivation = crate::strict_json::decode(&plan.derivation.read(16 * 1024 * 1024)?)
-        .map_err(|error| error.to_string())?;
     let reference: Value = serde_json::from_str(include_str!(
         "../../../../../src/speech-asr/model.lock.json"
     ))
     .map_err(|error| error.to_string())?;
-    if derivation["schemaVersion"] != 2
-        || derivation["kind"] != "bonsai-speech-lora-diff-extract"
-        || derivation["target"] != "asr"
-        || derivation["sourcePinsVerified"] != true
-        || derivation["asrRecoveryGeometryCompared"] != true
-        || derivation["baseGgufSha256"] != plan.smaller_model_sha256
-        || derivation["tunedGgufSha256"] != plan.reference_model_sha256
-        || reference["sha256"] != plan.reference_model_sha256
-        || derivation["tunedGgufBytes"] != reference["bytes"]
-        || derivation["baseGgufBytes"].as_u64().is_none_or(|bytes| {
-            bytes == 0
-                || reference["bytes"]
-                    .as_u64()
-                    .is_none_or(|limit| bytes >= limit)
-        })
-        || derivation["artifactSha256"] != plan.adapter_sha256
+    let reference_sha256 = reference["sha256"].as_str().ok_or("Missing ASR reference digest.")?;
+    let reference_bytes = reference["bytes"].as_u64().ok_or("Missing ASR reference size.")?;
+    let derivation = bonsai_artifacts::speech_lora::AsrRecoveryReceipt::decode(
+        &plan.derivation.read(16 * 1024 * 1024)?,
+        reference_sha256,
+        reference_bytes,
+    ).map_err(|error| error.to_string())?;
+    if derivation.base_pin().1 != plan.smaller_model_sha256
+        || reference_sha256 != plan.reference_model_sha256
+        || derivation.adapter_pin().1 != plan.adapter_sha256
     {
         return Err(
             "ASR resource plan requires the source-bound recovery derivation receipt.".into(),
@@ -205,6 +197,7 @@ pub(super) fn assess(
     request: &Request,
     comparison: &EditComparison,
     original_errors: u32,
+    smaller_errors: u32,
     edited_errors: u32,
     has_reference_words: bool,
 ) -> Result<Value> {
@@ -229,6 +222,7 @@ pub(super) fn assess(
             .iter()
             .all(|record| record.complete && record.cleanup_complete);
     let accuracy_preserved = has_reference_words && edited_errors <= original_errors;
+    let edit_improved_smaller = has_reference_words && edited_errors < smaller_errors;
     let latency_pass = u64::from(edited.total_ms) * 10_000
         <= u64::from(original.total_ms) * u64::from(10_000 - plan.min_latency_savings_basis_points);
     let memory_pass = original
@@ -251,10 +245,11 @@ pub(super) fn assess(
         "withinBudget":within_budget,
         "allArmsCompleteAndCleanedUp":complete,
         "accuracyPreserved":accuracy_preserved,
+        "editImprovedSmaller":edit_improved_smaller,
         "performanceEligible":performance_eligible,
         "latencyThresholdMet":performance_eligible.then_some(latency_pass),
         "memoryThresholdMet":performance_eligible.then_some(memory_pass),
-        "screenPassed":performance_eligible && accuracy_preserved && latency_pass && memory_pass,
+        "screenPassed":performance_eligible && accuracy_preserved && edit_improved_smaller && latency_pass && memory_pass,
         "independentProvenanceVerified":false,
         "productionQualified":false
     }))
