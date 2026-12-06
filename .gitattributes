@@ -47,6 +47,7 @@ src/speech-asr/model.lock.json text eol=lf
 src/speech-asr/native-sources.json text eol=lf
 src/speech-asr/src/main.rs text eol=lf
 src/speech-asr/src/service.rs text eol=lf
+src/speech-tts/voicedesign-to-base-k0-r1.json -text
 tools/bonsai/src/build_tools/candidates.rs text eol=lf
 tools/bonsai/src/build_tools/capture.rs text eol=lf
 tools/bonsai/src/hexagon_tools/public_control/mod.rs text eol=lf
