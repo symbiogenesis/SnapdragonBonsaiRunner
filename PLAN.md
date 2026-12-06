@@ -507,12 +507,10 @@ thresholds, required modalities and owner authorization boundaries.
   Qualify suffix/projector coexistence on the pinned Prism release, projector
   suppression on older suffix runtimes and text-only profiles, composer loading,
   draft staging during model preparation and encrypted attachment persistence.
-  Use repeated PQ2 failures against held-out known image answers to decide whether
-  `DR-Alt` is warranted. Check the required features survive Runner's normalization
-  against fixed region/feature fixtures (including object counts, attributes and
-  spatial relations); use independent image-capable agent review of the exact
-  normalized bytes only for features not covered by the oracle. Missing or
-  ambiguous feature evidence stays pending.
+  Run the adapter-free ZwZ2 discovery screen on X1/X2 under the projector
+  qualification budget. Retain the six responses and repeated named misses on
+  the three frozen discovery cases. Keep ambiguous observations pending and
+  reserve the separate held-out cases for the adapter comparison.
   [ZwZ2 baseline procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
 - [ ] Qualify full selected context/output, long histories, speech, offline
   restart, memory pressure and recovery. Independently exercise requested
@@ -1516,14 +1514,16 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   envelope. Qualify derivation, zero-scale identity and a disjoint DR-G2 profile
   before runtime work.
   Advance the ZwZ2 Qwen3.8 vision donor after a measured gap in the PQ2 image
-  baseline. Confirm the raw donor's license and exact upstream revision, then
-  check whether compatible language-model targets can carry the visual gain.
+  baseline. Obtain publisher evidence for the raw donor's weight terms and
+  exact training base revision. Qualify effective tokenizer parity, writer
+  basis and low-rank signal against that revision.
   Compare the standalone candidate against plain PQ2 and the locked DaisyRose
   profile on matched held-out images. Score the frozen image-specific answer
   facts, exact normalized image identity and remaining visual rubric criteria
   with independent blinded image-capable agents. Qualify modality-specific
-  typed reviewer contexts, exact image/answer evidence binding, decision receipts
-  and admission under DR-G2 and U5 before accepting a visual rubric verdict.
+  reviewer contexts and decisions with actual independent graders on the frozen
+  U5 controls, and replay both schema-3 DR-G2 applications against the matched
+  capture receipts before accepting a visual rubric verdict.
   Require the contract's visual
   improvement, text nonregression and bit-exact zero-scale behavior before
   testing composition with DaisyRose.

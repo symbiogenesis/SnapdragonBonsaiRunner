@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::{
     CaptureEndpoint, ChatRequestControls, DEFAULT_REASONING_EFFORT, HttpExchangeError,
-    ScoredAnswerStatus, extract_inline_think_and_answer, run_chat_completion,
+    ScoredAnswerStatus, run_chat_completion,
 };
 
 const COMPLETION_CAP: u32 = 128;
@@ -59,8 +59,7 @@ pub(super) fn collect(
             match response {
                 Ok(outcome) => {
                     let facts = if matches!(outcome.answer_status, ScoredAnswerStatus::Complete) {
-                        let (_, answer) = extract_inline_think_and_answer(&outcome.canonical_text);
-                        case.missed_facts(answer)
+                        case.missed_facts(&outcome.canonical_text)
                     } else {
                         None
                     };

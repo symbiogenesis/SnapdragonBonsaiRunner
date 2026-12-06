@@ -442,7 +442,8 @@ inference, quality and low-rank transfer remain unmeasured.
    started before invocation, supply `ownerStartedTick`, `ownerStartedUtc`,
    `ownerClockFrequency`, and any earlier `workDeadlineTick`.
 
-   The single CPU server runs two fresh requests per discovery PNG with the
+   The [frozen image cases](fixtures/zwz2/README.md) contain three discovery
+   cases and three disjoint held-out cases. The single CPU server runs two fresh requests per discovery PNG with the
    same settings and a 128-token completion cap. Retain the returned receipt.
    A case has a repeatable miss only when both completed, structurally valid
    answers miss the same named fact. Each case retains its attempts, response
@@ -511,6 +512,19 @@ inference, quality and low-rank transfer remain unmeasured.
    against plain PQ2. Compare the blinded visual scores to DaisyRose on those
    same cases. Establish bit-exact zero-scale logits and rollback state in
    `DR-C1`.
+
+   Use `bonsai-tools zwz2-screen --request ABSOLUTE_JSON_PATH` with
+   `schemaVersion: 1` and `operation: "compare"` to replay both reviewed
+   captures. Supply the standalone factor file's independently authenticated
+   `candidateAdapterSha256` and `candidateAdapterBytes`. The `candidate`
+   and `daisyRose` objects each take `scoredEvidencePath`, `applyReceiptPath`,
+   `applyReceiptSha256` and a `capture` object with `receiptPath`,
+   `receiptSha256`, `helperSha256` and `responsesSha256`. The capture helper,
+   host, original owner clock, projector, settings, exclusion inventory and
+   per-prompt completion controls must match. DaisyRose uses its compiled
+   digest and scale. Keep its scores even when it loses to PQ2. The receipt
+   records the donor's visual median margin over DaisyRose, grounding losses
+   and the text, visual and response-identity gates against PQ2.
    [Capture and review inputs](../tools/bonsai/README.md#packaged-use) ·
    [Shared gates](#shared-acceptance-gates-dr-g2-dr-c1-dr-c2)
 5. **Qualify resources and composition.** Predeclare one fixed workload, a
