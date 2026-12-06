@@ -9,10 +9,13 @@ exercises unit tests for WeightEditing.Common.psm1, tests -PrintRequestOnly exec
 of all four workflow scripts, and runs tools/ci/check_owned_languages.ps1.
 .EXAMPLE
 pwsh -NoLogo -NoProfile -File scripts/weight-editing/Test-WeightEditingScripts.ps1
+.PARAMETER Case
+Exact case names to select for a bounded local check; omitted selects the full CI suite.
 #>
 [CmdletBinding()]
 param(
-    [string]$RepoRoot = (Split-Path -LiteralPath (Split-Path -LiteralPath $PSScriptRoot))
+    [string]$RepoRoot = (Split-Path -LiteralPath (Split-Path -LiteralPath $PSScriptRoot)),
+    [string[]]$Case = @()
 )
 
 Set-StrictMode -Version Latest
@@ -20,6 +23,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
 $passedCount = 0
+$matchedCases = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 
 function Assert-True {
     param([bool]$Condition, [string]$Message)
@@ -48,6 +52,8 @@ function Assert-Throws {
 
 function Invoke-TestCase {
     param([string]$Name, [scriptblock]$Body)
+    if ($Case.Count -ne 0 -and $Case -cnotcontains $Name) { return }
+    if (-not $matchedCases.Add($Name)) { throw "Duplicate weight-editing test name '$Name'." }
     & $Body
     $script:passedCount++
     Write-Output "[PASS] $Name"
@@ -599,4 +605,7 @@ Invoke-TestCase -Name 'tools/ci/check_owned_languages.ps1 passes' -Body {
     Assert-True ($LASTEXITCODE -eq 0) "check_owned_languages.ps1 failed (exit $LASTEXITCODE): $langOutput"
 }
 
-Write-Output "All $passedCount weight-editing script tests passed."
+foreach ($name in $Case) {
+    if (-not $matchedCases.Contains($name)) { throw "Unknown weight-editing test case '$name'." }
+}
+Write-Output "All $passedCount selected weight-editing script tests passed."
