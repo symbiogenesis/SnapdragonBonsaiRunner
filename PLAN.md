@@ -1091,6 +1091,11 @@ stacking, TTS listening consensus/context and frozen ASR workload planning.
 Bind further quality and resource decisions to the exact base, profile and
 candidate. Closed device trials stay closed.
 
+Obtain the hosted Tools and native UI results for reduced-rank FFN fit and
+handoff, W1 inventory and creative scoring, DaisyRose import, mixed ASR
+provisioning and persisted adapter defaults. For the pending W2 edit and ASR
+comparison, bind a revision-specific copy of each executable before intake.
+
 #### Primary: cheaper model execution with small weight edits
 
 - [ ] **W8 — Use small editable adapters to preserve quality under substantially

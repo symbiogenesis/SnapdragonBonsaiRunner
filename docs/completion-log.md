@@ -5,6 +5,10 @@ work and links to the acceptance contracts.
 
 ## 2026-12-06
 
+- The single X2 integration workload took 830.32 seconds including scratch cleanup (790-second estimate, 840-second cap for three ASR arms, W2 replay, W1 inventory and cold ARM64 builds). Formatting, the three wrapper/language checks, four broker cases and the speech-service recovery-binding case passed. Formatting preceded the final Q8 selection change. The offline Foundation supervisor from `58739f97` stopped the tools build at 290 seconds and the UI build at the remaining 238 seconds, both during dependency compilation. Seven tools cases and two UI cases remain unexecuted. AC was disconnected and battery saver off at every observed endpoint. Charge before/after was 38/38% for ASR intake, W2 intake, W1 inventory, formatting and wrappers, 38/36% for tools, 36/33% for broker, 33/33% for speech, and 33/31% for UI (aggregate 38/31%). Power between snapshots was unobserved. The dedicated check directory was removed.
+
+- The X2 integration pass replayed the real sealed W1 inventory using the ARM64 tool built from `90bec3cd` (SHA-256 `779859e6b6d922505e53630d543e8f799cdae87db68ca8b9361eab6184e57a9d`), with 20 groups in each split. W2 quarter-density editing and the three-arm ASR screen both stopped at intake because this build had replaced the older `f9274a31…` helper in the shared Cargo directory. No candidate was emitted, no model arm started and no WER, latency, RAM or creative-quality verdict was obtained. Q8 remains the recognition default. The mixed decoder is available with `--asr-weight-edit`.
+
 - Sealed the [60-group DaisyRose W1 packet](daisyrose-composition.md#complete-w1-assessment-packet) with 20 groups per split. Native intake binds the ordered requests, rubric and objective policies, and the creative scorer compares each edited execution with the dense parent.
 
 - Added [local installation and repair of pinned DR-W1](daisyrose-composition.md#packaged-dr-c2-qualification), first-turn activation of explicitly selected primary and extra adapters and v2 steering, and restoration of saved extra-adapter scales by artifact digest.
