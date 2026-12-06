@@ -22,7 +22,7 @@ use crate::lora_diff_audit::transform::check_factor_value;
 
 const SCHEMA_VERSION: u32 = 1;
 const MAX_AUDIT_ADAPTERS: usize = 4;
-const MAX_EXTRA_ADAPTERS: usize = 4;
+const MAX_EXTRA_ADAPTERS: usize = bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS;
 const MAX_ADAPTER_FILE_BYTES: u64 = 1_073_741_824;
 const MAX_JSON_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_LORA_RANK: usize = 64;
@@ -1361,117 +1361,76 @@ struct CompactedFfnSummary {
 fn summarize_compacted_ffn(path: &Path) -> Result<CompactedFfnSummary> {
     let (file_bytes, sha256, val) = read_json_file_checked(path, "--compacted-ffn")?;
 
-    let (site_count, omitted_group_count, gross, planned_factor, planned_net) =
-        if let Some(agg) = val.get("aggregate").and_then(Value::as_object) {
-            let gross = agg
-                .get("grossOmittedPackedPayloadBytes")
-                .and_then(Value::as_u64)
-                .ok_or("--compacted-ffn aggregate missing grossOmittedPackedPayloadBytes.")?;
-            let factor = agg
-                .get("newFactorPayloadBytes")
-                .and_then(Value::as_u64)
-                .ok_or("--compacted-ffn aggregate missing newFactorPayloadBytes.")?;
-            let net = agg
-                .get("netPackedMinusFactorPayloadBytes")
-                .and_then(Value::as_u64)
-                .ok_or("--compacted-ffn aggregate missing netPackedMinusFactorPayloadBytes.")?;
-            let sites = val
-                .get("sites")
-                .and_then(Value::as_array)
-                .ok_or("--compacted-ffn missing sites array.")?;
-            let mut omitted_groups = 0_usize;
-            for site in sites {
-                let groups = site
-                    .get("omittedGroups")
-                    .and_then(Value::as_array)
-                    .map_or(0, Vec::len);
-                omitted_groups = omitted_groups.saturating_add(groups);
+    // One canonical geometry implementation, including zero-recovery and mixed
+    // plans. For a planner *receipt*, do not trust the supplied accounting:
+    // reconstruct the explicit plan and compare its recomputed aggregate.
+    let evaluated = if let Some(claimed) = val.get("aggregate") {
+        let selection_receipt = val["schemaVersion"] == 2;
+        let sites = match (
+            val["schemaVersion"].as_u64(),
+            val.get("sites"),
+            val.get("selectedFfnSites"),
+        ) {
+            (Some(1), Some(sites), None) => sites,
+            (Some(2), None, Some(sites)) => sites,
+            _ => return Err("Compacted FFN receipt has an ambiguous or unsupported site inventory.".into()),
+        }
+        .as_array()
+        .ok_or("Compacted FFN receipt missing site array.")?;
+        let mut explicit_sites = Vec::new();
+        let mut seen_layers = BTreeSet::new();
+        for site in sites {
+            let layer = site["layer"].as_u64().ok_or("Missing FFN layer.")?;
+            if layer >= 64 || !seen_layers.insert(layer) {
+                return Err("Compacted FFN receipt requires distinct layers in 0..64.".into());
             }
-            (sites.len(), omitted_groups, gross, factor, net)
-        } else {
-            let sites = val
-                .get("sites")
-                .and_then(Value::as_array)
-                .ok_or("--compacted-ffn JSON must contain sites or aggregate.")?;
-            let all_zero_rank = !sites.is_empty()
-                && sites
-                    .iter()
-                    .all(|s| s.get("recoveryRank").and_then(Value::as_u64) == Some(0));
-            if all_zero_rank {
-                let rep = val
-                    .get("weightRepresentation")
-                    .and_then(Value::as_str)
-                    .ok_or("--compacted-ffn missing weightRepresentation.")?;
-                let block_bytes = match rep {
-                    "PQ2_0" | "Bonsai-2.5-PQ2_0" => 34_u64,
-                    "current-repacked-PTQ1_0" | "Bonsai-2.5-PTQ1_0" => 28_u64,
-                    other => {
-                        return Err(format!(
-                            "Unsupported weightRepresentation '{other}' in --compacted-ffn."
-                        ));
-                    }
-                };
-                let mut seen_layers = BTreeSet::new();
-                let mut omitted_groups = 0_usize;
-                for site in sites {
-                    let layer = site
-                        .get("layer")
-                        .and_then(Value::as_u64)
-                        .ok_or("--compacted-ffn site missing layer.")?;
-                    if layer >= 64 || !seen_layers.insert(layer) {
-                        return Err("--compacted-ffn sites require unique layers in 0..64.".into());
-                    }
-                    let groups = site
-                        .get("omittedGroups")
-                        .and_then(Value::as_array)
-                        .ok_or("--compacted-ffn site missing omittedGroups.")?;
-                    if !(1..=16).contains(&groups.len()) {
-                        return Err("--compacted-ffn omittedGroups count must be in 1..=16.".into());
-                    }
-                    omitted_groups = omitted_groups.saturating_add(groups.len());
-                }
-                let omitted_macs = 3_u64
-                    .checked_mul(5_120)
-                    .and_then(|v| v.checked_mul(1_024))
-                    .and_then(|v| v.checked_mul(u64::try_from(omitted_groups).ok()?))
-                    .ok_or("Compacted FFN geometry overflow.")?;
-                let gross = (omitted_macs / 128)
-                    .checked_mul(block_bytes)
-                    .ok_or("Compacted FFN byte count overflow.")?;
-                (sites.len(), omitted_groups, gross, 0_u64, gross)
-            } else {
-                let evaluated = crate::ffn_plan::run(val)?;
-                let agg = evaluated
-                    .get("aggregate")
-                    .and_then(Value::as_object)
-                    .ok_or("ffn-plan did not emit aggregate accounting.")?;
-                let gross = agg
-                    .get("grossOmittedPackedPayloadBytes")
-                    .and_then(Value::as_u64)
-                    .ok_or("Missing grossOmittedPackedPayloadBytes.")?;
-                let factor = agg
-                    .get("newFactorPayloadBytes")
-                    .and_then(Value::as_u64)
-                    .ok_or("Missing newFactorPayloadBytes.")?;
-                let net = agg
-                    .get("netPackedMinusFactorPayloadBytes")
-                    .and_then(Value::as_u64)
-                    .ok_or("Missing netPackedMinusFactorPayloadBytes.")?;
-                let sites = evaluated
-                    .get("sites")
-                    .and_then(Value::as_array)
-                    .ok_or("Missing sites array.")?;
-                let mut omitted_groups = 0_usize;
-                for site in sites {
-                    let groups = site
-                        .get("omittedGroups")
-                        .and_then(Value::as_array)
-                        .map_or(0, Vec::len);
-                    omitted_groups = omitted_groups.saturating_add(groups);
-                }
-                (sites.len(), omitted_groups, gross, factor, net)
+            let groups = site["omittedGroups"]
+                .as_array()
+                .ok_or("Missing FFN omittedGroups array.")?;
+            let rank = site["recoveryRank"].as_u64().ok_or("Missing FFN recoveryRank.")?;
+            if selection_receipt && groups.is_empty() && rank == 0 {
+                continue;
             }
-        };
+            explicit_sites.push(json!({
+                "layer": layer,
+                "omittedGroups": groups,
+                "recoveryRank": rank,
+            }));
+        }
+        let evaluated = crate::ffn_plan::run(json!({
+            "schemaVersion": 1,
+            "weightRepresentation": val["weightRepresentation"],
+            "sites": explicit_sites,
+        }))?;
+        if &evaluated["aggregate"] != claimed {
+            return Err("Compacted FFN receipt accounting differs from canonical geometry.".into());
+        }
+        evaluated
+    } else {
+        if val["schemaVersion"] != 1 {
+            return Err("Compacted FFN planning requires an explicit schema-1 plan or an evaluated planner receipt.".into());
+        }
+        crate::ffn_plan::run(val)?
+    };
+    let agg = &evaluated["aggregate"];
+    let gross = agg["grossOmittedPackedPayloadBytes"]
+        .as_u64()
+        .ok_or("Missing grossOmittedPackedPayloadBytes.")?;
+    let planned_factor = agg["newFactorPayloadBytes"]
+        .as_u64()
+        .ok_or("Missing newFactorPayloadBytes.")?;
+    let planned_net = agg["netPackedMinusFactorPayloadBytes"]
+        .as_u64()
+        .ok_or("Missing netPackedMinusFactorPayloadBytes.")?;
+    let sites = evaluated["sites"].as_array().ok_or("Missing sites array.")?;
+    let site_count = sites.len();
+    let mut omitted_group_count = 0_usize;
+    for site in sites {
+        omitted_group_count += site["omittedGroups"]
+            .as_array()
+            .ok_or("Missing omittedGroups array.")?
+            .len();
+    }
 
     Ok(CompactedFfnSummary {
         file_bytes,
@@ -2209,6 +2168,66 @@ mod tests {
         assert!(flags.iter().any(|f| f == "--compacted-ffn-plan"));
         assert!(flags.iter().any(|f| f == "--ffn-compensation"));
         assert!(flags.iter().any(|f| f == "--residual-direction"));
+        Ok(())
+    }
+
+    #[test]
+    fn compacted_plan_recomputes_zero_rank_mixed_and_receipt_geometry() -> Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-Stack-Compaction")?;
+        let path = scratch.join("compacted.json");
+        let write = |value: &Value| -> Result<()> {
+            let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+            fs::write(&path, bytes).map_err(|error| error.to_string())
+        };
+        let mixed = json!({
+            "schemaVersion": 1,
+            "weightRepresentation": "PQ2_0",
+            "sites": [
+                {"layer": 0, "omittedGroups": [0], "recoveryRank": 0},
+                {"layer": 1, "omittedGroups": [1, 2], "recoveryRank": 4}
+            ]
+        });
+        write(&mixed)?;
+        let expected = summarize_compacted_ffn(&path)?;
+        assert_eq!(expected.site_count, 2);
+        assert_eq!(expected.omitted_group_count, 3);
+        assert_eq!(expected.planned_recovery_factor_bytes, 4 * 2 * 5_120 * 4);
+        assert_eq!(expected.gross_omitted_packed_payload_bytes, 12_533_760);
+
+        let mut invalid = mixed.clone();
+        invalid["sites"][0]["omittedGroups"] = json!([17]);
+        write(&invalid)?;
+        assert!(summarize_compacted_ffn(&path).is_err());
+        invalid["sites"][0]["omittedGroups"] = json!([1, 1]);
+        write(&invalid)?;
+        assert!(summarize_compacted_ffn(&path).is_err());
+
+        let receipt = crate::ffn_plan::run(mixed)?;
+        write(&receipt)?;
+        let recomputed = summarize_compacted_ffn(&path)?;
+        assert_eq!(
+            recomputed.planned_net_savings_bytes,
+            expected.planned_net_savings_bytes
+        );
+        let mut forged = receipt.clone();
+        forged["aggregate"]["grossOmittedPackedPayloadBytes"] = json!(u64::MAX);
+        write(&forged)?;
+        assert!(summarize_compacted_ffn(&path).is_err());
+
+        let mut selected = receipt["sites"].as_array().ok_or("Missing sites")?.clone();
+        selected.push(json!({"layer": 2, "omittedGroups": [], "recoveryRank": 0}));
+        let mut selection_receipt = json!({
+            "schemaVersion": 2,
+            "weightRepresentation": "PQ2_0",
+            "selectedFfnSites": selected,
+            "aggregate": receipt["aggregate"],
+        });
+        write(&selection_receipt)?;
+        let recomputed = summarize_compacted_ffn(&path)?;
+        assert_eq!(recomputed.site_count, expected.site_count);
+        selection_receipt["selectedFfnSites"][2]["layer"] = json!(1);
+        write(&selection_receipt)?;
+        assert!(summarize_compacted_ffn(&path).is_err());
         Ok(())
     }
 }

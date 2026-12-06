@@ -302,6 +302,24 @@ Recheck support, finite values and the objective after exporting F32 weights.
 FFN probe captures identify their scalar/unfused basis and cannot qualify native
 NEON execution. SSM refitting also requires the existing P1/native writer mapping.
 
+To admit original `refit-a-ffn` rows into `refit-a`, set
+`refitAConfig.expectedInputSha256` to the independently selected parent digest.
+For each site, supply `rowsPath` and
+`captureReceipt: { "receiptPath": "...", "expectedSha256": "..." }` using the
+original probe JSON receipt and its independently retained SHA-256.
+`Invoke-AdapterSweep.ps1 -Mode RefitA` accepts the corresponding
+`-RefitCaptureReceiptPath` and `-RefitCaptureReceiptSha256` arguments. The native
+consumer checks exact receipt bytes, row bytes and count, the FFN-down site,
+parent digest and target count, scalar execution profile and adapter scale
+bits. The path-free candidate receipt records each admitted binding and
+`fitInputSha256`, also embedded in the exported GGUF metadata. Sample/group
+ownership must be consistent across all edited sites, with fit and development
+groups disjoint. Direct A refitting preserves the parent's factor dtype, B,
+alpha and untouched sites. Plain inline rows or an unpinned rows file are
+research inputs only. The current producer receipt does not independently
+authenticate the model, executable, source revision, prompt groups or graph;
+retain their original source-bound intake separately for qualification.
+
 The evaluator reuses native process supervision and owns typed admission,
 derivation/source validation, original aggregate deadlines, comparison eligibility
 and scoring in Rust. Plan fixed arm order or counterbalancing and cache handling

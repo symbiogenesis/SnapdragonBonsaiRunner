@@ -2347,6 +2347,56 @@ fn captured_sensitivity_selects_a_smaller_measured_rank_when_parent_fits() -> cr
 }
 
 #[test]
+fn pinned_sensitivity_capture_rejects_mutation_and_ambiguous_measurements() -> crate::Result<()> {
+    let scratch = ScratchDir::new("Bonsai-SensitivityCapturePin")?;
+    let capture_path = scratch.join("capture.json");
+    let parent = "ab".repeat(32);
+    let prompt = "cd".repeat(32);
+    let capture = json!({
+        "expectedInputSha256": parent,
+        "diagnosticPromptSha256s": [prompt],
+        "siteSensitivities": [
+            {"target": "blk.63.ffn_down.weight", "reasoningKlGap": 0.02}
+        ]
+    });
+    let bytes = serde_json::to_vec(&capture).map_err(|error| error.to_string())?;
+    std::fs::write(&capture_path, &bytes).map_err(|error| error.to_string())?;
+    let config = json!({
+        "expectedInputSha256": parent,
+        "preserveUnmeasured": true,
+        "requireSmaller": true,
+        "sensitivityCapturePin": {
+            "path": capture_path,
+            "expectedSha256": crate::identity::sha256(&bytes),
+        }
+    });
+    let resolve = |value: Value| -> crate::Result<()> {
+        let mut parsed: super::reallocate::ReallocateRanksConfig =
+            serde_json::from_value(value).map_err(|error| error.to_string())?;
+        parsed.consume_capture()?;
+        super::reallocate::validate_reallocate_config(&parsed)
+    };
+    resolve(config.clone())?;
+    let mut ambiguous = config.clone();
+    ambiguous["sensitivityCapture"] = capture;
+    assert!(resolve(ambiguous).is_err());
+    let mut wrong_parent = config.clone();
+    wrong_parent["expectedInputSha256"] = json!("ef".repeat(32));
+    assert!(resolve(wrong_parent).is_err());
+    let mut wrong_prompt = config.clone();
+    wrong_prompt["diagnosticPromptSha256s"] = json!(["ef".repeat(32)]);
+    assert!(resolve(wrong_prompt).is_err());
+    let mut duplicate = config.clone();
+    duplicate["diagnosticPromptSha256s"] = json!([prompt, prompt]);
+    assert!(resolve(duplicate).is_err());
+    let mut mutated = bytes;
+    mutated.push(b' ');
+    std::fs::write(&capture_path, mutated).map_err(|error| error.to_string())?;
+    assert!(resolve(config).is_err());
+    Ok(())
+}
+
+#[test]
 fn reallocate_ranks_equal_byte_kl_fisher_knapsack_and_split_disjointness() -> crate::Result<()> {
     let scratch = ScratchDir::new("reallocate-ranks")?;
     let src = scratch.join("src-r32.gguf");
