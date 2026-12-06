@@ -186,7 +186,8 @@ fn prepare<'a>(request: &'a Request, clock: &'a Clock) -> Result<Prepared<'a>> {
             Ok(())
         }
     };
-    let (plan, assessment) = listening::admit_plan(&request.plan.read(128 * 1024)?)?;
+    let plan_bytes = request.plan.read(128 * 1024)?;
+    let (plan, assessment) = listening::admit_plan(&plan_bytes)?;
     let workload = assessment
         .workload
         .as_ref()
@@ -204,6 +205,13 @@ fn prepare<'a>(request: &'a Request, clock: &'a Clock) -> Result<Prepared<'a>> {
     }
     crate::startup_cache::assert_arm64(&request.executable)?;
     let mut guards = vec![
+        VerifiedFile::verify_with(
+            &request.plan.path,
+            u64::try_from(plan_bytes.len()).map_err(|error| error.to_string())?,
+            &request.plan.sha256,
+            checkpoint,
+        )
+        .map_err(|error| error.to_string())?,
         VerifiedFile::verify_with(
             &request.executable,
             request.executable_bytes,
