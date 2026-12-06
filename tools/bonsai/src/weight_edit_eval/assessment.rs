@@ -42,6 +42,19 @@ struct Task {
 }
 
 impl Assessment {
+    pub(super) fn source_rubric(&self) -> Result<&str> {
+        self.rubric_sha256
+            .as_deref()
+            .ok_or_else(|| "Source replay requires the frozen W1 rubric digest.".into())
+    }
+
+    pub(super) fn source_policy(&self, task: &str) -> Result<&str> {
+        self.tasks
+            .get(task)
+            .and_then(|task| task.objective_policy_sha256.as_deref())
+            .ok_or_else(|| "Source replay requires a frozen objective policy per task.".into())
+    }
+
     pub(super) fn validate(&self, plan: &PlanRequest, family: ComparisonFamily) -> Result<()> {
         if family != ComparisonFamily::W2WeightEdit
             || plan.ordering_mode != OrderingMode::Counterbalanced

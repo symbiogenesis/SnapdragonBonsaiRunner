@@ -180,6 +180,31 @@ identity, not the truth or independence of the measurements or reviewers.
 Earlier assessment-plan receipts must be regenerated using the new ordered
 split identity before evaluation; they do not qualify new candidates.
 
+For W1 independent source replay, also supply `sourceReplay: {path, sha256}`
+in the native `score` request, alongside `expectedObservationsSha256`. The
+independently retained manifest (schema 1) has these fields:
+
+  - `planSha256`: the original frozen W1 plan digest.
+  - `rubric`: a file pin `{path, sha256}` to the exact frozen rubric bytes,
+    matching `w1Assessment.rubricSha256`.
+  - `policies`: a map keyed by the frozen held-out task digests. Each value
+    pins the original schema-1 objective-policy JSON object. Replay checks both
+    its raw file digest and the canonical digest recorded in the task.
+  - `captures`: a map keyed by the exact distinct arm capture digests. Each
+    value is `{answer, reviews}`, where `answer` pins the exact UTF-8 complete
+    answer bytes (no added newline or BOM), and `reviews` is an ordered pair
+    of pins to the original typed dimension-review JSON objects.
+
+All paths are expanded, ordinary absolute file paths. The source consumer
+rejects missing, surplus, duplicate or altered sources, replays every ordered
+objective check against the retained answers and verifies exact typed review
+records against the score. It reads files incrementally under a 512 MiB
+aggregate byte bound. The path-free receipt reports only replay counts, the
+manifest pin and byte accounting. Retain the original sources and their
+independent pins rather than copying answers or policies into the score.
+Legacy score-only receipts remain diagnostic; even successful source replay
+does not verify reviewer/producer authenticity or establish promotion.
+
 When assembling a score from imported arm and pair files, pass the original
 `before` and `after` power record with `-AggregatePowerPath`, and use
 `-InfrastructureValid` for the infrastructure verdict. Missing capture-time

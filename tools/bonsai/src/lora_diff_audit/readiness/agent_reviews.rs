@@ -178,8 +178,7 @@ fn read_pinned<T: serde::de::DeserializeOwned>(
         "DR-G2 agent review input exceeds its byte limit.",
     )?;
     verify_dr_g2_digest(label, &crate::identity::sha256(&bytes), pin)?;
-    serde_json::from_slice(crate::bounded_input::strip_utf8_bom(&bytes))
-        .map_err(|error| crate::cli::bounded_json_error(&error))
+    super::strict_dr_g2_json(&bytes)
 }
 
 impl AgentReviewEvidence {

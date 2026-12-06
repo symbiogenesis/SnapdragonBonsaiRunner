@@ -20,6 +20,7 @@ mod assessment;
 mod logit_replay;
 mod objective_replay;
 mod review;
+mod source_replay;
 mod w8;
 
 const SCHEMA_VERSION: u32 = 1;
@@ -399,6 +400,9 @@ struct ScoreRequest {
     /// Optional independently retained digest of the exact admitted observations.
     #[serde(default)]
     expected_observations_sha256: Option<String>,
+    /// Independently pinned manifest of the exact W1 policy, answer and review source files.
+    #[serde(default)]
+    source_replay: Option<source_replay::FilePin>,
     #[serde(default)]
     frozen_plan: Option<Box<PlanRequest>>,
     #[serde(default)]
@@ -1779,6 +1783,7 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
 
     check_eligibility(&request, family, &arm_map, &mut eligibility_reasons);
     let coverage = assessment::check_score(&request, family, &mut eligibility_reasons)?;
+    let source_replay = source_replay::verify(&request, family)?;
     let eligible = eligibility_reasons.is_empty();
 
     let quality = evaluate_quality(&request, QualityComparison::EndToEnd)?;
@@ -1940,6 +1945,7 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
         "planSha256": request.plan_sha256,
         "observationsSha256": observations_sha256,
         "observationsPinMatched": request.expected_observations_sha256.is_some(),
+        "sourceReplay": source_replay,
         "promotionQualified": false,
         "reviewAuthenticityVerified": false,
         "eligible": eligible,
@@ -3590,6 +3596,7 @@ fn run_execute_with_runner(
         schema_version: SCHEMA_VERSION,
         plan_sha256: Some(validated.plan_sha256.clone()),
         expected_observations_sha256: None,
+        source_replay: None,
         frozen_plan: None,
         comparison_family: Some(validated.family),
         infrastructure_valid: Some(true),
@@ -4167,6 +4174,124 @@ mod tests {
             .ok_or("Expected heldout")?
             .swap(0, 1);
         assert!(run(reordered_plan).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn score_replays_exact_w1_sources_and_rejects_mutated_answer_or_review() -> Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("w1-source-replay")?;
+        let write_pin = |bytes: &[u8]| {
+            let sha = crate::identity::sha256(bytes);
+            let path = scratch.join(&sha);
+            if !path.exists() {
+                crate::bounded_input::write_new_synced(&path, bytes)?;
+            }
+            Ok::<_, String>(json!({"path": path, "sha256": sha}))
+        };
+        let write_json_pin = |value: &Value| {
+            write_pin(&crate::bounded_input::pretty_json_bytes(value)?)
+        };
+        let seed = json!({"operation":"score","schemaVersion":1,
+            "aggregatePower":{"before":ac_snap("connected"),"after":ac_snap("connected")},
+            "arms":base_arms("connected"),
+            "pairs":[pair("p1","AB","facts","g1",1000.0,800.0,1000,800,4,4)]});
+        let mut complete = with_frozen_w1_assessment(seed)?;
+        let rubric = write_pin(b"Independent W1 fixture rubric")?;
+        let answer = write_pin(b"Fixture answer")?;
+        complete["frozenPlan"]["w1Assessment"]["rubricSha256"] = rubric["sha256"].clone();
+        let mut policies = serde_json::Map::new();
+        let mut captures = serde_json::Map::new();
+        let tasks = complete["frozenPlan"]["splits"]["heldout"]
+            .as_array()
+            .ok_or("Missing heldout tasks.")?
+            .clone();
+        for task in tasks {
+            let id = task.as_str().ok_or("Missing task digest.")?;
+            let policy = json!({"schemaVersion":1,"taskSha256":id,"checks":[
+                {"id":"fixture","mandatory":true,"condition":{"kind":"contains","text":"Fixture answer"}}
+            ]});
+            let digest = run(json!({"operation":"objective-policy","policy":policy}))?["policySha256"]
+                .as_str()
+                .ok_or("Missing policy digest.")?
+                .to_owned();
+            policies.insert(id.to_owned(), write_json_pin(&policy)?);
+            complete["frozenPlan"]["w1Assessment"]["tasks"][id]["objectivePolicySha256"] =
+                json!(digest);
+            let objective = run(json!({
+                "operation":"objective-replay","policy":policy,"expectedPolicySha256":digest,
+                "answer":"Fixture answer","expectedAnswerSha256":answer["sha256"]
+            }))?["objectiveEvidence"].clone();
+            let rows = complete["pairs"].as_array_mut().ok_or("Missing pairs.")?;
+            for row in rows.iter_mut().filter(|row| row["taskSha256"] == task) {
+                let mut review = row["baselineReviewEvidence"].clone();
+                review["objectiveEvidence"] = objective.clone();
+                let reviewers = review["dimensionReviews"].as_array_mut().ok_or("Missing reviewers.")?;
+                for (index, reviewer) in reviewers.iter_mut().enumerate() {
+                    reviewer["answerSha256"] = answer["sha256"].clone();
+                    reviewer["rubricSha256"] = rubric["sha256"].clone();
+                    reviewer["decisionSha256"] = json!(crate::identity::sha256(
+                        format!("{id}-reviewer-{index}").as_bytes()
+                    ));
+                }
+                let review_pins = [
+                    write_json_pin(&review["dimensionReviews"][0])?,
+                    write_json_pin(&review["dimensionReviews"][1])?,
+                ];
+                let mut add = |capture: &Value| -> Result<()> {
+                    captures.insert(
+                        capture.as_str().ok_or("Missing capture digest.")?.to_owned(),
+                        json!({"answer": answer, "reviews": review_pins}),
+                    );
+                    Ok(())
+                };
+                add(&row["baselineCaptureSha256"])?;
+                add(&row["candidateCaptureSha256"])?;
+                add(&row["middleControl"]["captureSha256"])?;
+                row["baselineAnswerSha256"] = answer["sha256"].clone();
+                row["candidateAnswerSha256"] = answer["sha256"].clone();
+                row["middleControl"]["answerSha256"] = answer["sha256"].clone();
+                row["baselineReviewEvidence"] = review.clone();
+                row["candidateReviewEvidence"] = review.clone();
+                row["middleControl"]["reviewEvidence"] = review;
+            }
+        }
+        complete["planSha256"] = run(complete["frozenPlan"].clone())?["planSha256"].clone();
+        complete["expectedObservationsSha256"] = run(complete.clone())?["observationsSha256"].clone();
+        let mut manifest = json!({
+            "schemaVersion":1, "planSha256":complete["planSha256"],
+            "rubric":rubric, "policies":policies, "captures":captures,
+        });
+        complete["sourceReplay"] = write_json_pin(&manifest)?;
+        let result = run(complete.clone())?;
+        assert_eq!(result["decision"], "advance-latency");
+        assert_eq!(result["sourceReplay"]["verifiedAnswers"], 120);
+        assert_eq!(result["sourceReplay"]["verifiedDimensionReviewRecords"], 240);
+        assert_eq!(result["sourceReplay"]["verifiedTaskPolicies"], 20);
+        assert_eq!(result["sourceReplay"]["sourceBindingsVerified"], true);
+        assert_eq!(result["promotionQualified"], false);
+
+        let mut missing = complete.clone();
+        missing["expectedObservationsSha256"] = Value::Null;
+        assert!(run(missing).is_err());
+        let answer_path = answer["path"].as_str().ok_or("Missing answer path.")?;
+        fs::write(answer_path, b"Mutated answer").map_err(|error| error.to_string())?;
+        assert!(run(complete.clone()).is_err());
+        fs::write(answer_path, b"Fixture answer").map_err(|error| error.to_string())?;
+
+        // Even a freshly pinned manifest cannot substitute one reviewer
+        // decision for the other or drop an expected arm source.
+        let capture = complete["pairs"][0]["baselineCaptureSha256"]
+            .as_str()
+            .ok_or("Missing capture.")?;
+        let mut substituted = complete["pairs"][0]["baselineReviewEvidence"]["dimensionReviews"][0].clone();
+        substituted["ratings"]["adherence"]["reason"] = json!("Different decision");
+        manifest["captures"][capture]["reviews"][0] = write_json_pin(&substituted)?;
+        let mut changed = complete.clone();
+        changed["sourceReplay"] = write_json_pin(&manifest)?;
+        assert!(run(changed).is_err());
+        manifest["captures"].as_object_mut().ok_or("Missing captures.")?.remove(capture);
+        complete["sourceReplay"] = write_json_pin(&manifest)?;
+        assert!(run(complete).is_err());
         Ok(())
     }
 

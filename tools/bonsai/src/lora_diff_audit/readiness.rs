@@ -1368,9 +1368,14 @@ pub(super) fn read_dr_g2_evidence_with_sha256(
         "DR-G2 evidence exceeds 16 MiB.",
     )?;
     let sha256 = crate::identity::sha256(&raw_bytes);
-    let evidence = serde_json::from_slice(crate::bounded_input::strip_utf8_bom(&raw_bytes))
-        .map_err(|error| crate::cli::bounded_json_error(&error))?;
+    let evidence = strict_dr_g2_json(&raw_bytes)?;
     Ok((evidence, sha256))
+}
+
+fn strict_dr_g2_json<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> crate::Result<T> {
+    let value = crate::strict_json::decode(crate::bounded_input::strip_utf8_bom(bytes))
+        .map_err(|error| crate::cli::bounded_json_error(&error))?;
+    serde_json::from_value(value).map_err(|error| crate::cli::bounded_json_error(&error))
 }
 
 #[cfg(test)]
@@ -2191,9 +2196,7 @@ impl DrG2SealedCapture {
             &crate::identity::sha256(&key_bytes),
             &self.original_blind_key_sha256,
         )?;
-        let original: BlindKeyFile =
-            serde_json::from_slice(crate::bounded_input::strip_utf8_bom(&key_bytes))
-                .map_err(|error| crate::cli::bounded_json_error(&error))?;
+        let original: BlindKeyFile = strict_dr_g2_json(&key_bytes)?;
         if original.blind_salt.as_deref() == Some(blind_salt) {
             return Err("DR-G2 sealed capture requires a different private blindSalt.".into());
         }
@@ -2244,8 +2247,7 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
         )?;
     }
     let mut responses: BTreeMap<String, BlindResponseEntry> =
-        serde_json::from_slice(crate::bounded_input::strip_utf8_bom(&responses_bytes))
-            .map_err(|error| crate::cli::bounded_json_error(&error))?;
+        strict_dr_g2_json(&responses_bytes)?;
 
     let mut seen_ids = BTreeSet::new();
     let total_prompts = evidence
@@ -2505,9 +2507,7 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
             &pins.blind_key_sha256,
         )?;
     }
-    let key_file: BlindKeyFile =
-        serde_json::from_slice(crate::bounded_input::strip_utf8_bom(&key_bytes))
-            .map_err(|error| crate::cli::bounded_json_error(&error))?;
+    let key_file: BlindKeyFile = strict_dr_g2_json(&key_bytes)?;
     if key_file.schema_version != 1 {
         return Err("DR-G2 blind key requires schemaVersion 1.".into());
     }
@@ -2548,9 +2548,7 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
             "DR-G2 legacy review application requires schemaVersion 1 capture evidence.".into(),
         );
     }
-    let packet: BlindReviewPacket =
-        serde_json::from_slice(crate::bounded_input::strip_utf8_bom(&review_bytes))
-            .map_err(|error| crate::cli::bounded_json_error(&error))?;
+    let packet: BlindReviewPacket = strict_dr_g2_json(&review_bytes)?;
     if packet.schema_version != 1 || packet.operation != "dr-g2-blind-packet" {
         return Err(
             "DR-G2 review packet requires schemaVersion 1 and operation dr-g2-blind-packet.".into(),
@@ -2846,6 +2844,18 @@ mod tests {
         validate_evidence_header,
     };
     use crate::bounded_input::ScratchDir;
+
+    #[test]
+    fn dr_g2_replay_rejects_ambiguous_response_inventory() -> crate::Result<()> {
+        let input = br#"{"prompt":{"baseline":"first"},"prom\u0070t":{"baseline":"other"}}"#;
+        assert!(super::strict_dr_g2_json::<Value>(input).is_err());
+        let valid = br#"{"prompt":{"baseline":"first"}}"#;
+        assert_eq!(
+            super::strict_dr_g2_json::<Value>(valid)?["prompt"]["baseline"],
+            "first"
+        );
+        Ok(())
+    }
 
     pub(super) fn verify_reviewed_lock_generation(
         scratch: &ScratchDir,

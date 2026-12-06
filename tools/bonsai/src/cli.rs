@@ -113,6 +113,7 @@ pub fn request(command: &str, arguments: &[OsString]) -> crate::Result<Value> {
         "cpu-evaluation"
             | "creative-review"
             | "evidence-archive"
+            | "lora-diff-audit"
             | "native-reference"
             | "runtime-promotion"
             | "speech-lora"
@@ -718,6 +719,19 @@ mod tests {
         );
         let duplicate = r#"{"operation":"evaluate-source-comparison","ownerSha256":"pin","owner\u0053ha256":"other"}"#;
         assert!(request("cpu-evaluation", &["--json".into(), duplicate.into()]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn lora_diff_audit_cli_rejects_ambiguous_weight_edit_evidence() -> crate::Result<()> {
+        let valid = r#"{"operation":"dr-g2-apply-reviews","drG2ApplyConfig":{"inputPins":{"evidenceSha256":"pin"}}}"#;
+        assert_eq!(
+            request("lora-diff-audit", &["--json".into(), valid.into()])?
+                ["drG2ApplyConfig"]["inputPins"]["evidenceSha256"],
+            "pin"
+        );
+        let duplicate = r#"{"operation":"dr-g2-apply-reviews","drG2ApplyConfig":{"inputPins":{"evidenceSha256":"pin","evidence\u0053ha256":"other"}}}"#;
+        assert!(request("lora-diff-audit", &["--json".into(), duplicate.into()]).is_err());
         Ok(())
     }
 

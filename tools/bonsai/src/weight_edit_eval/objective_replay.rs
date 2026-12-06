@@ -15,7 +15,7 @@ const MAX_CHECK_TEXT_BYTES: usize = 64 * 1024;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Policy {
+pub(super) struct Policy {
     schema_version: u32,
     task_sha256: String,
     checks: Vec<Check>,
@@ -54,7 +54,7 @@ pub(super) struct ReplayRequest {
     expected_answer_sha256: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct CheckResult {
     id: String,
@@ -112,6 +112,27 @@ impl Policy {
             }
         }
         hash_domain_bytes(b"bonsai-weight-edit-objective-policy-v1\0", &encode(self)?)
+    }
+
+    pub(super) fn verify_task(&self, task: &str) -> Result<()> {
+        if self.task_sha256 != task {
+            return Err("Objective policy differs from its frozen task identity.".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify_source(
+        &self,
+        expected_policy: &str,
+        answer: &str,
+        expected_answer: &str,
+        checks: &[CheckResult],
+    ) -> Result<()> {
+        let (_, _, replayed) = replay_checks(self, expected_policy, answer, expected_answer)?;
+        if replayed.as_slice() != checks {
+            return Err("Objective check results differ from independent source replay.".into());
+        }
+        Ok(())
     }
 }
 
@@ -181,44 +202,59 @@ pub(super) fn plan(request: PolicyRequest) -> Result<Value> {
     }))
 }
 
-pub(super) fn replay(request: ReplayRequest) -> Result<Value> {
-    let policy_sha256 = request.policy.digest()?;
-    require_sha256(&request.expected_policy_sha256, "expectedPolicySha256")?;
-    require_sha256(&request.expected_answer_sha256, "expectedAnswerSha256")?;
-    if policy_sha256 != request.expected_policy_sha256 {
+fn replay_checks(
+    policy: &Policy,
+    expected_policy: &str,
+    answer: &str,
+    expected_answer: &str,
+) -> Result<(String, String, Vec<CheckResult>)> {
+    let policy_sha256 = policy.digest()?;
+    require_sha256(expected_policy, "expectedPolicySha256")?;
+    require_sha256(expected_answer, "expectedAnswerSha256")?;
+    if policy_sha256 != expected_policy {
         return Err("Objective policy differs from its independent pin.".into());
     }
-    if request.answer.trim().is_empty() || request.answer.len() > MAX_ANSWER_BYTES {
+    if answer.trim().is_empty() || answer.len() > MAX_ANSWER_BYTES {
         return Err(
             "Objective replay requires a nonblank complete answer of at most 768 KiB.".into(),
         );
     }
     let mut hasher = Hasher::new()?;
-    hasher.update(request.answer.as_bytes())?;
+    hasher.update(answer.as_bytes())?;
     let answer_sha256 = hasher.finalize_hex()?;
-    if answer_sha256 != request.expected_answer_sha256 {
+    if answer_sha256 != expected_answer {
         return Err("Objective answer differs from its independent pin.".into());
     }
-    let mut results = Vec::with_capacity(request.policy.checks.len());
-    for check in request.policy.checks {
-        let passed = match check.condition {
-            Condition::ExactAnswerSha256 { sha256 } => sha256 == answer_sha256,
-            Condition::Contains { text } => request.answer.contains(&text),
-            Condition::Excludes { text } => !request.answer.contains(&text),
+    let mut results = Vec::with_capacity(policy.checks.len());
+    for check in &policy.checks {
+        let passed = match &check.condition {
+            Condition::ExactAnswerSha256 { sha256 } => sha256 == &answer_sha256,
+            Condition::Contains { text } => answer.contains(text.as_str()),
+            Condition::Excludes { text } => !answer.contains(text.as_str()),
             Condition::WordCount { min, max } => {
-                (min..=max).contains(&request.answer.split_whitespace().count())
+                (*min..=*max).contains(&answer.split_whitespace().count())
             }
             Condition::ExactJson { expected } => {
-                crate::strict_json::decode(request.answer.as_bytes())
-                    .is_ok_and(|actual| actual == expected)
+                crate::strict_json::decode(answer.as_bytes())
+                    .is_ok_and(|actual| &actual == expected)
             }
         };
         results.push(CheckResult {
-            id: check.id,
+            id: check.id.clone(),
             mandatory: check.mandatory,
             passed,
         });
     }
+    Ok((policy_sha256, answer_sha256, results))
+}
+
+pub(super) fn replay(request: ReplayRequest) -> Result<Value> {
+    let (policy_sha256, answer_sha256, results) = replay_checks(
+        &request.policy,
+        &request.expected_policy_sha256,
+        &request.answer,
+        &request.expected_answer_sha256,
+    )?;
     let (mandatory, objective) = verdicts(&results);
     let receipt = receipt_digest(&policy_sha256, &answer_sha256, &results)?;
     Ok(json!({
