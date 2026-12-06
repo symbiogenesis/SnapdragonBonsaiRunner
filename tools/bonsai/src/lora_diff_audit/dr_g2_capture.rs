@@ -2752,18 +2752,49 @@ pub(super) fn discovery_launch_settings() -> crate::Result<Value> {
 }
 
 pub(super) fn discovery_memory_admission(available_bytes: u64) -> crate::Result<Value> {
-    vision_memory_admission(
+    let memory = vision_memory_observation(
         &discovery_config(PathBuf::from("projector")),
         None,
         available_bytes,
-    )
+    )?;
+    memory.admit()?;
+    Ok(json!(memory))
 }
 
-fn vision_memory_admission(
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VisionMemoryObservation {
+    base_working_set_bytes_per_server: u64,
+    projector_reserve_bytes_per_server: u64,
+    startup_reserve_bytes_per_server: u64,
+    adapter_payload_bytes: u64,
+    server_count: u64,
+    adapter_scratch_reserve_bytes: u64,
+    host_reserve_bytes: u64,
+    required_available_physical_bytes: u64,
+    observed_available_physical_bytes: u64,
+}
+
+impl VisionMemoryObservation {
+    fn admit(&self) -> crate::Result<()> {
+        let required = self.required_available_physical_bytes;
+        let available = self.observed_available_physical_bytes;
+        if available < required {
+            return Err(format!(
+                "Vision capture requires {required} available physical bytes for {} server(s); observed {available}, short by {} bytes.",
+                self.server_count,
+                required - available
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn vision_memory_observation(
     config: &DrG2CaptureConfig,
     candidate: Option<u64>,
     available_bytes: u64,
-) -> crate::Result<Value> {
+) -> crate::Result<VisionMemoryObservation> {
     use bonsai_cpu_policy::{
         DAISYROSE_SCRATCH_HEADROOM_BYTES, MMPROJ_RESERVE_BYTES,
         context::{HOST_RESERVE_BYTES, STARTUP_RESERVE_BYTES},
@@ -2780,22 +2811,17 @@ fn vision_memory_admission(
         .and_then(|bytes| bytes.checked_add(adapter_scratch))
         .and_then(|bytes| bytes.checked_add(HOST_RESERVE_BYTES))
         .ok_or("DR-G2 vision memory admission calculation overflowed.")?;
-    if available_bytes < required_bytes {
-        return Err(format!(
-            "Vision capture requires {required_bytes} available physical bytes for {server_count} server(s); observed {available_bytes}."
-        ));
-    }
-    Ok(json!({
-        "baseWorkingSetBytesPerServer": base_bytes,
-        "projectorReserveBytesPerServer": MMPROJ_RESERVE_BYTES,
-        "startupReserveBytesPerServer": STARTUP_RESERVE_BYTES,
-        "adapterPayloadBytes": candidate_bytes,
-        "serverCount": server_count,
-        "adapterScratchReserveBytes": adapter_scratch,
-        "hostReserveBytes": HOST_RESERVE_BYTES,
-        "requiredAvailablePhysicalBytes": required_bytes,
-        "observedAvailablePhysicalBytes": available_bytes,
-    }))
+    Ok(VisionMemoryObservation {
+        base_working_set_bytes_per_server: base_bytes,
+        projector_reserve_bytes_per_server: MMPROJ_RESERVE_BYTES,
+        startup_reserve_bytes_per_server: STARTUP_RESERVE_BYTES,
+        adapter_payload_bytes: candidate_bytes,
+        server_count,
+        adapter_scratch_reserve_bytes: adapter_scratch,
+        host_reserve_bytes: HOST_RESERVE_BYTES,
+        required_available_physical_bytes: required_bytes,
+        observed_available_physical_bytes: available_bytes,
+    })
 }
 
 #[cfg(not(windows))]

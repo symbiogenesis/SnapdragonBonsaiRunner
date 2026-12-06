@@ -442,6 +442,12 @@ inference, quality and low-rank transfer remain unmeasured.
    started before invocation, supply `ownerStartedTick`, `ownerStartedUtc`,
    `ownerClockFrequency`, and any earlier `workDeadlineTick`.
 
+   The helper records available physical memory in `memoryBeforeIntake` before
+   reading the image cases, PQ2 weights or projector. Discovery stops there if
+   the fixed workload does not fit. After verifying the inputs, the helper takes
+   a fresh `memoryAdmission` snapshot immediately before server launch. Both
+   observations include the required footprint and its component reserves.
+
    The [frozen image cases](fixtures/zwz2/README.md) contain three discovery
    cases and three disjoint held-out cases. The single CPU server runs two fresh requests per discovery PNG with the
    same settings and a 128-token completion cap. Retain the returned receipt.

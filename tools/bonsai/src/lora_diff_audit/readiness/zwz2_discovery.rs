@@ -214,7 +214,13 @@ fn verify_completed_workload(receipt: &Value) -> crate::Result<()> {
             return Err("Discovery exceeded its effective owner deadline.".into());
         }
     }
-    let memory = &receipt["memoryAdmission"];
+    if let Some(preflight) = receipt.get("memoryBeforeIntake") {
+        verify_memory_admission(preflight)?;
+    }
+    verify_memory_admission(&receipt["memoryAdmission"])
+}
+
+fn verify_memory_admission(memory: &Value) -> crate::Result<()> {
     let available = memory["observedAvailablePhysicalBytes"]
         .as_u64()
         .ok_or("Missing observed available physical memory.")?;
@@ -369,6 +375,8 @@ mod tests {
         receipt["serverStopError"] = Value::Null;
         receipt["memoryAdmission"] =
             super::super::super::dr_g2_capture::discovery_memory_admission(20_000_000_000)?;
+        receipt["memoryBeforeIntake"] =
+            super::super::super::dr_g2_capture::discovery_memory_admission(21_000_000_000)?;
         let cases = crate::zwz2::cases("discovery")?;
         receipt["resolvedCases"] = json!(cases.len());
         for missed in [false, true] {
@@ -398,6 +406,7 @@ mod tests {
             ("/cases/1/promptId", receipt["cases"][0]["promptId"].clone()),
             ("/scratchRemoved", json!(false)),
             ("/ownerDeadlineExceeded", json!(true)),
+            ("/memoryBeforeIntake/observedAvailablePhysicalBytes", json!(1)),
             ("/memoryAdmission/observedAvailablePhysicalBytes", json!(1)),
             ("/memoryAdmission/requiredAvailablePhysicalBytes", json!(1)),
             ("/repeatableGap", json!(false)),
