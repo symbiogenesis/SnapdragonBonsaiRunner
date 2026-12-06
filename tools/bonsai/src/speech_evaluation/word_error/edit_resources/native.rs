@@ -1,7 +1,8 @@
 //! Three independently fresh native ASR arms under one clock and Job boundary.
 
 use super::{
-    Ac, Arm, Artifact, FilePin, Plan, Power, native_clips,
+    Ac, Arm, Artifact, FilePin, Plan, Power, native_budget_seconds, native_clips,
+    native_reference_words,
     native_proof::{
         self, Entry, MEMORY_LIMIT_BYTES, PHYSICAL_RESERVE_BYTES, Proof, REQUIRED_AVAILABLE_BYTES,
         WORK_RESERVE_SECONDS, milliseconds,
@@ -53,14 +54,11 @@ impl Clock {
     fn admit(request: &Request, plan: &Plan) -> Result<Self> {
         let (now, frequency) =
             bonsai_windows_process::monotonic_ticks().map_err(|error| error.to_string())?;
-        let budget = u64::from(plan.budget_ms) / 1000;
+        let budget = native_budget_seconds(plan, request.estimated_seconds)?;
         if frequency == 0
             || frequency != request.clock_frequency
             || request.owner_started_tick == 0
             || request.owner_started_tick > now
-            || plan.budget_ms % 1000 != 0
-            || !(60..=900).contains(&budget)
-            || !(WORK_RESERVE_SECONDS..=budget).contains(&request.estimated_seconds)
         {
             return Err("Invalid predeclared ASR aggregate clock, budget or estimate.".into());
         }
@@ -205,6 +203,7 @@ fn prepare<'a>(request: &'a Request, plan: &'a Plan, clock: &'a Clock) -> Result
     let derive = validated_derivation(plan)?;
     let references =
         super::super::read_corpus(&request.reference, super::super::Role::Reference, None)?;
+    native_reference_words(&references)?;
     let clips = native_clips(&request.workload, plan, &references)?;
     let reference: Value =
         serde_json::from_slice(asr_edit_capture::MODEL_LOCK).map_err(|error| error.to_string())?;

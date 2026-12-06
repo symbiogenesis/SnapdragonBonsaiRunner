@@ -9,7 +9,7 @@ use super::FilePin;
 use crate::{Result, bounded_input, identity};
 
 mod edit_resources;
-pub(super) use edit_resources::profile;
+pub(super) use edit_resources::{PlanRequest, plan, profile};
 #[cfg(windows)]
 pub(super) use edit_resources::{CaptureRequest, capture};
 

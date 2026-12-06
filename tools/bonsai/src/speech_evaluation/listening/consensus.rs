@@ -2,7 +2,9 @@
 //!
 //! Independent authentication and actual audio-capable review remain external.
 
-use super::{Captures, FilePin, Request, Review, concise, score_with, verify_source_bound};
+use super::{
+    Captures, FROZEN_REQUESTS, FilePin, Request, Review, concise, score_with, verify_source_bound,
+};
 use crate::{Result, identity};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,6 +26,19 @@ struct Policy {
     assessment_sha256: String,
     rubric: FilePin,
     reviewers: [Reviewer; 2],
+    first_reviewer_edited_first: Vec<bool>,
+    // The original policy admitted digest-shaped context labels. Schema 2
+    // independently replays the actual neutral contexts before scoring.
+    #[serde(default)]
+    contexts: Option<[FilePin; 2]>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::speech_evaluation) struct ContextsRequest {
+    captures: FilePin,
+    assessment: FilePin,
+    rubric: FilePin,
     first_reviewer_edited_first: Vec<bool>,
 }
 
@@ -65,6 +80,132 @@ fn reviewer_valid(reviewer: &Reviewer) -> bool {
         && identity::is_lower_hex(&reviewer.context_sha256, 64)
 }
 
+fn ordered_clips(pair: &super::Pair, edited_first: bool) -> impl Iterator<Item = &FilePin> {
+    let [first, second] = if edited_first {
+        [&pair.edited, &pair.original]
+    } else {
+        [&pair.original, &pair.edited]
+    };
+    std::iter::once(first).chain((first.sha256 != second.sha256).then_some(second))
+}
+
+/// Reconstruct exact reviewer-visible JSON and a separate operator-only copy
+/// inventory. The context contains no arm names, source paths or unblinding key.
+fn context(
+    captures: &Captures,
+    rubric_sha256: &str,
+    order: &[bool],
+    reviewer_index: usize,
+) -> Result<(String, Vec<Value>)> {
+    if captures.pairs.len() != FROZEN_REQUESTS.len()
+        || captures.pairs.len() != order.len()
+        || reviewer_index > 1
+    {
+        return Err("TTS review context requires the complete frozen pair order.".into());
+    }
+    let mut slots = Vec::new();
+    let mut copies = Vec::new();
+    for (index, (pair, edited_first)) in captures.pairs.iter().zip(order).enumerate() {
+        let (text, description) = FROZEN_REQUESTS[index];
+        if pair.text_sha256 != identity::sha256(text.as_bytes())
+            || pair.voice_description_sha256 != identity::sha256(description.as_bytes())
+        {
+            return Err("TTS review context differs from the frozen text or voice design.".into());
+        }
+        for clip in ordered_clips(pair, *edited_first ^ (reviewer_index == 1)) {
+            let position = slots.len() + 1;
+            let name = format!("clip-{position:02}.wav");
+            slots.push(json!({
+                "position": position,
+                "file": name,
+                "requestSha256": pair.request_sha256,
+                "wavSha256": clip.sha256,
+                "text": text,
+                "voiceDescription": description,
+            }));
+            copies.push(json!({"file":name,"source":clip}));
+        }
+    }
+    let context = serde_json::to_string(&json!({
+        "schemaVersion":1,
+        "kind":"bonsai-tts-blinded-listening-context",
+        "reviewerSlot":reviewer_index+1,
+        "rubricSha256":rubric_sha256,
+        "clips":slots,
+    }))
+    .map_err(|error| error.to_string())?;
+    Ok((context, copies))
+}
+
+fn checked_rubric(rubric: &FilePin) -> Result<()> {
+    let bytes = rubric.read(128 * 1024)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "TTS rubric must be UTF-8.")?;
+    if text.trim().is_empty() || text.contains('\0') {
+        return Err("TTS consensus requires a nonblank text rubric.".into());
+    }
+    Ok(())
+}
+
+pub(in crate::speech_evaluation) fn contexts(request: &ContextsRequest) -> Result<Value> {
+    let captures: Captures = decode(&request.captures, 256 * 1024)?;
+    if captures.schema_version != 2 {
+        return Err("TTS review contexts require source-bound native captures.".into());
+    }
+    checked_rubric(&request.rubric)?;
+    verify_source_bound(
+        &captures,
+        captures.producer.as_ref().ok_or("Missing TTS producer.")?,
+        &request.assessment,
+    )?;
+    let mut packets = Vec::new();
+    for index in 0..2 {
+        let (context, copies) = context(
+            &captures,
+            &request.rubric.sha256,
+            &request.first_reviewer_edited_first,
+            index,
+        )?;
+        packets.push(json!({
+            "contextJson":context,
+            "contextSha256":identity::sha256(context.as_bytes()),
+            "operatorOnlyClipCopies":copies,
+        }));
+    }
+    Ok(json!({
+        "schemaVersion":1,
+        "capturesSha256":request.captures.sha256,
+        "assessmentSha256":request.assessment.sha256,
+        "rubricSha256":request.rubric.sha256,
+        "packets":packets,
+        "sourceBoundCaptureVerified":true,
+        "independentReviewProvenanceVerified":false,
+        "productionQualified":false,
+    }))
+}
+
+fn verify_contexts(policy: &Policy, captures: &Captures) -> Result<bool> {
+    match (&policy.contexts, policy.schema_version) {
+        (None, 1) => Ok(false),
+        (Some(pins), 2) => {
+            for (index, (pin, reviewer)) in pins.iter().zip(&policy.reviewers).enumerate() {
+                let (expected, _) = context(
+                    captures,
+                    &policy.rubric.sha256,
+                    &policy.first_reviewer_edited_first,
+                    index,
+                )?;
+                if pin.sha256 != reviewer.context_sha256
+                    || pin.read(128 * 1024)? != expected.as_bytes()
+                {
+                    return Err("TTS review context differs from its canonical blinded assignment.".into());
+                }
+            }
+            Ok(true)
+        }
+        _ => Err("Missing or unexpected native TTS review contexts.".into()),
+    }
+}
+
 fn admit_review(
     review: &Review,
     reviewer: &Reviewer,
@@ -101,15 +242,8 @@ fn admit_review(
     {
         // Equal bytes cannot supply independently different ratings. Review the
         // unchanged clip once, with no possibility of a synthetic improvement.
-        let edited_first = *edited_first ^ opposite;
-        let [first, second] = if edited_first {
-            [&pair.edited, &pair.original]
-        } else {
-            [&pair.original, &pair.edited]
-        };
-        expected.push((&pair.request_sha256, &first.sha256));
-        if first.sha256 != second.sha256 {
-            expected.push((&pair.request_sha256, &second.sha256));
+        for clip in ordered_clips(pair, *edited_first ^ opposite) {
+            expected.push((&pair.request_sha256, &clip.sha256));
         }
     }
     let mut observations = review.observations.iter();
@@ -184,8 +318,28 @@ fn material_disagreement(reports: &[Value; 2]) -> bool {
                         .any(|dimension| {
                             let first = a[*arm]["ratings"][*dimension]["score"].as_u64();
                             let second = b[*arm]["ratings"][*dimension]["score"].as_u64();
-                            first.zip(second).is_none_or(|(x, y)| x.abs_diff(y) > 1)
+                            first.zip(second).is_none_or(|(x, y)| {
+                                x.abs_diff(y) > 1 || (x >= 3) != (y >= 3)
+                            })
                         })
+                })
+                || [
+                    "designAdherence",
+                    "intelligibility",
+                    "voiceConsistency",
+                    "pronunciation",
+                    "prosody",
+                    "continuity",
+                ]
+                .iter()
+                .any(|dimension| {
+                    let preserved = |pair: &Value| {
+                        pair["original"]["ratings"][*dimension]["score"]
+                            .as_u64()
+                            .zip(pair["edited"]["ratings"][*dimension]["score"].as_u64())
+                            .map(|(original, edited)| edited >= original)
+                    };
+                    preserved(a) != preserved(b)
                 })
         })
 }
@@ -194,7 +348,7 @@ pub(in crate::speech_evaluation) fn consensus(request: &ConsensusRequest) -> Res
     let captures: Captures = decode(&request.captures, 256 * 1024)?;
     let policy: Policy = decode(&request.policy, 128 * 1024)?;
     if captures.schema_version != 2
-        || policy.schema_version != 1
+        || !matches!(policy.schema_version, 1 | 2)
         || policy.captures_sha256 != request.captures.sha256
         || policy.assessment_sha256 != request.assessment.sha256
         || policy.first_reviewer_edited_first.len() != captures.pairs.len()
@@ -206,19 +360,16 @@ pub(in crate::speech_evaluation) fn consensus(request: &ConsensusRequest) -> Res
         || policy.reviewers[0].listener == policy.reviewers[1].listener
         || policy.reviewers[0].context_sha256 == policy.reviewers[1].context_sha256
         || request.reviews[0].sha256 == request.reviews[1].sha256
-        || policy
-            .rubric
-            .read(128 * 1024)?
-            .iter()
-            .all(u8::is_ascii_whitespace)
     {
         return Err("TTS consensus requires distinct frozen reviewers, rubric and exact source-bound pair inventory.".into());
     }
+    checked_rubric(&policy.rubric)?;
     verify_source_bound(
         &captures,
         captures.producer.as_ref().ok_or("Missing TTS producer.")?,
         &request.assessment,
     )?;
+    let contexts_verified = verify_contexts(&policy, &captures)?;
     let mut abstained = false;
     for (index, (pin, reviewer)) in request.reviews.iter().zip(&policy.reviewers).enumerate() {
         let review: Review = decode(pin, 1024 * 1024)?;
@@ -266,7 +417,12 @@ pub(in crate::speech_evaluation) fn consensus(request: &ConsensusRequest) -> Res
         "policySha256":request.policy.sha256,"rubricSha256":policy.rubric.sha256,
         "reviewSha256s":request.reviews.iter().map(|pin| &pin.sha256).collect::<Vec<_>>(),
         "reviewBindingsVerified":true,"sourceBoundCaptureVerified":true,
-        "verdict":verdict,"reviews":reports,"independentReviewProvenanceVerified":false,
+        "reviewContextsVerified":contexts_verified,
+        "reviewScreenVerdict":verdict,
+        "verdict":if verdict == "screen-passed" && !contexts_verified {
+            "pending-review-contexts"
+        } else { verdict },
+        "reviews":reports,"independentReviewProvenanceVerified":false,
         "productionQualified":false
     }))
 }
@@ -274,6 +430,73 @@ pub(in crate::speech_evaluation) fn consensus(request: &ConsensusRequest) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tts_contexts_bind_neutral_opposite_order_and_reject_mutated_context_bytes() -> Result<()> {
+        let dir = crate::bounded_input::ScratchDir::new("tts-review-contexts")?;
+        let digest = |c: char| c.to_string().repeat(64);
+        let pairs = FROZEN_REQUESTS
+            .iter()
+            .enumerate()
+            .map(|(index, (text, description))| {
+                let (original, edited) = if index == 0 { ('a', 'b') } else { ('c', 'c') };
+                json!({
+                    "requestSha256": if index == 0 {digest('8')} else {digest('9')},
+                    "textSha256":identity::sha256(text.as_bytes()),
+                    "voiceDescriptionSha256":identity::sha256(description.as_bytes()),
+                    "original":{"path":"original/private.wav","sha256":digest(original)},
+                    "edited":{"path":"edited/private.wav","sha256":digest(edited)}
+                })
+            })
+            .collect::<Vec<_>>();
+        let captures: Captures = serde_json::from_value(json!({
+            "schemaVersion":2,"executableSha256":digest('4'),"modelSetSha256":digest('5'),
+            "settingsSha256":digest('6'),"adapterSha256":digest('7'),"adapterScale":1.0,
+            "sampleRate":24000,"pairs":pairs
+        })).map_err(|error| error.to_string())?;
+        let order = [false, true];
+        let rubric = digest('0');
+        let (first, first_copies) = context(&captures, &rubric, &order, 0)?;
+        let (second, second_copies) = context(&captures, &rubric, &order, 1)?;
+        let read = |context: &str| crate::strict_json::decode(context.as_bytes())
+            .map_err(|error| error.to_string());
+        assert_eq!(read(&first)?["clips"][0]["wavSha256"], digest('a'));
+        assert_eq!(read(&second)?["clips"][0]["wavSha256"], digest('b'));
+        assert_eq!(read(&first)?["clips"].as_array().map(Vec::len), Some(3));
+        assert_eq!(first_copies.len(), 3);
+        assert_eq!(second_copies.len(), 3);
+        assert_eq!(first_copies[0]["source"]["path"], "original/private.wav");
+        assert_eq!(second_copies[0]["source"]["path"], "edited/private.wav");
+        assert!(!first.contains("private.wav"));
+        assert!(!second.contains("private.wav"));
+        assert_ne!(identity::sha256(first.as_bytes()), identity::sha256(second.as_bytes()));
+        assert!(context(&captures, &rubric, &[false], 0).is_err());
+        let pin = |name: &str, context: &str| -> Result<FilePin> {
+            let path = dir.join(name);
+            std::fs::write(&path, context).map_err(|error| error.to_string())?;
+            Ok(FilePin {path, sha256:identity::sha256(context.as_bytes())})
+        };
+        let first_pin = pin("one.json", &first)?;
+        let second_pin = pin("two.json", &second)?;
+        let mut policy: Policy = serde_json::from_value(json!({
+            "schemaVersion":2,"capturesSha256":digest('4'),"assessmentSha256":digest('5'),
+            "rubric":{"path":"unused","sha256":rubric},
+            "firstReviewerEditedFirst":order,
+            "reviewers":[
+                {"listener":"one","modelVersion":"audio","configurationSha256":digest('1'),"contextSha256":first_pin.sha256},
+                {"listener":"two","modelVersion":"audio","configurationSha256":digest('1'),"contextSha256":second_pin.sha256}
+            ],"contexts":[first_pin,second_pin]
+        })).map_err(|error| error.to_string())?;
+        assert!(verify_contexts(&policy, &captures)?);
+        let swapped = pin("swapped.json", &second)?;
+        policy.reviewers[0].context_sha256 = swapped.sha256.clone();
+        policy.contexts.as_mut().ok_or("Context pins")?[0] = swapped;
+        assert!(verify_contexts(&policy, &captures).is_err());
+        policy.schema_version = 1;
+        policy.contexts = None;
+        assert!(!verify_contexts(&policy, &captures)?);
+        Ok(())
+    }
 
     #[test]
     fn tts_consensus_rejects_same_order_wrong_context_and_unresolved_disagreement() -> Result<()> {
@@ -356,5 +579,31 @@ mod tests {
             json!({"sourceBoundHeldOutScreenPassed":false})
         ]));
         Ok(())
+    }
+
+    #[test]
+    fn tts_consensus_treats_dimension_threshold_disagreement_as_material() {
+        let rating = json!({"score":3});
+        let arm = json!({
+            "ratings":{"designAdherence":rating,"intelligibility":rating,"voiceConsistency":rating,
+                "pronunciation":rating,"prosody":rating,"continuity":rating},
+            "dropouts":0,"missingWords":0,"truncated":false
+        });
+        let report = json!({
+            "sourceBoundHeldOutScreenPassed":false,
+            "pairs":[{
+                "requestSha256":"one",
+                "candidatePreservesAllDimensionsAndHasNoReportedDefects":false,
+                "editedMinusOriginalDesignAdherence":0,
+                "original":arm,"edited":arm
+            }]
+        });
+        let mut second = report.clone();
+        second["pairs"][0]["edited"]["ratings"]["intelligibility"]["score"] = json!(2);
+        assert!(material_disagreement(&[report.clone(), second]));
+        let mut second = report.clone();
+        second["pairs"][0]["original"]["ratings"]["prosody"]["score"] = json!(4);
+        assert!(material_disagreement(&[report.clone(), second]));
+        assert!(!material_disagreement(&[report.clone(),report]));
     }
 }

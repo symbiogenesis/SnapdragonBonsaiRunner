@@ -313,6 +313,21 @@ little-endian bytes pinned. The resource plan freezes a permutation of
 between 60 and 900 seconds), reason, model/adapter/derivation/settings and
 workload identities, and positive latency/private-commit savings thresholds.
 
+Prepare this plan without loading a model using `asr-edit-plan`. Supply
+`reference`, `workload` and `derivation` as independently reviewed file pins,
+`executableSha256`, `workers`, `adapterScale`, `order`, `budgetMs`,
+`budgetReason`, `estimatedSeconds`, `minLatencySavingsBasisPoints` and
+`minPrivateSavingsBytes`. The tool derives the model identities from the
+compiled reference lock and pinned extraction receipt, replays the native PCM
+extent/normalization and reference identities, rejects a zero reference-word
+denominator, and emits a schema-2 `planJson` with its exact `planSha256`. Save
+the embedded bytes without reserializing and use that pin for capture. Review
+the ordered clips, sample counts and conservative estimate before starting
+the declared allowance. Schema 2 binds the estimate for capture and retained
+native-run replay; changing it requires a new reviewed plan before the trial.
+The plan does not verify actual model/executable bytes, authenticate provenance,
+or establish that the workload will fit on hardware.
+
 Use operation `asr-edit-capture` with these fields:
 
 - `plan`, `reference`, `workload`: independent absolute file paths and
@@ -400,11 +415,27 @@ original bytes and the frozen assessment, requires review schema 2 and explicit
 Historical schema-1 captures remain readable as rubric diagnostics, not
 source-bound capture evidence. For the current two-review comparison use
 `tts-edit-listening-consensus` with `captures`, `assessment`, `policy` and
-exactly two `reviews` (all absolute paths and SHA-256 pins). The independent
-schema-1 policy binds `capturesSha256`, `assessmentSha256`, a rubric file pin,
+exactly two `reviews` (all absolute paths and SHA-256 pins). Before collecting
+either review, run `tts-edit-review-contexts` with the same `captures`,
+`assessment` and `rubric` pins plus the fixed
+`firstReviewerEditedFirst` boolean array. The result contains a separate
+`contextJson` and `contextSha256` for each reviewer and an operator-only file
+copy inventory. Save the exact context JSON bytes (not a reserialization);
+present each reviewer only their own context, exact rubric and complete
+original WAVs copied under the assigned neutral filenames. Verify the
+copies against the context's WAV digests. Do not present the operator result,
+source paths, capture manifest, unblinding information or other review.
+Retain the original replay inputs and exact contexts instead of duplicating
+the WAVs in durable evidence.
+
+The independent
+schema-2 policy binds `capturesSha256`, `assessmentSha256`, a rubric file pin,
 two assigned reviewers (`listener`, `modelVersion`, `configurationSha256`,
-`contextSha256`) and one `firstReviewerEditedFirst` boolean per frozen pair
-in capture order. Keep the policy and unblinding key separate from the
+`contextSha256`), a two-element ordered `contexts` pin array and one
+`firstReviewerEditedFirst` boolean per frozen pair in capture order.
+Native consensus replays both exact neutral contexts; a schema-1
+opaque context digest can supply historical screen diagnostics but cannot
+produce a context-verified passing verdict. Keep the policy and unblinding key separate from the
 reviewers' isolated contexts; only complete exact neutral-identity clips,
 text/design context and the anchored rubric enter those contexts.
 The second reviewer receives the opposite within-pair order.
