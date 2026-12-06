@@ -80,17 +80,36 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     let manifest = fixture()?;
     let manifest_path = scratch.join("manifest.json");
     let capture_path = scratch.join("capture.json");
+    let uncompensated_path = scratch.join("uncompensated.json");
     let recovery_path = scratch.join("recovery.json");
     write(&manifest_path, &manifest)?;
     let identity = run(manifest.clone())?["manifestSha256"].clone();
+    let controls = json!({"rank":1,"ridge":0.001,"timeBudgetMilliseconds":5000});
+    let fit_plan = json!({"schemaVersion":1,"operation":"plan-fit",
+        "manifestPath":manifest_path,"manifestSha256":identity,
+        "selectedSites":[{"layer":15,"omittedGroups":[2,3],"recoveryRank":1}],
+        "planRepresentation":"PQ2_0","controls":controls});
+    let plan_receipt = run(fit_plan.clone())?;
+    assert_eq!(plan_receipt["approved"], false);
+    let fit_plan_sha = plan_receipt["fitPlanSha256"].clone();
+    let mut changed_controls = fit_plan.clone();
+    changed_controls["controls"]["ridge"] = json!(0.002);
+    assert_ne!(run(changed_controls)?["fitPlanSha256"], fit_plan_sha);
+    let mut bad_controls = fit_plan;
+    bad_controls["controls"] = json!({"rank":1,"ridge":0.001});
+    assert!(run(bad_controls).is_err());
     let check_probe = json!({"schemaVersion":1,"operation":"check-probe","manifestPath":manifest_path,
         "manifestSha256":identity,"planRepresentation":"PQ2_0","rank":1,
+        "controls":controls,"fitPlanSha256":fit_plan_sha,
         "selectedSites":[{"layer":15,"omittedGroups":[2,3],"recoveryRank":1}],
         "probe":{"schemaVersion":1,"captureKind":"ffn-group-omission","runtimeSourceCommit":"c".repeat(40),
             "weightRepresentation":"Bonsai-2.5-PQ2_0","adapterPath":null,"adapterScaleBits":"00000000",
             "layer":15,"omittedGroups":[2,3],"sequences":manifest["capture"]["sequences"]}});
     let probe = run(check_probe.clone())?;
     assert_eq!(probe["status"], "probe-plan-matched");
+    let mut changed = check_probe.clone();
+    changed["controls"]["ridge"] = json!(0.002);
+    assert!(run(changed).is_err());
     let mut malformed = check_probe.clone();
     malformed["selectedSites"]
         .as_array_mut()
@@ -112,7 +131,7 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     let capture = packet(&manifest)?;
     let mut fit = json!({"schemaVersion":1,"operation":"fit-capture","manifestPath":manifest_path,
         "manifestSha256":identity,"capturePath":capture_path,"captureFileSha256":"0".repeat(64),
-        "outputPath":recovery_path,"controls":{"rank":1,"ridge":0.001,"timeBudgetMilliseconds":5000},
+        "outputPath":recovery_path,"controls":controls,"fitPlanSha256":fit_plan_sha,
         "planRepresentation":"PQ2_0",
         "selectedSites":[{"layer":15,"omittedGroups":[2,3],"recoveryRank":1}]});
     let mut wrong = capture.clone();
@@ -131,12 +150,16 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     assert!(run(fit.clone()).is_err());
     assert!(!scratch.join("injected-destination.json").exists());
     fit["captureFileSha256"] = json!(write(&capture_path, &capture)?);
+    let uncompensated_digest = write(&uncompensated_path, &capture)?;
     let mut unpinned = fit.clone();
     unpinned["captureFileSha256"] = Value::Null;
     assert!(run(unpinned).is_err());
     let mut wrong_rank = fit.clone();
     wrong_rank["controls"]["rank"] = json!(2);
     assert!(run(wrong_rank).is_err());
+    let mut wrong_ridge = fit.clone();
+    wrong_ridge["controls"]["ridge"] = json!(0.002);
+    assert!(matches!(run(wrong_ridge), Err(e) if e.contains("pinned fit plan")));
     assert!(!recovery_path.exists());
     let fitted = run(fit)?;
     assert_eq!(fitted["published"], true);
@@ -176,11 +199,17 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     }
     let mut check = json!({"schemaVersion":1,"operation":"check-replay","manifestPath":manifest_path,
         "manifestSha256":identity,"capturePath":capture_path,"captureFileSha256":write(&capture_path,&replay)?,
+        "fitPlanSha256":fit_plan_sha,"planRepresentation":"PQ2_0",
+        "selectedSites":[{"layer":15,"omittedGroups":[2,3],"recoveryRank":1}],
+        "uncompensatedCapturePath":uncompensated_path,
+        "uncompensatedCaptureFileSha256":uncompensated_digest,
         "recoveryArtifactPath":recovery_path,"recoveryArtifactSha256":fitted["artifactSha256"]});
     let plan_path = scratch.join("compacted-plan.json");
     check["compactedPlanOutputPath"] = json!(plan_path);
     let verified = run(check.clone())?;
     assert_eq!(verified["bitwiseVerifiedCompensatedRows"], 3);
+    assert_eq!(verified["bitwiseVerifiedOriginalPrefixRows"], 3);
+    assert_eq!(verified["verifiedFitInputSha256"], fitted["fitInputSha256"]);
     assert_eq!(verified["developmentScreen"]["passed"], true);
     let budget =
         crate::adapter_stack::run(json!({"operation":"plan","dataDirectory":scratch.path(),
@@ -279,6 +308,40 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     }
     let rejected_path = scratch.join("rejected-plan.json");
     check["compactedPlanOutputPath"] = json!(rejected_path);
+    let mut missing_original = check.clone();
+    missing_original["uncompensatedCaptureFileSha256"] = Value::Null;
+    assert!(run(missing_original).is_err());
+    // Even independently pinned bytes are unacceptable if they do not
+    // reconstruct the actual input of the frozen fit.
+    let mut wrong_original = packet(&manifest)?;
+    wrong_original["rows"][2]["retainedBranch"] = json!(vector(9.0));
+    let mut wrong_derived = check.clone();
+    wrong_derived["uncompensatedCaptureFileSha256"] =
+        json!(write(&uncompensated_path, &wrong_original)?);
+    assert!(matches!(run(wrong_derived), Err(e) if e.contains("fit-input identity")));
+    write(&uncompensated_path, &packet(&manifest)?)?;
+    let mut wrong_prefix_teacher = replay.clone();
+    wrong_prefix_teacher["rows"][2]["originalPrefixTeacherTarget"] = json!(vector(12.0));
+    check["captureFileSha256"] = json!(write(&capture_path, &wrong_prefix_teacher)?);
+    assert!(matches!(run(check.clone()), Err(e) if e.contains("Original-prefix teacher differs")));
+    let mut crossed = replay.clone();
+    crossed["rows"][2]["input"] = json!(vector(1.0));
+    crossed["rows"][2]["sharedInputSha256"] = crossed["rows"][0]["sharedInputSha256"].clone();
+    crossed["rows"][2]["compensatedBranch"] = crossed["rows"][0]["compensatedBranch"].clone();
+    // The fit replay's input changes too, so only the original fit's input
+    // inventory proves this reuse crosses splits.
+    crossed["rows"][0]["input"] = json!(vector(4.0));
+    crossed["rows"][0]["sharedInputSha256"] = json!(sha256(
+        &vector(4.0)
+            .iter()
+            .flat_map(|f| f.to_le_bytes())
+            .collect::<Vec<_>>()
+    ));
+    let dot = a * 4.0;
+    crossed["rows"][0]["compensatedBranch"] = json!(vector(10.0 + dot * b));
+    check["captureFileSha256"] = json!(write(&capture_path, &crossed)?);
+    assert!(matches!(run(check.clone()), Err(e) if e.contains("crosses fit/development")));
+    assert!(!rejected_path.exists());
     let mut bad_teacher = replay.clone();
     bad_teacher["rows"][2]["teacherTarget"] = json!([1.0]);
     check["captureFileSha256"] = json!(write(&capture_path, &bad_teacher)?);

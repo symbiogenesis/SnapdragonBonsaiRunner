@@ -3,11 +3,14 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Hasher, Plan, Request};
 use crate::identity::{is_lower_hex, sha256};
+
+#[cfg(windows)]
+mod supervise;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -25,10 +28,13 @@ struct Handoff {
     manifest_sha256: String,
     capture_path: PathBuf,
     capture_file_sha256: Option<String>,
+    uncompensated_capture_path: Option<PathBuf>,
+    uncompensated_capture_file_sha256: Option<String>,
     recovery_artifact_sha256: Option<String>,
     recovery_artifact_path: Option<PathBuf>,
     compacted_plan_output_path: Option<PathBuf>,
     controls: Option<Value>,
+    fit_plan_sha256: String,
     selected_sites: Option<Vec<Value>>,
     plan_representation: Option<String>,
     output_path: Option<PathBuf>,
@@ -68,22 +74,104 @@ struct ProbeCheck {
     selected_sites: Vec<Value>,
     rank: u64,
     plan_representation: String,
+    controls: Value,
+    fit_plan_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FitPlan {
+    schema_version: u32,
+    operation: String,
+    manifest_path: PathBuf,
+    manifest_sha256: String,
+    selected_sites: Vec<Value>,
+    plan_representation: String,
+    controls: Value,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FitControls {
+    rank: u64,
+    ridge: f64,
+    time_budget_milliseconds: u64,
+}
+
+fn fit_plan_identity(
+    manifest: &Plan,
+    manifest_sha256: &str,
+    selected_sites: &[Value],
+    plan_representation: &str,
+    controls: &Value,
+) -> crate::Result<(String, String)> {
+    if !controls.is_object() {
+        return Err("W8 fitting requires named, independently selected controls.".into());
+    }
+    let controls: FitControls = serde_json::from_value(controls.clone())
+        .map_err(|_| "W8 fitting requires explicit rank, ridge and time controls.")?;
+    if !controls.ridge.is_finite()
+        || !(1e-8..=1e6).contains(&controls.ridge)
+        || !(1..=30_000).contains(&controls.time_budget_milliseconds)
+    {
+        return Err("W8 fitting controls exceed the finite ridge or time bounds.".into());
+    }
+    let geometry_sha256 =
+        verify_selection(manifest, selected_sites, controls.rank, plan_representation)?;
+    let value = json!({
+        "manifestSha256":manifest_sha256,
+        "selectedGeometrySha256":geometry_sha256,
+        "controls":controls
+    });
+    let bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
+    let plan_sha256 = super::digest(b"bonsai-w8-fit-plan-v1\0", &bytes)?;
+    Ok((geometry_sha256, plan_sha256))
+}
+
+pub(super) fn plan_fit(value: Value) -> crate::Result<Value> {
+    let req: FitPlan = serde_json::from_value(value).map_err(|_| "Invalid W8 fit plan.")?;
+    if req.schema_version != 1 || req.operation != "plan-fit" {
+        return Err("Invalid W8 fit-plan schema.".into());
+    }
+    let manifest = reviewed_plan(&req.manifest_path, &req.manifest_sha256)?;
+    let (geometry_sha, fit_plan_sha) = fit_plan_identity(
+        &manifest,
+        &req.manifest_sha256,
+        &req.selected_sites,
+        &req.plan_representation,
+        &req.controls,
+    )?;
+    Ok(json!({"schemaVersion":1,"status":"fit-plan-identity-only",
+        "manifestSha256":req.manifest_sha256,"selectedGeometrySha256":geometry_sha,
+        "fitPlanSha256":fit_plan_sha,"approved":false,"sourceAuthenticated":false}))
 }
 
 pub(super) fn check_probe(value: Value) -> crate::Result<Value> {
     let req: ProbeCheck = serde_json::from_value(value).map_err(|_| "Invalid W8 probe check.")?;
     let manifest = reviewed_plan(&req.manifest_path, &req.manifest_sha256)?;
-    let selection_sha = verify_selection(
-        &manifest,
+    check_probe_request(&req, &manifest)
+}
+
+#[cfg(windows)]
+pub(super) fn supervise_probe(value: Value) -> crate::Result<Value> {
+    supervise::run(value)
+}
+
+fn check_probe_request(req: &ProbeCheck, manifest: &Plan) -> crate::Result<Value> {
+    let (selection_sha, fit_plan_sha) = fit_plan_identity(
+        manifest,
+        &req.manifest_sha256,
         &req.selected_sites,
-        req.rank,
         &req.plan_representation,
+        &req.controls,
     )?;
     let source = &manifest.source;
     let capture = &manifest.capture;
-    let probe = req.probe;
+    let probe = &req.probe;
     if req.schema_version != 1
         || req.operation != "check-probe"
+        || req.controls["rank"] != req.rank
+        || req.fit_plan_sha256 != fit_plan_sha
         || probe["schemaVersion"] != 1
         || probe["captureKind"] != "ffn-group-omission"
         || !probe["patchPath"].is_null()
@@ -102,7 +190,7 @@ pub(super) fn check_probe(value: Value) -> crate::Result<Value> {
     }
     Ok(
         json!({"schemaVersion":1,"status":"probe-plan-matched","manifestSha256":req.manifest_sha256,
-            "selectedGeometrySha256":selection_sha}),
+            "selectedGeometrySha256":selection_sha,"fitPlanSha256":fit_plan_sha}),
     )
 }
 
@@ -282,6 +370,7 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
     let req: Handoff = serde_json::from_value(value).map_err(|_| "Invalid W8 handoff request.")?;
     if req.schema_version != 1
         || !is_lower_hex(&req.manifest_sha256, 64)
+        || !is_lower_hex(&req.fit_plan_sha256, 64)
         || !req
             .capture_file_sha256
             .as_deref()
@@ -305,6 +394,8 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
     let mut result = match req.operation {
         Operation::FitCapture => {
             if packet["schemaVersion"] != 2
+                || req.uncompensated_capture_path.is_some()
+                || req.uncompensated_capture_file_sha256.is_some()
                 || req.recovery_artifact_sha256.is_some()
                 || req.recovery_artifact_path.is_some()
                 || req.compacted_plan_output_path.is_some()
@@ -316,28 +407,27 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
             let controls = req
                 .controls
                 .ok_or("W8 fitting needs separately selected controls.")?;
-            let rank = controls["rank"]
-                .as_u64()
-                .ok_or("Missing selected W8 recovery rank.")?;
-            if !controls["ridge"].is_number() || !controls["timeBudgetMilliseconds"].is_u64() {
-                return Err("W8 fitting requires explicit ridge and time controls.".into());
-            }
-            let selection_sha = verify_selection(
+            let (selection_sha, fit_plan_sha) = fit_plan_identity(
                 &plan,
+                &req.manifest_sha256,
                 req.selected_sites
                     .as_deref()
                     .ok_or("Missing selected FFN sites.")?,
-                rank,
                 req.plan_representation
                     .as_deref()
                     .ok_or("Missing selected FFN representation.")?,
+                &controls,
             )?;
+            if req.fit_plan_sha256 != fit_plan_sha {
+                return Err("W8 fitting differs from the independently pinned fit plan.".into());
+            }
             packet["controls"] = controls;
             if let Some(path) = req.output_path {
                 packet["outputPath"] = json!(path);
             }
             let mut fit = crate::ffn_surrogate::run(packet)?;
             fit["selectedGeometrySha256"] = json!(selection_sha);
+            fit["fitPlanSha256"] = json!(fit_plan_sha);
             fit
         }
         Operation::CheckReplay => {
@@ -347,8 +437,6 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
                 .filter(|sha| is_lower_hex(sha, 64))
                 .ok_or("Frozen recovery artifact SHA-256 required for replay.")?;
             if req.controls.is_some()
-                || req.selected_sites.is_some()
-                || req.plan_representation.is_some()
                 || req.output_path.is_some()
                 || packet["schemaVersion"] != 3
                 || packet["recoveryArtifactSha256"] != recovery
@@ -371,6 +459,20 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
                 return Err("Replay recovery file differs from the frozen artifact.".into());
             }
             let mut artifact = decode(&factors)?;
+            let (selection_sha, fit_plan_sha) = fit_plan_identity(
+                &plan,
+                &req.manifest_sha256,
+                req.selected_sites
+                    .as_deref()
+                    .ok_or("Missing selected FFN sites.")?,
+                req.plan_representation
+                    .as_deref()
+                    .ok_or("Missing selected FFN representation.")?,
+                &artifact["controls"],
+            )?;
+            if req.fit_plan_sha256 != fit_plan_sha {
+                return Err("W8 replay differs from the independently pinned fit plan.".into());
+            }
             if artifact["studentExecution"]["prefixPolicySha256"]
                 != prefix_policy_sha256(&plan, &artifact["studentExecution"], "none")?
             {
@@ -378,7 +480,25 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
                     "Frozen recovery was fitted with a different student prefix policy.".into(),
                 );
             }
-            let replay = crate::ffn_surrogate::check_replay_factors(&mut artifact, &mut packet)?;
+            let original_path = req
+                .uncompensated_capture_path
+                .as_deref()
+                .ok_or("Missing independently pinned uncompensated capture.")?;
+            let original_digest = req
+                .uncompensated_capture_file_sha256
+                .as_deref()
+                .filter(|sha| is_lower_hex(sha, 64))
+                .ok_or("Missing uncompensated capture file SHA-256.")?;
+            let original_bytes = read(original_path, 32 * 1024 * 1024)?;
+            if sha256(&original_bytes) != original_digest {
+                return Err(
+                    "Uncompensated capture differs from its independently pinned bytes.".into(),
+                );
+            }
+            let original = decode(&original_bytes)?;
+            verify_rows(&plan, &original)?;
+            let replay =
+                crate::ffn_surrogate::check_replay_factors(&mut artifact, original, &mut packet)?;
             let passed = replay["developmentScreen"]["passed"] == true;
             let compacted_plan_sha256 = if let Some(path) =
                 req.compacted_plan_output_path.filter(|_| passed)
@@ -404,6 +524,10 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
                 "status":if passed {"replay-handoff-verified"} else {"replay-development-rejected"},
                 "evidenceKind":"teacher-forced-forward",
                 "bitwiseVerifiedCompensatedRows":replay["bitwiseVerifiedCompensatedRows"],
+                "bitwiseVerifiedOriginalPrefixRows":replay["bitwiseVerifiedOriginalPrefixRows"],
+                "verifiedFitInputSha256":replay["verifiedFitInputSha256"],
+                "uncompensatedCaptureFileSha256":original_digest,
+                "selectedGeometrySha256":selection_sha,"fitPlanSha256":fit_plan_sha,
                 "developmentScreen":replay["developmentScreen"],
                 "diagnostics":replay["diagnostics"],
                 "compactedPlanSha256":compacted_plan_sha256,

@@ -627,11 +627,42 @@ offline admission rules. Semantic overlap, Unicode content beyond template
 scaffolding, source-bound producer proof, and actual capture retain their
 separate review and qualification gates.
 
-The W8 wrapper uses three schema-1 handoff operations, each bound to the
-reviewed plan by `manifestPath` and its `manifestSha256`.
+The W8 wrapper uses five schema-1 handoff operations, each bound to the
+reviewed plan by `manifestPath` and its independently pinned
+`manifestSha256`. Prepare the typed manifest identity with `plan`, then
+prepare the fit identity before any live capture or fitting. Live wrapper
+invocations require the reviewed `-CalibrationManifestSha256` and
+`-FitPlanSha256`; they cannot self-pin a newly supplied manifest or controls.
 
+- `plan-fit` accepts `selectedSites`, `planRepresentation` and explicit
+  `controls` (rank, ridge and timeBudgetMilliseconds). It returns a path-free
+  `fitPlanSha256` binding the manifest identity, selected physical geometry
+  and exact fitting controls. This is an identity-only preparation step,
+  not an approval. Retain that independently reviewed digest for each
+  subsequent handoff.
 - `check-probe` matches the selected FFN layer, groups, rank and representation
-  to the planned probe request and its complete fit/development sequences.
+  to the planned probe request and its complete fit/development sequences,
+  requiring the same `fitPlanSha256` and controls.
+- `supervise-probe` (Windows) wraps the same `check-probe` record under
+  `check`, plus the source-bound executable, a new arm evidence directory,
+  optional frozen recovery-artifact digest for replay, fixed memory limits,
+  availability/reserve and arm timeout, original monotonic deadline and
+  calling process identity. It retains verified executable, request and
+  adapter/recovery handles through owned Job completion; the pinned Prism
+  representation loader verifies the full model. It refuses to start an arm
+  that cannot fit the original clock and cleanup reserve, uses separate
+  per-arm power endpoints, verifies the produced capture against the manifest,
+  and records failure or completed source capture without claiming quality
+  or performance. The wrapper requires a source-bound prebuilt
+  `-BonsaiToolsPath` and `-BonsaiToolsSha256`, an empty
+  `-ProbeEvidenceDirectory` (and separate `-ReplayEvidenceDirectory` if
+  replay is selected), `-ProbeMemoryLimitBytes`,
+  `-ProbeRequiredAvailableBytes`, `-ProbePhysicalReserveBytes`, fixed
+  `-ProbeTimeoutSeconds` and a new `-SummaryOutputPath`. The optional
+  `-SwiftModelCheckPath` timing invocation is preview-only in this wrapper:
+  execute attribution separately with native completion and the reviewed
+  workload before selecting and pinning the site. No unmanaged model
+  process is launched.
 - `fit-capture` reads up to 32 MiB from `capturePath`. Pin all capture
   bytes with the independently retained `captureFileSha256` (for a new
   capture, the digest in the probe receipt). Pass separately selected
@@ -642,9 +673,17 @@ reviewed plan by `manifestPath` and its `manifestSha256`.
   Fitting checks the selected site, rank and representation, teacher and
   adapter identity, exact row order, student policy digest and each
   graph-specific token prefix against the manifest before fitting the same
-  bytes. The receipt records the actual capture-file and manifest digests.
+  bytes. It recomputes the pinned fit-plan identity. The receipt records the
+  actual capture-file, fit-plan and manifest digests.
 - `check-replay` takes the schema-3 capture file and digest, plus the published
-  `recoveryArtifactPath` and `recoveryArtifactSha256`. It recomputes every
+  `recoveryArtifactPath` and `recoveryArtifactSha256`. Also retain and pin the
+  original capture under `uncompensatedCapturePath` and
+  `uncompensatedCaptureFileSha256`, and provide the same selected sites,
+  representation and `fitPlanSha256`. Replay uses the artifact's controls to
+  recompute the fit-plan and typed fitting-input identity on the original
+  capture bytes. It verifies that every unchanged original-prefix teacher
+  branch matches bitwise across captures and that identical input vectors do
+  not cross fit and development splits even across captures. It recomputes every
   compensated row with the frozen factors and compares all F32 output bits.
   The uncompensated artifact and compensated capture must each bind the
   reviewed sequence inventory and their respective graph/recovery policy.

@@ -4,7 +4,8 @@
 .SYNOPSIS
 End-to-end W8 structured FFN omission & recovery workflow (`ffn-timing` -> `ffn-plan` -> `calibration-manifest` -> `ffn-group-omission` -> `ffn-surrogate` schema 2 -> schema-3 replay).
 .DESCRIPTION
-Optionally runs `swift_model_check ffn-timing` for layer attribution, screens the 512 MiB net
+Prints the optional `swift_model_check ffn-timing` attribution command (run separately through
+the original owner-operated native completion supervisor before selecting a site), screens the 512 MiB net
 packed-minus-factor payload envelope using `ffn-plan` (v1 geometry or v2 U2 MCKP with explicit
 disjoint splits), verifies split disjointness and capture bounds with `calibration-manifest`,
 optionally captures paired teacher/student rows with `ffn_patch_probe` (`ffn-group-omission`),
@@ -61,10 +62,21 @@ param(
     [string]$ProbeCaptureOutputPath,
     [string]$CompensatedReplayOutputPath,
     [string]$CompactedPlanOutputPath,
+    [string]$ProbeEvidenceDirectory,
+    [string]$ReplayEvidenceDirectory,
+    [ValidateRange(1, 210)]
+    [int]$ProbeTimeoutSeconds = 120,
+    [long]$ProbeMemoryLimitBytes,
+    [long]$ProbeRequiredAvailableBytes,
+    [long]$ProbePhysicalReserveBytes,
     [switch]$IncludeCompensatedReplay,
 
     [string]$PlanSitesPath,
     [string]$CalibrationPlanRequestPath,
+    [ValidatePattern('^[0-9a-f]{64}$')]
+    [string]$CalibrationManifestSha256,
+    [ValidatePattern('^[0-9a-f]{64}$')]
+    [string]$FitPlanSha256,
     [string]$SurrogateRequestPath,
     [ValidatePattern('^[0-9a-f]{64}$')]
     [string]$SurrogateCaptureSha256,
@@ -76,6 +88,8 @@ param(
     [ValidateRange(1, 900)]
     [int]$BudgetSeconds = 300,
     [string]$BonsaiToolsPath,
+    [ValidatePattern('^[0-9a-f]{64}$')]
+    [string]$BonsaiToolsSha256,
     [switch]$PrintRequestOnly
 )
 
@@ -143,8 +157,92 @@ if ($SurrogateCaptureSha256 -and -not $SurrogateRequestPath) {
 if ($CompactedPlanOutputPath -and (-not $FfnProbePath -or (-not $PrintRequestOnly -and (-not $SurrogateOutputPath -or -not $CompensatedReplayOutputPath)))) {
     throw 'Compacted plan export needs a probe, a frozen surrogate output and a compensated replay output.'
 }
+if (-not $PrintRequestOnly -and $PlanSchemaVersion -eq 2 -and
+    ($FitPrompts.Count -eq 0 -or $DevelopmentPrompts.Count -eq 0 -or $HeldoutPrompts.Count -eq 0)) {
+    throw '-FitPrompts, -DevelopmentPrompts, and -HeldoutPrompts are required for live ffn-plan schemaVersion 2.'
+}
+if (-not $PrintRequestOnly -and (-not $CalibrationManifestSha256 -or -not $FitPlanSha256)) {
+    throw 'Live W8 fitting and capture require independently reviewed -CalibrationManifestSha256 and -FitPlanSha256.'
+}
+if (-not $PrintRequestOnly -and $SwiftModelCheckPath) {
+    throw 'Run FFN attribution separately through native completion before selecting and pinning the W8 site; this pipeline does not launch unmanaged timing work.'
+}
+if (-not $PrintRequestOnly -and (-not $BonsaiToolsPath -or -not $BonsaiToolsSha256)) {
+    throw 'Live W8 requires the prebuilt source-bound -BonsaiToolsPath and independently reviewed -BonsaiToolsSha256.'
+}
+if (-not $PrintRequestOnly -and -not $SummaryOutputPath) {
+    throw 'Live W8 requires a new -SummaryOutputPath for the aggregate deadline, power and outcome.'
+}
+if (-not $PrintRequestOnly -and $FfnProbePath) {
+    if (-not $ProbeEvidenceDirectory -or $ProbeMemoryLimitBytes -le 0 -or $ProbePhysicalReserveBytes -le 0 -or
+        $ProbeRequiredAvailableBytes -le $ProbePhysicalReserveBytes) {
+        throw 'Live W8 capture requires an empty arm evidence directory and predeclared process memory/physical reserve limits.'
+    }
+    if (($IncludeCompensatedReplay -or $CompensatedReplayOutputPath -or $CompactedPlanOutputPath) -and -not $ReplayEvidenceDirectory) {
+        throw 'Live compensated replay requires its own empty -ReplayEvidenceDirectory.'
+    }
+}
+$originTick = [System.Diagnostics.Stopwatch]::GetTimestamp()
 $tracker = New-BudgetTracker -BudgetSeconds $BudgetSeconds
 $powerBefore = Get-HostPowerSnapshot
+$tickFrequency = [System.Diagnostics.Stopwatch]::Frequency
+$ownerDeadlineTick = $originTick + [long]$BudgetSeconds * $tickFrequency
+$toolGuard = $null
+$summaryCommitted = $false
+function Publish-W8Summary {
+    param([string]$JsonText)
+    if ($SummaryOutputPath) {
+        $stream = [IO.File]::Open($summaryFull, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try {
+            $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($JsonText)
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush($true)
+        } finally {
+            $stream.Dispose()
+        }
+    }
+}
+
+try {
+if ($SummaryOutputPath) {
+    $summaryFull = [IO.Path]::GetFullPath($SummaryOutputPath)
+    if ((Test-Path -LiteralPath $summaryFull) -or (-not (Test-Path -LiteralPath (Split-Path -LiteralPath $summaryFull) -PathType Container))) {
+        throw 'W8 summary must be a new file in an existing directory.'
+    }
+}
+if (-not $PrintRequestOnly) {
+    $BonsaiToolsPath = Resolve-BonsaiToolsExe -BonsaiToolsPath $BonsaiToolsPath
+    $toolGuard = [IO.File]::Open($BonsaiToolsPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $actualToolsSha = (Get-FileHash -InputStream $toolGuard -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualToolsSha -cne $BonsaiToolsSha256) {
+        throw 'Prebuilt bonsai-tools differs from the independently reviewed executable.'
+    }
+}
+
+function Invoke-SupervisedW8Probe {
+    param($Check, [string]$EvidenceDirectory, [string]$RecoverySha256)
+    $nativeReq = [ordered]@{
+        schemaVersion = 1
+        operation = 'supervise-probe'
+        check = $Check
+        executable = $resolvedProbeExe
+        evidenceDirectory = [IO.Path]::GetFullPath($EvidenceDirectory)
+        recoveryArtifactSha256 = if ($RecoverySha256) { $RecoverySha256 }
+        memoryLimitBytes = $ProbeMemoryLimitBytes
+        requiredAvailableBytes = $ProbeRequiredAvailableBytes
+        physicalReserveBytes = $ProbePhysicalReserveBytes
+        timeoutSeconds = $ProbeTimeoutSeconds
+        deadlineTick = $ownerDeadlineTick
+        tickFrequency = $tickFrequency
+        parentProcessId = $PID
+        parentCreationTimeFileTime = (Get-Process -Id $PID).StartTime.ToFileTimeUtc()
+    }
+    $arm = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -BonsaiToolsPath $BonsaiToolsPath -Request $nativeReq
+    if ($arm.status -cne 'captured') {
+        throw 'The native FFN probe failed; review its bounded supervision and arm receipt before any further work.'
+    }
+    return $arm
+}
 
 $sortedGroups = @($OmittedGroups | Sort-Object -Unique)
 if ($sortedGroups.Count -ne $OmittedGroups.Count -or $sortedGroups.Count -lt 1 -or $sortedGroups.Count -gt 16) {
@@ -223,14 +321,6 @@ if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath)) {
             arguments   = $timingArgs.ToArray()
             evidenceDir = $resolvedTimingDir
         }
-    } else {
-        $timingArguments = $timingArgs.ToArray()
-        $null = & $resolvedSmc @timingArguments
-        if ($LASTEXITCODE -ne 0) {
-            throw "swift_model_check ffn-timing exited with code $LASTEXITCODE."
-        }
-        $timingJsonPath = Join-Path -Path $resolvedTimingDir -ChildPath 'ffn-timing.json'
-        $ffnTimingReceipt = Read-JsonPathOptional -Path $timingJsonPath -Label 'FfnTimingReceipt'
     }
 }
 
@@ -423,8 +513,28 @@ $calibrationReceipt = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -Re
 
 # 2b. Optional ffn_patch_probe ffn-group-omission capture hook
 $ffnProbeCaptureReceipt = $null
+$ffnProbeSupervision = $null
 $manifestPath = if ($CalibrationPlanRequestPath) { [IO.Path]::GetFullPath($CalibrationPlanRequestPath) } else { 'C:\External\Inputs\calibration-plan.json' }
-$manifestDigest = if ($PrintRequestOnly) { Get-TemplateSha256 -Seed 'calibration-plan' } else { $calibrationReceipt.manifestSha256 }
+$manifestDigest = if ($CalibrationManifestSha256) { $CalibrationManifestSha256 } elseif ($PrintRequestOnly) { Get-TemplateSha256 -Seed 'calibration-plan' }
+if (-not $PrintRequestOnly -and $calibrationReceipt.manifestSha256 -cne $manifestDigest) {
+    throw 'Calibration manifest differs from the independently reviewed plan.'
+}
+$fitControls = [ordered]@{ rank = $RecoveryRank; ridge = $Ridge; timeBudgetMilliseconds = $TimeBudgetMilliseconds }
+$fitPlanReq = [ordered]@{
+    schemaVersion = 1
+    operation = 'plan-fit'
+    manifestPath = $manifestPath
+    manifestSha256 = $manifestDigest
+    selectedSites = @($selectedSites)
+    planRepresentation = $planRep
+    controls = $fitControls
+}
+$fitPlanReceipt = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -Request $fitPlanReq `
+    -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+$fitPlanDigest = if ($FitPlanSha256) { $FitPlanSha256 } elseif ($PrintRequestOnly) { Get-TemplateSha256 -Seed 'fit-plan' }
+if (-not $PrintRequestOnly -and $fitPlanReceipt.fitPlanSha256 -cne $fitPlanDigest) {
+    throw 'Selected W8 geometry or fitting controls differ from the independently reviewed fit plan.'
+}
 $resolvedProbeExe = $null
 $probeSequences = $null
 
@@ -496,7 +606,7 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
             request    = $probeReq
         }
     } else {
-        $null = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -BonsaiToolsPath $BonsaiToolsPath -Request ([ordered]@{
+        $probeCheck = [ordered]@{
             schemaVersion = 1
             operation = 'check-probe'
             manifestPath = $manifestPath
@@ -504,33 +614,18 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
             probe = $probeReq
             selectedSites = @($selectedSites)
             rank = $RecoveryRank
+            controls = $fitControls
+            fitPlanSha256 = $fitPlanDigest
             planRepresentation = $planReceipt.weightRepresentation
-        })
-        $probeReqJson = $probeReq | ConvertTo-Json -Depth 32 -Compress
-        $tempProbeReq = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("ffn_omission_req_" + [Guid]::NewGuid().ToString('N') + ".json")
-        [System.IO.File]::WriteAllText($tempProbeReq, $probeReqJson, [System.Text.UTF8Encoding]::new($false))
-        try {
-            $probeOut = & $resolvedProbeExe $tempProbeReq
-            if ($LASTEXITCODE -ne 0) {
-                throw "ffn_patch_probe ffn-group-omission exited with code $LASTEXITCODE."
-            }
-            $probeText = ($probeOut -join "`n").Trim()
-            $ffnProbeCaptureReceipt = if (-not [string]::IsNullOrWhiteSpace($probeText)) {
-                $probeText | ConvertFrom-Json -Depth 32
-            } else {
-                throw 'ffn_patch_probe emitted no capture receipt.'
-            }
-        } finally {
-            Remove-Item -LiteralPath $tempProbeReq -Force -ErrorAction SilentlyContinue
         }
-        if ($ffnProbeCaptureReceipt.event -cne 'ffn-probe-captured' -or $ffnProbeCaptureReceipt.recoveryApplied -ne $false) {
-            throw 'Expected an uncompensated FFN probe receipt.'
-        }
+        $ffnProbeSupervision = Invoke-SupervisedW8Probe -Check $probeCheck -EvidenceDirectory $ProbeEvidenceDirectory
+        $ffnProbeCaptureReceipt = $ffnProbeSupervision.producerReceipt
+        $ffnProbeSupervision.PSObject.Properties.Remove('producerReceipt')
     }
 }
 
 # 3. ffn-surrogate schema-2 recovery fit
-[void](Assert-WithinBudget -Tracker $tracker -Stage 'ffn-surrogate')
+[void](Assert-WithinBudget -Tracker $tracker -Stage 'ffn-surrogate' -RequiredRemainingSeconds ([Math]::Ceiling($TimeBudgetMilliseconds / 1000.0) + 15))
 $resolvedSurrogateOut = if (-not [string]::IsNullOrWhiteSpace($SurrogateOutputPath)) {
     [System.IO.Path]::GetFullPath($SurrogateOutputPath)
 } elseif ($PrintRequestOnly) {
@@ -557,7 +652,8 @@ $fitReq = [ordered]@{
     outputPath = $resolvedSurrogateOut
     selectedSites = @($selectedSites)
     planRepresentation = $planRep
-    controls = [ordered]@{ rank = $RecoveryRank; ridge = $Ridge; timeBudgetMilliseconds = $TimeBudgetMilliseconds }
+    controls = $fitControls
+    fitPlanSha256 = $fitPlanDigest
     captureFileSha256 = if ($SurrogateCaptureSha256) {
         $SurrogateCaptureSha256
     } elseif ($PrintRequestOnly) {
@@ -584,6 +680,7 @@ $gateVerification = if ($PrintRequestOnly) {
 
 # 5. Optional ffn_patch_probe schema-3 compensated replay hook
 $ffnCompensatedReplayReceipt = $null
+$ffnReplaySupervision = $null
 $wantsCompensatedReplay = (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) -and ($IncludeCompensatedReplay -or $CompactedPlanOutputPath -or -not [string]::IsNullOrWhiteSpace($CompensatedReplayOutputPath) -or $PrintRequestOnly)
 if ($wantsCompensatedReplay -and ($PrintRequestOnly -or $gateVerification.allGatesPassed)) {
     $replayBudget = Assert-WithinBudget -Tracker $tracker -Stage 'ffn-probe-schema3-replay'
@@ -612,26 +709,10 @@ if ($wantsCompensatedReplay -and ($PrintRequestOnly -or $gateVerification.allGat
             request    = $replayReq
         }
     } else {
-        $replayJson = $replayReq | ConvertTo-Json -Depth 32 -Compress
-        $tempReplayReq = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("ffn_replay_req_" + [Guid]::NewGuid().ToString('N') + ".json")
-        [System.IO.File]::WriteAllText($tempReplayReq, $replayJson, [System.Text.UTF8Encoding]::new($false))
-        try {
-            $replayOut = & $resolvedProbeExe $tempReplayReq
-            if ($LASTEXITCODE -ne 0) {
-                throw "ffn_patch_probe schema-3 compensated replay exited with code $LASTEXITCODE."
-            }
-            $replayText = ($replayOut -join "`n").Trim()
-            $ffnCompensatedReplayReceipt = if (-not [string]::IsNullOrWhiteSpace($replayText)) {
-                $replayText | ConvertFrom-Json -Depth 32
-            } else {
-                throw 'ffn_patch_probe emitted no compensated replay receipt.'
-            }
-        } finally {
-            Remove-Item -LiteralPath $tempReplayReq -Force -ErrorAction SilentlyContinue
-        }
-        if ($ffnCompensatedReplayReceipt.event -cne 'ffn-probe-captured' -or $ffnCompensatedReplayReceipt.recoveryApplied -ne $true) {
-            throw 'Expected a compensated FFN replay receipt.'
-        }
+        $probeCheck.probe = $replayReq
+        $ffnReplaySupervision = Invoke-SupervisedW8Probe -Check $probeCheck -EvidenceDirectory $ReplayEvidenceDirectory -RecoverySha256 $surrogateReceipt.artifactSha256
+        $ffnCompensatedReplayReceipt = $ffnReplaySupervision.producerReceipt
+        $ffnReplaySupervision.PSObject.Properties.Remove('producerReceipt')
         $replayCheck = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -BonsaiToolsPath $BonsaiToolsPath -Request ([ordered]@{
             schemaVersion = 1
             operation = 'check-replay'
@@ -639,6 +720,11 @@ if ($wantsCompensatedReplay -and ($PrintRequestOnly -or $gateVerification.allGat
             manifestSha256 = $manifestDigest
             capturePath = $resolvedReplayOut
             captureFileSha256 = $ffnCompensatedReplayReceipt.captureArtifact.sha256
+            uncompensatedCapturePath = $fitCapturePath
+            uncompensatedCaptureFileSha256 = $fitReq.captureFileSha256
+            selectedSites = @($selectedSites)
+            planRepresentation = $planRep
+            fitPlanSha256 = $fitPlanDigest
             recoveryArtifactSha256 = $surrogateReceipt.artifactSha256
             recoveryArtifactPath = $resolvedSurrogateOut
             compactedPlanOutputPath = if ($CompactedPlanOutputPath) { [IO.Path]::GetFullPath($CompactedPlanOutputPath) }
@@ -670,22 +756,43 @@ $summary = [ordered]@{
     envelopeCheck        = $envelopeCheck
     ffnPlan              = $planReceipt
     calibrationManifest  = $calibrationReceipt
+    fitPlan              = $fitPlanReceipt
     ffnProbeCapture      = $ffnProbeCaptureReceipt
+    ffnProbeSupervision  = $ffnProbeSupervision
     ffnSurrogate         = $surrogateReceipt
     gateVerification     = $gateVerification
     ffnCompensatedReplay = $ffnCompensatedReplayReceipt
+    ffnReplaySupervision = $ffnReplaySupervision
 }
 
 $jsonOut = $summary | ConvertTo-Json -Depth 32
-if (-not [string]::IsNullOrWhiteSpace($SummaryOutputPath)) {
-    $outFull = [System.IO.Path]::GetFullPath($SummaryOutputPath)
-    $parentDir = Split-Path -LiteralPath $outFull
-    if (-not (Test-Path -LiteralPath $parentDir -PathType Container)) {
-        throw "SummaryOutputPath parent directory does not exist: '$parentDir'."
-    }
-    [System.IO.File]::WriteAllText($outFull, $jsonOut, [System.Text.UTF8Encoding]::new($false))
-}
+Publish-W8Summary -JsonText $jsonOut
+$summaryCommitted = $true
 $jsonOut
 if (-not $PrintRequestOnly -and -not $gateVerification.allGatesPassed -and -not $AllowGateRejection) {
     throw 'Frozen compensation failed its native fit or replay development screen. See the diagnostics in the receipt.'
+}
+} catch {
+    if (-not $PrintRequestOnly -and -not $summaryCommitted -and $SummaryOutputPath -and
+        (Test-Path -LiteralPath (Split-Path -LiteralPath ([IO.Path]::GetFullPath($SummaryOutputPath))) -PathType Container) -and
+        (-not (Test-Path -LiteralPath $SummaryOutputPath))) {
+        $failurePower = Get-HostPowerSnapshot
+        $failureSummary = [ordered]@{
+            schemaVersion = 1
+            kind = 'weight-editing-ffn-omission-receipt'
+            status = 'failed'
+            manifestSha256 = $CalibrationManifestSha256
+            fitPlanSha256 = $FitPlanSha256
+            budgetSeconds = $BudgetSeconds
+            elapsedSeconds = [Math]::Max($tracker.stopwatch.Elapsed.TotalSeconds, ([DateTimeOffset]::UtcNow - $tracker.startedUtc).TotalSeconds)
+            power = @{ before = $powerBefore; after = $failurePower; eligibility = (Test-PowerEligibility -Snapshots @($powerBefore, $failurePower)) }
+            failure = $_.Exception.Message
+        }
+        Publish-W8Summary -JsonText ($failureSummary | ConvertTo-Json -Depth 16)
+    }
+    throw
+} finally {
+    if ($null -ne $toolGuard) {
+        $toolGuard.Dispose()
+    }
 }
