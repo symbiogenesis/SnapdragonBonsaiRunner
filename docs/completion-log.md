@@ -258,7 +258,7 @@ both admission steps. Total time was 320.21 seconds against a 345-second
 estimate and 390-second allowance. AC was connected at 99% at all observed
 endpoints. Energy Saver was unknown at initial intake and off at each attempted
 case endpoint and final cleanup. Scratch was removed. The full UI and scoring
-regressions, device acceptance and independent human reviews remain open.
+regressions, device acceptance and independent rubric assessments remain open.
 
 - **R1 package identity.** The offline check verified the installed Runner v0.3.28 launcher and broker, the pinned Prism v0.1.48 archive and all nine installed runtime files. [Release smoke test](releases.md#runner-publication-gates)
 
@@ -283,7 +283,8 @@ checkout.
 - **S2/S3.** Added offline corpus word error rate scoring with pinned
   transcripts, exact PCM pairing and per-clip edit counts. Corrected the ASR
   replay instructions to take the arithmetic identity from the producing
-  revision. Human transcripts and current-model scoring remain open.
+  revision. Independent reference transcripts and current-model scoring remain
+  open.
   [Speech scoring](../tools/bonsai/README.md#offline-asr-word-error-rate)
 - **U4 and P1.** Greedy replay now accounts for every logits row and exported
   KV, convolution and recurrent state snapshot against Prism's per-arm limit.
@@ -335,7 +336,7 @@ was unknown. The checks used synthetic fixtures.
   [Checker handoff](../tools/native-reference/README.md)
 - Enabled-lock generation now authenticates the pinned DR-G2 review application
   receipt and replays the score against the exact scored evidence and adapter.
-  Independent human review remains open.
+  Qualified independent agent assessment remains open.
   [Promotion checklist](daisyrose-composition.md#default-on-promotion-flip-checklist)
 - DR-C1 capture holds the native idle-sleep guard through evidence retention.
   Independent replay verifies the original allowance, supported device, checker,
@@ -349,7 +350,7 @@ was unknown. The checks used synthetic fixtures.
 - Bound DR-G2 unblinding to the frozen scores, capture and fresh key. The
   replacement capture checks the pinned exclusion inventory and records the
   requested server profile, reasoning mode and per-arm completion caps.
-  Authenticated inputs and independent human scoring remain open.
+  Authenticated inputs and independent agent scoring remain open.
   [Review and replacement capture](daisyrose-composition.md#active-pq2-review-and-replacement-capture)
 - Added a bounded configured-scale DR-C1 rollback capture and independent
   replay of four complete state snapshots, logits and token histories. Replay
@@ -553,7 +554,7 @@ package because the configured shared Cargo build lock was outside writable
 scratch. The second audio selection was skipped. No Rust test verdict was
 produced. Both AC endpoints were connected at 29% with Energy Saver off. The
 declared five-minute workload ended in under two seconds and removed its scratch
-directory. Hosted, device and human acceptance remain in [PLAN.md](../PLAN.md).
+directory. Hosted, device and rubric acceptance remain in [PLAN.md](../PLAN.md).
 
 ## 2026-11-30
 

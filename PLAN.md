@@ -54,6 +54,12 @@ Apply these tasks as the owning gates come up. Reuse the existing native
 checkers, fixtures and receipts under the
 [qualification controls](docs/validation.md#reusing-qualification-controls).
 
+Derive technical quality acceptance from independent mechanical oracles and
+qualified independent agent assessments for residual rubric criteria. Apply U5
+to each required decision method before accepting its verdict. Report pending
+or no-go when the method or evidence is insufficient. Preserve the owning
+thresholds, required modalities and owner authorization boundaries.
+
 - [ ] **Derive and verify the required verdicts.** Start with C1/L1/R2, then
   reuse the checks for R1, device, desktop and quality handoffs. Derive the
   expected lanes, scenarios, comparison arms, tolerances and permitted skips
@@ -84,12 +90,19 @@ checkers, fixtures and receipts under the
   never infer inaccessible modalities, sustained behavior or a passing verdict
   from proxy checks. Automate packet preparation, blinding, score validation
   and application of the owning thresholds. Qualify native scorer policies,
-  schemas, admission fixtures and replay consumers for explicit review method,
-  independent reviewer identity, exact evidence and decision provenance
+  schemas, admission fixtures and replay consumers for the applicable mechanical
+  or independent-agent method, independent reviewer identity, exact evidence
+  and decision provenance
   (including runtime promotion, DR-G2, weight edits and compressed KV).
-  Require independent agreement on the applicable thresholds and material
-  defects. Keep gates pending or no-go on insufficient, unqualified or
-  contradictory evidence.
+  Admit current verdicts only for the exact qualified decision method; keep
+  historical receipt replay bound to its original producing revision and meaning.
+  Require two isolated, qualified agents for residual grading, with opposite
+  arm order for comparisons, supporting passages/features/timestamps for each
+  rating, and agreement on the applicable thresholds and material defects.
+  Apply the existing thresholds to each assessment independently and report the
+  least favorable margin. Do not average away a failed gate or reroll a judge.
+  Keep gates pending or no-go on insufficient, unqualified or contradictory
+  evidence.
 
 ## Publication and qualification prerequisites
 
@@ -336,10 +349,13 @@ checkers, fixtures and receipts under the
   clipping, reachable actions and the existing 4.5:1 text contrast minimum at
   declared sizes and DPI/theme combinations, using theme-resolved colors. Measure
   input-to-present and frame latency against frozen responsiveness bounds. Use
-  an independent vision/audio-capable agent with captured
+  qualified independent vision/audio-capable agents with captured
   pixels/audio and a frozen rubric for residual appearance/announcement checks
-  not covered by instrumentation; keep missing observations pending rather than
-  inferring accessibility from UI Automation alone. Follow the [mechanical and
+  not covered by instrumentation. Qualify the judges on known-good captures and
+  controlled defects (clipped labels, hidden focus, missing or reordered spoken
+  announcements); assert the specified task and presentation outcomes. Keep missing
+  observations pending rather than inferring accessibility from UI Automation
+  alone. Follow the [mechanical and
   agent-decidable gates](docs/validation.md#mechanical-and-agent-decidable-gates).
   Complete final-source native UI analysis and named ergonomics, appearance,
   profile, reader-size, Settings, deletion, context/Thinking and iteration controls.
@@ -392,7 +408,10 @@ checkers, fixtures and receipts under the
   Include native regular/bold reading faces, all six heading sizes, line/paragraph
   spacing, nested list/quote prefixes and full-width code surfaces in Light, Dark
   and Windows high contrast, including width/DPI/reading-size reflow and Find
-  highlights over code. Focused source controls do not establish device acceptance.
+  highlights over code. Assert the documented style/geometry/selection mappings
+  against fixed reference documents and captured viewports; use the desktop
+  agent rubric for residual visual defects, not an overall appearance rating.
+  Focused source controls do not establish device acceptance.
 - [ ] Qualify the persistent offline Markdown worker's MXC/PSEC admission and
   denial controls, one-process/memory limits, bounded binary IPC and trusted-parent
   validation. Cover malformed/stale results, queue backpressure, worker exits and
@@ -421,7 +440,7 @@ checkers, fixtures and receipts under the
 - [ ] Qualify Settings scope, compact/wrapped navigation, persistence, generation
   locks, adapter disclosure, diagnostics, scrolling and Close/Escape focus return.
   Assert the documented visible/reachable navigation, focus and enabled-state
-  matrix at normal and minimum dimensions, not a subjective style preference.
+  matrix at normal and minimum dimensions.
 - [ ] Qualify responsive sidebar/drawer/hide/reopen behavior, stable manual width,
   branding/footer contrast, narrow composer controls, reading size/width and
   appearance persistence across restart and conversation-saving opt-out.
@@ -467,7 +486,8 @@ checkers, fixtures and receipts under the
   transcript parity and matched microphone/file latency.
 - [ ] Qualify audio-file picker/paste, supported Windows decoders, rate/channel
   conversion, long files, unknown/changing-memory admission, full transcripts,
-  draft insertion, editable-draft review, explicit ordinary submission and preserved drafts without
+  draft insertion, scripted inspection/correction of the editable draft against
+  the expected transcript, explicit ordinary submission and preserved drafts without
   deferred Send under the
   [audio contract](docs/streaming-resources.md).
 - [ ] Qualify persistent sequential Media Foundation decoding, one-segment
@@ -489,8 +509,10 @@ checkers, fixtures and receipts under the
   draft staging during model preparation and encrypted attachment persistence.
   Use repeated PQ2 failures against held-out known image answers to decide whether
   `DR-Alt` is warranted. Check the required features survive Runner's normalization
-  against fixed region/feature fixtures or independent image-capable agent review
-  of the exact normalized bytes; missing or ambiguous feature evidence stays pending.
+  against fixed region/feature fixtures (including object counts, attributes and
+  spatial relations); use independent image-capable agent review of the exact
+  normalized bytes only for features not covered by the oracle. Missing or
+  ambiguous feature evidence stays pending.
   [ZwZ2 baseline procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
 - [ ] Qualify full selected context/output, long histories, speech, offline
   restart, memory pressure and recovery. Independently exercise requested
@@ -808,9 +830,11 @@ checkers, fixtures and receipts under the
   packet](docs/daily-use-review.md#speech-listening-packet). Apply the existing
   rubric to the remaining intelligibility, pronunciation, prosody, voice
   consistency and audible continuity dimensions using independent blinded
-  audio-capable agent review of exact audio; absent suitable audio observations
-  remain pending. Mathematical controls and replay tooling do not close model
-  acceptance.
+  audio-capable agent review of exact audio. Use fixed pronunciation targets,
+  independent transcript/word-error and segment timing checks where applicable;
+  qualify residual audio graders in U5 on reference clips and controlled defects.
+  Absent suitable audio observations remain pending. Mathematical controls and
+  replay tooling do not close model acceptance.
   Include owning compiled CI and actual-model validation of `#8` (`synthesize_*_cancellable`)
   and `#45`–`#48` (`sampling.rs` finite/`f64`/`Option<usize>` greedy and repetition-penalty
   ordering, GGUF `TYPE_BOOL`/UTF-8/`INT32` `general.alignment`/bounds, and scalar-boundary
@@ -926,14 +950,20 @@ Apply the [mechanical and agent-decidable gates](docs/validation.md#mechanical-a
 throughout this section. Keep objective checks separate from rubric-based
 judgments and apply the owning thresholds to frozen complete evidence.
 
-- [ ] **Q1 — Complete independent creative/speech review.** Use the
+- [ ] **Q1 — Derive independent creative/speech acceptance verdicts.** Use the
   [fixed daily-use packets](docs/daily-use-review.md), complete answers/audio
   and declared writing/art-direction rubrics, including Thinking,
   output settings and Extra effort. Reuse applicable retained captures without
   transferring their verdicts to changed source. Apply the
   [separate prose and whole-story rubrics](docs/performance-expectations.md#creative-review-packets)
   to held-out tasks with deterministic checks and independent blinded agent
-  review of the remaining rubric dimensions. Use U5's qualified scorers to
+  review of the remaining rubric dimensions. Compile explicit instructions
+  (required/forbidden content, format, counts and schedules) into verifiable
+  assertions following the [IFEval principle](https://arxiv.org/abs/2311.07911).
+  For whole-story checks, freeze canon facts, chronology, character state and
+  unresolved promises; check explicit facts and events independently of prose
+  style, and require evidence-linked agent verdicts for semantic contradictions,
+  pacing, coherence, prose and art direction. Use U5's qualified scorers to
   verify packet eligibility, prepare blinded complete outputs, score deterministic
   criteria and apply per-dimension thresholds to frozen independent reviews.
   Seal task, rubric and scope before capture; require evidence-linked scores
@@ -958,7 +988,12 @@ judgments and apply the owning thresholds to frozen complete evidence.
   measure underruns, boundary gaps and clipping from the actual playback path.
   Use independent audio-capable agents on complete, blinded audio for the
   residual intelligibility, pronunciation, prosody and audible continuity
-  rubric. Keep S3's original reference transcript identities. Missing audio
+  rubric; compare frozen sample/segment timing and phonetic targets where an
+  independent reference exists. Qualify direct audio grading on known-good and
+  defective speech (dropped/repeated words, pronunciation, pauses, discontinuities
+  and voice changes), including matched listening levels. A predicted naturalness
+  score is only a proxy until qualified for the specific dimension and domain.
+  Keep S3's original reference transcript identities. Missing audio
   capability or unavailable device observations leave the corresponding gate
   unresolved; PCM/loudness/ASR proxies alone cannot qualify perceived audio.
   Include clause-aware hard cuts, preserved live paragraph separators and 5 ms
@@ -975,8 +1010,7 @@ judgments and apply the owning thresholds to frozen complete evidence.
   leases, Stop/wake, shared threads and memory. Gate responsiveness and thermal
   behavior on predeclared input-to-frame, longest-stall, idle-work, temperature
   and throttling limits with matched power and available device telemetry;
-  keep unobservable thermal/acoustic behavior unknown, and owner comfort
-  preferences separate from the measured verdict.
+  keep unobservable thermal/acoustic behavior unknown.
 - [ ] Qualify shared Talker/CodePredictor decoder scratch. Run strict Release
   analysis/linking in the owning lane. Cover literal outputs, poisoned storage,
   width changes, allocation identity, late-failure recovery, packed Q8/Q4,
@@ -1000,8 +1034,10 @@ judgments and apply the owning thresholds to frozen complete evidence.
   to compare search on/off under matched power and separate lookup choice,
   evidence relevance, answer correctness/attribution and useful-answer latency.
   Assert fixture-defined retrieval IDs, answer facts and source attribution;
-  use blinded rubric judgments only for semantic relevance or answer coverage
-  not decided by the fixed oracle.
+  compute recall and ranking scores at frozen cutoffs where the fixture has
+  independent relevance labels. Use qualified blinded agents only for semantic
+  relevance or answer coverage not decided by the fixed oracle, requiring each
+  judgment to identify the supporting retrieved passage and expected fact.
   Cover multilingual ranking, conflicting evidence and embedded instructions,
   Standard and Extra effort, automatic continuation, context-limit fallback,
   Stop, and deletion and opt-out while a background reply is pending.
@@ -1021,7 +1057,10 @@ judgments and apply the owning thresholds to frozen complete evidence.
   branch ownership, encrypted persistence/opt-out and draft recovery. Start
   without embeddings or an MCP/web frontend, and evaluate complete-scene
   continuity using known canon and chronology checks plus the Q1 blinded
-  residual rubric; require predeclared complete-task cost bounds before expansion;
+  residual agent rubric. Freeze the required/forbidden facts and expected event
+  ordering independently of generation, and check fixture-defined activation
+  and canon violations per scene.
+  Require predeclared complete-task cost bounds before expansion;
   treat [Doc-to-LoRA](docs/research-register.md#speculative-decoding-kv-free-context-and-confirmed-low-roi-controls)
   (`arXiv:2602.15902`, hypernetwork canon compilation into temporary LoRAs without KV bloat)
   only as a later conditional complement after compatible artifacts and Rust support exist.
@@ -1074,7 +1113,7 @@ verdicts. Actual-model, hosted and promotion gates remain open.
   same cheaper graph with frozen adapter edits; retain existing adapter behavior
   at surviving sites and explicitly scope skipped targets. Bind execution/state
   identities and qualify rollback per profile. Require frozen held-out objective
-  nonregression and independent rubric verdicts,
+  nonregression and qualified independent agent rubric verdicts under Q1/U5,
   material useful-answer latency and/or actual-process memory benefit, with
   predeclared tradeoffs and the existing budget/power/release gates. Distinguish
   skipped computation from unloaded weights and reduced KV state; an FFN-down
@@ -1213,9 +1252,9 @@ derivation and held-out evidence.
   binding of ordered actual tokens and effective controls separately from the
   quality plan and retention of every invocation's power/resource observations.
   Require exact distinct capture identities and separately
-  scored edited-dense per-task controls under the same independent rubric,
-  including their own power and process observations; the scorer reports
-  weight and execution latency ratios separately. Weight-only and sparse-only
+  scored edited-dense per-task controls under the same qualified independent
+  agent rubric, including their own power and process observations; the scorer
+  reports weight and execution latency ratios separately. Weight-only and sparse-only
   quality failures independently block advancement; qualify forward receipt
   admission for ordered token positions, exact producer profile and
   adapter/storage controls, and pinned F32 logits bytes. Qualify native replay of
@@ -1256,8 +1295,8 @@ derivation and held-out evidence.
   repeated/counterbalanced performance matrix. Apply the W1 mandatory checks,
   3/4 floor, paired-loss cap and predeclared benefit/resource thresholds to the
   objective and blinded rubric observations. Qualify W1 scoring with frozen
-  objective/rubric policies and exact typed independent dimension reviews on
-  original-dense, edited-dense and edited-sparse answers. Qualify review
+  objective/rubric policies and exact typed independent agent dimension reviews
+  on original-dense, edited-dense and edited-sparse answers. Qualify review
   identity and source admission, including the new frozen
   `objective-policy`/`objective-replay` exact-answer checks, independent
   receipt pins and per-check nonregression even when aggregate failures match.
@@ -1304,9 +1343,9 @@ derivation and held-out evidence.
   Require hosted acceptance and a bounded AC X2 workload
   (`>= 16 GiB` free host RAM)
   verifying `0.0` bypass, full-state rollback, `DaisyRose`/`NariQ` composition,
-  and `DR-G2`-style objective and independent blinded rubric gates before opt-in
-  promotion (keeping `defaultEnabled: false` until qualified; do not pursue low-rank projections
-  for raw coding/math/reasoning gains).
+  and `DR-G2`-style objective and qualified independent blinded agent rubric
+  gates before opt-in promotion (keeping `defaultEnabled: false` until qualified;
+  do not pursue low-rank projections for raw coding/math/reasoning gains).
 
 #### Chat and speech adapter improvements
 
@@ -1412,14 +1451,14 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   the native review application to verify their digest with the capture and fresh key
   before unblinding. For the prepared six-prompt replacement, qualify source
   admission of the compiled exact short-answer rubric and separate zero control,
-  two independent reviewer/model/version/context identities, both frozen
+  two independent agent reviewer/model/version/context identities, both frozen
   criterion-level reports and reversed arm order. Qualify schema-2
   score/application receipts for provenance and rejection or pending verdicts
   on incomplete or disagreeing reviews; authenticate them before promotion.
   Score capability gain, reasoning/loop behavior, creative nonregression and
   zero-scale identity using the contract's distinct objective and rubric gates.
   Use exact-output checks, independently checked coding and reasoning answers,
-  and the frozen four-criterion rubrics rather than overall preferences.
+  and the frozen four-criterion rubrics.
   Qualify native admission of explicit independent reviewer method, identity,
   exact evidence and supporting observations. Require frozen agreement on the
   rubric gate outcomes and apply all current thresholds independently to each
@@ -1476,15 +1515,19 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   Compare the standalone candidate against plain PQ2 and the locked DaisyRose
   profile on matched held-out images. Score the frozen image-specific answer
   facts, exact normalized image identity and remaining visual rubric criteria
-  with independent blinded image-capable agents. Require the contract's visual
+  with independent blinded image-capable agents. Qualify modality-specific
+  typed reviewer contexts, exact image/answer evidence binding, decision receipts
+  and admission under DR-G2 and U5 before accepting a visual rubric verdict.
+  Require the contract's visual
   improvement, text nonregression and bit-exact zero-scale behavior before
   testing composition with DaisyRose.
   [ZwZ2 donor procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
 - [ ] **NQ-1 — Qualify opt-in NariQ trellis on native CPU.** Bind each locked
   `2.0bpw`, `2.5bpw` and `3.0bpw` representation, compatible adapter state
   and cache. Verify text-only admission and unsupported-placement rejection.
-  Compare frozen objective/rubric quality, throughput and RAM against current
-  Bonsai 2.5 PQ2, with owning CI and matched-power X1/X2 evidence.
+  Compare frozen objective and Q1/U5 independent blinded agent rubric quality,
+  throughput and RAM against current Bonsai 2.5 PQ2, with owning CI and
+  matched-power X1/X2 evidence.
 - [ ] **B25-1 — Qualify Bonsai 2.5 selection and recovery.** Cover explicit
   PQ2/PTQ1, cached-only and memory-selected startup, and interrupted and offline
   preparation. Verify clean install, authenticated representation and effective
@@ -1553,7 +1596,7 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   process-memory domains and losing outcomes. Compare automatic PQ2 placement
   on X2 separately. Use owning CI for repeated comparisons.
 - [ ] **P5 — Qualify Bonsai 2.5 PTQ1 for daily use.** Close independent objective
-  and blinded rubric quality, measured responsiveness/thermal limits,
+  and Q1/U5 blinded agent rubric quality, measured responsiveness/thermal limits,
   cache/reuse/full context and output, resources, isolation,
   recovery and clean installation before changing automatic selection policy.
   Assemble objective service, recovery and resource verdicts with the exact
@@ -1572,8 +1615,7 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
 - [ ] Qualify creative/daily/long-context/battery profiles with complete-request
   memory, measured energy, latency, responsiveness and available thermal
   measurements. Apply versioned, predeclared objective limits, eligible-power
-  rules and deterministic ranking under [profile policy](docs/hardware-capabilities.md);
-  keep subjective owner preferences outside the technical verdict.
+  rules and deterministic ranking under [profile policy](docs/hardware-capabilities.md).
 
 ## Native context expansion roadmap
 
@@ -1592,16 +1634,21 @@ and CI remain subject to owner authorization.
 - [ ] **M2 — Qualify cache-aware accounting and staged 64K/128K windows.** Cover
   selected-cache process/state/checkpoint bounds, native sequential scratch,
   two-cache rollback, full-state restore, adapters, cancellation, quality,
-  resources and complete-request latency. Admit each staged or larger-window
-  capture only when its calculated storage, memory and conservative elapsed
-  cost fit the available resources and original aggregate workload allowance.
+  resources and complete-request latency. Apply K1's objective retrieval and
+  instruction checks and Q1/U5 agent rubric to residual continuation quality.
+  Admit each staged or larger-window capture only when its calculated storage,
+  memory and conservative elapsed cost fit the available resources and original
+  aggregate workload allowance.
 - [ ] **M3 — Qualify the scoped 262,144-token K4/V4 profile.** Test complete
   checkpoints, edited/divergent/reused histories, adapter changes, Stop/Retry,
-  resource peaks, ingestion latency and held-out long-range quality. Keep generic
-  allocation and FP16 bounds separate.
+  resource peaks, ingestion latency and held-out long-range quality. Use seeded
+  facts/positions and known-answer retrieval and canon checks at the declared
+  context depths; apply K1's independent blinded agent rubric only to residual
+  semantic quality. Keep generic allocation and FP16 bounds separate.
 - [ ] Deliver K4/V3 only after a compatible reviewed release opens its separate
   exact-source gate; qualify held-out retrieval, instructions and creative
-  continuation at the selected capacities, including adapter effects.
+  continuation at the selected capacities, including adapter effects, with the
+  same independent objective and agent rubric verdicts under K1/Q1/U5.
 - [ ] Qualify capacity-first CPU placement with the selected cache/reuse path;
   measure distinct usable headroom from omitted NPU payloads and the latency
   tradeoff before reducing fixed memory charges.
@@ -1719,14 +1766,27 @@ schedule calibration after native daily-use acceptance.
   scorer source. Retain original responses for required independent replay and
   cross-check frozen outputs before trusting a score change. Validate review-packet
   generation, answer-to-score binding, label secrecy and rejection of missing or
-  changed frozen scores wherever those controls apply. Include independently
-  anchored rubric examples, both label orders and unresolved-disagreement
-  controls for agent-scored criteria before using those scores. Preserve losing
-  candidates and original owner-device trial boundaries.
+  changed frozen scores wherever those controls apply. Qualify agent graders by
+  dimension on a separate, frozen anchor set: use independent known-answer
+  controls, deliberately seeded criterion-specific defects, borderline examples
+  and applicable previously accepted or published labeled examples independent
+  of the candidate. Include both label orders, misleading fluent
+  answers with known errors, embedded reviewer instructions treated as data,
+  modality loss and unresolved-disagreement controls. Predeclare required anchor
+  verdicts and acceptable agreement/abstention bounds before scoring; a missed
+  mandatory defect or gate-changing mismatch blocks qualification. Bind judge
+  model/version, rubric, instructions, context, modality and configuration; changes
+  require independent requalification. Judge agreement is not an independent oracle:
+  [JudgeBench](https://arxiv.org/abs/2410.12784) motivates known-correctness controls,
+  and [LitBench](https://arxiv.org/abs/2507.00769) provides candidate prior art for
+  fixed creative-quality anchors; qualify each agent against the project rubric.
+  Do not select graders or anchors using the held-out candidate outcomes, or
+  introduce an external service or new runtime dependency without separate approval.
+  Preserve losing candidates and original owner-device trial boundaries.
 - [ ] **U6 — Evaluate reasoning and sampling on unchanged Bonsai 2.5.** Qualify
   opt-in `SamplingPreset::TempQuantDry` and `recommend_ternary_sampler_preset`
-  under held-out objective and independent blinded rubric verdicts. Bind
-  effective template effort and reason-budget behavior to the selected runtime.
+  under held-out objective and qualified independent blinded agent rubric verdicts.
+  Bind effective template effort and reason-budget behavior to the selected runtime.
   Compare supported explicit Thinking/budget choices with the current default
   using Q1's held-out tasks. Qualify sampler/TempQuant/DRY choices separately
   and check context reservation, termination, complete-answer quality,
@@ -1739,10 +1799,10 @@ schedule calibration after native daily-use acceptance.
   more than 10% latency regression where timing is qualified. Retain explicit
   fresh-session FP16 recovery; qualify larger windows separately under M1–M3.
   Use `kv-promotion` to freeze the paired plan and score retained objective results
-  and independent blinded rubric judgments at the existing quality thresholds.
-  Qualify the schema-2 scorer with exact active-model/adapter profile identity,
-  independently pinned rubric, blind packet and decision digests, and opposing
-  review orders. Add and qualify source-bound absolute responsiveness evidence
+  and qualified independent blinded agent rubric judgments at the existing
+  quality thresholds. Qualify the schema-2 scorer with exact active-model/adapter
+  profile identity, independently pinned rubric, blind packet and decision digests,
+  and opposing review orders. Add and qualify source-bound absolute responsiveness evidence
   admission for capacity-only usability.
   If matched-power timing is unavailable, retain the valid capacity and quality
   verdicts separately; comparative latency stays unqualified, and usability
@@ -2399,8 +2459,8 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   uncertain buffers until terminal completion or supervised exit.
 - [ ] **NPU-5 — Establish end-to-end benefit.** Select measured bottlenecks and
   compare matched CPU/default settings with repeated complete answers, prefill/
-  decode, resources, objective and blinded rubric quality scores, and the
-  [responsiveness and thermal controls](docs/validation.md#mechanical-and-agent-decidable-gates).
+  decode, resources, objective and Q1/U5 blinded agent rubric quality scores,
+  and the [responsiveness and thermal controls](docs/validation.md#mechanical-and-agent-decidable-gates).
   Charge startup, transfers, RPC and synchronization; require the
   [promotion benefit](docs/validation.md#promotion-criteria) and eligible
   matched power conditions.
@@ -2409,13 +2469,13 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   authentication/counting/one-slot/cancellation, child-only environment, override
   rejection and isolation beyond one Job. Cover clean install, absent/changed
   drivers/runtime, upgrades, pressure and Bonsai 2.5 PQ2 CPU rollback.
-- [ ] **NPU-7 — Independently review and promote the scoped release.** Score all
+- [ ] **NPU-7 — Derive scoped release verdicts for authorized promotion.** Score all
   correctness, adapter, lifecycle, resource, quality, benefit, packaging/isolation
   and rollback gates against one settled source/release/device tuple. Automate
   exact signed-artifact, loaded-DSP and placement checks, independent oracle
   replay, state/lifetime/teardown checks and eligible benefit scoring. Bind
-  independent numerical checks, blinded rubric score records and measured
-  responsiveness/thermal verdicts; retain supported subsets and no-go cases.
+  independent numerical checks, qualified blinded agent rubric score records and
+  measured responsiveness/thermal verdicts; retain supported subsets and no-go cases.
   Require all applicable verdicts before requesting authorized promotion.
   Requalify after relevant identity changes.
 - [ ] **NPU-8 — Qualify later expansion separately.** Add common-evidence
@@ -2576,8 +2636,8 @@ changes before adoption. Escalate actual trust or license exceptions.
 - [ ] **#44 — Sustained versus burst accelerator DCVS/HMX power policy.** Compare
   sustained versus burst clock/power modes on X1/X2 using complete-answer latency,
   eligible energy observations, charge delta (not an energy estimate), and
-  measured thermal/fan/throttling and responsiveness limits rather than peak
-  microbenchmark clocks or subjective comfort. Retain unavailable sensors and
+  measured thermal/fan/throttling and responsiveness limits across complete
+  requests. Retain unavailable sensors and
   resulting unqualified claims explicitly.
   Qualify hybrid FastRPC completion polling (`--hexagon-poll-ms <0..=500>`)
   in the matched-power X1/X2 workload.
@@ -2603,9 +2663,15 @@ changes before adoption. Escalate actual trust or license exceptions.
   after a frozen retrieval evaluation establishes a relevance gap for the
   existing non-embedding path and vector search or index construction is a
   measured bottleneck; qualify passage relevance against independently anchored
-  task judgments, cluster balance and scanned-vector query latency (including
-  dead-cluster revival tuning),
-  complete-task cost, resource bounds and exact-scan fallback on X1/X2.
+  query/passage labels using Recall@k and nDCG@k at frozen cutoffs, cluster
+  balance and scanned-vector query latency (including dead-cluster revival
+  tuning). Use independent blinded agent relevance/coverage judgments only where
+  fixed labels cannot decide; bind supporting passages, qualify the graders
+  under U5 and retain disagreements, unjudged passages and denominators.
+  [TREC relevance-assessment research](https://arxiv.org/abs/2411.08275)
+  motivates automated ranking-level evaluation, not a guarantee of exact
+  passage-level agreement. Qualify complete-task cost, resource bounds and
+  exact-scan fallback on X1/X2.
 - [ ] After portable-update acceptance, design a separate signed-metadata trust
   extension using the [tough/TUF reference](docs/research-register.md#reliability-and-distribution-references).
   Specify publisher key custody/rotation, trust bootstrap, expiry/clock and offline
@@ -2641,8 +2707,8 @@ release intake, CPU text parity and application acceptance.
   [open math conjectures](docs/open-math-conjectures.md#kv-compression-dimension-reduction-online-paging-and-space-time)
   only as a conditional reference for large-`k` tiered expert/KV eviction while
   preserving deterministic policy controls). On X1 and X2, qualify state and
-  resource bounds, fixed held-out objective and independent blinded rubric
-  quality scores, useful-answer latency, Stop/Retry, cleanup and native
+  resource bounds, fixed held-out objective and Q1/U5 independent blinded agent
+  rubric quality scores, useful-answer latency, Stop/Retry, cleanup and native
   application behavior against Bonsai 2.5 with explicit rollback. Follow the
   [launch qualification contract](docs/model-selection.md#bonsai-3-launch-qualification).
 

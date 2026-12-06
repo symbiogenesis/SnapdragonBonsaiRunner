@@ -115,6 +115,6 @@ and after teardown (`ACLineStatus=1`, Battery 98%, BatterySaver=0 throughout):
 
 Physical Snapdragon X1 hardware runs, multi-context M1–M3 Job-commit
 calibration sweeps, sustained throughput/energy benchmarks, hosted Runner CI
-acceptance, and independent human qualitative/listening reviews (`Q1`, `P5`,
+acceptance, and independent agent quality/audio assessments (`Q1`, `P5`,
 speech) remain open in [PLAN.md](../../PLAN.md). Prior `0.1.31`, `0.1.30` and
 `0.1.28` receipts retain their original identities and verdicts.

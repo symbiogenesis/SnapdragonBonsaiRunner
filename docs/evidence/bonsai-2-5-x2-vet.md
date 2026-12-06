@@ -58,7 +58,7 @@ This note records bounded AC-logged owner-device trials on Snapdragon X2 for `pr
 
 ## Delegated blinded `DR-G2` review and fail-closed `dr-g2-score` verdict (`drG2Passed: false` — No-Go for default flip)
 
-- **Reviewer provenance & tooling:** Owner-delegated blinded assessment (`reviewerId: "agent-delegated-by-owner"`, not an independent external human reviewer). All four `Arm A` / `Arm B` ratings were locked blind against `dr-g2-blind-packet.json` (`6dc82c06...`) before `dr-g2-blind-key.json` (`b6f40f7a...`) was unblinded via prebuilt `bonsai-tools.exe` `dr-g2-apply-reviews` and independently re-scored via `dr-g2-score`.
+- **Reviewer provenance & tooling:** Blinded assessment by a single delegated agent (`reviewerId: "agent-delegated-by-owner"`). All four `Arm A` / `Arm B` ratings were locked blind against `dr-g2-blind-packet.json` (`6dc82c06...`) before `dr-g2-blind-key.json` (`b6f40f7a...`) was unblinded via prebuilt `bonsai-tools.exe` `dr-g2-apply-reviews` and independently re-scored via `dr-g2-score`.
 - **Retained review & score artifacts (same Trial #3 directory):**
   - `dr-g2-blind-packet-reviewed.json`: SHA-256 `19c40b843a14ca92dcedbf188305fc3d5f3dad33d97c9071d640b98cde0a1393`
   - `dr-g2-evidence-reviewed.json`: SHA-256 `a9110b2f498ec50e781d50081de54b470be76566aa29372f4181869efd57218b`
@@ -125,6 +125,6 @@ This note records bounded AC-logged owner-device trials on Snapdragon X2 for `pr
 
 ## Remaining qualification limits
 
-- Delegated blinded `DR-G2` review (`reviewerId: "agent-delegated-by-owner"`, not an independent external human reviewer) passed `4/4` gates on Trial #4 (`eff37bb1...`, `drG2Passed: true`). Trial #3's single-prompt `n = 1` Thinking-OFF packet (`6dc82c06...`, `9d8e9a71...`, `drG2Passed: false`) remains preserved as historical record.
+- Single-agent blinded `DR-G2` review (`reviewerId: "agent-delegated-by-owner"`) passed `4/4` gates on Trial #4 (`eff37bb1...`, `drG2Passed: true`). Trial #3's single-prompt `n = 1` Thinking-OFF packet (`6dc82c06...`, `9d8e9a71...`, `drG2Passed: false`) remains preserved as historical record.
 - `Ternary-Bonsai-2.5-27B-PQ2_0` (Orca-free, 100% Apache-2.0) + local-verified `daisyrose-npu-r16-drw1.gguf @ 1.0` (`config/daisyrose-lora.lock.json`, `ba307a5f...`) is now the native Rust default (`--use-original-pq2` and `--publisher-engine` retain `Swift-Bonsai-2-PQ2_0` + Orca rollback); uploading `daisyrose-npu-r16-drw1.gguf` to an immutable remote HTTPS host (`huggingface` or `github-release`) and flipping `defaultEnabled: true` in `config/daisyrose-lora.lock.json` remain open before clean installs auto-download DaisyRose.
-- Independent human `DR-G2` review, direct head-to-head benchmark vs `Swift-Bonsai-2-PQ2_0`, Snapdragon X1 testing, physical X1/X2 Hexagon NPU / Adreno Vulkan / Composite device-resident multi-rank LoRA trials, owning CI (`source-checks`, `foundation`), and `*-mtp` (`nextn_predict_layers = 1`, planned for `v0.1.36+`) remain open.
+- Qualified independent `DR-G2` agent evaluation, direct head-to-head benchmark vs `Swift-Bonsai-2-PQ2_0`, Snapdragon X1 testing, physical X1/X2 Hexagon NPU / Adreno Vulkan / Composite device-resident multi-rank LoRA trials, owning CI (`source-checks`, `foundation`), and `*-mtp` (`nextn_predict_layers = 1`, planned for `v0.1.36+`) remain open.

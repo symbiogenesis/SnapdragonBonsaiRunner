@@ -84,7 +84,7 @@ copies.
 
 X1/X2 device trials on `0.1.34`, multi-context M1–M3 calibration, sustained
 throughput/energy benchmarks, hosted Runner CI acceptance, full Prism
-`Foundation` repair, and human qualitative/listening reviews (`Q1`, `P5`,
-speech) remain open in [PLAN.md](../../PLAN.md). Prior
+`Foundation` repair, and independent agent quality/audio assessments (`Q1`,
+`P5`, speech) remain open in [PLAN.md](../../PLAN.md). Prior
 [0.1.32](prism-0.1.32-release.md), `0.1.31`, `0.1.30`, and `0.1.28` records
 retain their original identities and verdicts.

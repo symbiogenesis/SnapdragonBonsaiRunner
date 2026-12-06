@@ -1428,7 +1428,7 @@ fn validate_distinct_evidence_prompts(evidence: &DrG2Evidence) -> crate::Result<
 
 #[expect(
     clippy::too_many_lines,
-    reason = "Fail-closed validation of split disjointness, human review, and all DR-G2 quality/safety gates."
+    reason = "Fail-closed validation of split disjointness, review provenance, and all DR-G2 quality/safety gates."
 )]
 pub(super) fn score_dr_g2_evidence(evidence: &DrG2Evidence) -> crate::Result<Value> {
     let contract_scope = validate_evidence_header(evidence)?;
@@ -2204,7 +2204,7 @@ impl DrG2SealedCapture {
     }
 }
 
-/// Generates a blinded side-by-side human-review packet and separate integrity-protected unblinding key.
+/// Generates a blinded side-by-side assessment packet and separate integrity-protected unblinding key.
 pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> {
     if request.operation != Operation::DrG2BlindPacket {
         return Err("Invalid operation dispatch for dr-g2-blind-packet.".into());

@@ -66,7 +66,8 @@ work. A1/R1 still require the exact-source analyzer/link/package receipts and
 actual native UI Stop, acknowledged cleanup, Reload, explicit Retry, preserved
 drafts/history and rollback. D1 still needs real Schannel/proxy and clean-machine
 setup/update acceptance. Q1 needs complete captured answers/clips and independent
-human review; fixed speech-packet capture support supplies no listening verdict.
+agent rubric assessment; fixed speech-packet capture support supplies no
+listening verdict.
 
 The child-environment snapshot guard closes one credential-admission race.
 At that source, PSEC host-loopback still reached other local services, same-user
@@ -128,7 +129,7 @@ for Source checks (including main-branch dependency auditing), Foundation and
 hosted-only native acceptance preparation. Require the expected source/compiler,
 strict-analyzer, production-link, workflow and inventory receipts before device work.
 Existing application, distribution and complete-answer/listening packets still
-need actual-system captures and independent human review. Scratch/PSEC-private
+need actual-system captures and independent agent assessment. Scratch/PSEC-private
 temp quotas, broker-only transport and same-user isolation remain open.
 
 Native power endpoints observed AC disconnected, battery saver off and charge
