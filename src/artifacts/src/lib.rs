@@ -46,7 +46,10 @@ mod install;
 #[cfg(feature = "archive")]
 pub use install::{RuntimeStagingError, stage_runtime, stage_runtime_cleaned};
 pub mod lora_adapter;
-pub use lora_adapter::{MultiRankEnvelope, VerifiedMultiRankAdapter, verify_multi_rank_lora_gguf};
+pub use lora_adapter::{
+    MultiRankEnvelope, VerifiedMultiRankAdapter, verify_explicit_chat_lora_gguf,
+    verify_multi_rank_lora_gguf,
+};
 #[cfg(feature = "speech-lora")]
 pub mod asr_edit_capture;
 #[cfg(feature = "speech-lora")]

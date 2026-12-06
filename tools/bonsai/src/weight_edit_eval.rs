@@ -18,6 +18,7 @@ use crate::Result;
 use crate::identity::{Hasher, is_lower_hex};
 mod assessment;
 mod logit_replay;
+mod objective_replay;
 mod review;
 mod w8;
 
@@ -45,6 +46,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 enum Request {
+    ObjectivePolicy(Box<objective_replay::PolicyRequest>),
+    ObjectiveReplay(Box<objective_replay::ReplayRequest>),
     W8Screen(Box<w8::Screen>),
     Plan(Box<PlanRequest>),
     Score(Box<ScoreRequest>),
@@ -1468,11 +1471,32 @@ fn evaluate_quality(
                 pair.pair_id
             ));
         }
-        if baseline_objective == Some(true) && candidate_objective == Some(false) {
-            objective_regressions += 1;
+        let (baseline_review, candidate_review) = match comparison {
+            QualityComparison::EndToEnd => (
+                pair.baseline_review_evidence.as_ref(),
+                pair.candidate_review_evidence.as_ref(),
+            ),
+            QualityComparison::WeightOnly => (
+                pair.baseline_review_evidence.as_ref(),
+                middle.and_then(|arm| arm.review_evidence.as_ref()),
+            ),
+            QualityComparison::ExecutionOnly => (
+                middle.and_then(|arm| arm.review_evidence.as_ref()),
+                pair.candidate_review_evidence.as_ref(),
+            ),
+        };
+        let individual_losses = match (baseline_review, candidate_review) {
+            (Some(base), Some(candidate)) => base.objective_losses_against(candidate)?,
+            _ => None,
+        };
+        let losses = individual_losses.unwrap_or_else(|| {
+            usize::from(baseline_objective == Some(true) && candidate_objective == Some(false))
+        });
+        if losses != 0 {
+            objective_regressions += losses;
             reasons.push(format!(
-                "Pair '{}' regressed on an objective check passed by baseline.",
-                pair.pair_id
+                "Pair '{}' regressed on {losses} objective check(s) passed by baseline.",
+                pair.pair_id,
             ));
         }
         for rating in &pair.rubric_ratings {
@@ -1969,6 +1993,8 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
 pub fn run(request: Value) -> Result<Value> {
     let parsed: Request = serde_json::from_value(request).map_err(|err| err.to_string())?;
     match parsed {
+        Request::ObjectivePolicy(request) => objective_replay::plan(*request),
+        Request::ObjectiveReplay(request) => objective_replay::replay(*request),
         Request::Plan(plan) => run_plan(*plan),
         Request::Score(score) => run_score(*score, Vec::new()),
         Request::Execute(exec) => run_execute(*exec),
@@ -4202,6 +4228,94 @@ mod tests {
             scored["quality"]["executionOnly"]["objectiveRegressions"],
             1
         );
+        Ok(())
+    }
+
+    #[test]
+    fn score_rejects_individual_objective_loss_hidden_by_equal_aggregate_failure() -> Result<()> {
+        let seed = json!({"operation":"score","schemaVersion":1,
+            "aggregatePower":{"before":ac_snap("connected"),"after":ac_snap("connected")},
+            "arms":base_arms("connected"),
+            "pairs":[pair("p1","AB","facts","g1",1000.0,800.0,1400,800,4,4)]});
+        let mut complete = with_frozen_w1_assessment(seed)?;
+        let task = complete["pairs"][0]["taskSha256"]
+            .as_str()
+            .ok_or("Missing task digest")?
+            .to_owned();
+        let policy = json!({"schemaVersion":1,"taskSha256":task,"checks":[
+            {"id":"red","mandatory":false,"condition":{"kind":"contains","text":"red"}},
+            {"id":"blue","mandatory":false,"condition":{"kind":"contains","text":"blue"}}
+        ]});
+        let policy_digest =
+            run(json!({"operation":"objective-policy","policy":policy}))?["policySha256"]
+                .as_str()
+                .ok_or("Missing policy digest")?
+                .to_owned();
+        complete["frozenPlan"]["w1Assessment"]["tasks"][task.as_str()]["objectivePolicySha256"] =
+            json!(policy_digest);
+        complete["planSha256"] = run(complete["frozenPlan"].clone())?["planSha256"].clone();
+        // Every repeat of this task needs the same frozen policy. Original and
+        // dense candidate pass the red check; sparse loses it, but passes blue.
+        let rows = complete["pairs"].as_array_mut().ok_or("Missing pairs")?;
+        for row in rows
+            .iter_mut()
+            .filter(|row| row["taskSha256"].as_str() == Some(task.as_str()))
+        {
+            let replay = |answer: &str| {
+                run(json!({"operation":"objective-replay","policy":policy,
+                    "expectedPolicySha256":policy_digest,"answer":answer,
+                    "expectedAnswerSha256":crate::identity::sha256(answer.as_bytes())}))
+            };
+            for (answer, answer_key, review_key, verdict_key) in [
+                (
+                    "red",
+                    "baselineAnswerSha256",
+                    "baselineReviewEvidence",
+                    "objectiveBaselinePassed",
+                ),
+                (
+                    "blue",
+                    "candidateAnswerSha256",
+                    "candidateReviewEvidence",
+                    "objectiveCandidatePassed",
+                ),
+            ] {
+                let receipt = replay(answer)?["objectiveEvidence"].clone();
+                row[answer_key] = receipt["answerSha256"].clone();
+                row[verdict_key] = receipt["objectiveChecksPassed"].clone();
+                row[review_key] = fixture_answer_review(
+                    &receipt["answerSha256"],
+                    &policy_digest,
+                    BTreeMap::from([("adherence", json!(4))]),
+                    &receipt["objectiveChecksPassed"],
+                    &receipt["mandatoryChecksPassed"],
+                );
+                row[review_key]["objectiveEvidence"] = receipt;
+            }
+            let receipt = replay("red")?["objectiveEvidence"].clone();
+            let middle = &mut row["middleControl"];
+            middle["answerSha256"] = receipt["answerSha256"].clone();
+            middle["objectiveChecksPassed"] = receipt["objectiveChecksPassed"].clone();
+            middle["reviewEvidence"] = fixture_answer_review(
+                &receipt["answerSha256"],
+                &policy_digest,
+                BTreeMap::from([("adherence", json!(4))]),
+                &receipt["objectiveChecksPassed"],
+                &receipt["mandatoryChecksPassed"],
+            );
+            middle["reviewEvidence"]["objectiveEvidence"] = receipt;
+        }
+        let scored = run(complete.clone())?;
+        assert_eq!(scored["decision"], "no-go");
+        assert_eq!(scored["quality"]["weightOnly"]["passed"], true);
+        assert_eq!(scored["quality"]["executionOnly"]["passed"], false);
+        assert_eq!(
+            scored["quality"]["executionOnly"]["objectiveRegressions"],
+            2
+        );
+        complete["pairs"][0]["candidateReviewEvidence"]["objectiveEvidence"]["checkResults"][0]["passed"] =
+            json!(true);
+        assert!(run(complete).is_err());
         Ok(())
     }
 
