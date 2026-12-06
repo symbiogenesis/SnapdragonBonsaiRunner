@@ -256,6 +256,7 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
     let mut quality_failures = Vec::new();
     let mut normal_quality_pass = true;
     let mut equal_quality_pass = true;
+    let mut equal_resource_ceilings_met = true;
     let mut failures = Vec::new();
     let evidence = serde_json::to_vec(&(
         &screen.plan_sha256,
@@ -333,6 +334,7 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
                     let over_budget = equal_effort
                         && (run.total_ms > task.equal_time_limit_ms
                             || run.serving_private_bytes > task.equal_private_limit_bytes);
+                    equal_resource_ceilings_met &= !over_budget;
                     if run.complete {
                         coverage_row[slot][1] += 1;
                         require_sha256(
@@ -570,7 +572,10 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
     };
     let quality_pass = normal_quality_pass && quality_gain(2, 0);
     let compensation_preserved_omitted = quality_nonregression(2, 1);
-    let equal_pass = equal_quality_pass && quality_gain(4, 3) && quality_gain(4, 2);
+    let distinct_candidate_effort =
+        assessment.compensated_equal_effort_sha256 != assessment.normal_effort_sha256;
+    let equal_pass =
+        distinct_candidate_effort && equal_quality_pass && quality_gain(4, 3) && quality_gain(4, 2);
     let decision = if screen.infrastructure_valid != Some(true) {
         "ineligible-infrastructure"
     } else if !power.matched {
@@ -597,6 +602,8 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
         "categoryLatencyCapPassed":category_cap_passed,"byCategoryAndOrdering":category_resources,
         "normalReviewedGain":quality_pass, "compensationPreservedOmitted":compensation_preserved_omitted,
         "compensationImprovedOmitted":quality_gain(2,1), "equalResourceReviewedGain":equal_pass, "byOrdering": orders,
+        "equalResourceCeilingsMet":equal_resource_ceilings_met,
+        "distinctCompensatedEffortPolicy":distinct_candidate_effort,
         "normalStageResourcesByOrdering":stages_by_order,
         "coverageColumns":["planned","complete","reviewed"],"coverageByCategory":coverage,
         "scoreTotalOrder":["original","omitted","compensated","original-equal","compensated-equal"],
@@ -730,7 +737,27 @@ mod tests {
         let failed = run(over)?;
         assert_eq!(failed["decision"], "no-go");
         assert_eq!(failed["normalResourceThresholdsMet"], true);
+        assert_eq!(failed["equalResourceCeilingsMet"], false);
         assert_eq!(failed["incompleteOrOverBudget"][0]["budgetExceeded"], true);
+        let mut repeated_effort = screen.clone();
+        repeated_effort["frozenPlan"]["w8Assessment"]["compensatedEqualEffortSha256"] =
+            json!(sha("normal"));
+        repeated_effort["planSha256"] =
+            run(repeated_effort["frozenPlan"].clone())?["planSha256"].clone();
+        for blocks in repeated_effort["observations"]
+            .as_object_mut()
+            .ok_or("fixture observations")?
+            .values_mut()
+        {
+            for (index, arm) in [(0, 1), (1, 0)] {
+                blocks[index]["equalResource"][arm]["effortSha256"] = json!(sha("normal"));
+            }
+        }
+        let repeated = run(repeated_effort)?;
+        assert_eq!(repeated["normalReviewedGain"], true);
+        assert_eq!(repeated["equalResourceCeilingsMet"], true);
+        assert_eq!(repeated["equalResourceReviewedGain"], false);
+        assert_eq!(repeated["decision"], "no-go");
         let mut missing = screen.clone();
         missing["observations"][sha("facts")] = json!([]);
         assert!(run(missing).is_err());
@@ -766,6 +793,10 @@ mod tests {
             .ok_or("fixture run")?
             .remove("dimensionReviews");
         assert_eq!(run(legacy)?["decision"], "pending-review-evidence");
+        let mut historical = screen.clone();
+        historical["observations"][sha("facts")][0]["normal"][2]["dimensionReviews"][0]["reviewMethod"] =
+            json!("independent-human");
+        assert_eq!(run(historical)?["decision"], "pending-review-evidence");
         let mut disagreement = screen.clone();
         disagreement["observations"][sha("facts")][0]["normal"][2]["dimensionReviews"][1]["ratings"]
             ["correctness"]["score"] = json!(2);
