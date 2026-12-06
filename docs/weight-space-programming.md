@@ -221,6 +221,21 @@ reasoning-only, interrupted or absent candidate answer cannot earn a pass.
 An incomplete baseline leaves that pair without a nonregression verdict.
 Invalid infrastructure makes the scheduled comparison ineligible.
 
+For native W1 scoring, freeze `w1Assessment.rubricSha256` and each task's
+`objectivePolicySha256` before intake. The three answers require independent
+typed `baselineReviewEvidence`, `middleControl.reviewEvidence` and
+`candidateReviewEvidence`. Each contains `objectiveEvidence` with the exact
+answer, policy and receipt digests and mandatory/objective verdicts, and two
+`dimensionReviews` with explicit independent-agent or independent-human method,
+distinct reviewer and decision identities, exact answer and rubric digests,
+and the agreed scores, reasons and supporting passages for all frozen
+dimensions. The scorer rejects mismatched summaries and provenance, and
+withholds eligibility when typed evidence is missing or reviewers disagree.
+Legacy scalar/hash-only rows can be read for diagnostic replay but cannot
+advance a candidate. These checks do not authenticate reviewer identities or
+derive an oracle verdict from answer bytes; the independent replay and review
+qualification remain prerequisites for promotion.
+
 Require every mandatory objective and adapter-preservation check to pass and
 allow zero losses on objective checks the dense baseline passes. Require each
 candidate rating to reach **3/4** and allow at most a **one-point paired loss**

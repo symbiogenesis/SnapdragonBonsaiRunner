@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use crate::Result;
 use crate::identity::{Hasher, is_lower_hex};
 mod assessment;
+mod review;
 mod w8;
 
 const SCHEMA_VERSION: u32 = 1;
@@ -318,6 +319,8 @@ struct MiddleControl {
     mandatory_checks_passed: Option<bool>,
     objective_checks_passed: Option<bool>,
     ratings: BTreeMap<String, u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_evidence: Option<review::AnswerReview>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -339,6 +342,10 @@ struct PairedObservation {
     candidate_answer_sha256: Option<String>,
     #[serde(default)]
     review_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    baseline_review_evidence: Option<review::AnswerReview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    candidate_review_evidence: Option<review::AnswerReview>,
     #[serde(default)]
     middle_control: Option<MiddleControl>,
     baseline_arm: ArmKind,
@@ -1609,6 +1616,8 @@ fn collect_metrics<'a>(
             "baselineAnswerSha256": pair.baseline_answer_sha256,
             "candidateAnswerSha256": pair.candidate_answer_sha256,
             "reviewSha256": pair.review_sha256,
+            "baselineReviewEvidence": pair.baseline_review_evidence,
+            "candidateReviewEvidence": pair.candidate_review_evidence,
             "middleControl": pair.middle_control,
             "baselineComplete": pair.baseline_complete,
             "candidateComplete": pair.candidate_complete,
@@ -1907,6 +1916,7 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
         "observationsSha256": observations_sha256,
         "observationsPinMatched": request.expected_observations_sha256.is_some(),
         "promotionQualified": false,
+        "reviewAuthenticityVerified": false,
         "eligible": eligible,
         "eligibilityReasons": eligibility_reasons,
         "heldoutCoverage": coverage,
@@ -3423,6 +3433,8 @@ fn run_execute_with_runner(
                 baseline_answer_sha256: None,
                 candidate_answer_sha256: None,
                 review_sha256: None,
+                baseline_review_evidence: None,
+                candidate_review_evidence: None,
                 middle_control: None,
                 baseline_arm,
                 candidate_arm,
@@ -3751,6 +3763,37 @@ mod tests {
         Ok(())
     }
 
+    fn fixture_answer_review(
+        answer: &Value,
+        policy: &str,
+        ratings: BTreeMap<&str, Value>,
+        objective: &Value,
+        mandatory: &Value,
+    ) -> Value {
+        let ratings = ratings
+            .into_iter()
+            .map(|(dimension, score)| {
+                (
+                    dimension,
+                    json!({"score":score,"reason":"Independent fixture rating",
+                "supportingPassage":"Fixture answer"}),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let reviews = ["reviewer-a", "reviewer-b"].map(|reviewer| {
+            json!({
+                "reviewMethod":"independent-agent", "reviewerId":reviewer,
+                "answerSha256":answer, "rubricSha256":hex_fill('9'),
+                "decisionSha256":crate::identity::sha256(format!("{answer}-{reviewer}").as_bytes()),
+                "ratings":ratings
+            })
+        });
+        json!({"objectiveEvidence":{"policySha256":policy,"answerSha256":answer,
+            "receiptSha256":crate::identity::sha256(format!("{answer}-objective").as_bytes()),
+            "mandatoryChecksPassed":mandatory,"objectiveChecksPassed":objective},
+            "dimensionReviews":reviews})
+    }
+
     fn with_frozen_w1_assessment(mut request: Value) -> Result<Value> {
         let mut plan = base_plan_request();
         plan["pins"]["checkerSha256"] = json!(hex_fill('d'));
@@ -3777,9 +3820,12 @@ mod tests {
                     } else {
                         vec!["adherence"]
                     };
+                    let policy =
+                        crate::identity::sha256(format!("{task_id}-objective-policy").as_bytes());
                     tasks.insert(
                         task_id.clone(),
-                        json!({"groupId":group_id,"category":category,"dimensions":dimensions}),
+                        json!({"groupId":group_id,"category":category,"dimensions":dimensions,
+                            "objectivePolicySha256":policy}),
                     );
                     if split == "heldout" {
                         for (index, order) in ["AB", "BA"].into_iter().enumerate() {
@@ -3828,6 +3874,40 @@ mod tests {
                                 "mandatoryChecksPassed":true, "objectiveChecksPassed":true,
                                 "ratings":dimensions.iter().map(|dimension| (*dimension, 4)).collect::<BTreeMap<_, _>>()
                             });
+                            row["baselineReviewEvidence"] = fixture_answer_review(
+                                &row["baselineAnswerSha256"],
+                                &policy,
+                                dimensions
+                                    .iter()
+                                    .map(|&dimension| {
+                                        (dimension, seed_rating["baselineScore"].clone())
+                                    })
+                                    .collect(),
+                                &row["objectiveBaselinePassed"],
+                                &json!(true),
+                            );
+                            row["candidateReviewEvidence"] = fixture_answer_review(
+                                &row["candidateAnswerSha256"],
+                                &policy,
+                                dimensions
+                                    .iter()
+                                    .map(|&dimension| {
+                                        (dimension, seed_rating["candidateScore"].clone())
+                                    })
+                                    .collect(),
+                                &row["objectiveCandidatePassed"],
+                                &row["mandatoryChecksPassed"],
+                            );
+                            row["middleControl"]["reviewEvidence"] = fixture_answer_review(
+                                &row["middleControl"]["answerSha256"],
+                                &policy,
+                                dimensions
+                                    .iter()
+                                    .map(|&dimension| (dimension, json!(4)))
+                                    .collect(),
+                                &json!(true),
+                                &json!(true),
+                            );
                             rows.push(row);
                         }
                     }
@@ -3836,7 +3916,8 @@ mod tests {
             }
             plan["splits"][split] = json!(split_tasks);
         }
-        plan["w1Assessment"] = json!({"sealedPacketSha256":hex_fill('7'),"executionSettingsSha256":hex_fill('8'),"tasks":tasks});
+        plan["w1Assessment"] = json!({"sealedPacketSha256":hex_fill('7'),"executionSettingsSha256":hex_fill('8'),
+            "rubricSha256":hex_fill('9'),"tasks":tasks});
         request["planSha256"] = run(plan.clone())?["planSha256"].clone();
         request["frozenPlan"] = plan;
         request["infrastructureValid"] = json!(true);
@@ -3893,6 +3974,51 @@ mod tests {
         let mut duplicate = complete;
         duplicate["pairs"][0]["ordering"] = json!("BA");
         assert!(run(duplicate).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn score_requires_three_independently_reviewed_w1_answers() -> Result<()> {
+        let seed = json!({"operation":"score","schemaVersion":1,
+            "aggregatePower":{"before":ac_snap("connected"),"after":ac_snap("connected")},
+            "arms":base_arms("connected"),
+            "pairs":[pair("p1","AB","facts","g1",1000.0,800.0,1000,800,4,4)]});
+        let complete = with_frozen_w1_assessment(seed)?;
+        let scored = run(complete.clone())?;
+        assert_eq!(scored["decision"], "advance-latency");
+        assert_eq!(scored["reviewAuthenticityVerified"], false);
+        assert_eq!(scored["promotionQualified"], false);
+        for path in ["baselineReviewEvidence", "candidateReviewEvidence"] {
+            let mut legacy = complete.clone();
+            legacy["pairs"][0][path] = Value::Null;
+            assert_eq!(run(legacy)?["decision"], "ineligible");
+        }
+        let mut legacy = complete.clone();
+        legacy["pairs"][0]["middleControl"]["reviewEvidence"] = Value::Null;
+        assert_eq!(run(legacy)?["decision"], "ineligible");
+        let mut disagreement = complete.clone();
+        disagreement["pairs"][0]["candidateReviewEvidence"]["dimensionReviews"][1]["ratings"]["adherence"]
+            ["score"] = json!(3);
+        assert_eq!(run(disagreement)?["decision"], "ineligible");
+        for (field, value) in [
+            ("answerSha256", json!(hex_fill('a'))),
+            ("rubricSha256", json!(hex_fill('a'))),
+            ("reviewerId", json!("reviewer-a")),
+        ] {
+            let mut changed = complete.clone();
+            changed["pairs"][0]["candidateReviewEvidence"]["dimensionReviews"][1][field] = value;
+            assert!(run(changed).is_err(), "{field}");
+        }
+        let mut changed = complete.clone();
+        changed["pairs"][0]["candidateReviewEvidence"]["objectiveEvidence"]["policySha256"] =
+            json!(hex_fill('a'));
+        assert!(run(changed).is_err());
+        let mut changed = complete.clone();
+        changed["pairs"][0]["mandatoryChecksPassed"] = json!(false);
+        assert!(run(changed).is_err());
+        let mut changed = complete;
+        changed["pairs"][0]["rubricRatings"][0]["candidateScore"] = json!(3);
+        assert!(run(changed).is_err());
         Ok(())
     }
 
@@ -3966,7 +4092,16 @@ mod tests {
             ("ratings", json!({"adherence":2})),
         ] {
             let mut losing_dense = complete.clone();
-            losing_dense["pairs"][0]["middleControl"][field] = value;
+            let middle = &mut losing_dense["pairs"][0]["middleControl"];
+            middle[field] = value.clone();
+            if field == "ratings" {
+                for reviewer in 0..2 {
+                    middle["reviewEvidence"]["dimensionReviews"][reviewer]["ratings"]["adherence"]
+                        ["score"] = json!(2);
+                }
+            } else {
+                middle["reviewEvidence"]["objectiveEvidence"][field] = value;
+            }
             let scored = run(losing_dense)?;
             assert_eq!(scored["decision"], "no-go", "{field}");
             assert_eq!(scored["quality"]["endToEndPassed"], true);
@@ -3978,6 +4113,10 @@ mod tests {
         let mut losing_sparse = complete;
         losing_sparse["pairs"][0]["objectiveBaselinePassed"] = json!(false);
         losing_sparse["pairs"][0]["objectiveCandidatePassed"] = json!(false);
+        losing_sparse["pairs"][0]["baselineReviewEvidence"]["objectiveEvidence"]["objectiveChecksPassed"] =
+            json!(false);
+        losing_sparse["pairs"][0]["candidateReviewEvidence"]["objectiveEvidence"]["objectiveChecksPassed"] =
+            json!(false);
         let scored = run(losing_sparse)?;
         assert_eq!(scored["decision"], "no-go");
         assert_eq!(scored["quality"]["endToEndPassed"], true);

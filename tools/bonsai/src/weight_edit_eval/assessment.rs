@@ -1,3 +1,4 @@
+use super::review::AnswerReview;
 use super::{
     ArmKind, BTreeMap, BTreeSet, ComparisonFamily, NumericalCheck, NumericalTolerances,
     OrderingMode, PlanRequest, Result, ScoreRequest, Value, json, require_nonempty_token,
@@ -24,6 +25,9 @@ const CATEGORIES: [&str; 5] = [
 pub(super) struct Assessment {
     sealed_packet_sha256: String,
     execution_settings_sha256: String,
+    // Keep legacy plans replayable but ineligible for the typed review gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rubric_sha256: Option<String>,
     tasks: BTreeMap<String, Task>,
 }
 
@@ -33,6 +37,8 @@ struct Task {
     group_id: String,
     category: String,
     dimensions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    objective_policy_sha256: Option<String>,
 }
 
 impl Assessment {
@@ -61,6 +67,9 @@ impl Assessment {
         }
         require_sha256(&self.sealed_packet_sha256, "sealedPacketSha256")?;
         require_sha256(&self.execution_settings_sha256, "executionSettingsSha256")?;
+        if let Some(digest) = &self.rubric_sha256 {
+            require_sha256(digest, "W1 rubricSha256")?;
+        }
         let mut groups = BTreeMap::new();
         let mut task_count = 0;
         for (split, ids) in [
@@ -75,6 +84,9 @@ impl Assessment {
                     .get(id)
                     .ok_or("Missing frozen split task in w1Assessment.tasks.")?;
                 require_sha256(&task.group_id, "task.groupId")?;
+                if let Some(digest) = &task.objective_policy_sha256 {
+                    require_sha256(digest, "W1 objectivePolicySha256")?;
+                }
                 if !CATEGORIES.contains(&task.category.as_str()) || task.dimensions.is_empty() {
                     return Err("Each W1 task requires a W1 category and rated dimensions.".into());
                 }
@@ -123,6 +135,40 @@ impl Assessment {
             return Err("W1 task inventory contains tasks outside the frozen splits.".into());
         }
         Ok(())
+    }
+}
+
+fn typed_review_matches(
+    assessment: &Assessment,
+    task: &Task,
+    evidence: Option<&AnswerReview>,
+    answer: Option<&str>,
+    ratings: &BTreeMap<String, u8>,
+    objective: Option<bool>,
+    mandatory: Option<bool>,
+) -> Result<bool> {
+    let (Some(rubric), Some(policy), Some(evidence), Some(answer)) = (
+        &assessment.rubric_sha256,
+        &task.objective_policy_sha256,
+        evidence,
+        answer,
+    ) else {
+        return Ok(false);
+    };
+    let agreed = evidence.verify(
+        policy,
+        &task.dimensions,
+        answer,
+        rubric,
+        objective,
+        mandatory,
+    )?;
+    // Keep the historical scalar summaries readable while refusing to score
+    // any result that disagrees with its exact frozen reviewers' decisions.
+    match agreed {
+        Some(agreed) if &agreed == ratings => Ok(true),
+        Some(_) => Err("W1 review evidence disagrees with reported dimension ratings.".into()),
+        None => Ok(false),
     }
 }
 
@@ -266,7 +312,7 @@ pub(super) fn check_score(
                 ));
             }
         }
-        let middle_reviewed = pair.middle_control.as_ref().is_some_and(|middle| {
+        let mut middle_reviewed = pair.middle_control.as_ref().is_some_and(|middle| {
             row[4] += usize::from(middle.complete);
             middle.complete
                 && middle
@@ -282,16 +328,27 @@ pub(super) fn check_score(
                 && middle.ratings.keys().collect::<BTreeSet<_>>()
                     == task.dimensions.iter().collect()
         });
+        if middle_reviewed && let Some(middle) = &pair.middle_control {
+            middle_reviewed = typed_review_matches(
+                assessment,
+                task,
+                middle.review_evidence.as_ref(),
+                middle.answer_sha256.as_deref(),
+                &middle.ratings,
+                middle.objective_checks_passed,
+                middle.mandatory_checks_passed,
+            )?;
+        }
         if middle_reviewed {
             row[5] += 1;
         } else {
             reasons.push(format!(
-                "Pair '{}' lacks a complete independently reviewed edited-dense control.",
+                "Pair '{}' lacks a complete typed independently reviewed edited-dense control or reviewers disagree.",
                 pair.pair_id
             ));
         }
         let dimensions: BTreeSet<_> = pair.rubric_ratings.iter().map(|r| &r.dimension).collect();
-        let reviewed = dimensions == task.dimensions.iter().collect()
+        let mut reviewed = dimensions == task.dimensions.iter().collect()
             && pair.mandatory_checks_passed.is_some()
             && pair.objective_baseline_passed.is_some()
             && pair.objective_candidate_passed.is_some()
@@ -306,8 +363,37 @@ pub(super) fn check_score(
                     .as_deref()
                     .is_some_and(|d| super::is_lower_hex(d, 64))
             });
+        if reviewed {
+            let baseline_ratings = pair
+                .rubric_ratings
+                .iter()
+                .map(|rating| (rating.dimension.clone(), rating.baseline_score))
+                .collect();
+            let candidate_ratings = pair
+                .rubric_ratings
+                .iter()
+                .map(|rating| (rating.dimension.clone(), rating.candidate_score))
+                .collect();
+            reviewed = typed_review_matches(
+                assessment,
+                task,
+                pair.baseline_review_evidence.as_ref(),
+                pair.baseline_answer_sha256.as_deref(),
+                &baseline_ratings,
+                pair.objective_baseline_passed,
+                None,
+            )? && typed_review_matches(
+                assessment,
+                task,
+                pair.candidate_review_evidence.as_ref(),
+                pair.candidate_answer_sha256.as_deref(),
+                &candidate_ratings,
+                pair.objective_candidate_passed,
+                pair.mandatory_checks_passed,
+            )?;
+        }
         if !reviewed {
-            reasons.push(format!("Pair '{}' lacks its complete answer/review identities, objective checks or frozen ratings.", pair.pair_id));
+            reasons.push(format!("Pair '{}' lacks its complete typed answer/review identities, objective checks or frozen ratings, or reviewers disagree.", pair.pair_id));
         }
         if pair.baseline_complete && pair.candidate_complete && reviewed {
             row[3] += 1;
