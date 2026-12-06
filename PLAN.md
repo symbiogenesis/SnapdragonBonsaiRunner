@@ -1085,6 +1085,21 @@ were still absent from the known staging/cache paths. Obtain them from an
 owner-supplied authenticated archive, or obtain independent exclusions before
 admitting the prepared replacement. No default or production lock changed.
 
+The 2026-12-06 integrated fan-out prepares one model-free local source
+check of all four source lanes. The fixed selection is: PowerShell AST,
+adapter-sweep and FFN pipeline request/failure controls and owned-language
+guard; 16 exact `bonsai-tools` library regressions covering DR-G2 agent and
+legacy replay, FFN timing and composition, W1/W2/W4/W8, ASR producer replay
+and TTS consensus; one exact `bonsai-artifacts` ASR PCM check, one exact
+`bonsai-speech-tts` capture check, and the all-feature Release
+`bonsai-speech-asr` package build (including the replay CLI). Use the
+source-bound native supervisor built from `58739f97`, with each native
+invocation still subject to its narrower owner limit, and a single
+predeclared 840-second aggregate allowance. Estimated 600 seconds for cold
+compilation, selected execution, power snapshots, summary and cleanup;
+840 seconds is the ceiling to allow variation across the four packages,
+not a target. No model intake, full suites, benchmark, retry or hosted CI.
+The logged selection and verdicts must distinguish skipped from passed.
 #### Primary: cheaper model execution with small weight edits
 
 - [ ] **W8 — Use small editable adapters to preserve quality under substantially
