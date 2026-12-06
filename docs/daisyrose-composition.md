@@ -1107,9 +1107,19 @@ bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"generate-lo
 3. Use `generate-lock` with `defaultEnabled: true` on the reviewed artifact
    for an enablement candidate. Set `promotionReview.scoredEvidencePath`,
    `promotionReview.applyReceiptPath` and `promotionReview.applyReceiptSha256`
-   from the independently reviewed result. The command verifies the receipt,
+   from the independently reviewed result. Also set
+   `promotionReview.capture.receiptPath`, `receiptSha256` and `helperSha256`
+   from the authenticated current short-screen capture and independently
+   selected source-bound Runner helper. The command verifies the receipts,
    replays the passing DR-G2 score against the exact evidence bytes, and checks
    the base, adapter, rank, targets and configured scale against the lock.
+   It rejects a different Prism server from the compiled runtime lock, a
+   changed capture identity, incomplete or out-of-budget captures, inconsistent
+   paired launch settings, missing arm observations and unconfirmed teardown.
+   Prior runtime assessments remain historical controls; a verified score alone
+   cannot substitute for the current capture. Power observations do not qualify
+   performance, and structural verification does not authenticate the supplied
+   capture or helper pins.
    Compare the generated lock with the opt-in lock and review the compiled lock,
    package routing and license identities together.
    [Lock](../config/daisyrose-lora.lock.json), [package routing](../.github/ci/impact.json),

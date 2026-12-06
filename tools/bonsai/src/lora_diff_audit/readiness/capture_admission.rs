@@ -1,0 +1,294 @@
+//! Exact-runtime capture binding for the prepared DR-G2 enablement candidate.
+//! Authentication of the independently supplied pins remains an external gate.
+
+use std::{collections::BTreeSet, path::PathBuf};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{
+    BaseModelProfile, DrG2AppliedReviewReceipt, DrG2Evidence, MAX_DR_G2_EVIDENCE_BYTES,
+    verify_dr_g2_digest,
+};
+
+const PRISM_LOCK: &str = include_str!("../../../../../config/prism-inference.lock.json");
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct PromotionCapture {
+    receipt_path: PathBuf,
+    receipt_sha256: String,
+    helper_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Identity {
+    bytes: u64,
+    sha256: String,
+    #[serde(default)]
+    matched_expected_sha256: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Arm {
+    prompt_id: String,
+    arm: String,
+    completed: bool,
+    power_before: Value,
+    power_after: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureReceipt {
+    schema_version: u32,
+    operation: String,
+    status: String,
+    completed: bool,
+    budget_exceeded: bool,
+    owner_deadline_exceeded: bool,
+    elapsed_milliseconds: u64,
+    owner_elapsed_milliseconds: u64,
+    time_budget_seconds: u64,
+    base_model: BaseModelProfile,
+    base_model_sha256: String,
+    candidate_adapter_sha256: String,
+    candidate_adapter_bytes: u64,
+    contract_sha256: String,
+    evidence_sha256: String,
+    responses_sha256: String,
+    completed_zero_controls: usize,
+    completed_thinking_on: usize,
+    completed_thinking_off: usize,
+    skipped_prompts: Vec<String>,
+    incomplete_scored_answers: Vec<String>,
+    zero_scale_mismatches: usize,
+    helper_identity: Identity,
+    model_identity: Identity,
+    server_identity: Identity,
+    server_launch_settings: Value,
+    owner_power_before: Value,
+    owner_power_after: Value,
+    arm_power_observations: Vec<Arm>,
+    lingering_server_count: usize,
+    cred_dir_exists_after: bool,
+    #[serde(default)]
+    supplement: Option<Value>,
+}
+
+fn locked_server() -> crate::Result<(String, u64, String)> {
+    let lock: Value =
+        serde_json::from_str(PRISM_LOCK).map_err(|error| crate::cli::bounded_json_error(&error))?;
+    let mut servers = lock["files"]
+        .as_array()
+        .ok_or("Compiled Prism lock lacks a file inventory.")?
+        .iter()
+        .filter(|file| file["name"] == "prism-inference-server.exe");
+    let server = servers
+        .next()
+        .ok_or("Compiled Prism lock lacks its server.")?;
+    if servers.next().is_some() {
+        return Err("Compiled Prism lock has duplicate server entries.".into());
+    }
+    let sha256 = server["sha256"]
+        .as_str()
+        .filter(|digest| crate::identity::is_lower_hex(digest, 64))
+        .ok_or("Invalid compiled Prism server digest.")?;
+    let bytes = server["bytes"]
+        .as_u64()
+        .filter(|bytes| *bytes > 0)
+        .ok_or("Invalid compiled Prism server byte length.")?;
+    let commit = lock["commit"]
+        .as_str()
+        .filter(|commit| crate::identity::is_lower_hex(commit, 40))
+        .ok_or("Invalid compiled Prism source revision.")?;
+    Ok((sha256.to_owned(), bytes, commit.to_owned()))
+}
+
+impl PromotionCapture {
+    pub(super) fn validate_request(&self) -> crate::Result<()> {
+        bonsai_artifacts::validate_external_path(&self.receipt_path)
+            .map_err(|error| error.to_string())?;
+        if !crate::identity::is_lower_hex(&self.receipt_sha256, 64)
+            || !crate::identity::is_lower_hex(&self.helper_sha256, 64)
+        {
+            return Err("DR-G2 promotion capture and helper pins must be lowercase 64-hex.".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify(
+        &self,
+        profile: BaseModelProfile,
+        lock: &bonsai_cpu_policy::DaisyRoseLoraLock,
+        evidence: &DrG2Evidence,
+        review: &DrG2AppliedReviewReceipt,
+    ) -> crate::Result<Value> {
+        let bytes = crate::bounded_input::read_regular_file(
+            &self.receipt_path,
+            MAX_DR_G2_EVIDENCE_BYTES,
+            "DR-G2 promotion capture receipt exceeds 16 MiB.",
+        )?;
+        let digest = crate::identity::sha256(&bytes);
+        verify_dr_g2_digest("promotion capture receipt", &digest, &self.receipt_sha256)?;
+        let capture: CaptureReceipt = serde_json::from_value(
+            crate::strict_json::decode(crate::bounded_input::strip_utf8_bom(&bytes))
+                .map_err(|error| crate::cli::bounded_json_error(&error))?,
+        )
+        .map_err(|error| crate::cli::bounded_json_error(&error))?;
+        let (server_sha, server_bytes, commit) = locked_server()?;
+        if capture.schema_version != 1
+            || capture.operation != "dr-g2-capture"
+            || capture.status != "capture-completed"
+            || !capture.completed
+            || capture.budget_exceeded
+            || capture.owner_deadline_exceeded
+            || !(30..=900).contains(&capture.time_budget_seconds)
+            || capture.elapsed_milliseconds == 0
+            || capture.elapsed_milliseconds > capture.owner_elapsed_milliseconds
+            || capture.owner_elapsed_milliseconds >= capture.time_budget_seconds * 1000
+            || capture.lingering_server_count != 0
+            || capture.cred_dir_exists_after
+            || capture.supplement.is_some()
+            || !capture.skipped_prompts.is_empty()
+            || !capture.incomplete_scored_answers.is_empty()
+            || capture.zero_scale_mismatches != 0
+        {
+            return Err("DR-G2 promotion requires one completed, in-budget capture with confirmed teardown.".into());
+        }
+        if capture.base_model != profile
+            || profile != BaseModelProfile::Bonsai25Pq2
+            || capture.base_model_sha256 != lock.base_model_sha256
+            || capture.model_identity.sha256 != lock.base_model_sha256
+            || capture.model_identity.bytes
+                != bonsai_cpu_policy::Bonsai25Variant::Pq2.weight_bytes()
+            || !capture.model_identity.matched_expected_sha256
+            || capture.candidate_adapter_sha256 != lock.sha256
+            || capture.candidate_adapter_bytes != lock.bytes
+            || capture.contract_sha256 != evidence.contract_sha256
+            || capture.evidence_sha256 != review.evidence_sha256
+            || !crate::identity::is_lower_hex(&capture.responses_sha256, 64)
+            || capture.helper_identity.sha256 != self.helper_sha256
+            || capture.helper_identity.bytes == 0
+            || capture.server_identity.sha256 != server_sha
+            || capture.server_identity.bytes != server_bytes
+            || !capture.server_identity.matched_expected_sha256
+        {
+            return Err("DR-G2 promotion capture differs from the current Prism server, independently pinned helper, exact model, candidate or reviewed capture.".into());
+        }
+        if capture.completed_zero_controls != evidence.zero_scale_controls.len()
+            || capture.completed_thinking_on != evidence.thinking_on_prompts.len()
+            || capture.completed_thinking_off != evidence.thinking_off_prompts.len()
+            || !capture.server_launch_settings["absent"].is_object()
+            || capture.server_launch_settings["absent"]
+                .as_object()
+                .is_some_and(serde_json::Map::is_empty)
+            || capture.server_launch_settings["absent"] != capture.server_launch_settings["loaded"]
+        {
+            return Err(
+                "DR-G2 promotion capture has mismatched arm settings or prompt inventory.".into(),
+            );
+        }
+        let mut expected = BTreeSet::new();
+        for pair in &evidence.zero_scale_controls {
+            for arm in ["zero-no-adapter", "zero-scale"] {
+                expected.insert((pair.prompt_id.as_str(), arm));
+            }
+        }
+        for id in evidence
+            .thinking_on_prompts
+            .iter()
+            .map(|pair| pair.prompt_id.as_str())
+            .chain(
+                evidence
+                    .thinking_off_prompts
+                    .iter()
+                    .map(|pair| pair.prompt_id.as_str()),
+            )
+        {
+            for arm in ["baseline", "candidate"] {
+                expected.insert((id, arm));
+            }
+        }
+        let mut power_samples = Vec::new();
+        for arm in capture.arm_power_observations {
+            if !arm.completed || !expected.remove(&(arm.prompt_id.as_str(), arm.arm.as_str())) {
+                return Err("DR-G2 promotion capture has duplicate, unexpected or incomplete arm observations.".into());
+            }
+            power_samples
+                .push(json!({"powerBefore": arm.power_before, "powerAfter": arm.power_after}));
+        }
+        if !expected.is_empty() {
+            return Err("DR-G2 promotion capture has missing arm observations.".into());
+        }
+        // Only endpoint context is retained here: DR-C1/DR-C2 own any performance claim.
+        let power = bonsai_cpu_policy::power::compare_samples(&power_samples);
+        Ok(json!({
+            "receiptSha256": digest,
+            "serverSha256": server_sha,
+            "prismCommit": commit,
+            "helperSha256": self.helper_sha256,
+            "responsesSha256": capture.responses_sha256,
+            "performanceQualified": false,
+            "ownerPowerEndpoints": bonsai_cpu_policy::power::compare_endpoints(
+                &capture.owner_power_before, &capture.owner_power_after),
+            "armPowerEndpoints": power,
+            "scope": "structural current-capture binding; independent authentication and DR-C1/DR-C2 are still required",
+        }))
+    }
+}
+
+#[cfg(test)]
+pub(super) fn fixture(
+    evidence: &DrG2Evidence,
+    raw_digest: &Value,
+    adapter_bytes: u64,
+    helper_sha: &str,
+) -> crate::Result<Value> {
+    let (server_sha, server_bytes, _) = locked_server()?;
+    let mut arms = Vec::new();
+    let mut add = |id: &str, arm: &str| {
+        arms.push(json!({"promptId": id, "arm": arm, "completed": true,
+            "powerBefore": null, "powerAfter": null}));
+    };
+    for pair in &evidence.zero_scale_controls {
+        add(&pair.prompt_id, "zero-no-adapter");
+        add(&pair.prompt_id, "zero-scale");
+    }
+    for id in evidence
+        .thinking_on_prompts
+        .iter()
+        .map(|pair| &pair.prompt_id)
+        .chain(
+            evidence
+                .thinking_off_prompts
+                .iter()
+                .map(|pair| &pair.prompt_id),
+        )
+    {
+        add(id, "baseline");
+        add(id, "candidate");
+    }
+    Ok(json!({
+        "schemaVersion": 1, "operation": "dr-g2-capture", "status": "capture-completed",
+        "completed": true, "budgetExceeded": false, "ownerDeadlineExceeded": false,
+        "elapsedMilliseconds": 1, "ownerElapsedMilliseconds": 2, "timeBudgetSeconds": 30,
+        "baseModel": evidence.base_model, "baseModelSha256": evidence.base_model_sha256,
+        "candidateAdapterSha256": evidence.candidate_adapter_sha256,
+        "candidateAdapterBytes": adapter_bytes, "contractSha256": evidence.contract_sha256,
+        "evidenceSha256": raw_digest, "responsesSha256": "33".repeat(32),
+        "completedZeroControls": evidence.zero_scale_controls.len(),
+        "completedThinkingOn": evidence.thinking_on_prompts.len(),
+        "completedThinkingOff": evidence.thinking_off_prompts.len(),
+        "skippedPrompts": [], "incompleteScoredAnswers": [], "zeroScaleMismatches": 0,
+        "helperIdentity": {"bytes": 1, "sha256": helper_sha},
+        "modelIdentity": {"bytes": bonsai_cpu_policy::Bonsai25Variant::Pq2.weight_bytes(),
+            "sha256": evidence.base_model_sha256, "matchedExpectedSha256": true},
+        "serverIdentity": {"bytes": server_bytes, "sha256": server_sha, "matchedExpectedSha256": true},
+        "serverLaunchSettings": {"absent":{"seed":"42"}, "loaded":{"seed":"42"}},
+        "ownerPowerBefore": null, "ownerPowerAfter": null,
+        "armPowerObservations": arms, "lingeringServerCount": 0, "credDirExistsAfter": false,
+    }))
+}

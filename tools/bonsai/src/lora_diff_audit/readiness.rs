@@ -12,6 +12,7 @@ use super::gguf_adapter::{
 use super::{Operation, Request, TargetEnvelope, effective_envelope, select_tensors, usize_to_f32};
 
 mod agent_reviews;
+mod capture_admission;
 
 const SWIFT_ASSESSMENT_LOCK: &str = include_str!("../../../../config/swift-assessment.lock.json");
 const SWIFT_LORA_LOCK: &str = include_str!("../../../../config/swift-lora.lock.json");
@@ -156,6 +157,8 @@ pub(super) struct DrG2PromotionReview {
     scored_evidence_path: std::path::PathBuf,
     apply_receipt_path: std::path::PathBuf,
     apply_receipt_sha256: String,
+    #[serde(default)]
+    capture: Option<capture_admission::PromotionCapture>,
 }
 
 #[derive(Deserialize)]
@@ -185,6 +188,9 @@ impl DrG2PromotionReview {
         if !crate::identity::is_lower_hex(&self.apply_receipt_sha256, 64) {
             return Err("promotionReview.applyReceiptSha256 must be lowercase 64-hex.".into());
         }
+        if let Some(capture) = &self.capture {
+            capture.validate_request()?;
+        }
         Ok(())
     }
 
@@ -204,9 +210,11 @@ impl DrG2PromotionReview {
             &receipt_sha256,
             &self.apply_receipt_sha256,
         )?;
-        let receipt: DrG2AppliedReviewReceipt =
-            serde_json::from_slice(crate::bounded_input::strip_utf8_bom(&receipt_bytes))
-                .map_err(|error| crate::cli::bounded_json_error(&error))?;
+        let receipt: DrG2AppliedReviewReceipt = serde_json::from_value(
+            crate::strict_json::decode(crate::bounded_input::strip_utf8_bom(&receipt_bytes))
+                .map_err(|error| crate::cli::bounded_json_error(&error))?,
+        )
+        .map_err(|error| crate::cli::bounded_json_error(&error))?;
         if receipt.schema_version != 2 {
             return Err("DR-G2 enablement requires a schema-2 application receipt with independent reviewer provenance; archived scored receipts are replay-only.".into());
         }
@@ -270,10 +278,16 @@ impl DrG2PromotionReview {
         {
             return Err("DR-G2 promotion score replay must pass and match the candidate-bound review application receipt.".into());
         }
+        let capture = self
+            .capture
+            .as_ref()
+            .ok_or("DR-G2 promotion requires an independently pinned current capture receipt and helper identity.")?
+            .verify(base_profile, lock, &evidence, &receipt)?;
         Ok(json!({
             "applyReceiptSha256": receipt_sha256,
             "scoredEvidenceSha256": evidence_sha256,
             "contractSha256": evidence.contract_sha256,
+            "capture": capture,
         }))
     }
 }
@@ -810,7 +824,7 @@ pub(super) fn run_generate_lock(request: &Request) -> crate::Result<Value> {
         "lockSha256": lock_sha256,
         "verification": verification,
         "qualification": if promotion_review.is_some() {
-            "artifact, lock and pinned DR-G2 score verified; Prism repin, CI and device qualification remain separate"
+            "artifact, lock, current runtime capture and pinned DR-G2 score structurally verified; authentication, CI, DR-C1 and DR-C2 remain separate"
         } else {
             "artifact-and-lock-integrity-only; DR-G2, Prism repin, CI and device qualification remain separate"
         },
@@ -2845,7 +2859,7 @@ mod tests {
         let receipt_bytes = crate::bounded_input::pretty_json_bytes(applied)?;
         crate::bounded_input::write_new_synced(&apply_receipt_path, &receipt_bytes)?;
         let output = scratch.join("reviewed-lock.json");
-        let request = json!({
+        let mut request = json!({
             "schemaVersion": 1,
             "operation": "generate-lock",
             "adapterPath": adapter,
@@ -2873,6 +2887,94 @@ mod tests {
             );
             assert!(!output.exists());
             return Ok(());
+        }
+        let helper_sha = "77".repeat(32);
+        let evidence = read_dr_g2_evidence(scored_evidence)?;
+        let adapter_bytes = std::fs::metadata(adapter)
+            .map_err(|error| error.to_string())?
+            .len();
+        let capture = capture_admission::fixture(
+            &evidence,
+            &applied["evidenceSha256"],
+            adapter_bytes,
+            &helper_sha,
+        )?;
+        let capture_path = scratch.join("capture-receipt.json");
+        let capture_bytes = crate::bounded_input::pretty_json_bytes(&capture)?;
+        crate::bounded_input::write_new_synced(&capture_path, &capture_bytes)?;
+        assert!(
+            matches!(run(request.clone()), Err(error) if error.contains("independently pinned current capture receipt"))
+        );
+        request["promotionReview"]["capture"] = json!({
+            "receiptPath": capture_path,
+            "receiptSha256": crate::identity::sha256(&capture_bytes),
+            "helperSha256": helper_sha,
+        });
+        for (name, bad_capture, expected) in [
+            (
+                "runtime",
+                {
+                    let mut capture = capture.clone();
+                    capture["serverIdentity"]["sha256"] = json!("00".repeat(32));
+                    capture
+                },
+                "current Prism server",
+            ),
+            (
+                "evidence",
+                {
+                    let mut capture = capture.clone();
+                    capture["evidenceSha256"] = json!("00".repeat(32));
+                    capture
+                },
+                "reviewed capture",
+            ),
+            (
+                "deadline",
+                {
+                    let mut capture = capture.clone();
+                    capture["ownerDeadlineExceeded"] = json!(true);
+                    capture
+                },
+                "in-budget",
+            ),
+            (
+                "teardown",
+                {
+                    let mut capture = capture.clone();
+                    capture["lingeringServerCount"] = json!(1);
+                    capture
+                },
+                "confirmed teardown",
+            ),
+            (
+                "missing-arm",
+                {
+                    let mut capture = capture.clone();
+                    capture["armPowerObservations"] = json!([]);
+                    capture
+                },
+                "missing arm observations",
+            ),
+            (
+                "launch-settings",
+                {
+                    let mut capture = capture.clone();
+                    capture["serverLaunchSettings"]["loaded"]["seed"] = json!("43");
+                    capture
+                },
+                "mismatched arm settings",
+            ),
+        ] {
+            let path = scratch.join(&format!("capture-{name}.json"));
+            let bytes = crate::bounded_input::pretty_json_bytes(&bad_capture)?;
+            crate::bounded_input::write_new_synced(&path, &bytes)?;
+            let mut invalid = request.clone();
+            invalid["promotionReview"]["capture"]["receiptPath"] = json!(path);
+            invalid["promotionReview"]["capture"]["receiptSha256"] =
+                json!(crate::identity::sha256(&bytes));
+            assert!(matches!(run(invalid), Err(error) if error.contains(expected)));
+            assert!(!output.exists());
         }
         let mut bad_receipt_pin = request.clone();
         bad_receipt_pin["promotionReview"]["applyReceiptSha256"] = json!("00".repeat(32));
@@ -2911,6 +3013,10 @@ mod tests {
         assert_eq!(
             generated["promotionReview"]["scoredEvidenceSha256"],
             applied["updatedEvidenceSha256"]
+        );
+        assert_eq!(
+            generated["promotionReview"]["capture"]["performanceQualified"],
+            false
         );
         assert!(output.exists());
         Ok(())

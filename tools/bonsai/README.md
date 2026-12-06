@@ -206,12 +206,18 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   To generate an enabled candidate, supply `promotionReview.scoredEvidencePath`
   from `dr-g2-apply-reviews`, `promotionReview.applyReceiptPath` containing its
   JSON receipt and `promotionReview.applyReceiptSha256` from an independent
-  integrity record. New enablement requires schema-2 independent reviewer provenance, a passing result, verified review
+  integrity record. Include the current `dr-g2-capture` receipt with
+  `promotionReview.capture: {"receiptPath": "...", "receiptSha256": "...",
+  "helperSha256": "..."}`, using independently authenticated receipt and
+  source-bound helper pins. New enablement requires schema-2 independent reviewer provenance, a passing result, verified review
   input pins and a private 32-byte blind salt. The scorer replays the exact
   scored bytes and checks the text-quality verdict against the lock's base,
   adapter digest, rank, target count and configured scale. Bonsai 2.5 evidence
-  uses the Orca-free baseline. Hosting, runtime and package acceptance are
-  separate promotion gates.
+  uses the Orca-free baseline. Capture admission checks the locked Prism server,
+  exact capture/candidate identities, budget, teardown, paired settings and
+  complete per-arm observations. It does not authenticate the pins or qualify
+  performance. Hosting, DR-C1, DR-C2, runtime and package acceptance are separate
+  promotion gates.
 - `"dr-g2-plan"` / `"dr-g2-score"`: emits the canonical `DR-G2` three-way
   screen contract and template. `screenConfig.baseModel` defaults to
   `"bonsai-2.5-pq2"` and also accepts `"bonsai-2.5-ptq1"`, `"nariq-2.5bpw"`,
