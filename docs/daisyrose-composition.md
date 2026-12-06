@@ -468,12 +468,21 @@ inference, quality and low-rank transfer remain unmeasured.
    raw extraction is on hold pending a publisher statement covering this
    checkpoint and identifying its exact upstream revision. The project source
    repository publishes training launchers through Qwen3.6-27B and declares
-   Apache-2.0 for that repository. The separate official Apache-2.0 GGUF
-   release lists the complete Q4 language model and matching Q4 projector at
-   about 17 GB combined. Use it as a separate reference if the planned
-   workload warrants it. [Raw card and terms](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8/blob/9bc0f2dd8b14ed19f3192dd841b5e4306db8d8c0/README.md) ·
+   Apache-2.0 for that repository. The ModelScope mirror at `53294c39`
+   lists the same SHA-256 digests for all 12 raw shards. Its model card
+   likewise names only the base repository and refers to accompanying terms.
+   The mirror's license fields are empty. [Raw card and terms](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8/blob/9bc0f2dd8b14ed19f3192dd841b5e4306db8d8c0/README.md) ·
    [Project release](https://github.com/inclusionAI/Zooming-without-Zooming-v2/tree/8516ce34d0ce357e2a9dd1c24b35b024a2446433) ·
-   [Official GGUF release](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8-GGUF/tree/b4ecd78c5feb90cb26cb3d70f09f9e9bc5ac2dc5)
+   [ModelScope file inventory](https://www.modelscope.cn/api/v1/models/inclusionAI/ZwZ2-27B-Qwen3.8/repo/files?Revision=53294c39317574b934880551c37123c3536c589d&Recursive=true) ·
+   [ModelScope metadata](https://www.modelscope.cn/api/v1/models/inclusionAI/ZwZ2-27B-Qwen3.8)
+
+   The publisher's collection lists two releases for this Qwen3.8 variant,
+   the raw checkpoint and the Apache-2.0 GGUF. The GGUF release contains full
+   F16, Q8_0 and Q4_K_M language models and vision projectors. Its Q4 pair
+   totals 17,066,153,376 bytes and can serve as a separate reference. The PQ2
+   candidate still needs separately derived or publisher-supplied LoRA
+   factors. [Publisher collection](https://huggingface.co/collections/inclusionAI/zooming-without-zooming-v2) ·
+   [GGUF release and checksums](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8-GGUF/tree/b4ecd78c5feb90cb26cb3d70f09f9e9bc5ac2dc5)
 
    Qwen's public `main` history through `37561816` narrows the training-base
    question. All 13 revisions containing weights list the same LFS SHA-256
@@ -507,8 +516,11 @@ inference, quality and low-rank transfer remain unmeasured.
    800 image pads. The multilingual combining-mark turn produced 37 donor
    IDs and 34 Qwen IDs. The first difference was at zero-based index 9,
    donor 46215 versus Qwen 165216. This public pairing fails effective
-   tokenizer parity. Hold factor extraction and held-out comparison until
-   admissible publisher evidence identifies a compatible training base.
+   tokenizer parity. All 13 public weight-bearing revisions above share the
+   tested `tokenizer.json`, so changing the Qwen pin among them preserves
+   this mismatch under the same Swift renderer. Hold factor extraction and
+   held-out comparison until admissible publisher evidence identifies a
+   compatible training base.
    [Measured reference](evidence/zwz2-tokenizer-reference.json) ·
    [Donor tokenizer](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8/blob/9bc0f2dd8b14ed19f3192dd841b5e4306db8d8c0/tokenizer.json) ·
    [Comparison tokenizer](https://huggingface.co/Qwen/Qwen3.8-27B/blob/37561816e66b5b9153b1b64c10968c18c1e6f4a0/tokenizer.json)
