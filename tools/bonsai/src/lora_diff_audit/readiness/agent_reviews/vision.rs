@@ -6,14 +6,17 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::super::{BlindKeyFile, BlindReviewItem, BlindReviewPacket, DrG2Evidence, MultimodalPromptPair};
+use super::super::{
+    BlindKeyFile, BlindReviewItem, BlindReviewPacket, DrG2Evidence, MultimodalPromptPair,
+};
 use super::{AgentReview, AgentReviewEvidence, Orientation, read_pinned};
 use crate::identity::{is_lower_hex, sha256};
 
 pub(super) const METHOD: &str = "zwz2-image-grounding-v1";
 mod contexts;
 pub(in super::super) use contexts::prepare_contexts;
-const INSTRUCTIONS: &str = include_str!("../../../../../../docs/fixtures/zwz2/grounding-instructions.txt");
+const INSTRUCTIONS: &str =
+    include_str!("../../../../../../docs/fixtures/zwz2/grounding-instructions.txt");
 const ANCHORS: &str = include_str!("../../../../../../docs/fixtures/zwz2/grounding-anchors.json");
 const CONTROL_PNG: &[u8] = include_bytes!("../../../../../../src/chat-ui/assets/bonsai.png");
 
@@ -33,7 +36,9 @@ pub(in super::super) fn policy() -> crate::Result<Value> {
         "heldout": heldout,
     });
     let digest = super::super::hash_contract(&policy)?;
-    Ok(json!({"requiredScoredEvidenceSchemaVersion": 3, "method": METHOD, "policySha256": digest, "policy": policy}))
+    Ok(
+        json!({"requiredScoredEvidenceSchemaVersion": 3, "method": METHOD, "policySha256": digest, "policy": policy}),
+    )
 }
 
 #[cfg(test)]
@@ -142,20 +147,32 @@ struct AnchorSet {
 
 impl Qualification {
     fn verify(&self, review: &AgentReview, pin: &str, policy_sha: &str) -> crate::Result<()> {
-        let images = review.image_review.as_ref().ok_or("Missing typed ZwZ2 image context.")?;
-        if self.schema_version != 1 || self.context != images.context
+        let images = review
+            .image_review
+            .as_ref()
+            .ok_or("Missing typed ZwZ2 image context.")?;
+        if self.schema_version != 1
+            || self.context != images.context
             || self.context.policy_sha256 != policy_sha
             || !is_lower_hex(&self.context.configuration_sha256, 64)
             || !is_lower_hex(&self.independent_context_sha256, 64)
             || !is_lower_hex(&self.counterbalanced_context_sha256, 64)
-            || !is_lower_hex(pin, 64) || images.qualification_sha256 != pin
-            || self.reviewer_id != review.reviewer_id || self.model_id != review.model_id
-            || self.model_version != review.model_version || self.orientation != review.orientation
+            || !is_lower_hex(pin, 64)
+            || images.qualification_sha256 != pin
+            || self.reviewer_id != review.reviewer_id
+            || self.model_id != review.model_id
+            || self.model_version != review.model_version
+            || self.orientation != review.orientation
         {
-            return Err("ZwZ2 judge identity, configuration, policy, order or qualification pin changed.".into());
+            return Err(
+                "ZwZ2 judge identity, configuration, policy, order or qualification pin changed."
+                    .into(),
+            );
         }
         let anchors: AnchorSet = serde_json::from_str(ANCHORS).map_err(|e| e.to_string())?;
-        if self.items.len() != anchors.items.len() || self.counterbalanced_items.len() != anchors.items.len() {
+        if self.items.len() != anchors.items.len()
+            || self.counterbalanced_items.len() != anchors.items.len()
+        {
             return Err("U5 requires both decisions on every frozen image control.".into());
         }
         let image_sha = sha256(CONTROL_PNG);
@@ -168,16 +185,30 @@ impl Qualification {
                 _ => return Err("Unknown U5 image control.".into()),
             };
             let reversed = self.orientation == Orientation::ReversedPacketOrder;
-            for (items, reverse) in [(&self.items, reversed), (&self.counterbalanced_items, !reversed)] {
+            for (items, reverse) in [
+                (&self.items, reversed),
+                (&self.counterbalanced_items, !reversed),
+            ] {
                 let pair = items.get(&anchor.id).ok_or("U5 image control omitted.")?;
-                if pair.image_sha256.as_deref() != anchor.image_present.then_some(image_sha.as_str()) {
+                if pair.image_sha256.as_deref()
+                    != anchor.image_present.then_some(image_sha.as_str())
+                {
                     return Err("U5 image control modality or image digest changed.".into());
                 }
-                let arms = if reverse { [&pair.arm_b, &pair.arm_a] } else { [&pair.arm_a, &pair.arm_b] };
-                for ((judgment, wanted), answer) in arms.into_iter().zip(expected).zip(&anchor.answers) {
+                let arms = if reverse {
+                    [&pair.arm_b, &pair.arm_a]
+                } else {
+                    [&pair.arm_a, &pair.arm_b]
+                };
+                for ((judgment, wanted), answer) in
+                    arms.into_iter().zip(expected).zip(&anchor.answers)
+                {
                     judgment.verify(answer)?;
                     if judgment.decision != wanted {
-                        return Err(format!("U5 image judge missed a mandatory control on {}.", anchor.id));
+                        return Err(format!(
+                            "U5 image judge missed a mandatory control on {}.",
+                            anchor.id
+                        ));
                     }
                 }
             }
@@ -198,34 +229,58 @@ pub(super) struct ImageEvidence {
 
 impl ImageEvidence {
     pub(super) fn from_packet(
-        pins: &[PinnedFile; 2], delivered: &[PinnedFile; 2], packet: &BlindReviewPacket,
-        packet_sha: &str, key: &BlindKeyFile,
-        evidence: &DrG2Evidence, primary: &AgentReview,
+        pins: &[PinnedFile; 2],
+        delivered: &[PinnedFile; 2],
+        packet: &BlindReviewPacket,
+        packet_sha: &str,
+        key: &BlindKeyFile,
+        evidence: &DrG2Evidence,
+        primary: &AgentReview,
     ) -> crate::Result<Self> {
-        let read = |pin: &PinnedFile| read_pinned::<Qualification>(
-            &pin.path, &pin.sha256, "U5 image qualification", super::super::MAX_DR_G2_EVIDENCE_BYTES,
-        );
-        let images = primary.image_review.as_ref().ok_or("Primary image review omitted.")?;
+        let read = |pin: &PinnedFile| {
+            read_pinned::<Qualification>(
+                &pin.path,
+                &pin.sha256,
+                "U5 image qualification",
+                super::super::MAX_DR_G2_EVIDENCE_BYTES,
+            )
+        };
+        let images = primary
+            .image_review
+            .as_ref()
+            .ok_or("Primary image review omitted.")?;
         let answers = contexts::packet_answers(packet, evidence)?;
         let rendered = contexts::render_both(&answers, packet_sha)?;
         for (pin, expected) in delivered.iter().zip(&rendered) {
             bonsai_artifacts::validate_external_path(&pin.path).map_err(|e| e.to_string())?;
-            let bytes = crate::bounded_input::read_regular_file(&pin.path, super::super::MAX_DR_G2_RESPONSES_BYTES,
-                "ZwZ2 reviewer context exceeds 64 MiB.")?;
+            let bytes = crate::bounded_input::read_regular_file(
+                &pin.path,
+                super::super::MAX_DR_G2_RESPONSES_BYTES,
+                "ZwZ2 reviewer context exceeds 64 MiB.",
+            )?;
             if &bytes != expected || sha256(&bytes) != pin.sha256 {
                 return Err("ZwZ2 delivered reviewer context differs from its pin, PNG, rubric or ordered packet.".into());
             }
         }
         for pair in &evidence.multimodal_prompts {
             let id = &pair.prompt_id;
-            let item = packet.items.iter().find(|item| item.prompt_id() == id)
+            let item = packet
+                .items
+                .iter()
+                .find(|item| item.prompt_id() == id)
                 .ok_or("ZwZ2 packet omitted a held-out image.")?;
             let BlindReviewItem::Multimodal(item) = item else {
                 return Err("ZwZ2 packet omitted its image modality.".into());
             };
-            let entry = key.entries.iter().find(|entry| entry.prompt_id == *id)
+            let entry = key
+                .entries
+                .iter()
+                .find(|entry| entry.prompt_id == *id)
                 .ok_or("ZwZ2 key omitted a held-out image.")?;
-            let first = images.items.get(id).ok_or("ZwZ2 primary review omitted an image.")?;
+            let first = images
+                .items
+                .get(id)
+                .ok_or("ZwZ2 primary review omitted an image.")?;
             let a = sha256(item.arm_a.as_bytes());
             let b = sha256(item.arm_b.as_bytes());
             let (base, cand) = match (entry.arm_a_role.as_str(), entry.arm_b_role.as_str()) {
@@ -233,19 +288,32 @@ impl ImageEvidence {
                 ("candidate", "baseline") => (&b, &a),
                 _ => return Err("Invalid ZwZ2 blind arm assignment.".into()),
             };
-            if item.category != "multimodal" || !item.reviewer_id.is_empty()
-                || item.arm_a_score.is_some() || item.arm_b_score.is_some()
-                || item.arm_a_visual_grounding_preserved.is_some() || item.arm_b_visual_grounding_preserved.is_some()
+            if item.category != "multimodal"
+                || !item.reviewer_id.is_empty()
+                || item.arm_a_score.is_some()
+                || item.arm_b_score.is_some()
+                || item.arm_a_visual_grounding_preserved.is_some()
+                || item.arm_b_visual_grounding_preserved.is_some()
                 || item.image_sha256.as_ref() != Some(&pair.image_sha256)
-                || !item.prompt_text.as_ref().is_some_and(|text| sha256(text.as_bytes()) == pair.prompt_sha256)
-                || entry.kind != "multimodal" || entry.image_sha256 != item.image_sha256
+                || !item
+                    .prompt_text
+                    .as_ref()
+                    .is_some_and(|text| sha256(text.as_bytes()) == pair.prompt_sha256)
+                || entry.kind != "multimodal"
+                || entry.image_sha256 != item.image_sha256
                 || entry.prompt_text_sha256.as_ref() != Some(&pair.prompt_sha256)
-                || base != &pair.baseline.response_sha256 || cand != &pair.candidate.response_sha256
-                || base != &entry.baseline_response_sha256 || cand != &entry.candidate_response_sha256
-                || entry.arm_a_text_sha256 != a || entry.arm_b_text_sha256 != b
-                || first.arm_a.response_sha256 != a || first.arm_b.response_sha256 != b
+                || base != &pair.baseline.response_sha256
+                || cand != &pair.candidate.response_sha256
+                || base != &entry.baseline_response_sha256
+                || cand != &entry.candidate_response_sha256
+                || entry.arm_a_text_sha256 != a
+                || entry.arm_b_text_sha256 != b
+                || first.arm_a.response_sha256 != a
+                || first.arm_b.response_sha256 != b
             {
-                return Err(format!("ZwZ2 blinded packet or key disagrees with image case {id}."));
+                return Err(format!(
+                    "ZwZ2 blinded packet or key disagrees with image case {id}."
+                ));
             }
         }
         Ok(Self {
@@ -256,30 +324,54 @@ impl ImageEvidence {
         })
     }
 
-    fn verify_inventory(&self, agent: &AgentReviewEvidence, evidence: &DrG2Evidence) -> crate::Result<()> {
+    fn verify_inventory(
+        &self,
+        agent: &AgentReviewEvidence,
+        evidence: &DrG2Evidence,
+    ) -> crate::Result<()> {
         let policy = policy()?;
-        let policy_sha = policy["policySha256"].as_str().ok_or("Missing ZwZ2 review policy.")?;
-        let ids = crate::zwz2::cases("heldout")?.into_iter().map(|case| case.prompt_id).collect::<BTreeSet<_>>();
-        let observed: BTreeSet<_> = evidence.multimodal_prompts.iter().map(|p| p.prompt_id.clone()).collect();
-        if observed != ids || observed.len() != evidence.multimodal_prompts.len()
-        {
-            return Err("ZwZ2 requires the entire frozen held-out image inventory exactly once.".into());
+        let policy_sha = policy["policySha256"]
+            .as_str()
+            .ok_or("Missing ZwZ2 review policy.")?;
+        let ids = crate::zwz2::cases("heldout")?
+            .into_iter()
+            .map(|case| case.prompt_id)
+            .collect::<BTreeSet<_>>();
+        let observed: BTreeSet<_> = evidence
+            .multimodal_prompts
+            .iter()
+            .map(|p| p.prompt_id.clone())
+            .collect();
+        if observed != ids || observed.len() != evidence.multimodal_prompts.len() {
+            return Err(
+                "ZwZ2 requires the entire frozen held-out image inventory exactly once.".into(),
+            );
         }
         for (id, decision) in &agent.primary.items {
-            let [a,b] = self.answers.get(id).ok_or("Missing delivered text answers.")?;
-            if sha256(a.as_bytes()) != decision.arm_a.response_sha256 || sha256(b.as_bytes()) != decision.arm_b.response_sha256 {
+            let [a, b] = self
+                .answers
+                .get(id)
+                .ok_or("Missing delivered text answers.")?;
+            if sha256(a.as_bytes()) != decision.arm_a.response_sha256
+                || sha256(b.as_bytes()) != decision.arm_b.response_sha256
+            {
                 return Err("ZwZ2 delivered text context differs from the independently reviewed responses.".into());
             }
         }
         let delivered = contexts::render_both(&self.answers, &agent.packet_sha256)?;
         let mut contexts = BTreeSet::new();
-        for (index, ((review, qualification), pin)) in [&agent.primary, &agent.secondary].into_iter()
-            .zip(&self.qualifications).zip(&self.qualification_sha256s).enumerate()
+        for (index, ((review, qualification), pin)) in [&agent.primary, &agent.secondary]
+            .into_iter()
+            .zip(&self.qualifications)
+            .zip(&self.qualification_sha256s)
+            .enumerate()
         {
             qualification.verify(review, pin, policy_sha)?;
             let digest = sha256(&delivered[index]);
             if digest != self.delivered_context_sha256s[index]
-                || !review.image_review.as_ref().is_some_and(|images| images.items.keys().eq(ids.iter()) && images.delivered_context_sha256 == digest)
+                || !review.image_review.as_ref().is_some_and(|images| {
+                    images.items.keys().eq(ids.iter()) && images.delivered_context_sha256 == digest
+                })
                 || !contexts.insert(review.independent_context_sha256.as_str())
                 || !contexts.insert(qualification.independent_context_sha256.as_str())
                 || !contexts.insert(qualification.counterbalanced_context_sha256.as_str())
@@ -290,16 +382,34 @@ impl ImageEvidence {
         Ok(())
     }
 
-    fn score_pair(&self, agent: &AgentReviewEvidence, pair: &MultimodalPromptPair) -> crate::Result<[(f64, bool); 2]> {
-        let case = crate::zwz2::case("heldout", &pair.prompt_id, &pair.prompt_sha256, &pair.image_sha256)?;
-        if pair.category.as_ref() != Some(&case.category) || case.expected_answer.is_empty()
+    fn score_pair(
+        &self,
+        agent: &AgentReviewEvidence,
+        pair: &MultimodalPromptPair,
+    ) -> crate::Result<[(f64, bool); 2]> {
+        let case = crate::zwz2::case(
+            "heldout",
+            &pair.prompt_id,
+            &pair.prompt_sha256,
+            &pair.image_sha256,
+        )?;
+        if pair.category.as_ref() != Some(&case.category)
+            || case.expected_answer.is_empty()
             || sha256(case.png()) != case.image_sha256
         {
-            return Err("ZwZ2 visual category, normalized PNG or frozen answer fields disagree.".into());
+            return Err(
+                "ZwZ2 visual category, normalized PNG or frozen answer fields disagree.".into(),
+            );
         }
-        let [a,b] = self.answers.get(&pair.prompt_id).ok_or("Missing ZwZ2 review answers.")?;
+        let [a, b] = self
+            .answers
+            .get(&pair.prompt_id)
+            .ok_or("Missing ZwZ2 review answers.")?;
         let reviewed = |review: &AgentReview| -> crate::Result<ImagePair> {
-            let item = review.image_review.as_ref().and_then(|r| r.items.get(&pair.prompt_id))
+            let item = review
+                .image_review
+                .as_ref()
+                .and_then(|r| r.items.get(&pair.prompt_id))
                 .ok_or("Missing ZwZ2 image-specific decision.")?;
             if item.image_sha256.as_ref() != Some(&case.image_sha256) {
                 return Err("ZwZ2 decision reviewed a different normalized image.".into());
@@ -312,7 +422,10 @@ impl ImageEvidence {
             one.verify(answer)?;
             two.verify(answer)?;
             if one.decision != two.decision || one.decision == Grounding::Abstain {
-                return Err(format!("ZwZ2 grounding is unresolved for {}.", pair.prompt_id));
+                return Err(format!(
+                    "ZwZ2 grounding is unresolved for {}.",
+                    pair.prompt_id
+                ));
             }
             let grounding = match one.decision {
                 Grounding::Grounded => 1.0,
@@ -323,29 +436,43 @@ impl ImageEvidence {
             let matched = case.matched_facts(answer).unwrap_or(0);
             let numerator = super::super::usize_to_f64(matched);
             let denominator = super::super::usize_to_f64(case.expected_answer.len());
-            Ok((3.0 * numerator / denominator + grounding, one.decision == Grounding::Grounded))
+            Ok((
+                3.0 * numerator / denominator + grounding,
+                one.decision == Grounding::Grounded,
+            ))
         };
         let a_score = score(a, &first.arm_a, &second.arm_b)?;
         let b_score = score(b, &first.arm_b, &second.arm_a)?;
         if a == b && first.arm_a.decision != first.arm_b.decision {
-            return Err("Identical image answers received inconsistent grounding decisions.".into());
+            return Err(
+                "Identical image answers received inconsistent grounding decisions.".into(),
+            );
         }
         let baseline = &pair.baseline.response_sha256;
         let candidate = &pair.candidate.response_sha256;
         if &first.arm_a.response_sha256 == baseline && &first.arm_b.response_sha256 == candidate {
             Ok([a_score, b_score])
-        } else if &first.arm_b.response_sha256 == baseline && &first.arm_a.response_sha256 == candidate {
+        } else if &first.arm_b.response_sha256 == baseline
+            && &first.arm_a.response_sha256 == candidate
+        {
             Ok([b_score, a_score])
         } else {
             Err("ZwZ2 image decisions disagree with captured response hashes.".into())
         }
     }
 
-    pub(super) fn apply(&self, agent: &AgentReviewEvidence, evidence: &mut DrG2Evidence) -> crate::Result<()> {
+    pub(super) fn apply(
+        &self,
+        agent: &AgentReviewEvidence,
+        evidence: &mut DrG2Evidence,
+    ) -> crate::Result<()> {
         self.verify_inventory(agent, evidence)?;
         for pair in &mut evidence.multimodal_prompts {
             let scores = self.score_pair(agent, pair)?;
-            for (arm, (score, grounded)) in [&mut pair.baseline, &mut pair.candidate].into_iter().zip(scores) {
+            for (arm, (score, grounded)) in [&mut pair.baseline, &mut pair.candidate]
+                .into_iter()
+                .zip(scores)
+            {
                 arm.reviewer_id.clone_from(&agent.primary.reviewer_id);
                 arm.human_reviewed = false;
                 arm.score = score;
@@ -355,14 +482,25 @@ impl ImageEvidence {
         Ok(())
     }
 
-    pub(super) fn validate_scored(&self, agent: &AgentReviewEvidence, evidence: &DrG2Evidence) -> crate::Result<()> {
+    pub(super) fn validate_scored(
+        &self,
+        agent: &AgentReviewEvidence,
+        evidence: &DrG2Evidence,
+    ) -> crate::Result<()> {
         self.verify_inventory(agent, evidence)?;
         for pair in &evidence.multimodal_prompts {
-            for (arm, (score, grounded)) in [&pair.baseline, &pair.candidate].into_iter().zip(self.score_pair(agent, pair)?) {
-                if arm.human_reviewed || arm.reviewer_id != agent.primary.reviewer_id
-                    || arm.score.to_bits() != score.to_bits() || arm.visual_grounding_preserved != grounded
+            for (arm, (score, grounded)) in [&pair.baseline, &pair.candidate]
+                .into_iter()
+                .zip(self.score_pair(agent, pair)?)
+            {
+                if arm.human_reviewed
+                    || arm.reviewer_id != agent.primary.reviewer_id
+                    || arm.score.to_bits() != score.to_bits()
+                    || arm.visual_grounding_preserved != grounded
                 {
-                    return Err("ZwZ2 scored visual arm differs from its replayed decisions.".into());
+                    return Err(
+                        "ZwZ2 scored visual arm differs from its replayed decisions.".into(),
+                    );
                 }
             }
         }
@@ -382,14 +520,27 @@ impl ImageEvidence {
     pub(super) fn fact_results(&self, evidence: &DrG2Evidence) -> crate::Result<Value> {
         let mut rows = Vec::new();
         for pair in &evidence.multimodal_prompts {
-            let case = crate::zwz2::case("heldout", &pair.prompt_id, &pair.prompt_sha256, &pair.image_sha256)?;
-            let answers = self.answers.get(&pair.prompt_id).ok_or("Missing ZwZ2 answer bytes.")?;
+            let case = crate::zwz2::case(
+                "heldout",
+                &pair.prompt_id,
+                &pair.prompt_sha256,
+                &pair.image_sha256,
+            )?;
+            let answers = self
+                .answers
+                .get(&pair.prompt_id)
+                .ok_or("Missing ZwZ2 answer bytes.")?;
             let result = |pin: &str| -> crate::Result<Value> {
-                let answer = answers.iter().find(|s| sha256(s.as_bytes()) == pin).ok_or("Missing ZwZ2 fact-score response.")?;
+                let answer = answers
+                    .iter()
+                    .find(|s| sha256(s.as_bytes()) == pin)
+                    .ok_or("Missing ZwZ2 fact-score response.")?;
                 let missed = case.missed_facts(answer);
-                Ok(json!({"responseSha256":pin,"validAnswerSchema":missed.is_some(),
+                Ok(
+                    json!({"responseSha256":pin,"validAnswerSchema":missed.is_some(),
                     "matchedFacts":missed.as_ref().map_or(0, |fields| case.expected_answer.len() - fields.len()),
-                    "missedFields":missed}))
+                    "missedFields":missed}),
+                )
             };
             rows.push(json!({"promptId":case.prompt_id,"promptSha256":pair.prompt_sha256,"imageSha256":case.image_sha256,
                 "requiredFacts":case.expected_answer.len(),"baseline":result(&pair.baseline.response_sha256)?,

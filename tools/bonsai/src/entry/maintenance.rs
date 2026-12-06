@@ -35,7 +35,7 @@ fn startup_command(command: &str, request: &Value) -> bool {
             | "release-package"
     ) || (command == "zwz2-screen" && request["operation"] == "discover")
         || (command == "speech-build"
-        && matches!(request["operation"].as_str(), Some("models" | "build")))
+            && matches!(request["operation"].as_str(), Some("models" | "build")))
         || (command == "speech-evaluation" && request["operation"] == "evaluate")
         || (command == "steering-extract" && request["operation"] == "capture")
         || (command == "cpu-evaluation" && request["operation"] == "ci-capture")

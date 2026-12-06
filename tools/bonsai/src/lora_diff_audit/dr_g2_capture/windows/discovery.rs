@@ -1,6 +1,11 @@
 //! Windows ownership and receipts for the six-request plain PQ2 screen.
 
-use std::{fs, net::{Ipv4Addr, TcpListener}, path::PathBuf, time::{Duration, Instant}};
+use std::{
+    fs,
+    net::{Ipv4Addr, TcpListener},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use bonsai_cpu_policy::{MMPROJ_RESERVE_BYTES, hardware::SnapdragonFamily};
 use bonsai_windows_credentials::PrivateCredentials;
@@ -40,28 +45,41 @@ struct Request {
 
 pub(in crate::lora_diff_audit::dr_g2_capture) fn discover(value: Value) -> crate::Result<Value> {
     let started = Instant::now();
-    let request: Request = serde_json::from_value(value)
-        .map_err(|error| crate::cli::bounded_json_error(&error))?;
+    let request: Request =
+        serde_json::from_value(value).map_err(|error| crate::cli::bounded_json_error(&error))?;
     if request.schema_version != 1 || request.operation != "discover" {
         return Err("Expected ZwZ2 discover schema version 1.".into());
     }
     let budget = request.time_budget_seconds.unwrap_or(300);
     if !(MIN_TIME_BUDGET_SECONDS..=MAX_TIME_BUDGET_SECONDS).contains(&budget)
         || !(1..=budget).contains(&request.estimated_total_seconds)
-        || (budget > 300 && request.budget_reason.as_deref().is_none_or(|s| s.trim().is_empty()))
+        || (budget > 300
+            && request
+                .budget_reason
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty()))
     {
         return Err("Discovery needs a positive whole-workload estimate within 30..=900 seconds of total allowance. An allowance above 300 seconds requires budgetReason.".into());
     }
     let (digest, server_bytes, revision) = locked_server()?;
-    if request.server_sha256.as_ref().is_some_and(|sha| sha != &digest) {
+    if request
+        .server_sha256
+        .as_ref()
+        .is_some_and(|sha| sha != &digest)
+    {
         return Err("serverSha256 differs from the compiled Prism lock.".into());
     }
     let config = DrG2CaptureConfig {
-        model_path: request.model_path, server_path: request.server_path,
-        server_sha256: Some(digest), mmproj_path: Some(request.mmproj_path),
-        base_model: Some(BaseModelProfile::Bonsai25Pq2), placement: Some("cpu".into()),
-        owner_started_tick: request.owner_started_tick, owner_started_utc: request.owner_started_utc,
-        owner_clock_frequency: request.owner_clock_frequency, work_deadline_tick: request.work_deadline_tick,
+        model_path: request.model_path,
+        server_path: request.server_path,
+        server_sha256: Some(digest),
+        mmproj_path: Some(request.mmproj_path),
+        base_model: Some(BaseModelProfile::Bonsai25Pq2),
+        placement: Some("cpu".into()),
+        owner_started_tick: request.owner_started_tick,
+        owner_started_utc: request.owner_started_utc,
+        owner_clock_frequency: request.owner_clock_frequency,
+        work_deadline_tick: request.work_deadline_tick,
         ..Default::default()
     };
     let reserve = CLEANUP_RESERVE_SECONDS.min(budget / 3);
@@ -75,22 +93,37 @@ pub(in crate::lora_diff_audit::dr_g2_capture) fn discover(value: Value) -> crate
     });
     let mut aggregate_deadline = None;
     let result = (|| -> crate::Result<()> {
-        let (clock, end, shutdown, inference) = capture_deadlines(&config, started, budget, reserve)?;
+        let (clock, end, shutdown, inference) =
+            capture_deadlines(&config, started, budget, reserve)?;
         aggregate_deadline = Some((clock, end));
-        if end.saturating_duration_since(started) < Duration::from_secs(request.estimated_total_seconds) {
-            return Err("The declared discovery estimate cannot fit the remaining owner allowance.".into());
+        if end.saturating_duration_since(started)
+            < Duration::from_secs(request.estimated_total_seconds)
+        {
+            return Err(
+                "The declared discovery estimate cannot fit the remaining owner allowance.".into(),
+            );
         }
         let host = crate::host_cpu::host_identity_snapshot();
-        let family = host["processor_name"].as_str().and_then(SnapdragonFamily::from_processor_name);
+        let family = host["processor_name"]
+            .as_str()
+            .and_then(SnapdragonFamily::from_processor_name);
         receipt["hostIdentity"] = host;
         let family = family.filter(|_| cfg!(target_arch = "aarch64"))
             .ok_or("Discovery requires native Windows ARM64 with observed X1 or X2 Elite Extreme hardware.")?;
         receipt["deviceModel"] = json!(family.device_model());
         let scratch = CaptureScratchRoot::new()?;
         let scratch_path = scratch.path().to_path_buf();
-        let result = run(&config, server_bytes, &scratch, inference, shutdown, &mut receipt);
+        let result = run(
+            &config,
+            server_bytes,
+            &scratch,
+            inference,
+            shutdown,
+            &mut receipt,
+        );
         drop(scratch);
-        let removed = fs::symlink_metadata(scratch_path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound);
+        let removed = fs::symlink_metadata(scratch_path)
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound);
         receipt["scratchRemoved"] = json!(removed);
         result?;
         if !removed {
@@ -113,7 +146,8 @@ pub(in crate::lora_diff_audit::dr_g2_capture) fn discover(value: Value) -> crate
         receipt["status"] = json!("unresolved");
         receipt["repeatableGap"] = Value::Null;
     }
-    receipt["ownerElapsedMilliseconds"] = json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+    receipt["ownerElapsedMilliseconds"] =
+        json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
     Ok(receipt)
 }
 
@@ -158,26 +192,38 @@ fn run(
     let port = socket.local_addr().map_err(|e| e.to_string())?.port();
     let args = build_server_arguments(config, port, credentials.backend_path(), false, 0, "")?;
     receipt["serverLaunchSettings"] = capture_settings(&args);
-    let memory_limit_bytes = SERVER_JOB_MEMORY_LIMIT_BYTES.checked_add(
-        usize::try_from(MMPROJ_RESERVE_BYTES).map_err(|e| e.to_string())?
-    ).ok_or("Discovery job memory limit overflowed.")?;
+    let memory_limit_bytes = SERVER_JOB_MEMORY_LIMIT_BYTES
+        .checked_add(usize::try_from(MMPROJ_RESERVE_BYTES).map_err(|e| e.to_string())?)
+        .ok_or("Discovery job memory limit overflowed.")?;
     let spec = ProcessSpec {
-        executable: config.server_path.clone(), arguments: args, working_directory: scratch.path().to_owned(),
-        stdout: scratch.path().join("stdout.log"), stderr: scratch.path().join("stderr.log"),
-        memory_limit_bytes, active_process_limit: 1,
+        executable: config.server_path.clone(),
+        arguments: args,
+        working_directory: scratch.path().to_owned(),
+        stdout: scratch.path().join("stdout.log"),
+        stderr: scratch.path().join("stderr.log"),
+        memory_limit_bytes,
+        active_process_limit: 1,
     };
     receipt["memoryAdmission"] = admit_vision_capture_memory(config, None)?;
     checkpoint()?;
     drop(socket);
-    let process = OwnedProcess::start(&spec).map_err(|e| format!("Launch discovery server: {e}"))?;
+    let process =
+        OwnedProcess::start(&spec).map_err(|e| format!("Launch discovery server: {e}"))?;
     let check = || -> crate::Result<()> {
         checkpoint()?;
         if let Some(code) = process.try_wait().map_err(|e| e.to_string())? {
-            return Err(unexpected_server_exit_error("Discovery", code, &spec.stderr));
+            return Err(unexpected_server_exit_error(
+                "Discovery",
+                code,
+                &spec.stderr,
+            ));
         }
         Ok(())
     };
-    let endpoint = CaptureEndpoint { port, token: credentials.backend_key() };
+    let endpoint = CaptureEndpoint {
+        port,
+        token: credentials.backend_key(),
+    };
     let result = wait_endpoint_ready(&endpoint, false, Some(&projector.sha256), inference, check)
         .and_then(|()| collect(&cases, &endpoint, inference, check, receipt));
     receipt["serverMemory"] = server_memory(&process);

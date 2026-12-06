@@ -38,38 +38,77 @@ fn read_profile(
 ) -> crate::Result<ReviewedProfile> {
     input.validate_request()?;
     let bytes = crate::bounded_input::read_regular_file(
-        &input.apply_receipt_path, MAX_DR_G2_EVIDENCE_BYTES, "ZwZ2 application receipt exceeds 16 MiB.",
+        &input.apply_receipt_path,
+        MAX_DR_G2_EVIDENCE_BYTES,
+        "ZwZ2 application receipt exceeds 16 MiB.",
     )?;
-    verify_dr_g2_digest("vision application receipt", &crate::identity::sha256(&bytes), &input.apply_receipt_sha256)?;
+    verify_dr_g2_digest(
+        "vision application receipt",
+        &crate::identity::sha256(&bytes),
+        &input.apply_receipt_sha256,
+    )?;
     let receipt: DrG2AppliedReviewReceipt = strict_dr_g2_json(&bytes)?;
     let (evidence, scored_sha256) = read_dr_g2_evidence_with_sha256(&input.scored_evidence_path)?;
-    verify_dr_g2_digest("vision scored evidence", &scored_sha256, &receipt.updated_evidence_sha256)?;
-    if !evidence.vision_primary || evidence.schema_version != 3 || receipt.schema_version != 3
-        || receipt.operation != "dr-g2-apply-reviews" || receipt.status != "reviews-applied"
-        || !receipt.input_pins_verified || !receipt.private_blind_salt_used
+    verify_dr_g2_digest(
+        "vision scored evidence",
+        &scored_sha256,
+        &receipt.updated_evidence_sha256,
+    )?;
+    if !evidence.vision_primary
+        || evidence.schema_version != 3
+        || receipt.schema_version != 3
+        || receipt.operation != "dr-g2-apply-reviews"
+        || receipt.status != "reviews-applied"
+        || !receipt.input_pins_verified
+        || !receipt.private_blind_salt_used
         || evidence.base_model != Some(BaseModelProfile::Bonsai25Pq2)
-        || evidence.orca_adapter_sha256.is_some() || evidence.candidate_adapter_sha256 != adapter_sha256
-        || !evidence.agent_review.as_ref().is_some_and(|review| review.matches_apply_receipt(&receipt))
+        || evidence.orca_adapter_sha256.is_some()
+        || evidence.candidate_adapter_sha256 != adapter_sha256
+        || !evidence
+            .agent_review
+            .as_ref()
+            .is_some_and(|review| review.matches_apply_receipt(&receipt))
     {
         return Err("ZwZ2 comparison requires candidate-bound schema-3 independent image decisions, verified review pins, and a private blind key.".into());
     }
     let scoring = score_dr_g2_evidence(&evidence)?;
-    if scoring["contractScope"] != "candidate-bound" || receipt.scoring != scoring
+    if scoring["contractScope"] != "candidate-bound"
+        || receipt.scoring != scoring
         || scoring["drG2Passed"] != receipt.dr_g2_passed
     {
         return Err("ZwZ2 replay differs from the frozen vision application.".into());
     }
-    let capture = input.capture.as_ref().ok_or("Missing pinned ZwZ2 capture receipt.")?
-        .verify(BaseModelProfile::Bonsai25Pq2, adapter_sha256, adapter_bytes, &evidence, &receipt)?;
+    let capture = input
+        .capture
+        .as_ref()
+        .ok_or("Missing pinned ZwZ2 capture receipt.")?
+        .verify(
+            BaseModelProfile::Bonsai25Pq2,
+            adapter_sha256,
+            adapter_bytes,
+            &evidence,
+            &receipt,
+        )?;
     Ok(ReviewedProfile {
-        evidence, scoring, capture, scored_sha256, apply_sha256: input.apply_receipt_sha256.clone(),
+        evidence,
+        scoring,
+        capture,
+        scored_sha256,
+        apply_sha256: input.apply_receipt_sha256.clone(),
     })
 }
 
 fn image_inventory(evidence: &DrG2Evidence) -> BTreeMap<&str, (&str, &str)> {
-    evidence.multimodal_prompts.iter().map(|pair| {
-        (pair.prompt_id.as_str(), (pair.prompt_sha256.as_str(), pair.image_sha256.as_str()))
-    }).collect()
+    evidence
+        .multimodal_prompts
+        .iter()
+        .map(|pair| {
+            (
+                pair.prompt_id.as_str(),
+                (pair.prompt_sha256.as_str(), pair.image_sha256.as_str()),
+            )
+        })
+        .collect()
 }
 
 fn compare(candidate: &ReviewedProfile, daisy: &ReviewedProfile) -> crate::Result<Value> {
@@ -82,21 +121,27 @@ fn compare(candidate: &ReviewedProfile, daisy: &ReviewedProfile) -> crate::Resul
     let visual = |profile: &ReviewedProfile| -> crate::Result<(f64, u64)> {
         let gate = &profile.scoring["gates"]["multimodalGain"];
         Ok((
-            gate["candidateMedianScore"].as_f64().ok_or("Missing frozen visual median.")?,
-            gate["candidateVisualGroundingLost"].as_u64().ok_or("Missing frozen grounding count.")?,
+            gate["candidateMedianScore"]
+                .as_f64()
+                .ok_or("Missing frozen visual median.")?,
+            gate["candidateVisualGroundingLost"]
+                .as_u64()
+                .ok_or("Missing frozen grounding count.")?,
         ))
     };
     let (candidate_median, candidate_lost) = visual(candidate)?;
     let (daisy_median, daisy_lost) = visual(daisy)?;
     let beats_daisy = candidate_median > daisy_median && candidate_lost <= daisy_lost;
     let passed = candidate.scoring["drG2Passed"] == true && beats_daisy;
-    let record = |profile: &ReviewedProfile| json!({
-        "adapterSha256": profile.evidence.candidate_adapter_sha256,
-        "applyReceiptSha256": profile.apply_sha256, "scoredEvidenceSha256": profile.scored_sha256,
-        "captureReceiptSha256": profile.capture["receiptSha256"],
-        "rawResponsesSha256": profile.capture["responsesSha256"], "drG2Passed": profile.scoring["drG2Passed"],
-        "visual": profile.scoring["gates"]["multimodalGain"],
-    });
+    let record = |profile: &ReviewedProfile| {
+        json!({
+            "adapterSha256": profile.evidence.candidate_adapter_sha256,
+            "applyReceiptSha256": profile.apply_sha256, "scoredEvidenceSha256": profile.scored_sha256,
+            "captureReceiptSha256": profile.capture["receiptSha256"],
+            "rawResponsesSha256": profile.capture["responsesSha256"], "drG2Passed": profile.scoring["drG2Passed"],
+            "visual": profile.scoring["gates"]["multimodalGain"],
+        })
+    };
     Ok(json!({
         "schemaVersion": 1, "operation": "compare",
         "status": if passed { "visual-screen-passed" } else { "visual-screen-failed" },
@@ -110,26 +155,40 @@ fn compare(candidate: &ReviewedProfile, daisy: &ReviewedProfile) -> crate::Resul
 }
 
 pub(in super::super) fn run(request: Value) -> crate::Result<Value> {
-    let request: Request = serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
+    let request: Request =
+        serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
     let lock = DaisyRoseLoraLock::compiled()?;
-    if request.schema_version != 1 || request.operation != "compare"
+    if request.schema_version != 1
+        || request.operation != "compare"
         || !crate::identity::is_lower_hex(&request.candidate_adapter_sha256, 64)
-        || request.candidate_adapter_sha256 == lock.sha256 || request.candidate_adapter_bytes == 0
+        || request.candidate_adapter_sha256 == lock.sha256
+        || request.candidate_adapter_bytes == 0
     {
         return Err("ZwZ2 comparison requires schema 1 and an independently identified standalone candidate distinct from locked DaisyRose.".into());
     }
     let daisy = read_profile(&request.daisy_rose, &lock.sha256, lock.bytes)?;
-    let scale = f64::from(lock.default_scale_tenths.ok_or("Locked DaisyRose scale is missing.")?) / 10.0;
+    let scale = f64::from(
+        lock.default_scale_tenths
+            .ok_or("Locked DaisyRose scale is missing.")?,
+    ) / 10.0;
     if daisy.evidence.selected_scale.to_bits() != scale.to_bits()
         || daisy.evidence.candidate_max_rank != Some(lock.max_rank)
         || daisy.evidence.candidate_target_count != Some(lock.target_count)
     {
         return Err("DaisyRose comparator differs from the locked rank, targets or scale.".into());
     }
-    let candidate = read_profile(&request.candidate, &request.candidate_adapter_sha256, request.candidate_adapter_bytes)?;
-    for (profile, envelope) in [(&candidate, "residual-writers"), (&daisy, lock.envelope.as_str())] {
+    let candidate = read_profile(
+        &request.candidate,
+        &request.candidate_adapter_sha256,
+        request.candidate_adapter_bytes,
+    )?;
+    for (profile, envelope) in [
+        (&candidate, "residual-writers"),
+        (&daisy, lock.envelope.as_str()),
+    ] {
         let factors = &profile.capture["candidateFactorProfile"];
-        if factors["envelope"] != envelope || factors["dtypes"] != json!(["F16"])
+        if factors["envelope"] != envelope
+            || factors["dtypes"] != json!(["F16"])
             || factors["preservesHexagonFfnChains"] != true
         {
             return Err("ZwZ2 comparison requires the verified F16 residual-writer donor and locked DaisyRose factor envelopes.".into());
@@ -152,14 +211,16 @@ mod tests {
         Ok(ReviewedProfile {
             evidence: serde_json::from_value(template).map_err(|e| e.to_string())?,
             capture: json!({"visionComparisonSettings": {"seed":"42"}, "helperSha256":"a".repeat(64)}),
-            scored_sha256: "b".repeat(64), apply_sha256: "c".repeat(64),
+            scored_sha256: "b".repeat(64),
+            apply_sha256: "c".repeat(64),
             scoring: json!({"drG2Passed": passed, "gates": {"multimodalGain": {
                 "candidateMedianScore": median, "candidateVisualGroundingLost": lost}}}),
         })
     }
 
     #[test]
-    fn zwz2_comparison_keeps_losing_comparator_and_rejects_mismatched_inputs() -> crate::Result<()> {
+    fn zwz2_comparison_keeps_losing_comparator_and_rejects_mismatched_inputs() -> crate::Result<()>
+    {
         let mut candidate = profile(4.0, 0, true)?;
         let mut daisy = profile(3.0, 1, false)?;
         assert_eq!(compare(&candidate, &daisy)?["passed"], true);

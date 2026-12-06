@@ -5,8 +5,11 @@ use std::collections::BTreeMap;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
-use super::{BlindReviewItem, BlindReviewPacket, DrG2Evidence, INSTRUCTIONS, METHOD, Orientation, policy, sha256};
 use super::super::{Rubric, SHORT_RUBRIC, validate_scope};
+use super::{
+    BlindReviewItem, BlindReviewPacket, DrG2Evidence, INSTRUCTIONS, METHOD, Orientation, policy,
+    sha256,
+};
 
 type Answers = BTreeMap<String, [String; 2]>;
 
@@ -14,7 +17,10 @@ fn text_rubric() -> crate::Result<Rubric> {
     serde_json::from_str(SHORT_RUBRIC).map_err(|error| error.to_string())
 }
 
-pub(super) fn packet_answers(packet: &BlindReviewPacket, evidence: &DrG2Evidence) -> crate::Result<Answers> {
+pub(super) fn packet_answers(
+    packet: &BlindReviewPacket,
+    evidence: &DrG2Evidence,
+) -> crate::Result<Answers> {
     validate_scope(evidence)?;
     let rubric = text_rubric()?;
     let mut answers = BTreeMap::new();
@@ -24,20 +30,38 @@ pub(super) fn packet_answers(packet: &BlindReviewPacket, evidence: &DrG2Evidence
         let prompt = prompt.ok_or("ZwZ2 reviewer context requires the complete prompt.")?;
         match item {
             BlindReviewItem::Multimodal(image) => {
-                let digest = image.image_sha256.as_deref().ok_or("Missing reviewer image identity.")?;
+                let digest = image
+                    .image_sha256
+                    .as_deref()
+                    .ok_or("Missing reviewer image identity.")?;
                 let case = crate::zwz2::case("heldout", id, &sha256(prompt.as_bytes()), digest)?;
                 if category != case.category || prompt != case.prompt_text {
-                    return Err("ZwZ2 reviewer prompt or category differs from the frozen image case.".into());
+                    return Err(
+                        "ZwZ2 reviewer prompt or category differs from the frozen image case."
+                            .into(),
+                    );
                 }
             }
             _ => {
-                let frozen = rubric.items.get(id).ok_or("Unknown ZwZ2 text context item.")?;
+                let frozen = rubric
+                    .items
+                    .get(id)
+                    .ok_or("Unknown ZwZ2 text context item.")?;
                 if frozen.category != category || frozen.prompt_text != prompt {
-                    return Err("ZwZ2 reviewer prompt or category differs from the frozen text rubric.".into());
+                    return Err(
+                        "ZwZ2 reviewer prompt or category differs from the frozen text rubric."
+                            .into(),
+                    );
                 }
             }
         }
-        if answers.insert(id.to_owned(), [item.arm_a().to_owned(), item.arm_b().to_owned()]).is_some() {
+        if answers
+            .insert(
+                id.to_owned(),
+                [item.arm_a().to_owned(), item.arm_b().to_owned()],
+            )
+            .is_some()
+        {
             return Err("Duplicate item in ZwZ2 reviewer context.".into());
         }
     }
@@ -45,13 +69,17 @@ pub(super) fn packet_answers(packet: &BlindReviewPacket, evidence: &DrG2Evidence
 }
 
 pub(in super::super::super) fn prepare_contexts(
-    packet: &BlindReviewPacket, packet_sha: &str, evidence: &DrG2Evidence,
+    packet: &BlindReviewPacket,
+    packet_sha: &str,
+    evidence: &DrG2Evidence,
 ) -> crate::Result<[Vec<u8>; 2]> {
     render_both(&packet_answers(packet, evidence)?, packet_sha)
 }
 
 fn ordered(answers: &Answers, id: &str, orientation: Orientation) -> crate::Result<Value> {
-    let [first, second] = answers.get(id).ok_or("Missing ordered ZwZ2 review answers.")?;
+    let [first, second] = answers
+        .get(id)
+        .ok_or("Missing ordered ZwZ2 review answers.")?;
     let (a, b) = match orientation {
         Orientation::PacketOrder => (first, second),
         Orientation::ReversedPacketOrder => (second, first),
@@ -98,10 +126,15 @@ pub(super) fn render_both(answers: &Answers, packet_sha: &str) -> crate::Result<
             "groundingInstructions":INSTRUCTIONS.replace("\r\n","\n"),"cases":cases,
         });
         let bytes = crate::bounded_input::pretty_json_bytes(&context)?;
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > super::super::super::MAX_DR_G2_RESPONSES_BYTES {
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+            > super::super::super::MAX_DR_G2_RESPONSES_BYTES
+        {
             return Err("ZwZ2 reviewer context exceeds 64 MiB.".into());
         }
         Ok(bytes)
     };
-    Ok([render(Orientation::PacketOrder)?, render(Orientation::ReversedPacketOrder)?])
+    Ok([
+        render(Orientation::PacketOrder)?,
+        render(Orientation::ReversedPacketOrder)?,
+    ])
 }

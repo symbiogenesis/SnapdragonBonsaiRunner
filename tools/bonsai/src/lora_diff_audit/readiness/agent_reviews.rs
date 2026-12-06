@@ -334,7 +334,11 @@ impl AgentReviewEvidence {
     pub(super) fn validate_scored(&self, evidence: &DrG2Evidence) -> crate::Result<()> {
         self.validate_headers()?;
         validate_scope(evidence)?;
-        match (&self.image_evidence, evidence.vision_primary, evidence.schema_version) {
+        match (
+            &self.image_evidence,
+            evidence.vision_primary,
+            evidence.schema_version,
+        ) {
             (Some(images), true, 3) => images.validate_scored(self, evidence)?,
             (None, false, 2) => {}
             _ => return Err("DR-G2 scored schema or modality disagrees with its reviews.".into()),
@@ -402,8 +406,14 @@ impl AgentReviewEvidence {
         Ok(())
     }
 
-    pub(super) fn image_fact_results(&self, evidence: &DrG2Evidence) -> crate::Result<Option<Value>> {
-        self.image_evidence.as_ref().map(|images| images.fact_results(evidence)).transpose()
+    pub(super) fn image_fact_results(
+        &self,
+        evidence: &DrG2Evidence,
+    ) -> crate::Result<Option<Value>> {
+        self.image_evidence
+            .as_ref()
+            .map(|images| images.fact_results(evidence))
+            .transpose()
     }
 
     pub(super) fn receipt_fields(&self) -> Value {
@@ -455,7 +465,12 @@ fn validate_scope(evidence: &DrG2Evidence) -> crate::Result<()> {
                 .iter()
                 .map(|p| p.answer_completion),
         )
-        .chain(evidence.multimodal_prompts.iter().map(|p| p.answer_completion))
+        .chain(
+            evidence
+                .multimodal_prompts
+                .iter()
+                .map(|p| p.answer_completion),
+        )
     {
         if !completion.is_some_and(|pair| {
             matches!(pair.baseline, ScoredAnswerStatus::Complete)
@@ -475,7 +490,8 @@ fn verify_packet(
     evidence: &DrG2Evidence,
     review: &AgentReviewEvidence,
 ) -> crate::Result<()> {
-    let count = evidence.thinking_on_prompts.len() + evidence.thinking_off_prompts.len()
+    let count = evidence.thinking_on_prompts.len()
+        + evidence.thinking_off_prompts.len()
         + evidence.multimodal_prompts.len();
     if packet.schema_version != 1
         || packet.operation != "dr-g2-blind-packet"
@@ -715,7 +731,8 @@ mod tests {
     }
 
     #[test]
-    fn zwz2_image_reviews_require_qualified_opposite_order_and_replay_exact_facts() -> crate::Result<()> {
+    fn zwz2_image_reviews_require_qualified_opposite_order_and_replay_exact_facts()
+    -> crate::Result<()> {
         exercise_reviews(true)
     }
 
@@ -814,7 +831,10 @@ mod tests {
             "blindConfig":{"responsesPath":responses_path,"blindKeyPath":key_path,"blindSalt":"ef".repeat(32)}
         });
         if images {
-            blind_request["blindConfig"]["reviewerContextPaths"] = json!([scratch.join("primary-context.json"),scratch.join("secondary-context.json")]);
+            blind_request["blindConfig"]["reviewerContextPaths"] = json!([
+                scratch.join("primary-context.json"),
+                scratch.join("secondary-context.json")
+            ]);
         }
         let blind = run(blind_request)?;
         let key: BlindKeyFile =
@@ -830,7 +850,9 @@ mod tests {
         secondary["independentContextSha256"] = json!("22".repeat(32));
         secondary["orientation"] = json!("reversed-packet-order");
         for entry in &key.entries {
-            if entry.kind == "multimodal" { continue; }
+            if entry.kind == "multimodal" {
+                continue;
+            }
             let arm = |digest: &str, is_candidate: bool| {
                 let mut scores = [2_u8, 2, 2, 2];
                 if !is_candidate && entry.kind == "thinking-on" {
@@ -845,12 +867,21 @@ mod tests {
             secondary["items"][entry.prompt_id.as_str()] = json!({"armA":b,"armB":a});
         }
         let image_pins = if images {
-            let pins = vision::tests::add_reviews(&scratch, &key, &responses, &mut primary, &mut secondary)?;
+            let pins = vision::tests::add_reviews(
+                &scratch,
+                &key,
+                &responses,
+                &mut primary,
+                &mut secondary,
+            )?;
             for (index, review) in [&mut primary, &mut secondary].into_iter().enumerate() {
-                review["imageReview"]["deliveredContextSha256"] = blind["reviewerContexts"][index]["sha256"].clone();
+                review["imageReview"]["deliveredContextSha256"] =
+                    blind["reviewerContexts"][index]["sha256"].clone();
             }
             Some(pins)
-        } else { None };
+        } else {
+            None
+        };
         let primary_path = scratch.join("review-1.json");
         let primary_pin = write(&primary_path, &primary)?;
         let secondary_path = scratch.join("review-2.json");
@@ -867,7 +898,8 @@ mod tests {
         });
         if let Some(pins) = image_pins {
             request["applyConfig"]["agentReviews"]["imageQualifications"] = json!(pins);
-            request["applyConfig"]["agentReviews"]["reviewerContexts"] = blind["reviewerContexts"].clone();
+            request["applyConfig"]["agentReviews"]["reviewerContexts"] =
+                blind["reviewerContexts"].clone();
             return vision::tests::exercise_result(request, &secondary, &scratch, &output_path);
         }
         for (name, changed, expected) in [

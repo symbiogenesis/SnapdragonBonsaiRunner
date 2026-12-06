@@ -2445,11 +2445,21 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
     let key_sha256 = crate::identity::sha256(&key_bytes);
 
     let contexts = if let Some(paths) = &config.reviewer_context_paths {
-        if !evidence.vision_primary || !config.blind_salt.as_deref().is_some_and(|s| crate::identity::is_lower_hex(s, 64)) {
+        if !evidence.vision_primary
+            || !config
+                .blind_salt
+                .as_deref()
+                .is_some_and(|s| crate::identity::is_lower_hex(s, 64))
+        {
             return Err("ZwZ2 reviewer contexts require a vision-primary capture and a private 32-byte blind salt.".into());
         }
-        Some((paths, agent_reviews::prepare_contexts(&packet, &packet_sha256, &evidence)?))
-    } else { None };
+        Some((
+            paths,
+            agent_reviews::prepare_contexts(&packet, &packet_sha256, &evidence)?,
+        ))
+    } else {
+        None
+    };
 
     crate::bounded_input::write_new_synced(output_path, &packet_bytes)?;
     crate::bounded_input::write_new_synced(&config.blind_key_path, &key_bytes)?;

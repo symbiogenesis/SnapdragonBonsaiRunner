@@ -407,7 +407,12 @@ fn capture_deadlines(
                 .ok_or("DR-G2 capture inference deadline overflow.")?,
         );
     }
-    Ok((owner_clock, owner_deadline, shutdown_deadline, inference_deadline))
+    Ok((
+        owner_clock,
+        owner_deadline,
+        shutdown_deadline,
+        inference_deadline,
+    ))
 }
 
 #[expect(
@@ -419,8 +424,14 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
     use bonsai_windows_process::{ProcessSpec, SystemAwakeGuard};
 
     let owner_started = Instant::now();
-    let config = request.capture_config.as_ref().ok_or("dr-g2-capture requires captureConfig.")?;
-    let output_path = request.output_path.as_ref().ok_or("dr-g2-capture requires outputPath.")?;
+    let config = request
+        .capture_config
+        .as_ref()
+        .ok_or("dr-g2-capture requires captureConfig.")?;
+    let output_path = request
+        .output_path
+        .as_ref()
+        .ok_or("dr-g2-capture requires outputPath.")?;
     let budget_seconds = effective_time_budget_seconds(request, config)?;
     let reserve = CLEANUP_RESERVE_SECONDS.min(budget_seconds / 3);
     let (owner_clock, owner_deadline, shutdown_deadline, inference_deadline) =

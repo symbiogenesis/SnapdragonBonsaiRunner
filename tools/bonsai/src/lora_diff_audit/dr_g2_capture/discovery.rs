@@ -16,7 +16,13 @@ fn repeated_misses(attempts: &[Option<Vec<String>>]) -> Option<Vec<String>> {
     let [Some(first), Some(second)] = attempts else {
         return None;
     };
-    Some(first.iter().filter(|fact| second.contains(fact)).cloned().collect())
+    Some(
+        first
+            .iter()
+            .filter(|fact| second.contains(fact))
+            .cloned()
+            .collect(),
+    )
 }
 
 pub(super) fn collect(
@@ -50,8 +56,16 @@ pub(super) fn collect(
             }
             let before = crate::host_cpu::power_snapshot();
             let response = run_chat_completion(
-                endpoint, &case.prompt_text, COMPLETION_CAP, false, false, false,
-                0.0, controls, deadline, &check,
+                endpoint,
+                &case.prompt_text,
+                COMPLETION_CAP,
+                false,
+                false,
+                false,
+                0.0,
+                controls,
+                deadline,
+                &check,
             );
             let after = crate::host_cpu::power_snapshot();
             power.push(json!({"powerBefore": before, "powerAfter": after}));
@@ -74,7 +88,9 @@ pub(super) fn collect(
                 }
                 Err(error) => {
                     let detail = match error {
-                        HttpExchangeError::DeadlineExpired => "Discovery work deadline expired.".into(),
+                        HttpExchangeError::DeadlineExpired => {
+                            "Discovery work deadline expired.".into()
+                        }
                         HttpExchangeError::Fatal(detail) => detail,
                     };
                     attempt["error"] = json!(detail);
@@ -103,7 +119,11 @@ pub(super) fn collect(
     }
     if resolved == cases.len() {
         receipt["repeatableGap"] = json!(repeated > 0);
-        receipt["status"] = json!(if repeated > 0 { "repeatable-gap" } else { "no-repeatable-gap" });
+        receipt["status"] = json!(if repeated > 0 {
+            "repeatable-gap"
+        } else {
+            "no-repeatable-gap"
+        });
     }
     Ok(())
 }

@@ -319,6 +319,6 @@ mod startup_cache;
 mod startup_download;
 mod startup_process;
 mod strict_json;
+mod zip_entry;
 #[cfg(feature = "linalg")]
 mod zwz2;
-mod zip_entry;

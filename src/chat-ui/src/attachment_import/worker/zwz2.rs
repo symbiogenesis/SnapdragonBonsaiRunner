@@ -29,7 +29,9 @@ fn zwz2_normalized_pngs_replay_through_wic() -> io::Result<()> {
     let frozen = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/fixtures/zwz2/normalized");
     replay(|id, png| {
         if fs::read(frozen.join(format!("{id}.png")))? != png {
-            return Err(io::Error::other(format!("Normalized image changed for {id}")));
+            return Err(io::Error::other(format!(
+                "Normalized image changed for {id}"
+            )));
         }
         Ok(())
     })

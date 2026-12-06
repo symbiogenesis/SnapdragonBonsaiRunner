@@ -1,7 +1,10 @@
 //! Exact-runtime capture binding for the prepared DR-G2 enablement candidate.
 //! Authentication of the independently supplied pins remains an external gate.
 
-use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -258,7 +261,12 @@ impl PromotionCapture {
                     .iter()
                     .map(|pair| pair.prompt_id.as_str()),
             )
-            .chain(evidence.multimodal_prompts.iter().map(|pair| pair.prompt_id.as_str()))
+            .chain(
+                evidence
+                    .multimodal_prompts
+                    .iter()
+                    .map(|pair| pair.prompt_id.as_str()),
+            )
         {
             for arm in ["baseline", "candidate"] {
                 expected.insert((id.to_owned(), arm.to_owned()));
@@ -296,7 +304,9 @@ impl PromotionCapture {
         });
         if let Some(settings) = vision_settings {
             result["visionComparisonSettings"] = settings;
-            result["candidateFactorProfile"] = capture.candidate_factor_profile.ok_or("Missing verified vision adapter factor inventory.")?;
+            result["candidateFactorProfile"] = capture
+                .candidate_factor_profile
+                .ok_or("Missing verified vision adapter factor inventory.")?;
         }
         Ok(result)
     }
@@ -311,52 +321,88 @@ impl CaptureReceipt {
         receipt_path: &std::path::Path,
     ) -> crate::Result<Value> {
         let projector = bonsai_cpu_policy::bonsai25_mmproj_artifact(
-            receipt_path.parent().ok_or("Missing capture receipt directory.")?,
+            receipt_path
+                .parent()
+                .ok_or("Missing capture receipt directory.")?,
         )?;
-        let identity = self.projector_identity.as_ref().ok_or("Missing captured projector.")?;
-        let host = self.host_identity.as_ref().ok_or("Missing observed vision capture host.")?;
+        let identity = self
+            .projector_identity
+            .as_ref()
+            .ok_or("Missing captured projector.")?;
+        let host = self
+            .host_identity
+            .as_ref()
+            .ok_or("Missing observed vision capture host.")?;
         let settings = &self.server_launch_settings["absent"];
-        if identity["sha256"] != projector.sha256 || identity["bytes"] != projector.bytes
+        if identity["sha256"] != projector.sha256
+            || identity["bytes"] != projector.bytes
             || identity["matchedExpectedSha256"] != true
             || identity["imageMaxTokens"] != bonsai_cpu_policy::DEFAULT_IMAGE_MAX_TOKENS
             || host["status"] != "observed"
-            || host["processor_name"].as_str().and_then(
-                bonsai_cpu_policy::hardware::SnapdragonFamily::from_processor_name
-            ).is_none()
+            || host["processor_name"]
+                .as_str()
+                .and_then(bonsai_cpu_policy::hardware::SnapdragonFamily::from_processor_name)
+                .is_none()
             || settings["imageMaxTokens"] != bonsai_cpu_policy::DEFAULT_IMAGE_MAX_TOKENS.to_string()
             || settings["seed"] != "42"
             || settings["admissionPolicy"] != "calibrated-cow"
             || ["rowWorkers", "kvCache", "contextTokens", "memoryLimitBytes"]
-                .iter().any(|key| settings[*key].as_str().is_none_or(str::is_empty))
+                .iter()
+                .any(|key| settings[*key].as_str().is_none_or(str::is_empty))
         {
             return Err("ZwZ2 capture needs the locked projector, a supported observed host and paired vision settings.".into());
         }
-        let inventory: BTreeSet<_> = evidence.training_prompt_sha256s.iter().map(String::as_str).collect();
-        let digest = crate::identity::sha256(inventory.into_iter().collect::<Vec<_>>().join("\n").as_bytes());
+        let inventory: BTreeSet<_> = evidence
+            .training_prompt_sha256s
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let digest = crate::identity::sha256(
+            inventory
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join("\n")
+                .as_bytes(),
+        );
         if self.request_training_prompt_inventory_sha256.as_ref() != Some(&digest) {
-            return Err("ZwZ2 capture requires its frozen training exclusion inventory pin.".into());
+            return Err(
+                "ZwZ2 capture requires its frozen training exclusion inventory pin.".into(),
+            );
         }
         let mut controls: BTreeMap<&str, BTreeMap<&str, (bool, u64)>> = BTreeMap::new();
         let mut missing = expected.clone();
         for row in &self.prompt_timings {
-            let id = row["promptId"].as_str().ok_or("Missing timing prompt ID.")?;
+            let id = row["promptId"]
+                .as_str()
+                .ok_or("Missing timing prompt ID.")?;
             let arm = row["arm"].as_str().ok_or("Missing timing arm.")?;
-            let thinking = row["enableThinking"].as_bool().ok_or("Missing arm thinking mode.")?;
-            let cap = row["maxCompletionTokens"].as_u64().filter(|n| (1..=4096).contains(n))
+            let thinking = row["enableThinking"]
+                .as_bool()
+                .ok_or("Missing arm thinking mode.")?;
+            let cap = row["maxCompletionTokens"]
+                .as_u64()
+                .filter(|n| (1..=4096).contains(n))
                 .ok_or("Missing or invalid arm completion cap.")?;
             if !missing.remove(&(id.to_owned(), arm.to_owned())) {
                 return Err("Unexpected or duplicate ZwZ2 timing arm.".into());
             }
             controls.entry(id).or_default().insert(arm, (thinking, cap));
         }
-        if !missing.is_empty() || controls.values().any(|pair| {
-            pair.len() != 2 || pair.values().next() != pair.values().last()
-        }) || evidence.multimodal_prompts.iter().any(|case| {
-            controls[case.prompt_id.as_str()]["baseline"].0
-        }) {
+        if !missing.is_empty()
+            || controls
+                .values()
+                .any(|pair| pair.len() != 2 || pair.values().next() != pair.values().last())
+            || evidence
+                .multimodal_prompts
+                .iter()
+                .any(|case| controls[case.prompt_id.as_str()]["baseline"].0)
+        {
             return Err("ZwZ2 capture requires matching completion controls for every arm and Thinking OFF on images.".into());
         }
-        let effort = self.reasoning_effort.as_ref().filter(|v| !v.is_empty())
+        let effort = self
+            .reasoning_effort
+            .as_ref()
+            .filter(|v| !v.is_empty())
             .ok_or("Missing ZwZ2 reasoning effort.")?;
         Ok(json!({
             "projectorSha256": projector.sha256, "host": host, "launch": settings,

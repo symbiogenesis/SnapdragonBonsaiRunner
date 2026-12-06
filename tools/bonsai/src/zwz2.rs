@@ -10,7 +10,12 @@ const HEIGHT: usize = 640;
 
 macro_rules! image {
     ($name:literal) => {
-        include_bytes!(concat!("../../../docs/fixtures/zwz2/normalized/", $name, ".png")).as_slice()
+        include_bytes!(concat!(
+            "../../../docs/fixtures/zwz2/normalized/",
+            $name,
+            ".png"
+        ))
+        .as_slice()
     };
 }
 
@@ -127,19 +132,31 @@ fn verify_features(case: &Case, colors: &BTreeMap<String, [u8; 3]>) -> crate::Re
         .read_info()
         .map_err(|e| e.to_string())?;
     let info = reader.info();
-    if info.width != 1280 || info.height != 640 || info.color_type != png::ColorType::Rgba
-        || info.bit_depth != png::BitDepth::Eight || info.animation_control.is_some()
+    if info.width != 1280
+        || info.height != 640
+        || info.color_type != png::ColorType::Rgba
+        || info.bit_depth != png::BitDepth::Eight
+        || info.animation_control.is_some()
     {
         return Err(fail("expected a static 1280x640 8-bit RGBA frame"));
     }
     let mut bytes = vec![0; WIDTH * HEIGHT * 4];
-    reader.next_frame(&mut bytes).and_then(|_| reader.finish()).map_err(|e| e.to_string())?;
+    reader
+        .next_frame(&mut bytes)
+        .and_then(|_| reader.finish())
+        .map_err(|e| e.to_string())?;
     let (rgba, _) = bytes.as_chunks::<4>();
     let mut claimed = vec![false; WIDTH * HEIGHT];
     for feature in &case.objects {
-        let color = colors.get(&feature.color).ok_or_else(|| fail("unknown color"))?;
+        let color = colors
+            .get(&feature.color)
+            .ok_or_else(|| fail("unknown color"))?;
         let [x, y, w, h] = feature.bounds;
-        if w < 12 || h < 12 || u32::from(x) + u32::from(w) > 1280 || u32::from(y) + u32::from(h) > 640 {
+        if w < 12
+            || h < 12
+            || u32::from(x) + u32::from(w) > 1280
+            || u32::from(y) + u32::from(h) > 640
+        {
             return Err(fail("invalid feature bounds"));
         }
         for dy in 0..h {
@@ -185,20 +202,34 @@ fn load(split: &str) -> crate::Result<Vec<Case>> {
     let mut kinds = std::collections::BTreeSet::new();
     let mut selected = Vec::new();
     for mut case in manifest.cases.into_iter().filter(|c| c.split == split) {
-        let pin = pins.get(&case.prompt_id).ok_or("Missing frozen normalized PNG identity")?;
+        let pin = pins
+            .get(&case.prompt_id)
+            .ok_or("Missing frozen normalized PNG identity")?;
         case.png = png(&case.prompt_id)?;
         case.image_sha256 = crate::identity::sha256(case.png());
-        if &case.image_sha256 != pin || !crate::identity::is_lower_hex(pin, 64)
-            || case.category != "multimodal" || case.objects.is_empty()
-            || case.expected_answer.is_empty() || case.expected_answer.contains_key("grounding")
-            || case.rubric.is_empty() || !kinds.insert(case.kind.clone())
+        if &case.image_sha256 != pin
+            || !crate::identity::is_lower_hex(pin, 64)
+            || case.category != "multimodal"
+            || case.objects.is_empty()
+            || case.expected_answer.is_empty()
+            || case.expected_answer.contains_key("grounding")
+            || case.rubric.is_empty()
+            || !kinds.insert(case.kind.clone())
         {
-            return Err(format!("Invalid frozen identity or rubric for {}", case.prompt_id));
+            return Err(format!(
+                "Invalid frozen identity or rubric for {}",
+                case.prompt_id
+            ));
         }
         verify_features(&case, &manifest.colors)?;
         selected.push(case);
     }
-    if kinds != ["chart", "diagram", "screenshot"].into_iter().map(str::to_owned).collect() {
+    if kinds
+        != ["chart", "diagram", "screenshot"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    {
         return Err(format!("Incomplete ZwZ2 {split} inventory"));
     }
     Ok(selected)
@@ -215,8 +246,19 @@ pub(crate) fn cases(split: &str) -> crate::Result<Vec<Case>> {
     cache.get_or_init(|| load(split)).clone()
 }
 
-pub(crate) fn case(split: &str, id: &str, prompt_sha256: &str, image_sha256: &str) -> crate::Result<Case> {
-    cases(split)?.into_iter().find(|c| c.prompt_id == id && c.prompt_sha256() == prompt_sha256 && c.image_sha256 == image_sha256)
+pub(crate) fn case(
+    split: &str,
+    id: &str,
+    prompt_sha256: &str,
+    image_sha256: &str,
+) -> crate::Result<Case> {
+    cases(split)?
+        .into_iter()
+        .find(|c| {
+            c.prompt_id == id
+                && c.prompt_sha256() == prompt_sha256
+                && c.image_sha256 == image_sha256
+        })
         .ok_or_else(|| format!("Unknown ZwZ2 {split} prompt/image binding for {id}"))
 }
 
@@ -235,15 +277,34 @@ mod tests {
                 assert!(ids.insert(item.prompt_id.clone()));
                 assert!(images.insert(item.image_sha256.clone()));
                 assert!(prompts.insert(item.prompt_sha256()));
-                assert!(case(split, &item.prompt_id, &item.prompt_sha256(), &item.image_sha256).is_ok());
-                assert!(case(split, &item.prompt_id, &item.prompt_sha256(), &"0".repeat(64)).is_err());
+                assert!(
+                    case(
+                        split,
+                        &item.prompt_id,
+                        &item.prompt_sha256(),
+                        &item.image_sha256
+                    )
+                    .is_ok()
+                );
+                assert!(
+                    case(
+                        split,
+                        &item.prompt_id,
+                        &item.prompt_sha256(),
+                        &"0".repeat(64)
+                    )
+                    .is_err()
+                );
                 let mut fields = item.expected_answer.clone();
                 fields.insert("grounding".into(), "Compared both regions.".into());
                 let text = serde_json::to_string(&fields).map_err(|e| e.to_string())?;
                 assert_eq!(item.matched_facts(&text), Some(item.expected_answer.len()));
                 let wrapped = format!(" \n<think>private reasoning</think>\n{text}");
                 assert_eq!(final_answer(&wrapped), text);
-                assert_eq!(item.matched_facts(&wrapped), Some(item.expected_answer.len()));
+                assert_eq!(
+                    item.matched_facts(&wrapped),
+                    Some(item.expected_answer.len())
+                );
                 for prefix in [
                     "<think>unfinished",
                     "<think>nested<think>reason</think>",
@@ -256,11 +317,19 @@ mod tests {
                 let duplicate = text.replacen('{', r#"{"grounding":"duplicate","#, 1);
                 assert_eq!(item.matched_facts(&duplicate), None);
                 fields.insert("extra".into(), "unknown".into());
-                assert_eq!(item.matched_facts(&serde_json::json!(fields).to_string()), None);
-                let Some(key) = item.expected_answer.keys().next() else { return Err("No fact".into()) };
+                assert_eq!(
+                    item.matched_facts(&serde_json::json!(fields).to_string()),
+                    None
+                );
+                let Some(key) = item.expected_answer.keys().next() else {
+                    return Err("No fact".into());
+                };
                 fields.remove("extra");
                 fields.insert(key.clone(), "incorrect".into());
-                assert_eq!(item.missed_facts(&serde_json::json!(fields).to_string()), Some(vec![key.clone()]));
+                assert_eq!(
+                    item.missed_facts(&serde_json::json!(fields).to_string()),
+                    Some(vec![key.clone()])
+                );
             }
         }
         Ok(())

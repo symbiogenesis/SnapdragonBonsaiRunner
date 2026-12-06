@@ -789,7 +789,10 @@ fn validate_request(request: &Request) -> crate::Result<()> {
                 for path in paths {
                     validate_output_path(path)?;
                     if !seen.insert(path) {
-                        return Err("ZwZ2 packet, key and reviewer contexts require distinct output paths.".into());
+                        return Err(
+                            "ZwZ2 packet, key and reviewer contexts require distinct output paths."
+                                .into(),
+                        );
                     }
                 }
             }
