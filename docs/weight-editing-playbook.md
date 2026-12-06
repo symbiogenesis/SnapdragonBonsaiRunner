@@ -143,14 +143,31 @@ semantic disjointness, packet diversity and the accuracy of reported values.
 Pass the original plan as `frozenPlan` and its `planSha256` to `score`.
 Supply `infrastructureValid` with the independent infrastructure verdict.
 Each end-to-end pair names its frozen `taskSha256`, group, category and
-ordering, identifies the exact answers and independent review in
+ordering (in the frozen held-out task/order sequence), identifies the exact
+captures in `baselineCaptureSha256` and `candidateCaptureSha256` and the
+answers and independent review in
 `baselineAnswerSha256`, `candidateAnswerSha256` and `reviewSha256`, and
 supplies ratings, objective checks, both process peaks and four power
-endpoints. The scorer checks the task/order denominator, measured edited-arm
+endpoints. Each pair also supplies `middleControl`, the edited-dense invocation:
+its `captureSha256`, `answerSha256`, `reviewSha256`, `powerBefore`, `powerAfter`,
+`latencyMs`, `peakPrivateBytes`, `complete`, `mandatoryChecksPassed`,
+`objectiveChecksPassed` and `ratings` (a map from frozen dimension to 0–4 score).
+The middle arm's outcome is retained for weight-versus-execution attribution,
+not substituted for the approved baseline or the sparse candidate. The scorer
+rejects reused capture digests, checks all six power endpoints, the task/order denominator, measured edited-arm
 parity against the plan and per-order benefit thresholds. It reports planned,
-completed and scored pair counts by category. Retain the referenced review
+completed and scored pair counts by category and separate edited-dense coverage.
+The assessment plan digest binds the ordered split lists. Retain the referenced review
 and answers for independent replay. W8 has its own three-way and equal-resource
 acceptance criteria.
+
+Both `score` and `w8-screen` emit a domain-separated `observationsSha256`
+over the typed observations and plan identity. For independent replay, supply
+the previously retained digest in `expectedObservationsSha256`; a changed
+observation rejects the replay. A matched digest confirms byte-derived typed
+identity, not the truth or independence of the measurements or reviewers.
+Earlier assessment-plan receipts must be regenerated using the new ordered
+split identity before evaluation; they do not qualify new candidates.
 
 When assembling a score from imported arm and pair files, pass the original
 `before` and `after` power record with `-AggregatePowerPath`, and use

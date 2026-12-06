@@ -266,7 +266,7 @@ pub struct NumericalCheck {
 }
 
 /// Resource, power, numerical and rollback observations for a single control arm.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ArmObservation {
     arm: ArmKind,
@@ -292,7 +292,7 @@ struct ArmObservation {
     numerical_check: Option<NumericalCheck>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RubricRating {
     dimension: String,
@@ -300,7 +300,26 @@ struct RubricRating {
     candidate_score: u8,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// The per-task edited-dense control, retained separately from the two-arm
+/// advancement calculation so a weight effect cannot be confused with a kernel
+/// effect or an unobserved middle-arm power change.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MiddleControl {
+    capture_sha256: String,
+    answer_sha256: Option<String>,
+    review_sha256: Option<String>,
+    power_before: PowerSnapshot,
+    power_after: PowerSnapshot,
+    latency_ms: f64,
+    peak_private_bytes: u64,
+    complete: bool,
+    mandatory_checks_passed: Option<bool>,
+    objective_checks_passed: Option<bool>,
+    ratings: BTreeMap<String, u8>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PairedObservation {
     pair_id: String,
@@ -310,11 +329,17 @@ struct PairedObservation {
     #[serde(default)]
     task_sha256: Option<String>,
     #[serde(default)]
+    baseline_capture_sha256: Option<String>,
+    #[serde(default)]
+    candidate_capture_sha256: Option<String>,
+    #[serde(default)]
     baseline_answer_sha256: Option<String>,
     #[serde(default)]
     candidate_answer_sha256: Option<String>,
     #[serde(default)]
     review_sha256: Option<String>,
+    #[serde(default)]
+    middle_control: Option<MiddleControl>,
     baseline_arm: ArmKind,
     candidate_arm: ArmKind,
     #[serde(default)]
@@ -359,6 +384,9 @@ struct ScoreRequest {
     schema_version: u32,
     #[serde(default)]
     plan_sha256: Option<String>,
+    /// Optional independently retained digest of the exact admitted observations.
+    #[serde(default)]
+    expected_observations_sha256: Option<String>,
     #[serde(default)]
     frozen_plan: Option<Box<PlanRequest>>,
     #[serde(default)]
@@ -812,15 +840,15 @@ fn validate_plan(request: &PlanRequest) -> Result<ValidatedPlan> {
     )?;
     if let Some(assessment) = &request.w1_assessment {
         assessment.validate(request, validated.family)?;
-        let body =
-            serde_json::to_vec(&(&validated.plan_sha256, assessment)).map_err(|e| e.to_string())?;
-        validated.plan_sha256 = hash_domain_bytes(b"bonsai-weight-edit-w1-assessment-v1\0", &body)?;
+        let body = serde_json::to_vec(&(&validated.plan_sha256, &request.splits, assessment))
+            .map_err(|e| e.to_string())?;
+        validated.plan_sha256 = hash_domain_bytes(b"bonsai-weight-edit-w1-assessment-v2\0", &body)?;
     }
     if let Some(assessment) = &request.w8_assessment {
         assessment.validate(request, validated.family)?;
-        let body =
-            serde_json::to_vec(&(&validated.plan_sha256, assessment)).map_err(|e| e.to_string())?;
-        validated.plan_sha256 = hash_domain_bytes(b"bonsai-weight-edit-w8-assessment-v1\0", &body)?;
+        let body = serde_json::to_vec(&(&validated.plan_sha256, &request.splits, assessment))
+            .map_err(|e| e.to_string())?;
+        validated.plan_sha256 = hash_domain_bytes(b"bonsai-weight-edit-w8-assessment-v2\0", &body)?;
     }
     Ok(validated)
 }
@@ -996,6 +1024,17 @@ fn validate_score_request(request: &ScoreRequest) -> Result<ComparisonFamily> {
                 && (!ms.is_finite() || ms <= 0.0)
             {
                 return Err(format!("{label} must be finite and positive."));
+            }
+        }
+        if let Some(middle) = &pair.middle_control {
+            validate_power_snapshot(&middle.power_before, "middleControl.powerBefore")?;
+            validate_power_snapshot(&middle.power_after, "middleControl.powerAfter")?;
+            if !middle.latency_ms.is_finite()
+                || middle.latency_ms <= 0.0
+                || middle.peak_private_bytes == 0
+                || middle.ratings.values().any(|&r| r > RUBRIC_CEILING)
+            {
+                return Err("Invalid middleControl latency, private-byte peak or rubric rating.".into());
             }
         }
         let mut dimensions = BTreeSet::new();
@@ -1233,6 +1272,10 @@ fn check_power(request: &ScoreRequest, reasons: &mut Vec<String>) -> (bool, Opti
     }
 
     for pair in &request.pairs {
+        if let Some(middle) = &pair.middle_control {
+            snapshots.push(("pair.middleBefore", middle.power_before));
+            snapshots.push(("pair.middleAfter", middle.power_after));
+        }
         for (label, snap) in [
             ("pair.baselineBefore", pair.baseline_power_before),
             ("pair.baselineAfter", pair.baseline_power_after),
@@ -1492,9 +1535,22 @@ fn collect_metrics<'a>(
             "category": pair.category,
             "groupId": pair.group_id,
             "taskSha256": pair.task_sha256,
+            "baselineCaptureSha256": pair.baseline_capture_sha256,
+            "candidateCaptureSha256": pair.candidate_capture_sha256,
             "baselineAnswerSha256": pair.baseline_answer_sha256,
             "candidateAnswerSha256": pair.candidate_answer_sha256,
             "reviewSha256": pair.review_sha256,
+            "middleControl": pair.middle_control,
+            "baselineComplete": pair.baseline_complete,
+            "candidateComplete": pair.candidate_complete,
+            "mandatoryChecksPassed": pair.mandatory_checks_passed,
+            "objectiveBaselinePassed": pair.objective_baseline_passed,
+            "objectiveCandidatePassed": pair.objective_candidate_passed,
+            "rubricRatings": pair.rubric_ratings,
+            "editedDenseOverOriginalLatencyRatio": pair.middle_control.as_ref()
+                .zip(pair.baseline_latency_ms).map(|(middle, base)| middle.latency_ms / base),
+            "editedSparseOverEditedDenseLatencyRatio": pair.middle_control.as_ref()
+                .zip(pair.candidate_latency_ms).map(|(middle, candidate)| candidate / middle.latency_ms),
             "baselinePowerBefore": pair.baseline_power_before,
             "baselinePowerAfter": pair.baseline_power_after,
             "candidatePowerBefore": pair.candidate_power_before,
@@ -1546,6 +1602,23 @@ fn collect_metrics<'a>(
 
 fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Result<Value> {
     let family = validate_score_request(&request)?;
+    let evidence = serde_json::to_vec(&(
+        &request.plan_sha256,
+        family,
+        request.infrastructure_valid,
+        &request.aggregate_power,
+        &request.arms,
+        &request.pairs,
+        request.numerical_tolerances,
+    ))
+    .map_err(|err| err.to_string())?;
+    let observations_sha256 = hash_domain_bytes(b"bonsai-w1-reviewed-observations-v2\0", &evidence)?;
+    if let Some(expected) = &request.expected_observations_sha256 {
+        require_sha256(expected, "expectedObservationsSha256")?;
+        if expected != &observations_sha256 {
+            return Err("Score observations differ from their independently retained digest.".into());
+        }
+    }
     let arm_map: BTreeMap<ArmKind, &ArmObservation> =
         request.arms.iter().map(|arm| (arm.arm, arm)).collect();
 
@@ -1691,6 +1764,9 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
         "decision": decision,
         "comparisonFamily": family,
         "planSha256": request.plan_sha256,
+        "observationsSha256": observations_sha256,
+        "observationsPinMatched": request.expected_observations_sha256.is_some(),
+        "promotionQualified": false,
         "eligible": eligible,
         "eligibilityReasons": eligibility_reasons,
         "heldoutCoverage": coverage,
@@ -2816,9 +2892,12 @@ fn run_execute_with_runner(
                 category: prompt.category.clone(),
                 group_id: prompt.group_id.clone(),
                 task_sha256: None,
+                baseline_capture_sha256: None,
+                candidate_capture_sha256: None,
                 baseline_answer_sha256: None,
                 candidate_answer_sha256: None,
                 review_sha256: None,
+                middle_control: None,
                 baseline_arm,
                 candidate_arm,
                 baseline_power_before: Some(base.power_before),
@@ -2869,6 +2948,7 @@ fn run_execute_with_runner(
     let score_request = ScoreRequest {
         schema_version: SCHEMA_VERSION,
         plan_sha256: Some(validated.plan_sha256),
+        expected_observations_sha256: None,
         frozen_plan: None,
         comparison_family: Some(validated.family),
         infrastructure_valid: Some(true),
@@ -3182,6 +3262,8 @@ mod tests {
                                 "reviewSha256",
                                 "baselineAnswerSha256",
                                 "candidateAnswerSha256",
+                                "baselineCaptureSha256",
+                                "candidateCaptureSha256",
                             ] {
                                 row[key] = json!(crate::identity::sha256(
                                     format!("{task_id}-{order}-{key}").as_bytes()
@@ -3195,6 +3277,15 @@ mod tests {
                             ] {
                                 row[key] = ac_snap("connected");
                             }
+                            row["middleControl"] = json!({
+                                "captureSha256":crate::identity::sha256(format!("{task_id}-{order}-middle-capture").as_bytes()),
+                                "answerSha256":crate::identity::sha256(format!("{task_id}-{order}-middle-answer").as_bytes()),
+                                "reviewSha256":crate::identity::sha256(format!("{task_id}-{order}-middle-review").as_bytes()),
+                                "powerBefore":ac_snap("connected"), "powerAfter":ac_snap("connected"),
+                                "latencyMs":900.0, "peakPrivateBytes":1200, "complete":true,
+                                "mandatoryChecksPassed":true, "objectiveChecksPassed":true,
+                                "ratings":{"adherence":4}
+                            });
                             rows.push(row);
                         }
                     }
@@ -3260,6 +3351,40 @@ mod tests {
         let mut duplicate = complete;
         duplicate["pairs"][0]["ordering"] = json!("BA");
         assert!(run(duplicate).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn score_retains_three_arm_captures_ordered_plan_and_independent_observation_pin() -> Result<()> {
+        let seed = json!({"operation":"score","schemaVersion":1,
+            "aggregatePower":{"before":ac_snap("connected"),"after":ac_snap("connected")},
+            "arms":base_arms("connected"),
+            "pairs":[pair("p1","AB","facts","g1",1000.0,800.0,1000,800,4,4)]});
+        let complete = with_frozen_w1_assessment(seed)?;
+        let scored = run(complete.clone())?;
+        assert_eq!(scored["decision"], "advance-latency");
+        assert_eq!(scored["heldoutCoverage"]["facts"]["editedDenseReviewed"], 8);
+        assert_eq!(scored["pairs"][0]["editedDenseOverOriginalLatencyRatio"], 0.9);
+        let mut pinned = complete.clone();
+        pinned["expectedObservationsSha256"] = scored["observationsSha256"].clone();
+        assert_eq!(run(pinned.clone())?["observationsPinMatched"], true);
+        pinned["pairs"][0]["middleControl"]["latencyMs"] = json!(901.0);
+        assert!(run(pinned).is_err());
+        let mut missing = complete.clone();
+        missing["pairs"][0]["middleControl"] = Value::Null;
+        assert_eq!(run(missing)?["decision"], "ineligible");
+        let mut middle_power = complete.clone();
+        middle_power["pairs"][0]["middleControl"]["powerAfter"] = ac_snap("disconnected");
+        assert_eq!(run(middle_power)?["decision"], "pending-power");
+        let mut reused = complete.clone();
+        reused["pairs"][0]["middleControl"]["captureSha256"] = reused["pairs"][0]["baselineCaptureSha256"].clone();
+        assert!(run(reused).is_err());
+        let mut reordered = complete.clone();
+        reordered["pairs"].as_array_mut().ok_or("Expected pairs")?.swap(0,1);
+        assert!(run(reordered).is_err());
+        let mut reordered_plan = complete;
+        reordered_plan["frozenPlan"]["splits"]["heldout"].as_array_mut().ok_or("Expected heldout")?.swap(0,1);
+        assert!(run(reordered_plan).is_err());
         Ok(())
     }
 

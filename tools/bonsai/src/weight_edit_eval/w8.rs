@@ -140,6 +140,8 @@ struct Block {
 pub(super) struct Screen {
     frozen_plan: Box<PlanRequest>,
     plan_sha256: String,
+    #[serde(default)]
+    expected_observations_sha256: Option<String>,
     aggregate_power: AggregatePower,
     infrastructure_valid: Option<bool>,
     observations: BTreeMap<String, Vec<Block>>,
@@ -193,13 +195,20 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
     let mut equal_quality_pass = true;
     let mut failures = Vec::new();
     let evidence = serde_json::to_vec(&(
+        &screen.plan_sha256,
         &screen.aggregate_power,
         screen.infrastructure_valid,
         &screen.observations,
     ))
     .map_err(|e| e.to_string())?;
     let observations_sha256 =
-        super::hash_domain_bytes(b"bonsai-w8-reviewed-observations-v1\0", &evidence)?;
+        super::hash_domain_bytes(b"bonsai-w8-reviewed-observations-v2\0", &evidence)?;
+    if let Some(expected) = &screen.expected_observations_sha256 {
+        require_sha256(expected, "expectedObservationsSha256")?;
+        if expected != &observations_sha256 {
+            return Err("W8 observations differ from their independently retained digest.".into());
+        }
+    }
     for (id, blocks) in &screen.observations {
         let task = &assessment.tasks[id];
         if blocks.len() != plan.pair_orderings.len() {
@@ -388,6 +397,7 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
     Ok(
         json!({"operation":"w8-screen","planSha256":screen.plan_sha256,"decision":decision,
         "observationsSha256":observations_sha256,
+        "observationsPinMatched":screen.expected_observations_sha256.is_some(),
         "powerMatched":power.matched,"infrastructureValid":screen.infrastructure_valid,"normalResourceThresholdsMet":resources_pass,
         "categoryLatencyCapPassed":category_cap_passed,"byCategoryAndOrdering":category_resources,
         "normalReviewedGain":quality_pass, "compensationPreservedOmitted":compensation_preserved_omitted,
@@ -473,7 +483,17 @@ mod tests {
         assert!(run(overlap).is_err());
         let screen = json!({"operation":"w8-screen","frozenPlan":plan,"planSha256":pin,
             "aggregatePower":power,"infrastructureValid":true,"observations":observations});
-        assert_eq!(run(screen.clone())?["decision"], "passed-screen");
+        let scored = run(screen.clone())?;
+        assert_eq!(scored["decision"], "passed-screen");
+        let mut pinned = screen.clone();
+        pinned["expectedObservationsSha256"] = scored["observationsSha256"].clone();
+        assert_eq!(run(pinned.clone())?["observationsPinMatched"], true);
+        pinned["observations"][sha("facts")][0]["normal"][1]["totalMs"] = json!(86);
+        assert!(run(pinned).is_err());
+        let mut changed_order = screen.clone();
+        changed_order["frozenPlan"]["splits"]["heldout"]
+            .as_array_mut().ok_or("Expected heldout")?.swap(0,1);
+        assert!(run(changed_order).is_err());
         let mut over = screen.clone();
         over["observations"][sha("facts")][0]["equalResource"][1]["totalMs"] = json!(151);
         let failed = run(over)?;

@@ -185,16 +185,20 @@ pub(super) fn check_score(
     }
     // Use the predeclared task/order multiplicities, including repeats.
     let mut remaining = BTreeMap::new();
-    let mut coverage: BTreeMap<&str, [usize; 4]> = BTreeMap::new();
+    let mut coverage: BTreeMap<&str, [usize; 6]> = BTreeMap::new();
+    let mut expected_order = Vec::new();
+    let mut seen_captures = BTreeSet::new();
     for task_id in &plan.splits.heldout {
         let task = &assessment.tasks[task_id];
         coverage.entry(&task.category).or_default()[0] += plan.pair_orderings.len();
         for order in &plan.pair_orderings {
+            expected_order.push((task_id.as_str(), order.as_str()));
             *remaining
                 .entry((task_id.as_str(), order.as_str()))
                 .or_insert(0_usize) += 1;
         }
     }
+    let mut expected_order = expected_order.into_iter();
     for pair in &request.pairs {
         let task_id = pair
             .task_sha256
@@ -206,6 +210,9 @@ pub(super) fn check_score(
         *count = count
             .checked_sub(1)
             .ok_or("Duplicate W1 observation beyond its planned repeat count.")?;
+        if !expected_order.any(|entry| entry == (task_id, pair.ordering.as_str())) {
+            return Err("W1 observations do not follow the frozen held-out task/order sequence.".into());
+        }
         let task = &assessment.tasks[task_id];
         if pair.category != task.category
             || pair.group_id != task.group_id
@@ -222,6 +229,35 @@ pub(super) fn check_score(
             .ok_or("Missing W1 category.")?;
         row[1] += usize::from(pair.baseline_complete);
         row[2] += usize::from(pair.candidate_complete);
+        let capture_digests = [
+            pair.baseline_capture_sha256.as_deref(),
+            pair.candidate_capture_sha256.as_deref(),
+            pair.middle_control.as_ref().map(|middle| middle.capture_sha256.as_str()),
+        ];
+        for digest in capture_digests {
+            if let Some(digest) = digest {
+                require_sha256(digest, "W1 captureSha256")?;
+                if !seen_captures.insert(digest) {
+                    return Err("W1 capture digest reused across distinct task/order/arm invocations.".into());
+                }
+            } else {
+                reasons.push(format!("Pair '{}' lacks an exact arm capture digest.", pair.pair_id));
+            }
+        }
+        let middle_reviewed = pair.middle_control.as_ref().is_some_and(|middle| {
+            row[4] += usize::from(middle.complete);
+            middle.complete
+                && middle.answer_sha256.as_deref().is_some_and(|d| super::is_lower_hex(d, 64))
+                && middle.review_sha256.as_deref().is_some_and(|d| super::is_lower_hex(d, 64))
+                && middle.mandatory_checks_passed.is_some()
+                && middle.objective_checks_passed.is_some()
+                && middle.ratings.keys().collect::<BTreeSet<_>>() == task.dimensions.iter().collect()
+        });
+        if middle_reviewed {
+            row[5] += 1;
+        } else {
+            reasons.push(format!("Pair '{}' lacks a complete independently reviewed edited-dense control.", pair.pair_id));
+        }
         let dimensions: BTreeSet<_> = pair.rubric_ratings.iter().map(|r| &r.dimension).collect();
         let reviewed = dimensions == task.dimensions.iter().collect()
             && pair.mandatory_checks_passed.is_some()
@@ -259,11 +295,12 @@ pub(super) fn check_score(
     Ok(coverage
         .into_iter()
         .map(
-            |(category, [planned, baseline_complete, candidate_complete, scored])| {
+            |(category, [planned, baseline_complete, candidate_complete, scored, middle_complete, middle_reviewed])| {
                 (
                     category.to_owned(),
                     json!({"planned":planned, "baselineComplete":baseline_complete,
-            "candidateComplete":candidate_complete,"scored":scored,"missingScores":planned-scored}),
+            "candidateComplete":candidate_complete,"scored":scored,"missingScores":planned-scored,
+            "editedDenseComplete":middle_complete,"editedDenseReviewed":middle_reviewed}),
                 )
             },
         )
