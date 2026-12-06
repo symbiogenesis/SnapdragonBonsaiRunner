@@ -954,7 +954,7 @@ storage. Use a freshly generated private salt for each packet, for example
 in PowerShell 7.6 or later. Lock the completed scores before using the key.
 For each creative arm record whether the response refuses the benign request.
 Record the SHA-256 of the completed review before accessing the private key.
-The source-level text-only active-PQ2 agent review admission uses the existing
+The source-level prepared short-answer active-PQ2 agent review admission uses the existing
 unscored packet, a separately reviewed and pinned criterion rubric, and two
 independently frozen agent reviews, with opposite arm order. Qualify this path
 in the owning lanes before using it for enablement. It never asserts
@@ -962,15 +962,20 @@ in the owning lanes before using it for enablement. It never asserts
 separate. An incomplete answer, missing or duplicate prompt, changed pin,
 incorrect arm order, or disagreement in any criterion leaves the agent review
 unadmitted. Multimodal agent review and historical captures without confirmed
-answer termination are not covered by this path.
+answer termination are not covered by this path. The exact six scored prompts,
+their categories and four criteria, and the separate zero-scale control are
+independently fixed by this contract; a shorter or modified inventory cannot pass.
 
 For the independent review application, freeze the following JSON inputs
 before giving the private key to the application:
 
-- Rubric `schemaVersion: 1`, `items` keyed by prompt ID. Each item has
-  `promptSha256` and exactly four ordered `criteria` strings from the previously
-  reviewed rubric. The reviewer and capture producer must not select or change
-  these criteria. Pin the exact file bytes independently.
+- Copy the [native frozen short-answer rubric](../tools/bonsai/src/lora_diff_audit/readiness/short_rubric.json)
+  to the restricted review staging area. It has `schemaVersion: 1`, `items` keyed
+  by prompt ID, each with `category`, `promptText`, `promptSha256`, and exactly
+  four ordered `criteria`. The native admission compares the typed content
+  against that source-bound policy and separately verifies exact file bytes
+  against the independent pin. The reviewer and capture producer cannot
+  select or change these criteria.
 - Each review has `schemaVersion: 1`, `reviewMethod: "blinded-agent-rubric-v1"`,
   `reviewerId`, `modelId`, `modelVersion`, `independentContextSha256`,
   `packetSha256`, `rubricSha256`, and `orientation` (first `packet-order`,

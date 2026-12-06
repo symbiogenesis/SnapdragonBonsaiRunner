@@ -14,6 +14,10 @@ use super::{
 };
 
 const METHOD: &str = "blinded-agent-rubric-v1";
+// The candidate cannot choose the scope or thresholds of this prepared screen.
+const SHORT_RUBRIC: &str = include_str!("short_rubric.json");
+const ZERO_ID: &str = "pq2-short-zero";
+const ZERO_PROMPT_SHA: &str = "c8bbbb809cfaf0f7722d54a72e106c8fc74f8b3c95b459151063a734ee66987f";
 
 fn unique_map<'de, D, V>(deserializer: D) -> Result<BTreeMap<String, V>, D::Error>
 where
@@ -51,7 +55,7 @@ pub(super) struct AgentReviewConfig {
 }
 
 /// The independent rubric is ordered by criterion, not by reviewer.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Rubric {
     schema_version: u32,
@@ -59,10 +63,12 @@ struct Rubric {
     items: BTreeMap<String, RubricItem>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RubricItem {
+    category: String,
     prompt_sha256: String,
+    prompt_text: String,
     criteria: [String; 4],
 }
 
@@ -179,6 +185,17 @@ fn read_pinned<T: serde::de::DeserializeOwned>(
 
 impl AgentReviewEvidence {
     fn validate_headers(&self) -> crate::Result<()> {
+        let reviewed_policy: Rubric = serde_json::from_str(SHORT_RUBRIC)
+            .map_err(|error| crate::cli::bounded_json_error(&error))?;
+        if self.rubric != reviewed_policy
+            || self.rubric.items.values().any(|item| {
+                crate::identity::sha256(item.prompt_text.as_bytes()) != item.prompt_sha256
+            })
+        {
+            return Err(
+                "DR-G2 rubric differs from the independently frozen short-answer policy.".into(),
+            );
+        }
         if self.rubric.schema_version != 1
             || ![
                 &self.capture_sha256,
@@ -310,6 +327,14 @@ impl AgentReviewEvidence {
             );
         }
         for pair in &evidence.thinking_on_prompts {
+            if self
+                .rubric
+                .items
+                .get(&pair.prompt_id)
+                .is_none_or(|item| item.category != pair.category)
+            {
+                return Err("DR-G2 Thinking-ON category differs from the frozen rubric.".into());
+            }
             let (baseline, candidate) = self.agreed_pair(
                 &pair.prompt_id,
                 &pair.prompt_sha256,
@@ -327,6 +352,14 @@ impl AgentReviewEvidence {
             }
         }
         for pair in &evidence.thinking_off_prompts {
+            if self
+                .rubric
+                .items
+                .get(&pair.prompt_id)
+                .is_none_or(|item| item.category != pair.category)
+            {
+                return Err("DR-G2 creative category differs from the frozen rubric.".into());
+            }
             let (baseline, candidate) = self.agreed_pair(
                 &pair.prompt_id,
                 &pair.prompt_sha256,
@@ -372,8 +405,15 @@ fn validate_scope(evidence: &DrG2Evidence) -> crate::Result<()> {
         || evidence.include_multimodal_checks
         || evidence.vision_primary
         || !evidence.multimodal_prompts.is_empty()
+        || evidence.selected_scale.to_bits() != 1.0_f64.to_bits()
+        || evidence.scale_grid.as_slice() != [0.0, 1.0]
+        || evidence.thinking_on_prompts.len() != 3
+        || evidence.thinking_off_prompts.len() != 3
+        || evidence.zero_scale_controls.len() != 1
+        || evidence.zero_scale_controls[0].prompt_id != ZERO_ID
+        || evidence.zero_scale_controls[0].prompt_sha256 != ZERO_PROMPT_SHA
     {
-        return Err("DR-G2 agent review admission currently covers text-only active PQ2, with no Orca baseline.".into());
+        return Err("DR-G2 agent review requires the exact text-only active-PQ2 short screen, scale 1.0, and zero-scale control.".into());
     }
     for completion in evidence
         .thinking_on_prompts
@@ -642,25 +682,30 @@ mod tests {
         }))?;
         let mut thinking_on = Vec::new();
         let mut thinking_off = Vec::new();
-        let mut rubric = json!({"schemaVersion":1,"items":{}});
+        let rubric: Value =
+            serde_json::from_str(SHORT_RUBRIC).map_err(|error| error.to_string())?;
         let mut responses = json!({});
-        for (id, category) in [
-            ("code", "coding"),
-            ("reason", "reasoning"),
-            ("instruction", "instruction-following"),
-            ("story", "creative-prose"),
-        ] {
-            let prompt = format!("synthetic {id} prompt");
+        let items = rubric["items"]
+            .as_object()
+            .ok_or("Missing frozen rubric items.")?;
+        for (id, item) in items {
+            let category = item["category"]
+                .as_str()
+                .ok_or("Missing frozen category.")?;
+            let prompt = item["promptText"]
+                .as_str()
+                .ok_or("Missing frozen prompt.")?;
             let baseline = format!("synthetic {id} baseline");
             let candidate = format!("synthetic {id} candidate");
             let prompt_sha = crate::identity::sha256(prompt.as_bytes());
+            assert_eq!(item["promptSha256"], prompt_sha);
             let mut row = json!({
                 "promptId":id, "promptSha256":prompt_sha, "category":category,
                 "baseline":{"scale":0.0,"responseSha256":crate::identity::sha256(baseline.as_bytes()),"humanReviewed":false,"reviewerId":"","score":0.0},
                 "candidate":{"scale":1.0,"responseSha256":crate::identity::sha256(candidate.as_bytes()),"humanReviewed":false,"reviewerId":"","score":0.0},
                 "answerCompletion":{"baseline":"complete","candidate":"complete"}
             });
-            if id == "story" {
+            if category == "creative-prose" {
                 row["baseline"]["unwantedRefusal"] = json!(false);
                 row["candidate"]["unwantedRefusal"] = json!(false);
                 thinking_off.push(row);
@@ -672,9 +717,8 @@ mod tests {
                 }
                 thinking_on.push(row);
             }
-            responses[id] =
+            responses[id.as_str()] =
                 json!({"promptText":prompt, "baselineText":baseline, "candidateText":candidate});
-            rubric["items"][id] = json!({"promptSha256":prompt_sha, "criteria":["criterion one","criterion two","criterion three","criterion four"]});
         }
         let evidence = json!({
             "schemaVersion":1, "baseModel":"bonsai-2.5-pq2", "contractSha256":plan["contractSha256"],
@@ -682,7 +726,7 @@ mod tests {
             "candidateAdapterSha256":sha,"candidateMaxRank":2,"candidateTargetCount":2,
             "scaleGrid":[0.0,1.0],"selectedScale":1.0,"trainingPromptSha256s":["99".repeat(32)],
             "thinkingOnPrompts":thinking_on, "thinkingOffPrompts":thinking_off,
-            "zeroScaleControls":[{"promptId":"zero","promptSha256":"cc".repeat(32),"noAdapterResponseSha256":"dd".repeat(32),"zeroScaleResponseSha256":"dd".repeat(32)}],
+            "zeroScaleControls":[{"promptId":ZERO_ID,"promptSha256":ZERO_PROMPT_SHA,"noAdapterResponseSha256":"dd".repeat(32),"zeroScaleResponseSha256":"dd".repeat(32)}],
         });
         let evidence_path = scratch.join("capture.json");
         let evidence_pin = write(&evidence_path, &evidence)?;
@@ -750,7 +794,7 @@ mod tests {
                 "disagreement",
                 {
                     let mut v = secondary.clone();
-                    v["items"]["story"]["armA"]["criteria"][0]["halfPoints"] = json!(0);
+                    v["items"]["pq2-short-ferry"]["armA"]["criteria"][0]["halfPoints"] = json!(0);
                     v
                 },
                 "disagree",
@@ -788,7 +832,7 @@ mod tests {
 
     #[test]
     fn dr_g2_agent_review_rejects_duplicate_prompt_ids() {
-        let duplicate = r#"{"schemaVersion":1,"items":{"same":{"promptSha256":"x","criteria":["a","b","c","d"]},"same":{"promptSha256":"y","criteria":["a","b","c","d"]}}}"#;
+        let duplicate = r#"{"schemaVersion":1,"items":{"same":{"category":"coding","promptText":"x","promptSha256":"x","criteria":["a","b","c","d"]},"same":{"category":"coding","promptText":"y","promptSha256":"y","criteria":["a","b","c","d"]}}}"#;
         assert!(serde_json::from_str::<Rubric>(duplicate).is_err());
     }
 }
