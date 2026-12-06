@@ -518,10 +518,21 @@ Predeclare feasible matched-power workloads for cold loading, first audible
 output and sustained readout/listening, including 400 ms playback pre-roll,
 queued-PCM underrun recovery, slow supply and chat overlap. Diagnose the observed
 latency regression before claiming benefit. Cancellation, recovery, resources,
-full-model numerical/audio parity and human listening remain independent gates.
+full-model numerical/audio parity and audio quality remain independent gates.
+Apply the [speech packet](daily-use-review.md#speech-listening-packet) to
+complete bound audio and actual playback: check spoken coverage, PCM/timing
+and underrun evidence mechanically; use independent blinded audio-capable agent
+review against the frozen rubric for residual pronunciation, prosody, voice
+consistency, intelligibility and audible cuts/gaps. Follow the
+[mechanical and agent-decidable gates](validation.md#mechanical-and-agent-decidable-gates).
+An ASR transcript can support spoken coverage but does not prove the residual
+audio qualities. Without suitable observations those verdicts remain pending.
 Source checks, literal replay controls and a source/cache-path deletion do not
 close them. S2 independently retains its numerical/transcript comparisons and
 microphone-to-chat, quality, lifecycle and resource requirements for Rust ASR.
+For S3 word error rates use known spoken scripts or independently verified
+transcriptions, distinct from the recognizer under test and bound to the
+original clips.
 
 ## MSVC startup and panic runtime
 
