@@ -177,6 +177,7 @@ fn configuration_for_family(
     let (mut tts_executable, mut tts_model, mut tts_codec) = (None, None, None);
     let mut tts_voice_model = None;
     let (mut tts_quantization, mut tts_threads) = (None, None);
+    let mut no_tts_weight_edit = false;
     let mut require_broker_pipe = false;
     let mut daisyrose_lora = None;
     let mut no_daisyrose_lora = false;
@@ -453,6 +454,7 @@ fn configuration_for_family(
                     "TTS threads must be between 1 and 256.",
                 )?);
             }
+            Some("--no-tts-weight-edit") if !no_tts_weight_edit => no_tts_weight_edit = true,
             _ => {
                 return Err(
                     "Usage: bonsai-chat --broker-path ABSOLUTE_EXE --data-directory ABSOLUTE_DIRECTORY --evidence-directory ABSOLUTE_DIRECTORY [--frontend-port 5173] [--backend-port 8081] [--daisyrose-lora ABSOLUTE_GGUF] [--no-daisyrose-lora] [--residual-direction ABSOLUTE_FILE] [--no-residual-direction] [--no-mmproj] [--bonsai-2-5 pq2|ptq1 | --nariq 2.0bpw|2.5bpw|3.0bpw] [--native-engine] [--native-row-workers 1|4|8|12] [--prompt-reuse disabled|latest] [--kv-cache f16|rsq4|rsq4kvf|rsq4k3v] [--cpu-prefill-tokens 8|16|32|64] [--placement auto|cpu|vulkan|composite] [--hexagon-poll-ms 0..=500] [--canary-key-file ABSOLUTE_FILE --canary-port 8766 [--canary-executable ABSOLUTE_EXE --canary-model ABSOLUTE_GGUF]] [--tts-key-file ABSOLUTE_FILE --tts-port 8767 [--tts-executable ABSOLUTE_EXE --tts-model ABSOLUTE_GGUF --tts-codec ABSOLUTE_GGUF --tts-voice-model ABSOLUTE_GGUF [--tts-quantization Q8_0|Q4_K_M] [--tts-threads 10]]]",
@@ -475,6 +477,7 @@ fn configuration_for_family(
                 codec: None,
                 voice_model: None,
                 quantization: None,
+                no_weight_edit: false,
                 threads: None,
                 evidence: evidence
                     .clone()
@@ -494,6 +497,7 @@ fn configuration_for_family(
                 codec: Some(codec),
                 voice_model: Some(voice_model),
                 quantization: tts_quantization.clone(),
+                no_weight_edit: no_tts_weight_edit,
                 threads: tts_threads,
                 evidence: evidence
                     .clone()
@@ -917,6 +921,7 @@ mod tests {
         tuned.extend([
             OsString::from("--tts-quantization"),
             OsString::from("Q4_K_M"),
+            OsString::from("--no-tts-weight-edit"),
             OsString::from("--tts-threads"),
             OsString::from("10"),
         ]);
@@ -927,6 +932,7 @@ mod tests {
             .ok_or_else(|| io::Error::other("Missing owned TTS configuration"))?;
         assert_eq!(launch.quantization.as_deref(), Some("Q4_K_M"));
         assert_eq!(launch.threads, Some(10));
+        assert!(launch.no_weight_edit);
         for (flag, value) in [
             ("--tts-threads", "0"),
             ("--tts-threads", "257"),

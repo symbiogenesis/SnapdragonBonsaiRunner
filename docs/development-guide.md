@@ -661,7 +661,9 @@ preserves text chat and answers.
 TTS automatically reserves two logical CPUs, with at least one inference thread;
 `bonsai-tools chat --tts-threads 1` through `256` selects an explicit budget and zero restores
 automatic sizing. More threads do not imply better throughput. Q8_0 remains the
-default. Evaluate smaller Q4_K_M talkers with
+default. App-owned Q8_0 speech applies the frozen rank-one VoiceDesign-to-Base
+adapter. Start with `--no-tts-weight-edit` to hear the original Base talker again.
+Independent held-out listening is pending. Evaluate smaller Q4_K_M talkers with
 the unchanged Q8 codec explicitly:
 
 ```powershell

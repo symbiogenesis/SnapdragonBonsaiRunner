@@ -21,6 +21,15 @@ admission, cancellation, deadlines and shutdown. See the
 
 ## Voice conditioning
 
+The app selects the embedded `voicedesign-to-base-k0-r1` edit when it owns the
+locked Q8_0 synthesis service. This scale-1 rank-one adapter edits the first
+Base talker key projection. Design reference synthesis uses the original donor.
+The companion verifies the adapter digest and the complete model set before use.
+Start chat with `--no-tts-weight-edit` to restore the original Base talker.
+Direct companion launches select the edit with `--voice-design-edit`. Q4_K_M
+and the quantization evaluation continue to use the original talkers. Held-out
+listening and production qualification are pending.
+
 The first request designs a fixed reference phrase with seed 42, independently
 of the message. Design weights are released before Base loads; Rust retains
 reference samples, speaker embedding, RVQ codes and transcript across the handoff.

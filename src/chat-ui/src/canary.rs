@@ -978,6 +978,7 @@ mod tests {
                 codec: None,
                 voice_model: None,
                 quantization: None,
+                no_weight_edit: false,
                 threads: None,
                 evidence: evidence.clone(),
             }),
