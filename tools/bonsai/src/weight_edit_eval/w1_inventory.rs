@@ -279,8 +279,13 @@ mod tests {
         development[0]["policy"] = fit[0]["policy"].clone();
         manifest["developmentSha256"] = write_json(dir, "development.json", &development)?.into();
         assert!(super::super::run(good).is_err());
-        let duplicate = super::super::run(request(&manifest)?).expect_err("cross-split duplicate");
-        assert!(duplicate.contains("repeats an ordered message history"));
+        let Err(duplicate) = super::super::run(request(&manifest)?) else {
+            return Err("accepted a cross-split duplicate".into());
+        };
+        assert!(
+            duplicate.contains("repeats an ordered message history"),
+            "{duplicate}"
+        );
         Ok(())
     }
 }
