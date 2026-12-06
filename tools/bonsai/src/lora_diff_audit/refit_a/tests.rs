@@ -111,6 +111,7 @@ fn refit_capture_receipt_binds_original_artifact_and_parent() -> crate::Result<(
     let pin = RefitCaptureReceiptPin {
         receipt_path: receipt_path.clone(),
         expected_sha256: bytes_sha256(&receipt_bytes)?,
+        producer_request: None,
     };
     let (admitted, binding) = load_capture_rows(&site, &path, &pin, &parent, 2)?;
     assert_eq!(admitted.len(), 3);
@@ -129,8 +130,65 @@ fn refit_capture_receipt_binds_original_artifact_and_parent() -> crate::Result<(
     let altered_pin = RefitCaptureReceiptPin {
         receipt_path,
         expected_sha256: bytes_sha256(&altered)?,
+        producer_request: None,
     };
     assert!(load_capture_rows(&site, &path, &altered_pin, &parent, 2).is_err());
+    Ok(())
+}
+
+#[test]
+fn refit_capture_request_replays_exact_rows_and_rejects_token_overlap() -> crate::Result<()> {
+    let scratch = ScratchDir::new("refit-capture-request")?;
+    let request_path = scratch.join("producer-request.json");
+    let rows: Vec<RefitRow> = serde_json::from_value(json!([
+        make_row("one", "group-one", 0, "fit", None, vec![1.0, 0.0]),
+        make_row("one", "group-one", 1, "fit", None, vec![0.0, 1.0]),
+        make_row("two", "group-two", 0, "development", None, vec![1.0, 1.0])
+    ]))
+    .map_err(|error| error.to_string())?;
+    let receipt: super::CaptureReceipt = serde_json::from_value(json!({
+        "event":"ffn-probe-captured","rows":3,
+        "captureArtifact":{"role":"refit-a-ffn-rows","name":"rows.json","bytes":1024,"sha256":"a".repeat(64)},
+        "executionProfile":super::CAPTURE_EXECUTION_PROFILE,"adapterSha256":"b".repeat(64),
+        "adapterScale":1.0,"adapterScaleBits":"3f800000","adapterTargetCount":2,
+        "qualification":"unqualified research capture","captureKind":"refit-a-ffn","target":"blk.63.ffn_down.weight"
+    })).map_err(|error| error.to_string())?;
+    let request = json!({"schemaVersion":1,"captureKind":"refit-a-ffn",
+    "modelPath":scratch.join("model.gguf"),"adapterPath":scratch.join("adapter.gguf"),
+    "adapterScaleBits":"3f800000","weightRepresentation":"Bonsai-2.5-PQ2_0","layer":63,
+    "runtimeSourceCommit":"a".repeat(40),"absoluteDeadlineUnixMs":1000,"capturePath":scratch.join("rows.json"),
+    "patchPath":null,"sequences":[
+        {"sampleId":"one","groupId":"group-one","split":"fit","tokenIds":[25,26],"captureTokenIndices":[1,0]},
+        {"sampleId":"two","groupId":"group-two","split":"development","tokenIds":[27],"captureTokenIndices":[0]}
+    ]});
+    let repin = |request: &Value| -> crate::Result<super::ProducerRequestPin> {
+        let bytes = serde_json::to_vec(request).map_err(|error| error.to_string())?;
+        std::fs::write(&request_path, &bytes).map_err(|error| error.to_string())?;
+        Ok(super::ProducerRequestPin {
+            path: request_path.clone(),
+            expected_sha256: bytes_sha256(&bytes)?,
+        })
+    };
+    let pin = repin(&request)?;
+    let binding = super::load_producer_request(&pin, &receipt, &rows)?;
+    assert_eq!(binding.request_sha256, pin.expected_sha256);
+    assert_eq!(binding.samples.len(), 2);
+    let mut reorder = rows.clone();
+    reorder.swap(0, 1);
+    assert!(super::load_producer_request(&pin, &receipt, &reorder).is_err());
+    for (field, value) in [
+        ("layer", json!(62)),
+        ("adapterScaleBits", json!("00000000")),
+    ] {
+        let mut changed = request.clone();
+        changed[field] = value;
+        let new_pin = repin(&changed)?;
+        assert!(super::load_producer_request(&pin, &receipt, &rows).is_err());
+        assert!(super::load_producer_request(&new_pin, &receipt, &rows).is_err());
+    }
+    let mut overlap = request;
+    overlap["sequences"][1]["tokenIds"] = json!([25, 26]);
+    assert!(super::load_producer_request(&repin(&overlap)?, &receipt, &rows).is_err());
     Ok(())
 }
 
@@ -141,6 +199,7 @@ fn refit_capture_bindings_require_one_profile_and_distinct_receipts() {
         rows_sha256: "aa".repeat(32),
         execution_profile: super::CAPTURE_EXECUTION_PROFILE.into(),
         adapter_scale_bits: scale.into(),
+        producer_request: None,
     };
     let first = || binding("ab".repeat(32), "3f800000");
     let second = || binding("cd".repeat(32), "3f800000");
