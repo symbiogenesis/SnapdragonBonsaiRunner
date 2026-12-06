@@ -1,7 +1,8 @@
 //! W8.4 offline screening of normal and equal-resource complete answers.
 use super::{
     AcStatus, AggregatePower, ArmKind, CATEGORY_MAX_LATENCY_RATIO, ComparisonFamily,
-    MAX_PAIRED_LOSS_CAP, OrderingMode, PlanRequest, PowerSnapshot, RUBRIC_FLOOR, count_as_f64,
+    MAX_CATEGORY_MEAN_PAIRED_LOSS, MAX_PAIRED_LOSS_CAP, OrderingMode, PlanRequest, PowerSnapshot,
+    RUBRIC_FLOOR, count_as_f64,
     require_nonempty_token,
     median_f64, median_i128, require_sha256, schedule_for_ordering, validate_plan,
     validate_power_snapshot,
@@ -313,6 +314,7 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
     let mut group_points: BTreeMap<(&str, &str), ([i64; 5], usize)> = BTreeMap::new();
     let mut dimension_groups: BTreeMap<(&str, &str, &str), ([i64; 5], usize)> =
         BTreeMap::new();
+    let mut reviewed_groups: BTreeMap<(&str, &str), ([f64; 5], usize)> = BTreeMap::new();
     let mut missing_review_evidence = Vec::new();
     let mut category_order_ratios: BTreeMap<(&str, &str), Vec<f64>> = BTreeMap::new();
     let mut quality_failures = Vec::new();
@@ -361,6 +363,10 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
             group.1 += 1;
             let mut block_dimensions: [Option<BTreeMap<String, u8>>; 5] =
                 std::array::from_fn(|_| None);
+            let reviewed_group = reviewed_groups
+                .entry((&task.category, &task.group_sha256))
+                .or_default();
+            reviewed_group.1 += 1;
             let mut objective = [None; 5];
             let mut mandatory = [None; 5];
             for (equal_effort, runs) in [(false, &block.normal), (true, &block.equal_resource)] {
@@ -432,6 +438,10 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
                         if let Some(score) = score {
                             points[slot] += i64::from(score);
                             group.0[slot] += i64::from(score);
+                        }
+                        if let Some(ratings) = &ratings {
+                            let sum = ratings.values().map(|&score| f64::from(score)).sum::<f64>();
+                            reviewed_group.0[slot] += sum / count_as_f64(ratings.len())?;
                         }
                         block_dimensions[slot] = ratings;
                         objective[slot] = run.objective_checks_passed;
@@ -585,25 +595,41 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
             sums.map(|sum| sum / divisor),
         );
     }
-    let quality_gain = |candidate: usize, reference: usize| {
-        dimension_means
-            .values()
-            .flat_map(BTreeMap::values)
-            .all(|p| p[candidate] >= p[reference])
+    let mut reviewed_sums: BTreeMap<&str, ([f64; 5], usize)> = BTreeMap::new();
+    for ((category, _), (scores, count)) in reviewed_groups {
+        let divisor = count_as_f64(count)?;
+        let entry = reviewed_sums.entry(category).or_default();
+        for (sum, score) in entry.0.iter_mut().zip(scores) {
+            *sum += score / divisor;
+        }
+        entry.1 += 1;
+    }
+    let mut reviewed_means = BTreeMap::new();
+    for (category, (sums, count)) in reviewed_sums {
+        let divisor = count_as_f64(count)?;
+        reviewed_means.insert(category, sums.map(|sum| sum / divisor));
+    }
+    let quality_nonregression = |candidate: usize, reference: usize| {
+        !dimension_means.is_empty()
+            && reviewed_means.values().all(|p| p[candidate] >= p[reference])
             && dimension_means
                 .values()
                 .flat_map(BTreeMap::values)
-                .any(|p| p[candidate] > p[reference])
+                .all(|p| p[reference] - p[candidate] <= MAX_CATEGORY_MEAN_PAIRED_LOSS)
+    };
+    let quality_gain = |candidate: usize, reference: usize| {
+        quality_nonregression(candidate, reference)
+            && reviewed_means.values().any(|p| p[candidate] > p[reference])
     };
     let quality_pass = normal_quality_pass && quality_gain(2, 0);
-    let compensation_preserved_omitted = !dimension_means.is_empty()
-        && dimension_means.values().flat_map(BTreeMap::values)
-            .all(|points| points[2] >= points[1]);
+    let compensation_preserved_omitted = quality_nonregression(2, 1);
     let equal_pass = equal_quality_pass && quality_gain(4, 3) && quality_gain(4, 2);
     let decision = if screen.infrastructure_valid != Some(true) {
         "ineligible-infrastructure"
     } else if !power.matched {
         "ineligible-power"
+    } else if !resources_pass || !failures.is_empty() {
+        "no-go"
     } else if !missing_review_evidence.is_empty() {
         "pending-review-evidence"
     } else if failures.is_empty()
@@ -628,6 +654,7 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
         "coverageColumns":["planned","complete","reviewed"],"coverageByCategory":coverage,
         "scoreTotalOrder":["original","omitted","compensated","original-equal","compensated-equal"],
         "scoreTotalsByCategory":by_category,"groupMeanScoresByCategory":means,
+        "reviewedGroupMeanScoresByCategory":reviewed_means,
         "groupMeanScoresByCategoryAndDimension":dimension_means,
         "missingReviewEvidence":missing_review_evidence,"reviewAuthenticityVerified":false,
         "qualityFailures":quality_failures,
@@ -758,6 +785,23 @@ mod tests {
             regression["observations"][sha("creative-output")][0]["normal"][2]["dimensionReviews"][reviewer]["ratings"]["continuity"]["score"] = json!(1);
         }
         let failed = run(regression)?;
+        assert_eq!(failed["decision"], "no-go");
+        assert_eq!(failed["normalReviewedGain"], false);
+        let mut dimension_loss = screen.clone();
+        for n in 0..4 {
+            let id = if n == 0 {
+                sha("creative-output")
+            } else {
+                sha(&format!("heldout-creative-output-{n}"))
+            };
+            for (order, original) in [(0, 0), (1, 2)] {
+                for reviewer in 0..2 {
+                    dimension_loss["observations"][&id][order]["normal"][original]["dimensionReviews"][reviewer]["ratings"]["continuity"]["score"] = json!(4);
+                }
+            }
+        }
+        let failed = run(dimension_loss)?;
+        // The candidate improves the category mean but loses a full continuity point.
         assert_eq!(failed["decision"], "no-go");
         assert_eq!(failed["normalReviewedGain"], false);
         let mut legacy = screen.clone();

@@ -606,7 +606,9 @@ and ratings with reasons and supporting passages. A missing typed review or
 unresolved dimension disagreement produces a pending review-evidence screen;
 historical scalar scores remain diagnostic only and are not rewritten.
 Normal and equal-resource candidate ratings must meet the 3/4 floor, paired-loss
-cap and objective nonregression in each rated dimension. Category/dimension
+cap, 0.25-point category/dimension mean paired-loss cap and objective
+nonregression. Require nondecreasing category means and a positive gain in at
+least one category for capability improvement. Category/dimension
 comparisons weight content groups equally; extra variants cannot outvote other
 groups. Report omission and compensation latency/memory effects separately,
 with planned, complete and reviewed counts by category and arm.
