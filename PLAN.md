@@ -1022,7 +1022,10 @@ held-out complete answers, composition, state and resources before serving.
   `ffn_surrogate`, and `weight_patch` now align with `ffn_probe` representation
   aliases and telemetry fields. Schema-2 calibration binds PQ2/PTQ1 and the
   selected adapter. Verify manifest-bound fitting, replay of every compensated
-  F32 output and the resulting one-site serving plan in the owning lanes.)
+  F32 output and the resulting one-site serving plan in the owning lanes.
+  Handoff now requires independently pinned capture bytes, selected site/rank
+  and controls, reconstructs the student prefix policy, and rechecks
+  development error on the actual F32 replay before plan export.)
 - [ ] **W8.2 — Qualify removed work and allocations for a viable FFN candidate.**
   Qualify opt-in group compaction and the source-level selective packed-payload
   loading (`Model::load_verified_compacted_ffn`, `Qwen35::from_compacted_ffn`,
@@ -1036,7 +1039,9 @@ held-out complete answers, composition, state and resources before serving.
   Hadamard sign slices and down-column strides. Compare original, omitted-without-recovery
   and frozen-recovery profiles. Size the exact mixed omission/rank policy with native
   `ffn-plan` accounting against net factor/payload cost; its 512 MiB envelope is
-  geometry only. Two groups at all 64 sites cannot meet W8.4's RAM target even
+  geometry only. Canonical planning now admits omission-only and mixed
+  rank-zero/nonzero sites and separates selection from full sensitivity
+  evidence identity. Two groups at all 64 sites cannot meet W8.4's RAM target even
   before adding compensation. Qualify selected sites independently and their
   changed-prefix composition. Measure actual process memory and work.
 - [ ] **W8.3 — Evaluate learned prompt retention only for a long-prefill hotspot.**
@@ -1055,7 +1060,11 @@ held-out complete answers, composition, state and resources before serving.
   latency and memory gates; shorter answers alone cannot establish ability.
   Use `weight-edit-eval plan` with `w8Assessment` and `w8-screen` for the
   normal-effort and equal-resource arms. Verify the frozen task and capture
-  inventory, independent scores and actual process measurements. Retain all no-go outcomes, per-category
+  inventory, independent scores and actual process measurements. Source admission
+  now binds the sealed packet and all three split inventories, requires four
+  groups per category/split and assesses equally weighted content groups,
+  mandatory/objective nonregression, per-pair ratings and per-category/order
+  latency. Retain all no-go outcomes, per-category
   review, source-bound resources and matched power. Promote only after existing
   release/application gates.
 
@@ -1082,7 +1091,9 @@ derivation and held-out evidence.
   Bind the exact build, final factors and execution profile. Reuse native
   completion supervision and enforce aggregate
   budgets, arm order/cache policy, power eligibility, scoring and minimal replay
-  evidence in Rust before selecting device work.
+  evidence in Rust before selecting device work. Teacher-forced executions now
+  digest their ordered actual tokens and effective controls separately from the
+  quality plan and retain every invocation's power/resource observations.
 - [ ] **W3 — Characterize a frozen candidate using W1/W2.** Establish
   per-site correction/logit tolerances under dense and sparse execution.
   Verify complete-state reset, rollback, cancellation, zero/nonzero scale
@@ -1180,6 +1191,8 @@ derivation and held-out evidence.
   prompt, text and sampler. Use `speech-evaluation tts-edit-listening` with
   independently reviewed, blinded WAV pairs across varied texts. Determine
   whether design adherence improves while intelligibility and continuity hold.
+  The native assessment now binds the frozen profile and listening inventory,
+  independent review identities and defect/nonregression verdicts.
   Hosted CI and live listening remain open.
 - [ ] **Hand-write a new ASR LoRA for faster transcription within a smaller memory budget.**
   Opt-in `AsrLoraAdapter` (dense/sparse `A` with reusable zero-alloc scratch,
@@ -1188,7 +1201,11 @@ derivation and held-out evidence.
   `bonsai-speech-service`), Q4_K/Q6_K GGUF difference extraction and
   `speech-evaluation asr-edit-compare` are implemented. Acquire a compatible
   smaller ASR base and bind it to the Q8_0 reference before deriving a recovery
-  adapter. Hosted CI and live speech benchmarking remain open. Compare end-to-end latency and peak
+  adapter. Schema-2 extraction admission binds independent file digests, the
+  locked Q8_0 reference and exact compatible tensor/runtime geometry; the
+  three-arm ASR resource screen ties measured resource and power observations
+  to the frozen derivation and reference. Smaller-base intake, hosted CI and
+  live speech benchmarking remain open. Compare end-to-end latency and peak
   process memory with the unmodified ASR model while preserving transcription
   accuracy on held-out speech.
 
