@@ -329,12 +329,17 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   `schemaVersion: 1`, `operation: "review-controls"`, and
   `imageQualifications` containing both pinned files in the same order.
   The result identifies the reviewers, configurations, policy and number of
-  matching judgments. For the schema-2 donor comparison, use those same two
+  matching judgments. For the donor comparison, use those same two
   qualifications for both packets. Give each grader a fresh session for each
   packet, for four held-out sessions in total. Replay checks Thinking mode and
   token caps against the prepared prompts in both arms. For identical answers
   to the same prompt, text criterion and refusal decisions must agree across
-  packets, as must image scores and grounding decisions.
+  packets, as must image scores and grounding decisions. Use compare request
+  schema 3 for new decisions. The donor must beat the visual medians for
+  DaisyRose and for plain PQ2 in both captures, with at most the corresponding
+  count of grounding losses in each comparison. `daisyRoseCapturePq2Control`
+  reports the donor's margin against the repeated plain-PQ2 baseline. Schemas
+  1 and 2 replay their original decisions.
 
   Image-answer fields contribute three points in proportion to exact matches.
   An invalid answer schema earns zero field points. Agreed grounded, partial
