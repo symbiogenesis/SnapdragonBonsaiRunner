@@ -318,6 +318,34 @@ workload bytes or order evidence leaves performance eligibility pending;
 mismatched order or modified bytes reject. This replay checks input identity,
 not that the recorded native process actually consumed those bytes.
 
+#### Prepare a smaller ASR base
+
+Use the locked Q8_0 reference and the Q4_K_M donor from the same conversion
+revision. The donor is `Qwen3-ASR-1.7B-Q4_K_M.gguf`, 1,319,830,496 bytes,
+SHA-256 `b7afe3674f653fa84f712ed2440353c6e7cf7f93697fef76b05a26538b24844e`.
+The reference is 2,185,030,624 bytes. Both identities are checked on open
+files. [Pinned donor](https://huggingface.co/handy-computer/Qwen3-ASR-1.7B-gguf/blob/0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f/Qwen3-ASR-1.7B-Q4_K_M.gguf)
+
+Pass this request to `bonsai-tools speech-lora --request PATH`, supplying
+existing absolute input paths and a fresh external output path.
+
+```json
+{
+  "schemaVersion": 1,
+  "operation": "prepare-asr-base",
+  "referenceGgufPath": "C:/Models/Qwen3-ASR-1.7B-Q8_0.gguf",
+  "donorGgufPath": "C:/Models/Qwen3-ASR-1.7B-Q4_K_M.gguf",
+  "outputPath": "C:/Models/asr-decoder-mixed.gguf"
+}
+```
+
+The writer substitutes Q4_K or Q6_K payloads for eligible Q8_0 decoder
+projections. To limit the substitution, supply a nonempty `sites` array such
+as `["dec.blocks.0.attn.q.weight"]`. The encoder, tokenizer and other tensors
+come from the reference. Use the output GGUF and its `baseSha256` for the
+separate schema-2 `diff-extract` step. The donor digest identifies a different
+file and cannot stand in for the generated base in capture.
+
 #### Capture a frozen ASR recovery candidate
 
 The native `bonsai-asr-replay --edit-capture` route produces complete,
