@@ -397,6 +397,13 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   prompts. The receipt records the verified projector and total vision memory
   admission. See the [ZwZ2 donor procedure](../../docs/daisyrose-composition.md#zwz2-vision-donor-screen).
 
+  The single-server `zwz2-screen` discovery request uses schema 1 and emits a
+  schema-2 receipt. Its six short requests each use one image and a 128-token
+  reply cap within Prism's minimum 4,352-token context. The pre-intake check
+  includes 256 MiB of startup slack. The pre-spawn check requires the complete
+  child working set, projector and 4 GiB host reserve. Replay also accepts
+  earlier schema-1 discovery receipts under their original 8,192-token policy.
+
 `ffn-plan` screens the packed-payload envelope of an explicit structured FFN
 omission plan without reading a model or choosing important sites. Supply
 `schemaVersion: 1`, `weightRepresentation` (`PQ2_0` or

@@ -271,10 +271,11 @@ fn verify_projector(
 fn observe_vision_capture_memory(
     config: &DrG2CaptureConfig,
     candidate: Option<u64>,
+    stage: super::VisionMemoryStage,
 ) -> crate::Result<super::VisionMemoryObservation> {
     let available_bytes = available_memory_bytes()
         .map_err(|error| format!("Read DR-G2 vision capture available physical memory: {error}"))?;
-    super::vision_memory_observation(config, candidate, available_bytes)
+    super::vision_memory_observation(config, candidate, available_bytes, stage)
 }
 
 fn verify_server(
@@ -486,7 +487,13 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
     checkpoint()?;
     let vision_memory_admission = projector
         .as_ref()
-        .map(|_| observe_vision_capture_memory(config, Some(candidate.bytes)))
+        .map(|_| {
+            observe_vision_capture_memory(
+                config,
+                Some(candidate.bytes),
+                super::VisionMemoryStage::Selection,
+            )
+        })
         .transpose()?;
     if let Some(memory) = &vision_memory_admission {
         memory.admit()?;
