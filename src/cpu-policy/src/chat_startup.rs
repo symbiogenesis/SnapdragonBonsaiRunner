@@ -1,6 +1,6 @@
 //! Private native launcher response after model or speech preparation.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -167,6 +167,20 @@ pub enum PrefillOptionError {
 /// Maximum number of extra stacked `MultiRankLora` adapters allowed alongside the optional
 /// primary `DaisyRose` adapter.
 pub const MAX_EXTRA_LORAS: usize = 3;
+
+/// An explicit edited graph must choose its primary adapter (including explicit
+/// absence) instead of depending on automatic cache attachment or shedding.
+#[must_use]
+pub const fn edited_graph_primary_is_explicit(
+    extra_loras: &[PathBuf],
+    compacted_ffn_plan: Option<&Path>,
+    daisyrose_lora: Option<&Path>,
+    no_daisyrose_lora: bool,
+) -> bool {
+    (extra_loras.is_empty() && compacted_ffn_plan.is_none())
+        || daisyrose_lora.is_some()
+        || no_daisyrose_lora
+}
 
 const PRISM_INFERENCE_LOCK_JSON: &str = include_str!("../../../config/prism-inference.lock.json");
 

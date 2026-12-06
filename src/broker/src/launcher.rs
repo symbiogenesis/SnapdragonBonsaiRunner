@@ -74,6 +74,7 @@ pub const LAUNCH_USAGE: &str = concat!(
     "  [--extra-lora <absolute-gguf>] (repeatable up to 3 extra stacked NpuFriendly LoRAs, slots 1..=3; native-chat >= 0.1.50 only)\n",
     "  [--compacted-ffn-plan <absolute-json>] (compacted FFN pruning plan JSON; native-chat >= 0.1.50 only)\n",
     "  [--ffn-compensation <absolute-json>] (compacted FFN compensation JSON; native-chat >= 0.1.50 only)\n",
+    "  Extra LoRAs and compacted FFN require explicit --daisyrose-lora or --no-daisyrose-lora.\n",
     "  [--residual-direction <absolute-bin>] (Orca runtime residual output-projection direction; native-chat v0.1.42+ only; request residual_projection.scale 0..2)\n",
     "  [--no-residual-direction] (disable automatic Orca residual output projection; native-chat only)\n",
     "  [--nariq 2.5bpw|3.0bpw|2.0bpw|--bonsai-2-5 pq2|ptq1] (mutually exclusive weight selections; native-chat only)\n",
@@ -869,6 +870,16 @@ impl LaunchConfig {
             && !self.v0_1_50_supported
         {
             return Err(LaunchError::NativeRuntime);
+        }
+        // An explicitly edited graph must not silently change its primary adapter
+        // with cache availability or on a memory retry.
+        if !bonsai_cpu_policy::chat_startup::edited_graph_primary_is_explicit(
+            &self.extra_loras,
+            self.compacted_ffn_plan.as_deref(),
+            self.daisyrose_lora.as_deref(),
+            self.no_daisyrose_lora,
+        ) {
+            return Err(LaunchError::Arguments);
         }
         Ok(())
     }

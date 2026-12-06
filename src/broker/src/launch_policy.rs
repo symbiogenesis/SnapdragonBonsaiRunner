@@ -214,7 +214,9 @@ impl LaunchPlan {
         &mut self,
         adapter: DaisyRoseLoraPlan,
     ) -> Result<(), PolicyError> {
-        if self.daisyrose_lora.is_some() {
+        if self.daisyrose_lora.is_some()
+            || self.extra_loras.iter().any(|extra| extra.sha256 == adapter.sha256)
+        {
             return Err(PolicyError::Configuration);
         }
         validate_external_path(&adapter.path)?;
@@ -226,13 +228,20 @@ impl LaunchPlan {
     /// Record a verified extra stacked multi-rank `LoRA` adapter on this launch plan (`0..=3`).
     ///
     /// # Errors
-    /// Rejects exceeding [`bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS`] or unsafe external paths.
+    /// Rejects exceeding [`bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS`],
+    /// duplicate adapter bytes, or unsafe external paths.
     #[cfg(windows)]
     pub(crate) fn enable_extra_lora(
         &mut self,
         adapter: DaisyRoseLoraPlan,
     ) -> Result<(), PolicyError> {
-        if self.extra_loras.len() >= bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS {
+        if self.extra_loras.len() >= bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS
+            || self
+                .daisyrose_lora
+                .as_ref()
+                .is_some_and(|primary| primary.sha256 == adapter.sha256)
+            || self.extra_loras.iter().any(|extra| extra.sha256 == adapter.sha256)
+        {
             return Err(PolicyError::Configuration);
         }
         validate_external_path(&adapter.path)?;

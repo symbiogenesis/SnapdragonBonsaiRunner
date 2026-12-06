@@ -638,6 +638,14 @@ fn finalize_configuration(
     if config.no_daisyrose_lora && config.daisyrose_lora.is_some() {
         return Err("--no-daisyrose-lora cannot be combined with --daisyrose-lora.");
     }
+    if !bonsai_cpu_policy::chat_startup::edited_graph_primary_is_explicit(
+        &config.extra_loras,
+        config.compacted_ffn_plan.as_deref(),
+        config.daisyrose_lora.as_deref(),
+        config.no_daisyrose_lora,
+    ) {
+        return Err("Extra LoRAs and compacted FFN require --daisyrose-lora or --no-daisyrose-lora.");
+    }
     if config.no_residual_direction && config.residual_direction.is_some() {
         return Err("--no-residual-direction cannot be combined with --residual-direction.");
     }
@@ -1431,6 +1439,17 @@ mod tests {
         ]);
         let parsed_daisy = configuration(with_daisy.clone()).map_err(io::Error::other)?;
         assert_eq!(parsed_daisy.daisyrose_lora.as_ref(), Some(&daisy_gguf));
+        let mut ambiguous_stack = native.clone();
+        ambiguous_stack.extend([
+            OsString::from("--extra-lora"),
+            daisy_gguf.as_os_str().to_owned(),
+        ]);
+        assert!(configuration(ambiguous_stack.clone()).is_err());
+        ambiguous_stack.push("--no-daisyrose-lora".into());
+        assert_eq!(
+            configuration(ambiguous_stack).map_err(io::Error::other)?.extra_loras,
+            vec![daisy_gguf.clone()]
+        );
         let mut conflict_daisy = with_daisy.clone();
         conflict_daisy.push("--no-daisyrose-lora".into());
         assert!(configuration(conflict_daisy).is_err());

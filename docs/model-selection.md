@@ -269,7 +269,11 @@ can attach the locally verified `daisyrose-npu-r16-drw1.gguf` at its configured
 scale, initially `1.0`. The broker starts standalone when the local-only copy
 is absent or fails verification. It leaves rejected bytes in place so a verified
 copy can be supplied before the next launch. An explicit `--daisyrose-lora`
-selection requires verification to complete startup. See the
+selection requires verification to complete startup. Explicit extra-adapter or
+compacted-FFN launches must choose `--daisyrose-lora` or
+`--no-daisyrose-lora` so changes in cache availability or memory admission
+cannot silently alter the edited composition. An adapter digest may occupy
+only one slot. See the
 [DaisyRose lock](../config/daisyrose-lora.lock.json).
 Runner launches chat with the pinned native Prism runtime. The original Swift
 Bonsai 2 publisher engine and Orca rank-one serving paths are retired. See the

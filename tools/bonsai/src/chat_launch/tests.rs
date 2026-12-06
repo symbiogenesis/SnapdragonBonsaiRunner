@@ -2501,6 +2501,16 @@ fn best_defaults_wire_rsq4kvf_checkpoints_hexagon_poll_and_v0_1_50_coexistence()
             .validate_native_runtime_with_capabilities(None, Some(ample), true, false)
             .is_err()
     );
+    let mut ambiguous: Request =
+        serde_json::from_value(fixture.request.clone()).map_err(|e| e.to_string())?;
+    ambiguous.native_engine = true;
+    ambiguous.extra_loras = v50.extra_loras.clone();
+    assert!(
+        ambiguous
+            .validate_native_runtime_with_capabilities(None, Some(ample), true, true)
+            .is_err()
+    );
+    v50.no_daisyrose_lora = true;
     v50.validate_native_runtime_with_capabilities(None, Some(ample), true, true)?;
     assert_eq!(v50.spec_type, Some(SpeculationType::Suffix));
     assert_eq!(v50.draft_max, Some(4));
@@ -2520,6 +2530,7 @@ fn best_defaults_wire_rsq4kvf_checkpoints_hexagon_poll_and_v0_1_50_coexistence()
         v50.ffn_compensation
     );
     let args = legacy_arguments(&prepared.configuration_v1)?;
+    assert!(args.iter().any(|arg| arg == "--no-daisyrose-lora"));
     assert!(args.windows(2).any(|w| w[0] == "--extra-lora"));
     assert!(args.windows(2).any(|w| w[0] == "--compacted-ffn-plan"));
     assert!(args.windows(2).any(|w| w[0] == "--ffn-compensation"));

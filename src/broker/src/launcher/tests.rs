@@ -3808,6 +3808,11 @@ fn v0_1_50_coexistence_extra_loras_compacted_ffn_and_vulkan_steering_gate_cleanl
         LaunchConfig::parse_with_v0_1_50_capabilities(v50_args.clone(), false).err(),
         Some(LaunchError::NativeRuntime)
     );
+    assert_eq!(
+        LaunchConfig::parse_with_v0_1_50_capabilities(v50_args.clone(), true).err(),
+        Some(LaunchError::Arguments)
+    );
+    v50_args.push(OsString::from("--no-daisyrose-lora"));
     let parsed_v50 = LaunchConfig::parse_with_v0_1_50_capabilities(v50_args, true)?;
     assert_eq!(parsed_v50.extra_loras.len(), 2);
 
@@ -3837,8 +3842,30 @@ fn v0_1_50_coexistence_extra_loras_compacted_ffn_and_vulkan_steering_gate_cleanl
         max_rank: 16,
     };
     let expected_reserve = extra_plan.reserve_bytes().unwrap_or(0);
+    let alias = DaisyRoseLoraPlan {
+        path: lora_b.clone(),
+        ..extra_plan.clone()
+    };
     plan.enable_extra_lora(extra_plan)
         .map_err(|_| LaunchError::Policy)?;
+    assert_eq!(
+        plan.enable_extra_lora(alias.clone()),
+        Err(crate::launch_policy::PolicyError::Configuration)
+    );
+    assert_eq!(
+        plan.enable_daisyrose_lora(alias.clone()),
+        Err(crate::launch_policy::PolicyError::Configuration)
+    );
+    let mut primary_plan =
+        super::LaunchPlan::for_bonsai25(&data, 8081, &key, bonsai_cpu_policy::Bonsai25Variant::Pq2)
+            .map_err(|_| LaunchError::Policy)?;
+    primary_plan
+        .enable_daisyrose_lora(alias.clone())
+        .map_err(|_| LaunchError::Policy)?;
+    assert_eq!(
+        primary_plan.enable_extra_lora(alias),
+        Err(crate::launch_policy::PolicyError::Configuration)
+    );
     plan.enable_compacted_ffn_plan(ffn_plan.clone())
         .map_err(|_| LaunchError::Policy)?;
     plan.enable_ffn_compensation(ffn_comp.clone())

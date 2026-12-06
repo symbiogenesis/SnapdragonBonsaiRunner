@@ -521,6 +521,17 @@ impl Request {
                     .into(),
             );
         }
+        if !bonsai_cpu_policy::chat_startup::edited_graph_primary_is_explicit(
+            &self.extra_loras,
+            self.compacted_ffn_plan.as_deref(),
+            self.daisyrose_lora.as_deref(),
+            self.no_daisyrose_lora,
+        ) {
+            return Err(
+                "ExtraLoras and CompactedFfnPlan require explicit DaisyRoseLora or NoDaisyRoseLora."
+                    .into(),
+            );
+        }
         if self.no_residual_direction && self.residual_direction.is_some() {
             return Err("NoResidualDirection cannot be combined with ResidualDirection.".into());
         }
