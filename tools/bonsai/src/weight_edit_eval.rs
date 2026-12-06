@@ -31,6 +31,7 @@ const RUBRIC_FLOOR: u8 = 3;
 const RUBRIC_CEILING: u8 = 4;
 const MAX_CATEGORY_MEAN_PAIRED_LOSS: f64 = 0.25;
 const BONSAI_VOCAB_SIZE: u32 = 248_320;
+const BONSAI_LOGIT_BYTES: u64 = 248_320 * 4;
 const MAX_PROMPTS: usize = 64;
 const MAX_FORWARD_TOKENS: usize = 16;
 const DEFAULT_MEMORY_LIMIT_BYTES: usize = 12 * 1024 * 1024 * 1024;
@@ -1397,7 +1398,17 @@ struct QualityReport {
     category_dimension_mean_loss: BTreeMap<String, f64>,
 }
 
-fn evaluate_quality(request: &ScoreRequest) -> Result<QualityReport> {
+#[derive(Clone, Copy)]
+enum QualityComparison {
+    EndToEnd,
+    WeightOnly,
+    ExecutionOnly,
+}
+
+fn evaluate_quality(
+    request: &ScoreRequest,
+    comparison: QualityComparison,
+) -> Result<QualityReport> {
     let mut reasons = Vec::new();
     let mut objective_regressions = 0_usize;
     let mut incomplete_candidates = 0_usize;
@@ -1408,21 +1419,48 @@ fn evaluate_quality(request: &ScoreRequest) -> Result<QualityReport> {
     let mut grouped_losses: BTreeMap<(&str, &str), BTreeMap<&str, Vec<i32>>> = BTreeMap::new();
 
     for pair in &request.pairs {
-        if !pair.candidate_complete {
+        let mut baseline_objective = pair.objective_baseline_passed;
+        let mut candidate_objective = pair.objective_candidate_passed;
+        let mut candidate_complete = pair.candidate_complete;
+        let mut mandatory = pair.mandatory_checks_passed;
+        let middle = match comparison {
+            QualityComparison::EndToEnd => None,
+            QualityComparison::WeightOnly | QualityComparison::ExecutionOnly => {
+                let Some(middle) = pair.middle_control.as_ref() else {
+                    reasons.push(format!(
+                        "Pair '{}' lacks edited-dense quality controls.",
+                        pair.pair_id
+                    ));
+                    continue;
+                };
+                match comparison {
+                    QualityComparison::WeightOnly => {
+                        candidate_complete = middle.complete;
+                        candidate_objective = middle.objective_checks_passed;
+                        mandatory = middle.mandatory_checks_passed;
+                    }
+                    QualityComparison::ExecutionOnly => {
+                        baseline_objective = middle.objective_checks_passed;
+                    }
+                    QualityComparison::EndToEnd => {}
+                }
+                Some(middle)
+            }
+        };
+        if !candidate_complete {
             incomplete_candidates += 1;
             reasons.push(format!(
                 "Pair '{}' candidate answer was incomplete/truncated/interrupted.",
                 pair.pair_id
             ));
         }
-        if pair.mandatory_checks_passed == Some(false) {
+        if mandatory == Some(false) {
             reasons.push(format!(
                 "Pair '{}' failed mandatory objective checks.",
                 pair.pair_id
             ));
         }
-        if pair.objective_baseline_passed == Some(true)
-            && pair.objective_candidate_passed == Some(false)
+        if baseline_objective == Some(true) && candidate_objective == Some(false)
         {
             objective_regressions += 1;
             reasons.push(format!(
@@ -1431,17 +1469,33 @@ fn evaluate_quality(request: &ScoreRequest) -> Result<QualityReport> {
             ));
         }
         for rating in &pair.rubric_ratings {
+            let (baseline_score, candidate_score) = if let Some(middle) = middle {
+                let Some(&middle_score) = middle.ratings.get(&rating.dimension) else {
+                    reasons.push(format!(
+                        "Pair '{}' lacks edited-dense rating for '{}'.",
+                        pair.pair_id, rating.dimension
+                    ));
+                    continue;
+                };
+                match comparison {
+                    QualityComparison::WeightOnly => (rating.baseline_score, middle_score),
+                    QualityComparison::ExecutionOnly => (middle_score, rating.candidate_score),
+                    QualityComparison::EndToEnd => (rating.baseline_score, rating.candidate_score),
+                }
+            } else {
+                (rating.baseline_score, rating.candidate_score)
+            };
             min_candidate_rating = Some(match min_candidate_rating {
-                Some(prev) => prev.min(rating.candidate_score),
-                None => rating.candidate_score,
+                Some(prev) => prev.min(candidate_score),
+                None => candidate_score,
             });
-            if rating.candidate_score < RUBRIC_FLOOR {
+            if candidate_score < RUBRIC_FLOOR {
                 reasons.push(format!(
                     "Pair '{}' dimension '{}' candidate rating {} is below 3/4 floor.",
-                    pair.pair_id, rating.dimension, rating.candidate_score
+                    pair.pair_id, rating.dimension, candidate_score
                 ));
             }
-            let loss = i32::from(rating.baseline_score) - i32::from(rating.candidate_score);
+            let loss = i32::from(baseline_score) - i32::from(candidate_score);
             max_paired_loss = Some(match max_paired_loss {
                 Some(prev) => prev.max(loss),
                 None => loss,
@@ -1489,6 +1543,20 @@ fn evaluate_quality(request: &ScoreRequest) -> Result<QualityReport> {
         max_paired_loss,
         category_dimension_mean_loss,
     })
+}
+
+impl QualityReport {
+    fn as_json(&self) -> Value {
+        json!({
+            "passed": self.passed,
+            "objectiveRegressions": self.objective_regressions,
+            "incompleteCandidates": self.incomplete_candidates,
+            "minCandidateRating": self.min_candidate_rating,
+            "maxPairedLoss": self.max_paired_loss,
+            "categoryDimensionMeanPairedLoss": self.category_dimension_mean_loss,
+            "reasons": self.reasons,
+        })
+    }
 }
 
 struct PairedMetrics<'a> {
@@ -1553,6 +1621,12 @@ fn collect_metrics<'a>(
                 .zip(pair.baseline_latency_ms).map(|(middle, base)| middle.latency_ms / base),
             "editedSparseOverEditedDenseLatencyRatio": pair.middle_control.as_ref()
                 .zip(pair.candidate_latency_ms).map(|(middle, candidate)| candidate / middle.latency_ms),
+            "originalMinusEditedDensePrivateBytes": pair.middle_control.as_ref()
+                .zip(pair.baseline_peak_private_bytes).and_then(|(middle, base)|
+                    i64::try_from(i128::from(base) - i128::from(middle.peak_private_bytes)).ok()),
+            "editedDenseMinusEditedSparsePrivateBytes": pair.middle_control.as_ref()
+                .zip(pair.candidate_peak_private_bytes).and_then(|(middle, candidate)|
+                    i64::try_from(i128::from(middle.peak_private_bytes) - i128::from(candidate)).ok()),
             "baselinePowerBefore": pair.baseline_power_before,
             "baselinePowerAfter": pair.baseline_power_after,
             "candidatePowerBefore": pair.candidate_power_before,
@@ -1602,6 +1676,49 @@ fn collect_metrics<'a>(
     }
 }
 
+fn control_benefit(request: &ScoreRequest, comparison: QualityComparison) -> Value {
+    let mut ratios = Vec::new();
+    let mut savings = Vec::new();
+    for pair in &request.pairs {
+        let Some(middle) = &pair.middle_control else {
+            continue;
+        };
+        let (baseline_latency, candidate_latency, baseline_bytes, candidate_bytes) =
+            match comparison {
+                QualityComparison::WeightOnly => (
+                    pair.baseline_latency_ms,
+                    Some(middle.latency_ms),
+                    pair.baseline_peak_private_bytes,
+                    Some(middle.peak_private_bytes),
+                ),
+                QualityComparison::ExecutionOnly => (
+                    Some(middle.latency_ms),
+                    pair.candidate_latency_ms,
+                    Some(middle.peak_private_bytes),
+                    pair.candidate_peak_private_bytes,
+                ),
+                QualityComparison::EndToEnd => (
+                    pair.baseline_latency_ms,
+                    pair.candidate_latency_ms,
+                    pair.baseline_peak_private_bytes,
+                    pair.candidate_peak_private_bytes,
+                ),
+            };
+        if let (Some(base), Some(candidate)) = (baseline_latency, candidate_latency) {
+            ratios.push(candidate / base);
+        }
+        if let (Some(base), Some(candidate)) = (baseline_bytes, candidate_bytes) {
+            savings.push(i128::from(base) - i128::from(candidate));
+        }
+    }
+    json!({
+        "latencyPairCount": ratios.len(),
+        "privateBytePairCount": savings.len(),
+        "medianLatencyRatio": median_f64(&ratios),
+        "medianPrivateByteSavings": median_i128(&savings),
+    })
+}
+
 fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Result<Value> {
     let family = validate_score_request(&request)?;
     let evidence = serde_json::to_vec(&(
@@ -1631,7 +1748,21 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
     let coverage = assessment::check_score(&request, family, &mut eligibility_reasons)?;
     let eligible = eligibility_reasons.is_empty();
 
-    let quality = evaluate_quality(&request)?;
+    let quality = evaluate_quality(&request, QualityComparison::EndToEnd)?;
+    let (weight_quality, execution_quality) = if family == ComparisonFamily::W2WeightEdit {
+        (
+            Some(evaluate_quality(&request, QualityComparison::WeightOnly)?),
+            Some(evaluate_quality(&request, QualityComparison::ExecutionOnly)?),
+        )
+    } else {
+        (None, None)
+    };
+    // The fully edited answer cannot hide a measured failure of either
+    // independent control. In particular, a sparse implementation is not
+    // evidence for the intended weight effect when the dense edit loses it.
+    let quality_passed = quality.passed
+        && weight_quality.as_ref().is_none_or(|report| report.passed)
+        && execution_quality.as_ref().is_none_or(|report| report.passed);
 
     let mut power_reasons = Vec::new();
     let (power_matched, observed_ac) = check_power(&request, &mut power_reasons);
@@ -1720,13 +1851,13 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
     }
 
     let latency_path_passed =
-        latency_path_raw && power_matched && quality.passed && !latency_order_reversal;
+        latency_path_raw && power_matched && quality_passed && !latency_order_reversal;
     let capacity_path_passed =
-        capacity_path_raw && power_matched && quality.passed && !capacity_order_reversal;
+        capacity_path_raw && power_matched && quality_passed && !capacity_order_reversal;
 
     let decision = if !eligible {
         Decision::Ineligible
-    } else if !quality.passed {
+    } else if !quality_passed {
         Decision::NoGo
     } else if !power_matched {
         Decision::PendingPower
@@ -1783,13 +1914,16 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
             "reasons": power_reasons,
         },
         "quality": {
-            "passed": quality.passed,
+            "passed": quality_passed,
+            "endToEndPassed": quality.passed,
             "objectiveRegressions": quality.objective_regressions,
             "incompleteCandidates": quality.incomplete_candidates,
             "minCandidateRating": quality.min_candidate_rating,
             "maxPairedLoss": quality.max_paired_loss,
             "categoryDimensionMeanPairedLoss": quality.category_dimension_mean_loss,
             "reasons": quality.reasons,
+            "weightOnly": weight_quality.as_ref().map(QualityReport::as_json),
+            "executionOnly": execution_quality.as_ref().map(QualityReport::as_json),
         },
         "benefit": {
             "medianLatencyRatio": median_latency_ratio,
@@ -1799,6 +1933,10 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
             "capacityPathPassed": capacity_path_passed,
             "byOrdering": ordering_summaries,
             "byCategory": category_summaries,
+            "weightOnly": (family == ComparisonFamily::W2WeightEdit)
+                .then(|| control_benefit(&request, QualityComparison::WeightOnly)),
+            "executionOnly": (family == ComparisonFamily::W2WeightEdit)
+                .then(|| control_benefit(&request, QualityComparison::ExecutionOnly)),
             "reasons": benefit_reasons,
         },
         "arms": arm_summaries,
@@ -1883,11 +2021,75 @@ struct ArmRunOutput {
     evaluation_ms: Option<f64>,
     peak_private_bytes: Option<u64>,
     working_set_bytes: Option<u64>,
-    factor_payload_bytes: Option<u64>,
+    // Producer-reported resident representation, not the GGUF factor payload.
+    adapter_storage_bytes: Option<u64>,
     graph_identity: Option<String>,
     logit_digests: Vec<String>,
     forward_complete: bool,
     rollback_state_parity: Option<bool>,
+    teardown_confirmed: Option<bool>,
+}
+
+struct ArmRunFailure {
+    stage: &'static str,
+    detail: String,
+    exit_code: Option<u32>,
+    teardown_confirmed: Option<bool>,
+    peak_private_bytes: Option<u64>,
+    working_set_bytes: Option<u64>,
+}
+
+impl ArmRunFailure {
+    fn new(stage: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            stage,
+            detail: detail.into(),
+            exit_code: None,
+            teardown_confirmed: None,
+            peak_private_bytes: None,
+            working_set_bytes: None,
+        }
+    }
+}
+
+type ArmRunResult = std::result::Result<ArmRunOutput, ArmRunFailure>;
+
+struct ForwardExpectation<'a> {
+    tokens: &'a [u32],
+    backend: SwiftBackend,
+    row_workers: usize,
+    adapter: Option<ExpectedAdapter<'a>>,
+}
+
+struct ExpectedAdapter<'a> {
+    sha256: &'a str,
+    scale_bits: String,
+    mode: &'static str,
+}
+
+fn forward_expectation<'a>(
+    request: &'a ExecuteRequest,
+    arm: ArmKind,
+    scale: f32,
+    tokens: &'a [u32],
+) -> ForwardExpectation<'a> {
+    let adapter_sha256 = match arm {
+        ArmKind::OriginalDense => Some(request.pins.parent_sha256.as_str()),
+        ArmKind::EditedDense | ArmKind::EditedSparse => Some(request.pins.candidate_sha256.as_str()),
+        ArmKind::Original | ArmKind::Omitted | ArmKind::Compensated => {
+            request.pins.common_adapter_sha256.as_deref()
+        }
+    };
+    ForwardExpectation {
+        tokens,
+        backend: request.backend.clone(),
+        row_workers: request.row_workers.unwrap_or(1),
+        adapter: adapter_sha256.map(|sha256| ExpectedAdapter {
+            sha256,
+            scale_bits: format!("{:08x}", scale.to_bits()),
+            mode: if arm == ArmKind::EditedSparse { "sparse-a" } else { "dense" },
+        }),
+    }
 }
 
 struct ArmInvocation<'a> {
@@ -1904,6 +2106,10 @@ struct ArmInvocation<'a> {
         )
     )]
     memory_limit_bytes: usize,
+    #[cfg_attr(
+        all(not(windows), not(test)),
+        expect(dead_code, reason = "The Windows process runner reports the selected arm.")
+    )]
     arm: ArmKind,
     #[cfg_attr(
         not(test),
@@ -1921,7 +2127,7 @@ struct ArmInvocation<'a> {
         )
     )]
     ordering: &'a str,
-    expected_tokens: usize,
+    expected: ForwardExpectation<'a>,
 }
 
 trait ExecutionRunner {
@@ -1930,7 +2136,7 @@ trait ExecutionRunner {
         &mut self,
         invocation: &ArmInvocation<'_>,
         remaining_budget: Duration,
-    ) -> Result<ArmRunOutput>;
+    ) -> ArmRunResult;
 }
 
 struct HostExecutionRunner;
@@ -1944,7 +2150,7 @@ impl ExecutionRunner for HostExecutionRunner {
         &mut self,
         invocation: &ArmInvocation<'_>,
         remaining_budget: Duration,
-    ) -> Result<ArmRunOutput> {
+    ) -> ArmRunResult {
         run_swift_process(invocation, remaining_budget)
     }
 }
@@ -1967,36 +2173,72 @@ fn read_bounded_utf8(path: &Path, limit: u64, label: &str) -> Result<String> {
 
 fn parse_forward_stdout(
     stdout: &str,
-    expected_tokens: usize,
+    expected: &ForwardExpectation<'_>,
     wall_ms: f64,
 ) -> Result<ArmRunOutput> {
     let mut logit_digests = Vec::new();
     let mut graph_identity: Option<String> = None;
-    let mut factor_payload_bytes: Option<u64> = None;
+    let mut adapter_storage_bytes: Option<u64> = None;
+    let mut adapter_execution_identity: Option<String> = None;
     let mut eval_ms_sum = 0.0_f64;
     let mut eval_ms_count = 0_usize;
     let mut rollback_state_parity: Option<bool> = None;
+    let mut parity_observation_count = 0_usize;
 
     for line in stdout.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if !trimmed.starts_with('{') {
             continue;
         }
-        let Ok(record) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
+        let record = crate::strict_json::decode(trimmed.as_bytes())
+            .map_err(|_| "Forward producer emitted malformed or ambiguous JSON.")?;
         if record["event"] == "forward-step" {
-            if let Some(id) = record["identity"].as_str() {
-                if graph_identity
-                    .as_deref()
-                    .is_some_and(|previous| previous != id)
-                {
-                    return Err("Forward steps report inconsistent graph identities.".into());
-                }
-                graph_identity = Some(id.to_owned());
+            let position = logit_digests.len();
+            let token = expected.tokens.get(position).ok_or("Surplus forward-step receipt.")?;
+            if record["position"] != json!(position) || record["input_token"] != json!(token) {
+                return Err("Forward-step position or input token differs from the scheduled sequence.".into());
             }
-            if let Some(bytes) = record["multiRankAdapterStorageBytes"].as_u64() {
-                factor_payload_bytes = Some(bytes);
+            if record["backend_requested"] != expected.backend.as_str()
+                || record["row_workers"] != json!(expected.row_workers)
+            {
+                return Err("Forward-step backend or row-worker count differs from the scheduled controls.".into());
+            }
+            let id = record["identity"].as_str().ok_or("Missing forward-step graph identity.")?;
+            require_nonempty_token(id, "forward-step identity")?;
+            if graph_identity
+                .as_deref()
+                .is_some_and(|previous| previous != id)
+            {
+                return Err("Forward steps report inconsistent graph identities.".into());
+            }
+            graph_identity = Some(id.to_owned());
+            if let Some(adapter) = &expected.adapter {
+                let bytes = record["multiRankAdapterStorageBytes"]
+                    .as_u64()
+                    .filter(|&bytes| bytes > 0)
+                    .ok_or("Missing positive runtime adapter storage byte count.")?;
+                let identity = record["multiRankAdapterExecutionIdentity"]
+                    .as_str()
+                    .ok_or("Missing multi-rank adapter execution identity.")?;
+                require_nonempty_token(identity, "forward-step adapter execution identity")?;
+                if record["multiRankAdapterSha256"] != adapter.sha256
+                    || record["multiRankAdapterScaleBits"] != adapter.scale_bits.as_str()
+                    || record["multiRankAdapterExecutionMode"] != adapter.mode
+                    || adapter_storage_bytes.is_some_and(|previous| previous != bytes)
+                    || adapter_execution_identity.as_deref().is_some_and(|previous| previous != identity)
+                {
+                    return Err("Forward-step adapter bytes, scale, mode or execution identity differs from its selected control.".into());
+                }
+                adapter_storage_bytes = Some(bytes);
+                adapter_execution_identity = Some(identity.to_owned());
+            } else if [
+                "multiRankAdapterSha256",
+                "multiRankAdapterScaleBits",
+                "multiRankAdapterExecutionMode",
+                "multiRankAdapterStorageBytes",
+                "multiRankAdapterExecutionIdentity",
+            ].iter().any(|field| !record[*field].is_null()) {
+                return Err("Adapter-free forward arm reports a loaded adapter.".into());
             }
             if let Some(ms) = record["evaluation_milliseconds"].as_f64()
                 && ms.is_finite()
@@ -2005,45 +2247,84 @@ fn parse_forward_stdout(
                 eval_ms_sum += ms;
                 eval_ms_count += 1;
             }
-            if let Some(digest) = record["logits"]["sha256"]
-                .as_str()
-                .or_else(|| record["logits_sha256"].as_str())
+            let logits = &record["logits"];
+            if record["logit_count"] != BONSAI_VOCAB_SIZE
+                || logits["role"] != "logits-snapshot"
+                || logits["name"] != format!("logits-{position}.f32le")
+                || logits["bytes"] != BONSAI_LOGIT_BYTES
             {
-                require_sha256(digest, "forward-step logits.sha256")?;
-                logit_digests.push(digest.to_owned());
+                return Err("Forward-step logits snapshot geometry or canonical name differs from the active base.".into());
             }
+            let digest = logits["sha256"].as_str().ok_or("Missing forward-step logits digest.")?;
+            require_sha256(digest, "forward-step logits.sha256")?;
+            logit_digests.push(digest.to_owned());
             if let Some(parity) = record["rollback_state_parity"].as_bool() {
-                rollback_state_parity = Some(parity);
+                parity_observation_count += 1;
+                rollback_state_parity = Some(rollback_state_parity.unwrap_or(true) && parity);
             }
         }
     }
 
-    let forward_complete = logit_digests.len() == expected_tokens;
+    let forward_complete = logit_digests.len() == expected.tokens.len();
     let evaluation_ms =
-        (eval_ms_count == expected_tokens && eval_ms_count > 0).then_some(eval_ms_sum);
+        (eval_ms_count == expected.tokens.len() && eval_ms_count > 0).then_some(eval_ms_sum);
+    if !forward_complete {
+        return Err("Missing scheduled forward-step receipts.".into());
+    }
+    if rollback_state_parity == Some(true) && parity_observation_count != expected.tokens.len() {
+        rollback_state_parity = None;
+    }
 
     Ok(ArmRunOutput {
         latency_ms: wall_ms,
         evaluation_ms,
         peak_private_bytes: None,
         working_set_bytes: None,
-        factor_payload_bytes,
+        adapter_storage_bytes,
         graph_identity,
         logit_digests,
         forward_complete,
         rollback_state_parity,
+        teardown_confirmed: None,
     })
+}
+
+fn verify_forward_artifacts(
+    directory: &Path,
+    output: &ArmRunOutput,
+    deadline: Instant,
+) -> Result<()> {
+    for (position, digest) in output.logit_digests.iter().enumerate() {
+        let path = directory.join(format!("logits-{position}.f32le"));
+        let mut file = bonsai_artifacts::open_locked_file_sequential(&path)
+            .map_err(|error| error.to_string())?;
+        crate::identity::hash_reader_checked(
+            &mut file,
+            Some(BONSAI_LOGIT_BYTES),
+            Some(digest),
+            &mut || {
+                if Instant::now() >= deadline {
+                    return Err("Aggregate deadline expired during forward artifact verification.".into());
+                }
+                crate::startup_cancel::checkpoint()
+            },
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
 fn run_swift_process(
     invocation: &ArmInvocation<'_>,
     remaining_budget: Duration,
-) -> Result<ArmRunOutput> {
+) -> ArmRunResult {
     use bonsai_windows_process::{OwnedProcess, ProcessSpec};
 
     if remaining_budget.is_zero() {
-        return Err("Aggregate weight-edit evaluation budget exhausted before arm launch.".into());
+        return Err(ArmRunFailure::new(
+            "deadline-before-launch",
+            "Aggregate weight-edit evaluation budget exhausted before arm launch.",
+        ));
     }
     let spec = ProcessSpec {
         executable: invocation.executable.to_path_buf(),
@@ -2056,24 +2337,24 @@ fn run_swift_process(
     };
     let started = Instant::now();
     let process = OwnedProcess::start(&spec)
-        .map_err(|err| format!("Failed to start arm '{}': {err}", invocation.arm.as_str()))?;
+        .map_err(|err| ArmRunFailure::new("process-start", err.to_string()))?;
     let mut peak_private_bytes: Option<u64> = None;
     let mut peak_working_set_bytes: Option<u64> = None;
 
-    let wait_result: Result<u32> = (|| loop {
-        crate::startup_cancel::checkpoint()?;
+    let wait_result: std::result::Result<u32, (&'static str, String)> = (|| loop {
+        crate::startup_cancel::checkpoint().map_err(|err| ("cancelled", err))?;
         let elapsed = started.elapsed();
         if elapsed >= remaining_budget {
-            return Err(format!(
+            return Err(("deadline-during-arm", format!(
                 "Arm '{}' exceeded remaining aggregate budget ({:.2}s).",
                 invocation.arm.as_str(),
                 remaining_budget.as_secs_f64()
-            ));
+            )));
         }
         let step = remaining_budget.saturating_sub(elapsed).min(POLL_INTERVAL);
         if let Some(code) = process
             .wait_for_exit(step)
-            .map_err(|err| format!("Waiting for arm '{}': {err}", invocation.arm.as_str()))?
+            .map_err(|err| ("process-wait", format!("Waiting for arm '{}': {err}", invocation.arm.as_str())))?
         {
             if let Ok(mem) = process.memory_usage() {
                 let priv_u64 = u64::try_from(mem.private_bytes).unwrap_or(u64::MAX);
@@ -2096,22 +2377,36 @@ fn run_swift_process(
         .stop(STOP_TIMEOUT.min(remaining_budget.saturating_sub(started.elapsed())))
         .map_err(|err| format!("Stopping arm '{}' Job: {err}", invocation.arm.as_str()));
 
+    let failure = |stage, detail, exit_code, teardown_confirmed| ArmRunFailure {
+        stage,
+        detail,
+        exit_code,
+        teardown_confirmed: Some(teardown_confirmed),
+        peak_private_bytes,
+        working_set_bytes: peak_working_set_bytes,
+    };
     let exit_code = match (wait_result, stop_result) {
-        (Err(e), Err(s)) => return Err(format!("{e}; {s}")),
-        (Err(e), Ok(())) | (Ok(_), Err(e)) => return Err(e),
+        (Err((_, e)), Err(s)) => return Err(failure("process-teardown", format!("{e}; {s}"), None, false)),
+        (Err((stage, e)), Ok(())) => return Err(failure(stage, e, None, true)),
+        (Ok(code), Err(e)) => return Err(failure("process-teardown", e, Some(code), false)),
         (Ok(code), Ok(())) => code,
     };
 
     if exit_code != 0 {
-        return Err(format!(
-            "Arm '{}' exited with non-zero code {exit_code}.",
-            invocation.arm.as_str()
-        ));
+        return Err(failure("process-exit", format!("Nonzero exit code {exit_code}."), Some(exit_code), true));
     }
-    let stdout = read_bounded_utf8(invocation.stdout_path, MAX_STDOUT_BYTES, "arm stdout")?;
-    let mut parsed = parse_forward_stdout(&stdout, invocation.expected_tokens, wall_ms)?;
+    let stdout = read_bounded_utf8(invocation.stdout_path, MAX_STDOUT_BYTES, "arm stdout")
+        .map_err(|err| failure("stdout-intake", err, Some(exit_code), true))?;
+    let mut parsed = parse_forward_stdout(&stdout, &invocation.expected, wall_ms)
+        .map_err(|err| failure("forward-receipt", err, Some(exit_code), true))?;
+    verify_forward_artifacts(
+        invocation.working_directory,
+        &parsed,
+        started + remaining_budget,
+    ).map_err(|err| failure("forward-artifact", err, Some(exit_code), true))?;
     parsed.peak_private_bytes = peak_private_bytes;
     parsed.working_set_bytes = peak_working_set_bytes;
+    parsed.teardown_confirmed = Some(true);
     Ok(parsed)
 }
 
@@ -2119,16 +2414,19 @@ fn run_swift_process(
 fn run_swift_process(
     invocation: &ArmInvocation<'_>,
     remaining_budget: Duration,
-) -> Result<ArmRunOutput> {
+) -> ArmRunResult {
     use std::process::{Command, Stdio};
 
     if remaining_budget.is_zero() {
-        return Err("Aggregate weight-edit evaluation budget exhausted before arm launch.".into());
+        return Err(ArmRunFailure::new(
+            "deadline-before-launch",
+            "Aggregate weight-edit evaluation budget exhausted before arm launch.",
+        ));
     }
     let stdout_file = File::create(invocation.stdout_path)
-        .map_err(|err| format!("Failed to create arm stdout file: {err}"))?;
+        .map_err(|err| ArmRunFailure::new("stdout-create", err.to_string()))?;
     let stderr_file = File::create(invocation.stderr_path)
-        .map_err(|err| format!("Failed to create arm stderr file: {err}"))?;
+        .map_err(|err| ArmRunFailure::new("stderr-create", err.to_string()))?;
 
     let started = Instant::now();
     let mut child = Command::new(invocation.executable)
@@ -2137,42 +2435,48 @@ fn run_swift_process(
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))
         .spawn()
-        .map_err(|err| format!("Failed to start arm '{}': {err}", invocation.arm.as_str()))?;
+        .map_err(|err| ArmRunFailure::new("process-start", err.to_string()))?;
 
     let status = loop {
         if let Err(cancel_err) = crate::startup_cancel::checkpoint() {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(cancel_err);
+            return Err(ArmRunFailure::new("cancelled", cancel_err));
         }
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|err| format!("Waiting for arm '{}': {err}", invocation.arm.as_str()))?
-        {
-            break status;
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ArmRunFailure::new("process-wait", err.to_string()));
+            }
         }
         let elapsed = started.elapsed();
         if elapsed >= remaining_budget {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!(
-                "Arm '{}' exceeded remaining aggregate budget ({:.2}s).",
-                invocation.arm.as_str(),
-                remaining_budget.as_secs_f64()
-            ));
+            return Err(ArmRunFailure::new("deadline-during-arm", "Arm exceeded remaining aggregate budget."));
         }
         std::thread::sleep(remaining_budget.saturating_sub(elapsed).min(POLL_INTERVAL));
     };
 
     let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
     if !status.success() {
-        return Err(format!(
-            "Arm '{}' failed with exit status {status}.",
-            invocation.arm.as_str()
-        ));
+        let mut failure = ArmRunFailure::new("process-exit", status.to_string());
+        failure.exit_code = status.code().and_then(|code| u32::try_from(code).ok());
+        return Err(failure);
     }
-    let stdout = read_bounded_utf8(invocation.stdout_path, MAX_STDOUT_BYTES, "arm stdout")?;
-    parse_forward_stdout(&stdout, invocation.expected_tokens, wall_ms)
+    let stdout = read_bounded_utf8(invocation.stdout_path, MAX_STDOUT_BYTES, "arm stdout")
+        .map_err(|err| ArmRunFailure::new("stdout-intake", err))?;
+    let parsed = parse_forward_stdout(&stdout, &invocation.expected, wall_ms)
+        .map_err(|err| ArmRunFailure::new("forward-receipt", err))?;
+    verify_forward_artifacts(
+        invocation.working_directory,
+        &parsed,
+        started + remaining_budget,
+    ).map_err(|err| ArmRunFailure::new("forward-artifact", err))?;
+    Ok(parsed)
 }
 
 fn validate_execute_paths_and_prompts(
@@ -2566,6 +2870,86 @@ struct ArmRunRecord {
     combined_logit_digest: String,
 }
 
+fn invocation_receipt(
+    record: &ArmRunRecord,
+    request: &ExecuteRequest,
+    prompt_sha256s: &[String],
+) -> Value {
+    json!({
+        "promptSha256": prompt_sha256s[record.prompt_idx],
+        "ordering": request.pair_orderings[record.ordering_idx],
+        "repeatIndex": record.ordering_idx,
+        "arm": record.arm,
+        "powerBefore": record.power_before,
+        "powerAfter": record.power_after,
+        "latencyMs": record.output.latency_ms,
+        "evaluationMs": record.output.evaluation_ms,
+        "peakPrivateBytes": record.output.peak_private_bytes,
+        "workingSetBytes": record.output.working_set_bytes,
+        "runtimeAdapterStorageBytes": record.output.adapter_storage_bytes,
+        "graphIdentity": record.output.graph_identity,
+        "forwardComplete": record.output.forward_complete,
+        "rollbackStateParity": record.output.rollback_state_parity,
+        "teardownConfirmed": record.output.teardown_confirmed,
+        "forwardLogitsSha256": record.combined_logit_digest,
+    })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep the original declaration, observations and failure identity together."
+)]
+fn incomplete_execution_receipt(
+    request: &ExecuteRequest,
+    validated: &ValidatedPlan,
+    execution_sha256: &str,
+    prompt_sha256s: &[String],
+    started: Instant,
+    power: AggregatePower,
+    records: &[ArmRunRecord],
+    failure_stage: &'static str,
+    failure: Value,
+) -> Value {
+    let scheduled_count = request.prompts.len() * request.pair_orderings.len() * request.arms.len();
+    json!({
+        "schemaVersion": SCHEMA_VERSION,
+        "kind": "bonsai-weight-edit-eval-verdict",
+        "decision": "ineligible",
+        "comparisonFamily": validated.family,
+        "planSha256": validated.plan_sha256,
+        "eligible": false,
+        "promotionQualified": false,
+        "eligibilityReasons": ["Teacher-forced diagnostic schedule incomplete; no advancement verdict."],
+        "power": {"matched": false, "aggregateBefore": power.before, "aggregateAfter": power.after,
+            "reasons": ["Incomplete schedule cannot qualify matched power."]},
+        "quality": {"passed": false},
+        "benefit": {"latencyPathPassed": false, "capacityPathPassed": false},
+        "execution": {
+            "status": "incomplete",
+            "failureStage": failure_stage,
+            "failedInvocation": failure,
+            "evidenceKind": "teacher-forced-forward",
+            "executionDeclarationSha256": execution_sha256,
+            "promptSha256s": prompt_sha256s,
+            "cachePolicy": "fresh-process-per-arm",
+            "backend": request.backend,
+            "rowWorkers": request.row_workers.unwrap_or(1),
+            "weightRepresentation": request.weight_representation.as_deref().unwrap_or("pq2"),
+            "pairOrderings": request.pair_orderings,
+            "aggregateDeadlineSeconds": validated.deadline_seconds,
+            "deadlineExpired": started.elapsed() >= Duration::from_secs(validated.deadline_seconds),
+            "elapsedMs": started.elapsed().as_secs_f64() * 1000.0,
+            "scheduledInvocations": scheduled_count,
+            "completedInvocations": records.len(),
+            "verifiedInputPins": request.pins,
+            "invocations": records.iter().map(|r| invocation_receipt(r, request, prompt_sha256s))
+                .collect::<Vec<_>>(),
+            "pathFree": true,
+        },
+        "pathFree": true,
+    })
+}
+
 fn aggregate_arm_power(runs: &[&ArmRunRecord]) -> (PowerSnapshot, PowerSnapshot) {
     let first = runs[0].power_before;
     let last = runs[runs.len() - 1].power_after;
@@ -2647,10 +3031,16 @@ fn aggregate_arms(
             .iter()
             .filter_map(|r| r.output.working_set_bytes)
             .max();
-        let factor_payload_bytes = arm_runs
+        let adapter_storage_bytes = arm_runs[0].output.adapter_storage_bytes;
+        if arm_runs
             .iter()
-            .filter_map(|r| r.output.factor_payload_bytes)
-            .next();
+            .any(|r| r.output.adapter_storage_bytes != adapter_storage_bytes)
+        {
+            return Err(format!(
+                "Arm '{}' reported inconsistent adapter storage across repeated runs.",
+                arm.as_str()
+            ));
+        }
 
         let rollback_state_parity = if let Some(explicit) = request.arm_rollback_parity.get(&arm) {
             Some(*explicit)
@@ -2677,7 +3067,7 @@ fn aggregate_arms(
             warm_request_ms,
             peak_private_bytes,
             working_set_bytes,
-            factor_payload_bytes,
+            factor_payload_bytes: None,
             gguf_bytes: None,
             rollback_state_parity,
             numerical_check,
@@ -2700,7 +3090,7 @@ fn aggregate_arms(
             "medianLatencyMs": warm_request_ms,
             "peakPrivateBytes": peak_private_bytes,
             "workingSetBytes": working_set_bytes,
-            "factorPayloadBytes": factor_payload_bytes,
+            "runtimeAdapterStorageBytes": adapter_storage_bytes,
             "graphIdentity": graph_identity,
             "cliFlags": arm_runs[0].cli_flags,
             "runLogitDigests": run_digests,
@@ -2755,37 +3145,49 @@ fn run_execute_with_runner(
     let input_guards = verify_execute_inputs(&request, validated.family, deadline)?;
 
     let mut records: Vec<ArmRunRecord> = Vec::new();
-    for (prompt_idx, prompt) in request.prompts.iter().enumerate() {
+    let mut execution_failure = None;
+    'workload: for (prompt_idx, prompt) in request.prompts.iter().enumerate() {
         for (ordering_idx, ordering) in request.pair_orderings.iter().enumerate() {
             let sequence = schedule_for_ordering(&request.arms, ordering)?;
             for (step_idx, arm) in sequence.into_iter().enumerate() {
+                let failure_invocation = |stage: &'static str| json!({
+                    "promptSha256": prompt_sha256s[prompt_idx],
+                    "ordering": ordering,
+                    "repeatIndex": ordering_idx,
+                    "arm": arm,
+                    "failureStage": stage,
+                });
                 let elapsed = started.elapsed();
                 if elapsed >= total_budget {
-                    return Err(format!(
-                        "Weight-edit evaluation aggregate budget ({}s) exhausted before prompt '{}' arm '{}'.",
-                        validated.deadline_seconds,
-                        prompt.prompt_id,
-                        arm.as_str()
-                    ));
+                    execution_failure = Some(("deadline-before-arm", failure_invocation("deadline-before-arm")));
+                    break 'workload;
                 }
                 let arm_dir = request.evidence_directory.join(format!(
                     "p{prompt_idx:02}-o{ordering_idx:02}-s{step_idx}-{}",
                     arm.as_str()
                 ));
-                fs::create_dir(&arm_dir).map_err(|err| {
-                    format!(
-                        "Cannot create fresh per-arm evidence directory for '{}': {err}",
-                        arm.as_str()
-                    )
-                })?;
-                let (args, cli_flags) = build_arm_arguments(
+                if let Err(err) = fs::create_dir(&arm_dir) {
+                    let mut failed = failure_invocation("evidence-directory");
+                    failed["detailSha256"] = json!(crate::identity::sha256(err.to_string().as_bytes()));
+                    execution_failure = Some(("evidence-directory", failed));
+                    break 'workload;
+                }
+                let (args, cli_flags) = match build_arm_arguments(
                     &request,
                     arm,
                     repr_flags,
                     scale,
                     &arm_dir,
                     &prompt.token_ids,
-                )?;
+                ) {
+                    Ok(value) => value,
+                    Err(err) => {
+                        let mut failed = failure_invocation("arm-arguments");
+                        failed["detailSha256"] = json!(crate::identity::sha256(err.as_bytes()));
+                        execution_failure = Some(("arm-arguments", failed));
+                        break 'workload;
+                    }
+                };
                 let stdout_path = arm_dir.join("stdout.txt");
                 let stderr_path = arm_dir.join("stderr.txt");
                 let invocation = ArmInvocation {
@@ -2798,35 +3200,42 @@ fn run_execute_with_runner(
                     arm,
                     prompt_id: &prompt.prompt_id,
                     ordering,
-                    expected_tokens: prompt.token_ids.len(),
+                    expected: forward_expectation(&request, arm, scale, &prompt.token_ids),
                 };
                 let power_before = runner.power_snapshot();
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
-                    return Err("Aggregate weight-edit deadline expired before arm launch.".into());
+                    let mut failed = failure_invocation("deadline-before-launch");
+                    failed["powerBefore"] = json!(power_before);
+                    failed["powerAfter"] = json!(runner.power_snapshot());
+                    execution_failure = Some(("deadline-before-launch", failed));
+                    break 'workload;
                 }
+                let arm_started = Instant::now();
                 let output = runner.run_arm(&invocation, remaining);
                 let power_after = runner.power_snapshot();
-                let output = output?;
-                if Instant::now() >= deadline {
-                    return Err(
-                        "Aggregate weight-edit deadline expired during arm execution.".into(),
-                    );
-                }
-                if let Some(expected) = request.graph_identities.get(arm.as_str())
-                    && output.graph_identity.as_ref() != Some(expected)
-                {
-                    return Err(format!(
-                        "Arm '{}' did not report its planned graph identity.",
-                        arm.as_str()
-                    ));
-                }
+                let output = match output {
+                    Ok(output) => output,
+                    Err(failure) => {
+                        let mut failed = failure_invocation(failure.stage);
+                        failed["powerBefore"] = json!(power_before);
+                        failed["powerAfter"] = json!(power_after);
+                        failed["elapsedMs"] = json!(arm_started.elapsed().as_secs_f64() * 1000.0);
+                        failed["exitCode"] = json!(failure.exit_code);
+                        failed["teardownConfirmed"] = json!(failure.teardown_confirmed);
+                        failed["peakPrivateBytes"] = json!(failure.peak_private_bytes);
+                        failed["workingSetBytes"] = json!(failure.working_set_bytes);
+                        failed["detailSha256"] = json!(crate::identity::sha256(failure.detail.as_bytes()));
+                        execution_failure = Some((failure.stage, failed));
+                        break 'workload;
+                    }
+                };
                 let joined_digests = output.logit_digests.join("\n");
                 let combined_logit_digest = hash_domain_bytes(
                     b"bonsai-weight-edit-forward-logits-v1\0",
                     joined_digests.as_bytes(),
                 )?;
-                records.push(ArmRunRecord {
+                let record = ArmRunRecord {
                     prompt_idx,
                     ordering_idx,
                     arm,
@@ -2835,12 +3244,45 @@ fn run_execute_with_runner(
                     output,
                     cli_flags,
                     combined_logit_digest,
-                });
+                };
+                let failure = if Instant::now() >= deadline {
+                    Some("deadline-during-arm")
+                } else if request.graph_identities.get(arm.as_str())
+                    .is_some_and(|expected| record.output.graph_identity.as_ref() != Some(expected)) {
+                    Some("graph-identity")
+                } else {
+                    None
+                };
+                if let Some(stage) = failure {
+                    let mut failed = invocation_receipt(&record, &request, &prompt_sha256s);
+                    failed["failureStage"] = json!(stage);
+                    execution_failure = Some((stage, failed));
+                    break 'workload;
+                }
+                records.push(record);
             }
         }
     }
 
-    let (arm_observations, arm_exec_summaries) = aggregate_arms(&request, &records)?;
+    if let Some((stage, failure)) = execution_failure {
+        drop(input_guards);
+        let power = AggregatePower { before: aggregate_before, after: runner.power_snapshot() };
+        return Ok(incomplete_execution_receipt(
+            &request, &validated, &execution_sha256, &prompt_sha256s, started, power,
+            &records, stage, failure,
+        ));
+    }
+    let (arm_observations, arm_exec_summaries) = match aggregate_arms(&request, &records) {
+        Ok(value) => value,
+        Err(err) => {
+            drop(input_guards);
+            let power = AggregatePower { before: aggregate_before, after: runner.power_snapshot() };
+            return Ok(incomplete_execution_receipt(
+                &request, &validated, &execution_sha256, &prompt_sha256s, started, power,
+                &records, "aggregate-arms", json!({"detailSha256":crate::identity::sha256(err.as_bytes())}),
+            ));
+        }
+    };
 
     let baseline_arm = request.arms[0];
     let middle_arm = request.arms[1];
@@ -2971,6 +3413,7 @@ fn run_execute_with_runner(
         vec!["Teacher-forced forward diagnostics cannot supply complete answers or useful-answer latency.".into()],
     )?;
     receipt["execution"] = json!({
+        "status": "completed",
         "evidenceKind": "teacher-forced-forward",
         "executionDeclarationSha256": execution_sha256,
         "promptSha256s": prompt_sha256s,
@@ -2990,26 +3433,12 @@ fn run_execute_with_runner(
             "commonAdapterSha256": request.pins.common_adapter_sha256,
         },
         "scheduledInvocations": records.len(),
+        "completedInvocations": records.len(),
         // Preserve the individual observations for the middle control as well
         // as the end-to-end pair. Arm summary endpoints alone can hide a
         // power change between individual invocations.
-        "invocations": records.iter().map(|record| json!({
-            "promptSha256": prompt_sha256s[record.prompt_idx],
-            "ordering": request.pair_orderings[record.ordering_idx],
-            "repeatIndex": record.ordering_idx,
-            "arm": record.arm,
-            "powerBefore": record.power_before,
-            "powerAfter": record.power_after,
-            "latencyMs": record.output.latency_ms,
-            "evaluationMs": record.output.evaluation_ms,
-            "peakPrivateBytes": record.output.peak_private_bytes,
-            "workingSetBytes": record.output.working_set_bytes,
-            "factorPayloadBytes": record.output.factor_payload_bytes,
-            "graphIdentity": record.output.graph_identity,
-            "forwardComplete": record.output.forward_complete,
-            "rollbackStateParity": record.output.rollback_state_parity,
-            "forwardLogitsSha256": record.combined_logit_digest,
-        })).collect::<Vec<_>>(),
+        "invocations": records.iter().map(|r| invocation_receipt(r, &request, &prompt_sha256s))
+            .collect::<Vec<_>>(),
         "promptCount": request.prompts.len(),
         "arms": arm_exec_summaries,
         "intermediatePairDiagnostics": intermediate_pair_diagnostics,
@@ -3018,7 +3447,11 @@ fn run_execute_with_runner(
         "pathFree": true,
     });
     if Instant::now() >= deadline {
-        return Err("Aggregate weight-edit deadline expired during final scoring.".into());
+        return Ok(incomplete_execution_receipt(
+            &request, &validated, &execution_sha256, &prompt_sha256s, started,
+            AggregatePower { before: aggregate_before, after: aggregate_after }, &records,
+            "deadline-final-scoring", Value::Null,
+        ));
     }
     Ok(receipt)
 }
@@ -3251,9 +3684,14 @@ mod tests {
                     let task_id =
                         crate::identity::sha256(format!("{split}-{category}-{group}").as_bytes());
                     let group_id = crate::identity::sha256(format!("group-{task_id}").as_bytes());
+                    let dimensions = if category == "creative-output" {
+                        vec!["prose", "continuity", "task-completion"]
+                    } else {
+                        vec!["adherence"]
+                    };
                     tasks.insert(
                         task_id.clone(),
-                        json!({"groupId":group_id,"category":category,"dimensions":["adherence"]}),
+                        json!({"groupId":group_id,"category":category,"dimensions":dimensions}),
                     );
                     if split == "heldout" {
                         for (index, order) in ["AB", "BA"].into_iter().enumerate() {
@@ -3263,6 +3701,12 @@ mod tests {
                             row["ordering"] = json!(order);
                             row["groupId"] = json!(group_id);
                             row["category"] = json!(category);
+                            let seed_rating = row["rubricRatings"][0].clone();
+                            row["rubricRatings"] = json!(dimensions.iter().map(|dimension| {
+                                let mut rating = seed_rating.clone();
+                                rating["dimension"] = json!(dimension);
+                                rating
+                            }).collect::<Vec<_>>());
                             for key in [
                                 "reviewSha256",
                                 "baselineAnswerSha256",
@@ -3289,7 +3733,7 @@ mod tests {
                                 "powerBefore":ac_snap("connected"), "powerAfter":ac_snap("connected"),
                                 "latencyMs":900.0, "peakPrivateBytes":1200, "complete":true,
                                 "mandatoryChecksPassed":true, "objectiveChecksPassed":true,
-                                "ratings":{"adherence":4}
+                                "ratings":dimensions.iter().map(|dimension| (*dimension, 4)).collect::<BTreeMap<_, _>>()
                             });
                             rows.push(row);
                         }
@@ -3401,6 +3845,64 @@ mod tests {
             .ok_or("Expected heldout")?
             .swap(0, 1);
         assert!(run(reordered_plan).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn score_cannot_hide_quality_losses_in_edited_dense_or_sparse_control() -> Result<()> {
+        let seed = json!({"operation":"score","schemaVersion":1,
+            "aggregatePower":{"before":ac_snap("connected"),"after":ac_snap("connected")},
+            "arms":base_arms("connected"),
+            "pairs":[pair("p1","AB","facts","g1",1000.0,800.0,1400,800,4,4)]});
+        let complete = with_frozen_w1_assessment(seed)?;
+        let scored = run(complete.clone())?;
+        assert_eq!(scored["decision"], "advance-latency");
+        assert_eq!(scored["quality"]["weightOnly"]["passed"], true);
+        assert_eq!(scored["quality"]["executionOnly"]["passed"], true);
+        assert_eq!(scored["benefit"]["weightOnly"]["medianPrivateByteSavings"], 200.0);
+        assert_eq!(scored["benefit"]["executionOnly"]["medianPrivateByteSavings"], 400.0);
+        for (field, value) in [
+            ("mandatoryChecksPassed", json!(false)),
+            ("objectiveChecksPassed", json!(false)),
+            ("ratings", json!({"adherence":2})),
+        ] {
+            let mut losing_dense = complete.clone();
+            losing_dense["pairs"][0]["middleControl"][field] = value;
+            let scored = run(losing_dense)?;
+            assert_eq!(scored["decision"], "no-go", "{field}");
+            assert_eq!(scored["quality"]["endToEndPassed"], true);
+            assert_eq!(scored["quality"]["weightOnly"]["passed"], false, "{field}");
+        }
+        // Even when the original does not pass an objective check, the
+        // sparse execution cannot lose an objective check the edited dense
+        // control did pass.
+        let mut losing_sparse = complete;
+        losing_sparse["pairs"][0]["objectiveBaselinePassed"] = json!(false);
+        losing_sparse["pairs"][0]["objectiveCandidatePassed"] = json!(false);
+        let scored = run(losing_sparse)?;
+        assert_eq!(scored["decision"], "no-go");
+        assert_eq!(scored["quality"]["endToEndPassed"], true);
+        assert_eq!(scored["quality"]["weightOnly"]["passed"], true);
+        assert_eq!(scored["quality"]["executionOnly"]["objectiveRegressions"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn plan_rejects_missing_creative_quality_dimension() -> Result<()> {
+        let seed = json!({"operation":"score","schemaVersion":1,
+            "aggregatePower":{"before":ac_snap("connected"),"after":ac_snap("connected")},
+            "arms":base_arms("connected"),
+            "pairs":[pair("p1","AB","facts","g1",1000.0,800.0,1000,800,4,4)]});
+        let complete = with_frozen_w1_assessment(seed)?;
+        let mut plan = complete["frozenPlan"].clone();
+        let creative_task = plan["w1Assessment"]["tasks"]
+            .as_object_mut()
+            .ok_or("Expected tasks object")?
+            .values_mut()
+            .find(|task| task["category"] == "creative-output")
+            .ok_or("Missing creative-output task")?;
+        creative_task["dimensions"] = json!(["prose", "continuity"]);
+        assert!(run(plan).is_err());
         Ok(())
     }
 
@@ -3562,7 +4064,7 @@ mod tests {
             &mut self,
             invocation: &ArmInvocation<'_>,
             remaining_budget: Duration,
-        ) -> Result<ArmRunOutput> {
+        ) -> ArmRunResult {
             let call_idx = self.recorded_invocations.len();
             self.recorded_invocations.push((
                 invocation.arm,
@@ -3571,44 +4073,71 @@ mod tests {
                 invocation.arguments.to_vec(),
             ));
             if self.sleep_or_fail_on_call == Some(call_idx) || remaining_budget.is_zero() {
-                return Err(format!(
-                    "Arm '{}' exceeded remaining aggregate budget.",
-                    invocation.arm.as_str()
+                return Err(ArmRunFailure::new(
+                    "process-wait",
+                    format!("Arm '{}' exceeded remaining aggregate budget.", invocation.arm.as_str()),
                 ));
             }
             let (latency_ms, peak_private_bytes, digest_char) = self
                 .metrics_by_arm
                 .get(&invocation.arm)
                 .cloned()
-                .ok_or_else(|| format!("Missing stub metrics for {}", invocation.arm.as_str()))?;
+                .ok_or_else(|| ArmRunFailure::new("stub-metrics", format!("Missing stub metrics for {}", invocation.arm.as_str())))?;
             let step_digest = std::iter::repeat_n(digest_char, 64).collect::<String>();
             let per_step_eval_ms = (latency_ms * 0.9)
-                / f64::from(u32::try_from(invocation.expected_tokens.max(1)).unwrap_or(1));
-            let stdout_line = json!({
-                "event": "forward-step",
-                "position": 0,
-                "input_token": 100,
-                "greedy_token": 200,
-                "logits": {
-                    "role": "logits-snapshot",
-                    "name": "logits-0.f32le",
-                    "bytes": 993_280,
-                    "sha256": step_digest,
-                },
-                "identity": format!("stub-graph-{}", invocation.arm.as_str()),
-                "evaluation_milliseconds": per_step_eval_ms,
-                "multiRankAdapterStorageBytes": 4_096_000_u64,
-            });
+                / f64::from(u32::try_from(invocation.expected.tokens.len().max(1)).unwrap_or(1));
             let mut stdout = String::new();
-            for _ in 0..invocation.expected_tokens {
+            for (position, token) in invocation.expected.tokens.iter().enumerate() {
+                let mut stdout_line = forward_step_fixture(
+                    &invocation.expected,
+                    position,
+                    *token,
+                    &step_digest,
+                );
+                stdout_line["identity"] = json!(format!("stub-graph-{}", invocation.arm.as_str()));
+                stdout_line["evaluation_milliseconds"] = json!(per_step_eval_ms);
                 stdout.push_str(&stdout_line.to_string());
                 stdout.push('\n');
             }
-            let mut parsed = parse_forward_stdout(&stdout, invocation.expected_tokens, latency_ms)?;
+            let mut parsed = parse_forward_stdout(&stdout, &invocation.expected, latency_ms)
+                .map_err(|err| ArmRunFailure::new("forward-receipt", err))?;
             parsed.peak_private_bytes = Some(peak_private_bytes);
             parsed.working_set_bytes = Some(peak_private_bytes - 50_000_000);
+            parsed.teardown_confirmed = Some(true);
             Ok(parsed)
         }
+    }
+
+    fn forward_step_fixture(
+        expected: &ForwardExpectation<'_>,
+        position: usize,
+        token: u32,
+        digest: &str,
+    ) -> Value {
+        let mut record = json!({
+            "event": "forward-step",
+            "position": position,
+            "input_token": token,
+            "greedy_token": 200,
+            "logit_count": BONSAI_VOCAB_SIZE,
+            "logits": {
+                "role": "logits-snapshot",
+                "name": format!("logits-{position}.f32le"),
+                "bytes": BONSAI_LOGIT_BYTES,
+                "sha256": digest,
+            },
+            "identity": "fixture-graph",
+            "backend_requested": expected.backend.as_str(),
+            "row_workers": expected.row_workers,
+        });
+        if let Some(adapter) = &expected.adapter {
+            record["multiRankAdapterSha256"] = json!(adapter.sha256);
+            record["multiRankAdapterScaleBits"] = json!(adapter.scale_bits);
+            record["multiRankAdapterExecutionMode"] = json!(adapter.mode);
+            record["multiRankAdapterStorageBytes"] = json!(4_096_000_u64);
+            record["multiRankAdapterExecutionIdentity"] = json!("fixture-adapter");
+        }
+        record
     }
 
     fn connected_power() -> PowerSnapshot {
@@ -3906,10 +4435,10 @@ mod tests {
         let metrics =
             BTreeMap::from([(ArmKind::OriginalDense, (1000.0, 2_000_000_000, "a".into()))]);
         let mut runner = StubRunner::new(vec![connected_power()], metrics);
-        assert!(
-            run_execute_with_runner(request, &mut runner)
-                .is_err_and(|error| error.contains("did not report its planned graph identity"))
-        );
+        let rejected = run_execute_with_runner(request, &mut runner)?;
+        assert_eq!(rejected["decision"], "ineligible");
+        assert_eq!(rejected["execution"]["failureStage"], "graph-identity");
+        assert_eq!(rejected["execution"]["completedInvocations"], 0);
         assert_eq!(runner.recorded_invocations.len(), 1);
         Ok(())
     }
@@ -3972,7 +4501,16 @@ mod tests {
         ]);
         let mut budget_runner = StubRunner::new(vec![connected_power()], metrics.clone());
         budget_runner.sleep_or_fail_on_call = Some(2);
-        assert!(run_execute_with_runner(req_budget, &mut budget_runner).is_err());
+        let failed = run_execute_with_runner(req_budget, &mut budget_runner)?;
+        assert_eq!(failed["decision"], "ineligible");
+        assert_eq!(failed["execution"]["status"], "incomplete");
+        assert_eq!(failed["execution"]["scheduledInvocations"], 12);
+        assert_eq!(failed["execution"]["completedInvocations"], 2);
+        assert_eq!(failed["execution"]["failedInvocation"]["arm"], "edited-sparse");
+        assert_eq!(failed["execution"]["failedInvocation"]["powerBefore"]["acStatus"], "connected");
+        assert_eq!(failed["execution"]["failedInvocation"]["powerAfter"]["acStatus"], "connected");
+        assert_eq!(failed["power"]["aggregateAfter"]["acStatus"], "connected");
+        assert_eq!(budget_runner.recorded_invocations.len(), 3);
 
         // 4. Preserve the observed power transition on the diagnostic receipt.
         let scratch2 = crate::bounded_input::ScratchDir::new("Bonsai-WeightEditPower")?;
@@ -3997,21 +4535,84 @@ mod tests {
 
         // 6. Optional rollback_state_parity parsing and wall_ms fallback when evaluation_milliseconds is omitted.
         let digest = hex_fill('9');
-        let line_without_eval = json!({
-            "event": "forward-step",
-            "logits": { "sha256": digest },
-            "rollback_state_parity": true
-        })
-        .to_string();
-        let parsed = parse_forward_stdout(&line_without_eval, 1, 123.0)?;
+        let expected = ForwardExpectation {
+            tokens: &[1],
+            backend: SwiftBackend::Scalar,
+            row_workers: 1,
+            adapter: None,
+        };
+        let mut line_without_eval = forward_step_fixture(&expected, 0, 1, &digest);
+        line_without_eval["rollback_state_parity"] = json!(true);
+        let parsed = parse_forward_stdout(&line_without_eval.to_string(), &expected, 123.0)?;
         assert_eq!(parsed.latency_ms, 123.0);
         assert_eq!(parsed.evaluation_ms, None);
         assert_eq!(parsed.rollback_state_parity, Some(true));
         assert!(parse_forward_stdout(
             "{\"event\":\"forward-step\",\"identity\":\"first\"}\n{\"event\":\"forward-step\",\"identity\":\"second\"}",
-            2,
+            &expected,
             123.0
         ).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn execute_admits_ordered_forward_tokens_controls_and_exact_logit_artifacts() -> Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-WeightEditForwardAdmission")?;
+        let digest = hex_fill('a');
+        let expected = ForwardExpectation {
+            tokens: &[17, 25],
+            backend: SwiftBackend::Scalar,
+            row_workers: 4,
+            adapter: Some(ExpectedAdapter {
+                sha256: &digest,
+                scale_bits: "3f800000".into(),
+                mode: "sparse-a",
+            }),
+        };
+        let bytes = vec![0_u8; usize::try_from(BONSAI_LOGIT_BYTES).map_err(|err| err.to_string())?];
+        let logit_sha256 = crate::identity::sha256(&bytes);
+        let first = forward_step_fixture(&expected, 0, 17, &logit_sha256);
+        let second = forward_step_fixture(&expected, 1, 25, &logit_sha256);
+        let stdout = format!("{first}\n{second}\n");
+        let output = parse_forward_stdout(&stdout, &expected, 15.0)?;
+        assert!(output.forward_complete);
+        assert_eq!(output.adapter_storage_bytes, Some(4_096_000));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        assert!(verify_forward_artifacts(scratch.path(), &output, deadline).is_err());
+        for position in 0..2 {
+            fs::write(scratch.join(format!("logits-{position}.f32le")), &bytes)
+                .map_err(|err| err.to_string())?;
+        }
+        verify_forward_artifacts(scratch.path(), &output, deadline)?;
+        let mut altered = bytes;
+        altered[0] = 1;
+        fs::write(scratch.join("logits-0.f32le"), altered).map_err(|err| err.to_string())?;
+        assert!(verify_forward_artifacts(scratch.path(), &output, deadline).is_err());
+
+        for (key, value) in [
+            ("position", json!(0)),
+            ("input_token", json!(17)),
+            ("identity", json!("another-graph")),
+            ("backend_requested", json!("neon")),
+            ("row_workers", json!(1)),
+            ("logit_count", json!(1)),
+            ("multiRankAdapterSha256", json!(hex_fill('b'))),
+            ("multiRankAdapterStorageBytes", json!(8)),
+            ("multiRankAdapterScaleBits", json!("00000000")),
+            ("multiRankAdapterExecutionIdentity", json!("another-adapter")),
+            ("multiRankAdapterExecutionMode", json!("dense")),
+            ("logits", json!({"role":"logits-snapshot","name":"../outside.f32le","bytes":BONSAI_LOGIT_BYTES,"sha256":logit_sha256})),
+        ] {
+            let mut bad = second.clone();
+            bad[key] = value;
+            assert!(parse_forward_stdout(&format!("{first}\n{bad}"), &expected, 15.0).is_err(), "{key}");
+        }
+        assert!(parse_forward_stdout(&format!("{second}\n{first}"), &expected, 15.0).is_err());
+        assert!(parse_forward_stdout(&first.to_string(), &expected, 15.0).is_err());
+        assert!(parse_forward_stdout(&format!("{stdout}{second}"), &expected, 15.0).is_err());
+        let ambiguous = stdout.replacen("\"position\":0", "\"position\":1,\"position\":0", 1);
+        assert_ne!(ambiguous, stdout);
+        assert!(parse_forward_stdout(&ambiguous, &expected, 15.0).is_err());
         Ok(())
     }
 }
