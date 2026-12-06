@@ -431,6 +431,23 @@ inference, quality and low-rank transfer remain unmeasured.
    misses to choose the task and keep the cases separate from the final
    held-out set. [Projector qualification](../PLAN.md#actual-model-acceptance) ·
    [Image normalization](ui-architecture.md#speech-input-and-output)
+
+   Run `bonsai-tools zwz2-screen --request ABSOLUTE_JSON_PATH` on the target
+   using a source-bound helper. Set `schemaVersion` to 1 and `operation` to
+   `discover`. Supply absolute `serverPath`, `modelPath`, and `mmprojPath`
+   for the locked Prism server, PQ2 and projector, plus `estimatedTotalSeconds`
+   for the fixed workload. Optional `serverSha256` must match the compiled
+   Prism lock. The default `timeBudgetSeconds` is 300. A justified extension
+   requires `budgetReason` and is capped at 900 seconds. For an owner clock
+   started before invocation, supply `ownerStartedTick`, `ownerStartedUtc`,
+   `ownerClockFrequency`, and any earlier `workDeadlineTick`.
+
+   The single CPU server runs two fresh requests per discovery PNG with the
+   same settings and a 128-token completion cap. Retain the returned receipt.
+   A case has a repeatable miss only when both completed, structurally valid
+   answers miss the same named fact. Each case retains its attempts, response
+   digests, and power observations. An unresolved case, failed cleanup or
+   expired allowance leaves the overall gap unknown.
 2. **Resolve donor provenance before extraction.** The pinned raw checkpoint
    names `Qwen/Qwen3.8-27B` as its base without an immutable upstream revision.
    Its README refers to the accompanying weights license, and the pinned raw

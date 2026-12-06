@@ -29,6 +29,8 @@ use super::readiness::{
 };
 use super::{Operation, Request, validate_output_path};
 
+#[cfg(windows)]
+mod discovery;
 #[cfg(any(windows, test))]
 mod server_arguments;
 #[cfg(windows)]
@@ -94,7 +96,7 @@ pub(super) struct CaptureZeroControlInput {
 }
 
 /// Configuration payload for `Operation::DrG2Capture` (`dr-g2-capture`).
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct DrG2CaptureConfig {
     pub(super) server_path: PathBuf,
@@ -2681,6 +2683,18 @@ pub(super) fn run_dr_g2_capture(request: &Request) -> crate::Result<Value> {
         return Err("Invalid operation dispatch for dr-g2-capture.".into());
     }
     run_capture(request)
+}
+
+pub(super) fn discover(request: Value) -> crate::Result<Value> {
+    #[cfg(windows)]
+    {
+        windows::discover(request)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = request;
+        Err("ZwZ2 discovery requires native Windows process and power supervision.".into())
+    }
 }
 
 #[cfg(not(windows))]

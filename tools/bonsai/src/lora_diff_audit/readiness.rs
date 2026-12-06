@@ -12,7 +12,7 @@ use super::gguf_adapter::{
 use super::{Operation, Request, TargetEnvelope, effective_envelope, select_tensors, usize_to_f32};
 
 mod agent_reviews;
-mod capture_admission;
+pub(super) mod capture_admission;
 
 const SWIFT_ASSESSMENT_LOCK: &str = include_str!("../../../../config/swift-assessment.lock.json");
 const SWIFT_LORA_LOCK: &str = include_str!("../../../../config/swift-lora.lock.json");

@@ -1,0 +1,125 @@
+//! Fixed, adapter-free PQ2 discovery cases. Each request resets the same server.
+
+use std::time::Instant;
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+
+use super::{
+    CaptureEndpoint, ChatRequestControls, DEFAULT_REASONING_EFFORT, HttpExchangeError,
+    ScoredAnswerStatus, extract_inline_think_and_answer, run_chat_completion,
+};
+
+const COMPLETION_CAP: u32 = 128;
+
+fn repeated_misses(attempts: &[Option<Vec<String>>]) -> Option<Vec<String>> {
+    let [Some(first), Some(second)] = attempts else {
+        return None;
+    };
+    Some(first.iter().filter(|fact| second.contains(fact)).cloned().collect())
+}
+
+pub(super) fn collect(
+    cases: &[crate::zwz2::Case],
+    endpoint: &CaptureEndpoint<'_>,
+    deadline: Instant,
+    check: impl Fn() -> crate::Result<()>,
+    receipt: &mut Value,
+) -> crate::Result<()> {
+    let mut observations = Vec::with_capacity(cases.len());
+    let mut power = Vec::with_capacity(cases.len() * 2);
+    let mut resolved = 0;
+    let mut repeated = 0;
+    let mut failure = None;
+    for case in cases {
+        let image_url = format!("data:image/png;base64,{}", STANDARD.encode(case.png()));
+        let controls = ChatRequestControls {
+            reasoning_effort: DEFAULT_REASONING_EFFORT,
+            reasoning_budget: None,
+            image_url: Some(&image_url),
+        };
+        let mut attempts = Vec::with_capacity(2);
+        let mut missed = Vec::with_capacity(2);
+        for arm in 1..=2 {
+            if failure.is_some() {
+                break;
+            }
+            if let Err(error) = check() {
+                failure = Some(error);
+                break;
+            }
+            let before = crate::host_cpu::power_snapshot();
+            let response = run_chat_completion(
+                endpoint, &case.prompt_text, COMPLETION_CAP, false, false, false,
+                0.0, controls, deadline, &check,
+            );
+            let after = crate::host_cpu::power_snapshot();
+            power.push(json!({"powerBefore": before, "powerAfter": after}));
+            let mut attempt = json!({"arm": arm, "powerBefore": before, "powerAfter": after});
+            match response {
+                Ok(outcome) => {
+                    let facts = if matches!(outcome.answer_status, ScoredAnswerStatus::Complete) {
+                        let (_, answer) = extract_inline_think_and_answer(&outcome.canonical_text);
+                        case.missed_facts(answer)
+                    } else {
+                        None
+                    };
+                    attempt["answer"] = json!(outcome.canonical_text);
+                    attempt["responseSha256"] = json!(outcome.response_sha256);
+                    attempt["answerStatus"] = json!(outcome.answer_status);
+                    attempt["finishReason"] = json!(outcome.finish_reason);
+                    attempt["missedFacts"] = json!(facts);
+                    attempt["wallMilliseconds"] = json!(outcome.wall_milliseconds);
+                    attempt["completionTokens"] = json!(outcome.completion_tokens);
+                    missed.push(facts);
+                }
+                Err(error) => {
+                    let detail = match error {
+                        HttpExchangeError::DeadlineExpired => "Discovery work deadline expired.".into(),
+                        HttpExchangeError::Fatal(detail) => detail,
+                    };
+                    attempt["error"] = json!(detail);
+                    failure = Some(detail);
+                }
+            }
+            attempts.push(attempt);
+        }
+        let shared = repeated_misses(&missed);
+        resolved += usize::from(shared.is_some());
+        repeated += usize::from(shared.as_ref().is_some_and(|facts| !facts.is_empty()));
+        observations.push(json!({
+            "promptId": case.prompt_id,
+            "promptSha256": case.prompt_sha256(), "imageSha256": case.image_sha256,
+            "category": case.category, "maxCompletionTokens": COMPLETION_CAP,
+            "attempts": attempts, "repeatedMissedFacts": shared,
+        }));
+    }
+    receipt["cases"] = json!(observations);
+    receipt["resolvedCases"] = json!(resolved);
+    receipt["armPowerComparison"] = bonsai_cpu_policy::power::compare_samples(&power);
+    // A repeated fact in a scored case is retained even if a different case is unresolved.
+    // Only a complete fixed workload may set the overall gap verdict.
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    if resolved == cases.len() {
+        receipt["repeatableGap"] = json!(repeated > 0);
+        receipt["status"] = json!(if repeated > 0 { "repeatable-gap" } else { "no-repeatable-gap" });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::repeated_misses;
+
+    #[test]
+    fn same_fact_must_be_wrong_in_two_complete_answers() {
+        let first = Some(vec!["color".to_owned(), "position".to_owned()]);
+        let second = Some(vec!["position".to_owned()]);
+        assert_eq!(repeated_misses(&[first.clone(), second.clone()]), second);
+        assert_eq!(repeated_misses(&[first.clone(), None]), None);
+        assert_eq!(repeated_misses(&[first.clone()]), None);
+        assert_eq!(repeated_misses(&[first, Some(vec![])]), Some(vec![]));
+    }
+}

@@ -112,7 +112,7 @@ struct CaptureReceipt {
     supplement: Option<Value>,
 }
 
-fn locked_server() -> crate::Result<(String, u64, String)> {
+pub(in crate::lora_diff_audit) fn locked_server() -> crate::Result<(String, u64, String)> {
     let lock: Value =
         serde_json::from_str(PRISM_LOCK).map_err(|error| crate::cli::bounded_json_error(&error))?;
     let mut servers = lock["files"]
