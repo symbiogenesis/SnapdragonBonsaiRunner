@@ -18,8 +18,8 @@ use super::super::{
     MIN_TIME_BUDGET_SECONDS, discovery::collect, discovery_config, wait_endpoint_ready,
 };
 use super::{
-    CaptureScratchRoot, SERVER_JOB_MEMORY_LIMIT_BYTES, admit_vision_capture_memory,
-    build_server_arguments, capture_deadlines, capture_settings, original_owner_expired,
+    CaptureScratchRoot, SERVER_JOB_MEMORY_LIMIT_BYTES, build_server_arguments, capture_deadlines,
+    capture_settings, observe_vision_capture_memory, original_owner_expired,
     server_memory, stop_server, unexpected_server_exit_error, validate_regular_external_file,
     verify_helper, verify_model, verify_projector, verify_server,
 };
@@ -165,13 +165,17 @@ fn run(
     };
     checkpoint()?;
     let _awake = SystemAwakeGuard::acquire().map_err(|e| e.to_string())?;
+    let (helper_bytes, helper_sha) = verify_helper(checkpoint)?;
+    receipt["helperIdentity"] = json!({"bytes":helper_bytes, "sha256":helper_sha});
+    let preflight = observe_vision_capture_memory(config, None)?;
+    receipt["memoryBeforeIntake"] = json!(preflight);
+    preflight.admit()?;
     let cases = crate::zwz2::cases("discovery")?;
     if cases.len() != 3 {
         return Err("The frozen discovery workload requires three cases.".into());
     }
     validate_regular_external_file(&config.model_path, "modelPath")?;
     validate_regular_external_file(&config.server_path, "serverPath")?;
-    let (helper_bytes, helper_sha) = verify_helper(checkpoint)?;
     let (model_bytes, model_sha, _model) = verify_model(config, checkpoint)?;
     let (server_bytes, server_sha, _server) = verify_server(config, checkpoint)?;
     if server_bytes != expected_server_bytes {
@@ -179,7 +183,6 @@ fn run(
     }
     let (projector, _projector) = verify_projector(config, checkpoint)?
         .ok_or("Discovery requires the locked PQ2 projector.")?;
-    receipt["helperIdentity"] = json!({"bytes":helper_bytes, "sha256":helper_sha});
     receipt["modelIdentity"] = json!({"bytes":model_bytes, "sha256":model_sha});
     receipt["serverIdentity"] = json!({"bytes":server_bytes, "sha256":server_sha});
     receipt["projectorIdentity"] = json!({"bytes":projector.bytes, "sha256":projector.sha256,
@@ -201,7 +204,9 @@ fn run(
         memory_limit_bytes,
         active_process_limit: 1,
     };
-    receipt["memoryAdmission"] = admit_vision_capture_memory(config, None)?;
+    let prelaunch = observe_vision_capture_memory(config, None)?;
+    receipt["memoryAdmission"] = json!(prelaunch);
+    prelaunch.admit()?;
     checkpoint()?;
     drop(socket);
     let process =
