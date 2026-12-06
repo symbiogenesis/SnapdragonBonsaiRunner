@@ -324,6 +324,14 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   reference image. Preserve the original inputs, including failed or
   abstained assessments. [Independent control packet](../../docs/fixtures/zwz2/grounding-anchors.json)
 
+  To replay calibration before collecting held-out answers, run
+  `bonsai-tools zwz2-screen --request ABSOLUTE_JSON_PATH` with
+  `schemaVersion: 1`, `operation: "review-controls"`, and
+  `imageQualifications` containing both pinned files in the same order.
+  The result identifies the reviewers, configurations, policy and number of
+  matching judgments. Actual held-out reviews must bind those qualifications
+  to their own independent scoring sessions.
+
   Image-answer fields contribute three points in proportion to exact matches.
   An invalid answer schema earns zero field points. Agreed grounded, partial
   and ungrounded decisions add one, one half and zero points respectively.
