@@ -186,8 +186,11 @@ pub mod cpu_check;
 /// Offline runtime archive staging through the shared artifact policy.
 pub mod install;
 
+#[path = "speech_lora/asr_base.rs"]
+mod asr_base;
 /// Native speech artifact plans shared with the provisioning wrappers.
 pub mod speech;
+mod speech_gguf;
 
 /// Offline review of a release receipt, exact source ZIP and ARM64 bundle.
 pub mod inference_lock;

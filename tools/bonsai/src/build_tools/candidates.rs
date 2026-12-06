@@ -74,9 +74,12 @@ fn input_inventory(repository: &Path) -> crate::Result<Value> {
         ".cargo/config.toml",
         "src/speech-asr/Cargo.toml",
         "src/speech-asr/model.lock.json",
+        "src/speech-asr/model-decoder-mixed.lock.json",
+        "src/speech-asr/asr-decoder-mixed-q0-r1.json",
         "src/speech-tts/Cargo.toml",
         "src/speech-tts/model.lock.json",
         "src/speech-tts/model-q4.lock.json",
+        "src/speech-tts/voicedesign-to-base-k0-r1.json",
     ]
     .into_iter()
     .map(|relative| {

@@ -9,7 +9,7 @@ use bonsai_gguf::{IndexedTensor, ParsedIndex};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{
+use crate::speech_gguf::{
     asr_semantic_metadata, check_asr_recovery_geometry, is_asr_lora_eligible,
     metadata_architecture, open_gguf_and_index, stock_gguf_policy,
 };
@@ -17,6 +17,7 @@ use crate::{Result, identity::hash_reader_checked};
 
 const DONOR_BYTES: u64 = 1_319_830_496;
 const DONOR_SHA256: &str = "b7afe3674f653fa84f712ed2440353c6e7cf7f93697fef76b05a26538b24844e";
+const DONOR_FILENAME: &str = "Qwen3-ASR-1.7B-Q4_K_M.gguf";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -34,6 +35,7 @@ struct Pin {
     sha256: String,
 }
 
+#[cfg(feature = "linalg")]
 pub(super) fn prepare(request: &PrepareRequest) -> Result<Value> {
     let reference =
         serde_json::from_str(include_str!("../../../../src/speech-asr/model.lock.json"))
@@ -45,7 +47,128 @@ pub(super) fn prepare(request: &PrepareRequest) -> Result<Value> {
             bytes: DONOR_BYTES,
             sha256: DONOR_SHA256.into(),
         },
+        None,
     )
+}
+
+/// Derive the frozen decoder once from locked upstream files. A cached decoder
+/// is independently usable even if neither upstream GGUF remains installed.
+pub(super) fn provision(reference_plan: &Value, output: &Path, working: &Path) -> Result<bool> {
+    let frozen: Pin = serde_json::from_str(bonsai_artifacts::asr_edit_capture::MIXED_MODEL_LOCK)
+        .map_err(|error| error.to_string())?;
+    let reference: Pin = serde_json::from_slice(bonsai_artifacts::asr_edit_capture::MODEL_LOCK)
+        .map_err(|error| error.to_string())?;
+    let reference_path = Path::new(
+        reference_plan["Path"]
+            .as_str()
+            .ok_or("Missing ASR reference path.")?,
+    );
+    let reference_uri = reference_plan["Uri"]
+        .as_str()
+        .ok_or("Missing ASR reference URI.")?;
+    let (directory_uri, _) = reference_uri
+        .rsplit_once('/')
+        .ok_or("Invalid ASR reference URI.")?;
+    bonsai_artifacts::validate_external_path(output).map_err(|error| error.to_string())?;
+    let parent = output.parent().ok_or("Missing ASR model directory.")?;
+    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let _parents = crate::startup_download::repair_parents(output)?;
+    let _owner = crate::startup_cache::lock_file(&output.with_added_extension("prepare.lock"))?;
+    if crate::startup_download::cached_file_matches(output, frozen.bytes, &frozen.sha256)? {
+        return Ok(true);
+    }
+    crate::startup_cancel::checkpoint()?;
+    crate::startup_download::receive_repair_observed(
+        reference_uri,
+        reference_path,
+        reference.bytes,
+        &reference.sha256,
+        working,
+        &mut |_| Ok(()),
+    )?;
+    // A preinstalled donor belongs to the user. Fetch new donors in a private
+    // staging subdirectory, retaining partials for subsequent setup attempts.
+    let installed_donor = parent.join(DONOR_FILENAME);
+    let staged = !fs::exists(&installed_donor).map_err(|error| error.to_string())?;
+    let donor_path = if staged {
+        parent.join("asr-edit-intake").join(DONOR_FILENAME)
+    } else {
+        installed_donor
+    };
+    bonsai_artifacts::validate_external_path(&donor_path).map_err(|error| error.to_string())?;
+    let fresh_donor = staged && !fs::exists(&donor_path).map_err(|error| error.to_string())?;
+    // The verified reference can serve immediately when derivation cannot
+    // fit. Reserve the output plus any missing donor bytes before transferring.
+    let donor_bytes = if crate::startup_download::verify_length(&donor_path, DONOR_BYTES).is_ok() {
+        0
+    } else {
+        match fs::symlink_metadata(donor_path.with_added_extension("partial")) {
+            Ok(metadata) if metadata.is_file() && !bonsai_artifacts::is_redirect(&metadata) => {
+                DONOR_BYTES.saturating_sub(metadata.len().min(DONOR_BYTES))
+            }
+            _ => DONOR_BYTES,
+        }
+    };
+    if crate::startup_download::require_download_disk(output, frozen.bytes + donor_bytes, 0)
+        .is_err()
+    {
+        crate::startup_cancel::checkpoint()?;
+        return Ok(false);
+    }
+    let mut transferring = false;
+    let acquired = if staged {
+        crate::startup_download::receive_repair_observed_with_timeout(
+            &format!("{directory_uri}/{DONOR_FILENAME}"),
+            &donor_path,
+            DONOR_BYTES,
+            DONOR_SHA256,
+            working,
+            std::time::Duration::from_secs(300),
+            &mut |phase| {
+                transferring = matches!(
+                    phase,
+                    crate::startup_download::RepairActivity::Downloading { .. }
+                );
+                Ok(())
+            },
+            |_, _| {},
+            |_| Ok(()),
+        )
+    } else {
+        crate::startup_download::verify(&donor_path, DONOR_BYTES, DONOR_SHA256)
+    };
+    if let Err(error) = acquired {
+        crate::startup_cancel::checkpoint()?;
+        if transferring {
+            return Ok(false);
+        }
+        return Err(error);
+    }
+    if crate::startup_download::require_download_disk(output, frozen.bytes, 0).is_err() {
+        crate::startup_cancel::checkpoint()?;
+        return Ok(false);
+    }
+    prepare_pinned(
+        &PrepareRequest {
+            schema_version: 1,
+            reference_gguf_path: reference_path.to_owned(),
+            donor_gguf_path: donor_path.clone(),
+            output_path: output.to_owned(),
+            sites: None,
+        },
+        &reference,
+        &Pin {
+            bytes: DONOR_BYTES,
+            sha256: DONOR_SHA256.into(),
+        },
+        Some(&frozen),
+    )?;
+    if fresh_donor {
+        // Only this operation's completed staging download is disposable.
+        // A sharing conflict may leave it cached; the decoder is already ready.
+        let _removed = fs::remove_file(&donor_path);
+    }
+    Ok(true)
 }
 
 struct Input {
@@ -124,7 +247,7 @@ fn skip_values(remaining: &mut &[u8], kind: u32, items: usize) -> Result<()> {
 
 fn metadata_prefix(input: &mut Input) -> Result<Vec<u8>> {
     let size = usize::try_from(input.index.data_offset).map_err(|e| e.to_string())?;
-    if size > super::MAX_GGUF_METADATA_BUDGET {
+    if size > crate::speech_gguf::MAX_GGUF_METADATA_BUDGET {
         return Err("ASR GGUF header exceeds 128 MiB.".into());
     }
     let mut header = vec![0; size];
@@ -294,12 +417,17 @@ fn write_model(
         .ok_or_else(|| "ASR GGUF size overflow.".into())
 }
 
-fn prepare_pinned(request: &PrepareRequest, reference_pin: &Pin, donor_pin: &Pin) -> Result<Value> {
+fn prepare_pinned(
+    request: &PrepareRequest,
+    reference_pin: &Pin,
+    donor_pin: &Pin,
+    installed: Option<&Pin>,
+) -> Result<Value> {
     let path = &request.output_path;
     bonsai_artifacts::validate_external_path(path).map_err(|e| e.to_string())?;
     if request.schema_version != 1
         || !path.is_absolute()
-        || fs::exists(path).map_err(|e| e.to_string())?
+        || (installed.is_none() && fs::exists(path).map_err(|e| e.to_string())?)
     {
         return Err(
             "prepare-asr-base requires schemaVersion 1 and a fresh absolute outputPath.".into(),
@@ -319,11 +447,18 @@ fn prepare_pinned(request: &PrepareRequest, reference_pin: &Pin, donor_pin: &Pin
     {
         use std::os::windows::fs::OpenOptionsExt as _;
         options.share_mode(0);
+        if installed.is_some() {
+            // DELETE permits renaming this same exclusive verified handle.
+            options.access_mode(0xc001_0000);
+        }
     }
     let file = options.open(&stage).map_err(|e| e.to_string())?;
     let _cleanup = crate::fs_guard::TempFileGuard::new(stage.clone());
     let mut file = file;
     let bytes = write_model(&mut file, &mut reference, &mut donor, &sites)?;
+    if installed.is_some_and(|pin| pin.bytes != bytes) {
+        return Err("Derived ASR decoder length differs from its lock.".into());
+    }
     file.sync_all().map_err(|e| e.to_string())?;
     let mut policy = stock_gguf_policy();
     policy.retain_string_array = asr_semantic_metadata;
@@ -334,11 +469,15 @@ fn prepare_pinned(request: &PrepareRequest, reference_pin: &Pin, donor_pin: &Pin
     let (_, digest) = hash_reader_checked(
         &mut file,
         Some(bytes),
-        None,
+        installed.map(|pin| pin.sha256.as_str()),
         &mut crate::startup_cancel::checkpoint,
     )?;
-    drop(file);
-    fs::hard_link(&stage, path).map_err(|e| e.to_string())?;
+    if installed.is_some() {
+        crate::startup_download::publish_repair(&file, &stage, path)?;
+    } else {
+        drop(file);
+        fs::hard_link(&stage, path).map_err(|e| e.to_string())?;
+    }
     Ok(
         json!({"schemaVersion": 1, "operation": "prepare-asr-base", "published": true,
         "baseSha256": digest, "baseBytes": bytes, "referenceSha256": reference_pin.sha256,
@@ -347,7 +486,7 @@ fn prepare_pinned(request: &PrepareRequest, reference_pin: &Pin, donor_pin: &Pin
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "linalg"))]
 mod tests {
     use super::*;
     use crate::bounded_input::ScratchDir;
@@ -402,18 +541,39 @@ mod tests {
             bytes: donor_pin.bytes,
             sha256: ref_pin.sha256.clone(),
         };
-        assert!(prepare_pinned(&request, &ref_pin, &wrong_pin).is_err());
+        assert!(prepare_pinned(&request, &ref_pin, &wrong_pin, None).is_err());
         request.sites = Some(vec![encoder.into()]);
-        assert!(prepare_pinned(&request, &ref_pin, &donor_pin).is_err());
+        assert!(prepare_pinned(&request, &ref_pin, &donor_pin, None).is_err());
         assert!(!request.output_path.exists());
         request.sites = None;
-        let receipt = prepare_pinned(&request, &ref_pin, &donor_pin)?;
+        let receipt = prepare_pinned(&request, &ref_pin, &donor_pin, None)?;
         assert_eq!(receipt["sites"], json!([attn, down]));
         assert_eq!(
             receipt["baseSha256"],
             crate::identity::sha256(&fs::read(&request.output_path).map_err(|e| e.to_string())?)
         );
-        assert!(prepare_pinned(&request, &ref_pin, &donor_pin).is_err());
+        let candidate_path = request.output_path.clone();
+        request.output_path = root.join("installed.gguf");
+        fs::write(&request.output_path, b"previous").map_err(|e| e.to_string())?;
+        let mut expected = Pin {
+            bytes: receipt["baseBytes"]
+                .as_u64()
+                .ok_or("Missing decoder length.")?,
+            sha256: "0".repeat(64),
+        };
+        assert!(prepare_pinned(&request, &ref_pin, &donor_pin, Some(&expected)).is_err());
+        assert_eq!(
+            fs::read(&request.output_path).map_err(|e| e.to_string())?,
+            b"previous"
+        );
+        expected.sha256 = receipt["baseSha256"]
+            .as_str()
+            .ok_or("Missing decoder digest.")?
+            .into();
+        prepare_pinned(&request, &ref_pin, &donor_pin, Some(&expected))?;
+        crate::startup_download::verify(&request.output_path, expected.bytes, &expected.sha256)?;
+        request.output_path = candidate_path;
+        assert!(prepare_pinned(&request, &ref_pin, &donor_pin, None).is_err());
         let (mut candidate, size, index) =
             open_gguf_and_index(&request.output_path, "candidate", true)?;
         let (mut original, _, ref_index) =
@@ -435,7 +595,7 @@ mod tests {
         }
         request.sites = Some(vec![down.into()]);
         request.output_path = root.join("one.gguf");
-        let subset = prepare_pinned(&request, &ref_pin, &donor_pin)?;
+        let subset = prepare_pinned(&request, &ref_pin, &donor_pin, None)?;
         assert_eq!(subset["sites"], json!([down]));
         let (mut one, _, subset_index) = open_gguf_and_index(&request.output_path, "subset", true)?;
         assert_eq!(

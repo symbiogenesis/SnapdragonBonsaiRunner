@@ -813,6 +813,21 @@ impl State {
     }
 
     fn apply_speech_flags(&mut self, config: &Config) {
+        if let Some(owned) = config
+            .canary
+            .as_ref()
+            .and_then(|service| service.launch.as_ref())
+        {
+            match owned.model.file_name().and_then(std::ffi::OsStr::to_str) {
+                Some("Qwen3-ASR-1.7B-Q8_0.gguf") => {
+                    self.record("Transcription selected the original Q8_0 recognizer.")
+                }
+                Some("asr-decoder-mixed-q0-r1.gguf") => self.record(
+                    "Transcription selected the mixed decoder with its rank-one recovery edit.",
+                ),
+                _ => {}
+            }
+        }
         self.canary_configured = config.canary.is_some();
         self.tts_configured = config.qwen_tts.is_some();
         self.canary_managed = config

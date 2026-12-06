@@ -173,6 +173,7 @@ fn chat_options(arguments: &[OsString]) -> crate::Result<Map<String, Value>> {
             "--tts-quantization" => ("TtsQuantization", false, false),
             "--tts-threads" => ("TtsThreads", false, true),
             "--no-tts-weight-edit" => ("NoTtsWeightEdit", true, false),
+            "--no-asr-weight-edit" => ("NoAsrWeightEdit", true, false),
             "--native-row-workers" => ("NativeRowWorkers", false, true),
             "--prompt-reuse" => ("PromptReuse", false, false),
             "--prompt-reuse-checkpoints" => ("PromptReuseCheckpoints", false, true),

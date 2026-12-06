@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "model": "Qwen/Qwen3-ASR-1.7B",
+  "filename": "asr-decoder-mixed-q0-r1.gguf",
+  "bytes": 1463747552,
+  "sha256": "825a522ce3373256513bbc092a00d3306090824b211f73d462cea7dc1ec20b3f",
+  "adapterSha256": "99aee45ec23273fe27bcc3e90f2af3d22211ad413127d71b9735bbb8dfb4c2fc"
+}

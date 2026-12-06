@@ -6,6 +6,8 @@ use std::{collections::BTreeSet, io, path::PathBuf};
 
 /// The compiled production reference (unchanged by recovery experiments).
 pub const MODEL_LOCK: &[u8] = include_bytes!("../../speech-asr/model.lock.json");
+/// Compiled identity of the derived 169-projection decoder and its recovery factors.
+pub const MIXED_MODEL_LOCK: &str = include_str!("../../speech-asr/model-decoder-mixed.lock.json");
 /// Minimum PCM extent accepted by the native ASR frontend.
 pub const MIN_CLIP_SAMPLES: usize = 201;
 /// Maximum extent of one normalized 16 kHz mono clip.

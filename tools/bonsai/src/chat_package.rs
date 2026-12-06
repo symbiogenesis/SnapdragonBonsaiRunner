@@ -520,6 +520,7 @@ pub(crate) fn check_launch_option_names(
                 | "TtsQuantization"
                 | "TtsThreads"
                 | "NoTtsWeightEdit"
+                | "NoAsrWeightEdit"
                 | "FrontendPort"
                 | "BackendPort"
                 | "CanaryPort"

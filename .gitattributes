@@ -44,6 +44,7 @@ config/runtime.lock.json text eol=lf
 src/cpu-policy/src/lib.rs text eol=lf
 src/speech-asr/Cargo.toml text eol=lf
 src/speech-asr/model.lock.json text eol=lf
+src/speech-asr/asr-decoder-mixed-q0-r1.json -text
 src/speech-asr/native-sources.json text eol=lf
 src/speech-asr/src/main.rs text eol=lf
 src/speech-asr/src/service.rs text eol=lf

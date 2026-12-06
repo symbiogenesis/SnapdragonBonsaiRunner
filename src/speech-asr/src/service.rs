@@ -60,6 +60,27 @@ struct RecoveryReceiptPin {
     sha256: String,
 }
 
+// The installed filename selects the immutable profile. Its complete contents
+// still have to pass the selected compiled lock before the recognizer opens it.
+fn uses_installed_edit(provider: &str, model: &std::path::Path) -> io::Result<bool> {
+    let lock: serde_json::Value =
+        serde_json::from_str(bonsai_artifacts::asr_edit_capture::MIXED_MODEL_LOCK)?;
+    let filename = lock["filename"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("Invalid ASR edit lock."))?;
+    Ok(provider == "rust" && model.file_name() == Some(std::ffi::OsStr::new(filename)))
+}
+
+fn frozen_recovery() -> io::Result<bonsai_speech_asr::AsrLoraAdapter> {
+    const FACTORS: &str = include_str!("../asr-decoder-mixed-q0-r1.json");
+    let lock: serde_json::Value =
+        serde_json::from_str(bonsai_artifacts::asr_edit_capture::MIXED_MODEL_LOCK)?;
+    if lock["adapterSha256"] != bonsai_artifacts::tts_edit_capture::sha256(FACTORS.as_bytes())? {
+        return Err(io::Error::other("Invalid embedded ASR recovery factors."));
+    }
+    bonsai_speech_asr::load_asr_lora_from_json_str(FACTORS)
+}
+
 fn parse_service_args(
     provider: &str,
     arguments: impl IntoIterator<Item = OsString>,
@@ -116,6 +137,7 @@ fn run(name: &str, provider: &str) -> io::Result<()> {
             writeln!(io::stdout().lock())
         }
         Command::Serve(arguments) => {
+            let installed_edit = uses_installed_edit(provider, &arguments.model)?;
             let guards = if let Some(receipt) = recovery.as_ref() {
                 launch::verify_asr_recovery_models(
                     &arguments,
@@ -123,12 +145,25 @@ fn run(name: &str, provider: &str) -> io::Result<()> {
                     &receipt.path,
                     &receipt.sha256,
                 )?
+            } else if installed_edit {
+                if arguments.lora_path.is_some() {
+                    return Err(io::Error::other(
+                        "The mixed ASR decoder requires its embedded recovery factors.",
+                    ));
+                }
+                launch::verify_models(
+                    Kind::Canary,
+                    &arguments,
+                    bonsai_artifacts::asr_edit_capture::MIXED_MODEL_LOCK,
+                )?
             } else {
                 launch::verify_models(Kind::Canary, &arguments, include_str!("../model.lock.json"))?
             };
             let mut recognizer = Recognizer::load_with_threads(&arguments.model, arguments.threads)
                 .map_err(|_| io::Error::other("Qwen3-ASR model loading failed."))?;
-            if let Some(lora_path) = &arguments.lora_path {
+            if installed_edit {
+                recognizer.set_lora(Some(frozen_recovery()?))?;
+            } else if let Some(lora_path) = &arguments.lora_path {
                 let mut adapter = bonsai_speech_asr::load_asr_lora_from_file(lora_path, None)
                     .map_err(|_| io::Error::other("Qwen3-ASR LoRA loading failed."))?;
                 if let Some(scale) = arguments.lora_scale {
@@ -178,6 +213,25 @@ mod tests {
     use super::{ARITHMETIC_IDENTITY, parse_service_args, recognition_samples, version};
     use bonsai_speech_service::Request;
     use std::{ffi::OsString, io};
+
+    #[test]
+    fn frozen_recovery_is_bound_to_the_served_mixed_decoder() -> io::Result<()> {
+        use std::path::Path;
+        let edited = Path::new("asr-decoder-mixed-q0-r1.gguf");
+        assert!(super::uses_installed_edit("rust", edited)?);
+        assert!(!super::uses_installed_edit("rust-qualification", edited)?);
+        assert!(!super::uses_installed_edit(
+            "rust",
+            Path::new("Qwen3-ASR-1.7B-Q8_0.gguf")
+        )?);
+        let edit = super::frozen_recovery()?;
+        assert_eq!(edit.name, "asr-decoder-mixed-q0-r1");
+        assert_eq!(edit.patches.len(), 1);
+        let patch = &edit.patches["dec.blocks.0.attn.q.weight"];
+        assert_eq!((patch.in_dim, patch.out_dim, patch.rank), (2048, 2048, 1));
+        assert_eq!(patch.scale.to_bits(), 1.0_f32.to_bits());
+        Ok(())
+    }
 
     #[test]
     fn asr_recovery_cli_rejects_production_overrides_and_incomplete_pins() {
