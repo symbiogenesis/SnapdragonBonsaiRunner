@@ -5,6 +5,8 @@ work and links to the acceptance contracts.
 
 ## 2026-12-05
 
+- Integrated source-side FFN handoff/geometry, frozen W1/W8 screening, pinned refit/sensitivity and speech-edit provenance/review controls; the native compile, nine named Rust cases, three focused wrapper cases and language guard passed, with six Rust verdicts and actual-model acceptance pending.
+
 - Exported a 30,460-byte, rank-one Talker VoiceDesign-to-Base candidate and verified its digest; the single projection retained 0.99316 relative reconstruction error after pruning, with listening still pending.
 - Bound FFN fitting, bitwise replay and one-site serving-plan export to the frozen calibration inputs, and added separate normal-effort and equal-resource W8 screening.
 - Bound three-arm evaluation and residual steering to their captured inputs, added frozen W1 scoring and sensitivity-guided DaisyRose reduction, and reconciled the weight-editing release prerequisite with the existing Prism 0.1.53 pin.

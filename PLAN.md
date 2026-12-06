@@ -972,6 +972,15 @@ and ordinary controls before selecting a direction or LP fit. Compare constant
 steering at the same site, preserve the original activation basis, and qualify
 held-out complete answers, composition, state and resources before serving.
 
+The merged source at `db038173` compiled in the 2026-12-05 focused
+integration check; W1/W2/W8 scoring, FFN handoff/planning and pinned refit
+controls passed nine named Rust cases. The native owner's narrower 290-second
+allowance stopped the sensitivity-capture case before output and left
+compacted stack sizing, the ASR geometry and extraction controls, ASR
+three-arm evidence and TTS listening assessment cases pending. Obtain their
+owning compiled CI verdicts rather than restarting the local matrix.
+These source checks do not qualify actual weights or quality.
+
 #### Primary: cheaper model execution with small weight edits
 
 - [ ] **W8 — Use small editable adapters to preserve quality under substantially
