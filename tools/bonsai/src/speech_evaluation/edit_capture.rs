@@ -3,8 +3,8 @@
 use super::{FilePin, listening};
 use crate::{Result, identity};
 use bonsai_artifacts::tts_edit_capture::{
-    ADAPTER_SCALE, ADAPTER_SHA256, Arm, MODEL_LOCK, REQUESTS, SAMPLE_RATE, settings,
-    settings_sha256, sha256, validate_arm,
+    ADAPTER_SCALE, ADAPTER_SHA256, Arm, MIN_REFERENCE_SAMPLES, MODEL_LOCK, REQUESTS, SAMPLE_RATE,
+    settings, settings_sha256, sha256, validate_arm,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -87,7 +87,7 @@ fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
 
 fn verify_reference(file: &FilePin, samples: usize) -> Result<()> {
     let bytes = file.read(720_000 * 4)?;
-    if !(1..=720_000).contains(&samples)
+    if !(MIN_REFERENCE_SAMPLES..=720_000).contains(&samples)
         || bytes.len() != samples * 4
         || bytes
             .as_chunks::<4>()
@@ -247,10 +247,14 @@ pub(super) fn verify_run(
     let work = count("workDeadlineTick")?;
     let hard = count("hardDeadlineTick")?;
     let estimated = count("estimatedSeconds")?;
+    let finished = count("finishedTick")?;
     if start == 0
         || frequency == 0
         || !(60..=900).contains(&allowance)
         || !(30..=allowance).contains(&estimated)
+        || finished < start
+        || finished >= hard
+        || count("elapsedTicks")? != finished - start
         || frequency
             .checked_mul(allowance)
             .and_then(|ticks| start.checked_add(ticks))
@@ -266,6 +270,24 @@ pub(super) fn verify_run(
         .as_array()
         .filter(|arms| arms.len() == 2)
         .ok_or("TTS capture requires exactly the two declared arms.")?;
+    let mut previous = start;
+    for entry in arms {
+        let arm_start = entry["startedTick"]
+            .as_u64()
+            .ok_or("Missing TTS arm start.")?;
+        let arm_end = entry["finishedTick"]
+            .as_u64()
+            .ok_or("Missing TTS arm finish.")?;
+        if arm_start < previous
+            || arm_end < arm_start
+            || arm_end >= work
+            || arm_end > finished
+            || entry["elapsedTicks"].as_u64() != Some(arm_end - arm_start)
+        {
+            return Err("TTS arms exceeded or renewed the original aggregate clock.".into());
+        }
+        previous = arm_end;
+    }
     let original = verify_arm(&arms[0], false, plan_pin, plan, assessment, run)?;
     let edited = verify_arm(&arms[1], true, plan_pin, plan, assessment, run)?;
     for (baseline, candidate) in original.iter().zip(&edited) {
@@ -313,19 +335,20 @@ mod tests {
     fn tts_edit_capture_reference_requires_complete_finite_original_float_bytes() -> Result<()> {
         let dir = bounded_input::ScratchDir::new("tts-edit-reference")?;
         let path = dir.join("reference.f32le");
-        let bytes = [0.0_f32.to_le_bytes(), (-0.0_f32).to_le_bytes()].concat();
+        let mut bytes = 0.5_f32.to_le_bytes().repeat(MIN_REFERENCE_SAMPLES);
+        bytes[..4].copy_from_slice(&(-0.0_f32).to_le_bytes());
         std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
         let pin = pin(&path, &identity::sha256(&bytes));
-        verify_reference(&pin, 2)?;
-        assert!(verify_reference(&pin, 1).is_err());
-        let bytes = f32::NAN.to_le_bytes();
-        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
-        assert!(verify_reference(&pin, 2).is_err());
+        verify_reference(&pin, MIN_REFERENCE_SAMPLES)?;
+        assert!(verify_reference(&pin, MIN_REFERENCE_SAMPLES - 1).is_err());
+        bytes[..4].copy_from_slice(&f32::NAN.to_le_bytes());
+        std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+        assert!(verify_reference(&pin, MIN_REFERENCE_SAMPLES).is_err());
         let nan_pin = FilePin {
             path,
             sha256: identity::sha256(&bytes),
         };
-        assert!(verify_reference(&nan_pin, 1).is_err());
+        assert!(verify_reference(&nan_pin, MIN_REFERENCE_SAMPLES).is_err());
         Ok(())
     }
 
@@ -382,7 +405,10 @@ mod tests {
             let mut cases = Vec::new();
             for index in 0..REQUESTS.len() {
                 let reference_name = format!("pair-{index}-design.f32le");
-                let reference = file(&lane.join(&reference_name), &0.5_f32.to_le_bytes())?;
+                let reference = file(
+                    &lane.join(&reference_name),
+                    &0.5_f32.to_le_bytes().repeat(MIN_REFERENCE_SAMPLES),
+                )?;
                 let wav_name = format!("pair-{index}.wav");
                 let mut wav = bonsai_audio::mono_pcm16_header(SAMPLE_RATE, 1)
                     .ok_or("WAV header.")?
@@ -394,7 +420,7 @@ mod tests {
                 );
                 let wav_pin = file(&lane.join(&wav_name), &wav)?;
                 cases.push(json!({"pairIndex":index,"requestSha256":identity::sha256(arm.bodies[index].as_bytes()),
-                    "designReferenceSha256":reference.sha256,"designReferenceSamples":1,"designReferenceFile":reference_name,
+                    "designReferenceSha256":reference.sha256,"designReferenceSamples":MIN_REFERENCE_SAMPLES,"designReferenceFile":reference_name,
                     "wavSha256":wav_pin.sha256,"wavFile":wav_name,"sampleCount":1,"sampleRate":SAMPLE_RATE}));
             }
             let receipt = json!({"schemaVersion":1,"provider":"bonsai-tts-replay-edit-capture",
@@ -407,6 +433,7 @@ mod tests {
             let receipt = file(&lane.join("receipt.json"), receipt.to_string().as_bytes())?;
             let power = json!({"Status":"unknown","Source":"GetSystemPowerStatus","AcConnected":null,"BatterySaver":null,"BatteryPercent":null});
             arms.push(json!({"arm":name,"status":"completed","teardownConfirmed":true,
+                "startedTick":2000+arm_index*2000,"finishedTick":3000+arm_index*2000,"elapsedTicks":1000,
                 "remainingJobMembers":0,"exitCode":0,"memorySamples":1,"peakWorkingSetBytes":1,
                 "peakJobMemoryBytes":1,"request":handoff,"receipt":receipt,"powerBefore":power,"powerAfter":power}));
         }
@@ -415,6 +442,7 @@ mod tests {
             "planSha256":plan_pin.sha256,"assessmentSha256":plan["assessmentSha256"],"performanceQualified":false,
             "powerBefore":power,"powerAfter":power,"workers":4,"ownerStartedTick":1000,"workDeadlineTick":271_000,
             "hardDeadlineTick":301_000,"clockFrequency":1000,"totalAllowanceSeconds":300,"estimatedSeconds":100,
+            "finishedTick":6000,"elapsedTicks":5000,
             "arms":arms});
         let verify = |value: &Value| verify_run(&plan_pin, &plan, &assessment, value);
         let evidence = verify(&run)?;
@@ -430,14 +458,14 @@ mod tests {
         assert!(verify(&run).is_err());
         run["arms"][1]["powerAfter"] = saved_power;
         let changed = evidence[1][0].reference.path.clone();
-        std::fs::write(&changed, 0.25_f32.to_le_bytes()).map_err(|error| error.to_string())?;
+        let changed_bytes = 0.25_f32.to_le_bytes().repeat(MIN_REFERENCE_SAMPLES);
+        std::fs::write(&changed, &changed_bytes).map_err(|error| error.to_string())?;
         assert!(verify(&run).is_err());
         // A producer cannot recalculate its own edited reference hashes to
         // disguise different speaker conditioning as a controlled pair.
         let receipt_path = dir.join("edited").join("receipt.json");
         let mut receipt = read_run(&parse_pin(&run["arms"][1]["receipt"])?)?;
-        receipt["cases"][0]["designReferenceSha256"] =
-            json!(identity::sha256(&0.25_f32.to_le_bytes()));
+        receipt["cases"][0]["designReferenceSha256"] = json!(identity::sha256(&changed_bytes));
         run["arms"][1]["receipt"] = json!(file(&receipt_path, receipt.to_string().as_bytes())?);
         assert!(verify(&run).is_err());
         Ok(())

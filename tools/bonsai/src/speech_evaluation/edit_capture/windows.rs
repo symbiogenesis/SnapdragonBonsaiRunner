@@ -88,16 +88,24 @@ impl Clock {
         })
     }
 
-    fn remaining(&self, deadline: u64) -> Result<Duration> {
+    fn tick(&self) -> Result<u64> {
         let (now, frequency) =
             bonsai_windows_process::monotonic_ticks().map_err(|error| error.to_string())?;
-        if frequency != self.frequency || now < self.start || now >= deadline {
+        if frequency != self.frequency || now < self.start {
+            return Err("The original TTS paired capture clock changed.".into());
+        }
+        Ok(now)
+    }
+
+    fn remaining(&self, deadline: u64) -> Result<Duration> {
+        let now = self.tick()?;
+        if now >= deadline {
             return Err("The original TTS paired capture deadline has expired.".into());
         }
         let remaining = deadline - now;
-        let seconds = remaining / frequency;
+        let seconds = remaining / self.frequency;
         let nanos = u32::try_from(
-            u128::from(remaining % frequency) * 1_000_000_000 / u128::from(frequency),
+            u128::from(remaining % self.frequency) * 1_000_000_000 / u128::from(self.frequency),
         )
         .map_err(|error| error.to_string())?;
         let duration = Duration::new(seconds, nanos);
@@ -105,6 +113,12 @@ impl Clock {
             return Err("The original TTS paired capture deadline has expired.".into());
         }
         Ok(duration)
+    }
+
+    fn close_span(&self, started: u64, report: &mut Value) {
+        let finished = self.tick().ok();
+        report["finishedTick"] = json!(finished);
+        report["elapsedTicks"] = json!(finished.and_then(|tick| tick.checked_sub(started)));
     }
 }
 
@@ -406,10 +420,12 @@ fn execute(
     let prepared = prepare(request, clock)?;
     report["assessmentSha256"] = prepared.plan["assessmentSha256"].clone();
     for edited in [false, true] {
+        let started = clock.tick()?;
         let mut entry = json!({"arm":if edited {"edited"} else {"original"}, "status":"running",
-            "powerBefore":power(), "teardownConfirmed":false, "exitCode":null});
+            "startedTick":started,"powerBefore":power(), "teardownConfirmed":false, "exitCode":null});
         let result = capture_arm(&prepared, edited, &mut entry);
         entry["powerAfter"] = power();
+        clock.close_span(started, &mut entry);
         entry["status"] = json!(if result.is_ok() {
             "completed"
         } else {
@@ -428,6 +444,7 @@ fn execute(
     // Read back and verify all original evidence before producing a listening
     // manifest. Equal endpoints alone do not qualify performance.
     report["powerAfter"] = power();
+    clock.close_span(clock.start, report);
     report["status"] = json!("completed");
     let evidence = verify_run(&request.plan, &prepared.plan, &prepared.assessment, report)?;
     prepared.checkpoint()?;
@@ -495,7 +512,11 @@ pub(in crate::speech_evaluation) fn run(request: &Request) -> Result<Value> {
     });
     let result = execute(request, &clock, &mut report);
     report["powerAfter"] = power();
+    clock.close_span(clock.start, &mut report);
     let outcome = result.and_then(|(plan, evidence)| {
+        if report["finishedTick"].is_null() {
+            return Err("TTS aggregate completion clock is unavailable.".into());
+        }
         clock.remaining(clock.end)?;
         let report_pin = save(&report_path, &report)?;
         let published = publish(request, &report_pin, &plan, evidence)?;

@@ -1,8 +1,8 @@
 //! One fresh supervised arm; only the fixed held-out requests can be captured.
 
 use bonsai_artifacts::tts_edit_capture::{
-    ADAPTER_BYTES, ADAPTER_SCALE, ADAPTER_SHA256, Arm, MODEL_LOCK, REQUESTS, SAMPLE_RATE, invalid,
-    sha256, validate_arm,
+    ADAPTER_BYTES, ADAPTER_SCALE, ADAPTER_SHA256, Arm, MIN_REFERENCE_SAMPLES, MODEL_LOCK, REQUESTS,
+    SAMPLE_RATE, invalid, sha256, validate_arm,
 };
 use bonsai_speech_service::replay_harness::{
     Artifact, arguments, bounded_bytes, verify_artifact, verify_candidate_image,
@@ -47,7 +47,9 @@ fn model_artifact(lock: &Value, key: &str, path: &Path) -> io::Result<Artifact> 
 }
 
 fn reference_bytes(samples: &[f32]) -> io::Result<Vec<u8>> {
-    if !(1..=720_000).contains(&samples.len()) || samples.iter().any(|x| !x.is_finite()) {
+    if !(MIN_REFERENCE_SAMPLES..=720_000).contains(&samples.len())
+        || samples.iter().any(|x| !x.is_finite())
+    {
         return Err(invalid());
     }
     let mut bytes = Vec::with_capacity(samples.len() * 4);
@@ -258,10 +260,13 @@ mod tests {
 
     #[test]
     fn edit_capture_retains_exact_reference_bits_and_canonical_wav() -> io::Result<()> {
-        let reference = reference_bytes(&[0.0, -0.0, 0.5])?;
+        let mut samples = vec![0.5; MIN_REFERENCE_SAMPLES];
+        samples[..2].copy_from_slice(&[0.0, -0.0]);
+        let reference = reference_bytes(&samples)?;
         assert_eq!(&reference[0..4], &0.0_f32.to_bits().to_le_bytes());
         assert_eq!(&reference[4..8], &(-0.0_f32).to_bits().to_le_bytes());
-        assert!(reference_bytes(&[f32::NAN]).is_err());
+        samples[0] = f32::NAN;
+        assert!(reference_bytes(&samples).is_err());
         let wav = wave(&[0.0, -0.5, 1.0])?;
         let pcm = bonsai_audio::mono_pcm16_data(&wav, SAMPLE_RATE, 3).ok_or_else(invalid)?;
         assert_eq!(pcm, &[0, 0, 0, 192, 255, 127]);

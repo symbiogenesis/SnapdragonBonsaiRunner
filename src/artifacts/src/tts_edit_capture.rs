@@ -12,6 +12,8 @@ pub const ADAPTER_BYTES: u64 = 30_460;
 pub const ADAPTER_SCALE: f32 = 1.0;
 /// The fixed pinned codec rate.
 pub const SAMPLE_RATE: u32 = 24_000;
+/// Minimum complete Design-reference extent: one frame of the pinned codec.
+pub const MIN_REFERENCE_SAMPLES: usize = 1920;
 /// Fixed public held-out text/description inventory, in declared order.
 pub const REQUESTS: [(&str, &str); 2] = [
     (
