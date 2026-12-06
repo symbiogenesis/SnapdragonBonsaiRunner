@@ -822,6 +822,13 @@ and independent scoring, extract the task's `request` and `policy` strings
 as exact UTF-8 without a BOM or trailing newline. The latter yields the raw
 policy file for W1 source replay.
 
+The intake freezes `w1Assessment.goal` as `creative-expansion`. For this
+goal the scorer reports group-weighted gains for both dense and sparse edits
+against the original dense parent. Each comparison must meet the four-group
+rubric's prose and preservation thresholds. The dense-to-sparse comparison
+continues to measure execution nonregression. Existing plans without the
+creative goal retain their original plan identities and W1 thresholds.
+
 Bind actual runtime-rendered inputs and token IDs and check all applicable
 historical split exclusions before selecting an expansion edit. Held-out
 capture, independent scoring and system measurements remain open.

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::assessment::{Assessment, Task};
+use super::assessment::{Assessment, Goal, Task};
 use super::objective_replay::Policy;
 use super::source_replay::{FilePin, ReadBudget};
 use super::{PromptSplits, Result, require_nonempty_token, require_sha256};
@@ -180,6 +180,7 @@ pub(super) fn prepare(request: Request) -> Result<Value> {
         heldout: split("heldout.json", manifest.heldout_sha256)?,
     };
     let assessment = Assessment {
+        goal: Some(Goal::CreativeExpansion),
         sealed_packet_sha256: request.expected_manifest_sha256,
         execution_settings_sha256: request.execution_settings_sha256,
         rubric_sha256: Some(manifest.rubric_sha256),
