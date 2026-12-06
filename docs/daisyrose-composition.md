@@ -601,6 +601,10 @@ inference, quality and low-rank transfer remain unmeasured.
    two pinned tokenizer files above. The program checks each input digest
    and reports token counts, SHA-256 over little-endian u32 IDs, and the
    first difference for each turn. The result field is `allCaseIdsMatch`.
+   To verify the locked Bonsai 2.5 PQ2 GGUF via `SwiftChatSession::load` and
+   report token counts and ID digests on the same three frozen turns, run
+   `zwz2-tokenizer.exe --pq2 PQ2_GGUF`; native PQ2 tokenizer replay remains
+   open.
 
    Inspect vision encoder and projector deltas separately. Probe
    coherent low-rank signal in the allowed language writers before exporting

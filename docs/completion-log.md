@@ -5,6 +5,8 @@ work and links to the acceptance contracts.
 
 ## 2026-12-06
 
+- Integrated ZwZ2 `plan-discovery` budgeting for all six discovery requests (projecting 787 seconds from the X2 observation), Schema-3 comparison requiring a donor visual win over DaisyRose and both observed plain-PQ2 baselines, publisher Q8_0 projector compatibility (F16 patch tensors and differing `mm.0.bias`) and training-template provenance, and `zwz2-tokenizer --pq2` native replay support. At `d60187f9` (`bonsai-tools` SHA-256 `bdc7069074ba34a60cb2eac5ff61ebccbd3765fc388bea1cda6c526414dddf68`, `zwz2-tokenizer` SHA-256 `6b5426df35fc67e86e4a9d86302c3ed7e6980b92469153c97a86c3f4a43c3e24`), the predeclared 120-second native PQ2 tokenizer workload (90-second estimate) closed in 0.48 seconds (465 ms before seal, 479 ms through retention) when `bonsai-tools completion` exited 1 rejecting the driver's decimal `totalTimeoutSeconds` before `zwz2-tokenizer.exe` started; AC was online at 93% with Energy Saver off at both endpoints, scratch was removed, and native PQ2 tokenizer replay and default enablement remain open. [Donor screen](daisyrose-composition.md#zwz2-vision-donor-screen)
+
 - Captured five plain-PQ2 image answers on X2 with the 4,352-token profile. Both queue answers named the correct card by its label and both chart answers matched the key. The last diagram request hit the work cutoff and replay returned an unresolved gap. [X2 receipt](evidence/zwz2-pq2-x2-context4352.json)
 
 - Reduced ZwZ2 discovery to Prism's 4,352-token context, bound vision capture to the loaded PQ2, projector and adapter identities, and verified that donor replay uses the frozen per-arm settings and consistent grades for identical answers. [Donor screen](daisyrose-composition.md#zwz2-vision-donor-screen)
