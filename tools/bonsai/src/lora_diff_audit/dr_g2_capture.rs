@@ -1570,19 +1570,27 @@ fn verify_vision_model(
         || model["mmproj_sha256"] != projector_sha256
         || model["image_max_tokens"] != bonsai_cpu_policy::DEFAULT_IMAGE_MAX_TOKENS
     {
-        return Err("Vision readiness differs from the locked PQ2 base, projector or image budget.".into());
+        return Err(
+            "Vision readiness differs from the locked PQ2 base, projector or image budget.".into(),
+        );
     }
     let adapter_matches = match candidate {
         Some(adapter) => {
             model["supports_daisyrose_scale"] == true
                 && model["daisyrose_scale_range"] == json!([0, 2])
                 && model["daisyrose_adapter_sha256"] == adapter.sha256
-                && adapter.max_rank.is_some_and(|rank| model["daisyrose_adapter_max_rank"] == rank)
+                && adapter
+                    .max_rank
+                    .is_some_and(|rank| model["daisyrose_adapter_max_rank"] == rank)
         }
         None => [
-            "supports_daisyrose_scale", "daisyrose_scale_range",
-            "daisyrose_adapter_sha256", "daisyrose_adapter_max_rank",
-        ].iter().all(|key| model.get(*key).is_none()),
+            "supports_daisyrose_scale",
+            "daisyrose_scale_range",
+            "daisyrose_adapter_sha256",
+            "daisyrose_adapter_max_rank",
+        ]
+        .iter()
+        .all(|key| model.get(*key).is_none()),
     };
     if !adapter_matches || model.get("extra_lora_adapters").is_some() {
         return Err("Vision readiness differs from the requested adapter identity or rank.".into());

@@ -264,7 +264,10 @@ pub(in super::super) fn run(request: Value) -> crate::Result<Value> {
         require_discovery(&discovery, &candidate.capture)?;
         require_prepared_controls(&candidate.capture["visionComparisonSettings"])?;
         require_matched_reviews(&candidate, &daisy)?;
-        super::agent_reviews::require_shared_text_decisions([&candidate.evidence, &daisy.evidence])?;
+        super::agent_reviews::require_shared_text_decisions([
+            &candidate.evidence,
+            &daisy.evidence,
+        ])?;
         result["discovery"] = discovery;
         result["schemaVersion"] = json!(2);
     }

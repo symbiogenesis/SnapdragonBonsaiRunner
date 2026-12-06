@@ -401,7 +401,10 @@ mod tests {
         let at_launch = child_base + MMPROJ_RESERVE_BYTES + HOST_RESERVE_BYTES;
         for (stage, required) in [
             (VisionMemoryStage::BeforeSpawn, at_launch),
-            (VisionMemoryStage::Selection, at_launch + STARTUP_RESERVE_BYTES),
+            (
+                VisionMemoryStage::Selection,
+                at_launch + STARTUP_RESERVE_BYTES,
+            ),
         ] {
             assert!(profile.memory_admission(required - 1, stage).is_err());
             assert_eq!(

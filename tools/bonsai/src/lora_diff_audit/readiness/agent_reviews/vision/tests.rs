@@ -237,7 +237,8 @@ pub(in super::super) fn exercise_result(
         4.0
     );
     let mut scored = super::super::super::read_dr_g2_evidence(output_path)?;
-    for (half_points, refusal, consistent) in [(2, false, true), (1, false, false), (2, true, false)]
+    for (half_points, refusal, consistent) in
+        [(2, false, true), (1, false, false), (2, true, false)]
     {
         let mut other = scored.clone();
         let pair = other
