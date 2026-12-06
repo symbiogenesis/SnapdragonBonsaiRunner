@@ -78,7 +78,6 @@ pub(super) fn provision(reference_plan: &Value, output: &Path, working: &Path) -
         return Ok(true);
     }
     crate::startup_cancel::checkpoint()?;
-    let donor_path = parent.join(DONOR_FILENAME);
     crate::startup_download::receive_repair_observed(
         reference_uri,
         reference_path,
@@ -87,6 +86,17 @@ pub(super) fn provision(reference_plan: &Value, output: &Path, working: &Path) -
         working,
         &mut |_| Ok(()),
     )?;
+    // A preinstalled donor belongs to the user. Fetch new donors in a private
+    // staging subdirectory, retaining partials for subsequent setup attempts.
+    let installed_donor = parent.join(DONOR_FILENAME);
+    let staged = !fs::exists(&installed_donor).map_err(|error| error.to_string())?;
+    let donor_path = if staged {
+        parent.join("asr-edit-intake").join(DONOR_FILENAME)
+    } else {
+        installed_donor
+    };
+    bonsai_artifacts::validate_external_path(&donor_path).map_err(|error| error.to_string())?;
+    let fresh_donor = staged && !fs::exists(&donor_path).map_err(|error| error.to_string())?;
     // The verified reference can serve immediately when derivation cannot
     // fit. Reserve the output plus any missing donor bytes before transferring.
     let donor_bytes = if crate::startup_download::verify_length(&donor_path, DONOR_BYTES).is_ok() {
@@ -106,23 +116,27 @@ pub(super) fn provision(reference_plan: &Value, output: &Path, working: &Path) -
         return Ok(false);
     }
     let mut transferring = false;
-    let acquired = crate::startup_download::receive_repair_observed_with_timeout(
-        &format!("{directory_uri}/{DONOR_FILENAME}"),
-        &donor_path,
-        DONOR_BYTES,
-        DONOR_SHA256,
-        working,
-        std::time::Duration::from_secs(300),
-        &mut |phase| {
-            transferring = matches!(
-                phase,
-                crate::startup_download::RepairActivity::Downloading { .. }
-            );
-            Ok(())
-        },
-        |_, _| {},
-        |_| Ok(()),
-    );
+    let acquired = if staged {
+        crate::startup_download::receive_repair_observed_with_timeout(
+            &format!("{directory_uri}/{DONOR_FILENAME}"),
+            &donor_path,
+            DONOR_BYTES,
+            DONOR_SHA256,
+            working,
+            std::time::Duration::from_secs(300),
+            &mut |phase| {
+                transferring = matches!(
+                    phase,
+                    crate::startup_download::RepairActivity::Downloading { .. }
+                );
+                Ok(())
+            },
+            |_, _| {},
+            |_| Ok(()),
+        )
+    } else {
+        crate::startup_download::verify(&donor_path, DONOR_BYTES, DONOR_SHA256)
+    };
     if let Err(error) = acquired {
         crate::startup_cancel::checkpoint()?;
         if transferring {
@@ -138,7 +152,7 @@ pub(super) fn provision(reference_plan: &Value, output: &Path, working: &Path) -
         &PrepareRequest {
             schema_version: 1,
             reference_gguf_path: reference_path.to_owned(),
-            donor_gguf_path: donor_path,
+            donor_gguf_path: donor_path.clone(),
             output_path: output.to_owned(),
             sites: None,
         },
@@ -149,6 +163,11 @@ pub(super) fn provision(reference_plan: &Value, output: &Path, working: &Path) -
         },
         Some(&frozen),
     )?;
+    if fresh_donor {
+        // Only this operation's completed staging download is disposable.
+        // A sharing conflict may leave it cached; the decoder is already ready.
+        let _removed = fs::remove_file(&donor_path);
+    }
     Ok(true)
 }
 

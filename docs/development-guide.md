@@ -660,7 +660,9 @@ preserves text chat and answers.
 
 App-owned transcription defaults to the 169-projection mixed decoder and
 its rank-one recovery factors. First setup can download 3,504,861,120 bytes
-of ASR source weights and writes a 1,463,747,552-byte GGUF. A verified mixed
+of ASR source weights and writes a 1,463,747,552-byte GGUF. Successful setup
+releases its newly downloaded donor, leaving the Q8_0 reference available
+for rollback. A verified mixed
 GGUF in the cache skips those source downloads. If available space or the
 donor transfer prevents derivation, setup selects the verified Q8_0 reference.
 The native Diagnostics view records the selected recognizer. Use `--no-asr-weight-edit`
