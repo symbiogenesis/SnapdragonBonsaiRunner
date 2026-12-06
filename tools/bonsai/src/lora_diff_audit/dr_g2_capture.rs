@@ -2766,31 +2766,60 @@ pub(super) fn discover(request: Value) -> crate::Result<Value> {
     }
 }
 
-fn discovery_config(projector: PathBuf) -> DrG2CaptureConfig {
-    DrG2CaptureConfig {
-        base_model: Some(BaseModelProfile::Bonsai25Pq2),
-        placement: Some("cpu".into()),
-        mmproj_path: Some(projector),
-        ..Default::default()
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DiscoveryProfile {
+    Legacy8k,
+    SingleImage,
+}
+
+impl DiscoveryProfile {
+    fn config(self, projector: PathBuf) -> DrG2CaptureConfig {
+        DrG2CaptureConfig {
+            base_model: Some(BaseModelProfile::Bonsai25Pq2),
+            placement: Some("cpu".into()),
+            mmproj_path: Some(projector),
+            // One image, a short frozen prompt and 128 output tokens fit within
+            // the pinned child's minimum page-aligned launch capacity.
+            context_tokens: Some(match self {
+                Self::Legacy8k => 8_192,
+                Self::SingleImage => bonsai_cpu_policy::context::MIN_CONTEXT_TOKENS,
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// Reconstruct the fixed plain-PQ2 launch policy for offline receipt replay.
+    pub(super) fn launch_settings(self) -> crate::Result<Value> {
+        let config = self.config(PathBuf::from("projector"));
+        let args =
+            server_arguments::build_server_arguments(&config, 0, Path::new("key"), false, 0, "")?;
+        Ok(server_arguments::capture_settings(&args))
+    }
+
+    pub(super) fn memory_admission(
+        self,
+        available_bytes: u64,
+        stage: VisionMemoryStage,
+    ) -> crate::Result<Value> {
+        let memory = vision_memory_observation(
+            &self.config(PathBuf::from("projector")),
+            None,
+            available_bytes,
+            if self == Self::Legacy8k {
+                VisionMemoryStage::Selection
+            } else {
+                stage
+            },
+        )?;
+        memory.admit()?;
+        Ok(json!(memory))
     }
 }
 
-/// Reconstruct the fixed plain-PQ2 launch policy for offline receipt replay.
-pub(super) fn discovery_launch_settings() -> crate::Result<Value> {
-    let config = discovery_config(PathBuf::from("projector"));
-    let args =
-        server_arguments::build_server_arguments(&config, 0, Path::new("key"), false, 0, "")?;
-    Ok(server_arguments::capture_settings(&args))
-}
-
-pub(super) fn discovery_memory_admission(available_bytes: u64) -> crate::Result<Value> {
-    let memory = vision_memory_observation(
-        &discovery_config(PathBuf::from("projector")),
-        None,
-        available_bytes,
-    )?;
-    memory.admit()?;
-    Ok(json!(memory))
+#[derive(Clone, Copy)]
+pub(super) enum VisionMemoryStage {
+    Selection,
+    BeforeSpawn,
 }
 
 #[derive(Serialize)]
@@ -2826,6 +2855,7 @@ fn vision_memory_observation(
     config: &DrG2CaptureConfig,
     candidate: Option<u64>,
     available_bytes: u64,
+    stage: VisionMemoryStage,
 ) -> crate::Result<VisionMemoryObservation> {
     use bonsai_cpu_policy::{
         DAISYROSE_SCRATCH_HEADROOM_BYTES, MMPROJ_RESERVE_BYTES,
@@ -2835,9 +2865,15 @@ fn vision_memory_observation(
     let server_count = if candidate.is_some() { 2 } else { 1 };
     let candidate_bytes = candidate.unwrap_or(0);
     let adapter_scratch = candidate.map_or(0, |_| DAISYROSE_SCRATCH_HEADROOM_BYTES);
+    // The CPU policy reserves startup slack when selecting a workload before
+    // intake. At spawn Prism checks the full working set plus host reserve.
+    let startup_reserve = match stage {
+        VisionMemoryStage::Selection => STARTUP_RESERVE_BYTES,
+        VisionMemoryStage::BeforeSpawn => 0,
+    };
     let required_bytes = base_bytes
         .checked_add(MMPROJ_RESERVE_BYTES)
-        .and_then(|bytes| bytes.checked_add(STARTUP_RESERVE_BYTES))
+        .and_then(|bytes| bytes.checked_add(startup_reserve))
         .and_then(|bytes| bytes.checked_mul(server_count))
         .and_then(|bytes| bytes.checked_add(candidate_bytes))
         .and_then(|bytes| bytes.checked_add(adapter_scratch))
@@ -2846,7 +2882,7 @@ fn vision_memory_observation(
     Ok(VisionMemoryObservation {
         base_working_set_bytes_per_server: base_bytes,
         projector_reserve_bytes_per_server: MMPROJ_RESERVE_BYTES,
-        startup_reserve_bytes_per_server: STARTUP_RESERVE_BYTES,
+        startup_reserve_bytes_per_server: startup_reserve,
         adapter_payload_bytes: candidate_bytes,
         server_count,
         adapter_scratch_reserve_bytes: adapter_scratch,

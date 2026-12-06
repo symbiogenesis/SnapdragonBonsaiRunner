@@ -6,6 +6,7 @@ use bonsai_cpu_policy::{Bonsai25Variant, hardware::SnapdragonFamily};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::super::dr_g2_capture::{DiscoveryProfile, VisionMemoryStage};
 use super::{
     MAX_DR_G2_EVIDENCE_BYTES,
     capture_admission::{OwnerClock, locked_server},
@@ -56,9 +57,14 @@ impl DiscoveryPin {
 
     fn replay(&self, document: &Value) -> crate::Result<Value> {
         let receipt = document.get("discovery").unwrap_or(document);
-        if receipt["schemaVersion"] != 1 || receipt["operation"] != "discover" {
-            return Err("Expected a schema-1 ZwZ2 discovery receipt.".into());
+        if receipt["operation"] != "discover" {
+            return Err("Expected a ZwZ2 discovery receipt.".into());
         }
+        let profile = match receipt["schemaVersion"].as_u64() {
+            Some(1) => DiscoveryProfile::Legacy8k,
+            Some(2) => DiscoveryProfile::SingleImage,
+            _ => return Err("Unsupported ZwZ2 discovery receipt schema.".into()),
+        };
         let helper = &receipt["helperIdentity"];
         verify_dr_g2_digest(
             "discovery helper",
@@ -91,7 +97,7 @@ impl DiscoveryPin {
         if receipt["status"] == "unresolved" && receipt.get("repeatableGap") == Some(&Value::Null) {
             return Ok(summary);
         }
-        verify_completed_workload(receipt)?;
+        verify_completed_workload(receipt, profile)?;
         let (server_sha, server_bytes, revision) = locked_server()?;
         let projector = bonsai_cpu_policy::bonsai25_mmproj_artifact(
             self.receipt_path
@@ -106,8 +112,7 @@ impl DiscoveryPin {
             || !identity("serverIdentity", &server_sha, server_bytes)
             || !identity("projectorIdentity", &projector.sha256, projector.bytes)
             || receipt["expectedPrismRevision"] != revision
-            || receipt["serverLaunchSettings"]
-                != super::super::dr_g2_capture::discovery_launch_settings()?
+            || receipt["serverLaunchSettings"] != profile.launch_settings()?
         {
             return Err("Discovery requires the locked plain PQ2, projector, Prism server and CPU launch settings.".into());
         }
@@ -180,7 +185,7 @@ fn verify_owner_record(owner: &Value, receipt: &Value, helper_sha: &str) -> crat
     Ok(())
 }
 
-fn verify_completed_workload(receipt: &Value) -> crate::Result<()> {
+fn verify_completed_workload(receipt: &Value, profile: DiscoveryProfile) -> crate::Result<()> {
     let budget = receipt["timeBudgetSeconds"]
         .as_u64()
         .filter(|v| (30..=900).contains(v))
@@ -215,16 +220,26 @@ fn verify_completed_workload(receipt: &Value) -> crate::Result<()> {
         }
     }
     if let Some(preflight) = receipt.get("memoryBeforeIntake") {
-        verify_memory_admission(preflight)?;
+        verify_memory_admission(preflight, profile, VisionMemoryStage::Selection)?;
+    } else if profile == DiscoveryProfile::SingleImage {
+        return Err("Missing physical-memory observation before discovery intake.".into());
     }
-    verify_memory_admission(&receipt["memoryAdmission"])
+    verify_memory_admission(
+        &receipt["memoryAdmission"],
+        profile,
+        VisionMemoryStage::BeforeSpawn,
+    )
 }
 
-fn verify_memory_admission(memory: &Value) -> crate::Result<()> {
+fn verify_memory_admission(
+    memory: &Value,
+    profile: DiscoveryProfile,
+    stage: VisionMemoryStage,
+) -> crate::Result<()> {
     let available = memory["observedAvailablePhysicalBytes"]
         .as_u64()
         .ok_or("Missing observed available physical memory.")?;
-    if *memory != super::super::dr_g2_capture::discovery_memory_admission(available)? {
+    if *memory != profile.memory_admission(available, stage)? {
         return Err(
             "Discovery lacks physical-memory admission for the adapter-free server.".into(),
         );
@@ -358,6 +373,46 @@ mod tests {
     }
 
     #[test]
+    fn zwz2_discovery_reserves_the_fixed_workload_at_each_memory_check() -> crate::Result<()> {
+        use bonsai_cpu_policy::{
+            DEFAULT_IMAGE_MAX_TOKENS, MMPROJ_RESERVE_BYTES,
+            context::{HOST_RESERVE_BYTES, MIN_CONTEXT_TOKENS, STARTUP_RESERVE_BYTES},
+        };
+        let profile = DiscoveryProfile::SingleImage;
+        let settings = profile.launch_settings()?;
+        assert_eq!(settings["contextTokens"], MIN_CONTEXT_TOKENS.to_string());
+        // Byte-level tokenization can emit at most one ID per UTF-8 byte of
+        // plain text. The pinned one-turn Thinking OFF framing is under 128
+        // bytes in addition to the generated image span and the prompt.
+        for case in crate::zwz2::cases("discovery")? {
+            assert!(
+                case.prompt_text.len()
+                    + 128
+                    + DEFAULT_IMAGE_MAX_TOKENS
+                    + usize::try_from(COMPLETION_CAP).map_err(|e| e.to_string())?
+                    <= MIN_CONTEXT_TOKENS
+            );
+        }
+        let child_base = settings["memoryLimitBytes"]
+            .as_str()
+            .ok_or("Missing child limit.")?
+            .parse::<u64>()
+            .map_err(|e| e.to_string())?;
+        let at_launch = child_base + MMPROJ_RESERVE_BYTES + HOST_RESERVE_BYTES;
+        for (stage, required) in [
+            (VisionMemoryStage::BeforeSpawn, at_launch),
+            (VisionMemoryStage::Selection, at_launch + STARTUP_RESERVE_BYTES),
+        ] {
+            assert!(profile.memory_admission(required - 1, stage).is_err());
+            assert_eq!(
+                profile.memory_admission(required, stage)?["requiredAvailablePhysicalBytes"],
+                required
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn zwz2_discovery_replays_positive_and_negative_answers_and_rejects_false_claims()
     -> crate::Result<()> {
         let (pin, owner) = closed_x2()?;
@@ -369,14 +424,15 @@ mod tests {
         let (server_sha, server_bytes, revision) = locked_server()?;
         receipt["serverIdentity"] = json!({"sha256":server_sha, "bytes":server_bytes});
         receipt["expectedPrismRevision"] = json!(revision);
-        receipt["serverLaunchSettings"] =
-            super::super::super::dr_g2_capture::discovery_launch_settings()?;
+        let profile = DiscoveryProfile::SingleImage;
+        receipt["schemaVersion"] = json!(2);
+        receipt["serverLaunchSettings"] = profile.launch_settings()?;
         receipt["lingeringServerCount"] = json!(0);
         receipt["serverStopError"] = Value::Null;
         receipt["memoryAdmission"] =
-            super::super::super::dr_g2_capture::discovery_memory_admission(20_000_000_000)?;
+            profile.memory_admission(20_000_000_000, VisionMemoryStage::BeforeSpawn)?;
         receipt["memoryBeforeIntake"] =
-            super::super::super::dr_g2_capture::discovery_memory_admission(21_000_000_000)?;
+            profile.memory_admission(21_000_000_000, VisionMemoryStage::Selection)?;
         let cases = crate::zwz2::cases("discovery")?;
         receipt["resolvedCases"] = json!(cases.len());
         for missed in [false, true] {
@@ -398,6 +454,8 @@ mod tests {
             assert_eq!(summary["performanceQualified"], false);
         }
         for (path, value) in [
+            ("/schemaVersion", json!(1)),
+            ("/serverLaunchSettings/contextTokens", json!("8192")),
             ("/cases/0/attempts/1/responseSha256", json!("00".repeat(32))),
             ("/cases/0/attempts/1/answer", json!("{}")),
             ("/cases/0/attempts/1/missedFacts", json!([])),
@@ -418,6 +476,18 @@ mod tests {
             *changed.pointer_mut(path).ok_or("Missing mutation path.")? = value;
             assert!(pin.replay(&changed).is_err(), "{path}");
         }
+        receipt
+            .as_object_mut()
+            .ok_or("Missing receipt.")?
+            .remove("memoryBeforeIntake");
+        assert!(pin.replay(&receipt).is_err());
+        // Earlier schema-1 helpers used 8K and charged the selection margin at spawn.
+        let legacy = DiscoveryProfile::Legacy8k;
+        receipt["schemaVersion"] = json!(1);
+        receipt["serverLaunchSettings"] = legacy.launch_settings()?;
+        receipt["memoryAdmission"] =
+            legacy.memory_admission(20_000_000_000, VisionMemoryStage::BeforeSpawn)?;
+        assert_eq!(pin.replay(&receipt)?["repeatableGap"], true);
         Ok(())
     }
 }

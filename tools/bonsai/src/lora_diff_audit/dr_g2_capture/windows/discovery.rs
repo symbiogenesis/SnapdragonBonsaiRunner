@@ -14,8 +14,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::super::{
-    CLEANUP_RESERVE_SECONDS, CaptureEndpoint, DrG2CaptureConfig, MAX_TIME_BUDGET_SECONDS,
-    MIN_TIME_BUDGET_SECONDS, discovery::collect, discovery_config, wait_endpoint_ready,
+    CLEANUP_RESERVE_SECONDS, CaptureEndpoint, DiscoveryProfile, DrG2CaptureConfig,
+    MAX_TIME_BUDGET_SECONDS, MIN_TIME_BUDGET_SECONDS, VisionMemoryStage, discovery::collect,
+    wait_endpoint_ready,
 };
 use super::{
     CaptureScratchRoot, SERVER_JOB_MEMORY_LIMIT_BYTES, build_server_arguments, capture_deadlines,
@@ -77,11 +78,11 @@ pub(in crate::lora_diff_audit::dr_g2_capture) fn discover(value: Value) -> crate
         owner_started_utc: request.owner_started_utc,
         owner_clock_frequency: request.owner_clock_frequency,
         work_deadline_tick: request.work_deadline_tick,
-        ..discovery_config(request.mmproj_path)
+        ..DiscoveryProfile::SingleImage.config(request.mmproj_path)
     };
     let reserve = CLEANUP_RESERVE_SECONDS.min(budget / 3);
     let mut receipt = json!({
-        "schemaVersion": 1, "operation": "discover", "status": "unresolved",
+        "schemaVersion": 2, "operation": "discover", "status": "unresolved",
         "repeatableGap": null, "workload": "Plain PQ2, three frozen discovery images, two reset requests per image, 128 completion tokens per request.",
         "timeBudgetSeconds": budget, "estimatedTotalSeconds": request.estimated_total_seconds,
         "budgetReason": request.budget_reason, "cleanupReserveSeconds": reserve,
@@ -167,7 +168,7 @@ fn run(
     let _awake = SystemAwakeGuard::acquire().map_err(|e| e.to_string())?;
     let (helper_bytes, helper_sha) = verify_helper(checkpoint)?;
     receipt["helperIdentity"] = json!({"bytes":helper_bytes, "sha256":helper_sha});
-    let preflight = observe_vision_capture_memory(config, None)?;
+    let preflight = observe_vision_capture_memory(config, None, VisionMemoryStage::Selection)?;
     receipt["memoryBeforeIntake"] = json!(preflight);
     preflight.admit()?;
     let cases = crate::zwz2::cases("discovery")?;
@@ -204,7 +205,7 @@ fn run(
         memory_limit_bytes,
         active_process_limit: 1,
     };
-    let prelaunch = observe_vision_capture_memory(config, None)?;
+    let prelaunch = observe_vision_capture_memory(config, None, VisionMemoryStage::BeforeSpawn)?;
     receipt["memoryAdmission"] = json!(prelaunch);
     prelaunch.admit()?;
     checkpoint()?;
