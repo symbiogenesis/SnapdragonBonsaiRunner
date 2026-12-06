@@ -347,9 +347,19 @@ mod tests {
         let report = super::super::run(request.clone())?;
         assert_eq!(report["editedMinusOriginalWordErrors"], 1);
         assert_eq!(report["editedMinusSmallerWordErrors"], 0);
-        let edited_clips = report["arms"]["edited"]["clips"].as_array().ok_or("edited clips")?;
-        assert!(edited_clips.iter().any(|clip| clip["pcmSha256"] == pcm_one["sha256"] && clip["wordErrors"] == 1));
-        assert!(edited_clips.iter().any(|clip| clip["pcmSha256"] == pcm_two["sha256"] && clip["wordErrors"] == 0));
+        let edited_clips = report["arms"]["edited"]["clips"]
+            .as_array()
+            .ok_or("edited clips")?;
+        assert!(
+            edited_clips
+                .iter()
+                .any(|clip| clip["pcmSha256"] == pcm_one["sha256"] && clip["wordErrors"] == 1)
+        );
+        assert!(
+            edited_clips
+                .iter()
+                .any(|clip| clip["pcmSha256"] == pcm_two["sha256"] && clip["wordErrors"] == 0)
+        );
         request["adapterScale"] = json!(1);
         assert!(super::super::run(request.clone()).is_err());
         request["adapterScale"] = json!(0.75);
@@ -402,8 +412,7 @@ mod tests {
             "observations":[observation("smaller",75,75),observation("original",100,100),observation("edited",80,80)]});
         let evaluate = |capture: &Value| -> Result<Value> {
             let mut request = request.clone();
-            request["resourceAssessment"] =
-                json!({"plan":plan, "capture":pin_json("resources.json",capture)?,"workload":workload});
+            request["resourceAssessment"] = json!({"plan":plan, "capture":pin_json("resources.json",capture)?,"workload":workload});
             super::super::run(request)
         };
         let screen = evaluate(&capture)?["resourceScreen"].clone();
@@ -413,15 +422,23 @@ mod tests {
         assert_eq!(screen["editImprovedSmaller"], true);
         assert_eq!(screen["independentProvenanceVerified"], false);
         let mut legacy = request.clone();
-        legacy["resourceAssessment"] = json!({"plan":plan,"capture":pin_json("legacy-resources.json",&capture)?});
+        legacy["resourceAssessment"] =
+            json!({"plan":plan,"capture":pin_json("legacy-resources.json",&capture)?});
         let pending = super::super::run(legacy)?["resourceScreen"].clone();
         assert_eq!(pending["screenPassed"], false);
         assert_eq!(pending["workloadBytesVerified"], false);
         let mut missing = capture.clone();
-        missing["observations"][1].as_object_mut().ok_or("observation")?.remove("pcmSha256s");
-        assert_eq!(evaluate(&missing)?["resourceScreen"]["captureOrderVerified"], false);
+        missing["observations"][1]
+            .as_object_mut()
+            .ok_or("observation")?
+            .remove("pcmSha256s");
+        assert_eq!(
+            evaluate(&missing)?["resourceScreen"]["captureOrderVerified"],
+            false
+        );
         let mut wrong_order = capture.clone();
-        wrong_order["observations"][1]["pcmSha256s"] = json!([pcm_two["sha256"],pcm_one["sha256"]]);
+        wrong_order["observations"][1]["pcmSha256s"] =
+            json!([pcm_two["sha256"], pcm_one["sha256"]]);
         assert!(evaluate(&wrong_order).is_err());
         capture["observations"][2]["after"]["acStatus"] = json!("unknown");
         let screen = evaluate(&capture)?["resourceScreen"].clone();
@@ -431,7 +448,8 @@ mod tests {
         capture["observations"][2]["recognitionSha256"] = smaller["sha256"].clone();
         assert!(evaluate(&capture).is_err());
         capture["observations"][2]["recognitionSha256"] = request["edited"]["sha256"].clone();
-        fs::write(dir.join("one.pcm"), 0.25_f32.to_le_bytes()).map_err(|error| error.to_string())?;
+        fs::write(dir.join("one.pcm"), 0.25_f32.to_le_bytes())
+            .map_err(|error| error.to_string())?;
         assert!(evaluate(&capture).is_err());
         Ok(())
     }

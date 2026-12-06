@@ -2,10 +2,8 @@
 use super::{
     AcStatus, AggregatePower, ArmKind, CATEGORY_MAX_LATENCY_RATIO, ComparisonFamily,
     MAX_CATEGORY_MEAN_PAIRED_LOSS, MAX_PAIRED_LOSS_CAP, OrderingMode, PlanRequest, PowerSnapshot,
-    RUBRIC_FLOOR, count_as_f64,
-    require_nonempty_token,
-    median_f64, median_i128, require_sha256, schedule_for_ordering, validate_plan,
-    validate_power_snapshot,
+    RUBRIC_FLOOR, count_as_f64, median_f64, median_i128, require_nonempty_token, require_sha256,
+    schedule_for_ordering, validate_plan, validate_power_snapshot,
 };
 use crate::Result;
 use serde::{Deserialize, Serialize};
@@ -193,10 +191,7 @@ struct Rating {
 
 // These are receipt-consistency checks, not reviewer authentication or an
 // independent replay of the source answer bytes.
-fn reviewed_dimensions(
-    task: &Task,
-    run: &Run,
-) -> Result<Option<BTreeMap<String, u8>>> {
+fn reviewed_dimensions(task: &Task, run: &Run) -> Result<Option<BTreeMap<String, u8>>> {
     let (Some(dimensions), Some(policy), Some(objective), Some(reviews), Some(answer)) = (
         &task.dimensions,
         &task.objective_policy_sha256,
@@ -208,10 +203,15 @@ fn reviewed_dimensions(
     };
     require_sha256(&objective.receipt_sha256, "W8 objective receiptSha256")?;
     if &objective.policy_sha256 != policy || &objective.answer_sha256 != answer {
-        return Err("W8 objective evidence differs from the frozen policy or complete answer.".into());
+        return Err(
+            "W8 objective evidence differs from the frozen policy or complete answer.".into(),
+        );
     }
     if reviews.len() != 2 {
-        return Err("W8 requires exactly two independently frozen dimension reviews per complete answer.".into());
+        return Err(
+            "W8 requires exactly two independently frozen dimension reviews per complete answer."
+                .into(),
+        );
     }
     let mut reviewer_ids = BTreeSet::new();
     let mut decisions = BTreeSet::new();
@@ -226,7 +226,10 @@ fn reviewed_dimensions(
             || review.rubric_sha256 != run.rubric_sha256
             || review.ratings.keys().collect::<BTreeSet<_>>() != expected
         {
-            return Err("W8 reviews must be distinct and bind the exact answer, rubric and dimensions.".into());
+            return Err(
+                "W8 reviews must be distinct and bind the exact answer, rubric and dimensions."
+                    .into(),
+            );
         }
         let mut ratings = BTreeMap::new();
         for (dimension, rating) in &review.ratings {
@@ -234,7 +237,10 @@ fn reviewed_dimensions(
                 || rating.reason.trim().is_empty()
                 || rating.supporting_passage.trim().is_empty()
             {
-                return Err("W8 dimension review requires a 0..=4 rating, reason and supporting passage.".into());
+                return Err(
+                    "W8 dimension review requires a 0..=4 rating, reason and supporting passage."
+                        .into(),
+                );
             }
             ratings.insert(dimension.clone(), rating.score);
         }
@@ -312,8 +318,7 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
     let mut by_category: BTreeMap<&str, [i64; 5]> = BTreeMap::new();
     let mut coverage: BTreeMap<&str, [[usize; 3]; 5]> = BTreeMap::new();
     let mut group_points: BTreeMap<(&str, &str), ([i64; 5], usize)> = BTreeMap::new();
-    let mut dimension_groups: BTreeMap<(&str, &str, &str), ([i64; 5], usize)> =
-        BTreeMap::new();
+    let mut dimension_groups: BTreeMap<(&str, &str, &str), ([i64; 5], usize)> = BTreeMap::new();
     let mut reviewed_groups: BTreeMap<(&str, &str), ([f64; 5], usize)> = BTreeMap::new();
     let mut missing_review_evidence = Vec::new();
     let mut category_order_ratios: BTreeMap<(&str, &str), Vec<f64>> = BTreeMap::new();
@@ -517,10 +522,14 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
                 ("compensation", omitted, candidate),
             ] {
                 let entry = stage_resources.entry((order, stage)).or_default();
-                entry.0.push(super::i128_to_f64(i128::from(next.total_ms))
-                    / super::i128_to_f64(i128::from(baseline.total_ms)));
-                entry.1.push(i128::from(baseline.serving_private_bytes)
-                    - i128::from(next.serving_private_bytes));
+                entry.0.push(
+                    super::i128_to_f64(i128::from(next.total_ms))
+                        / super::i128_to_f64(i128::from(baseline.total_ms)),
+                );
+                entry.1.push(
+                    i128::from(baseline.serving_private_bytes)
+                        - i128::from(next.serving_private_bytes),
+                );
             }
             let (ratios, savings) = by_order.entry(order).or_default();
             let ratio = super::i128_to_f64(i128::from(candidate.total_ms))
@@ -545,9 +554,14 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
     }).collect();
     let mut stages_by_order = BTreeMap::new();
     for ((order, stage), (ratios, savings)) in stage_resources {
-        stages_by_order.entry(order).or_insert_with(BTreeMap::new).insert(
-            stage, json!({"pairedUses":ratios.len(),"medianLatencyRatio":median_f64(&ratios),
-                "medianServingPrivateBytesSaved":median_i128(&savings)}));
+        stages_by_order
+            .entry(order)
+            .or_insert_with(BTreeMap::new)
+            .insert(
+                stage,
+                json!({"pairedUses":ratios.len(),"medianLatencyRatio":median_f64(&ratios),
+                "medianServingPrivateBytesSaved":median_i128(&savings)}),
+            );
     }
     let mut category_resources = BTreeMap::new();
     let mut category_cap_passed = true;
@@ -590,10 +604,10 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
     let mut dimension_means: BTreeMap<&str, BTreeMap<&str, [f64; 5]>> = BTreeMap::new();
     for ((category, dimension), (sums, count)) in dimension_sums {
         let divisor = count_as_f64(count)?;
-        dimension_means.entry(category).or_default().insert(
-            dimension,
-            sums.map(|sum| sum / divisor),
-        );
+        dimension_means
+            .entry(category)
+            .or_default()
+            .insert(dimension, sums.map(|sum| sum / divisor));
     }
     let mut reviewed_sums: BTreeMap<&str, ([f64; 5], usize)> = BTreeMap::new();
     for ((category, _), (scores, count)) in reviewed_groups {
@@ -611,7 +625,9 @@ pub(super) fn score(screen: Screen) -> Result<Value> {
     }
     let quality_nonregression = |candidate: usize, reference: usize| {
         !dimension_means.is_empty()
-            && reviewed_means.values().all(|p| p[candidate] >= p[reference])
+            && reviewed_means
+                .values()
+                .all(|p| p[candidate] >= p[reference])
             && dimension_means
                 .values()
                 .flat_map(BTreeMap::values)
@@ -710,7 +726,11 @@ mod tests {
                 .as_array()
                 .ok_or("fixture dimensions")?
                 .iter()
-                .map(|dimension| dimension.as_str().ok_or_else(|| "fixture dimension".to_owned()))
+                .map(|dimension| {
+                    dimension
+                        .as_str()
+                        .ok_or_else(|| "fixture dimension".to_owned())
+                })
                 .collect::<Result<Vec<_>>>()?;
             let mut blocks = Vec::new();
             for (order, arms) in [
@@ -759,7 +779,10 @@ mod tests {
         let scored = run(screen.clone())?;
         assert_eq!(scored["decision"], "passed-screen");
         assert_eq!(scored["reviewAuthenticityVerified"], false);
-        assert_eq!(scored["groupMeanScoresByCategoryAndDimension"]["creative-output"]["continuity"],json!([2.0,1.0,3.0,3.0,4.0]));
+        assert_eq!(
+            scored["groupMeanScoresByCategoryAndDimension"]["creative-output"]["continuity"],
+            json!([2.0, 1.0, 3.0, 3.0, 4.0])
+        );
         let mut pinned = screen.clone();
         pinned["expectedObservationsSha256"] = scored["observationsSha256"].clone();
         assert_eq!(run(pinned.clone())?["observationsPinMatched"], true);
@@ -782,7 +805,8 @@ mod tests {
         assert!(run(missing).is_err());
         let mut regression = screen.clone();
         for reviewer in 0..2 {
-            regression["observations"][sha("creative-output")][0]["normal"][2]["dimensionReviews"][reviewer]["ratings"]["continuity"]["score"] = json!(1);
+            regression["observations"][sha("creative-output")][0]["normal"][2]["dimensionReviews"]
+                [reviewer]["ratings"]["continuity"]["score"] = json!(1);
         }
         let failed = run(regression)?;
         assert_eq!(failed["decision"], "no-go");
@@ -796,7 +820,8 @@ mod tests {
             };
             for (order, original) in [(0, 0), (1, 2)] {
                 for reviewer in 0..2 {
-                    dimension_loss["observations"][&id][order]["normal"][original]["dimensionReviews"][reviewer]["ratings"]["continuity"]["score"] = json!(4);
+                    dimension_loss["observations"][&id][order]["normal"][original]["dimensionReviews"]
+                        [reviewer]["ratings"]["continuity"]["score"] = json!(4);
                 }
             }
         }
@@ -806,16 +831,21 @@ mod tests {
         assert_eq!(failed["normalReviewedGain"], false);
         let mut legacy = screen.clone();
         legacy["observations"][sha("facts")][0]["normal"][2]
-            .as_object_mut().ok_or("fixture run")?.remove("dimensionReviews");
+            .as_object_mut()
+            .ok_or("fixture run")?
+            .remove("dimensionReviews");
         assert_eq!(run(legacy)?["decision"], "pending-review-evidence");
         let mut disagreement = screen.clone();
-        disagreement["observations"][sha("facts")][0]["normal"][2]["dimensionReviews"][1]["ratings"]["correctness"]["score"] = json!(2);
+        disagreement["observations"][sha("facts")][0]["normal"][2]["dimensionReviews"][1]["ratings"]
+            ["correctness"]["score"] = json!(2);
         assert_eq!(run(disagreement)?["decision"], "pending-review-evidence");
         let mut duplicate_reviewer = screen.clone();
-        duplicate_reviewer["observations"][sha("facts")][0]["normal"][2]["dimensionReviews"][1]["reviewerId"] = json!("reviewer-a");
+        duplicate_reviewer["observations"][sha("facts")][0]["normal"][2]["dimensionReviews"][1]["reviewerId"] =
+            json!("reviewer-a");
         assert!(run(duplicate_reviewer).is_err());
         let mut mismatched_oracle = screen.clone();
-        mismatched_oracle["observations"][sha("facts")][0]["normal"][2]["objectiveEvidence"]["policySha256"] = json!(sha("other-policy"));
+        mismatched_oracle["observations"][sha("facts")][0]["normal"][2]["objectiveEvidence"]["policySha256"] =
+            json!(sha("other-policy"));
         assert!(run(mismatched_oracle).is_err());
         let mut objective = screen.clone();
         objective["observations"][sha("facts")][0]["normal"][2]["objectiveChecksPassed"] =

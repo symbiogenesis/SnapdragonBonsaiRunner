@@ -89,7 +89,10 @@ impl Assessment {
                     && ["prose", "continuity", "task-completion"]
                         .iter()
                         .any(|required| {
-                            !task.dimensions.iter().any(|dimension| dimension == *required)
+                            !task
+                                .dimensions
+                                .iter()
+                                .any(|dimension| dimension == *required)
                         })
                 {
                     return Err("W1 creative-output tasks require separate prose, continuity and task-completion dimensions.".into());

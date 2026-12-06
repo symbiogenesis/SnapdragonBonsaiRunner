@@ -1126,7 +1126,12 @@ admitting the prepared replacement. No default or production lock changed.
   and controls, reconstructs the student prefix policy, and rechecks
   development error on the actual F32 replay before plan export. Canonical
   selection admission validates the complete physical layer inventory and
-  binds selected geometry through probe and fit.)
+  binds selected geometry through probe and fit. The independent fit-plan
+  pin, original uncompensated capture, bitwise original-prefix teacher replay,
+  and cross-capture split isolation now bind the export. Native
+  `supervise-probe` owns the original deadline, fixed arm and memory bounds,
+  held inputs, per-arm power and Job teardown. Qualify these source additions
+  before live capture.)
 - [ ] **W8.2 — Qualify removed work and allocations for a viable FFN candidate.**
   Qualify opt-in group compaction and the source-level selective packed-payload
   loading (`Model::load_verified_compacted_ffn`, `Qwen35::from_compacted_ffn`,
@@ -1171,7 +1176,14 @@ admitting the prepared replacement. No default or production lock changed.
   groups per category/split and assesses equally weighted content groups,
   mandatory/objective nonregression, per-pair ratings and per-category/order
   latency. Ordered assessment-plan and optional independent typed observation
-  replay pins now prevent mutated cohort/evidence reuse. Retain all no-go
+  replay pins now prevent mutated cohort/evidence reuse. Dimension-bound
+  objective policy and exact answer/rubric review identities, separate
+  independent agent/human review methods, and unresolved disagreement
+  admission now preserve the existing per-dimension thresholds. Legacy
+  scalar-only reviews remain diagnostic. Omission versus compensation
+  resource attribution and category/arm coverage are reported independently;
+  reviewer and producer authenticity still require independent qualification.
+  Retain all no-go
   outcomes, per-category review, source-bound resources and matched power. Promote only after existing
   release/application gates.
 
@@ -1204,7 +1216,11 @@ derivation and held-out evidence.
   Frozen W1 scores now require exact distinct capture identities and separately
   scored edited-dense per-task controls under the same independent rubric,
   including their own power and process observations; the scorer reports
-  weight and execution latency ratios separately.
+  weight and execution latency ratios separately. Weight-only and sparse-only
+  quality failures now independently block advancement; forward receipt
+  admission verifies ordered token positions, exact producer profile and
+  adapter/storage controls, and pinned F32 logits bytes. Failed schedules
+  retain path-free partial invocation, power and teardown observations.
 - [ ] **W3 — Characterize a frozen candidate using W1/W2.** Establish
   per-site correction/logit tolerances under dense and sparse execution.
   Verify complete-state reset, rollback, cancellation, zero/nonzero scale
@@ -1308,6 +1324,8 @@ derivation and held-out evidence.
 - [ ] **Expand DaisyRose's creative-writing capability with new weight edits.**
   Freeze held-out genres, full story/context, separate prose/continuity criteria,
   objective constraints and per-dimension nonregression/improvement thresholds.
+  W1/W8 source admission now requires distinct prose, continuity and
+  task-completion dimensions for creative-output tasks.
   Apply Q1's independent blinded agent rubric and objective answer checks,
   including the existing capability-preservation cases, before advancing edits.
 - [ ] **Evaluate the frozen TTS LoRA on held-out voice designs.** The one-site,
@@ -1326,9 +1344,14 @@ derivation and held-out evidence.
   defect/nonregression verdicts. Native `speech-evaluation tts-edit-plan`
   freezes two distinct text/design pairs and exact request bodies with the
   existing candidate/scale and independently reviewed runtime pins; all three
-  focused listening/plan regressions passed at `e8cbd2d3`. Implement the bounded
-  source-bound paired capture producer (including per-arm Design-reference PCM
-  identity, common settings, original WAVs and teardown), then obtain actual
+  focused listening/plan regressions passed at `e8cbd2d3`. The native
+  `tts-edit-profile` and `tts-edit-capture` producer and opt-in
+  `bonsai-tts-replay --edit-capture` source are implemented: frozen common
+  settings, per-arm Design-reference PCM, original WAVs, exact source pins,
+  original aggregate/arm clocks, resources, power and teardown. Schema-2
+  listening admission independently replays the bound inputs and requires
+  explicit blinded audio-capable-agent review provenance. Qualify the producer
+  and obtain actual
   held-out clips and the qualified independent audio reviews under the
   [gate decision protocol](docs/validation.md#mechanical-and-agent-decidable-gates).
   The hosted quantization evaluator is not an adapter comparator. Hosted CI,
@@ -1344,7 +1367,10 @@ derivation and held-out evidence.
   locked Q8_0 reference and exact compatible tensor/runtime geometry; the
   three-arm ASR resource screen ties measured resource and power observations
   to the admitted extraction receipt and reference, requiring recovery over the
-  smaller arm as well as reference-relative savings. Native extraction verifies
+  smaller arm as well as reference-relative savings. The screen now verifies
+  independently pinned exact PCM workload bytes and each arm's frozen clip
+  order; opaque workload digests or missing order remain ineligible.
+  Native extraction verifies
   retained tensor bytes and decoder-only changed projections. The opt-in
   `bonsai-asr-rust-qualification` binary admits the independently pinned smaller
   GGUF and optional frozen adapter without changing the production lock.

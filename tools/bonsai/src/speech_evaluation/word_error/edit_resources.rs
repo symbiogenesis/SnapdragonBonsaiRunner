@@ -91,15 +91,15 @@ fn admit_workload(
             return Err("ASR PCM workload contains a missing, duplicate or invalid clip.".into());
         }
         let bytes = clip.pcm.read(u64::from(clip.sample_count) * 4)?;
-        let extent = usize::try_from(clip.sample_count)
-            .map_err(|error| error.to_string())?
-            * 4;
+        let extent = usize::try_from(clip.sample_count).map_err(|error| error.to_string())? * 4;
         if bytes.len() != extent
             || bytes.chunks_exact(4).any(|sample| {
                 !f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]).is_finite()
             })
         {
-            return Err("ASR PCM workload must contain exactly the declared finite F32 samples.".into());
+            return Err(
+                "ASR PCM workload must contain exactly the declared finite F32 samples.".into(),
+            );
         }
         order.push(clip.pcm.sha256);
     }
@@ -286,7 +286,9 @@ pub(super) fn assess(
         for record in &capture.observations {
             match &record.pcm_sha256s {
                 Some(observed) if observed != order => {
-                    return Err("ASR resource arm input order differs from the frozen PCM workload.".into());
+                    return Err(
+                        "ASR resource arm input order differs from the frozen PCM workload.".into(),
+                    );
                 }
                 None => capture_order_verified = false,
                 Some(_) => {}
