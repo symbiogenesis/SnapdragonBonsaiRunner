@@ -92,6 +92,14 @@ fn native_budget_seconds(plan: &Plan, estimated_seconds: u64) -> Result<u64> {
     Ok(budget)
 }
 
+#[cfg(any(windows, test))]
+fn current_native_budget_seconds(plan: &Plan, estimated_seconds: u64) -> Result<u64> {
+    if plan.schema_version != 2 || plan.estimated_seconds.is_none() {
+        return Err("New ASR capture requires an independently frozen aggregate estimate.".into());
+    }
+    native_budget_seconds(plan, estimated_seconds)
+}
+
 fn native_reference_words(references: &BTreeMap<String, String>) -> Result<usize> {
     let words = references
         .values()
@@ -509,6 +517,8 @@ pub(super) fn assess(
     } else {
         false
     };
+    let frozen_estimate_verified =
+        source_bound && plan.schema_version == 2 && plan.estimated_seconds.is_some();
     Ok(json!({
         "planSha256":request.plan.sha256,
         "captureSha256":request.capture.sha256,
@@ -532,7 +542,8 @@ pub(super) fn assess(
         "memoryThresholdMet":performance_eligible.then_some(memory_pass),
         "screenPassed":performance_eligible && accuracy_preserved && edit_improved_smaller && latency_pass && memory_pass,
         "sourceBoundCaptureVerified":source_bound,
-        "sourceBoundScreenPassed":source_bound.then_some(performance_eligible && accuracy_preserved && edit_improved_smaller && latency_pass && memory_pass),
+        "independentlyFrozenEstimateVerified":frozen_estimate_verified,
+        "sourceBoundScreenPassed":source_bound.then_some(frozen_estimate_verified && performance_eligible && accuracy_preserved && edit_improved_smaller && latency_pass && memory_pass),
         "nativePrivateMemoryDefinition":source_bound.then_some("25 ms sampled root-process private commit peak; lower bound, excludes mapped residency"),
         "powerStability":"unknown-between-endpoints",
         "independentProvenanceVerified":false,
@@ -598,7 +609,7 @@ mod plan_tests {
             .as_str()
             .ok_or("Missing ASR plan JSON.")?
             .as_bytes();
-        let plan: Plan = bounded_input::read_json_bytes(bytes)?;
+        let mut plan: Plan = bounded_input::read_json_bytes(bytes)?;
         assert_eq!(report["planSha256"], identity::sha256(bytes));
         assert_eq!(plan.schema_version, 2);
         assert_eq!(
@@ -608,7 +619,15 @@ mod plan_tests {
         assert_eq!(plan.smaller_model_sha256, digest('a'));
         assert_eq!(plan.estimated_seconds, Some(120));
         assert_eq!(native_budget_seconds(&plan, 120)?, 300);
+        assert_eq!(current_native_budget_seconds(&plan, 120)?, 300);
         assert!(native_budget_seconds(&plan, 121).is_err());
+        assert!(current_native_budget_seconds(&plan, 121).is_err());
+        plan.schema_version = 1;
+        plan.estimated_seconds = None;
+        // Replay can still describe historical work, but the producer cannot
+        // start a new qualification capture from an unpinned estimate.
+        assert_eq!(native_budget_seconds(&plan, 120)?, 300);
+        assert!(current_native_budget_seconds(&plan, 120).is_err());
         assert_eq!(report["samplesPerArm"], 201);
         assert_eq!(report["samplesAllArms"], 603);
         assert_eq!(report["referenceWords"], 2);

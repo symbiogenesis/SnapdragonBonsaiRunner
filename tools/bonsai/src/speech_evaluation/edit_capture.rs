@@ -10,6 +10,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
 
+const GIB: u64 = 1024 * 1024 * 1024;
+const MEMORY_LIMIT_BYTES: u64 = 16 * GIB;
+const REQUIRED_AVAILABLE_BYTES: u64 = 9 * GIB;
+const PHYSICAL_RESERVE_BYTES: u64 = 5 * GIB;
+const WORK_RESERVE_SECONDS: u64 = 30;
+const SAMPLE_INTERVAL_MILLISECONDS: u64 = 25;
+
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -158,6 +165,27 @@ fn verify_arm(
             "TTS arm did not complete with verified teardown and resource observations.".into(),
         );
     }
+    if assessment.workload.is_some()
+        && (entry["processId"]
+            .as_u64()
+            .is_none_or(|id| !(1..=u64::from(u32::MAX)).contains(&id))
+            || [
+                "peakWorkingSetBytes",
+                "sampledPeakPrivateBytes",
+                "peakJobMemoryBytes",
+            ]
+            .iter()
+            .any(|field| {
+                entry[*field]
+                    .as_u64()
+                    .is_none_or(|n| !(1..=MEMORY_LIMIT_BYTES).contains(&n))
+            })
+            || entry["minimumAvailablePhysicalBytes"]
+                .as_u64()
+                .is_none_or(|n| n < PHYSICAL_RESERVE_BYTES))
+    {
+        return Err("TTS arm lacks complete process and bounded memory evidence.".into());
+    }
     let handoff = parse_pin(&entry["request"])?;
     let arm: Arm = decode(&handoff.read(64 * 1024)?)?;
     validate_arm(&arm).map_err(|error| error.to_string())?;
@@ -248,10 +276,20 @@ pub(super) fn verify_run(
     let hard = count("hardDeadlineTick")?;
     let estimated = count("estimatedSeconds")?;
     let finished = count("finishedTick")?;
+    if let Some(workload) = &assessment.workload {
+        workload.verify_run(run)?;
+        if run["privateMemoryLimitBytes"] != MEMORY_LIMIT_BYTES
+            || run["requiredAvailableBytes"] != REQUIRED_AVAILABLE_BYTES
+            || run["physicalReserveBytes"] != PHYSICAL_RESERVE_BYTES
+            || run["sampleIntervalMilliseconds"] != SAMPLE_INTERVAL_MILLISECONDS
+        {
+            return Err("TTS capture substituted its resource limits or sampling policy.".into());
+        }
+    }
     if start == 0
         || frequency == 0
         || !(60..=900).contains(&allowance)
-        || !(30..=allowance).contains(&estimated)
+        || !(WORK_RESERVE_SECONDS..=allowance).contains(&estimated)
         || finished < start
         || finished >= hard
         || count("elapsedTicks")? != finished - start
@@ -260,7 +298,7 @@ pub(super) fn verify_run(
             .and_then(|ticks| start.checked_add(ticks))
             != Some(hard)
         || frequency
-            .checked_mul(allowance - 30)
+            .checked_mul(allowance - WORK_RESERVE_SECONDS)
             .and_then(|ticks| start.checked_add(ticks))
             != Some(work)
     {
@@ -279,7 +317,7 @@ pub(super) fn verify_run(
             .as_u64()
             .ok_or("Missing TTS arm finish.")?;
         if arm_start < previous
-            || arm_end < arm_start
+            || arm_end <= arm_start
             || arm_end >= work
             || arm_end > finished
             || entry["elapsedTicks"].as_u64() != Some(arm_end - arm_start)
@@ -364,7 +402,9 @@ mod tests {
         let common = profile(4)?;
         let plan = super::super::run(json!({"operation":"tts-edit-plan",
             "executableSha256":"a".repeat(64),"modelSetSha256": common["modelSetSha256"],
-            "settingsSha256":common["settingsSha256"]}))?;
+            "settingsSha256":common["settingsSha256"],
+            "workload":{"totalAllowanceSeconds":300,"estimatedSeconds":100,
+                "workloadReason":"Two fixed pairs in fresh paired arms."}}))?;
         let plan_bytes = plan.to_string();
         let plan_pin = file(&dir.join("plan.json"), plan_bytes.as_bytes())?;
         let (_, assessment) = listening::admit_plan(plan_bytes.as_bytes())?;
@@ -434,7 +474,8 @@ mod tests {
             let power = json!({"Status":"unknown","Source":"GetSystemPowerStatus","AcConnected":null,"BatterySaver":null,"BatteryPercent":null});
             arms.push(json!({"arm":name,"status":"completed","teardownConfirmed":true,
                 "startedTick":2000+arm_index*2000,"finishedTick":3000+arm_index*2000,"elapsedTicks":1000,
-                "remainingJobMembers":0,"exitCode":0,"memorySamples":1,"peakWorkingSetBytes":1,
+                "processId":1,"remainingJobMembers":0,"exitCode":0,"memorySamples":1,"peakWorkingSetBytes":1,
+                "sampledPeakPrivateBytes":1,"minimumAvailablePhysicalBytes":PHYSICAL_RESERVE_BYTES,
                 "peakJobMemoryBytes":1,"request":handoff,"receipt":receipt,"powerBefore":power,"powerAfter":power}));
         }
         let power = json!({"Status":"unknown","Source":"GetSystemPowerStatus","AcConnected":null,"BatterySaver":null,"BatteryPercent":null});
@@ -442,11 +483,35 @@ mod tests {
             "planSha256":plan_pin.sha256,"assessmentSha256":plan["assessmentSha256"],"performanceQualified":false,
             "powerBefore":power,"powerAfter":power,"workers":4,"ownerStartedTick":1000,"workDeadlineTick":271_000,
             "hardDeadlineTick":301_000,"clockFrequency":1000,"totalAllowanceSeconds":300,"estimatedSeconds":100,
+            "workloadReason":"Two fixed pairs in fresh paired arms.",
             "finishedTick":6000,"elapsedTicks":5000,
+            "privateMemoryLimitBytes":MEMORY_LIMIT_BYTES,"requiredAvailableBytes":REQUIRED_AVAILABLE_BYTES,
+            "physicalReserveBytes":PHYSICAL_RESERVE_BYTES,"sampleIntervalMilliseconds":SAMPLE_INTERVAL_MILLISECONDS,
             "arms":arms});
         let verify = |value: &Value| verify_run(&plan_pin, &plan, &assessment, value);
         let evidence = verify(&run)?;
         assert_eq!(evidence[0].len(), 2);
+        // Internally coherent producer arithmetic cannot replace the
+        // independently reviewed estimate or reason.
+        run["estimatedSeconds"] = json!(101);
+        assert!(verify(&run).is_err());
+        run["estimatedSeconds"] = json!(100);
+        run["workloadReason"] = json!("Different declaration.");
+        assert!(verify(&run).is_err());
+        run["workloadReason"] = json!("Two fixed pairs in fresh paired arms.");
+        run["privateMemoryLimitBytes"] = json!(MEMORY_LIMIT_BYTES + 1);
+        assert!(verify(&run).is_err());
+        run["privateMemoryLimitBytes"] = json!(MEMORY_LIMIT_BYTES);
+        for (field, invalid, original) in [
+            ("processId", json!(0), json!(1)),
+            ("sampledPeakPrivateBytes", json!(MEMORY_LIMIT_BYTES + 1), json!(1)),
+            ("minimumAvailablePhysicalBytes", json!(PHYSICAL_RESERVE_BYTES - 1), json!(PHYSICAL_RESERVE_BYTES)),
+            ("peakJobMemoryBytes", json!(MEMORY_LIMIT_BYTES + 1), json!(1)),
+        ] {
+            run["arms"][0][field] = invalid;
+            assert!(verify(&run).is_err());
+            run["arms"][0][field] = original;
+        }
         run["arms"][0]["teardownConfirmed"] = json!(false);
         assert!(verify(&run).is_err());
         run["arms"][0]["teardownConfirmed"] = json!(true);

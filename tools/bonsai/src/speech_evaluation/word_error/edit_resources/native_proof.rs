@@ -312,11 +312,11 @@ mod tests {
         let plan = pin(
             &dir.join("plan.json"),
             &json!({
-                "schemaVersion":1,"referenceSha256":reference.sha256,"executableSha256":digests[2],
+                "schemaVersion":2,"referenceSha256":reference.sha256,"executableSha256":digests[2],
                 "settingsSha256":settings,"referenceModelSha256":model,"smallerModelSha256":digests[0],
                 "adapterSha256":digests[1],"adapterScale":1.0,"derivation":derive,
                 "workloadSha256":workload.sha256,"order":["smaller","original","edited"],
-                "budgetMs":300_000,"budgetReason":"Synthetic source-control fixture.",
+                "budgetMs":300_000,"budgetReason":"Synthetic source-control fixture.","estimatedSeconds":180,
                 "minLatencySavingsBasisPoints":1000,"minPrivateSavingsBytes":10
             }),
         )?;
@@ -462,6 +462,10 @@ mod tests {
         let report = screen(&proof)?;
         assert_eq!(report["resourceScreen"]["sourceBoundScreenPassed"], true);
         assert_eq!(
+            report["resourceScreen"]["independentlyFrozenEstimateVerified"],
+            true
+        );
+        assert_eq!(
             report["resourceScreen"]["independentProvenanceVerified"],
             false
         );
@@ -472,6 +476,9 @@ mod tests {
         proof.work_deadline_tick += 1;
         assert!(screen(&proof).is_err());
         proof.work_deadline_tick -= 1;
+        proof.estimated_seconds += 1;
+        assert!(screen(&proof).is_err());
+        proof.estimated_seconds -= 1;
         let mut wrong_receipt: Value = decode(&proof.arms[2].receipt.read(64 * 1024)?)?;
         wrong_receipt["pcmSha256s"]
             .as_array_mut()

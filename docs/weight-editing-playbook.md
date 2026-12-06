@@ -357,7 +357,10 @@ reported sampled private-commit peak is a 25 ms lower bound, not mapped model
 residency or a measured continuous peak. Equal power endpoints do not establish
 uninterrupted stability. Legacy resource screens remain diagnostics;
 `sourceBoundCaptureVerified` and `sourceBoundScreenPassed` distinguish the
-native replay. External authentication, held-out acceptance, hosted/actual
+native replay. New captures require a schema-2 plan with its independently
+frozen conservative estimate. Historical native proofs remain replayable but
+cannot pass the current source-bound screen without
+`independentlyFrozenEstimateVerified`. External authentication, held-out acceptance, hosted/actual
 device evidence and production qualification remain separate and required.
 
 #### Capture the frozen TTS candidate against its parent
@@ -370,8 +373,11 @@ independently. Use `speech-evaluation` with operation `tts-edit-profile` and
 `workers` (an explicit integer) to derive the compiled Q8_0 model-set digest and
 canonical common settings digest without loading weights. Independently review
 those identities and the executable SHA-256; supply them to
-`tts-edit-plan`. Save and pin its entire JSON result and exact embedded
-`assessmentJson` before capture.
+`tts-edit-plan`. Include a `workload` object containing
+`totalAllowanceSeconds`, `estimatedSeconds` and `workloadReason`. This binds
+the original allowance, conservative estimate and reason to the independently
+frozen assessment alongside the paired request inventory. Save and pin its
+entire JSON result and exact embedded `assessmentJson` before capture.
 
 Use `speech-evaluation` with operation `tts-edit-capture` and these fields:
 
@@ -385,7 +391,8 @@ Use `speech-evaluation` with operation `tts-edit-capture` and these fields:
 - `ownerStartedTick`, `clockFrequency`: the original owner's monotonic counter
   and frequency; `totalAllowanceSeconds`, `estimatedSeconds`,
   `workloadReason`: the original, predeclared allowance, conservative estimate
-  including preparation, both arms, cleanup and retention, and the reason;
+  including preparation, both arms, cleanup and retention, and the reason
+  (exactly as frozen in the plan);
 - `parentProcessId`, `parentCreationTimeFileTime`: the live owning process identity.
 
 The operation neither provisions nor compiles. It requires two fresh supervised
@@ -406,6 +413,11 @@ per-arm and aggregate power observations, resource observations, original
 deadline, failure/teardown and exact child receipt/request pins. Incomplete or
 mismatched runs do not publish a usable listening manifest. Retain the producer
 requests, receipt, original reference PCM and WAVs for independent replay.
+Current replay also enforces the fixed resource-policy constants and rejects
+missing/nonpositive process and memory samples, sampled or Job peaks above
+the 16 GiB process limit, sampled availability below 5 GiB, and nonpositive
+arm duration. Sampled peaks remain lower bounds; equal endpoint power snapshots
+do not establish uninterrupted power stability.
 
 The resulting `captures.json` schema 2 references the exact plan, run
 summary and per-arm reference PCM. `tts-edit-listening` re-verifies those
@@ -415,10 +427,14 @@ original bytes and the frozen assessment, requires review schema 2 and explicit
 Historical schema-1 captures remain readable as rubric diagnostics, not
 source-bound capture evidence. For the current two-review comparison use
 `tts-edit-listening-consensus` with `captures`, `assessment`, `policy` and
-exactly two `reviews` (all absolute paths and SHA-256 pins). Before collecting
-either review, run `tts-edit-review-contexts` with the same `captures`,
+exactly two `reviews` (all absolute paths and SHA-256 pins).
+Older source-bound plans without the workload declaration may still be replayed
+as rubric diagnostics, but a favorable consensus remains
+`pending-frozen-workload`. Before collecting either review, run
+`tts-edit-review-contexts` with the same `captures`,
 `assessment` and `rubric` pins plus the fixed
-`firstReviewerEditedFirst` boolean array. The result contains a separate
+`firstReviewerEditedFirst` boolean array and confirm
+`independentlyFrozenWorkloadVerified`. The result contains a separate
 `contextJson` and `contextSha256` for each reviewer and an operator-only file
 copy inventory. Save the exact context JSON bytes (not a reserialization);
 present each reviewer only their own context, exact rubric and complete
