@@ -145,7 +145,7 @@ mod tests {
         let second = Some(vec!["position".to_owned()]);
         assert_eq!(repeated_misses(&[first.clone(), second.clone()]), second);
         assert_eq!(repeated_misses(&[first.clone(), None]), None);
-        assert_eq!(repeated_misses(&[first.clone()]), None);
+        assert_eq!(repeated_misses(std::slice::from_ref(&first)), None);
         assert_eq!(repeated_misses(&[first, Some(vec![])]), Some(vec![]));
     }
 }
