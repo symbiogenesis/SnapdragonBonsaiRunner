@@ -549,9 +549,13 @@ inference, quality and low-rank transfer remain unmeasured.
    projector with DaisyRose and with the standalone candidate using the same
    image bytes, prompts, runtime, placement, sampling and completion caps.
    In `dr-g2-capture`, supply `mmprojPath`, `multimodalPrompts`, and
-   `visionPrimary: true`. Each image case carries `promptId`, `category`,
-   `promptText`, `imagePath`,
-   `imageSha256`, and optional `maxCompletionTokens`. Give each independent
+   `visionPrimary: true`. Use the four `capturePrompts` arrays from the
+   vision-primary `dr-g2-plan` for both profiles, with scale grid `[0,1]` and
+   selected scale `1.0`. Each capture uses one zero-scale pair, six text pairs
+   and three held-out image pairs. The prepared requests bind the embedded
+   PNGs by ID, prompt, category and SHA-256. Each profile has a ceiling of
+   2,800 generated tokens. Budget for both profiles and their prefills before
+   starting the comparison. Give each independent
    image-capable agent the exact hash-matched PNG and the frozen answer rubric with the blinded
    packet. Check known image facts and expected answer fields mechanically
    when an oracle exists; use independent image-capable agents for the

@@ -1515,14 +1515,14 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   authenticated licensed factors, compatible writer basis and the NPU-friendly
   envelope. Qualify derivation, zero-scale identity and a disjoint DR-G2 profile
   before runtime work.
-  The pinned ZwZ2/Qwen public pairing failed effective tokenizer parity on
-  combining marks. Reopen this donor only after a measured PQ2 image gap and
-  publisher evidence for the raw weight terms and a compatible exact training
-  base. For an admitted pairing, qualify the writer basis and low-rank
-  signal. Replay both schema-3 DR-G2 applications against matched PQ2 and
-  DaisyRose held-out captures with fresh blinded graders bound to their U5
-  qualifications. Require visual improvement, text nonregression and
-  bit-exact zero-scale behavior before testing composition.
+  All 13 known weight-bearing public Qwen revisions share the tokenizer
+  that failed the ZwZ2 combining-mark case. Reopen this donor only after a
+  measured PQ2 image gap and publisher evidence for the raw weight terms and
+  a compatible exact training base. For an admitted pairing, qualify the
+  writer basis and low-rank signal. Replay both schema-3 DR-G2 applications
+  against matched PQ2 and DaisyRose held-out captures with fresh blinded
+  graders bound to their U5 qualifications. Require visual improvement,
+  text nonregression and bit-exact zero-scale behavior before testing composition.
   [ZwZ2 donor procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
 - [ ] **NQ-1 — Qualify opt-in NariQ trellis on native CPU.** Bind each locked
   `2.0bpw`, `2.5bpw` and `3.0bpw` representation, compatible adapter state

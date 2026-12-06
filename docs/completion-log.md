@@ -5,6 +5,8 @@ work and links to the acceptance contracts.
 
 ## 2026-12-06
 
+- Prepared the exact ZwZ2 held-out capture inputs, added physical-memory admission before model intake and at launch, and required fresh matched grading sessions for donor comparison. The mirror confirms the same raw shards and supplies no exact training revision. [Donor screen](daisyrose-composition.md#zwz2-vision-donor-screen)
+
 - Measured a tokenizer parity failure for the public ZwZ2/Qwen pair (37 vs. 34 IDs on combining marks), qualified both image graders at 12/12 U5 decisions, and bound new donor comparisons to a replayed discovery miss on the same device family. [Tokenizer receipt](evidence/zwz2-tokenizer-reference.json) · [Grader receipts and donor decision](daisyrose-composition.md#zwz2-vision-donor-screen)
 
 - Froze six ZwZ2 image cases, corrected red/blue reversal in Windows image resizing, added plain-PQ2 discovery and matched DaisyRose/donor review, and audited 1,184 shared tensor headers. X2 verified its inputs and stopped at memory admission with zero responses. [Donor screen](daisyrose-composition.md#zwz2-vision-donor-screen) · [X2 receipt](evidence/zwz2-pq2-x2-discovery.json)
