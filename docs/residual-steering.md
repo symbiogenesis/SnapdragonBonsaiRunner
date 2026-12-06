@@ -190,6 +190,10 @@ The same `SB2STR02` extraction pipeline covers both surgical refusal relief and
   against a pinned Prism runtime `< 0.1.42` is rejected fail-closed at startup;
   `v2` (`SB2STR02`) artifacts and `v1` half-space `threshold` controls require
   Prism `v0.1.49+`. Runner pins `v0.1.53`.
+  An explicitly supplied and verified `SB2STR02` bundle starts enabled in new
+  conversations at scale 1.0, using its recorded norm-preservation setting.
+  To run a loaded-zero control, set the per-turn scale to zero. To launch
+  without the bundle, omit the explicit path and use `--no-residual-direction`.
   [Runtime lock](../config/prism-inference.lock.json)
 - **Broker policy (`bonsai-cpu-policy::residual_projection` & `bonsai-broker`):**
   [swift-lora.direction.json](../config/swift-lora.direction.json) keeps

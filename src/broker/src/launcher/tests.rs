@@ -634,7 +634,7 @@ fn daisyrose_active_cache_aliases_preserve_explicit_pin() -> std::io::Result<()>
             .map_err(launch_error)?
             .ok_or_else(|| std::io::Error::other("Missing verified custom adapter"))?
             .default_scale_tenths,
-        0
+        10
     );
 
     // A hosted file can appear after selection resolved to the local cache path.
@@ -2831,7 +2831,7 @@ fn daisyrose_stacks_with_nariq_cow_reserve_and_ignores_pq2_pinned_lock() -> std:
         .flatten()
         .ok_or_else(|| std::io::Error::other("missing verified daisyrose"))?;
     assert!(!verified.sheddable);
-    assert_eq!(verified.default_scale_tenths, 0);
+    assert_eq!(verified.default_scale_tenths, 10);
     let reserve = verified.reserve_bytes();
     assert_eq!(
         reserve,
@@ -3626,6 +3626,7 @@ fn residual_projection_v1_and_v2_bundle_verification_and_fail_closed_gates() -> 
                 .map_err(|err| std::io::Error::other(format!("v2 verify failed: {err:?}")))?
                 .ok_or_else(|| std::io::Error::other("missing v2 guard"))?;
         assert!(verified_v2.is_v2);
+        assert!(verified_v2.default_enabled);
         assert_eq!(verified_v2.bytes, expected_v2_len);
         assert!(!verified_v2.default_norm_preserving);
         assert_eq!(verified_v2.guard.path(), v2_path.as_path());

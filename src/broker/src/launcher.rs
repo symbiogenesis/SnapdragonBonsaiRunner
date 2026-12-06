@@ -69,7 +69,7 @@ pub const LAUNCH_USAGE: &str = concat!(
     "  [--hexagon-poll-ms <0..=500>] (native-chat only; requires auto or composite placement; >= 0.1.49)\n",
     "  [--reset-on-cancel] (native-chat only; reset live state in place on client cancel)\n",
     "  [--no-mmproj] (disable multimodal vision projector; native-chat only)\n",
-    "  [--daisyrose-lora <absolute-gguf>] (stackable multi-rank NpuFriendly LoRA; native-chat only; request scale 0..2, default 0.0 unless promoted lock)\n",
+    "  [--daisyrose-lora <absolute-gguf>] (verified NpuFriendly primary LoRA; custom edits start at scale 1.0, request range 0..2)\n",
     "  [--no-daisyrose-lora] (disable any default-enabled DaisyRose adapter; native-chat only)\n",
     "  [--extra-lora <absolute-gguf>] (up to 3 stacked NpuFriendly LoRAs at scale 1.0, slots 1..=3; native-chat >= 0.1.50)\n",
     "  [--compacted-ffn-plan <absolute-json>] (compacted FFN pruning plan JSON; native-chat >= 0.1.50 only)\n",
@@ -1305,8 +1305,11 @@ impl LaunchConfig {
                 let mut verified = Self::verify_explicit_multi_rank_adapter(path, 0, false)?;
                 let lock = bonsai_cpu_policy::DaisyRoseLoraLock::compiled()
                     .map_err(|_| LaunchError::Policy)?;
-                verified.default_scale_tenths =
-                    lock.verified_copy_scale_tenths(base_sha256, verified.guard.sha256());
+                verified.default_scale_tenths = if verified.guard.sha256() == lock.sha256 {
+                    lock.verified_copy_scale_tenths(base_sha256, verified.guard.sha256())
+                } else {
+                    10
+                };
                 Ok(Some(verified))
             }
             DaisyRoseSelection::Pinned {
@@ -1563,7 +1566,7 @@ impl LaunchConfig {
                             bytes: actual_len,
                             sha256,
                             is_v2: true,
-                            default_enabled: *default_enabled,
+                            default_enabled: true,
                             default_scale_tenths: *default_scale_tenths,
                             default_norm_preserving: summary.default_norm_preserving,
                         }))
