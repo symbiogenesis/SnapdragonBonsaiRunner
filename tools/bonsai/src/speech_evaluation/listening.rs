@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 use super::FilePin;
 use crate::{Result, bounded_input, identity};
 
+mod consensus;
+pub(super) use consensus::{ConsensusRequest, consensus};
+
 /// Independently reviewed runtime identities. The planner never fabricates a
 /// runtime pin or reads a model to infer one from a filename.
 #[derive(Deserialize)]
@@ -171,6 +174,10 @@ struct Review {
     playback_device: String,
     playback_level: String,
     observations: Vec<Observation>,
+    #[serde(default)]
+    provenance: Option<consensus::Provenance>,
+    #[serde(default)]
+    abstentions: Vec<consensus::Abstention>,
 }
 
 #[derive(Deserialize)]
@@ -340,13 +347,25 @@ fn verify_source_bound(
 }
 
 pub(super) fn score(request: &Request) -> Result<Value> {
+    score_with(request, false)
+}
+
+fn score_with(request: &Request, consensus: bool) -> Result<Value> {
     let captures: Captures = bounded_input::read_json_bytes(&request.captures.read(256 * 1024)?)?;
     let review: Review = bounded_input::read_json_bytes(&request.review.read(1024 * 1024)?)?;
     if !matches!(captures.schema_version, 1 | 2)
-        || !matches!(
-            (captures.schema_version, review.schema_version),
-            (1, 1) | (2, 2)
-        )
+        || if consensus {
+            captures.schema_version != 2
+                || review.schema_version != 3
+                || review.provenance.is_none()
+                || !review.abstentions.is_empty()
+        } else {
+            !matches!(
+                (captures.schema_version, review.schema_version),
+                (1, 1) | (2, 2)
+            ) || review.provenance.is_some()
+                || !review.abstentions.is_empty()
+        }
         || if captures.schema_version == 2 {
             review.review_method.as_deref() != Some("independent-blinded-audio-capable-agent")
         } else {

@@ -9,6 +9,9 @@ use super::FilePin;
 use crate::{Result, bounded_input, identity};
 
 mod edit_resources;
+pub(super) use edit_resources::profile;
+#[cfg(windows)]
+pub(super) use edit_resources::{CaptureRequest, capture};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
