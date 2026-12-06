@@ -71,9 +71,17 @@ The Linux planner restores locked downloads and compiler/image-isolated incremen
 outputs after source changes, then builds and runs impact selection. The Linux
 orchestration job starts independently with its own cache and runs the PowerShell
 fixtures, CPU-bundle tests and the full CI-tool regression suite while Windows
-jobs run. Windows Release requires successful
-Foundation and Source checks for its exact main-push source before the build
-fan-out, then verifies those prerequisites again before publication. Foundation
+jobs run. Windows Release is dispatch-only: the release coordinator waits for
+successful Foundation and Source checks for the exact reserved main-push
+source, then confirms one version-specific `workflow_dispatch` with required
+`tag`, `expected_revision` and `prerelease` inputs. The run is titled
+`Windows ARM64 release <tag>` and validates both prerequisite runs before the
+build fan-out, then again before publication. Successful ordinary pushes or
+prerequisite completions do not dispatch releases. `-NoWait` stops waiting
+only after confirming dispatch, preserving the reservation while the run is
+active; resume the same operation with `-Publish` to verify publication.
+Historical automatically triggered releases remain verifiable, not a path for
+new dispatches. Foundation
 owns formatting, Clippy, documentation and tests. Release's five build-only lanes
 link with the same non-incremental production `[profile.release]` codegen;
 packaging and publication reuse the same-run maintenance tools.
@@ -597,8 +605,12 @@ focused checks while preserving hosted ordinary-verdict coverage.
 Follow the [startup preflight](#action-dependency-pins) before
 workflow changes and verify supported self-hosted runner versions.
 Include the [failure audit and latest ten-run follow-up](../../docs/evidence/ci-failure-audit.md), exact-source
-Release prerequisite/rerun admission, production-only lanes and same-run tool
-reuse. The release prerequisite report records both run attempts, rechecks
+Release prerequisite/rerun admission, dispatch-only required tag/revision and
+version title, no successful skip when prerequisites or identity fail,
+production-only lanes and same-run tool reuse. Verify the coordinator dispatches
+once after both exact push prerequisites are green, retains the reservation on
+`-NoWait`, and resumes that run without re-dispatching. The release prerequisite
+report records both run attempts, rechecks
 them after artifact intake, and rejects repeated artifact IDs and ambiguous
 available build names. Verify unrestricted main-push verdicts with unchanged
 scoped selection; immutable outgoing-tip push checks; public-input writer/identity handoff; and

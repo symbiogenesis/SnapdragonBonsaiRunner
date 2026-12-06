@@ -189,9 +189,18 @@ checkers, fixtures and receipts under the
   file publication.
   Verify the Hexagon inventory alias correction and pinned-linker process-tree
   regression in the compiled owning lane, including cold Cargo host/target links.
-- [ ] Qualify coordinated publication in the next scheduled release. Verify the
-  exact Prism crates run, Runner registry pins and exact-source Windows release.
-  Cross-check the coordinator and prerequisite reports against the exact
+- [ ] Qualify coordinated publication recovery and dispatch-only handoff. The
+  original Prism v0.1.53 stage and
+  [Runner v0.3.41 recovery publication](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47479131237)
+  were verified; retain v0.3.40's
+  [failed portable source run](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/actions/runs/47477647613)
+  and untagged `874df7e5` candidate.
+  For the next coordinated release, verify that ordinary and failed prerequisite
+  runs never create a Windows Release run, one exact green-source handoff
+  dispatches one version-titled run, and a resumed operation never duplicates
+  it. Test `-NoWait` after a confirmed dispatch with the reservation retained,
+  and plain `-Publish` resumption through verified publication. Cross-check the
+  coordinator and prerequisite reports against the exact
   registry and GitHub records, including the original operation and run
   identities, source, tag object, manifest and asset digests. Match the
   published executable to the owning release run's retained smoke receipt.
@@ -2204,11 +2213,13 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   on a worker advertising the capability. Verify exact ties, subnormals,
   nonfinite handling, RNG, checkpoint reuse, cancellation and full-logit fallback.
   Qualify the opt-in Prism `--vulkan-compact-sampled-top-k` candidate for
-  `k=2..20` and its full-logit fallbacks. Runner's source-only broker route
+  `k=2..20` and its full-logit fallbacks. Runner's explicit broker-only route
   and Prism `5c53b20` bind the option to active authenticated readiness. Run
   the owning parser, readiness and canonical-request regressions. The verified
   Prism v0.1.53 release commit `31d60fa` is the exact broker allowlist entry;
-  confirm the coordinated Runner runtime re-pin and reject all other pins.
+  Runner v0.3.41 pins that verified bundle and the coordinated broker capability
+  regression passed. Qualify the exact physical request and readiness rejection
+  paths; all other pins remain rejected.
   Compare signed Hexagon separately
   after solver admission. Include masks, history penalties, operation order,
   ties, RNG and logprobs in the controls. Record
@@ -2348,9 +2359,9 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   `--serial-hybrid-prefill` serving schedule with contiguous layer handoffs,
   generation-bound work counts and cancellation rollback. Prism `5c53b20` and
   Runner's broker-only source route bind the initialized serial schedule to
-  its authenticated readiness fact. The verified v0.1.53 `31d60fa` release
-  is allowlisted; qualify the coordinated pin and both matching and rejected
-  handoffs before a physical trial.
+  its authenticated readiness fact. The released Runner v0.3.41 pins the
+  allowlisted v0.1.53 `31d60fa` runtime. Qualify both matching and rejected
+  handoffs and the serving-access route before a physical trial.
   Compare whole Adreno
   graph prefill and CPU tiled prefill with resident Hexagon decode. Screen
   double-buffered handoff for compatible placement, preserving generation-bound

@@ -7,6 +7,8 @@ work and links to the acceptance contracts.
 
 - Integrated four more weight-edit source lanes at `51b72c40`: FFN timing/composition/failure admission, W1/W2/W4 typed evaluation and replay, exact DR-G2 short-answer agent review, ASR three-arm capture, and TTS listening consensus; four wrapper/language controls, two named artifact/TTS regressions and ASR Release build passed in 373.7 seconds, while the tools compilation failure was repaired at `2e13177d` without retry and all 16 tools/empirical/promotion verdicts remain in PLAN.
 
+- Recovered and integrated the interrupted dispatch-only Windows Release workflow, coordinator, contract checks and documentation at `d2c2e820`; the startup preflight and all 16 fixtures, eight named native Rust regressions and language guard passed (integrated Rust/language check 49.0 seconds, AC online at both endpoints, 95% charging, battery saver unknown); exact hosted release-handoff qualification remains in PLAN.
+
 - Integrated four ambitious weight-edit source lanes at `6705d69c`: independent FFN fit/replay and Job supervision, W1/W2 control attribution and diagnostic evidence, W8 per-dimension review admission, ASR ordered PCM, and native paired TTS capture; two wrapper cases, language guard, TTS qualification regression and Release build passed in 165.3 seconds, while the tools compiler failure was corrected at `438a0a5e` without retry and all 15 tools regression verdicts and empirical gates remain in PLAN.
 
 - Reverified the cached DR-W1 DaisyRose and frozen rank-one TTS adapter byte identities, prioritized existing candidates without changing defaults, and integrated exact two-pair TTS listening-plan preparation; three selected Windows ARM64 regressions and the language guard passed in 68.2 seconds, with live captures and independent promotion acceptance still in PLAN.
@@ -29,6 +31,7 @@ work and links to the acceptance contracts.
 
 ## 2026-12-04
 
+- Published and verified Runner v0.3.41 (`e8c3bc55`) with Prism v0.1.53 (`31d60fa`) after preserving the failed untagged v0.3.40 candidate and reusing the original verified Prism stage; exact Foundation, Source checks, broker capability and release smoke gates passed.
 - Passed X2-90's source-bound synthetic F16 fused/decomposed attention-vs-CPU and short-verifier all-row/state/rollback cases on Prism v0.1.53; no performance or actual-model promotion.
 - Added source-bound prebuilt exact-case native Job supervision and passed X2-90's indexed GDN range/history controls and physical two-owner fused convolution/GDN replay on Prism v0.1.53.
 - Published and verified Prism v0.1.53, exact commit `31d60fa`, and added that commit to Runner's opt-in accelerator trial allowlist; physical qualification remains separate.

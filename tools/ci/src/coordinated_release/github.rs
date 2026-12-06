@@ -94,10 +94,14 @@ impl Workflow<'_> {
             "actions/workflows/{}/runs?branch=main&event={EVENT}&head_sha={}&per_page=100",
             self.file, self.revision
         );
+        self.admit_run_inventory(self.api(&route)?)
+    }
+
+    fn admit_run_inventory(&self, runs: Runs) -> Result<Option<Run>> {
         let Runs {
             total_count,
             workflow_runs,
-        } = self.api(&route)?;
+        } = runs;
         if total_count != workflow_runs.len() {
             return Err(format!(
                 "{} workflow run inventory is incomplete.",
@@ -156,27 +160,16 @@ impl Workflow<'_> {
         }
     }
 
-    fn run_by_id_for_event(
-        &self,
-        id: u64,
-        event: &str,
-        expected_title: Option<&str>,
-    ) -> Result<Option<Run>> {
+    fn run_by_id(&self, id: u64) -> Result<Option<Run>> {
         let run: Run = self.api(&format!("actions/runs/{id}"))?;
-        run.verify_identity(self.repository, self.file, self.revision, event)?;
+        run.verify_identity(self.repository, self.file, self.revision, EVENT)?;
         if run.id != id {
             return Err("GitHub returned a different dispatch run identity.".into());
         }
-        if let Some(title) = expected_title
-            && run.display_title.as_deref() != Some(title)
-        {
+        if run.display_title.as_deref() != Some(self.title.as_str()) {
             return Ok(None);
         }
         Ok(Some(run))
-    }
-
-    fn run_by_id(&self, id: u64) -> Result<Option<Run>> {
-        self.run_by_id_for_event(id, EVENT, Some(&self.title))
     }
 
     #[cfg(test)]
@@ -255,12 +248,7 @@ impl Workflow<'_> {
         }
     }
 
-    pub(super) fn wait_for_run(
-        &self,
-        mut run: Run,
-        event: &str,
-        expected_title: Option<&str>,
-    ) -> Result<Run> {
+    pub(super) fn wait(&self, mut run: Run) -> Result<Run> {
         let id = run.id;
         let repo = self.repository;
         note(&format!(
@@ -277,13 +265,9 @@ impl Workflow<'_> {
                     ));
                 }
             }
-            run = retry_read(true, || self.run_by_id_for_event(id, event, expected_title))?
+            run = retry_read(true, || self.run_by_id(id))?
                 .ok_or("GitHub workflow run could not be verified while waiting.")?;
         }
-    }
-
-    pub(super) fn wait(&self, run: Run) -> Result<Run> {
-        self.wait_for_run(run, EVENT, Some(&self.title))
     }
 }
 
@@ -580,15 +564,12 @@ impl Release<'_> {
                 "Runner release checksums do not match the manifest and executable digests.".into(),
             );
         }
-        let recorded_run = self
-            .workflow
-            .dispatch_record()?
-            .and_then(|record| record.run_id);
+        let dispatch_record = self.workflow.dispatch_record()?;
         let run = self.verify_publication_run(
             self.workflow.api(&format!("actions/runs/{manifest_run}"))?,
             manifest_run,
             run_id,
-            recorded_run,
+            dispatch_record.as_ref(),
         )?;
         if self.require_tag()? != tag_object {
             return Err("Runner tag object changed during release readback.".into());
@@ -647,11 +628,13 @@ impl Release<'_> {
         run: Run,
         manifest_run: u64,
         watched_run: Option<u64>,
-        recorded_run: Option<u64>,
+        dispatch_record: Option<&DispatchRecord>,
     ) -> Result<Run> {
         if run.id != manifest_run
             || watched_run.is_some_and(|id| id != manifest_run)
-            || recorded_run.is_some_and(|id| id != manifest_run)
+            || dispatch_record
+                .and_then(|record| record.run_id)
+                .is_some_and(|id| id != manifest_run)
         {
             return Err("Published Runner release run differs from the expected run.".into());
         }
@@ -665,8 +648,14 @@ impl Release<'_> {
                     "Published Runner release run has an unexpected dispatch title.".into(),
                 );
             }
-        } else {
+        } else if watched_run.is_none() && dispatch_record.is_none() {
+            // Only an already-published historical release may have originated
+            // from workflow_run. Never substitute it for a confirmed dispatch.
             run.verify_identity(REPOSITORY, workflow.file, workflow.revision, "workflow_run")?;
+        } else {
+            return Err(
+                "Published Runner release did not originate from its confirmed dispatch.".into(),
+            );
         }
         if !run.succeeded()? {
             return Err("Published Runner release run has not completed successfully.".into());
@@ -674,55 +663,40 @@ impl Release<'_> {
         Ok(run)
     }
 
-    fn find_auto_release_run(&self) -> Result<Option<Run>> {
-        let route = format!(
-            "actions/workflows/{}/runs?branch=main&event=workflow_run&per_page=20",
-            self.workflow.file
-        );
-        let Runs { workflow_runs, .. } = self.workflow.api(&route)?;
-        for run in workflow_runs {
-            if run
-                .verify_identity(
-                    self.workflow.repository,
-                    self.workflow.file,
-                    self.workflow.revision,
-                    "workflow_run",
-                )
-                .is_err()
-            {
-                continue;
-            }
-            let jobs_route = format!(
-                "actions/runs/{}/attempts/{}/jobs?per_page=100",
-                run.id, run.run_attempt
-            );
-            if let Ok(jobs_doc) = self.workflow.api::<Value>(&jobs_route)
-                && let Some(jobs) = jobs_doc["jobs"].as_array()
-                && jobs.iter().any(|job| {
-                    job["name"].as_str() == Some("publish")
-                        && job["conclusion"].as_str() == Some("skipped")
-                })
-            {
-                continue;
-            }
-            return Ok(Some(run));
-        }
-        Ok(None)
-    }
-
-    fn watch_release_for(&self, run: Run, event: &str, expected_title: Option<&str>) -> Result<()> {
+    fn watch_release(&self, run: Run) -> Result<()> {
         let id = run.id;
-        self.workflow.wait_for_run(run, event, expected_title)?;
+        self.workflow.wait(run)?;
+        self.workflow.require_main()?;
         let release = retry_read(true, || {
             self.release_object()
                 .map(|release| release.filter(|object| object["draft"] == false))
         })?
         .ok_or("Successful Runner run has no visible release.")?;
-        self.verify_published(&release, Some(id))
+        self.verify_published(&release, Some(id))?;
+        self.workflow.require_main()
     }
 
-    fn watch_release(&self, run: Run) -> Result<()> {
-        self.watch_release_for(run, EVENT, Some(&self.workflow.title))
+    fn existing_handoff(&self) -> Result<Option<RunnerHandoffTarget>> {
+        let existing = self.release_object()?;
+        if let Some(existing) = &existing
+            && existing["draft"] == false
+        {
+            self.verify_published(existing, None)?;
+            return Ok(Some(RunnerHandoffTarget::Published));
+        }
+        self.workflow.require_main()?;
+        if let Some(run) = self.workflow.prior_run()? {
+            // An exact run discovered without a local receipt can be resumed,
+            // but bind that run durably before reporting a confirmed handoff.
+            if self.workflow.dispatch_record()?.is_none() {
+                self.workflow.record_dispatch(Some(run.id))?;
+            }
+            return Ok(Some(RunnerHandoffTarget::Dispatched(Box::new(run))));
+        }
+        if existing.is_some() {
+            return Err("Runner release already has a draft. Recover publication from its original workflow run.".into());
+        }
+        Ok(None)
     }
 }
 
@@ -838,94 +812,92 @@ pub(super) fn require_idle_runner(
     Ok(())
 }
 
+enum RunnerHandoffTarget {
+    Published,
+    Dispatched(Box<Run>),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum RunnerHandoff {
+    Published,
+    ConfirmedDispatch,
+}
+
+// Probe again after the prerequisites finish. A release or its prior dispatch
+// may have become visible while waiting; do not start a replacement.
+fn resolve_runner_handoff(
+    mut existing: impl FnMut() -> Result<Option<RunnerHandoffTarget>>,
+    prerequisites: impl FnOnce() -> Result<()>,
+    dispatch: impl FnOnce() -> Result<Run>,
+) -> Result<RunnerHandoffTarget> {
+    if let Some(target) = existing()? {
+        return Ok(target);
+    }
+    prerequisites()?;
+    if let Some(target) = existing()? {
+        return Ok(target);
+    }
+    dispatch()
+        .map(Box::new)
+        .map(RunnerHandoffTarget::Dispatched)
+}
+
+fn finish_runner_handoff(
+    target: RunnerHandoffTarget,
+    wait: bool,
+    watch: impl FnOnce(Run) -> Result<()>,
+    confirm: impl FnOnce(u64) -> Result<()>,
+) -> Result<RunnerHandoff> {
+    let RunnerHandoffTarget::Dispatched(run) = target else {
+        return Ok(RunnerHandoff::Published);
+    };
+    if wait || run.succeeded()? {
+        watch(*run)?;
+        return Ok(RunnerHandoff::Published);
+    }
+    confirm(run.id)?;
+    Ok(RunnerHandoff::ConfirmedDispatch)
+}
+
 pub(super) fn release_runner(
     root: &Path,
     revision: &str,
     version: &str,
     state: &Path,
     wait: bool,
-) -> Result<()> {
+) -> Result<RunnerHandoff> {
     let release = runner_release(root, revision, version, state)?;
-    let existing = release.release_object()?;
-    if let Some(existing) = &existing
-        && existing["draft"] == false
-    {
-        return release.verify_published(existing, None);
-    }
-    if let Some(run) = release.workflow.prior_run()? {
-        if !wait {
+    let target = resolve_runner_handoff(
+        || release.existing_handoff(),
+        || {
             note(&format!(
-                "Runner release workflow queued/running for {revision} (run https://github.com/{REPOSITORY}/actions/runs/{}).",
-                run.id
+                "Waiting for Runner main-push release prerequisites at {revision}"
             ))?;
-            return Ok(());
-        }
-        return release.watch_release(run);
-    }
-    if let Some(auto_run) = release.find_auto_release_run()? {
-        if !wait {
+            release.wait_for_prerequisites()
+        },
+        || {
+            release.workflow.require_main()?;
+            release.workflow.dispatch(&[
+                "--raw-field",
+                &format!("inputs[tag]={}", release.tag),
+                "--raw-field",
+                &format!("inputs[expected_revision]={revision}"),
+                "--field",
+                "inputs[prerelease]=true",
+            ])
+        },
+    )?;
+    finish_runner_handoff(
+        target,
+        wait,
+        |run| release.watch_release(run),
+        |id| {
+            release.workflow.require_main()?;
             note(&format!(
-                "Runner auto-release workflow running for {revision} (run https://github.com/{REPOSITORY}/actions/runs/{}).",
-                auto_run.id
-            ))?;
-            return Ok(());
-        }
-        return release.watch_release_for(auto_run, "workflow_run", None);
-    }
-    if existing.is_some() {
-        return Err("Runner release already has a draft. Recover publication from its original workflow run.".into());
-    }
-    if !wait {
-        note(&format!(
-            "Runner main pushed at {revision}; release.yml auto-triggers once Foundation and Source checks complete."
-        ))?;
-        return Ok(());
-    }
-    release.workflow.require_main()?;
-    note(&format!(
-        "Waiting for Runner main-push release prerequisites at {revision}"
-    ))?;
-    release.wait_for_prerequisites()?;
-    release.workflow.require_main()?;
-    if let Some(published) = release.release_object()?
-        && published["draft"] == false
-    {
-        return release.verify_published(&published, None);
-    }
-    if let Some(run) = release.workflow.prior_run()? {
-        return release.watch_release(run);
-    }
-    for attempt in 0..9 {
-        if let Some(auto_run) = release.find_auto_release_run()? {
-            return release.watch_release_for(auto_run, "workflow_run", None);
-        }
-        if let Some(published) = release.release_object()?
-            && published["draft"] == false
-        {
-            return release.verify_published(&published, None);
-        }
-        if attempt < 8 {
-            thread::sleep(VISIBILITY_INTERVAL);
-        }
-    }
-    if let Some(existing) = release.release_object()? {
-        if existing["draft"] == false {
-            return release.verify_published(&existing, None);
-        }
-        return Err(
-            "A Runner release draft appeared while waiting for prerequisites. Recover it from its original run."
-                .into(),
-        );
-    }
-    let run = release.workflow.dispatch(&[
-        "--raw-field",
-        &format!("inputs[tag]={}", release.tag),
-        "--raw-field",
-        &format!("inputs[expected_revision]={revision}"),
-        "--field",
-        "inputs[prerelease]=true",
-    ])?;
-    release.watch_release(run)
+                "Confirmed Runner release dispatch for {revision} (run https://github.com/{REPOSITORY}/actions/runs/{id})."
+            ))
+        },
+    )
 }
 
 fn prism_workflow<'a>(
@@ -1067,6 +1039,199 @@ mod tests {
         Ok(())
     }
 
+    fn dispatch_run_json(revision: &str, id: u64) -> Value {
+        json!({
+            "id": id, "run_attempt": 1, "head_sha": revision, "head_branch": "main",
+            "path": ".github/workflows/release.yml", "event": EVENT, "status": "queued",
+            "conclusion": null, "display_title": "Windows ARM64 release v0.3.14",
+            "repository": {"full_name": REPOSITORY}, "head_repository": {"full_name": REPOSITORY},
+        })
+    }
+
+    #[test]
+    fn runner_dispatch_inventory_requires_unique_exact_version_run() -> Result<()> {
+        let revision = "a".repeat(40);
+        let release = runner_release(Path::new("."), &revision, "0.3.14", Path::new("."))?;
+        let dispatch = dispatch_run_json(&revision, 89);
+        let admit = |count, runs| {
+            let inventory = serde_json::from_value(json!({
+                "total_count": count, "workflow_runs": runs,
+            }))
+            .map_err(|error| error.to_string())?;
+            release.workflow.admit_run_inventory(inventory)
+        };
+        assert!(admit(0, Vec::<Value>::new())?.is_none());
+        assert_eq!(admit(1, vec![dispatch.clone()])?.unwrap().id, 89);
+        assert!(admit(2, vec![dispatch.clone()]).is_err());
+        assert!(admit(2, vec![dispatch.clone(), dispatch_run_json(&revision, 90)]).is_err());
+        let mut wrong_source = dispatch.clone();
+        wrong_source["head_sha"] = json!("b".repeat(40));
+        assert!(admit(1, vec![wrong_source]).is_err());
+        let mut auto = dispatch.clone();
+        auto["event"] = json!("workflow_run");
+        assert!(admit(1, vec![auto]).is_err());
+        let mut wrong_title = dispatch;
+        wrong_title["display_title"] = json!("Windows ARM64 release v0.3.15");
+        assert!(admit(1, vec![wrong_title])?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn runner_no_wait_requires_prerequisites_and_confirmed_dispatch() -> Result<()> {
+        use std::cell::RefCell;
+
+        let events = RefCell::new(Vec::new());
+        let target = resolve_runner_handoff(
+            || {
+                events.borrow_mut().push("probe");
+                Ok(None)
+            },
+            || {
+                events.borrow_mut().push("prerequisites");
+                Ok(())
+            },
+            || {
+                events.borrow_mut().push("dispatch");
+                serde_json::from_value(dispatch_run_json(&"a".repeat(40), 89))
+                    .map_err(|error| error.to_string())
+            },
+        )?;
+        assert_eq!(
+            finish_runner_handoff(
+                target,
+                false,
+                |_| panic!("NoWait must not wait for an active run"),
+                |id| {
+                    assert_eq!(id, 89);
+                    events.borrow_mut().push("confirm");
+                    Ok(())
+                },
+            )?,
+            RunnerHandoff::ConfirmedDispatch
+        );
+        assert_eq!(
+            events.into_inner(),
+            ["probe", "prerequisites", "probe", "dispatch", "confirm"]
+        );
+        assert!(
+            resolve_runner_handoff(
+                || Ok(None),
+                || Err("Failed exact-source prerequisite".into()),
+                || panic!("Must not dispatch after failed prerequisites"),
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_runner_handoff(
+                || Err("Ambiguous pending dispatch".into()),
+                || panic!("Must not proceed with an ambiguous dispatch"),
+                || panic!("Must not repeat an ambiguous dispatch"),
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn runner_resume_reuses_prior_dispatch_and_verifies_publication() -> Result<()> {
+        let raw = dispatch_run_json(&"a".repeat(40), 89);
+        let prior_run = || -> Result<Run> {
+            serde_json::from_value(raw.clone()).map_err(|error| error.to_string())
+        };
+        let target = resolve_runner_handoff(
+            || {
+                Ok(Some(RunnerHandoffTarget::Dispatched(
+                    Box::new(prior_run()?),
+                )))
+            },
+            || panic!("Already confirmed dispatch must be recovered first"),
+            || panic!("Resume must not submit another dispatch"),
+        )?;
+        assert_eq!(
+            finish_runner_handoff(
+                target,
+                true,
+                |run| {
+                    assert_eq!(run.id, 89);
+                    Ok(())
+                },
+                |_| panic!("Publish must verify the release")
+            )?,
+            RunnerHandoff::Published
+        );
+
+        let mut probes = 0;
+        let target =
+            resolve_runner_handoff(
+                || {
+                    probes += 1;
+                    Ok((probes == 2)
+                        .then_some(RunnerHandoffTarget::Dispatched(Box::new(prior_run()?))))
+                },
+                || Ok(()),
+                || panic!("Must not replace the run that appeared while waiting"),
+            )?;
+        assert!(matches!(target, RunnerHandoffTarget::Dispatched(run) if run.id == 89));
+
+        let target = resolve_runner_handoff(
+            || Ok(Some(RunnerHandoffTarget::Published)),
+            || panic!("A verified historical publication does not need new prerequisites"),
+            || panic!("A verified historical publication must not be replaced"),
+        )?;
+        assert_eq!(
+            finish_runner_handoff(
+                target,
+                false,
+                |_| panic!("Already published"),
+                |_| panic!("Already published")
+            )?,
+            RunnerHandoff::Published
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn runner_no_wait_never_reports_failed_or_unverified_finished_dispatch() -> Result<()> {
+        let mut raw = dispatch_run_json(&"a".repeat(40), 89);
+        raw["status"] = json!("completed");
+        raw["conclusion"] = json!("failure");
+        let parse = |raw| -> Result<RunnerHandoffTarget> {
+            serde_json::from_value(raw)
+                .map(Box::new)
+                .map(RunnerHandoffTarget::Dispatched)
+                .map_err(|error| error.to_string())
+        };
+        assert!(
+            finish_runner_handoff(
+                parse(raw.clone())?,
+                false,
+                |_| panic!("Failed dispatch"),
+                |_| panic!("Failed dispatch")
+            )
+            .is_err()
+        );
+        raw["conclusion"] = json!("success");
+        assert!(
+            finish_runner_handoff(
+                parse(raw.clone())?,
+                false,
+                |_| Err("Publication verification failed".into()),
+                |_| panic!("Finished dispatch needs verification")
+            )
+            .is_err()
+        );
+        assert_eq!(
+            finish_runner_handoff(
+                parse(raw)?,
+                false,
+                |_| Ok(()),
+                |_| panic!("Finished dispatch needs verification")
+            )?,
+            RunnerHandoff::Published
+        );
+        Ok(())
+    }
+
     #[test]
     fn release_manifest_binds_source_run_executable_and_smoke() -> Result<()> {
         let revision = "a".repeat(40);
@@ -1136,9 +1301,13 @@ mod tests {
             "conclusion": "success", "display_title": release.workflow.title,
             "repository": {"full_name": REPOSITORY}, "head_repository": {"full_name": REPOSITORY},
         });
-        let verify = |raw, watched, recorded| {
+        let verify = |raw, watched, recorded: Option<u64>| {
             let run = serde_json::from_value(raw).map_err(|error| error.to_string())?;
-            release.verify_publication_run(run, 89, watched, recorded)
+            let record = recorded.map(|id| DispatchRecord {
+                revision: revision.clone(),
+                run_id: Some(id),
+            });
+            release.verify_publication_run(run, 89, watched, record.as_ref())
         };
         assert_eq!(verify(response.clone(), Some(89), Some(89))?.run_attempt, 2);
         assert!(verify(response.clone(), None, Some(90)).is_err());
@@ -1156,7 +1325,22 @@ mod tests {
         }
         response["event"] = json!("workflow_run");
         response["display_title"] = json!(format!("Windows ARM64 release {revision}"));
-        assert_eq!(verify(response, Some(89), None)?.run_attempt, 2);
+        assert_eq!(verify(response.clone(), None, None)?.run_attempt, 2);
+        assert!(verify(response.clone(), Some(89), None).is_err());
+        assert!(verify(response.clone(), None, Some(89)).is_err());
+        assert!(
+            release
+                .verify_publication_run(
+                    serde_json::from_value(response).map_err(|error| error.to_string())?,
+                    89,
+                    None,
+                    Some(&DispatchRecord {
+                        revision: revision.clone(),
+                        run_id: None
+                    }),
+                )
+                .is_err()
+        );
         Ok(())
     }
 }

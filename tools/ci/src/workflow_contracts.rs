@@ -201,6 +201,8 @@ struct DispatchInput {
     #[serde(default, rename = "type")]
     kind: Option<String>,
     #[serde(default)]
+    required: Option<bool>,
+    #[serde(default)]
     options: Option<Vec<String>>,
     #[serde(default)]
     default: Option<YamlScalar>,
@@ -218,6 +220,10 @@ struct Triggers {
     push: Option<PushTrigger>,
     #[serde(default, deserialize_with = "deserialize_present_default")]
     workflow_dispatch: Option<WorkflowDispatch>,
+    // Retain every other trigger's name so a release contract cannot silently
+    // ignore a restored workflow_run, pull_request, schedule, etc.
+    #[serde(flatten)]
+    other: BTreeMap<String, Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -377,6 +383,8 @@ impl Job {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct Workflow {
+    #[serde(default, rename = "run-name")]
+    run_name: Option<String>,
     #[serde(default)]
     on: Option<Triggers>,
     #[serde(default)]
@@ -1245,7 +1253,6 @@ fn check_foundation_planner_guard(job: &Job) -> Result<()> {
 const PLANNER_CACHE_ACTION: &str = "$/.github/actions/planner-cache";
 const PLANNER_CACHE_PATH: &str = ".github/actions/planner-cache/action.yml";
 const PLANNER_CACHE_KEY: &str = "foundation-planner-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}";
-const RELEASE_PLANNER_ELIGIBLE: &str = "steps.commit_gate.outputs.eligible == 'true'";
 
 fn check_planner_cache_action(action: &CompositeAction) -> Result<()> {
     let [_, compiler, restore] = action.runs.steps.as_slice() else {
@@ -1317,13 +1324,284 @@ fn check_planner_cache_workflows(
         "Foundation must restore via the shared planner cache action.",
     )?;
     require(
-        release_cache.and_then(|step| step.if_cond.as_ref().and_then(YamlScalar::as_str))
-            == Some(RELEASE_PLANNER_ELIGIBLE)
+        release_cache.is_some_and(|step| step.if_cond.is_none())
             && !release
                 .steps
                 .iter()
                 .any(|step| step.uses_prefix("actions/cache/save@")),
-        "Release validation must use the shared restore only when eligible.",
+        "Release validation must use the unconditional shared restore without saving.",
+    )
+}
+
+const RELEASE_BUILD_CONDITION: &str = "needs.validate.outputs.reuse_foundation_builds != 'true'";
+const RELEASE_PACKAGE_CONDITION: &str = "${{ always() && needs.validate.result == 'success' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.validate.outputs.reuse_foundation_builds == 'true')) }}";
+const RELEASE_PUBLISH_CONDITION: &str =
+    "${{ always() && needs.validate.result == 'success' && needs.package.result == 'success' }}";
+
+fn check_release_dispatch_workflow(workflow: &Workflow) -> Result<()> {
+    let triggers = workflow.on.as_ref().ok_or("Release missing triggers.")?;
+    let dispatch = triggers
+        .workflow_dispatch
+        .as_ref()
+        .ok_or("Release missing explicit dispatch trigger.")?;
+    require(
+        triggers.push.is_none() && triggers.other.is_empty() && dispatch.inputs.len() == 3,
+        "Release must be dispatch-only with exactly three inputs.",
+    )?;
+    for (name, kind, default) in [
+        ("tag", "string", None),
+        ("expected_revision", "string", None),
+        ("prerelease", "boolean", Some(YamlScalar::Bool(true))),
+    ] {
+        require(
+            dispatch.inputs.get(name).is_some_and(|input| {
+                input.required == Some(true)
+                    && input.kind.as_deref() == Some(kind)
+                    && input.default == default
+                    && input.options.is_none()
+            }),
+            format!(
+                "Release dispatch input `{name}` must have the reviewed type, required flag and default."
+            ),
+        )?;
+    }
+    require(
+        workflow.run_name.as_deref() == Some("Windows ARM64 release ${{ inputs.tag }}"),
+        "Release run title must use the explicit version tag.",
+    )?;
+    require(
+        workflow.concurrency.as_ref().is_some_and(|concurrency| {
+            concurrency.group() == "windows-release-${{ inputs.tag }}"
+                && concurrency.cancel_in_progress() == Some(&YamlScalar::Bool(false))
+        }),
+        "Release must serialize by explicit tag without cancelling a running publication.",
+    )?;
+
+    let jobs = &workflow.jobs;
+    require(
+        jobs.len() == 4 && jobs.values().all(|job| !job.has_continue_on_error()),
+        "Release must retain its four failure-propagating jobs.",
+    )?;
+    for (name, deps, condition) in [
+        ("validate", &[][..], None),
+        ("build", &["validate"][..], Some(RELEASE_BUILD_CONDITION)),
+        (
+            "package",
+            &["validate", "build"][..],
+            Some(RELEASE_PACKAGE_CONDITION),
+        ),
+        (
+            "publish",
+            &["validate", "package"][..],
+            Some(RELEASE_PUBLISH_CONDITION),
+        ),
+    ] {
+        assert_job_deps(jobs, name, deps)?;
+        let job = &jobs[name];
+        require(
+            job.if_cond.as_ref()
+                == condition
+                    .map(|value| YamlScalar::Str(value.into()))
+                    .as_ref(),
+            format!("Release job `{name}` must use its exact failure/fallback gate."),
+        )?;
+    }
+
+    let validate = &jobs["validate"];
+    require(
+        validate.steps.iter().all(|step| step.if_cond.is_none()),
+        "Release validation cannot report success by skipping a required step.",
+    )?;
+    let [target, checkout, cache, identity] = validate.steps.as_slice() else {
+        return Err("Release must bind the dispatch, check out the revision, restore the cache and validate its identity.".into());
+    };
+    require(
+        target.id.as_deref() == Some("target")
+            && target
+                .env
+                .get("EXPECTED_REVISION")
+                .and_then(YamlScalar::as_str)
+                == Some("${{ inputs.expected_revision }}")
+            && target.env.get("RELEASE_TAG").and_then(YamlScalar::as_str)
+                == Some("${{ inputs.tag }}")
+            && checkout.uses_prefix("actions/checkout@")
+            && checkout.with_str("ref") == Some("${{ steps.target.outputs.revision }}")
+            && cache.uses_exact(PLANNER_CACHE_ACTION)
+            && identity.id.as_deref() == Some("release")
+            && identity
+                .env
+                .get("RELEASE_REVISION")
+                .and_then(YamlScalar::as_str)
+                == Some("${{ steps.target.outputs.revision }}")
+            && identity.env.get("RELEASE_TAG").and_then(YamlScalar::as_str)
+                == Some("${{ inputs.tag }}"),
+        "Release validation must use the required dispatch inputs and exact checked-out revision.",
+    )?;
+    for (step, guards) in [
+        (
+            target,
+            &[
+                "Set-StrictMode -Version Latest\n$ErrorActionPreference = 'Stop'\n$PSNativeCommandUseErrorActionPreference = $true",
+                r#"if ($env:GITHUB_REPOSITORY -cne 'symbiogenesis/SnapdragonBonsaiRunner' -or
+                   $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REF -cne 'refs/heads/main') {
+                   throw 'Release must be dispatched on the canonical Runner main branch.'
+                   }"#,
+                r#"if ($env:RELEASE_TAG -cnotmatch '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') {
+                   throw 'Release tag must be canonical vMAJOR.MINOR.PATCH.'
+                   }"#,
+                r#"if ($env:EXPECTED_REVISION -cnotmatch '\A[a-f0-9]{40}\z' -or $env:GITHUB_SHA -cne $env:EXPECTED_REVISION) {
+                   throw 'Dispatched source differs from the reviewed release commit.'
+                   }"#,
+                r#"$mainRevision = @(gh api --method GET "repos/$env:GITHUB_REPOSITORY/git/ref/heads/main" --jq 'select(.ref == "refs/heads/main" and .object.type == "commit") | .object.sha')
+                   if ($mainRevision.Count -ne 1 -or $mainRevision[0] -cne $env:EXPECTED_REVISION) {
+                   throw 'Current remote main differs from the reviewed release commit.'
+                   }"#,
+                r#""revision=$($env:EXPECTED_REVISION)" >> $env:GITHUB_OUTPUT"#,
+            ][..],
+        ),
+        (
+            identity,
+            &[
+                "Set-StrictMode -Version Latest\n$ErrorActionPreference = 'Stop'\n$PSNativeCommandUseErrorActionPreference = $true",
+                r#"$prereqsRaw = (& $bonsaiCi release-prerequisites --revision $env:RELEASE_REVISION --json 2>&1 | Out-String).Trim()
+                   $prereqsExit = $LASTEXITCODE
+                   if ($prereqsExit -ne 0) {
+                   throw "Release prerequisites failed: $prereqsRaw"
+                   }"#,
+                r#"$identityRaw = (& $bonsaiCi release-validate --root $env:GITHUB_WORKSPACE --tag $env:RELEASE_TAG --expected-revision $env:RELEASE_REVISION --check-remote 2>&1 | Out-String).Trim()
+                   $validateExit = $LASTEXITCODE
+                   if ($validateExit -ne 0) {
+                   throw "Release validation failed: $identityRaw"
+                   }"#,
+                r#"$reuse = if ($prereqs.reuse_foundation_builds) { 'true' } else { 'false' }"#,
+                r#""revision=$($env:RELEASE_REVISION)" >> $env:GITHUB_OUTPUT
+                   "tag=$($identity.tag)" >> $env:GITHUB_OUTPUT
+                   "version=$($identity.version)" >> $env:GITHUB_OUTPUT
+                   "foundation_run_id=$($prereqs.foundation_run_id)" >> $env:GITHUB_OUTPUT
+                   "reuse_foundation_builds=$reuse" >> $env:GITHUB_OUTPUT"#,
+            ][..],
+        ),
+    ] {
+        let script = step
+            .run
+            .as_deref()
+            .ok_or("Release validation missing script.")?;
+        // The guarded commands must fail rather than exit successfully. Compare
+        // executable line sequences, ignoring only indentation, not YAML text.
+        let lines: Vec<&str> = script.lines().map(str::trim).collect();
+        require(
+            !script
+                .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                .any(|token| {
+                    token.eq_ignore_ascii_case("return") || token.eq_ignore_ascii_case("exit")
+                }),
+            "Release validation must not contain an early successful exit.",
+        )?;
+        for guard in guards {
+            let expected: Vec<&str> = guard.lines().map(str::trim).collect();
+            require(
+                lines
+                    .windows(expected.len())
+                    .any(|actual| actual == expected),
+                format!(
+                    "Release validation missing fail-closed guard: {}",
+                    expected[0]
+                ),
+            )?;
+        }
+    }
+    for (name, value) in [
+        ("revision", "${{ steps.release.outputs.revision }}"),
+        ("tag", "${{ steps.release.outputs.tag }}"),
+        ("version", "${{ steps.release.outputs.version }}"),
+        (
+            "foundation_run_id",
+            "${{ steps.release.outputs.foundation_run_id }}",
+        ),
+        (
+            "reuse_foundation_builds",
+            "${{ steps.release.outputs.reuse_foundation_builds }}",
+        ),
+    ] {
+        require(
+            validate.outputs.len() == 5
+                && validate.outputs.get(name).map(String::as_str) == Some(value),
+            format!("Release validation missing required output `{name}`."),
+        )?;
+    }
+    for (job, count) in [(&jobs["package"], 2), (&jobs["publish"], 1)] {
+        let downloads = job.steps.iter().filter(|step| {
+            step.uses_prefix("actions/download-artifact@")
+                && (step.with_str("pattern") == Some("release-build-*")
+                    || step.with_str("name")
+                        == Some(
+                            "bonsai-tools-windows-arm64-${{ needs.validate.outputs.revision }}",
+                        ))
+        });
+        let (mut foundation, mut fallback) = (0, 0);
+        for step in downloads {
+            match step.if_cond.as_ref().and_then(YamlScalar::as_str) {
+                Some("needs.validate.outputs.reuse_foundation_builds == 'true'") => {
+                    require(
+                        step.with_str("run-id")
+                            == Some("${{ needs.validate.outputs.foundation_run_id }}"),
+                        "Release Foundation download must use the validated Foundation run.",
+                    )?;
+                    foundation += 1;
+                }
+                Some(RELEASE_BUILD_CONDITION) => {
+                    require(
+                        !step.with.contains_key("run-id"),
+                        "Release fallback download must use the current run.",
+                    )?;
+                    fallback += 1;
+                }
+                _ => {
+                    return Err(
+                        "Release artifact download missing its exact reuse/fallback gate.".into(),
+                    );
+                }
+            }
+        }
+        require(
+            foundation == count && fallback == count,
+            "Release must retain both Foundation and fallback download arms.",
+        )?;
+    }
+    let publish = &jobs["publish"];
+    let recheck = publish
+        .steps
+        .iter()
+        .position(|step| {
+            step.if_cond.is_none()
+                && step.env.get("RELEASE_REVISION").and_then(YamlScalar::as_str)
+                    == Some("${{ needs.validate.outputs.revision }}")
+                && step.run.as_deref().is_some_and(|script| {
+                    script.lines().any(|line| {
+                        line.trim()
+                            == "& $env:BONSAI_CI_PATH release-prerequisites --revision $env:RELEASE_REVISION"
+                    }) && script.contains("$ErrorActionPreference = 'Stop'")
+                        && script.contains("$PSNativeCommandUseErrorActionPreference = $true")
+                })
+        })
+        .ok_or("Release publish must recheck prerequisites at the validated revision.")?;
+    let publication = publish
+        .steps
+        .iter()
+        .position(|step| {
+            step.if_cond.is_none()
+                && step
+                    .env
+                    .get("RELEASE_PRERELEASE")
+                    .and_then(YamlScalar::as_str)
+                    == Some("${{ inputs.prerelease }}")
+                && step.contains_in_run("prerelease = ($env:RELEASE_PRERELEASE -ceq 'true')")
+                && step.contains_in_run("release-tool --request -")
+        })
+        .ok_or("Release publication must use the explicit prerelease input.")?;
+    require(
+        recheck < publication,
+        "Release prerequisites must be rechecked before publication.",
     )
 }
 
@@ -1648,6 +1926,7 @@ pub(in crate::command) fn verify_foundation_handoff(
 ) -> Result<()> {
     let workflow: Workflow = read_yaml(root, ".github/workflows/foundation.yml")?;
     let release: Workflow = read_yaml(root, ".github/workflows/release.yml")?;
+    check_release_dispatch_workflow(&release)?;
     let check_rust: CompositeAction = read_yaml(root, ".github/actions/check-rust/action.yml")?;
     let use_tools: CompositeAction =
         read_yaml(root, ".github/actions/use-bonsai-tools/action.yml")?;
@@ -2162,30 +2441,6 @@ pub(in crate::command) fn verify_foundation_handoff(
     let validate_job = release_jobs
         .get("validate")
         .ok_or("release missing validate job")?;
-    require(
-        validate_job
-            .any_step_run_contains("release-prerequisites --revision $env:RELEASE_REVISION --json"),
-        "release validate missing release-prerequisites check.",
-    )?;
-    let publish_job = release_jobs
-        .get("publish")
-        .ok_or("release missing publish job")?;
-    require(
-        publish_job.steps.iter().any(|step| {
-            step.run.as_deref().is_some_and(|script| {
-                script
-                    .lines()
-                    .any(|line| line.trim() == "& $env:BONSAI_CI_PATH release-prerequisites --revision $env:RELEASE_REVISION")
-            })
-        }),
-        "release publish missing release-prerequisites check.",
-    )?;
-    require(
-        publish_job.if_cond.as_ref().is_some_and(|cond| {
-            cond.contains("always() && needs.validate.result == 'success' && needs.package.result == 'success' && needs.validate.outputs.should_release == 'true'")
-        }),
-        "release publish missing guarded condition for skipped fallback build",
-    )?;
     let package_job = release_jobs
         .get("package")
         .ok_or("release missing package job")?;
@@ -2197,7 +2452,6 @@ pub(in crate::command) fn verify_foundation_handoff(
         }),
         "release package missing guarded foundation reuse condition",
     )?;
-    assert_job_deps(release_jobs, "build", &["validate"])?;
     if has_shared_tools_package {
         for fragment in [
             tools_package_script,
@@ -2717,6 +2971,136 @@ mod tests {
         assert_ne!(raw, cyclic_raw);
         let cyclic: Workflow = parse_yaml(&cyclic_raw, "cyclic hexagon")?;
         assert!(!is_acyclic(&cyclic.jobs));
+        Ok(())
+    }
+
+    #[test]
+    fn release_dispatch_contracts_pass_and_reject_mutations() -> Result<()> {
+        let root = crate::command::test_workspace_root();
+        let raw = read_normalized(&root, ".github/workflows/release.yml")?;
+        let workflow: Workflow = parse_yaml(&raw, "release.yml")?;
+        check_release_dispatch_workflow(&workflow)?;
+
+        for (old, new) in [
+            (
+                "on:\n  workflow_dispatch:",
+                "on:\n  push:\n  workflow_dispatch:",
+            ),
+            (
+                "on:\n  workflow_dispatch:",
+                "on:\n  workflow_run:\n    workflows: [Foundation]\n    types: [completed]\n  workflow_dispatch:",
+            ),
+            (
+                "on:\n  workflow_dispatch:",
+                "on:\n  pull_request:\n  workflow_dispatch:",
+            ),
+            ("required: true", "required: false"),
+            ("        required: true\n", ""),
+            ("type: string", "type: boolean"),
+            ("type: boolean", "type: string"),
+            ("default: true", "default: false"),
+            ("default: true", "default: 'true'"),
+            (
+                "        type: string\n",
+                "        type: string\n        default: ''\n",
+            ),
+            (
+                "run-name: Windows ARM64 release ${{ inputs.tag }}",
+                "run-name: Windows ARM64 release ${{ github.sha }}",
+            ),
+            (
+                "group: windows-release-${{ inputs.tag }}",
+                "group: windows-release-${{ github.sha }}",
+            ),
+            ("cancel-in-progress: false", "cancel-in-progress: true"),
+            ("  validate:\n", "  validate:\n    if: false\n"),
+            (
+                "        id: target\n",
+                "        id: target\n        if: false\n",
+            ),
+            (
+                "        id: release\n",
+                "        id: release\n        continue-on-error: true\n",
+            ),
+            (
+                "        uses: $/.github/actions/planner-cache",
+                "        if: steps.commit_gate.outputs.eligible == 'true'\n        uses: $/.github/actions/planner-cache",
+            ),
+            (
+                "EXPECTED_REVISION: ${{ inputs.expected_revision }}",
+                "EXPECTED_REVISION: ${{ github.sha }}",
+            ),
+            ("$env:GITHUB_SHA -cne $env:EXPECTED_REVISION", "$false"),
+            ("$mainRevision[0] -cne $env:EXPECTED_REVISION", "$false"),
+            ("$env:GITHUB_EVENT_NAME -cne 'workflow_dispatch'", "$false"),
+            ("throw 'Release tag must", "Write-Host 'Release tag must"),
+            (
+                "throw \"Release prerequisites failed: $prereqsRaw\"",
+                "return",
+            ),
+            (
+                "throw \"Release validation failed: $identityRaw\"",
+                "return",
+            ),
+            (
+                "--tag $env:RELEASE_TAG --expected-revision",
+                "--expected-revision",
+            ),
+            (
+                "          $prereqsRaw =",
+                "          if ($true) { exit 0 }\n          $prereqsRaw =",
+            ),
+            (
+                "      reuse_foundation_builds: ${{ steps.release.outputs.reuse_foundation_builds }}",
+                "      reuse_foundation_builds: ${{ steps.release.outputs.reuse_foundation_builds }}\n      should_release: ${{ steps.release.outputs.should_release }}",
+            ),
+            (RELEASE_BUILD_CONDITION, "false"),
+            (
+                "        run-id: ${{ needs.validate.outputs.foundation_run_id }}",
+                "        run-id: ${{ github.run_id }}",
+            ),
+            (
+                "        if: needs.validate.outputs.reuse_foundation_builds == 'true'",
+                "        if: true",
+            ),
+            (
+                RELEASE_PACKAGE_CONDITION,
+                "${{ always() && needs.validate.result == 'success' }}",
+            ),
+            (
+                RELEASE_PUBLISH_CONDITION,
+                "${{ always() && needs.validate.result == 'success' }}",
+            ),
+            (
+                "        RELEASE_PRERELEASE: ${{ inputs.prerelease }}",
+                "        RELEASE_PRERELEASE: true",
+            ),
+            (
+                "& $env:BONSAI_CI_PATH release-prerequisites --revision $env:RELEASE_REVISION",
+                "Write-Host 'Skipped prerequisites'",
+            ),
+        ] {
+            let mutated_raw = raw.replace(old, new);
+            assert_ne!(mutated_raw, raw, "mutation had no effect for {old}");
+            assert!(
+                parse_yaml::<Workflow>(&mutated_raw, "mutated release")
+                    .and_then(|mutated| check_release_dispatch_workflow(&mutated))
+                    .is_err(),
+                "release contract accepted mutation of {old}"
+            );
+        }
+        // Required flags and string inputs must each be checked independently.
+        for name in ["tag", "expected_revision", "prerelease"] {
+            let mut mutated = workflow.clone();
+            let input = mutated
+                .on
+                .as_mut()
+                .and_then(|triggers| triggers.workflow_dispatch.as_mut())
+                .and_then(|dispatch| dispatch.inputs.get_mut(name))
+                .ok_or("Release test fixture missing required dispatch input.")?;
+            input.required = None;
+            assert!(check_release_dispatch_workflow(&mutated).is_err());
+        }
         Ok(())
     }
 

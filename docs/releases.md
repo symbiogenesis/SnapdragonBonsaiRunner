@@ -149,8 +149,13 @@ Optional coordinator switches:
   and `bonsai-broker` `inference::tests::`).
 - `-SkipPrismCrates`: skip dispatching `publish-crates.yml` during
   `build_and_publish` when publishing only binaries/locks.
-- `-NoWait`: after pushing Runner `main`, exit immediately once handoff status is
-  confirmed without waiting for `release.yml` completion.
+- `-NoWait`: after pushing Runner `main`, still wait for the green exact-source
+  Foundation and Source checks and confirm dispatch of the version-specific
+  Windows Release run. If it is still active, exit without waiting for
+  publication and retain the operation and `main` reservation. Resume the same
+  operation with `-Publish` (without `-NoWait`) to wait for and verify
+  publication; if the run has already succeeded, verify publication and release
+  the reservation.
 - `-PublishRunnerCrates`: legacy opt-in to bump/publish
   `bonsai-windows-credentials` and `bonsai-windows-process` to crates.io before
   Prism.
@@ -164,9 +169,11 @@ publication.
 
 For interrupted Runner operations or recovery of a Runner patch against an
 already published Prism release, resume with `-Publish` using the same
-operation name (or start a new operation with `-ReusePrismFrom <old-op>`). To
-clear a stuck local `main` reservation when no release run is active, use
-`-AbandonReservation`.
+operation name (or start a new operation with `-ReusePrismFrom <old-op>`). The
+coordinator reuses the confirmed exact dispatch instead of creating another run.
+Keep Runner `main` at the reserved preparation commit through publication and
+verification. To clear a stuck local `main` reservation when no release run is
+active, use `-AbandonReservation`.
 
 ### Runner publication gates
 
@@ -177,13 +184,24 @@ main pushes and exports the five production build artifacts
 pins in parallel. Both workflows use the same non-incremental
 `[profile.release]` codegen.
 
-When both `Foundation` and `Source checks` complete green for a release
-preparation commit (`Prepare runner vMAJOR.MINOR.PATCH`), Windows Release
-(`release.yml`) triggers automatically via `workflow_run` (or manually via
-`workflow_dispatch`):
+Windows Release (`release.yml`) is **dispatch-only**, not a `workflow_run`
+subscriber. The coordinator waits for both `Foundation` and `Source checks` to
+complete green against the exact push of the reserved preparation commit
+(`Prepare runner vMAJOR.MINOR.PATCH`). It then dispatches one run on `main`
+with explicit required `tag` (`vMAJOR.MINOR.PATCH`), `expected_revision` (the
+exact 40-character lowercase commit SHA) and `prerelease` (default `true`).
+The run title is `Windows ARM64 release vMAJOR.MINOR.PATCH`. The workflow
+rejects missing or mismatched inputs, a moved `main`, an incorrect source or
+incorrect prerequisite run before building or publishing. Ordinary successful
+pushes do not create Windows Release runs. Historical `workflow_run` releases
+can still be verified as existing publications, but are not a dispatch or
+wait path for new releases.
+
+The explicit run performs three gates:
 
 1. `validate` (`ubuntu-24.04-arm`) runs `bonsai-ci release-prerequisites --revision <sha> --json`
-   and `release-validate --check-remote`. When all 6 Foundation artifacts exist,
+   and `release-validate --tag <tag> --expected-revision <sha> --check-remote`.
+   When all 6 Foundation artifacts exist,
    `reuse_foundation_builds=true` skips all 5 `build` matrix jobs completely;
    otherwise the 5-lane fallback `build` matrix runs automatically.
 2. `package` (`windows-11-arm`) downloads the verified maintenance CLI and 5
