@@ -1107,6 +1107,9 @@ derivation and held-out evidence.
   upgraded preconditioned restarted PDLP + AlphaEdit `weight-patch` solver, and
   `ffn_probe` `refit-a-ffn` `MultiRankAdapter` capture are implemented locally
   with unit tests; live 27B activation-capture refitting and hosted CI remain open.
+  Refit admission now verifies pinned producer receipts against the exact rows,
+  parent, site, profile, scale and count, requires cross-site split isolation,
+  preserves the parent factor dtype and binds the fit evidence in GGUF metadata.
   Optimize final A-factor support and
   activation-weighted correction error under measured storage/work limits; fold
   aligned LP edits into existing A with exact direction/alpha/scale handling.
@@ -1128,7 +1131,9 @@ derivation and held-out evidence.
   `audit`/`orthogonalize`/`plan`, and `bonsai-cpu-policy`/`bonsai-broker`/`bonsai-chat`
   `v0.1.50`-gated `--extra-lora` UI/broker forwarding are implemented locally;
   Runner's 0.1.53 Prism pin includes the runtime feature. Hosted CI and held-out
-  qualification of the selected candidate remain pending promotion.)
+  qualification of the selected candidate remain pending promotion.
+  Stack sizing now recomputes admitted FFN geometry including mixed ranks
+  and enforces the native maximum of three additional adapter slots.)
   After W3/W5 and standard-profile gates, bind the accepted artifact and profile
   to the reviewed packaged runtime.
   Bind derivation and sparse arithmetic, invalidate state/prefixes on changes,
@@ -1177,7 +1182,9 @@ derivation and held-out evidence.
   `swift_model_check site-sensitivity` KL-gap/Softmax-Fisher leave-one-out
   scoring feeding `lora-diff-audit reallocate-ranks` are implemented. The
   allocator can bind the parent's sensitivity capture and reserve all unmeasured sites;
-  live 27B evaluation and hosted CI remain open.) Follow the
+  the new pinned raw sensitivity receipt intake rejects ambiguous observations
+  and binds the derivation in exported metadata. Live 27B evaluation and
+  hosted CI remain open.) Follow the
   [paired edit evaluation](docs/daisyrose-composition.md#zero-retraining-extraction-direct-edit-remediation-and-split-disjointness-discipline).
 - [ ] **Expand DaisyRose's creative-writing capability with new weight edits.**
   Review held-out writing across genres and formats for prose quality and
