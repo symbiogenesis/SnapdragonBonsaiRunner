@@ -5,10 +5,63 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{MmprojArtifact, hex, require, unexpanded_variable, validate_chunk_manifest};
+use crate::{
+    MmprojArtifact, hex, require, unexpanded_variable, validate_chunk_manifest,
+    validate_chunk_manifest_ref,
+};
 
 /// Embedded compiled lock document for `prism-ml/Ternary-Bonsai-2.5-27B-GGUF`.
 pub const BONSAI_2_5_LOCK: &str = include_str!("../../../config/bonsai-2-5-27b.lock.json");
+
+/// Embedded compiled lock document for the opt-in ZwZ2 Q8_0 vision projector.
+pub const ZWZ2_MMPROJ_LOCK: &str = include_str!("../../../config/zwz2-mmproj.lock.json");
+
+/// Exact byte length of the pinned ZwZ2 Q8_0 vision projector.
+pub const ZWZ2_MMPROJ_BYTES: u64 = 625_707_968;
+
+/// Exact lowercase SHA-256 hex digest of the pinned ZwZ2 Q8_0 vision projector.
+pub const ZWZ2_MMPROJ_SHA256: &str =
+    "7c4d69a073878956c195b56fc937da49bb1a7ea749c7de6fef1852bb3e524d34";
+
+/// Selectable pinned vision projector (`mmproj`) family for native multimodal launches.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum VisionProjector {
+    /// Pinned Bonsai 2.5 Q8_0 vision projector (default).
+    #[default]
+    Bonsai,
+    /// Opt-in ZwZ2 Q8_0 vision projector (`inclusionAI/ZwZ2-27B-Qwen3.8-GGUF`).
+    Zwz2,
+}
+
+impl VisionProjector {
+    /// Exact serialized and command-line name of this vision projector selection.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bonsai => "bonsai",
+            Self::Zwz2 => "zwz2",
+        }
+    }
+}
+
+impl fmt::Display for VisionProjector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for VisionProjector {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "bonsai" => Ok(Self::Bonsai),
+            "zwz2" => Ok(Self::Zwz2),
+            _ => Err("Unsupported vision projector; expected `bonsai` or `zwz2`.".into()),
+        }
+    }
+}
 
 /// Opt-in Ternary Bonsai 2.5 27B quantization variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -409,6 +462,137 @@ pub(super) fn bonsai25_mmproj_artifact_from_lock(
         url: entry.url,
         chunk_bytes,
         chunk_sha256s,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Zwz2MmprojLock {
+    schema_version: u32,
+    variant: String,
+    repository: String,
+    revision: String,
+    license: String,
+    filename: String,
+    bytes: u64,
+    sha256: String,
+    url: String,
+    default_enabled: bool,
+    min_prism_version: String,
+    #[serde(default)]
+    chunk_bytes: Option<usize>,
+    #[serde(default)]
+    chunk_sha256s: Option<Vec<String>>,
+}
+
+fn validated_zwz2_lock(lock_json: &str) -> Result<Zwz2MmprojLock, String> {
+    let parsed: Zwz2MmprojLock = serde_json::from_str(lock_json)
+        .map_err(|_| "Invalid ZwZ2 mmproj lock JSON.".to_owned())?;
+    require(
+        parsed.schema_version == 1,
+        "ZwZ2 mmproj lock schemaVersion must be 1.",
+    )?;
+    require(
+        parsed.variant == "zwz2"
+            && parsed.license == "Apache-2.0"
+            && !parsed.repository.is_empty()
+            && !parsed.repository.contains('\\')
+            && !parsed.repository.contains("..")
+            && !parsed.filename.is_empty()
+            && !parsed.filename.contains(['/', '\\', '\0'])
+            && parsed.filename != "."
+            && parsed.filename != ".."
+            && !parsed.filename.contains("..")
+            && !parsed.min_prism_version.trim().is_empty(),
+        "Unexpected ZwZ2 mmproj lock metadata.",
+    )?;
+    require(
+        parsed.bytes == ZWZ2_MMPROJ_BYTES
+            && parsed.sha256 == ZWZ2_MMPROJ_SHA256
+            && hex(&parsed.sha256, 64)
+            && hex(&parsed.revision, 40),
+        "Unexpected ZwZ2 mmproj lock digest, byte length, or revision.",
+    )?;
+    let expected_url = format!(
+        "https://huggingface.co/{}/resolve/{}/{}",
+        parsed.repository, parsed.revision, parsed.filename
+    );
+    require(
+        parsed.url == expected_url,
+        "Unexpected ZwZ2 mmproj lock download URL.",
+    )?;
+    validate_chunk_manifest_ref(
+        parsed.bytes,
+        parsed.chunk_bytes,
+        parsed.chunk_sha256s.as_deref(),
+    )?;
+    Ok(parsed)
+}
+
+/// Resolves and validates the pinned ZwZ2 Q8_0 vision projector under `data/mmproj/<revision>/<filename>`.
+///
+/// # Errors
+/// Rejects relative, NUL-containing, or unexpanded data directories, or lockfile drift.
+pub fn zwz2_mmproj_artifact(data: &Path) -> Result<MmprojArtifact, String> {
+    zwz2_mmproj_artifact_from_lock(data, ZWZ2_MMPROJ_LOCK)
+}
+
+pub(super) fn zwz2_mmproj_artifact_from_lock(
+    data: &Path,
+    lock_json: &str,
+) -> Result<MmprojArtifact, String> {
+    validate_data_directory(data)?;
+    let parsed = validated_zwz2_lock(lock_json)?;
+    let (chunk_bytes, chunk_sha256s) =
+        validate_chunk_manifest(parsed.bytes, parsed.chunk_bytes, parsed.chunk_sha256s)?
+            .map_or((None, None), |(size, digests)| (Some(size), Some(digests)));
+    let path = data
+        .join("mmproj")
+        .join(&parsed.revision)
+        .join(&parsed.filename);
+    Ok(MmprojArtifact {
+        path,
+        bytes: parsed.bytes,
+        sha256: parsed.sha256,
+        repository: parsed.repository,
+        revision: parsed.revision,
+        filename: parsed.filename,
+        url: parsed.url,
+        chunk_bytes,
+        chunk_sha256s,
+    })
+}
+
+/// Resolves the requested vision projector (`bonsai` or `zwz2`) under `data`.
+///
+/// # Errors
+/// Rejects invalid data directories or inconsistent compiled projector metadata.
+pub fn vision_projector_artifact(
+    data: &Path,
+    projector: VisionProjector,
+) -> Result<MmprojArtifact, String> {
+    match projector {
+        VisionProjector::Bonsai => bonsai25_mmproj_artifact(data),
+        VisionProjector::Zwz2 => zwz2_mmproj_artifact(data),
+    }
+}
+
+/// Returns the default vision projector selection from the compiled ZwZ2 lock.
+///
+/// # Errors
+/// Rejects malformed or inconsistent compiled ZwZ2 lock metadata.
+pub fn default_vision_projector() -> Result<VisionProjector, String> {
+    default_vision_projector_from_lock(ZWZ2_MMPROJ_LOCK)
+}
+
+pub(super) fn default_vision_projector_from_lock(
+    lock_json: &str,
+) -> Result<VisionProjector, String> {
+    let parsed = validated_zwz2_lock(lock_json)?;
+    Ok(if parsed.default_enabled {
+        VisionProjector::Zwz2
+    } else {
+        VisionProjector::Bonsai
     })
 }
 
