@@ -1,12 +1,13 @@
 //! Replay exported factors using the scalar consumer's declared F32 rounding.
 
 use super::{Request, Split, Totals, Value, WIDTH, solver};
+use serde_json::json;
 use std::time::{Duration, Instant};
 
 pub(crate) fn check_replay_factors(
     artifact: &mut Value,
     packet: &mut Value,
-) -> crate::Result<usize> {
+) -> crate::Result<Value> {
     if artifact["kind"] != "experimental-structured-ffn-compensation-v2"
         || artifact["schemaVersion"] != 2
         || artifact["factorApplicationArithmetic"] != super::APPLICATION_ARITHMETIC
@@ -14,6 +15,10 @@ pub(crate) fn check_replay_factors(
         || artifact["exportedFactorF64DevelopmentScreen"]["passed"] != true
         || artifact["sourceOrderF32DevelopmentScreen"]["passed"] != true
         || artifact["factors"]["layout"] != "rank-major-f32-le"
+        || artifact["enabled"] != false
+        || artifact["qualification"] != "unqualified-research-only"
+        || artifact["behaviorQualified"] != false
+        || artifact["studentExecution"]["executionProfile"] != super::STUDENT_PROFILE
         || ["source", "site", "omission"]
             .iter()
             .any(|key| artifact[*key] != packet[*key])
@@ -53,6 +58,7 @@ pub(crate) fn check_replay_factors(
     }
     let mut work = 0;
     let deadline = Instant::now() + Duration::from_secs(30);
+    let mut totals = [Totals::default(); 2];
     let rows = packet["rows"]
         .as_array_mut()
         .ok_or("Missing compensated replay rows.")?;
@@ -72,21 +78,37 @@ pub(crate) fn check_replay_factors(
         let input = vector("input")?;
         let retained = vector("retainedBranch")?;
         let actual = vector("compensatedBranch")?;
+        let teacher = vector("teacherTarget")?;
+        let original = vector("originalPrefixTeacherTarget")?;
         if row["sharedInputSha256"] != super::vector_hash(&input)? {
             return Err("Replay input differs from its F32 payload digest.".into());
         }
         let expected = branch(&input, &retained, &factors, deadline, &mut work)?;
         if expected
             .iter()
-            .zip(actual)
+            .zip(&actual)
             .any(|(left, right)| left.to_bits() != right.to_bits())
         {
             return Err(
                 "Replay differs from source-order F32 application of the frozen factors.".into(),
             );
         }
+        let split = match row["split"].as_str() {
+            Some("fit") => 0,
+            Some("development") => 1,
+            _ => return Err("Invalid compensated replay split.".into()),
+        };
+        record_row(&mut totals[split], &teacher, &retained, &original, &actual)?;
+        solver::charge(&mut work, WIDTH * 6, deadline)?;
     }
-    Ok(rows.len())
+    if totals[0].rows < 2 || totals[1].rows == 0 {
+        return Err("Compensated replay requires fit and development observations.".into());
+    }
+    Ok(json!({
+        "bitwiseVerifiedCompensatedRows":rows.len(),
+        "developmentScreen":super::screen(&totals),
+        "diagnostics":super::summarize(&totals)?,
+    }))
 }
 
 #[expect(
@@ -135,36 +157,48 @@ pub(super) fn diagnostics(
     for row in &request.rows {
         let output = branch(&row.input, &row.retained_branch, solution, deadline, work)?;
         let total = &mut totals[usize::from(row.split == Split::Development)];
-        total.rows += 1;
-        let mut teacher_vec = Vec::with_capacity(row.teacher_target.len());
-        let mut output_vec = Vec::with_capacity(output.len());
-        for (((&teacher, &retained), &original), &output) in row
-            .teacher_target
-            .iter()
-            .zip(&row.retained_branch)
-            .zip(&row.original_prefix_teacher_target)
-            .zip(&output)
-        {
-            let teacher = f64::from(teacher);
-            let retained = f64::from(retained);
-            let original = f64::from(original);
-            let output = f64::from(output);
-            teacher_vec.push(teacher);
-            output_vec.push(output);
-            total.teacher_energy += teacher.powi(2);
-            total.original_teacher_energy += original.powi(2);
-            total.uncompensated_error += (teacher - retained).powi(2);
-            total.compensated_error += (teacher - output).powi(2);
-            total.prefix_drift += (teacher - original).powi(2);
-            total.original_prefix_error += (output - original).powi(2);
-        }
-        total
-            .replay_metrics
-            .record_pair(&teacher_vec, &output_vec)?;
+        record_row(
+            total,
+            &row.teacher_target,
+            &row.retained_branch,
+            &row.original_prefix_teacher_target,
+            &output,
+        )?;
         solver::charge(work, WIDTH * 6, deadline)?;
     }
     let result = super::summarize(&totals)?;
     Ok((totals, result))
+}
+
+// Shared reductions for fit diagnostics and independently re-read replay
+// observations. Replay measures actual F32 arithmetic on that replay's inputs.
+fn record_row(
+    total: &mut Totals,
+    teacher: &[f32],
+    retained: &[f32],
+    original: &[f32],
+    output: &[f32],
+) -> crate::Result<()> {
+    total.rows += 1;
+    let mut teacher_vec = Vec::with_capacity(teacher.len());
+    let mut output_vec = Vec::with_capacity(output.len());
+    for (((&teacher, &retained), &original), &output) in
+        teacher.iter().zip(retained).zip(original).zip(output)
+    {
+        let teacher = f64::from(teacher);
+        let retained = f64::from(retained);
+        let original = f64::from(original);
+        let output = f64::from(output);
+        teacher_vec.push(teacher);
+        output_vec.push(output);
+        total.teacher_energy += teacher.powi(2);
+        total.original_teacher_energy += original.powi(2);
+        total.uncompensated_error += (teacher - retained).powi(2);
+        total.compensated_error += (teacher - output).powi(2);
+        total.prefix_drift += (teacher - original).powi(2);
+        total.original_prefix_error += (output - original).powi(2);
+    }
+    total.replay_metrics.record_pair(&teacher_vec, &output_vec)
 }
 
 pub(super) fn combined_screen(algebraic: &Value, application: &Value) -> crate::Result<Value> {

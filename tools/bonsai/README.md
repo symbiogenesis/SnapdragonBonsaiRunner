@@ -310,7 +310,7 @@ omission plan without reading a model or choosing important sites. Supply
 `schemaVersion: 1`, `weightRepresentation` (`PQ2_0` or
 `current-repacked-PTQ1_0`) and `sites`: 1–64 unique layers, each with `layer`
 0–63, sorted distinct `omittedGroups` 0–16 (at least one group retained), and
-`recoveryRank` 1–16. For example:
+`recoveryRank` 0–16 (zero means omit without compensation). For example:
 
 ```powershell
 bonsai-tools ffn-plan --json '{"schemaVersion":1,"weightRepresentation":"PQ2_0","sites":[{"layer":15,"omittedGroups":[0,8,16],"recoveryRank":16}]}'
@@ -326,6 +326,17 @@ sites fail even before factors; three groups with rank-16 recovery reach a
 RAM, latency, held-out quality, bottleneck selection or viable recovery fit.
 The command changes no graph and implements no selective loading; passing this
 necessary geometry screen does not satisfy any serving or promotion gate.
+
+The schema-2 sensitivity selector rejects duplicate split digests and duplicate
+whole-group/rank options at one physical site. Its
+`selectionInputSha256` binds the complete canonical JSON request, including the
+sealed held-out inventory and unselected options, under the
+`bonsai-ffn-sensitivity-input-v1` domain. The separate
+`frozenSelectionSha256` (`bonsai-ffn-frozen-selection-v2` domain) hashes the
+representation, budget, fit/development digest sets and ordered selected
+layer/target/group/rank geometry. Changing the held-out inventory does not
+change the selection-only digest. Neither digest proves independent evidence
+or authorizes a candidate.
 
 `ffn-surrogate` fits an offline low-rank replacement of a whole FFN branch for
 W8, or a recovery adapter for structured FFN omission. Unlike an FFN-down LoRA,
@@ -621,16 +632,28 @@ reviewed plan by `manifestPath` and its `manifestSha256`.
 
 - `check-probe` matches the selected FFN layer, groups, rank and representation
   to the planned probe request and its complete fit/development sequences.
-- `fit-capture` reads up to 32 MiB from `capturePath`. For a new capture,
-  pass `captureFileSha256` from the probe receipt, `controls` and an optional
-  `outputPath`. A stored schema-2 fit request may supply its own controls and
-  destination. Fitting checks the teacher and adapter identity, exact row order
-  and each graph-specific token prefix against the manifest before fitting the
-  same bytes. The receipt records the actual capture-file and manifest digests.
+- `fit-capture` reads up to 32 MiB from `capturePath`. Pin all capture
+  bytes with the independently retained `captureFileSha256` (for a new
+  capture, the digest in the probe receipt). Pass separately selected
+  `controls`, `selectedSites`, `planRepresentation` and optional
+  `outputPath`. Capture files cannot select their own controls or output
+  destination, including stored captures supplied through the wrapper's
+  `-SurrogateRequestPath` and `-SurrogateCaptureSha256` parameters.
+  Fitting checks the selected site, rank and representation, teacher and
+  adapter identity, exact row order, student policy digest and each
+  graph-specific token prefix against the manifest before fitting the same
+  bytes. The receipt records the actual capture-file and manifest digests.
 - `check-replay` takes the schema-3 capture file and digest, plus the published
   `recoveryArtifactPath` and `recoveryArtifactSha256`. It recomputes every
   compensated row with the frozen factors and compares all F32 output bits.
-  The verdict covers the supplied fixed-token capture at its single site.
+  The uncompensated artifact and compensated capture must each bind the
+  reviewed sequence inventory and their respective graph/recovery policy.
+  Independent replay diagnostics validate both full-teacher and
+  original-prefix vectors and apply the same fixed development screen to
+  the actual compensated F32 rows. A bitwise-correct but losing replay
+  returns `replay-development-rejected` with its diagnostics and no compacted
+  plan export. The verdict covers the supplied fixed-token capture at its single
+  site, not end-to-end quality or changed-prefix recovery qualification.
   Supply `compactedPlanOutputPath` (wrapper `-CompactedPlanOutputPath`) to
   publish a Prism schema-1 plan for that layer, its verified whole omitted
   groups and the effective recovery rank. Pass the exported plan and byte-identical
