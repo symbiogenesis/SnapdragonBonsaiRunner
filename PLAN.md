@@ -1048,6 +1048,22 @@ DR-G2/DR-C1/DR-C2. Obtain authenticated DR-G2 replay inputs or independently
 authenticated exclusions for the prepared replacement capture. Keep all new
 promotion decisions bound to the active base and selected candidate.
 
+The next integrated model-free source check covers the four committed weight
+editing lanes once, without independent lane builds. Fixed work: workspace
+Rust formatting, the PowerShell AST and FFN wrapper request cases, owned-language
+guard, and exact native library regressions (16 `bonsai-tools` cases: current
+DR-G2 admission; five FFN timing/handoff/replay cases; three independent W1
+objective cases; three adapter-stack planner cases; three TTS consensus/context
+cases; one ASR plan case). Include two existing `bonsai-artifacts` LoRA
+verification cases and one `bonsai-broker` DaisyRose launch-argument case.
+Use the prebuilt native local-check supervisor from `58739f97`, offline and
+with its narrower per-invocation owner limits intact. One aggregate allowance
+of 720 seconds covers setup, all named checks, power snapshots, receipt
+reading and cleanup; conservative estimate 600 seconds because the three
+packages can require cold compilation and linking. Stop after the fixed
+selection, failure, or insufficient remaining allowance; no retries,
+actual-model trials, full suites, benchmarks, push or hosted CI.
+
 #### Primary: cheaper model execution with small weight edits
 
 - [ ] **W8 — Use small editable adapters to preserve quality under substantially
