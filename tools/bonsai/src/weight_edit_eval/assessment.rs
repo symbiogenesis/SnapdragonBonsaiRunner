@@ -25,10 +25,18 @@ const CATEGORIES: [&str; 5] = [
 pub(super) struct Assessment {
     pub(super) sealed_packet_sha256: String,
     pub(super) execution_settings_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) goal: Option<Goal>,
     // Keep legacy plans replayable but ineligible for the typed review gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) rubric_sha256: Option<String>,
     pub(super) tasks: BTreeMap<String, Task>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum Goal {
+    CreativeExpansion,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -146,6 +154,15 @@ impl Assessment {
                 return Err(format!(
                     "W1 {split} needs four distinct groups per category."
                 ));
+            }
+            if self.goal.is_some()
+                && split == "heldout"
+                && per_category["creative-output"].len() != 4
+            {
+                return Err(
+                    "The creative expansion rubric requires four frozen held-out creative groups."
+                        .into(),
+                );
             }
         }
         if task_count != self.tasks.len() {

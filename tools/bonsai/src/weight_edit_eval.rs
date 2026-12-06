@@ -1413,6 +1413,7 @@ struct QualityReport {
     min_candidate_rating: Option<u8>,
     max_paired_loss: Option<i32>,
     category_dimension_mean_loss: BTreeMap<String, f64>,
+    creative_expansion: Option<Value>,
 }
 
 #[derive(Clone, Copy)]
@@ -1552,11 +1553,28 @@ fn evaluate_quality(
         }
     }
 
+    let creative_goal = !matches!(comparison, QualityComparison::ExecutionOnly)
+        && request
+            .frozen_plan
+            .as_ref()
+            .and_then(|plan| plan.w1_assessment.as_ref())
+            .is_some_and(|assessment| assessment.goal.is_some());
+    let mut creative_prose_gains = 0;
+    let mut creative_dimensions_with_four_groups = 0;
     let mut category_dimension_mean_loss = BTreeMap::new();
     for ((category, dimension), groups) in grouped_losses {
+        if category == "creative-output"
+            && matches!(dimension, "prose" | "continuity" | "task-completion")
+            && groups.len() == 4
+        {
+            creative_dimensions_with_four_groups += 1;
+        }
         let mut group_means = Vec::with_capacity(groups.len());
         for losses in groups.values() {
             let sum: i32 = losses.iter().sum();
+            if creative_goal && category == "creative-output" && dimension == "prose" && sum < 0 {
+                creative_prose_gains += 1;
+            }
             let count = count_as_f64(losses.len())?;
             group_means.push(f64::from(sum) / count);
         }
@@ -1571,6 +1589,25 @@ fn evaluate_quality(
         category_dimension_mean_loss.insert(key, mean_loss);
     }
 
+    let creative_expansion = creative_goal.then(|| {
+        let gain = |dimension| category_dimension_mean_loss
+            .get(&format!("creative-output:{dimension}"))
+            .map(|loss| -loss);
+        let prose = gain("prose");
+        let continuity = gain("continuity");
+        let completion = gain("task-completion");
+        let passed = creative_dimensions_with_four_groups == 3
+            && prose.is_some_and(|delta| delta >= 0.5)
+            && creative_prose_gains >= 2
+            && continuity.is_some_and(|delta| delta >= 0.0)
+            && completion.is_some_and(|delta| delta >= 0.0);
+        if !passed {
+            reasons.push("The four-group creative expansion missed its prose improvement or continuity/task-completion preservation thresholds.".into());
+        }
+        json!({"passed":passed,"meanProseGain":prose,"groupsWithStrictProseGain":creative_prose_gains,
+            "meanContinuityGain":continuity,"meanTaskCompletionGain":completion})
+    });
+
     Ok(QualityReport {
         passed: reasons.is_empty(),
         reasons,
@@ -1579,12 +1616,13 @@ fn evaluate_quality(
         min_candidate_rating,
         max_paired_loss,
         category_dimension_mean_loss,
+        creative_expansion,
     })
 }
 
 impl QualityReport {
     fn as_json(&self) -> Value {
-        json!({
+        let mut value = json!({
             "passed": self.passed,
             "objectiveRegressions": self.objective_regressions,
             "incompleteCandidates": self.incomplete_candidates,
@@ -1592,7 +1630,11 @@ impl QualityReport {
             "maxPairedLoss": self.max_paired_loss,
             "categoryDimensionMeanPairedLoss": self.category_dimension_mean_loss,
             "reasons": self.reasons,
-        })
+        });
+        if let Some(creative) = &self.creative_expansion {
+            value["creativeExpansion"] = creative.clone();
+        }
+        value
     }
 }
 
@@ -1968,6 +2010,7 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
             "minCandidateRating": quality.min_candidate_rating,
             "maxPairedLoss": quality.max_paired_loss,
             "categoryDimensionMeanPairedLoss": quality.category_dimension_mean_loss,
+            "creativeExpansion": quality.creative_expansion,
             "reasons": quality.reasons,
             "weightOnly": weight_quality.as_ref().map(QualityReport::as_json),
             "executionOnly": execution_quality.as_ref().map(QualityReport::as_json),
@@ -4036,6 +4079,28 @@ mod tests {
         request["infrastructureValid"] = json!(true);
         request["pairs"] = json!(rows);
         Ok(request)
+    }
+
+    #[test]
+    fn creative_expansion_requires_both_dense_and_sparse_prose_gains() -> Result<()> {
+        for score in [3, 4] {
+            let seed = json!({"operation":"score","schemaVersion":1,
+                "aggregatePower":{"before":ac_snap("connected"),"after":ac_snap("connected")},
+                "arms":base_arms("connected"),
+                "pairs":[pair("p1","AB","facts","g1",1000.0,800.0,1000,800,3,score)]});
+            let mut assessed = with_frozen_w1_assessment(seed)?;
+            assessed["frozenPlan"]["w1Assessment"]["goal"] = json!("creative-expansion");
+            assessed["planSha256"] = run(assessed["frozenPlan"].clone())?["planSha256"].clone();
+            let result = run(assessed)?;
+            assert_eq!(
+                result["quality"]["weightOnly"]["creativeExpansion"]["passed"],
+                true
+            );
+            assert_eq!(result["quality"]["creativeExpansion"]["passed"], score == 4);
+            assert_eq!(result["quality"]["passed"], score == 4);
+            assert!(result["quality"]["executionOnly"]["creativeExpansion"].is_null());
+        }
+        Ok(())
     }
 
     #[test]
