@@ -410,6 +410,19 @@ Invoke-TestCase -Name 'Invoke-FfnOmissionPipeline.ps1 explicit v2 splits, ffn-ti
     Assert-Throws -Message 'No hidden live timing before site selection' -ExpectedPattern 'Run FFN attribution separately through native completion' -Action {
         [void](& $ffnScript -CalibrationManifestSha256 ('c' * 64) -FitPlanSha256 ('d' * 64) -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe')
     }
+    $failureSummary = Join-Path ([IO.Path]::GetTempPath()) ("w8-summary-" + [Guid]::NewGuid().ToString('N') + ".json")
+    try {
+        Assert-Throws -Message 'Failed source-bound preflight preserves a summary' -ExpectedPattern 'Explicit -BonsaiToolsPath was not found' -Action {
+            [void](& $ffnScript -CalibrationManifestSha256 ('c' * 64) -FitPlanSha256 ('d' * 64) `
+                -BonsaiToolsPath ($failureSummary + '.missing.exe') -BonsaiToolsSha256 ('e' * 64) -SummaryOutputPath $failureSummary)
+        }
+        $failed = Get-Content -LiteralPath $failureSummary -Raw | ConvertFrom-Json
+        Assert-True ($failed.status -ceq 'failed' -and $failed.failedStage -ceq 'preflight') 'Preflight failure receipt must retain the failing stage.'
+        Assert-True (@($failed.completedStages.PSObject.Properties).Count -eq 0) 'Preflight must not claim completed captures.'
+        Assert-True ($failed.fitPlanSha256 -ceq ('d' * 64)) 'Failure must retain the original independent fit-plan pin.'
+    } finally {
+        Remove-Item -LiteralPath $failureSummary -ErrorAction SilentlyContinue
+    }
 
     $storedSha = 'a' * 64
     $stored = (& $ffnScript -SurrogateRequestPath 'C:\External\Captures\stored-ffn.json' `

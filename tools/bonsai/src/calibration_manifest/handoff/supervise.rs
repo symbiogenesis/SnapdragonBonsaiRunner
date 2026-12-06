@@ -245,6 +245,15 @@ pub(super) fn run(value: Value) -> Result<Value> {
         fs::remove_file(&stderr_path).map_err(|e| e.to_string())?;
     }
     let stdout_path = req.evidence_directory.join("stdout.txt");
+    // Preserve the native supervisor's own terminal observations separately
+    // from the producer receipt, including explicit unknown on an intake error.
+    let owned_job_empty = result.as_ref().ok().and_then(|value| value["OwnedJobEmpty"].as_bool());
+    let cleanup_succeeded = result.as_ref().ok().and_then(|value| value["CleanupSucceeded"].as_bool());
+    let terminal_status = result
+        .as_ref()
+        .ok()
+        .and_then(|value| value["Status"].as_str())
+        .map(str::to_owned);
     let outcome = (|| -> Result<Value> {
         let supervision = result?;
         if supervision["Status"] != "completed"
@@ -289,6 +298,7 @@ pub(super) fn run(value: Value) -> Result<Value> {
         "recoveryArtifactSha256":req.recovery_artifact_sha256,
         "ownerDeadlineTick":req.deadline_tick,"executionDeadlineTick":execution_tick,"clockFrequency":frequency,
         "powerBefore":power_before,"privateRequestRemoved":request_removed,
+        "supervisorStatus":terminal_status,"ownedJobEmpty":owned_job_empty,"cleanupSucceeded":cleanup_succeeded,
         "behaviorQualified":false,"performanceQualified":false
     });
     match outcome {
