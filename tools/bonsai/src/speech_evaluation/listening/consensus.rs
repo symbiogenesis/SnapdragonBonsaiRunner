@@ -3,7 +3,7 @@
 //! Independent authentication and actual audio-capable review remain external.
 
 use super::{Captures, FilePin, Request, Review, concise, score_with, verify_source_bound};
-use crate::{Result, bounded_input, identity};
+use crate::{Result, identity};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
