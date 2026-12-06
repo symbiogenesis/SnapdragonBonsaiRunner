@@ -27,10 +27,12 @@ impl CaptureRole {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReceiptPin {
     path: PathBuf,
     sha256: String,
+    /// Frozen independently of the producer receipt, from the rendered input.
+    prompt_tokens_sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +63,7 @@ impl CaptureEvidence {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Summary {
+    schema_version: u32,
     kind: String,
     operation: String,
     print_request_only: bool,
@@ -88,6 +91,8 @@ struct Event {
     layers: Vec<u32>,
     #[serde(rename = "tokenCount")]
     token_count: usize,
+    #[serde(rename = "promptTokenCount")]
+    prompt_token_count: usize,
 }
 
 pub(super) struct CaptureInventory<'a> {
@@ -149,7 +154,8 @@ impl<'a> CaptureInventory<'a> {
             let summary: Summary = crate::bounded_input::read_json_bytes(&summary)?;
             let event = summary.capture;
             let invocation = summary.capture_invocation;
-            if summary.kind != "weight-editing-steering-pipeline-receipt"
+            if summary.schema_version != 1
+                || summary.kind != "weight-editing-steering-pipeline-receipt"
                 || summary.operation != "capture"
                 || summary.print_request_only
                 || event.event != "residual-capture"
@@ -163,16 +169,20 @@ impl<'a> CaptureInventory<'a> {
                 || event.dim != cap.dim
                 || event.layers != cap.layer_indices
                 || event.token_count != cap.per_layer_vectors[0].len()
+                || !(1..=8192).contains(&event.prompt_token_count)
+                || event.token_count > event.prompt_token_count
             {
                 return Err("Capture producer, graph, invocation or SB2CAP01 bytes differ from the declared evidence.".into());
             }
-            if !is_lower_hex(&invocation.prompt_tokens_sha256, 64)
+            if !is_lower_hex(&pin.prompt_tokens_sha256, 64)
+                || invocation.prompt_tokens_sha256 != pin.prompt_tokens_sha256
                 || !self.prompts.insert(invocation.prompt_tokens_sha256.clone())
             {
-                return Err("Invalid or repeated capture prompt token digest.".into());
+                return Err("Capture prompt token digest is invalid, repeated or differs from its independent pin.".into());
             }
             record["receiptSha256"] = json!(pin.sha256);
             record["promptTokensSha256"] = json!(invocation.prompt_tokens_sha256);
+            record["promptTokenCount"] = json!(event.prompt_token_count);
         }
         self.records.push(record);
         Ok(())

@@ -97,6 +97,15 @@ half-space-rectified, conditionally gated steering artifact (`SB2STR02`):
 
 ## Pure-Rust Bonsai-2.5-native extraction and calibration workflow
 
+When reusing producer-bound capture receipts, each `captureEvidence` pin
+contains the receipt `path`, its independently retained `sha256`, and the
+independently frozen `promptTokensSha256` (SHA-256 of comma-separated decimal
+token IDs in rendered order). Extraction checks the receipt schema, prompt
+token identity and count, capture bytes, graph and checker identity, and
+rejects prompt/capture reuse across roles. This is an input-identity check,
+not proof of semantic disjointness, behavioral effectiveness or deployment
+qualification.
+
 All extraction, calibration, and comparison steps run in **pure Rust and
 PowerShell 7.6+** with **zero Python** and **zero `cargo` builds during
 owner-device trials** (prebuild `bonsai-tools.exe` and `swift_model_check.exe`

@@ -2099,6 +2099,7 @@ mod tests {
             let path = scratch.join(role);
             let summary_path = scratch.join(format!("{role}.json"));
             let summary = json!({
+                "schemaVersion": 1,
                 "kind": "weight-editing-steering-pipeline-receipt",
                 "operation": "capture", "printRequestOnly": false,
                 "captureInvocation": {
@@ -2108,14 +2109,15 @@ mod tests {
                 "capture": {
                     "event": "residual-capture", "identity": "frozen-graph", "model_sha256": model,
                     "sha256": crate::identity::sha256(&bytes), "bytes": bytes.len(), "dim": 2,
-                    "layers": [0], "tokenCount": 1
+                    "layers": [0], "tokenCount": 1, "promptTokenCount": 1
                 }
             }).to_string();
             std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
             std::fs::write(&summary_path, &summary).map_err(|e| e.to_string())?;
             request[format!("{role}CapturePaths")] = json!([path]);
             request["captureEvidence"][role] = json!([{
-                "path": summary_path, "sha256": crate::identity::sha256(summary.as_bytes())
+                "path": summary_path, "sha256": crate::identity::sha256(summary.as_bytes()),
+                "promptTokensSha256": crate::identity::sha256(role.as_bytes())
             }]);
         }
         let receipt = run(request.clone())?;
@@ -2141,6 +2143,9 @@ mod tests {
         let mut wrong_receipt = request.clone();
         wrong_receipt["captureEvidence"]["negative"][0]["sha256"] = json!("f".repeat(64));
         assert!(run(wrong_receipt).is_err_and(|e| e.contains("pinned SHA-256")));
+        let mut wrong_prompt = request.clone();
+        wrong_prompt["captureEvidence"]["negative"][0]["promptTokensSha256"] = json!("f".repeat(64));
+        assert!(run(wrong_prompt).is_err_and(|e| e.contains("independent pin")));
         request["negativeCapturePaths"] = request["positiveCapturePaths"].clone();
         assert!(run(request).is_err_and(|e| e.contains("repeated SB2CAP01")));
         assert_eq!(std::fs::read(output).map_err(|e| e.to_string())?, published);
