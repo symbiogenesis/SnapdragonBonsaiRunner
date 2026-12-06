@@ -1152,7 +1152,7 @@ pub(super) fn run_dr_g2_plan(request: &Request) -> crate::Result<Value> {
         evidence_template["candidateTargetCount"] = json!(count);
     }
 
-    let receipt = json!({
+    let mut receipt = json!({
         "schemaVersion": 1,
         "operation": "dr-g2-plan",
         "status": "planned-no-io",
@@ -1161,6 +1161,9 @@ pub(super) fn run_dr_g2_plan(request: &Request) -> crate::Result<Value> {
         "contract": contract,
         "evidenceTemplate": evidence_template,
     });
+    if vision_primary {
+        receipt["reviewAdmission"] = agent_reviews::vision_policy()?;
+    }
     if let Some(output) = &request.output_path {
         crate::bounded_input::write_pretty_json_new(output, &receipt)?;
     }
@@ -1206,10 +1209,10 @@ fn median_f64(mut values: Vec<f64>) -> crate::Result<f64> {
 pub(super) fn validate_evidence_header(evidence: &DrG2Evidence) -> crate::Result<&'static str> {
     if !matches!(
         (evidence.schema_version, &evidence.agent_review),
-        (1, None) | (2, Some(_))
+        (1, None) | (2 | 3, Some(_))
     ) {
         return Err(
-            "DR-G2 evidence requires schemaVersion 1 (legacy) or 2 with agent review provenance."
+            "DR-G2 evidence requires a legacy capture or versioned independent agent review provenance."
                 .into(),
         );
     }
@@ -1633,7 +1636,7 @@ pub(super) fn score_dr_g2_evidence(evidence: &DrG2Evidence) -> crate::Result<Val
             if !crate::identity::is_lower_hex(&arm.response_sha256, 64) {
                 return Err("Multimodal responseSha256 must be lowercase 64-hex.".into());
             }
-            if !arm.human_reviewed {
+            if evidence.agent_review.is_none() && !arm.human_reviewed {
                 return Err("DR-G2 requires humanReviewed=true on every Multimodal arm.".into());
             }
             validate_nonempty_id(&arm.reviewer_id, "Multimodal reviewerId")?;
@@ -1894,6 +1897,11 @@ pub(super) fn score_dr_g2_evidence(evidence: &DrG2Evidence) -> crate::Result<Val
     });
     if let Some(agent) = &evidence.agent_review {
         receipt["agentReview"] = agent.receipt_fields();
+        if let Some(facts) = agent.image_fact_results(evidence)? {
+            receipt["imageFactResults"] = facts;
+        }
+    } else if evidence.vision_primary {
+        receipt["reviewAdmission"] = json!("historical-numeric-replay-only");
     }
     Ok(receipt)
 }
