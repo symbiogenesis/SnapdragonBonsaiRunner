@@ -468,6 +468,16 @@ inference, quality and low-rank transfer remain unmeasured.
    workload warrants it. [Raw card and terms](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8/blob/9bc0f2dd8b14ed19f3192dd841b5e4306db8d8c0/README.md) ·
    [Project release](https://github.com/inclusionAI/Zooming-without-Zooming-v2/tree/8516ce34d0ce357e2a9dd1c24b35b024a2446433) ·
    [Official GGUF release](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8-GGUF/tree/b4ecd78c5feb90cb26cb3d70f09f9e9bc5ac2dc5)
+
+   Qwen's public `main` history through `37561816` narrows the training-base
+   question. All 13 revisions containing weights list the same LFS SHA-256
+   for each of the 18 shards and the same Git blob IDs for the index,
+   `config.json` and `tokenizer.json`. The tokenizer configuration and chat
+   template each have three distinct versions across those revisions. A
+   match to the public weight set alone therefore leaves the training
+   revision and its prompt formatting unresolved.
+   [Upstream history at the comparison pin](https://huggingface.co/Qwen/Qwen3.8-27B/commits/37561816e66b5b9153b1b64c10968c18c1e6f4a0) ·
+   [First published weights](https://huggingface.co/Qwen/Qwen3.8-27B/tree/72a217afab8029b39e4af1c7273a829995a3dbaf)
 3. **Measure transfer into the PQ2 writer basis.** Begin with immutable indexes
    and tensor headers. Compared with the Qwen revision used for DaisyRose,
    the 12-shard donor shares 1,184 tensor names, including 333 visual names,
