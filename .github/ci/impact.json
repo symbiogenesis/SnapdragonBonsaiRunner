@@ -49,6 +49,7 @@
       "config/nariq-qwen38.lock.json",
       "config/bonsai-2-5-27b.lock.json",
       "config/daisyrose-lora.lock.json",
+      "config/zwz2-mmproj.lock.json",
       "config/swift.ptq1-export.json",
       "config/profiles/reference-cpu.json",
       "config/prism-inference.lock.json"
@@ -58,12 +59,14 @@
       "config/swift-assessment.lock.json",
       "config/nariq-qwen38.lock.json",
       "config/bonsai-2-5-27b.lock.json",
+      "config/zwz2-mmproj.lock.json",
       "config/swift.metadata.json",
       "config/profiles/reference-cpu.json",
       "config/prism-inference.lock.json"
     ],
     "bonsai-chat": [
       "config/prism-inference.lock.json",
+      "config/zwz2-mmproj.lock.json",
       "docs/fixtures/zwz2/source/**",
       "docs/fixtures/zwz2/normalized/**"
     ],
@@ -78,6 +81,7 @@
       "config/nariq-qwen38.lock.json",
       "config/bonsai-2-5-27b.lock.json",
       "config/daisyrose-lora.lock.json",
+      "config/zwz2-mmproj.lock.json",
       "config/swift.ptq1-export.json",
       "config/swift-lora.qualification.json",
       "config/swift-lora.app-qualification.json",
