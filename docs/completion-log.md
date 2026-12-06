@@ -27,6 +27,7 @@ work and links to the acceptance contracts.
 
 ## 2026-12-04
 
+- Published and verified Runner v0.3.41 (`e8c3bc55`) with Prism v0.1.53 (`31d60fa`) after preserving the failed untagged v0.3.40 candidate and reusing the original verified Prism stage; exact Foundation, Source checks, broker capability and release smoke gates passed.
 - Passed X2-90's source-bound synthetic F16 fused/decomposed attention-vs-CPU and short-verifier all-row/state/rollback cases on Prism v0.1.53; no performance or actual-model promotion.
 - Added source-bound prebuilt exact-case native Job supervision and passed X2-90's indexed GDN range/history controls and physical two-owner fused convolution/GDN replay on Prism v0.1.53.
 - Published and verified Prism v0.1.53, exact commit `31d60fa`, and added that commit to Runner's opt-in accelerator trial allowlist; physical qualification remains separate.

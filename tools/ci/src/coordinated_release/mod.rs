@@ -936,18 +936,17 @@ fn deploy(
         promotion::reserve(&promotion_state, &reservation)?;
     }
     runner.push(&commit, audit.as_deref())?;
-    github::release_runner(
+    let handoff = github::release_runner(
         runner.root,
         &commit,
         &plan.runner_version,
         runner.state_dir,
         !plan.no_wait,
     )?;
-    if plan.no_wait {
-        promotion::clear(&promotion_state, &reservation)?;
+    if handoff == github::RunnerHandoff::ConfirmedDispatch {
         return Ok(format!(
-            "Pushed Runner {} ({commit}); auto-release workflow will publish {} when Foundation and Source checks succeed.",
-            plan.runner_version, runner.tag
+            "Pushed Runner {} ({commit}) and confirmed the exact Windows Release dispatch for {}. Main remains reserved for {}; resume with -Publish to verify publication.",
+            plan.runner_version, runner.tag, runner.operation
         ));
     }
     promotion::clear_for_verified_release(&promotion_state, &reservation)?;
@@ -955,6 +954,17 @@ fn deploy(
         "Completed operation {} with Prism {} and Runner {}.",
         runner.operation, plan.prism_version, plan.runner_version
     ))
+}
+
+fn update_no_wait(stored: &mut bool, action: Option<&str>, no_wait: bool) -> bool {
+    // NoWait controls this publication invocation, not future resumptions.
+    // Preserve an existing preview otherwise, but plain Publish must wait.
+    if *stored != no_wait && (no_wait || action == Some("--publish")) {
+        *stored = no_wait;
+        true
+    } else {
+        false
+    }
 }
 
 fn conflict_message(first: &str, second: &str) -> String {
@@ -1269,10 +1279,7 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         plan.skip_prism_crates = true;
         plan_updated = true;
     }
-    if existing && no_wait && !plan.no_wait {
-        plan.no_wait = true;
-        plan_updated = true;
-    }
+    plan_updated |= update_no_wait(&mut plan.no_wait, action, no_wait);
     if existing
         && publish_runner_crates
         && plan.runner_crates.is_empty()
@@ -1375,6 +1382,37 @@ mod tests {
         assert_eq!(renewed["runner_crates"][0]["new"], "0.1.14");
         assert_eq!(renewed["runner_crates"][0]["publish"], true);
         assert_eq!(renewed["runner_version"], "0.3.15");
+        Ok(())
+    }
+
+    #[test]
+    fn release_no_wait_is_not_sticky_on_plain_publish_resume() -> Result<()> {
+        let mut plan: ReleasePlan = serde_json::from_value(serde_json::json!({
+            "prism_base": "a".repeat(40), "runner_base": "b".repeat(40),
+            "prism_version": "0.1.42", "runner_version": "0.3.14",
+            "crates": [], "no_wait": true,
+        }))
+        .map_err(|error| error.to_string())?;
+        assert!(!update_no_wait(&mut plan.no_wait, None, false));
+        assert!(plan.no_wait);
+        assert!(update_no_wait(&mut plan.no_wait, Some("--publish"), false));
+        assert!(!plan.no_wait);
+        assert!(update_no_wait(&mut plan.no_wait, Some("--publish"), true));
+        assert!(plan.no_wait);
+        let saved = serde_json::to_value(&plan).map_err(|error| error.to_string())?;
+        let mut resumed: ReleasePlan =
+            serde_json::from_value(saved).map_err(|error| error.to_string())?;
+        assert!(update_no_wait(
+            &mut resumed.no_wait,
+            Some("--publish"),
+            false
+        ));
+        assert!(!resumed.no_wait);
+        assert!(!update_no_wait(
+            &mut resumed.no_wait,
+            Some("--publish"),
+            false
+        ));
         Ok(())
     }
 

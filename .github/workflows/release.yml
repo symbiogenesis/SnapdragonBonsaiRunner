@@ -1,32 +1,26 @@
 name: Windows Release
-run-name: Windows ARM64 release ${{ inputs.tag || github.event.workflow_run.head_sha || 'workspace version' }}
+run-name: Windows ARM64 release ${{ inputs.tag }}
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Optional version/tag; leave blank to use the workspace version
-        required: false
+        description: Exact canonical version tag (vMAJOR.MINOR.PATCH)
+        required: true
         type: string
-        default: ''
       prerelease:
         description: Mark as a prerelease while application qualification is pending
         required: true
         type: boolean
         default: true
       expected_revision:
-        description: Optional exact main commit selected by the release coordinator
-        required: false
+        description: Exact reviewed main commit selected by the release coordinator
+        required: true
         type: string
-        default: ''
-  workflow_run:
-    workflows: ['Foundation', 'Source checks']
-    types: [completed]
-    branches: [main]
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: windows-release-${{ inputs.tag || github.event.workflow_run.head_sha || github.sha }}
+  group: windows-release-${{ inputs.tag }}
   cancel-in-progress: false
 env:
   CARGO_UNSTABLE_CHECKSUM_FRESHNESS: 'true'
@@ -37,17 +31,6 @@ defaults:
     shell: pwsh
 jobs:
   validate:
-    if: >-
-      github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' &&
-      (
-        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-        (
-          github.event_name == 'workflow_run' &&
-          github.event.workflow_run.event == 'push' &&
-          github.event.workflow_run.head_branch == 'main' &&
-          github.event.workflow_run.conclusion == 'success'
-        )
-      )
     runs-on: ubuntu-24.04-arm
     outputs:
       revision: ${{ steps.release.outputs.revision }}
@@ -55,62 +38,43 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       foundation_run_id: ${{ steps.release.outputs.foundation_run_id }}
       reuse_foundation_builds: ${{ steps.release.outputs.reuse_foundation_builds }}
-      should_release: ${{ steps.release.outputs.should_release }}
     steps:
-      - name: Bind the dispatch or workflow_run to the exact main commit
+      - name: Require canonical version and bind dispatch to exact current main
         id: target
         env:
-          EVENT_NAME: ${{ github.event_name }}
           EXPECTED_REVISION: ${{ inputs.expected_revision }}
-          WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
-          GITHUB_SHA_VALUE: ${{ github.sha }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
-          if ($env:EVENT_NAME -ceq 'workflow_run') {
-            $rev = $env:WORKFLOW_RUN_SHA
-            if ($rev -cnotmatch '^[a-f0-9]{40}$') {
-              throw "Invalid workflow_run head SHA: '$rev'."
-            }
-          } else {
-            if ($env:EXPECTED_REVISION -and ($env:EXPECTED_REVISION -cnotmatch '^[a-f0-9]{40}$' -or $env:GITHUB_SHA_VALUE -cne $env:EXPECTED_REVISION)) {
-              throw 'Dispatched source differs from the reviewed release commit.'
-            }
-            $rev = $env:GITHUB_SHA_VALUE
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:GITHUB_REPOSITORY -cne 'symbiogenesis/SnapdragonBonsaiRunner' -or
+              $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REF -cne 'refs/heads/main') {
+            throw 'Release must be dispatched on the canonical Runner main branch.'
           }
-          "revision=$rev" >> $env:GITHUB_OUTPUT
+          if ($env:RELEASE_TAG -cnotmatch '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') {
+            throw 'Release tag must be canonical vMAJOR.MINOR.PATCH.'
+          }
+          if ($env:EXPECTED_REVISION -cnotmatch '\A[a-f0-9]{40}\z' -or $env:GITHUB_SHA -cne $env:EXPECTED_REVISION) {
+            throw 'Dispatched source differs from the reviewed release commit.'
+          }
+          $mainRevision = @(gh api --method GET "repos/$env:GITHUB_REPOSITORY/git/ref/heads/main" --jq 'select(.ref == "refs/heads/main" and .object.type == "commit") | .object.sha')
+          if ($mainRevision.Count -ne 1 -or $mainRevision[0] -cne $env:EXPECTED_REVISION) {
+            throw 'Current remote main differs from the reviewed release commit.'
+          }
+          "revision=$($env:EXPECTED_REVISION)" >> $env:GITHUB_OUTPUT
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.target.outputs.revision }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Gate auto-triggered workflow_run to release preparation commits
-        id: commit_gate
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          RELEASE_REVISION: ${{ steps.target.outputs.revision }}
-        run: |
-          Set-StrictMode -Version Latest
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          if ($env:EVENT_NAME -ceq 'workflow_run') {
-            $subject = (git -C $env:GITHUB_WORKSPACE show -s --format=%s $env:RELEASE_REVISION | Out-String).Trim()
-            if ($subject -cnotmatch '^Prepare runner v[0-9]+\.[0-9]+\.[0-9]+$') {
-              "Skipping auto-release: commit $env:RELEASE_REVISION subject '$subject' is not a release preparation commit." >> $env:GITHUB_STEP_SUMMARY
-              'eligible=false' >> $env:GITHUB_OUTPUT
-              return
-            }
-          }
-          'eligible=true' >> $env:GITHUB_OUTPUT
       - name: Reuse the planner compiled CI cache when available
-        if: steps.commit_gate.outputs.eligible == 'true'
         uses: $/.github/actions/planner-cache
       - name: Require successful exact-source Foundation and Source checks and validate release identity
         id: release
-        if: steps.commit_gate.outputs.eligible == 'true'
         working-directory: ${{ runner.temp }}
         env:
-          EVENT_NAME: ${{ github.event_name }}
           RELEASE_REVISION: ${{ steps.target.outputs.revision }}
           RELEASE_TAG: ${{ inputs.tag }}
           GITHUB_TOKEN: ${{ github.token }}
@@ -126,23 +90,12 @@ jobs:
           $prereqsRaw = (& $bonsaiCi release-prerequisites --revision $env:RELEASE_REVISION --json 2>&1 | Out-String).Trim()
           $prereqsExit = $LASTEXITCODE
           if ($prereqsExit -ne 0) {
-            if ($env:EVENT_NAME -ceq 'workflow_run') {
-              "Deferring auto-release for $($env:RELEASE_REVISION): $prereqsRaw" >> $env:GITHUB_STEP_SUMMARY
-              'should_release=false' >> $env:GITHUB_OUTPUT
-              return
-            }
             throw "Release prerequisites failed: $prereqsRaw"
           }
 
-          $tagArguments = @(if ($env:RELEASE_TAG) { '--tag', $env:RELEASE_TAG })
-          $identityRaw = (& $bonsaiCi release-validate --root $env:GITHUB_WORKSPACE @tagArguments --expected-revision $env:RELEASE_REVISION --check-remote 2>&1 | Out-String).Trim()
+          $identityRaw = (& $bonsaiCi release-validate --root $env:GITHUB_WORKSPACE --tag $env:RELEASE_TAG --expected-revision $env:RELEASE_REVISION --check-remote 2>&1 | Out-String).Trim()
           $validateExit = $LASTEXITCODE
           if ($validateExit -ne 0) {
-            if ($env:EVENT_NAME -ceq 'workflow_run') {
-              "Skipping auto-release for $($env:RELEASE_REVISION): $identityRaw" >> $env:GITHUB_STEP_SUMMARY
-              'should_release=false' >> $env:GITHUB_OUTPUT
-              return
-            }
             throw "Release validation failed: $identityRaw"
           }
 
@@ -157,11 +110,10 @@ jobs:
           "version=$($identity.version)" >> $env:GITHUB_OUTPUT
           "foundation_run_id=$($prereqs.foundation_run_id)" >> $env:GITHUB_OUTPUT
           "reuse_foundation_builds=$reuse" >> $env:GITHUB_OUTPUT
-          'should_release=true' >> $env:GITHUB_OUTPUT
 
   build:
     needs: validate
-    if: needs.validate.outputs.should_release == 'true' && needs.validate.outputs.reuse_foundation_builds != 'true'
+    if: needs.validate.outputs.reuse_foundation_builds != 'true'
     name: Build production / ${{ matrix.lane }}
     runs-on: windows-11-arm
     strategy:
@@ -242,7 +194,7 @@ jobs:
 
   package:
     needs: [validate, build]
-    if: ${{ always() && needs.validate.result == 'success' && needs.validate.outputs.should_release == 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.validate.outputs.reuse_foundation_builds == 'true')) }}
+    if: ${{ always() && needs.validate.result == 'success' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.validate.outputs.reuse_foundation_builds == 'true')) }}
     runs-on: windows-11-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -336,7 +288,7 @@ jobs:
 
   publish:
     needs: [validate, package]
-    if: ${{ always() && needs.validate.result == 'success' && needs.package.result == 'success' && needs.validate.outputs.should_release == 'true' }}
+    if: ${{ always() && needs.validate.result == 'success' && needs.package.result == 'success' }}
     runs-on: windows-11-arm
     permissions:
       contents: write
@@ -395,7 +347,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
           RELEASE_REVISION: ${{ needs.validate.outputs.revision }}
-          RELEASE_PRERELEASE: ${{ github.event_name != 'workflow_dispatch' || inputs.prerelease }}
+          RELEASE_PRERELEASE: ${{ inputs.prerelease }}
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
