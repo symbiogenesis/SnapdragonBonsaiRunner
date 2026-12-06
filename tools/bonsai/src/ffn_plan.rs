@@ -135,7 +135,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
     for site in &request.sites {
         if site.layer >= 64
             || !layers.insert(site.layer)
-            || !(1..=16).contains(&site.recovery_rank)
+            || site.recovery_rank > 16
             || !(1..=16).contains(&site.omitted_groups.len())
             || site
                 .omitted_groups
@@ -146,7 +146,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
                 .windows(2)
                 .any(|pair| pair[0] >= pair[1])
         {
-            return Err("FFN plan needs unique layers 0..63, ranks 1..16 and sorted distinct groups 0..16 with at least one retained.".into());
+            return Err("FFN plan needs unique layers 0..63, ranks 0..16 and sorted distinct groups 0..16 with at least one retained.".into());
         }
         let accounting = Accounting::site(site, request.weight_representation)?;
         aggregate.accumulate(&accounting)?;
