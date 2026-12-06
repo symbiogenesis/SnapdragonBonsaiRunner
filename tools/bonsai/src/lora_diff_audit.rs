@@ -21,8 +21,8 @@ pub fn zwz2_screen(request: serde_json::Value) -> crate::Result<serde_json::Valu
                 operation: String,
                 discovery: readiness::zwz2_discovery::DiscoveryPin,
             }
-            let replay: Replay = serde_json::from_value(request)
-                .map_err(|e| crate::cli::bounded_json_error(&e))?;
+            let replay: Replay =
+                serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
             if replay.schema_version != 1 || replay.operation != "replay-discovery" {
                 return Err("Expected ZwZ2 replay-discovery schema version 1.".into());
             }

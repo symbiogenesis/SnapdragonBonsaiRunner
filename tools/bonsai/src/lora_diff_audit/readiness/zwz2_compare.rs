@@ -27,10 +27,14 @@ struct Request {
 
 fn require_discovery(discovery: &Value, capture: &Value) -> crate::Result<()> {
     let family = capture["visionComparisonSettings"]["host"]["processor_name"]
-        .as_str().and_then(SnapdragonFamily::from_processor_name)
+        .as_str()
+        .and_then(SnapdragonFamily::from_processor_name)
         .ok_or("Missing supported device family in the vision capture.")?;
     if discovery["repeatableGap"] != true || discovery["deviceModel"] != family.device_model() {
-        return Err("ZwZ2 donor comparison requires a replayed discovery miss on the same device family.".into());
+        return Err(
+            "ZwZ2 donor comparison requires a replayed discovery miss on the same device family."
+                .into(),
+        );
     }
     Ok(())
 }
@@ -225,7 +229,8 @@ mod tests {
     fn zwz2_requires_positive_discovery_on_the_comparison_family() {
         let capture = json!({"visionComparisonSettings": {"host": {"processor_name":
             "Snapdragon(R) X2 Elite Extreme - X2E94100 - Qualcomm Oryon(TM) CPU"}}});
-        let mut discovery = json!({"deviceModel":"Snapdragon X2 Elite Extreme","repeatableGap":true});
+        let mut discovery =
+            json!({"deviceModel":"Snapdragon X2 Elite Extreme","repeatableGap":true});
         assert!(require_discovery(&discovery, &capture).is_ok());
         for gap in [Value::Null, json!(false)] {
             discovery["repeatableGap"] = gap;

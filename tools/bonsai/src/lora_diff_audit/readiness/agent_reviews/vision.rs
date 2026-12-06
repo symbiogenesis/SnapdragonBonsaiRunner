@@ -175,7 +175,9 @@ impl Qualification {
             || !is_lower_hex(&self.counterbalanced_context_sha256, 64)
             || self.independent_context_sha256 == self.counterbalanced_context_sha256
         {
-            return Err("Invalid U5 policy, configuration or calibration context identities.".into());
+            return Err(
+                "Invalid U5 policy, configuration or calibration context identities.".into(),
+            );
         }
         let anchors: AnchorSet = serde_json::from_str(ANCHORS).map_err(|e| e.to_string())?;
         if self.items.len() != anchors.items.len()
@@ -234,21 +236,29 @@ pub(in crate::lora_diff_audit) fn replay_controls(value: Value) -> crate::Result
         operation: String,
         image_qualifications: [PinnedFile; 2],
     }
-    let request: Request = serde_json::from_value(value)
-        .map_err(|e| crate::cli::bounded_json_error(&e))?;
+    let request: Request =
+        serde_json::from_value(value).map_err(|e| crate::cli::bounded_json_error(&e))?;
     if request.schema_version != 1 || request.operation != "review-controls" {
         return Err("Expected ZwZ2 review-controls schema version 1.".into());
     }
     let policy = policy()?;
-    let policy_sha = policy["policySha256"].as_str().ok_or("Missing visual policy digest.")?;
+    let policy_sha = policy["policySha256"]
+        .as_str()
+        .ok_or("Missing visual policy digest.")?;
     let mut reviewers = BTreeSet::new();
     let mut sessions = BTreeSet::new();
     let mut results = Vec::new();
-    for (pin, order) in request.image_qualifications.iter().zip([
-        Orientation::PacketOrder, Orientation::ReversedPacketOrder,
-    ]) {
-        let qualification: Qualification = read_pinned(&pin.path, &pin.sha256,
-            "U5 image qualification", super::super::MAX_DR_G2_EVIDENCE_BYTES)?;
+    for (pin, order) in request
+        .image_qualifications
+        .iter()
+        .zip([Orientation::PacketOrder, Orientation::ReversedPacketOrder])
+    {
+        let qualification: Qualification = read_pinned(
+            &pin.path,
+            &pin.sha256,
+            "U5 image qualification",
+            super::super::MAX_DR_G2_EVIDENCE_BYTES,
+        )?;
         for (value, label) in [
             (&qualification.reviewer_id, "reviewerId"),
             (&qualification.model_id, "modelId"),
@@ -256,7 +266,8 @@ pub(in crate::lora_diff_audit) fn replay_controls(value: Value) -> crate::Result
         ] {
             super::validate_nonempty_id(value, label)?;
         }
-        if qualification.orientation != order || !reviewers.insert(qualification.reviewer_id.clone())
+        if qualification.orientation != order
+            || !reviewers.insert(qualification.reviewer_id.clone())
             || !sessions.insert(qualification.independent_context_sha256.clone())
             || !sessions.insert(qualification.counterbalanced_context_sha256.clone())
         {
@@ -270,8 +281,10 @@ pub(in crate::lora_diff_audit) fn replay_controls(value: Value) -> crate::Result
             "matchedDecisions": (qualification.items.len() + qualification.counterbalanced_items.len()) * 2,
         }));
     }
-    Ok(json!({"schemaVersion": 1, "operation": "review-controls", "status": "controls-matched",
-        "policySha256": policy_sha, "graders": results}))
+    Ok(
+        json!({"schemaVersion": 1, "operation": "review-controls", "status": "controls-matched",
+        "policySha256": policy_sha, "graders": results}),
+    )
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
