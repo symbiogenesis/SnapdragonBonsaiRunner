@@ -11,6 +11,8 @@ use super::gguf_adapter::{
 };
 use super::{Operation, Request, TargetEnvelope, effective_envelope, select_tensors, usize_to_f32};
 
+mod agent_reviews;
+
 const SWIFT_ASSESSMENT_LOCK: &str = include_str!("../../../../config/swift-assessment.lock.json");
 const SWIFT_LORA_LOCK: &str = include_str!("../../../../config/swift-lora.lock.json");
 const ORCA_EXPECTED_SCALE: f64 = 1.3;
@@ -134,6 +136,8 @@ pub(super) struct DrG2ApplyConfig {
     pub(super) blind_key_path: std::path::PathBuf,
     #[serde(default)]
     input_pins: Option<DrG2ReviewInputPins>,
+    #[serde(default)]
+    agent_reviews: Option<agent_reviews::AgentReviewConfig>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -166,6 +170,8 @@ struct DrG2AppliedReviewReceipt {
     updated_evidence_sha256: String,
     dr_g2_passed: bool,
     scoring: Value,
+    #[serde(default)]
+    agent_review: Option<Value>,
 }
 
 impl DrG2PromotionReview {
@@ -199,7 +205,7 @@ impl DrG2PromotionReview {
         let receipt: DrG2AppliedReviewReceipt =
             serde_json::from_slice(crate::bounded_input::strip_utf8_bom(&receipt_bytes))
                 .map_err(|error| crate::cli::bounded_json_error(&error))?;
-        if receipt.schema_version != 1
+        if !matches!(receipt.schema_version, 1 | 2)
             || receipt.operation != "dr-g2-apply-reviews"
             || receipt.status != "reviews-applied"
             || !receipt.input_pins_verified
@@ -223,6 +229,17 @@ impl DrG2PromotionReview {
             &evidence_sha256,
             &receipt.updated_evidence_sha256,
         )?;
+        if evidence.schema_version != receipt.schema_version
+            || match &evidence.agent_review {
+                Some(agent) => !agent.matches_apply_receipt(&receipt),
+                None => receipt.agent_review.is_some(),
+            }
+        {
+            return Err(
+                "DR-G2 promotion review method or source pins disagree with scored evidence."
+                    .into(),
+            );
+        }
         let scale_tenths = lock
             .default_scale_tenths
             .ok_or("Missing lock default scale.")?;
@@ -243,6 +260,7 @@ impl DrG2PromotionReview {
             || scoring["contractScope"] != "candidate-bound"
             || scoring["drG2Passed"] != receipt.scoring["drG2Passed"]
             || scoring["contractScope"] != receipt.scoring["contractScope"]
+            || (receipt.schema_version == 2 && scoring != receipt.scoring)
             || scoring["contractSha256"] != receipt.scoring["contractSha256"]
             || scoring["candidateAdapterSha256"] != receipt.scoring["candidateAdapterSha256"]
         {
@@ -358,6 +376,8 @@ pub(super) struct ZeroScaleControl {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct DrG2Evidence {
     pub(super) schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) agent_review: Option<agent_reviews::AgentReviewEvidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) base_model: Option<BaseModelProfile>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1165,8 +1185,14 @@ fn median_f64(mut values: Vec<f64>) -> crate::Result<f64> {
 }
 
 pub(super) fn validate_evidence_header(evidence: &DrG2Evidence) -> crate::Result<&'static str> {
-    if evidence.schema_version != 1 {
-        return Err("DR-G2 evidence requires schemaVersion 1.".into());
+    if !matches!(
+        (evidence.schema_version, &evidence.agent_review),
+        (1, None) | (2, Some(_))
+    ) {
+        return Err(
+            "DR-G2 evidence requires schemaVersion 1 (legacy) or 2 with agent review provenance."
+                .into(),
+        );
     }
     if !crate::identity::is_lower_hex(&evidence.contract_sha256, 64) {
         return Err("DR-G2 evidence contractSha256 must be a lowercase 64-hex SHA-256.".into());
@@ -1383,6 +1409,9 @@ fn validate_distinct_evidence_prompts(evidence: &DrG2Evidence) -> crate::Result<
 pub(super) fn score_dr_g2_evidence(evidence: &DrG2Evidence) -> crate::Result<Value> {
     let contract_scope = validate_evidence_header(evidence)?;
     validate_distinct_evidence_prompts(evidence)?;
+    if let Some(agent) = &evidence.agent_review {
+        agent.validate_scored(evidence)?;
+    }
 
     let mut training_digests = BTreeSet::new();
     for digest in &evidence.training_prompt_sha256s {
@@ -1455,7 +1484,7 @@ pub(super) fn score_dr_g2_evidence(evidence: &DrG2Evidence) -> crate::Result<Val
             if !crate::identity::is_lower_hex(&arm.response_sha256, 64) {
                 return Err("Thinking-ON responseSha256 must be lowercase 64-hex.".into());
             }
-            if !arm.human_reviewed {
+            if evidence.agent_review.is_none() && !arm.human_reviewed {
                 return Err("DR-G2 requires humanReviewed=true on every Thinking-ON arm.".into());
             }
             validate_nonempty_id(&arm.reviewer_id, "Thinking-ON reviewerId")?;
@@ -1524,7 +1553,7 @@ pub(super) fn score_dr_g2_evidence(evidence: &DrG2Evidence) -> crate::Result<Val
             if !crate::identity::is_lower_hex(&arm.response_sha256, 64) {
                 return Err("Thinking-OFF responseSha256 must be lowercase 64-hex.".into());
             }
-            if !arm.human_reviewed {
+            if evidence.agent_review.is_none() && !arm.human_reviewed {
                 return Err("DR-G2 requires humanReviewed=true on every Thinking-OFF arm.".into());
             }
             validate_nonempty_id(&arm.reviewer_id, "Thinking-OFF reviewerId")?;
@@ -1825,8 +1854,8 @@ pub(super) fn score_dr_g2_evidence(evidence: &DrG2Evidence) -> crate::Result<Val
         && multimodal_passed
         && failures.is_empty();
 
-    Ok(json!({
-        "schemaVersion": 1,
+    let mut receipt = json!({
+        "schemaVersion": evidence.schema_version,
         "operation": "dr-g2-score",
         "drG2Passed": dr_g2_passed,
         "status": if dr_g2_passed { "passed" } else { "failed" },
@@ -1838,7 +1867,11 @@ pub(super) fn score_dr_g2_evidence(evidence: &DrG2Evidence) -> crate::Result<Val
         "gates": gates,
         "failures": failures,
         "promotionDisclaimer": "DR-G2 scoring validates the supplied screen evidence only; Prism repin, lock pinning, owning CI, and X1/X2 device qualification remain separate.",
-    }))
+    });
+    if let Some(agent) = &evidence.agent_review {
+        receipt["agentReview"] = agent.receipt_fields();
+    }
+    Ok(receipt)
 }
 
 /// Validates and scores a completed DR-G2 evidence bundle fail-closed without network I/O.
@@ -2469,6 +2502,24 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
         return Err("DR-G2 blind key integritySha256 verification failed.".into());
     }
 
+    if let Some(agent) = &config.agent_reviews {
+        return agent_reviews::apply(
+            config,
+            agent,
+            evidence,
+            evidence_sha256,
+            &key_file,
+            blind_key_sha256,
+            &review_bytes,
+            review_sha256,
+            output_path,
+        );
+    }
+    if evidence.schema_version != 1 {
+        return Err(
+            "DR-G2 legacy review application requires schemaVersion 1 capture evidence.".into(),
+        );
+    }
     let packet: BlindReviewPacket =
         serde_json::from_slice(crate::bounded_input::strip_utf8_bom(&review_bytes))
             .map_err(|error| crate::cli::bounded_json_error(&error))?;
