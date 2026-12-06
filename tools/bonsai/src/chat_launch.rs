@@ -83,6 +83,8 @@ struct Request {
     tts_threads: u16,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     no_tts_weight_edit: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_asr_weight_edit: bool,
     #[serde(default, rename = "DaisyRoseLora")]
     daisyrose_lora: Option<PathBuf>,
     #[serde(default, rename = "NoDaisyRoseLora")]
@@ -1168,15 +1170,11 @@ impl LaunchOperations for NativeLaunchOperations {
         model: &str,
         working: &Path,
     ) -> crate::Result<Value> {
-        crate::native_startup::prepare_speech_models(
+        crate::native_startup::prepare_chat_speech_models(
             &request.data_directory,
             model,
             &request.tts_quantization,
-            false,
-            // Preparation owns repair before speech services start. Checking only
-            // length can otherwise leave same-size corrupt files failing on every
-            // service load, beyond the setup retry path.
-            false,
+            request.no_asr_weight_edit,
             working,
         )
     }

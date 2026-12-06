@@ -6,7 +6,16 @@ decoder. Cargo builds the executable with the ARM64 MSVC target libraries and
 Windows SDK. ARM64 DOTPROD and I8MM dispatch checks host support at runtime and
 retains a fallback for each feature.
 
-The service verifies and retains the Q8_0 file in `model.lock.json`. Intake
+The app selects the 1,463,747,552-byte mixed decoder in
+`model-decoder-mixed.lock.json` and the embedded rank-one recovery factors.
+On first use, native setup downloads the locked Q8_0 reference and Q4_K_M donor
+as needed and constructs the mixed GGUF. The two sources and the generated
+file occupy 4,968,608,672 bytes during setup. Later launches verify the
+generated file directly. If the donor transfer or disk allowance prevents
+derivation, setup can use the verified Q8_0 reference. The Diagnostics view
+records the selected recognizer. Use `--no-asr-weight-edit` with the chat launcher to
+select the original Q8_0 model and omit recovery. The companion holds the
+selected model under its compiled digest for the lifetime of recognition. Intake
 checks the bounded GGUF metadata, tokenizer tables, complete required tensor
 catalog and aligned, nonoverlapping file ranges while holding an immutable
 mapped file guard. It accepts up to thirty seconds of normalized mono 16 kHz
@@ -16,7 +25,7 @@ service process and enforces deadlines and memory limits.
 
 The original Qwen model and converted GGUF are **Apache-2.0** licensed; their
 immutable source and conversion revisions are recorded in the lock.
-The selected Q8_0 file is 2,185,030,624 bytes. Its revision, size and SHA-256
+The Q8_0 reference file is 2,185,030,624 bytes. Its revision, size and SHA-256
 come from the converter publisher's public Hugging Face file metadata.
 The transcribe.cpp conversion uses a single GGUF. The MIT-licensed upstream
 engine at `4d7c1ccefd39e5a9ea36cca5f8fefc6dcc14b99b` remains an independent

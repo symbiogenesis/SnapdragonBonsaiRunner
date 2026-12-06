@@ -191,25 +191,98 @@ fn provision_models(
     working: &Path,
 ) -> crate::Result<Value> {
     provision_models_with(result, |plan| {
-        let path = Path::new(text(plan, "Path")?);
-        let bytes = plan["Bytes"]
-            .as_u64()
-            .ok_or("Missing speech model length.")?;
-        if verify_only {
-            crate::startup_download::verify(path, bytes, text(plan, "Sha256")?)
-        } else if defer && crate::startup_download::verify_length(path, bytes).is_ok() {
+        provision_file(plan, verify_only, defer, working)
+    })
+}
+
+/// Application launches prefer the derived decoder. Qualification and the
+/// standalone provisioning commands continue to select their own source pins.
+pub(crate) fn prepare_chat_speech_models(
+    data: &Path,
+    model: &str,
+    quantization: &str,
+    no_asr_weight_edit: bool,
+    working: &Path,
+) -> crate::Result<Value> {
+    if no_asr_weight_edit || model.eq_ignore_ascii_case("QwenTts") {
+        return prepare_speech_models(data, model, quantization, false, false, working);
+    }
+    external(data)?;
+    external(working)?;
+    let result = crate::speech::run(json!({"dataDirectory": data, "model": model,
+        "ttsQuantization": quantization.to_ascii_uppercase()}))?;
+    let reference_path = result["CanaryModelPath"].clone();
+    let reference_total = result["TotalBytes"].clone();
+    let (result, mixed_path) = select_mixed_asr(result)?;
+    let rollback = AtomicBool::new(false);
+    let mut prepared = provision_models_with(result, |plan| {
+        if plan["Kind"] == "Canary" {
+            let edited = crate::asr_base::provision(plan, &mixed_path, working)?;
+            rollback.store(!edited, Ordering::Release);
             Ok(())
         } else {
-            crate::startup_download::receive_repair_observed(
-                text(plan, "Uri")?,
-                path,
-                bytes,
-                text(plan, "Sha256")?,
-                working,
-                &mut |_| Ok(()),
-            )
+            provision_file(plan, false, false, working)
         }
-    })
+    })?;
+    if rollback.into_inner() {
+        prepared["CanaryModelPath"] = reference_path;
+        prepared["TotalBytes"] = reference_total;
+        prepared["AsrWeightEditFallback"] = json!(true);
+    }
+    Ok(prepared)
+}
+
+fn select_mixed_asr(mut plan: Value) -> crate::Result<(Value, std::path::PathBuf)> {
+    let reference = Path::new(text(&plan, "CanaryModelPath")?);
+    let lock: Value = serde_json::from_str(bonsai_artifacts::asr_edit_capture::MIXED_MODEL_LOCK)
+        .map_err(|error| error.to_string())?;
+    let path = reference.with_file_name(text(&lock, "filename")?);
+    external(&path)?;
+    plan["CanaryModelPath"] = json!(path);
+    // Report the selected service payload size. Download size depends on
+    // which upstream and derived files the installation already holds.
+    let reference_bytes = plan["Plans"]
+        .as_array()
+        .and_then(|plans| plans.iter().find(|entry| entry["Kind"] == "Canary"))
+        .and_then(|entry| entry["Bytes"].as_u64())
+        .ok_or("Missing ASR reference bytes.")?;
+    let mixed_bytes = lock["bytes"]
+        .as_u64()
+        .ok_or("Missing mixed ASR decoder bytes.")?;
+    plan["TotalBytes"] = json!(
+        plan["TotalBytes"]
+            .as_u64()
+            .and_then(|total| total.checked_sub(reference_bytes))
+            .and_then(|total| total.checked_add(mixed_bytes))
+            .ok_or("Invalid speech model byte total.")?
+    );
+    Ok((plan, path))
+}
+
+fn provision_file(
+    plan: &Value,
+    verify_only: bool,
+    defer: bool,
+    working: &Path,
+) -> crate::Result<()> {
+    let path = Path::new(text(plan, "Path")?);
+    let bytes = plan["Bytes"]
+        .as_u64()
+        .ok_or("Missing speech model length.")?;
+    if verify_only {
+        crate::startup_download::verify(path, bytes, text(plan, "Sha256")?)
+    } else if defer && crate::startup_download::verify_length(path, bytes).is_ok() {
+        Ok(())
+    } else {
+        crate::startup_download::receive_repair_observed(
+            text(plan, "Uri")?,
+            path,
+            bytes,
+            text(plan, "Sha256")?,
+            working,
+            &mut |_| Ok(()),
+        )
+    }
 }
 
 struct ModelPreparation {
@@ -337,6 +410,23 @@ fn provision_models_with(
 mod tests {
     use super::*;
     use std::{fs, path::PathBuf};
+
+    #[test]
+    fn mixed_asr_selects_one_pinned_decoder_and_preserves_synthesis() -> crate::Result<()> {
+        let root = std::env::temp_dir().join("bonsai-frozen-speech-plan");
+        let reference = crate::speech::run(json!({"dataDirectory": root, "model": "All"}))?;
+        let (mixed, path) = select_mixed_asr(reference.clone())?;
+        assert_eq!(
+            path,
+            Path::new(text(&reference, "CanaryModelPath")?)
+                .with_file_name("asr-decoder-mixed-q0-r1.gguf")
+        );
+        assert_eq!(mixed["CanaryModelPath"], json!(path));
+        assert_eq!(mixed["TotalBytes"], 5_877_180_256_u64);
+        assert_eq!(mixed["Plans"], reference["Plans"]);
+        assert_eq!(mixed["TtsVoiceModelPath"], reference["TtsVoiceModelPath"]);
+        Ok(())
+    }
 
     fn parallel_plan() -> crate::Result<Value> {
         let root = std::env::temp_dir().join(format!("Bonsai-ParallelSpeech-{}", nonce()?));

@@ -432,7 +432,14 @@ fn cached_artifact(path: &Path, bytes: u64, sha256: &str) -> crate::Result<Cache
     }
 }
 
-fn repair_parents(path: &Path) -> crate::Result<BTreeMap<PathBuf, File>> {
+pub(super) fn cached_file_matches(path: &Path, bytes: u64, sha256: &str) -> crate::Result<bool> {
+    Ok(matches!(
+        cached_artifact(path, bytes, sha256)?,
+        CachedArtifact::Verified(_)
+    ))
+}
+
+pub(super) fn repair_parents(path: &Path) -> crate::Result<BTreeMap<PathBuf, File>> {
     #[cfg(windows)]
     {
         let mut guards = BTreeMap::new();
@@ -550,7 +557,7 @@ fn download_disk_required(bytes: u64, offset: u64) -> crate::Result<u64> {
         .ok_or_else(|| "Invalid partial download or disk-space requirement.".into())
 }
 
-fn require_download_disk(partial: &Path, bytes: u64, offset: u64) -> crate::Result<()> {
+pub(super) fn require_download_disk(partial: &Path, bytes: u64, offset: u64) -> crate::Result<()> {
     let required = download_disk_required(bytes, offset)?;
     #[cfg(windows)]
     {
@@ -660,7 +667,7 @@ fn quarantine_partial(partial: &Path, completed: File) -> crate::Result<PathBuf>
     Ok(quarantine)
 }
 
-fn publish_repair(file: &File, partial: &Path, path: &Path) -> crate::Result<()> {
+pub(super) fn publish_repair(file: &File, partial: &Path, path: &Path) -> crate::Result<()> {
     repair_checkpoint()?;
     validate_external_path(path).map_err(|error| error.to_string())?;
     #[cfg(windows)]

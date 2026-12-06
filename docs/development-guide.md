@@ -658,6 +658,15 @@ selected context and memory admission with a 4 GiB host reserve; speech failure
 preserves text chat and answers.
 [Streaming resources](streaming-resources.md) owns queue, segmentation and playback bounds.
 
+App-owned transcription defaults to the 169-projection mixed decoder and
+its rank-one recovery factors. First setup can download 3,504,861,120 bytes
+of ASR source weights and writes a 1,463,747,552-byte GGUF. A verified mixed
+GGUF in the cache skips those source downloads. If available space or the
+donor transfer prevents derivation, setup selects the verified Q8_0 reference.
+The native Diagnostics view records the selected recognizer. Use `--no-asr-weight-edit`
+to restore the original Q8_0 ASR profile. Held-out transcription, latency
+and process-memory comparisons remain pending.
+
 TTS automatically reserves two logical CPUs, with at least one inference thread;
 `bonsai-tools chat --tts-threads 1` through `256` selects an explicit budget and zero restores
 automatic sizing. More threads do not imply better throughput. Q8_0 remains the

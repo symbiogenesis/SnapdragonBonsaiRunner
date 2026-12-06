@@ -199,6 +199,9 @@ The Q8_0 TTS companion includes the frozen VoiceDesign-to-Base adapter.
 Set `NoTtsWeightEdit: true` in installed launch options to restore the
 original Q8_0 Base talker on the next app launch.
 
+ASR uses the mixed decoder and its embedded rank-one recovery factors.
+Set `NoAsrWeightEdit: true` to select the original Q8_0 recognizer at next launch.
+
 [Runtime selection](development-guide.md#runtime-selection) owns worker, cache and
 representation defaults. Omit `NativeEngine` or set it to `true`. A request with
 `NativeEngine: false` fails with a retirement message. Set `Bonsai25Variant: "pq2"`
