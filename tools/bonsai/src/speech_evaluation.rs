@@ -53,6 +53,8 @@ enum Request {
     TtsEditListening(listening::Request),
     #[serde(rename = "tts-edit-listening-consensus")]
     TtsEditListeningConsensus(Box<listening::ConsensusRequest>),
+    #[serde(rename = "tts-edit-review-contexts")]
+    TtsEditReviewContexts(listening::ContextsRequest),
     #[serde(rename = "tts-edit-plan")]
     TtsEditPlan(listening::PlanRequest),
     #[serde(rename = "tts-edit-profile")]
@@ -169,6 +171,7 @@ pub fn run(request: Value) -> crate::Result<Value> {
         Request::AsrEditCapture(request) => word_error::capture(&request),
         Request::TtsEditListening(request) => listening::score(&request),
         Request::TtsEditListeningConsensus(request) => listening::consensus(&request),
+        Request::TtsEditReviewContexts(request) => listening::contexts(&request),
         Request::TtsEditPlan(request) => listening::plan(&request),
         Request::TtsEditProfile { workers } => edit_capture::profile(workers),
         #[cfg(windows)]

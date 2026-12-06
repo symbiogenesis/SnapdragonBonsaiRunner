@@ -13,7 +13,7 @@ use super::FilePin;
 use crate::{Result, bounded_input, identity};
 
 mod consensus;
-pub(super) use consensus::{ConsensusRequest, consensus};
+pub(super) use consensus::{ConsensusRequest, ContextsRequest, consensus, contexts};
 
 /// Independently reviewed runtime identities. The planner never fabricates a
 /// runtime pin or reads a model to infer one from a filename.
