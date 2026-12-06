@@ -426,19 +426,28 @@ fn finalize_capture_cleanup_retains_nonblank_on_failure_and_preserves_error() ->
     let stdout = scratch.0.join("out.txt");
     let stderr = scratch.0.join("err.txt");
     let log = scratch.0.join("run.log");
+    let cleanup = |passed| {
+        finalize_capture_cleanup(
+            passed,
+            &stdout,
+            &stderr,
+            &log,
+            Instant::now() + Duration::from_secs(2),
+        )
+    };
 
     // 1. Passing run removes stdout, stderr, and log.
     fs::write(&stdout, b"chatter")?;
     fs::write(&stderr, b"warn")?;
     fs::write(&log, b"trace")?;
-    finalize_capture_cleanup(true, &stdout, &stderr, &log)?;
+    cleanup(true)?;
     assert!(!stdout.exists() && !stderr.exists() && !log.exists());
 
     // 2. Failing run removes blank stdout and log, retains non-blank stderr.
     fs::write(&stdout, b"  \n")?;
     fs::write(&stderr, b"fatal diagnostic")?;
     fs::write(&log, b"trace")?;
-    finalize_capture_cleanup(false, &stdout, &stderr, &log)?;
+    cleanup(false)?;
     assert!(!stdout.exists());
     assert!(stderr.is_file());
     assert!(!log.exists());
@@ -453,9 +462,17 @@ fn finalize_capture_cleanup_retains_nonblank_on_failure_and_preserves_error() ->
             .truncate(true)
             .share_mode(0)
             .open(&log)?;
-        assert!(finalize_capture_cleanup(true, &stdout, &stderr, &log).is_err());
-        drop(lock_opt);
-        finalize_capture_cleanup(true, &stdout, &stderr, &log)?;
+        let error = cleanup(true)
+            .err()
+            .ok_or("expected locked log cleanup to fail")?;
+        assert!(error.contains(log.to_str().ok_or("non-UTF-8 test path")?));
+        // Release the lock after the first deletion attempt so recovery is deterministic.
+        let mut lock = Some(lock_opt);
+        retry_capture_io(Instant::now() + Duration::from_secs(2), || {
+            let removed = fs::remove_file(&log);
+            drop(lock.take());
+            removed
+        })?;
         assert!(!stderr.exists() && !log.exists());
     }
 

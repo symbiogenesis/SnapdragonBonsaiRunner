@@ -307,7 +307,7 @@ fn sanitize_github_error(error: &ureq::Error) -> String {
     }
 }
 
-#[cfg(feature = "github-api")]
+#[cfg(any(feature = "github-api", windows, test))]
 fn retry_with_backoff<T, E>(
     max_attempts: usize,
     base_delay: std::time::Duration,
