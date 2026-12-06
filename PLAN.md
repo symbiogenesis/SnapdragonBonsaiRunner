@@ -1039,8 +1039,8 @@ steering at the same site, preserve the original activation basis, and qualify
 held-out complete answers, composition, state and resources before serving.
 
 Collect the pending owning-lane `bonsai-tools` compiler and exact regression
-verdicts (both the 15-case and 16-case selections) before empirical weight-edit
-qualification.
+verdicts (both earlier 15-case and 16-case selections and the new combined
+selection below) before empirical weight-edit qualification.
 For near-term default enablement, prioritize the locked DR-W1 DaisyRose and
 frozen speech candidate before deriving additional candidates, while keeping
 W8 primary for research. Qualify the locked DaisyRose composition under
@@ -1048,21 +1048,17 @@ DR-G2/DR-C1/DR-C2. Obtain authenticated DR-G2 replay inputs or independently
 authenticated exclusions for the prepared replacement capture. Keep all new
 promotion decisions bound to the active base and selected candidate.
 
-The next integrated model-free source check covers the four committed weight
-editing lanes once, without independent lane builds. Fixed work: workspace
-Rust formatting, the PowerShell AST and FFN wrapper request cases, owned-language
-guard, and exact native library regressions (16 `bonsai-tools` cases: current
-DR-G2 admission; five FFN timing/handoff/replay cases; three independent W1
-objective cases; three adapter-stack planner cases; three TTS consensus/context
-cases; one ASR plan case). Include two existing `bonsai-artifacts` LoRA
-verification cases and one `bonsai-broker` DaisyRose launch-argument case.
-Use the prebuilt native local-check supervisor from `58739f97`, offline and
-with its narrower per-invocation owner limits intact. One aggregate allowance
-of 720 seconds covers setup, all named checks, power snapshots, receipt
-reading and cleanup; conservative estimate 600 seconds because the three
-packages can require cold compilation and linking. Stop after the fixed
-selection, failure, or insufficient remaining allowance; no retries,
-actual-model trials, full suites, benchmarks, push or hosted CI.
+Qualify the merged source-only lanes from the latest model-free integration
+attempt, which stopped at formatting. Formatting was repaired; the repair and
+all subsequent planned checks remain unverified. The pending selection is
+workspace Rust formatting, PowerShell AST and FFN wrapper request cases,
+owned-language guard, and 16 exact `bonsai-tools` regressions: current DR-G2
+agent admission, five FFN timing/handoff/replay cases, three independent W1
+objective cases, three stack planner cases, three TTS consensus/context cases
+and one ASR plan case. Include the two LoRA artifact verification cases and
+the broker DaisyRose launch-argument case. Do not reopen the closed trial;
+owning compiled CI may establish these verdicts. Actual-model, hosted and
+promotion gates remain open.
 
 #### Primary: cheaper model execution with small weight edits
 
@@ -1127,6 +1123,9 @@ actual-model trials, full suites, benchmarks, push or hosted CI.
   Qualify the bounded `check-ffn-timing` reader with independent token-file
   and full ordered layer inventory pins, separate first-token and subsequent
   attribution, and wrapper retention of per-stage failures and teardown.
+  Include exact workload/adapter-mode attribution and enclosing timing checks,
+  original monotonic fit/replay deadline and cleanup reserve, ambiguous live
+  request rejection, and supervised capture publication and teardown.
 - [ ] **W8.2 — Qualify removed work and allocations for a viable FFN candidate.**
   Qualify opt-in group compaction and the source-level selective packed-payload
   loading with distinct `:w8-selective-compacted-ffn-v1:` identity across
@@ -1254,7 +1253,10 @@ derivation and held-out evidence.
   objective and blinded rubric observations. Qualify W1 scoring with frozen
   objective/rubric policies and exact typed independent dimension reviews on
   original-dense, edited-dense and edited-sparse answers. Qualify review
-  identity and source admission. Admit only bounded device work
+  identity and source admission, including the new frozen
+  `objective-policy`/`objective-replay` exact-answer checks, independent
+  receipt pins and per-check nonregression even when aggregate failures match.
+  Admit only bounded device work
   with a predeclared gate and feasible workload; retain per-arm/aggregate power, losing/no-go
   results and cleanup. Reject speed comparisons with changed/unknown power;
   separate factor payload, actual RAM and unchanged dense GGUF size. Claim
@@ -1266,7 +1268,10 @@ derivation and held-out evidence.
   `audit`/`orthogonalize`/`plan`, and `bonsai-cpu-policy`/`bonsai-broker`/`bonsai-chat`
   release-gated `--extra-lora` UI/broker forwarding under owning CI and held-out
   candidate qualification. Verify stack sizing recomputes admitted FFN geometry
-  including mixed ranks and enforces three additional adapter slots.
+  including mixed ranks and enforces three additional adapter slots. Qualify
+  the shared explicit adapter artifact verifier, suppressed launch flags for
+  incompatible geometry and explicit opt-out of automatic attachment for a
+  stack without a primary adapter.
   After W3/W5 and standard-profile gates, bind the accepted artifact and profile
   to the reviewed packaged runtime.
   Bind derivation and sparse arithmetic, invalidate state/prefixes on changes,
@@ -1338,6 +1343,9 @@ derivation and held-out evidence.
   `tts-edit-listening-consensus` requires separately pinned rubric and assignments,
   schema-3 reviewer contexts, opposite-order clip coverage, and abstention or
   gate-changing disagreement as unresolved, preserving the screen thresholds.
+  Qualify canonical neutral `tts-edit-review-contexts` and schema-2 consensus
+  replay of exact opposite-order reviewer context bytes, including per-dimension
+  threshold disagreement; legacy context labels alone are diagnostic.
   Qualify its source regression and the producer, and obtain actual
   held-out clips and the qualified independent audio reviews under the
   [gate decision protocol](docs/validation.md#mechanical-and-agent-decidable-gates).
@@ -1364,7 +1372,9 @@ derivation and held-out evidence.
   Qualify `asr-edit-profile`, `asr-edit-capture` and
   `bonsai-asr-replay --edit-capture` independent producer-replay verdicts for
   the three exact corpus/receipt, source clock, resource, power and Job teardown
-  handoffs.
+  handoffs. Qualify model-free `asr-edit-plan` generation binding exact PCM,
+  locked derivation, three-arm order, budget and conservative estimate before
+  live capture.
   Smaller-base intake, hosted CI and
   live speech benchmarking remain open. Compare end-to-end latency and peak
   process memory with the unmodified ASR model while preserving transcription
@@ -1402,7 +1412,10 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   rubric gate outcomes and apply all current thresholds independently to each
   assessment before enablement.
   Retain the independently pinned review application receipt and exact scored
-  evidence for enabled-lock generation.
+  evidence for enabled-lock generation. Qualify the source-level capture
+  admission against independently authenticated raw response, capture receipt
+  and helper pins, exact current Prism server and base/adapter bytes, original
+  owner clock, paired launch settings, per-arm observations and teardown.
   Follow the [DR-G2 review and replacement capture contract](docs/daisyrose-composition.md#active-pq2-review-and-replacement-capture).
 - [ ] **DR-W1 — Consider a new factor edit after a diagnosed DR-G2 loss.**
   Keep the packed base and NPU-friendly envelope fixed. Bind one measured
