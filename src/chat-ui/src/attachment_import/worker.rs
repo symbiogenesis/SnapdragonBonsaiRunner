@@ -170,12 +170,24 @@ fn decode_image(path: &Path) -> Result<DecodedMedia, u64> {
     let (dst_w, dst_h) =
         image::fit_dimensions(src_w, src_h, MAX_IMAGE_EDGE).map_err(|_| ERR_DECODE)?;
 
-    // SAFETY: Creates an owned WIC format converter targeting packed 32bpp RGBA.
+    let source: IWICBitmapSource = if dst_w != src_w || dst_h != src_h {
+        // SAFETY: An initialized factory creates the owned scaler.
+        let scaler = unsafe { factory.CreateBitmapScaler() }.map_err(|_| ERR_DECODE)?;
+        // SAFETY: The live frame and bounded dimensions are valid for the owned scaler.
+        unsafe { scaler.Initialize(&frame, dst_w, dst_h, WICBitmapInterpolationModeFant) }
+            .map_err(|_| ERR_DECODE)?;
+        scaler.cast().map_err(|_| ERR_DECODE)?
+    } else {
+        frame.cast().map_err(|_| ERR_DECODE)?
+    };
+
+    // The scaler negotiates its own output format. Request RGBA at the point of pixel copy.
+    // SAFETY: Creates an owned WIC format converter for the live bitmap source.
     let converter = unsafe { factory.CreateFormatConverter() }.map_err(|_| ERR_DECODE)?;
-    // SAFETY: Converts `frame` into straight 32bpp RGBA with no palette or dither.
+    // SAFETY: Converts the final source into straight 32bpp RGBA with no palette or dither.
     unsafe {
         converter.Initialize(
-            &frame,
+            &source,
             &GUID_WICPixelFormat32bppRGBA,
             WICBitmapDitherTypeNone,
             None,
@@ -185,17 +197,6 @@ fn decode_image(path: &Path) -> Result<DecodedMedia, u64> {
     }
     .map_err(|_| ERR_DECODE)?;
 
-    let source: IWICBitmapSource = if dst_w != src_w || dst_h != src_h {
-        // SAFETY: Creates an owned WIC bitmap scaler so giant images downscale during streaming copy.
-        let scaler = unsafe { factory.CreateBitmapScaler() }.map_err(|_| ERR_DECODE)?;
-        // SAFETY: Initializes scaler from live converter with bounded target dimensions.
-        unsafe { scaler.Initialize(&converter, dst_w, dst_h, WICBitmapInterpolationModeFant) }
-            .map_err(|_| ERR_DECODE)?;
-        scaler.cast().map_err(|_| ERR_DECODE)?
-    } else {
-        converter.cast().map_err(|_| ERR_DECODE)?
-    };
-
     let stride = dst_w.checked_mul(4).ok_or(ERR_MEMORY)?;
     let total_bytes = usize::try_from(stride)
         .ok()
@@ -203,7 +204,7 @@ fn decode_image(path: &Path) -> Result<DecodedMedia, u64> {
         .ok_or(ERR_MEMORY)?;
     let mut rgba = vec![0_u8; total_bytes];
     // SAFETY: `rgba` is sized cleanly to `stride * dst_h` writable bytes for this owned source.
-    unsafe { source.CopyPixels(ptr::null(), stride, &mut rgba) }.map_err(|_| ERR_DECODE)?;
+    unsafe { converter.CopyPixels(ptr::null(), stride, &mut rgba) }.map_err(|_| ERR_DECODE)?;
 
     let full_png =
         image::encode_rgba_png(&rgba, dst_w, dst_h, MAX_MODEL_PNG_BYTES).map_err(|_| ERR_MEMORY)?;

@@ -19,7 +19,26 @@ fn replay(mut consume: impl FnMut(&str, &[u8]) -> io::Result<()>) -> io::Result<
         let [frame] = media.frames.as_slice() else {
             return Err(io::Error::other(format!("Expected one image for {id}")));
         };
+        if id == "queue-cards" {
+            check_queue_badge_colors(&frame.png_bytes)?;
+        }
         consume(id, &frame.png_bytes)?;
+    }
+    Ok(())
+}
+
+fn check_queue_badge_colors(bytes: &[u8]) -> io::Result<()> {
+    let mut reader = png::Decoder::new(io::Cursor::new(bytes))
+        .read_info()
+        .map_err(io::Error::other)?;
+    let mut rgba = vec![0; 1280 * 640 * 4];
+    let info = reader.next_frame(&mut rgba).map_err(io::Error::other)?;
+    assert_eq!((info.width, info.height), (1280, 640));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    // Original orange and blue swatches also guard fixture re-generation against channel swaps.
+    for (y, expected) in [(201, [227, 116, 31, 255]), (271, [34, 115, 204, 255])] {
+        let offset = (y * 1280 + 353) * 4;
+        assert_eq!(&rgba[offset..offset + 4], &expected);
     }
     Ok(())
 }
