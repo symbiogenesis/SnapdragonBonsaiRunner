@@ -311,6 +311,14 @@ process memory, cleanup and per-arm/aggregate power. Factor storage, actual RAM
 and download size are distinct claims. Unknown or changed power rejects a speed
 comparison; equal endpoint observations do not establish uninterrupted stability.
 
+The teacher-forced `execute` receipt additionally binds its actual ordered
+prompt/token identities and effective representation, backend, worker count,
+adapter scale, memory envelope and fresh-process cache policy in a distinct
+`executionDeclarationSha256`. It retains the power and resource observations
+for every completed invocation, including the middle control, rather than
+relying on an arm's summarized endpoints. It is not a complete-answer capture or
+an independent held-out quality verdict.
+
 Full matrices and repeated benchmarks remain owner-operated CI work. A laptop
 capture must be independently useful and fit its single predeclared allowance;
 prebuild source-bound native helpers, include setup/retention/cleanup and stop on
