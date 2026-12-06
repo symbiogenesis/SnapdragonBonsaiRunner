@@ -562,6 +562,18 @@ an accounting-only result; no compacted/compensation flags are recommended for
 it. These checks do not authenticate captures, qualify actual serving memory or
 promote the profile.
 
+The live FFN capture and compensated replay wrapper now sends each arm
+through the existing native completion supervisor. The fit-plan pin also
+gates that invocation; source-bound executable and adapter/recovery bytes
+are verified and held through owned process teardown, while the Prism
+representation loader verifies the original model. A fixed arm timeout,
+resource ceilings, original monotonic deadline and per-arm power endpoints
+are distinct from the offline reconstruction screen. The wrapper cannot
+perform a new layer-attribution trial as a hidden precursor to the selected
+site: its `ffn-timing` command preview is for a separately reviewed,
+bounded attribution workload. The new native ownership and receipt paths
+remain subject to their compiled and actual-device gates.
+
 [TokenGate](https://arxiv.org/abs/2610.26754v1) is a separate long-prefill
 candidate, including a Qwen3.5 hybrid experiment. It combines learned prompt
 retention with attention Q/V LoRA. Do not transfer its GPU speedups to Bonsai.

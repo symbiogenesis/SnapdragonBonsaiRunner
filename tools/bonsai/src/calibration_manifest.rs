@@ -414,6 +414,10 @@ pub fn run(request: Value) -> crate::Result<Value> {
     if request["operation"] == "check-probe" {
         return handoff::check_probe(request);
     }
+    #[cfg(all(feature = "linalg", windows))]
+    if request["operation"] == "supervise-probe" {
+        return handoff::supervise_probe(request);
+    }
     #[cfg(feature = "linalg")]
     if matches!(
         request["operation"].as_str(),

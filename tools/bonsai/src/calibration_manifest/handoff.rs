@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use super::{Hasher, Plan, Request};
 use crate::identity::{is_lower_hex, sha256};
 
+#[cfg(windows)]
+mod supervise;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Operation {
@@ -146,8 +149,17 @@ pub(super) fn plan_fit(value: Value) -> crate::Result<Value> {
 pub(super) fn check_probe(value: Value) -> crate::Result<Value> {
     let req: ProbeCheck = serde_json::from_value(value).map_err(|_| "Invalid W8 probe check.")?;
     let manifest = reviewed_plan(&req.manifest_path, &req.manifest_sha256)?;
+    check_probe_request(&req, &manifest)
+}
+
+#[cfg(windows)]
+pub(super) fn supervise_probe(value: Value) -> crate::Result<Value> {
+    supervise::run(value)
+}
+
+fn check_probe_request(req: &ProbeCheck, manifest: &Plan) -> crate::Result<Value> {
     let (selection_sha, fit_plan_sha) = fit_plan_identity(
-        &manifest,
+        manifest,
         &req.manifest_sha256,
         &req.selected_sites,
         &req.plan_representation,
@@ -155,7 +167,7 @@ pub(super) fn check_probe(value: Value) -> crate::Result<Value> {
     )?;
     let source = &manifest.source;
     let capture = &manifest.capture;
-    let probe = req.probe;
+    let probe = &req.probe;
     if req.schema_version != 1
         || req.operation != "check-probe"
         || req.controls["rank"] != req.rank

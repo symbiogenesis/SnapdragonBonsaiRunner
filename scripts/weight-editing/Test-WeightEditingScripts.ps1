@@ -404,6 +404,12 @@ Invoke-TestCase -Name 'Invoke-FfnOmissionPipeline.ps1 explicit v2 splits, ffn-ti
     Assert-Throws -Message 'Live W8 requires independent plans' -ExpectedPattern 'independently reviewed -CalibrationManifestSha256 and -FitPlanSha256' -Action {
         [void](& $ffnScript)
     }
+    Assert-Throws -Message 'Live W8 requires source-bound helper' -ExpectedPattern 'prebuilt source-bound -BonsaiToolsPath' -Action {
+        [void](& $ffnScript -CalibrationManifestSha256 ('c' * 64) -FitPlanSha256 ('d' * 64))
+    }
+    Assert-Throws -Message 'No hidden live timing before site selection' -ExpectedPattern 'Run FFN attribution separately through native completion' -Action {
+        [void](& $ffnScript -CalibrationManifestSha256 ('c' * 64) -FitPlanSha256 ('d' * 64) -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe')
+    }
 
     $storedSha = 'a' * 64
     $stored = (& $ffnScript -SurrogateRequestPath 'C:\External\Captures\stored-ffn.json' `

@@ -627,7 +627,7 @@ offline admission rules. Semantic overlap, Unicode content beyond template
 scaffolding, source-bound producer proof, and actual capture retain their
 separate review and qualification gates.
 
-The W8 wrapper uses four schema-1 handoff operations, each bound to the
+The W8 wrapper uses five schema-1 handoff operations, each bound to the
 reviewed plan by `manifestPath` and its independently pinned
 `manifestSha256`. Prepare the typed manifest identity with `plan`, then
 prepare the fit identity before any live capture or fitting. Live wrapper
@@ -643,6 +643,26 @@ invocations require the reviewed `-CalibrationManifestSha256` and
 - `check-probe` matches the selected FFN layer, groups, rank and representation
   to the planned probe request and its complete fit/development sequences,
   requiring the same `fitPlanSha256` and controls.
+- `supervise-probe` (Windows) wraps the same `check-probe` record under
+  `check`, plus the source-bound executable, a new arm evidence directory,
+  optional frozen recovery-artifact digest for replay, fixed memory limits,
+  availability/reserve and arm timeout, original monotonic deadline and
+  calling process identity. It retains verified executable, request and
+  adapter/recovery handles through owned Job completion; the pinned Prism
+  representation loader verifies the full model. It refuses to start an arm
+  that cannot fit the original clock and cleanup reserve, uses separate
+  per-arm power endpoints, verifies the produced capture against the manifest,
+  and records failure or completed source capture without claiming quality
+  or performance. The wrapper requires a source-bound prebuilt
+  `-BonsaiToolsPath` and `-BonsaiToolsSha256`, an empty
+  `-ProbeEvidenceDirectory` (and separate `-ReplayEvidenceDirectory` if
+  replay is selected), `-ProbeMemoryLimitBytes`,
+  `-ProbeRequiredAvailableBytes`, `-ProbePhysicalReserveBytes`, fixed
+  `-ProbeTimeoutSeconds` and a new `-SummaryOutputPath`. The optional
+  `-SwiftModelCheckPath` timing invocation is preview-only in this wrapper:
+  execute attribution separately with native completion and the reviewed
+  workload before selecting and pinning the site. No unmanaged model
+  process is launched.
 - `fit-capture` reads up to 32 MiB from `capturePath`. Pin all capture
   bytes with the independently retained `captureFileSha256` (for a new
   capture, the digest in the probe receipt). Pass separately selected
