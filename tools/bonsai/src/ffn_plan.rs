@@ -22,6 +22,7 @@ pub(super) enum Representation {
 }
 
 impl Representation {
+    #[cfg(feature = "linalg")]
     pub(super) const fn variant(self) -> bonsai_cpu_policy::Bonsai25Variant {
         match self {
             Self::Pq2 => bonsai_cpu_policy::Bonsai25Variant::Pq2,
@@ -29,6 +30,7 @@ impl Representation {
         }
     }
 
+    #[cfg(feature = "linalg")]
     pub(super) const fn model_label(self) -> &'static str {
         self.variant().representation_name()
     }
