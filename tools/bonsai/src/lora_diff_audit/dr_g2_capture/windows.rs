@@ -17,6 +17,9 @@ use bonsai_cpu_policy::{
 use bonsai_windows_process::{OwnedProcess, available_memory_bytes};
 use serde_json::{Value, json};
 
+mod discovery;
+pub(super) use discovery::discover;
+
 use super::super::gguf_adapter::{VerifyPolicy, verify_lora_gguf_with_checkpoint};
 use super::{
     CLEANUP_RESERVE_SECONDS, CandidateAdapterMeta, CaptureEndpoint, DrG2CaptureConfig,
@@ -271,22 +274,25 @@ fn verify_projector(
 
 fn admit_vision_capture_memory(
     config: &DrG2CaptureConfig,
-    candidate_bytes: u64,
+    candidate: Option<u64>,
 ) -> crate::Result<Value> {
     let (base_bytes, _) = calibrated_server_memory_bytes(config)?;
+    let server_count = if candidate.is_some() { 2 } else { 1 };
+    let candidate_bytes = candidate.unwrap_or(0);
+    let adapter_scratch = candidate.map_or(0, |_| DAISYROSE_SCRATCH_HEADROOM_BYTES);
     let required_bytes = base_bytes
         .checked_add(MMPROJ_RESERVE_BYTES)
         .and_then(|bytes| bytes.checked_add(STARTUP_RESERVE_BYTES))
-        .and_then(|bytes| bytes.checked_mul(2))
+        .and_then(|bytes| bytes.checked_mul(server_count))
         .and_then(|bytes| bytes.checked_add(candidate_bytes))
-        .and_then(|bytes| bytes.checked_add(DAISYROSE_SCRATCH_HEADROOM_BYTES))
+        .and_then(|bytes| bytes.checked_add(adapter_scratch))
         .and_then(|bytes| bytes.checked_add(HOST_RESERVE_BYTES))
         .ok_or("DR-G2 vision memory admission calculation overflowed.")?;
     let available_bytes = available_memory_bytes()
         .map_err(|error| format!("Read DR-G2 vision capture available physical memory: {error}"))?;
     if available_bytes < required_bytes {
         return Err(format!(
-            "DR-G2 vision capture requires {required_bytes} available physical bytes for both servers; observed {available_bytes}."
+            "Vision capture requires {required_bytes} available physical bytes for {server_count} server(s); observed {available_bytes}."
         ));
     }
     Ok(json!({
@@ -294,7 +300,8 @@ fn admit_vision_capture_memory(
         "projectorReserveBytesPerServer": MMPROJ_RESERVE_BYTES,
         "startupReserveBytesPerServer": STARTUP_RESERVE_BYTES,
         "adapterPayloadBytes": candidate_bytes,
-        "adapterScratchReserveBytes": DAISYROSE_SCRATCH_HEADROOM_BYTES,
+        "serverCount": server_count,
+        "adapterScratchReserveBytes": adapter_scratch,
         "hostReserveBytes": HOST_RESERVE_BYTES,
         "requiredAvailablePhysicalBytes": required_bytes,
         "observedAvailablePhysicalBytes": available_bytes,
@@ -340,25 +347,26 @@ fn stop_server(process: &OwnedProcess, deadline: Instant) -> std::io::Result<()>
     process.stop(remaining.clamp(Duration::from_millis(1), SERVER_STOP_TIMEOUT))
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Owns capture inputs, loopback servers, cleanup and the evidence receipt."
-)]
-pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
-    use bonsai_windows_credentials::PrivateCredentials;
-    use bonsai_windows_process::{ProcessSpec, SystemAwakeGuard};
+fn original_owner_expired(clock: Option<&OwnerClockBudget>) -> bool {
+    clock.is_some_and(|clock| {
+        match (
+            bonsai_windows_process::monotonic_ticks(),
+            crate::native_acceptance_budget::utc_ticks(&bonsai_windows_process::utc_now()),
+        ) {
+            (Ok((end_tick, end_freq)), Ok(end_utc)) if end_freq == clock.frequency() => {
+                clock.observe(end_tick, end_utc, 0).is_err()
+            }
+            _ => true,
+        }
+    })
+}
 
-    let owner_started = Instant::now();
-    let config = request
-        .capture_config
-        .as_ref()
-        .ok_or("dr-g2-capture requires captureConfig.")?;
-    let output_path = request
-        .output_path
-        .as_ref()
-        .ok_or("dr-g2-capture requires outputPath.")?;
-    let budget_seconds = effective_time_budget_seconds(request, config)?;
-    let reserve = CLEANUP_RESERVE_SECONDS.min(budget_seconds / 3);
+fn capture_deadlines(
+    config: &DrG2CaptureConfig,
+    owner_started: Instant,
+    budget_seconds: u64,
+    reserve: u64,
+) -> crate::Result<(Option<OwnerClockBudget>, Instant, Instant, Instant)> {
     let deadline_after = |seconds| {
         owner_started
             .checked_add(Duration::from_secs(seconds))
@@ -399,6 +407,24 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
                 .ok_or("DR-G2 capture inference deadline overflow.")?,
         );
     }
+    Ok((owner_clock, owner_deadline, shutdown_deadline, inference_deadline))
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Owns capture inputs, loopback servers, cleanup and the evidence receipt."
+)]
+pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
+    use bonsai_windows_credentials::PrivateCredentials;
+    use bonsai_windows_process::{ProcessSpec, SystemAwakeGuard};
+
+    let owner_started = Instant::now();
+    let config = request.capture_config.as_ref().ok_or("dr-g2-capture requires captureConfig.")?;
+    let output_path = request.output_path.as_ref().ok_or("dr-g2-capture requires outputPath.")?;
+    let budget_seconds = effective_time_budget_seconds(request, config)?;
+    let reserve = CLEANUP_RESERVE_SECONDS.min(budget_seconds / 3);
+    let (owner_clock, owner_deadline, shutdown_deadline, inference_deadline) =
+        capture_deadlines(config, owner_started, budget_seconds, reserve)?;
     let owner_power_before = crate::host_cpu::power_snapshot();
     let checkpoint = || -> crate::Result<()> {
         crate::startup_cancel::checkpoint()?;
@@ -480,7 +506,7 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
     checkpoint()?;
     let vision_memory_admission = projector
         .as_ref()
-        .map(|_| admit_vision_capture_memory(config, candidate.bytes))
+        .map(|_| admit_vision_capture_memory(config, Some(candidate.bytes)))
         .transpose()?;
     checkpoint()?;
     let proc_a = OwnedProcess::start(&spec_a)
@@ -564,19 +590,7 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
     let cred_dir_exists_after = cred_dir_a.exists() || cred_dir_b.exists() || scratch_path.exists();
     let owner_power_after = crate::host_cpu::power_snapshot();
     let owner_finished = Instant::now();
-    let owner_clock_expired = if let Some(clock) = &owner_clock {
-        match (
-            bonsai_windows_process::monotonic_ticks(),
-            crate::native_acceptance_budget::utc_ticks(&bonsai_windows_process::utc_now()),
-        ) {
-            (Ok((end_tick, end_freq)), Ok(end_utc)) if end_freq == clock.frequency() => {
-                clock.observe(end_tick, end_utc, 0).is_err()
-            }
-            _ => true,
-        }
-    } else {
-        false
-    };
+    let owner_clock_expired = original_owner_expired(owner_clock.as_ref());
     let owner_deadline_exceeded = owner_finished >= owner_deadline || owner_clock_expired;
     receipt["ownerElapsedMilliseconds"] = json!(
         u64::try_from(owner_finished.duration_since(owner_started).as_millis()).unwrap_or(u64::MAX)
