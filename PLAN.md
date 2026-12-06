@@ -1698,8 +1698,10 @@ schedule calibration after native daily-use acceptance.
   fresh-session FP16 recovery; qualify larger windows separately under M1–M3.
   Use `kv-promotion` to freeze the paired plan and score retained objective results
   and independent blinded rubric judgments at the existing quality thresholds.
-  Qualify the scorer and regressions to derive usability from the applicable
-  responsiveness controls.
+  Qualify the schema-2 scorer with exact active-model/adapter profile identity,
+  independently pinned rubric, blind packet and decision digests, and opposing
+  review orders. Add and qualify source-bound absolute responsiveness evidence
+  admission for capacity-only usability.
   If matched-power timing is unavailable, retain the valid capacity and quality
   verdicts separately; comparative latency stays unqualified, and usability
   remains pending until eligible direct responsiveness evidence meets the
