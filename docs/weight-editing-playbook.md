@@ -59,7 +59,15 @@ When an existing multi-rank adapter already owns suitable output directions `B`:
   directly onto existing `B` columns (`fold-patch` or `refit-a`), constrains
   **final** `A` sparsity (not only `delta_A`), and supports closed-form `CANS`
   neuron scaling (`cans-neuron-scale` with `preserveDistortionBudget`) to
-  protect capability-critical neurons.
+  protect the declared preserve rows. Refit support uses the actual stored
+  F16/F32 coefficients; the LP gap is rechecked on those coefficients against
+  its narrowed F32 operator, not claimed as production-backend parity. The
+  support limit applies to coupled LP ranks (uncoupled ranks remain untouched)
+  and to all CANS ranks when provided; a CANS edit must also satisfy its fit
+  preservation budget after storage rounding. With pinned `refit-a-ffn`
+  captures, every site needs a distinct original receipt, the same parent scale
+  and scalar execution profile, and activation-only rows. Exploratory rows
+  cannot be mixed with a partially pinned multi-site fit.
 - **Manifold realignment (`realign-factors`)**: closed-form Cholesky/Jacobi
   Tikhonov ridge (`realign-b`, `realign-a`, or `alternating-ab`) with fail-closed
   development MSE gating (`allowDevelopmentRegression: false`).

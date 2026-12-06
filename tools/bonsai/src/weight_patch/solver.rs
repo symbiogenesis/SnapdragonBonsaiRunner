@@ -230,6 +230,40 @@ fn certificate_with_offsets(
     })
 }
 
+/// Re-evaluate the solver's numerical gap on the actual coefficients after
+/// storage-dtype round trip. The dual belongs to the same solved operator,
+/// offsets, mask and controls; a second feasibility projection is conservative.
+pub(crate) fn recertify_stored_factors(
+    rows: &[Row<'_>],
+    offsets: Option<&[f64]>,
+    support_mask: Option<&[bool]>,
+    factors: &[f32],
+    solved: &Solution,
+    controls: Controls,
+) -> Result<Certificate, String> {
+    let width = solved.factors.len();
+    if factors.len() != width
+        || rows.len() != solved.certificate.dual_weights.len()
+        || rows.iter().any(|row| row.activation.len() != width)
+        || offsets.is_some_and(|offsets| offsets.len() != rows.len())
+        || support_mask.is_some_and(|mask| mask.len() != width)
+        || factors.iter().enumerate().any(|(idx, factor)| {
+            !factor.is_finite() || (*factor != 0.0 && support_mask.is_some_and(|mask| !mask[idx]))
+        })
+    {
+        return Err("Stored LP factors differ from the solved geometry or support mask.".into());
+    }
+    certificate_with_offsets(
+        rows,
+        offsets,
+        support_mask,
+        factors,
+        &solved.certificate.dual_weights,
+        controls,
+        &mut vec![0.0; width],
+    )
+}
+
 fn masked_dot(row: &[f32], values: &[f64], support_mask: Option<&[bool]>) -> f64 {
     row.iter()
         .zip(values)
