@@ -11,10 +11,14 @@ use crate::calibration_metrics::{
 };
 
 use super::gguf_adapter::{
-    ExportDtype, ExportTensorPair, read_lora_gguf_pairs_with_identity, sort_pairs_canonically,
-    swift_base_dims_map, write_lora_gguf_with_limit,
+    ExportDtype, ExportTensorPair, classify_families, hash_lora_gguf,
+    read_lora_gguf_pairs_with_identity, sort_pairs_canonically, swift_base_dims_map,
+    write_lora_gguf_with_limit,
 };
-use super::transform::{check_factor_value, target_layer_and_family_map, verify_published_adapter};
+use super::transform::{
+    EditOutput, check_factor_value, target_layer_and_family_map, verify_published_adapter,
+    verify_replayed_adapter,
+};
 use super::{Operation, Request, usize_to_f32};
 
 pub(super) const DEFAULT_MAX_PAYLOAD_BYTES: u64 = 64 * 1024 * 1024;
@@ -140,6 +144,13 @@ pub(super) struct ReallocateRanksConfig {
 }
 
 impl ReallocateRanksConfig {
+    pub(super) fn validate_replay(&self) -> crate::Result<()> {
+        if self.capture_sha256.is_none() || !self.require_smaller {
+            return Err("Sensitivity-guided edit replay requires sensitivityCapturePin, preserveUnmeasured and requireSmaller.".into());
+        }
+        validate_reallocate_config(self)
+    }
+
     pub(super) fn consume_capture(&mut self) -> crate::Result<()> {
         let capture = if let Some(pin) = self.sensitivity_capture_pin.take() {
             if self.sensitivity_capture.is_some()
@@ -513,10 +524,6 @@ pub(super) fn run_reallocate_ranks(request: &Request) -> crate::Result<Value> {
 }
 
 /// Run `reallocate-ranks` with explicit tensor dimensions (production and test entry point).
-#[expect(
-    clippy::too_many_lines,
-    reason = "Keep knapsack setup, GGUF export, verification, and split-audit metadata together."
-)]
 pub(super) fn run_reallocate_ranks_with_dims(
     request: &Request,
     base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
@@ -524,24 +531,48 @@ pub(super) fn run_reallocate_ranks_with_dims(
     if request.operation != Operation::ReallocateRanks {
         return Err("run_reallocate_ranks requires reallocate-ranks operation.".into());
     }
-    let adapter_path = request
-        .adapter_path
-        .as_ref()
-        .ok_or("reallocate-ranks requires adapterPath.")?;
     let output_path = request
         .output_path
         .as_ref()
         .ok_or("reallocate-ranks requires outputPath.")?;
+    run_reallocation(request, base_dims, EditOutput::Publish(output_path))
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep allocation, canonical factors and publication or read-only replay together."
+)]
+pub(super) fn run_reallocation(
+    request: &Request,
+    base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
+    output: EditOutput<'_>,
+) -> crate::Result<Value> {
+    let adapter_path = request
+        .adapter_path
+        .as_ref()
+        .ok_or("Rank allocation requires adapterPath.")?;
     let config = request
         .reallocate_config
         .as_ref()
         .ok_or("reallocate-ranks requires reallocateConfig.")?;
-    validate_reallocate_config(config)?;
+    let expected_bytes = match &output {
+        EditOutput::Publish(_) => {
+            validate_reallocate_config(config)?;
+            None
+        }
+        EditOutput::Replay { source, .. } => {
+            config.validate_replay()?;
+            if config.expected_input_sha256.as_deref() != Some(source.sha256.as_str()) {
+                return Err("Rank reduction replay requires the locked DaisyRose parent.".into());
+            }
+            Some(source.bytes)
+        }
+    };
 
     let loaded = read_lora_gguf_pairs_with_identity(
         adapter_path,
         base_dims,
-        None,
+        expected_bytes,
         config.expected_input_sha256.as_deref(),
     )
     .map_err(|error| {
@@ -824,33 +855,48 @@ pub(super) fn run_reallocate_ranks_with_dims(
     let meta_refs: Vec<(&str, &str)> = meta.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
 
     let max_file_bytes = config.require_smaller.then_some(loaded.bytes - 1);
-    let written = write_lora_gguf_with_limit(
-        output_path,
-        out_dtype,
-        new_alpha,
-        &meta_refs,
-        &final_pairs,
-        max_file_bytes,
-    )?;
-    let verification = verify_published_adapter(
-        output_path,
-        &written.sha256,
-        written.bytes,
-        max_allocated_rank,
-        final_pairs.len(),
-        base_dims,
-    )?;
+    let (written, verification) = match &output {
+        EditOutput::Publish(path) => {
+            let written = write_lora_gguf_with_limit(
+                path,
+                out_dtype,
+                new_alpha,
+                &meta_refs,
+                &final_pairs,
+                max_file_bytes,
+            )?;
+            let verification = verify_published_adapter(
+                path,
+                &written.sha256,
+                written.bytes,
+                max_allocated_rank,
+                final_pairs.len(),
+                base_dims,
+            )?;
+            (written, verification)
+        }
+        EditOutput::Replay { candidate, .. } => {
+            let replayed = hash_lora_gguf(out_dtype, new_alpha, &meta_refs, &final_pairs)?;
+            if replayed.bytes >= loaded.bytes {
+                return Err(
+                    "Replayed candidate does not reduce the parent GGUF byte count.".into(),
+                );
+            }
+            let (envelope, _, _) = classify_families(&families_used);
+            let verification =
+                verify_replayed_adapter(candidate, &loaded.sha256, envelope, &replayed, base_dims)?;
+            (replayed, verification)
+        }
+    };
 
-    Ok(json!({
+    let mut receipt = json!({
         "schemaVersion": 1,
-        "operation": "reallocate-ranks",
-        "published": true,
-        "sourceAdapterPath": adapter_path,
+        "operation": request.operation,
+        "published": matches!(output, EditOutput::Publish(_)),
         "sourceAdapterSha256": loaded.sha256,
         "fitInputSha256": fit_input_sha256,
         "sensitivityCaptureSha256": config.capture_sha256,
         "sourceGgufFileBytes": loaded.bytes,
-        "outputPath": output_path,
         "sha256": written.sha256,
         "ggufFileBytes": written.bytes,
         "factorPayloadBytes": total_factor_bytes,
@@ -869,5 +915,21 @@ pub(super) fn run_reallocate_ranks_with_dims(
         "siteAllocations": allocations_json,
         "trainingPromptSha256s": training_prompt_sha256s,
         "verification": verification,
-    }))
+    });
+    match output {
+        EditOutput::Publish(path) => {
+            receipt["sourceAdapterPath"] = json!(adapter_path);
+            receipt["outputPath"] = json!(path);
+        }
+        EditOutput::Replay { source, .. } => {
+            receipt["status"] = json!("exact-edit-replayed");
+            receipt["editMethod"] = json!("kl-gap-fisher-knapsack-v1");
+            receipt["baseModel"] = json!(request.base_model);
+            receipt["baseModelSha256"] = json!(source.base_model_sha256);
+            receipt["inputSha256"] = json!(loaded.sha256);
+            receipt["inputBytes"] = json!(loaded.bytes);
+            receipt["bytes"] = json!(written.bytes);
+        }
+    }
+    Ok(receipt)
 }

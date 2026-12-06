@@ -9,11 +9,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::gguf_adapter::{
-    ExportDtype, ExportTensorPair, LoadedLoraAdapter, VerifyPolicy, WrittenAdapter,
-    classify_families, hash_lora_gguf, read_lora_gguf_pairs_with_dims,
-    read_lora_gguf_verified_pairs_with_dims, read_rank_one_a_directions_with_dims,
-    read_rank_one_b_directions_with_dims, sort_pairs_canonically, swift_base_dims_map,
-    verify_lora_gguf_exact_with_dims, verify_lora_gguf_with_dims, write_lora_gguf,
+    ExportDtype, ExportTensorPair, VerifyPolicy, WrittenAdapter, classify_families, hash_lora_gguf,
+    read_lora_gguf_pairs_with_dims, read_lora_gguf_verified_pairs_with_dims,
+    read_rank_one_a_directions_with_dims, read_rank_one_b_directions_with_dims,
+    sort_pairs_canonically, swift_base_dims_map, verify_lora_gguf_exact_with_dims,
+    verify_lora_gguf_with_dims, write_lora_gguf,
 };
 use super::readiness::BaseModelProfile;
 use super::safetensors::swift_tensor_inventory;
@@ -79,15 +79,17 @@ pub(super) fn validate_edit_replay(request: &Request) -> crate::Result<()> {
     for path in [source, &replay.candidate_path] {
         bonsai_artifacts::validate_external_path(path).map_err(|error| error.to_string())?;
     }
-    validate_edit_config(
-        request
-            .edit_config
-            .as_ref()
-            .ok_or("verify-edit-replay requires the original editConfig.")?,
-    )
+    match (&request.edit_config, &request.reallocate_config) {
+        (Some(edit), None) => validate_edit_config(edit),
+        (None, Some(reallocation)) => reallocation.validate_replay(),
+        _ => Err(
+            "verify-edit-replay requires exactly one original editConfig or reallocateConfig."
+                .into(),
+        ),
+    }
 }
 
-enum EditOutput<'a> {
+pub(super) enum EditOutput<'a> {
     Publish(&'a Path),
     Replay {
         candidate: &'a EditReplay,
@@ -95,13 +97,14 @@ enum EditOutput<'a> {
     },
 }
 
-fn verify_replayed_adapter(
+pub(super) fn verify_replayed_adapter(
     candidate: &EditReplay,
-    source: &LoadedLoraAdapter,
+    source_sha256: &str,
+    expected_envelope: &str,
     replayed: &WrittenAdapter,
     base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
 ) -> crate::Result<Value> {
-    if candidate.candidate_sha256 == source.sha256 {
+    if candidate.candidate_sha256 == source_sha256 {
         return Err("The frozen candidate must differ from the original adapter.".into());
     }
     if replayed.sha256 != candidate.candidate_sha256 || replayed.bytes != candidate.candidate_bytes
@@ -112,7 +115,7 @@ fn verify_replayed_adapter(
         &candidate.candidate_path,
         &VerifyPolicy {
             expected_sha256: Some(replayed.sha256.clone()),
-            expected_envelope: Some(source.detected_envelope.clone()),
+            expected_envelope: Some(expected_envelope.to_owned()),
             require_npu_friendly: true,
             require_no_grouped_ssm: true,
             max_allowed_rank: None,
@@ -121,7 +124,7 @@ fn verify_replayed_adapter(
         replayed.bytes,
     )?;
     if verification["verified"] != true {
-        return Err("Frozen candidate failed the original adapter's target envelope.".into());
+        return Err("Frozen candidate failed the replayed adapter's target envelope.".into());
     }
     Ok(verification)
 }
@@ -1105,14 +1108,16 @@ pub(super) fn run_edit_replay(request: &Request) -> crate::Result<Value> {
     if source.base_model_sha256 != bonsai_cpu_policy::Bonsai25Variant::Pq2.sha256() {
         return Err("The compiled DaisyRose lock must bind the Bonsai 2.5 PQ2 base.".into());
     }
-    run_edit(
-        request,
-        &swift_base_dims_map(),
-        EditOutput::Replay {
-            candidate,
-            source: &source,
-        },
-    )
+    let output = EditOutput::Replay {
+        candidate,
+        source: &source,
+    };
+    let dims = swift_base_dims_map();
+    if request.reallocate_config.is_some() {
+        super::reallocate::run_reallocation(request, &dims, output)
+    } else {
+        run_edit(request, &dims, output)
+    }
 }
 
 #[expect(
@@ -1610,7 +1615,13 @@ fn run_edit(
                 return Err("Frozen candidate must preserve the locked target inventory, envelope, alpha, and factor dtype.".into());
             }
             let replayed = hash_lora_gguf(out_dtype, new_alpha, &meta_refs, &final_pairs)?;
-            let verification = verify_replayed_adapter(candidate, &loaded, &replayed, base_dims)?;
+            let verification = verify_replayed_adapter(
+                candidate,
+                &loaded.sha256,
+                &loaded.detected_envelope,
+                &replayed,
+                base_dims,
+            )?;
             (replayed, verification)
         }
     };
