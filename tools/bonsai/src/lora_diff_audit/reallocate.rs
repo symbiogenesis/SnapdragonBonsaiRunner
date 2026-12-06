@@ -1,6 +1,7 @@
 //! Equal-byte KL-gap and Softmax-Fisher variable-rank LoRA reallocation (`dr-w1` / `reallocate-ranks`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,6 +20,7 @@ use super::{Operation, Request, usize_to_f32};
 pub(super) const DEFAULT_MAX_PAYLOAD_BYTES: u64 = 64 * 1024 * 1024;
 const DEFAULT_MAX_RANK: usize = 32;
 const DEFAULT_CANDIDATE_RANKS: [usize; 9] = [0, 1, 2, 4, 8, 12, 16, 24, 32];
+const MAX_SENSITIVITY_CAPTURE_BYTES: u64 = 48 * 1024 * 1024;
 
 #[expect(
     clippy::as_conversions,
@@ -53,6 +55,14 @@ pub(super) struct SensitivityCapture {
     site_sensitivities: Vec<SiteSensitivityInput>,
 }
 
+/// Independently pinned bytes of the original Prism site-sensitivity output.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct SensitivityCapturePin {
+    path: PathBuf,
+    expected_sha256: String,
+}
+
 /// Request configuration for `reallocate-ranks`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -69,11 +79,43 @@ pub(super) struct ReallocateRanksConfig {
     pub(super) thinking_off_penalty_weight: Option<f64>,
     pub(super) site_sensitivities: Vec<SiteSensitivityInput>,
     pub(super) sensitivity_capture: Option<SensitivityCapture>,
+    pub(super) sensitivity_capture_pin: Option<SensitivityCapturePin>,
+    #[serde(skip)]
+    capture_sha256: Option<String>,
 }
 
 impl ReallocateRanksConfig {
     pub(super) fn consume_capture(&mut self) -> crate::Result<()> {
-        let Some(capture) = self.sensitivity_capture.take() else {
+        let capture = if let Some(pin) = self.sensitivity_capture_pin.take() {
+            if self.sensitivity_capture.is_some()
+                || !self.site_sensitivities.is_empty()
+                || self.expected_input_sha256.is_none()
+                || !crate::identity::is_lower_hex(&pin.expected_sha256, 64)
+            {
+                return Err("sensitivityCapturePin requires an independent parent digest and is the exclusive measurement source.".into());
+            }
+            bonsai_artifacts::validate_external_path(&pin.path)
+                .map_err(|error| error.to_string())?;
+            let bytes = crate::bounded_input::read_regular_file(
+                &pin.path,
+                MAX_SENSITIVITY_CAPTURE_BYTES,
+                "Site sensitivity capture exceeds 48 MiB.",
+            )?;
+            let mut hasher = crate::identity::Hasher::new()?;
+            hasher.update(&bytes)?;
+            let sha256 = hasher.finalize_hex()?;
+            if sha256 != pin.expected_sha256 {
+                return Err(
+                    "Site sensitivity capture differs from its independent SHA-256 pin.".into(),
+                );
+            }
+            let capture: SensitivityCapture = crate::bounded_input::read_json_bytes(&bytes)?;
+            self.capture_sha256 = Some(sha256);
+            Some(capture)
+        } else {
+            self.sensitivity_capture.take()
+        };
+        let Some(capture) = capture else {
             return Ok(());
         };
         if !self.site_sensitivities.is_empty() {
@@ -89,11 +131,17 @@ impl ReallocateRanksConfig {
             return Err("Sensitivity capture differs from expectedInputSha256.".into());
         }
         if !self.diagnostic_prompt_sha256s.is_empty()
-            && self
+            && (self
                 .diagnostic_prompt_sha256s
                 .iter()
                 .collect::<BTreeSet<_>>()
                 != capture.diagnostic_prompt_sha256s.iter().collect()
+                || self
+                    .diagnostic_prompt_sha256s
+                    .iter()
+                    .collect::<BTreeSet<_>>()
+                    .len()
+                    != self.diagnostic_prompt_sha256s.len())
         {
             return Err(
                 "Sensitivity capture differs from the selected diagnosticPromptSha256s.".into(),
@@ -168,11 +216,17 @@ pub(super) fn validate_reallocate_config(config: &ReallocateRanksConfig) -> crat
                 .into(),
         );
     }
+    let mut seen_digests = BTreeSet::new();
     for digest in &config.diagnostic_prompt_sha256s {
         if !crate::identity::is_lower_hex(digest, 64) {
             return Err(
                 "reallocateConfig.diagnosticPromptSha256s must contain only lowercase 64-hex SHA-256 digests."
                     .into(),
+            );
+        }
+        if !seen_digests.insert(digest) {
+            return Err(
+                "reallocateConfig.diagnosticPromptSha256s must not repeat a digest.".into(),
             );
         }
     }
@@ -321,6 +375,12 @@ fn evaluate_site_sensitivity(
     };
 
     let weighted_utility = fisher_weight * reasoning_kl_gap - penalty_weight * thinking_off_penalty;
+    if !weighted_utility.is_finite() {
+        return Err(format!(
+            "Site '{}' weighted sensitivity utility is nonfinite.",
+            entry.target
+        ));
+    }
     Ok(EvaluatedSensitivity {
         reasoning_kl_gap,
         thinking_off_penalty,
@@ -665,6 +725,21 @@ pub(super) fn run_reallocate_ranks_with_dims(
     let canonical_digests: BTreeSet<String> =
         config.diagnostic_prompt_sha256s.iter().cloned().collect();
     let training_prompt_sha256s: Vec<String> = canonical_digests.into_iter().collect();
+    // At this point consume_capture has resolved any path into typed
+    // measurements; never bind machine-local receipt paths into derivation.
+    let fit_input_sha256 = {
+        let mut hasher = crate::identity::Hasher::new()?;
+        hasher.update(b"bonsai-reallocate-ranks-input-v1\0")?;
+        hasher.update(
+            &serde_json::to_vec(&json!({
+                "sourceAdapterSha256": loaded.sha256,
+                "sensitivityCaptureSha256": config.capture_sha256,
+                "config": config,
+            }))
+            .map_err(|error| error.to_string())?,
+        )?;
+        hasher.finalize_hex()?
+    };
 
     let mut meta: Vec<(String, String)> = loaded
         .provenance_meta
@@ -672,6 +747,8 @@ pub(super) fn run_reallocate_ranks_with_dims(
         .filter(|(k, _)| {
             k != "bonsai.composition.reallocate_parent_sha256"
                 && k != "bonsai.composition.reallocate_method"
+                && k != "bonsai.composition.reallocate_fit_input_sha256"
+                && k != "bonsai.composition.reallocate_capture_sha256"
         })
         .collect();
     meta.push((
@@ -682,6 +759,16 @@ pub(super) fn run_reallocate_ranks_with_dims(
         "bonsai.composition.reallocate_method".to_owned(),
         "kl-gap-fisher-knapsack-v1".to_owned(),
     ));
+    meta.push((
+        "bonsai.composition.reallocate_fit_input_sha256".to_owned(),
+        fit_input_sha256.clone(),
+    ));
+    if let Some(digest) = &config.capture_sha256 {
+        meta.push((
+            "bonsai.composition.reallocate_capture_sha256".to_owned(),
+            digest.clone(),
+        ));
+    }
     let meta_refs: Vec<(&str, &str)> = meta.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
 
     let max_file_bytes = config.require_smaller.then_some(loaded.bytes - 1);
@@ -708,6 +795,8 @@ pub(super) fn run_reallocate_ranks_with_dims(
         "published": true,
         "sourceAdapterPath": adapter_path,
         "sourceAdapterSha256": loaded.sha256,
+        "fitInputSha256": fit_input_sha256,
+        "sensitivityCaptureSha256": config.capture_sha256,
         "sourceGgufFileBytes": loaded.bytes,
         "outputPath": output_path,
         "sha256": written.sha256,

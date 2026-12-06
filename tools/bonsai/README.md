@@ -310,7 +310,7 @@ omission plan without reading a model or choosing important sites. Supply
 `schemaVersion: 1`, `weightRepresentation` (`PQ2_0` or
 `current-repacked-PTQ1_0`) and `sites`: 1–64 unique layers, each with `layer`
 0–63, sorted distinct `omittedGroups` 0–16 (at least one group retained), and
-`recoveryRank` 1–16. For example:
+`recoveryRank` 0–16 (zero means omit without compensation). For example:
 
 ```powershell
 bonsai-tools ffn-plan --json '{"schemaVersion":1,"weightRepresentation":"PQ2_0","sites":[{"layer":15,"omittedGroups":[0,8,16],"recoveryRank":16}]}'
@@ -326,6 +326,17 @@ sites fail even before factors; three groups with rank-16 recovery reach a
 RAM, latency, held-out quality, bottleneck selection or viable recovery fit.
 The command changes no graph and implements no selective loading; passing this
 necessary geometry screen does not satisfy any serving or promotion gate.
+
+The schema-2 sensitivity selector rejects duplicate split digests and duplicate
+whole-group/rank options at one physical site. Its
+`selectionInputSha256` binds the complete canonical JSON request, including the
+sealed held-out inventory and unselected options, under the
+`bonsai-ffn-sensitivity-input-v1` domain. The separate
+`frozenSelectionSha256` (`bonsai-ffn-frozen-selection-v2` domain) hashes the
+representation, budget, fit/development digest sets and ordered selected
+layer/target/group/rank geometry. Changing the held-out inventory does not
+change the selection-only digest. Neither digest proves independent evidence
+or authorizes a candidate.
 
 `ffn-surrogate` fits an offline low-rank replacement of a whole FFN branch for
 W8, or a recovery adapter for structured FFN omission. Unlike an FFN-down LoRA,
@@ -621,16 +632,28 @@ reviewed plan by `manifestPath` and its `manifestSha256`.
 
 - `check-probe` matches the selected FFN layer, groups, rank and representation
   to the planned probe request and its complete fit/development sequences.
-- `fit-capture` reads up to 32 MiB from `capturePath`. For a new capture,
-  pass `captureFileSha256` from the probe receipt, `controls` and an optional
-  `outputPath`. A stored schema-2 fit request may supply its own controls and
-  destination. Fitting checks the teacher and adapter identity, exact row order
-  and each graph-specific token prefix against the manifest before fitting the
-  same bytes. The receipt records the actual capture-file and manifest digests.
+- `fit-capture` reads up to 32 MiB from `capturePath`. Pin all capture
+  bytes with the independently retained `captureFileSha256` (for a new
+  capture, the digest in the probe receipt). Pass separately selected
+  `controls`, `selectedSites`, `planRepresentation` and optional
+  `outputPath`. Capture files cannot select their own controls or output
+  destination, including stored captures supplied through the wrapper's
+  `-SurrogateRequestPath` and `-SurrogateCaptureSha256` parameters.
+  Fitting checks the selected site, rank and representation, teacher and
+  adapter identity, exact row order, student policy digest and each
+  graph-specific token prefix against the manifest before fitting the same
+  bytes. The receipt records the actual capture-file and manifest digests.
 - `check-replay` takes the schema-3 capture file and digest, plus the published
   `recoveryArtifactPath` and `recoveryArtifactSha256`. It recomputes every
   compensated row with the frozen factors and compares all F32 output bits.
-  The verdict covers the supplied fixed-token capture at its single site.
+  The uncompensated artifact and compensated capture must each bind the
+  reviewed sequence inventory and their respective graph/recovery policy.
+  Independent replay diagnostics validate both full-teacher and
+  original-prefix vectors and apply the same fixed development screen to
+  the actual compensated F32 rows. A bitwise-correct but losing replay
+  returns `replay-development-rejected` with its diagnostics and no compacted
+  plan export. The verdict covers the supplied fixed-token capture at its single
+  site, not end-to-end quality or changed-prefix recovery qualification.
   Supply `compactedPlanOutputPath` (wrapper `-CompactedPlanOutputPath`) to
   publish a Prism schema-1 plan for that layer, its verified whole omitted
   groups and the effective recovery rank. Pass the exported plan and byte-identical
@@ -1536,6 +1559,47 @@ in corpus word errors. A positive difference means the edit made more errors.
 The producer's capture provenance, actual memory and latency require separate
 verification.
 
+For the ASR weight-recovery screen, derive the candidate with the
+`speech-lora diff-extract` schema-2 request (set `schemaVersion: 2` and
+`sourceBinding: {"baseSha256":"…","tunedSha256":"…"}`). Both files are
+held and hashed against the supplied pins before extraction. For ASR the
+tuned digest must match the compiled Q8_0 reference lock; the base must be
+smaller with the same complete tensor geometry and exact retained tokenizer
+and STT metadata. Type changes are restricted to Q8_0 → Q4_K/Q6_K and the
+selected sites must be such changed decoder projections. Select those sites
+explicitly. The resulting receipt names both file sizes, the verified pins,
+the geometry check and the artifact SHA-256. This is a structural screen,
+not proof of semantic equivalence, runtime loadability or measured RAM.
+Schema 1 remains exploratory; schema 2 also supports pinned TTS donor and
+base extraction without imposing ASR's same-model geometry requirement.
+
+Optionally include `resourceAssessment: {"plan":{…},"capture":{…}}`
+as two independent file pins in `asr-edit-compare`. The schema-1 frozen plan
+binds all comparison profile fields and `referenceSha256`, the schema-2
+ASR extraction receipt pin `derivation`, `workloadSha256`, a permutation
+`order` of `original`, `smaller`, `edited`, `budgetMs` (1–900,000),
+`budgetReason`, and positive `minLatencySavingsBasisPoints` (1–9,999)
+and `minPrivateSavingsBytes`. Use at most 300,000 ms by default and
+justify any larger allowance before capture. Freeze the exact workload and
+thresholds before opening the held-out recognition captures.
+
+The schema-1 resource capture names `planSha256`, `workloadSha256`,
+`aggregateMs`, `aggregateCleanupComplete`, `observedPowerChange`,
+`before`, `after`, and three ordered `observations`. Each observation
+names its `arm`, `recognitionSha256`, end-to-end `totalMs`, actual
+process `peakPrivateBytes`, `complete`, `cleanupComplete`, and
+`before`/`after` power snapshots. A snapshot has `acStatus`
+(`connected`, `disconnected`, `unknown`), optional `batterySaver` and
+optional `chargePercent`. Verify timing, counters, process lifetimes,
+the derivation's producing source and all capture identities independently.
+The scorer rejects invalid identities/order and retains no-go observations.
+It requires no corpus word-error regression against the locked reference
+with a nonempty reference denominator, both frozen resource savings,
+completed cleanup within the original aggregate budget, and matched known
+power with no observed transition. Unknown power is explicitly ineligible;
+endpoint agreement does not prove uninterrupted power stability. A passing
+single-order screen remains ineligible for production qualification.
+
 ### Offline TTS edit listening
 
 Pass `{"operation":"tts-edit-listening","captures":{"path":"…","sha256":"…"},"review":{"path":"…","sha256":"…"}}`
@@ -1564,6 +1628,23 @@ rejects missing or extra observations and reports each pair's change in
 design adherence, the dimension floors and any reported defects. Preserve
 losing pairs and ties. Held-out coverage and independent listening remain
 reviewer decisions. [Listening rubric](../../docs/daily-use-review.md#speech-listening-packet)
+
+For an additional held-out edit screen, include the independently frozen
+`assessment` file pin. This schema-1 plan repeats the profile fields and
+`sampleRate` from the capture manifest, but its `pairs` contain only
+`requestSha256`, `voiceDescriptionSha256` and `textSha256`. The independent
+review must then additionally contain `capturesSha256`, with the exact
+unblinded capture manifest's digest. The assessment binds the exact
+denominator and requires at least two distinct texts and voice designs.
+Different texts cannot reuse the same WAV. The conservative
+`heldOutScreenPassed` screen requires a design adherence improvement on at
+least one pair, no design regression, every edited dimension at least 3
+and no lower than its baseline score, and no edited dropouts, missing words
+or truncation. A failure retains the pair-level outcomes; when the plan is
+absent, the screen verdict is null and only descriptive scores are returned.
+The scorer cannot independently verify blinding, content disjointness,
+human rating accuracy or producer provenance; those remain required before
+qualification.
 
 ## Hexagon preparation and bounded device probes
 

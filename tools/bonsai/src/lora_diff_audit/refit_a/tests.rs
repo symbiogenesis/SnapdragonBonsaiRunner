@@ -8,7 +8,10 @@ use super::super::gguf_adapter::{
     ExportDtype, ExportTensorPair, read_lora_gguf_pairs_with_dims, write_lora_gguf,
 };
 use super::super::{Request, run, validate_request};
-use super::{RefitRow, RefitSplit, run_refit_a_with_dims};
+use super::{
+    RefitAMode, RefitCaptureReceiptPin, RefitRow, RefitSiteInput, RefitSplit, bytes_sha256,
+    load_capture_rows, run_refit_a_with_dims, validate_cross_site_splits, validate_refit_rows,
+};
 use crate::bounded_input::ScratchDir;
 
 fn toy_dims() -> BTreeMap<String, (usize, usize, &'static str)> {
@@ -58,6 +61,116 @@ fn make_row(
         obj["label"] = json!(lbl);
     }
     obj
+}
+
+#[test]
+fn refit_capture_receipt_binds_original_artifact_and_parent() -> crate::Result<()> {
+    let scratch = ScratchDir::new("refit-capture-pin")?;
+    let path = scratch.join("rows.json");
+    let receipt_path = scratch.join("capture-receipt.json");
+    let rows = vec![
+        make_row("one", "group-one", 0, "fit", None, vec![1.0, 0.0]),
+        make_row("two", "group-two", 0, "fit", None, vec![0.0, 1.0]),
+        make_row(
+            "three",
+            "group-three",
+            0,
+            "development",
+            None,
+            vec![1.0, 1.0],
+        ),
+    ];
+    let bytes = serde_json::to_vec(&rows).map_err(|error| error.to_string())?;
+    std::fs::write(&path, &bytes).map_err(|error| error.to_string())?;
+    let parent = "ab".repeat(32);
+    let target = "blk.63.ffn_down.weight";
+    let site = RefitSiteInput {
+        target: target.into(),
+        ..Default::default()
+    };
+    let mut receipt = json!({
+        "event": "ffn-probe-captured",
+        "rows": 3,
+        "captureArtifact": {
+            "role": "refit-a-ffn-rows",
+            "name": "rows.json",
+            "bytes": bytes.len(),
+            "sha256": bytes_sha256(&bytes)?,
+        },
+        "executionProfile": super::CAPTURE_EXECUTION_PROFILE,
+        "adapterSha256": parent,
+        "adapterScale": 1.0,
+        "adapterScaleBits": "3f800000",
+        "adapterTargetCount": 2,
+        "qualification": "unqualified research capture",
+        "captureKind": "refit-a-ffn",
+        "target": target,
+    });
+    let receipt_bytes = serde_json::to_vec(&receipt).map_err(|error| error.to_string())?;
+    std::fs::write(&receipt_path, &receipt_bytes).map_err(|error| error.to_string())?;
+    let pin = RefitCaptureReceiptPin {
+        receipt_path: receipt_path.clone(),
+        expected_sha256: bytes_sha256(&receipt_bytes)?,
+    };
+    let (admitted, binding) = load_capture_rows(&site, &path, &pin, &parent, 2)?;
+    assert_eq!(admitted.len(), 3);
+    assert_eq!(binding.rows_sha256, bytes_sha256(&bytes)?);
+    assert!(load_capture_rows(&site, &path, &pin, &"cd".repeat(32), 2).is_err());
+    assert!(load_capture_rows(&site, &path, &pin, &parent, 3).is_err());
+    let mut changed = bytes.clone();
+    changed.push(b' ');
+    std::fs::write(&path, &changed).map_err(|error| error.to_string())?;
+    assert!(load_capture_rows(&site, &path, &pin, &parent, 2).is_err());
+    std::fs::write(&path, &bytes).map_err(|error| error.to_string())?;
+    receipt["adapterScaleBits"] = json!("00000000");
+    let altered = serde_json::to_vec(&receipt).map_err(|error| error.to_string())?;
+    std::fs::write(&receipt_path, &altered).map_err(|error| error.to_string())?;
+    assert!(load_capture_rows(&site, &path, &pin, &parent, 2).is_err());
+    let altered_pin = RefitCaptureReceiptPin {
+        receipt_path,
+        expected_sha256: bytes_sha256(&altered)?,
+    };
+    assert!(load_capture_rows(&site, &path, &altered_pin, &parent, 2).is_err());
+    Ok(())
+}
+
+#[test]
+fn refit_split_guards_cover_joint_candidate_and_signed_zero() -> crate::Result<()> {
+    let fixture = vec![
+        make_row("sample-a", "group-a", 0, "fit", None, vec![1.0, 0.0]),
+        make_row("sample-b", "group-b", 0, "fit", None, vec![0.0, 1.0]),
+        make_row(
+            "sample-c",
+            "group-c",
+            0,
+            "development",
+            None,
+            vec![1.0, 1.0],
+        ),
+    ];
+    let rows: Vec<RefitRow> =
+        serde_json::from_value(json!(fixture)).map_err(|error| error.to_string())?;
+    assert!(validate_cross_site_splits(&[rows.clone(), rows.clone()]).is_ok());
+    let mut second = rows.clone();
+    second[2].sample_id = "another-sample".into();
+    second[2].group_id = "group-a".into();
+    assert!(validate_cross_site_splits(&[rows.clone(), second]).is_err());
+    let mut second = rows.clone();
+    second[0].group_id = "other-group".into();
+    assert!(validate_cross_site_splits(&[rows.clone(), second]).is_err());
+    let mut zero_variant = rows;
+    zero_variant[2].input = vec![1.0, -0.0];
+    assert!(
+        validate_refit_rows(
+            &zero_variant,
+            "synthetic",
+            RefitAMode::ActivationWeightedRidge,
+            false,
+            None,
+        )
+        .is_err()
+    );
+    Ok(())
 }
 
 #[test]

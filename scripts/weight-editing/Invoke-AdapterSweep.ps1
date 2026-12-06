@@ -63,6 +63,7 @@ param(
     [int[]]$CandidateRanks = @(),
     [double]$ThinkingOffPenaltyWeight = 1.0,
     [string]$SiteSensitivitiesPath,
+    [string]$SiteSensitivityCaptureSha256,
 
     [string]$SwiftModelCheckPath,
     [string]$ModelPath,
@@ -84,6 +85,8 @@ param(
     [double]$PreserveDistortionBudget = -1.0,
     [string]$RefitTarget = 'blk.31.ffn_down.weight',
     [string]$RefitRowsPath,
+    [string]$RefitCaptureReceiptPath,
+    [string]$RefitCaptureReceiptSha256,
     [ValidateRange(0, 65536)]
     [int]$MaxNonzeroPerRank = 0,
     [string]$DirectionPath,
@@ -353,6 +356,16 @@ switch ($Mode) {
         if ([string]::IsNullOrWhiteSpace($resolvedOutput)) { throw '-OutputPath is required for Mode ReallocateRanks.' }
         $sensitivities = $null
         $sensitivityCapture = $null
+        $sensitivityCapturePin = $null
+        if ($SiteSensitivityCaptureSha256) {
+            if (-not $SiteSensitivitiesPath -or -not $ExpectedInputSha256 -or $SwiftModelCheckPath) {
+                throw 'Pinned site sensitivity requires an existing -SiteSensitivitiesPath and -ExpectedInputSha256, without a new collector invocation.'
+            }
+            $sensitivityCapturePin = [ordered]@{
+                path = Resolve-ExistingLeafPath -Path $SiteSensitivitiesPath -Label 'SiteSensitivitiesPath' -AllowPlaceholder:$PrintRequestOnly
+                expectedSha256 = $SiteSensitivityCaptureSha256
+            }
+        }
         if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath)) {
             [void](Assert-WithinBudget -Tracker $tracker -Stage 'swift-model-check-site-sensitivity')
             $resolvedSmc = Resolve-ExistingLeafPath -Path $SwiftModelCheckPath -Label 'SwiftModelCheckPath' `
@@ -426,7 +439,7 @@ switch ($Mode) {
             }
         }
 
-        if ($null -eq $sensitivityCapture) {
+        if ($null -eq $sensitivityCapture -and $null -eq $sensitivityCapturePin) {
             $sensitivities = if (-not [string]::IsNullOrWhiteSpace($SiteSensitivitiesPath)) {
                 $loaded = Read-JsonPath -Path $SiteSensitivitiesPath -Label 'SiteSensitivities'
                 if ($loaded.PSObject.Properties['expectedInputSha256']) {
@@ -454,10 +467,17 @@ switch ($Mode) {
             maxPayloadBytes          = $MaxPayloadBytes
             minRank                  = $MinRank
             maxRank                  = $MaxRank
-            exportDtype              = $ExportDtype
             thinkingOffPenaltyWeight = $ThinkingOffPenaltyWeight
         }
-        if ($null -ne $sensitivityCapture) {
+        if ($PSBoundParameters.ContainsKey('ExportDtype')) {
+            $reallocConfig['exportDtype'] = $ExportDtype
+        }
+        if ($null -ne $sensitivityCapturePin) {
+            $reallocConfig['sensitivityCapturePin'] = $sensitivityCapturePin
+            if ($PSBoundParameters.ContainsKey('DiagnosticPromptSha256s')) {
+                $reallocConfig['diagnosticPromptSha256s'] = @($DiagnosticPromptSha256s)
+            }
+        } elseif ($null -ne $sensitivityCapture) {
             $reallocConfig['sensitivityCapture'] = $sensitivityCapture
             if ($PSBoundParameters.ContainsKey('DiagnosticPromptSha256s')) {
                 $reallocConfig['diagnosticPromptSha256s'] = @($DiagnosticPromptSha256s)
@@ -515,6 +535,15 @@ switch ($Mode) {
         } else {
             throw '-RefitRowsPath is required for live Mode RefitA.'
         }
+        if ($RefitCaptureReceiptPath -or $RefitCaptureReceiptSha256) {
+            if (-not $RefitCaptureReceiptPath -or -not $RefitCaptureReceiptSha256 -or -not $ExpectedInputSha256) {
+                throw 'Pinned refitting requires -RefitCaptureReceiptPath, -RefitCaptureReceiptSha256 and -ExpectedInputSha256 together.'
+            }
+            $siteEntry['captureReceipt'] = [ordered]@{
+                receiptPath = Resolve-ExistingLeafPath -Path $RefitCaptureReceiptPath -Label 'RefitCaptureReceiptPath' -AllowPlaceholder:$PrintRequestOnly
+                expectedSha256 = $RefitCaptureReceiptSha256
+            }
+        }
 
         if ($RefitMethod -ceq 'activation-weighted-ridge' -and $resolvedDirection.Count -gt 0) {
             throw '-DirectionPath / -DirectionVector is not supported with RefitMethod activation-weighted-ridge.'
@@ -542,9 +571,11 @@ switch ($Mode) {
 
         $refitConfig = [ordered]@{
             mode                    = $RefitMethod
-            exportDtype             = $ExportDtype
             diagnosticPromptSha256s = @($DiagnosticPromptSha256s)
             sites                   = @($siteEntry)
+        }
+        if ($PSBoundParameters.ContainsKey('ExportDtype')) {
+            $refitConfig['exportDtype'] = $ExportDtype
         }
         if ($RefitMethod -in @('activation-weighted-ridge', 'cans-neuron-scale')) {
             $refitConfig['ridge'] = $RefitRidge

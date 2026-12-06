@@ -9,10 +9,13 @@ exercises unit tests for WeightEditing.Common.psm1, tests -PrintRequestOnly exec
 of all four workflow scripts, and runs tools/ci/check_owned_languages.ps1.
 .EXAMPLE
 pwsh -NoLogo -NoProfile -File scripts/weight-editing/Test-WeightEditingScripts.ps1
+.PARAMETER Case
+Exact case names to select for a bounded local check; omitted selects the full CI suite.
 #>
 [CmdletBinding()]
 param(
-    [string]$RepoRoot = (Split-Path -LiteralPath (Split-Path -LiteralPath $PSScriptRoot))
+    [string]$RepoRoot = (Split-Path -LiteralPath (Split-Path -LiteralPath $PSScriptRoot)),
+    [string[]]$Case = @()
 )
 
 Set-StrictMode -Version Latest
@@ -20,6 +23,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
 $passedCount = 0
+$matchedCases = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 
 function Assert-True {
     param([bool]$Condition, [string]$Message)
@@ -48,6 +52,8 @@ function Assert-Throws {
 
 function Invoke-TestCase {
     param([string]$Name, [scriptblock]$Body)
+    if ($Case.Count -ne 0 -and $Case -cnotcontains $Name) { return }
+    if (-not $matchedCases.Add($Name)) { throw "Duplicate weight-editing test name '$Name'." }
     & $Body
     $script:passedCount++
     Write-Output "[PASS] $Name"
@@ -388,6 +394,17 @@ Invoke-TestCase -Name 'Invoke-FfnOmissionPipeline.ps1 explicit v2 splits, ffn-ti
     Assert-True ($v1.ffnPlan.request.schemaVersion -eq 1) 'Expected ffn-plan v1.'
     Assert-True ($v1.calibrationManifest.command -ceq 'calibration-manifest') 'Expected calibration-manifest.'
     Assert-True ($v1.ffnSurrogate.request.operation -ceq 'fit-capture') 'Expected manifest-bound schema-2 fitting.'
+    Assert-True ($v1.ffnSurrogate.request.selectedSites[0].recoveryRank -eq $v1.ffnSurrogate.request.controls.rank) 'Fit rank must bind selected site.'
+    Assert-True ($v1.ffnSurrogate.request.captureFileSha256 -cmatch '^[0-9a-f]{64}$') 'Expected capture file digest pin.'
+
+    $storedSha = 'a' * 64
+    $stored = (& $ffnScript -SurrogateRequestPath 'C:\External\Captures\stored-ffn.json' `
+        -SurrogateCaptureSha256 $storedSha -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($stored.ffnSurrogate.request.captureFileSha256 -ceq $storedSha) 'Stored capture must use independently supplied digest.'
+    Assert-True ($stored.ffnSurrogate.request.controls.rank -gt 0) 'Stored capture cannot select its own controls.'
+    Assert-Throws -Message 'Stored live captures require a byte pin' -ExpectedPattern '-SurrogateCaptureSha256 must independently pin' -Action {
+        [void](& $ffnScript -SurrogateRequestPath 'C:\External\Captures\stored-ffn.json')
+    }
 
     $v2 = (& $ffnScript -PlanSchemaVersion 2 -FitPrompts @('ffn-fit-0', 'ffn-fit-1') -DevelopmentPrompts @('ffn-dev-0') -HeldoutPrompts @('ffn-hold-0') `
         -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe' -FfnProbePath 'C:\External\Tools\ffn_patch_probe.exe' `
@@ -588,4 +605,7 @@ Invoke-TestCase -Name 'tools/ci/check_owned_languages.ps1 passes' -Body {
     Assert-True ($LASTEXITCODE -eq 0) "check_owned_languages.ps1 failed (exit $LASTEXITCODE): $langOutput"
 }
 
-Write-Output "All $passedCount weight-editing script tests passed."
+foreach ($name in $Case) {
+    if (-not $matchedCases.Contains($name)) { throw "Unknown weight-editing test case '$name'." }
+}
+Write-Output "All $passedCount selected weight-editing script tests passed."

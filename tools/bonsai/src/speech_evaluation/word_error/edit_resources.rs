@@ -1,0 +1,261 @@
+//! Conservative screening of a frozen ASR recovery workload and its retained
+//! resource measurements. Independent provenance verification remains external.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{EditComparison, FilePin};
+use crate::{Result, bounded_input, identity};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Request {
+    plan: FilePin,
+    capture: FilePin,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Arm {
+    Original,
+    Smaller,
+    Edited,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Plan {
+    schema_version: u32,
+    reference_sha256: String,
+    executable_sha256: String,
+    settings_sha256: String,
+    reference_model_sha256: String,
+    smaller_model_sha256: String,
+    adapter_sha256: String,
+    adapter_scale: f32,
+    derivation: FilePin,
+    workload_sha256: String,
+    order: [Arm; 3],
+    budget_ms: u32,
+    budget_reason: String,
+    min_latency_savings_basis_points: u32,
+    min_private_savings_bytes: u64,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Ac {
+    Connected,
+    Disconnected,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Power {
+    ac_status: Ac,
+    #[serde(default)]
+    battery_saver: Option<bool>,
+    #[serde(default)]
+    charge_percent: Option<u8>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Observation {
+    arm: Arm,
+    recognition_sha256: String,
+    total_ms: u32,
+    peak_private_bytes: u64,
+    complete: bool,
+    cleanup_complete: bool,
+    before: Power,
+    after: Power,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Capture {
+    schema_version: u32,
+    plan_sha256: String,
+    workload_sha256: String,
+    aggregate_ms: u32,
+    aggregate_cleanup_complete: bool,
+    observed_power_change: bool,
+    before: Power,
+    after: Power,
+    observations: [Observation; 3],
+}
+
+fn admit_plan(plan: &Plan, comparison: &EditComparison) -> Result<()> {
+    if plan.schema_version != 1
+        || plan.reference_sha256 != comparison.reference.sha256
+        || plan.executable_sha256 != comparison.executable_sha256
+        || plan.settings_sha256 != comparison.settings_sha256
+        || plan.reference_model_sha256 != comparison.reference_model_sha256
+        || plan.smaller_model_sha256 != comparison.smaller_model_sha256
+        || plan.adapter_sha256 != comparison.adapter_sha256
+        || plan.adapter_scale != comparison.adapter_scale
+        || !identity::is_lower_hex(&plan.workload_sha256, 64)
+        || ![Arm::Original, Arm::Smaller, Arm::Edited]
+            .iter()
+            .all(|arm| plan.order.contains(arm))
+        || !(1..=900_000).contains(&plan.budget_ms)
+        || plan.budget_reason.trim().is_empty()
+        || plan.budget_reason.len() > 1024
+        || plan.budget_reason.contains('\0')
+        || !(1..=9999).contains(&plan.min_latency_savings_basis_points)
+        || plan.min_private_savings_bytes == 0
+    {
+        return Err("ASR resource plan must bind the comparison, a fixed three-arm workload, budget and positive savings thresholds.".into());
+    }
+    let derivation = crate::strict_json::decode(&plan.derivation.read(16 * 1024 * 1024)?)
+        .map_err(|error| error.to_string())?;
+    let reference: Value = serde_json::from_str(include_str!(
+        "../../../../../src/speech-asr/model.lock.json"
+    ))
+    .map_err(|error| error.to_string())?;
+    if derivation["schemaVersion"] != 2
+        || derivation["kind"] != "bonsai-speech-lora-diff-extract"
+        || derivation["target"] != "asr"
+        || derivation["sourcePinsVerified"] != true
+        || derivation["asrRecoveryGeometryCompared"] != true
+        || derivation["baseGgufSha256"] != plan.smaller_model_sha256
+        || derivation["tunedGgufSha256"] != plan.reference_model_sha256
+        || reference["sha256"] != plan.reference_model_sha256
+        || derivation["tunedGgufBytes"] != reference["bytes"]
+        || derivation["baseGgufBytes"].as_u64().is_none_or(|bytes| {
+            bytes == 0
+                || reference["bytes"]
+                    .as_u64()
+                    .is_none_or(|limit| bytes >= limit)
+        })
+        || derivation["artifactSha256"] != plan.adapter_sha256
+    {
+        return Err(
+            "ASR resource plan requires the source-bound recovery derivation receipt.".into(),
+        );
+    }
+    Ok(())
+}
+
+fn recognition_pin(arm: Arm, comparison: &EditComparison) -> &str {
+    match arm {
+        Arm::Original => &comparison.original.sha256,
+        Arm::Smaller => &comparison.smaller.sha256,
+        Arm::Edited => &comparison.edited.sha256,
+    }
+}
+
+fn admit_capture(
+    capture: &Capture,
+    plan: &Plan,
+    plan_hash: &str,
+    comparison: &EditComparison,
+) -> Result<()> {
+    if capture.schema_version != 1
+        || capture.plan_sha256 != plan_hash
+        || capture.workload_sha256 != plan.workload_sha256
+        || capture.aggregate_ms == 0
+        || capture
+            .observations
+            .iter()
+            .zip(plan.order)
+            .any(|(record, arm)| {
+                record.arm != arm
+                    || record.recognition_sha256 != recognition_pin(arm, comparison)
+                    || record.total_ms == 0
+                    || record.peak_private_bytes == 0
+            })
+        || u64::from(capture.aggregate_ms)
+            < capture
+                .observations
+                .iter()
+                .map(|record| u64::from(record.total_ms))
+                .sum::<u64>()
+    {
+        return Err("ASR resource capture differs from the frozen schedule, recognition pins or aggregate work.".into());
+    }
+    Ok(())
+}
+
+fn power_agreement(capture: &Capture) -> Result<bool> {
+    let endpoints = [capture.before, capture.after].into_iter().chain(
+        capture
+            .observations
+            .iter()
+            .flat_map(|record| [record.before, record.after]),
+    );
+    let mut saver = None;
+    let mut consistent = capture.before.ac_status != Ac::Unknown && !capture.observed_power_change;
+    for power in endpoints {
+        if power.charge_percent.is_some_and(|charge| charge > 100) {
+            return Err("ASR power observations have a charge percentage outside 0..=100.".into());
+        }
+        consistent &= power.ac_status == capture.before.ac_status;
+        if let Some(current) = power.battery_saver {
+            consistent &= saver.is_none_or(|previous| previous == current);
+            saver = Some(current);
+        }
+    }
+    Ok(consistent)
+}
+
+pub(super) fn assess(
+    request: &Request,
+    comparison: &EditComparison,
+    original_errors: u32,
+    edited_errors: u32,
+    has_reference_words: bool,
+) -> Result<Value> {
+    let plan: Plan = bounded_input::read_json_bytes(&request.plan.read(64 * 1024)?)?;
+    admit_plan(&plan, comparison)?;
+    let capture: Capture = bounded_input::read_json_bytes(&request.capture.read(64 * 1024)?)?;
+    admit_capture(&capture, &plan, &request.plan.sha256, comparison)?;
+    let find = |arm| {
+        capture
+            .observations
+            .iter()
+            .find(|record| record.arm == arm)
+            .ok_or("Missing ASR resource arm.")
+    };
+    let original = find(Arm::Original)?;
+    let edited = find(Arm::Edited)?;
+    let matched_power = power_agreement(&capture)?;
+    let within_budget = capture.aggregate_ms <= plan.budget_ms;
+    let complete = capture.aggregate_cleanup_complete
+        && capture
+            .observations
+            .iter()
+            .all(|record| record.complete && record.cleanup_complete);
+    let accuracy_preserved = has_reference_words && edited_errors <= original_errors;
+    let latency_pass = u64::from(edited.total_ms) * 10_000
+        <= u64::from(original.total_ms) * u64::from(10_000 - plan.min_latency_savings_basis_points);
+    let memory_pass = original
+        .peak_private_bytes
+        .checked_sub(edited.peak_private_bytes)
+        .is_some_and(|savings| savings >= plan.min_private_savings_bytes);
+    let performance_eligible = matched_power && within_budget && complete;
+    Ok(json!({
+        "planSha256":request.plan.sha256,
+        "captureSha256":request.capture.sha256,
+        "derivationSha256":plan.derivation.sha256,
+        "workloadSha256":plan.workload_sha256,
+        "observations":capture.observations,
+        "aggregateMs":capture.aggregate_ms,
+        "budgetMs":plan.budget_ms,
+        "budgetReason":plan.budget_reason,
+        "aggregatePower":{"before":capture.before,"after":capture.after,
+            "observedPowerChange":capture.observed_power_change},
+        "powerEndpointsAgree":matched_power,
+        "withinBudget":within_budget,
+        "allArmsCompleteAndCleanedUp":complete,
+        "accuracyPreserved":accuracy_preserved,
+        "performanceEligible":performance_eligible,
+        "latencyThresholdMet":performance_eligible.then_some(latency_pass),
+        "memoryThresholdMet":performance_eligible.then_some(memory_pass),
+        "screenPassed":performance_eligible && accuracy_preserved && latency_pass && memory_pass,
+        "independentProvenanceVerified":false,
+        "productionQualified":false
+    }))
+}

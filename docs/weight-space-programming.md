@@ -302,6 +302,24 @@ Recheck support, finite values and the objective after exporting F32 weights.
 FFN probe captures identify their scalar/unfused basis and cannot qualify native
 NEON execution. SSM refitting also requires the existing P1/native writer mapping.
 
+To admit original `refit-a-ffn` rows into `refit-a`, set
+`refitAConfig.expectedInputSha256` to the independently selected parent digest.
+For each site, supply `rowsPath` and
+`captureReceipt: { "receiptPath": "...", "expectedSha256": "..." }` using the
+original probe JSON receipt and its independently retained SHA-256.
+`Invoke-AdapterSweep.ps1 -Mode RefitA` accepts the corresponding
+`-RefitCaptureReceiptPath` and `-RefitCaptureReceiptSha256` arguments. The native
+consumer checks exact receipt bytes, row bytes and count, the FFN-down site,
+parent digest and target count, scalar execution profile and adapter scale
+bits. The path-free candidate receipt records each admitted binding and
+`fitInputSha256`, also embedded in the exported GGUF metadata. Sample/group
+ownership must be consistent across all edited sites, with fit and development
+groups disjoint. Direct A refitting preserves the parent's factor dtype, B,
+alpha and untouched sites. Plain inline rows or an unpinned rows file are
+research inputs only. The current producer receipt does not independently
+authenticate the model, executable, source revision, prompt groups or graph;
+retain their original source-bound intake separately for qualification.
+
 The evaluator reuses native process supervision and owns typed admission,
 derivation/source validation, original aggregate deadlines, comparison eligibility
 and scoring in Rust. Plan fixed arm order or counterbalancing and cache handling
@@ -310,6 +328,14 @@ load/prefill/decode/request timings, factor allocation capacity, steady and peak
 process memory, cleanup and per-arm/aggregate power. Factor storage, actual RAM
 and download size are distinct claims. Unknown or changed power rejects a speed
 comparison; equal endpoint observations do not establish uninterrupted stability.
+
+The teacher-forced `execute` receipt additionally binds its actual ordered
+prompt/token identities and effective representation, backend, worker count,
+adapter scale, memory envelope and fresh-process cache policy in a distinct
+`executionDeclarationSha256`. It retains the power and resource observations
+for every completed invocation, including the middle control, rather than
+relying on an arm's summarized endpoints. It is not a complete-answer capture or
+an independent held-out quality verdict.
 
 Full matrices and repeated benchmarks remain owner-operated CI work. A laptop
 capture must be independently useful and fit its single predeclared allowance;
@@ -539,6 +565,21 @@ resource accounting. Reuse native completion capture and the existing
 answer identities and independent review. At normal effort, hold prompt,
 sampler and effort settings fixed across the original, omission-only and frozen
 compensated graphs; use these arms for absolute quality, latency and RAM gates.
+
+The native `w8Assessment` declaration includes `sealedPacketSha256` and the
+task-to-group inventory for all three splits, not merely the held-out tasks.
+Admission requires four distinct content groups per category in each split and
+rejects groups shared across a split or primary category. The `w8-screen`
+observation denominator is the held-out subset only. Supply an affirmative
+`infrastructureValid` observation and the independent review's
+`mandatoryChecksPassed` and `objectiveChecksPassed` observations for the
+complete original and compensated answers. Normal and equal-resource candidate
+ratings must meet the 3/4 floor, paired-loss cap and objective nonregression.
+Category comparisons weight content groups equally; extra variants cannot
+outvote other groups. Each normal-effort category must also meet the 1.05
+latency ratio cap in every ordering in addition to the overall W8 resource
+targets. These are offline receipt checks: digest syntax and internally
+consistent declarations do not authenticate reviewers, captures or measurements.
 
 For relative ability, declare a separate paired equal-resource comparison with
 the same frozen tasks/rubric and shared task-level time and memory ceilings.

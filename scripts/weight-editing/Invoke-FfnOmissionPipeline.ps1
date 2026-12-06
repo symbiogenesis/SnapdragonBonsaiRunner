@@ -66,6 +66,8 @@ param(
     [string]$PlanSitesPath,
     [string]$CalibrationPlanRequestPath,
     [string]$SurrogateRequestPath,
+    [ValidatePattern('^[0-9a-f]{64}$')]
+    [string]$SurrogateCaptureSha256,
     [string]$SurrogateOutputPath,
     [switch]$Require512MiBEnvelope,
     [switch]$AllowGateRejection,
@@ -130,7 +132,13 @@ function Resolve-SourceCommitOrTemplate {
 }
 
 if ($SurrogateRequestPath -and $FfnProbePath) {
-    throw 'Select a pre-existing surrogate request or a new probe capture.'
+    throw 'Select a pre-existing uncompensated capture or a new probe capture.'
+}
+if ($SurrogateRequestPath -and -not $SurrogateCaptureSha256 -and -not $PrintRequestOnly) {
+    throw '-SurrogateCaptureSha256 must independently pin the pre-existing capture bytes.'
+}
+if ($SurrogateCaptureSha256 -and -not $SurrogateRequestPath) {
+    throw '-SurrogateCaptureSha256 requires -SurrogateRequestPath.'
 }
 if ($CompactedPlanOutputPath -and (-not $FfnProbePath -or (-not $PrintRequestOnly -and (-not $SurrogateOutputPath -or -not $CompensatedReplayOutputPath)))) {
     throw 'Compacted plan export needs a probe, a frozen surrogate output and a compensated replay output.'
@@ -293,6 +301,14 @@ if ($PlanSchemaVersion -eq 1) {
 
 $planReceipt = Invoke-BonsaiToolsJson -Command 'ffn-plan' -Request $planRequest `
     -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+$selectedSites = if ($PrintRequestOnly) {
+    # The preview is a template, not the native sensitivity selector's verdict.
+    @([ordered]@{ layer = $Layer; omittedGroups = $sortedGroups; recoveryRank = $RecoveryRank })
+} elseif ($PlanSchemaVersion -eq 1) {
+    @($planReceipt.sites)
+} else {
+    @($planReceipt.selectedFfnSites)
+}
 
 $envelopeCheck = $null
 if (-not $PrintRequestOnly) {
@@ -482,7 +498,6 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
             request    = $probeReq
         }
     } else {
-        $selectedSites = if ($PlanSchemaVersion -eq 1) { $planReceipt.sites } else { $planReceipt.selectedFfnSites }
         $null = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -BonsaiToolsPath $BonsaiToolsPath -Request ([ordered]@{
             schemaVersion = 1
             operation = 'check-probe'
@@ -542,10 +557,16 @@ $fitReq = [ordered]@{
     manifestSha256 = $manifestDigest
     capturePath = $fitCapturePath
     outputPath = $resolvedSurrogateOut
-}
-if (-not $SurrogateRequestPath) {
-    $fitReq.captureFileSha256 = if ($PrintRequestOnly) { Get-TemplateSha256 -Seed 'capture-file' } else { $ffnProbeCaptureReceipt.captureArtifact.sha256 }
-    $fitReq.controls = [ordered]@{ rank = $RecoveryRank; ridge = $Ridge; timeBudgetMilliseconds = $TimeBudgetMilliseconds }
+    selectedSites = @($selectedSites)
+    planRepresentation = $planRep
+    controls = [ordered]@{ rank = $RecoveryRank; ridge = $Ridge; timeBudgetMilliseconds = $TimeBudgetMilliseconds }
+    captureFileSha256 = if ($SurrogateCaptureSha256) {
+        $SurrogateCaptureSha256
+    } elseif ($PrintRequestOnly) {
+        Get-TemplateSha256 -Seed 'capture-file'
+    } else {
+        $ffnProbeCaptureReceipt.captureArtifact.sha256
+    }
 }
 $surrogateReceipt = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -Request $fitReq `
     -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
@@ -625,6 +646,8 @@ if ($wantsCompensatedReplay -and ($PrintRequestOnly -or $gateVerification.allGat
             compactedPlanOutputPath = if ($CompactedPlanOutputPath) { [IO.Path]::GetFullPath($CompactedPlanOutputPath) }
         })
         $ffnCompensatedReplayReceipt | Add-Member -NotePropertyName verification -NotePropertyValue $replayCheck
+        $gateVerification | Add-Member -NotePropertyName replayDevelopmentScreen -NotePropertyValue $replayCheck.developmentScreen
+        $gateVerification.allGatesPassed = $gateVerification.allGatesPassed -and $replayCheck.developmentScreen.passed
     }
 }
 
@@ -666,5 +689,5 @@ if (-not [string]::IsNullOrWhiteSpace($SummaryOutputPath)) {
 }
 $jsonOut
 if (-not $PrintRequestOnly -and -not $gateVerification.allGatesPassed -and -not $AllowGateRejection) {
-    throw 'Frozen compensation failed its native development screen. See the fit diagnostics in the receipt.'
+    throw 'Frozen compensation failed its native fit or replay development screen. See the diagnostics in the receipt.'
 }

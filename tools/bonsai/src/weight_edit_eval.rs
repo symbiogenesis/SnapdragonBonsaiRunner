@@ -711,6 +711,9 @@ fn validate_plan_core(
     validate_pair_orderings(ordering_mode, pair_orderings)?;
 
     if !graph_identities.is_empty() {
+        if graph_identities.len() != arms.len() {
+            return Err("graphIdentities must contain exactly one entry per control arm.".into());
+        }
         let mut distinct_ids = BTreeSet::new();
         for arm in arms {
             let id = graph_identities
@@ -2431,6 +2434,46 @@ fn schedule_for_ordering(arms: &[ArmKind], ordering: &str) -> Result<Vec<ArmKind
     }
 }
 
+/// Bind the actual teacher-forced inputs and effective controls independently of
+/// the held-out quality plan. The latter does not contain token IDs.
+fn diagnostic_declaration(
+    request: &ExecuteRequest,
+    plan_sha256: &str,
+    representation: [&str; 2],
+    scale: f32,
+    memory_limit: usize,
+) -> Result<(String, Vec<String>)> {
+    let prompt_digests = request
+        .prompts
+        .iter()
+        .map(|prompt| {
+            let bytes = serde_json::to_vec(&json!({
+                "promptId": prompt.prompt_id,
+                "category": prompt.category,
+                "groupId": prompt.group_id,
+                "tokenIds": prompt.token_ids,
+            }))
+            .map_err(|err| err.to_string())?;
+            hash_domain_bytes(b"bonsai-weight-edit-diagnostic-prompt-v1\0", &bytes)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let body = serde_json::to_vec(&json!({
+        "planSha256": plan_sha256,
+        "representationFlags": representation,
+        "backend": request.backend,
+        "rowWorkers": request.row_workers.unwrap_or(1),
+        "adapterScaleBits": scale.to_bits(),
+        "memoryLimitBytes": memory_limit,
+        "promptSha256s": prompt_digests,
+        "cachePolicy": "fresh-process-per-arm",
+    }))
+    .map_err(|err| err.to_string())?;
+    Ok((
+        hash_domain_bytes(b"bonsai-weight-edit-diagnostic-execution-v1\0", &body)?,
+        prompt_digests,
+    ))
+}
+
 struct ArmRunRecord {
     prompt_idx: usize,
     ordering_idx: usize,
@@ -2618,6 +2661,13 @@ fn run_execute_with_runner(
     )?;
     let (repr_flags, scale, memory_limit) =
         validate_execute_paths_and_prompts(&request, validated.family)?;
+    let (execution_sha256, prompt_sha256s) = diagnostic_declaration(
+        &request,
+        &validated.plan_sha256,
+        repr_flags,
+        scale,
+        memory_limit,
+    )?;
 
     let total_budget = Duration::from_secs(validated.deadline_seconds);
     let deadline = started + total_budget;
@@ -2837,6 +2887,9 @@ fn run_execute_with_runner(
     )?;
     receipt["execution"] = json!({
         "evidenceKind": "teacher-forced-forward",
+        "executionDeclarationSha256": execution_sha256,
+        "promptSha256s": prompt_sha256s,
+        "cachePolicy": "fresh-process-per-arm",
         "backend": request.backend,
         "rowWorkers": request.row_workers.unwrap_or(1),
         "weightRepresentation": request.weight_representation.as_deref().unwrap_or("pq2"),
@@ -2852,6 +2905,26 @@ fn run_execute_with_runner(
             "commonAdapterSha256": request.pins.common_adapter_sha256,
         },
         "scheduledInvocations": records.len(),
+        // Preserve the individual observations for the middle control as well
+        // as the end-to-end pair. Arm summary endpoints alone can hide a
+        // power change between individual invocations.
+        "invocations": records.iter().map(|record| json!({
+            "promptSha256": prompt_sha256s[record.prompt_idx],
+            "ordering": request.pair_orderings[record.ordering_idx],
+            "repeatIndex": record.ordering_idx,
+            "arm": record.arm,
+            "powerBefore": record.power_before,
+            "powerAfter": record.power_after,
+            "latencyMs": record.output.latency_ms,
+            "evaluationMs": record.output.evaluation_ms,
+            "peakPrivateBytes": record.output.peak_private_bytes,
+            "workingSetBytes": record.output.working_set_bytes,
+            "factorPayloadBytes": record.output.factor_payload_bytes,
+            "graphIdentity": record.output.graph_identity,
+            "forwardComplete": record.output.forward_complete,
+            "rollbackStateParity": record.output.rollback_state_parity,
+            "forwardLogitsSha256": record.combined_logit_digest,
+        })).collect::<Vec<_>>(),
         "promptCount": request.prompts.len(),
         "arms": arm_exec_summaries,
         "intermediatePairDiagnostics": intermediate_pair_diagnostics,
@@ -3025,6 +3098,10 @@ mod tests {
         overlap["splits"]["heldout"] = json!([hex_fill('1')]);
         assert!(run(overlap).is_err());
 
+        let mut extra_graph = base_plan_request();
+        extra_graph["graphIdentities"]["unplanned"] = json!("graph-orig-dense");
+        assert!(run(extra_graph).is_err());
+
         // Deadline > 900 must fail; > 300 without reason must fail; > 300 with reason succeeds.
         let mut too_long = base_plan_request();
         too_long["aggregateDeadlineSeconds"] = json!(901);
@@ -3142,6 +3219,9 @@ mod tests {
             "pairs":[pair("p1","AB","facts","g1",1000.0,800.0,1000,800,4,4)]});
         assert_eq!(run(seed.clone())?["decision"], "ineligible");
         let complete = with_frozen_w1_assessment(seed)?;
+        let mut unpinned = complete["frozenPlan"].clone();
+        unpinned["pins"]["runtimeSha256"] = Value::Null;
+        assert!(run(unpinned).is_err());
         let mut missing = complete.clone();
         missing["pairs"]
             .as_array_mut()
@@ -3517,7 +3597,16 @@ mod tests {
     {
         let scratch = crate::bounded_input::ScratchDir::new("Bonsai-WeightEditExecW2")?;
         let raw = create_execute_fixture(&scratch, false)?;
+        let mut changed = raw.clone();
+        changed["prompts"][0]["tokenIds"][0] = json!(42);
         let req = parse_execute(raw)?;
+        let altered = parse_execute(changed)?;
+        let (repr, scale, memory) =
+            validate_execute_paths_and_prompts(&req, ComparisonFamily::W2WeightEdit)?;
+        let declared = diagnostic_declaration(&req, "plan", repr, scale, memory)?;
+        let altered = diagnostic_declaration(&altered, "plan", repr, scale, memory)?;
+        assert_ne!(declared.0, altered.0);
+        assert_ne!(declared.1[0], altered.1[0]);
 
         let metrics = BTreeMap::from([
             (ArmKind::OriginalDense, (1000.0, 2_000_000_000, "1".into())),
@@ -3539,6 +3628,14 @@ mod tests {
         assert_eq!(receipt["pathFree"], true);
         assert_eq!(receipt["execution"]["pathFree"], true);
         assert_eq!(receipt["execution"]["scheduledInvocations"], 12);
+        let invocations = receipt["execution"]["invocations"]
+            .as_array()
+            .ok_or("invocations missing")?;
+        assert_eq!(invocations.len(), 12);
+        assert_eq!(invocations[1]["arm"], "edited-dense");
+        assert_eq!(invocations[1]["powerBefore"]["acStatus"], "connected");
+        assert_eq!(invocations[1]["powerAfter"]["acStatus"], "connected");
+        assert_eq!(receipt["execution"]["promptSha256s"], json!(declared.1));
         assert_eq!(
             receipt["execution"]["middleVsCandidateLogitDigestMatches"],
             4

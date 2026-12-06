@@ -125,7 +125,9 @@ fn validate_prompt_split(digests: &[String], label: &str) -> crate::Result<BTree
                 format!("U2 {label} must contain only lowercase 64-hex SHA-256 digests.").into(),
             );
         }
-        seen.insert(digest.clone());
+        if !seen.insert(digest.clone()) {
+            return Err(format!("U2 {label} contains a repeated SHA-256 digest.").into());
+        }
     }
     Ok(seen)
 }
@@ -226,6 +228,13 @@ fn evaluate_kl_metrics(
     reason = "Keep U2 split validation, role summaries, exact MCKP, and baselines auditable together."
 )]
 pub(super) fn run(value: Value) -> crate::Result<Value> {
+    // The choice alone does not bind the evidence that produced it. Keep a
+    // separate path-free canonical request identity, including rejected
+    // options and the sealed held-out inventory (never its scores or rows).
+    let mut input_hasher = Hasher::new()?;
+    input_hasher.update(b"bonsai-ffn-sensitivity-input-v1\0")?;
+    input_hasher.update(&serde_json::to_vec(&value).map_err(|error| error.to_string())?)?;
+    let selection_input_sha256 = input_hasher.finalize_hex()?;
     let request: RequestV2 = serde_json::from_value(value)
         .map_err(|error| format!("Invalid U2 FFN sensitivity request: {error}"))?;
     if request.schema_version != 2 {
@@ -306,7 +315,15 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
                 .into());
             }
             let mut k_opts = Vec::with_capacity(site.candidates.len());
+            let mut seen_candidates = BTreeSet::new();
             for (c_idx, cand) in site.candidates.iter().enumerate() {
+                if !seen_candidates.insert((&cand.omitted_groups, cand.recovery_rank)) {
+                    return Err(format!(
+                        "Duplicate U2 FFN option for layer {} and candidate {c_idx}.",
+                        site.layer
+                    )
+                    .into());
+                }
                 let accounting = option_accounting(
                     &cand.omitted_groups,
                     cand.recovery_rank,
@@ -401,33 +418,11 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
     let mut mckp_aggregate = Accounting::default();
     let mut mckp_total_kl = 0.0_f64;
     let mut selected_ffn_json = Vec::with_capacity(ffn_groups.len());
-    let mut hasher = Hasher::new()?;
-    hasher.update(
-        format!(
-            "rep={:?};budget={};",
-            request.weight_representation, request.max_recovery_factor_bytes
-        )
-        .as_bytes(),
-    )?;
-    for d in &fit_set {
-        hasher.update(format!("fit={d};").as_bytes())?;
-    }
-    for d in &dev_set {
-        hasher.update(format!("dev={d};").as_bytes())?;
-    }
-
     for (idx, (group, &chosen)) in ffn_groups.iter().zip(&mckp_choices).enumerate() {
         let cand = &group[chosen];
         mckp_aggregate.accumulate(&cand.accounting)?;
         mckp_total_kl += cand.expected_kl_loss;
         let (layer, ref target, mag) = ffn_site_meta[idx];
-        hasher.update(
-            format!(
-                "layer={layer};target={target};rank={};groups={:?};",
-                cand.recovery_rank, cand.omitted_groups
-            )
-            .as_bytes(),
-        )?;
         selected_ffn_json.push(json!({
             "layer": layer,
             "target": target,
@@ -440,6 +435,19 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
             "accounting": cand.accounting,
         }));
     }
+    let mut hasher = Hasher::new()?;
+    hasher.update(b"bonsai-ffn-frozen-selection-v2\0")?;
+    let selection = json!({
+        "weightRepresentation":request.weight_representation,
+        "maxRecoveryFactorBytes":request.max_recovery_factor_bytes,
+        "fitPromptSha256s":fit_set,
+        "devPromptSha256s":dev_set,
+        "sites":selected_ffn_json.iter().map(|site|json!({
+            "layer":site["layer"],"target":site["target"],
+            "recoveryRank":site["recoveryRank"],"omittedGroups":site["omittedGroups"],
+        })).collect::<Vec<_>>(),
+    });
+    hasher.update(&serde_json::to_vec(&selection).map_err(|error| error.to_string())?)?;
     let frozen_selection_sha256 = hasher.finalize_hex()?;
 
     // Baseline 1: Uniform rank across all FFN sites within budget (or lowest-cost fallback).
@@ -482,7 +490,9 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
             "pairwiseDisjoint": true,
         },
         "heldoutSplitUsedForSelection": false,
+        "selectionInputSha256": selection_input_sha256,
         "frozenSelectionSha256": frozen_selection_sha256,
+        "frozenSelectionHashDomain": "bonsai-ffn-frozen-selection-v2",
         "roleSummaries": role_summaries,
         "screenedSites": screened_sites_json,
         "selectedFfnSites": selected_ffn_json,

@@ -13,6 +13,31 @@ use crate::{Result, bounded_input, identity};
 pub(super) struct Request {
     captures: FilePin,
     review: FilePin,
+    #[serde(default)]
+    assessment: Option<FilePin>,
+}
+
+/// Reviewed identities and held-out inventory, frozen before capture/listening.
+/// The caller is responsible for authenticating this independent document.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Assessment {
+    schema_version: u32,
+    executable_sha256: String,
+    model_set_sha256: String,
+    settings_sha256: String,
+    adapter_sha256: String,
+    adapter_scale: f32,
+    sample_rate: u32,
+    pairs: Vec<PlannedPair>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PlannedPair {
+    request_sha256: String,
+    voice_description_sha256: String,
+    text_sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -42,6 +67,8 @@ struct Pair {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Review {
     schema_version: u32,
+    #[serde(default)]
+    captures_sha256: Option<String>,
     listener: String,
     playback_device: String,
     playback_level: String,
@@ -70,6 +97,19 @@ struct Ratings {
     continuity: Dimension,
 }
 
+impl Ratings {
+    fn dimensions(&self) -> [&Dimension; 6] {
+        [
+            &self.design_adherence,
+            &self.intelligibility,
+            &self.voice_consistency,
+            &self.pronunciation,
+            &self.prosody,
+            &self.continuity,
+        ]
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Dimension {
@@ -93,14 +133,7 @@ fn checked_rating(
         .ok_or("Expected an original bounded mono PCM16 WAV.")?;
     let (position, observation) = review;
     let ratings = &observation.ratings;
-    let dimensions = [
-        &ratings.design_adherence,
-        &ratings.intelligibility,
-        &ratings.voice_consistency,
-        &ratings.pronunciation,
-        &ratings.prosody,
-        &ratings.continuity,
-    ];
+    let dimensions = ratings.dimensions();
     if dimensions
         .iter()
         .any(|rating| rating.score > 4 || !concise(&rating.reason))
@@ -112,6 +145,62 @@ fn checked_rating(
         "ratings":ratings, "allDimensionsAtLeastThree":dimensions.iter().all(|rating| rating.score >= 3),
         "dropouts":observation.dropouts,"missingWords":observation.missing_words,"truncated":observation.truncated}),
     )
+}
+
+fn admit_assessment(assessment: &Assessment, captures: &Captures) -> Result<()> {
+    if assessment.schema_version != 1
+        || assessment.executable_sha256 != captures.executable_sha256
+        || assessment.model_set_sha256 != captures.model_set_sha256
+        || assessment.settings_sha256 != captures.settings_sha256
+        || assessment.adapter_sha256 != captures.adapter_sha256
+        || assessment.adapter_scale != captures.adapter_scale
+        || assessment.sample_rate != captures.sample_rate
+        || assessment.pairs.len() != captures.pairs.len()
+    {
+        return Err(
+            "TTS capture identities or denominator differ from the frozen assessment.".into(),
+        );
+    }
+    let planned: BTreeSet<_> = assessment
+        .pairs
+        .iter()
+        .map(|pair| {
+            (
+                &pair.request_sha256,
+                &pair.voice_description_sha256,
+                &pair.text_sha256,
+            )
+        })
+        .collect();
+    let actual: BTreeSet<_> = captures
+        .pairs
+        .iter()
+        .map(|pair| {
+            (
+                &pair.request_sha256,
+                &pair.voice_description_sha256,
+                &pair.text_sha256,
+            )
+        })
+        .collect();
+    let voices: BTreeSet<_> = assessment
+        .pairs
+        .iter()
+        .map(|pair| &pair.voice_description_sha256)
+        .collect();
+    let texts: BTreeSet<_> = assessment
+        .pairs
+        .iter()
+        .map(|pair| &pair.text_sha256)
+        .collect();
+    if planned.len() != assessment.pairs.len()
+        || planned != actual
+        || voices.len() < 2
+        || texts.len() < 2
+    {
+        return Err("TTS held-out assessment requires the exact frozen pairs and at least two distinct texts and voice designs.".into());
+    }
+    Ok(())
 }
 
 pub(super) fn score(request: &Request) -> Result<Value> {
@@ -143,6 +232,21 @@ pub(super) fn score(request: &Request) -> Result<Value> {
             "Invalid TTS listening packet identities, extent or playback information.".into(),
         );
     }
+    if let Some(pin) = &request.assessment {
+        let assessment: Assessment = bounded_input::read_json_bytes(&pin.read(128 * 1024)?)?;
+        admit_assessment(&assessment, &captures)?;
+        if review.captures_sha256.as_deref() != Some(request.captures.sha256.as_str()) {
+            return Err(
+                "Independent TTS listening review must bind the exact capture manifest.".into(),
+            );
+        }
+    } else if review
+        .captures_sha256
+        .as_ref()
+        .is_some_and(|hash| hash != &request.captures.sha256)
+    {
+        return Err("TTS review refers to a different capture manifest.".into());
+    }
     let mut observations = BTreeMap::new();
     for (i, entry) in review.observations.into_iter().enumerate() {
         let key = (entry.request_sha256.clone(), entry.wav_sha256.clone());
@@ -152,7 +256,11 @@ pub(super) fn score(request: &Request) -> Result<Value> {
     }
     let mut seen = BTreeSet::new();
     let mut content = BTreeSet::new();
+    let mut wave_texts = BTreeMap::new();
     let mut pairs = Vec::new();
+    let mut improved = 0_u32;
+    let mut regressed = 0_u32;
+    let mut preservation_failures = 0_u32;
     for pair in &captures.pairs {
         if [
             &pair.request_sha256,
@@ -166,12 +274,29 @@ pub(super) fn score(request: &Request) -> Result<Value> {
         {
             return Err("Invalid or repeated TTS text and voice-design pair.".into());
         }
+        if request.assessment.is_some() {
+            for wav in [&pair.original, &pair.edited] {
+                if wave_texts
+                    .insert(&wav.sha256, &pair.text_sha256)
+                    .is_some_and(|previous| previous != &pair.text_sha256)
+                {
+                    return Err(
+                        "TTS assessment reuses the same captured WAV across distinct texts.".into(),
+                    );
+                }
+            }
+        }
         let key = |wav: &FilePin| (pair.request_sha256.clone(), wav.sha256.clone());
         let observation = observations
             .remove(&key(&pair.original))
             .ok_or("Missing baseline listening observation.")?;
         let original = checked_rating(&pair.original, captures.sample_rate, &observation)?;
         let baseline = observation.1.ratings.design_adherence.score;
+        let original_scores = observation
+            .1
+            .ratings
+            .dimensions()
+            .map(|rating| rating.score);
         let edited_review = if pair.original.sha256 == pair.edited.sha256 {
             observation
         } else {
@@ -182,15 +307,38 @@ pub(super) fn score(request: &Request) -> Result<Value> {
         let edited = checked_rating(&pair.edited, captures.sample_rate, &edited_review)?;
         let difference =
             i16::from(edited_review.1.ratings.design_adherence.score) - i16::from(baseline);
+        let candidate_scores = edited_review
+            .1
+            .ratings
+            .dimensions()
+            .map(|rating| rating.score);
+        let preserved = candidate_scores
+            .iter()
+            .zip(original_scores)
+            .all(|(new, old)| *new >= 3 && *new >= old)
+            && edited_review.1.dropouts == 0
+            && edited_review.1.missing_words == 0
+            && !edited_review.1.truncated;
+        improved += u32::from(difference > 0);
+        regressed += u32::from(difference < 0);
+        preservation_failures += u32::from(!preserved);
         pairs.push(json!({"requestSha256":pair.request_sha256,"voiceDescriptionSha256":pair.voice_description_sha256,
-            "textSha256":pair.text_sha256,"original":original,"edited":edited,"editedMinusOriginalDesignAdherence":difference}));
+            "textSha256":pair.text_sha256,"original":original,"edited":edited,"editedMinusOriginalDesignAdherence":difference,
+            "candidatePreservesAllDimensionsAndHasNoReportedDefects":preserved}));
     }
     if !observations.is_empty() {
         return Err("Listening review contains clips outside the frozen comparison.".into());
     }
     Ok(
         json!({"schemaVersion":1,"capturesSha256":request.captures.sha256,"reviewSha256":request.review.sha256,
-        "adapterSha256":captures.adapter_sha256,"adapterScale":captures.adapter_scale,"pairs":pairs,"productionQualified":false}),
+        "assessmentSha256":request.assessment.as_ref().map(|pin| &pin.sha256),
+        "adapterSha256":captures.adapter_sha256,"adapterScale":captures.adapter_scale,"pairs":pairs,
+        "improvedDesignPairs":improved, "regressedDesignPairs":regressed,
+        "preservationFailurePairs":preservation_failures,
+        "heldOutScreenPassed":request.assessment.as_ref().map(|_| {
+            improved > 0 && regressed == 0 && preservation_failures == 0
+        }),
+        "productionQualified":false}),
     )
 }
 
@@ -249,6 +397,79 @@ mod tests {
         review["observations"][0] = observation(&edited, 3);
         pin("two.wav", &wave(99)?)?;
         assert!(request(&review).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn tts_edit_assessment_requires_frozen_identity_inventory_and_review() -> Result<()> {
+        let dir = bounded_input::ScratchDir::new("tts-edit-assessment")?;
+        let pin = |name: &str, bytes: &[u8]| -> Result<Value> {
+            let path = dir.join(name);
+            fs::write(&path, bytes).map_err(|error| error.to_string())?;
+            Ok(json!({"path":path,"sha256":identity::sha256(bytes)}))
+        };
+        let wave = |name: &str, sample: i16| -> Result<Value> {
+            let mut wav = bonsai_audio::mono_pcm16_header(24_000, 1)
+                .ok_or("WAV header")?
+                .to_vec();
+            wav.extend(sample.to_le_bytes());
+            pin(name, &wav)
+        };
+        let mut planned = vec![];
+        let mut captured = vec![];
+        let mut observations = vec![];
+        for index in 0_i16..2 {
+            let request =
+                const_hex::encode([u8::try_from(index + 10).map_err(|err| err.to_string())?; 32]);
+            let voice =
+                const_hex::encode([u8::try_from(index + 20).map_err(|err| err.to_string())?; 32]);
+            let text =
+                const_hex::encode([u8::try_from(index + 30).map_err(|err| err.to_string())?; 32]);
+            let original = wave(&format!("original-{index}.wav"), index * 2 + 1)?;
+            let edited = wave(&format!("edited-{index}.wav"), index * 2 + 2)?;
+            let pair =
+                json!({"requestSha256":request,"voiceDescriptionSha256":voice,"textSha256":text});
+            planned.push(pair.clone());
+            let mut pair = pair;
+            pair["original"] = original.clone();
+            pair["edited"] = edited.clone();
+            captured.push(pair);
+            for (wav, design) in [(&edited, 4), (&original, 3)] {
+                let rating = json!({"score":3,"reason":"Clear and complete."});
+                observations.push(json!({"requestSha256":request,"wavSha256":wav["sha256"],
+                    "ratings":{"designAdherence":{"score":design,"reason":"Requested style."},
+                    "intelligibility":rating,"voiceConsistency":rating,"pronunciation":rating,
+                    "prosody":rating,"continuity":rating},
+                    "dropouts":0,"missingWords":0,"truncated":false}));
+            }
+        }
+        let mut plan = json!({"schemaVersion":1,"executableSha256":"1".repeat(64),
+            "modelSetSha256":"2".repeat(64),"settingsSha256":"3".repeat(64),
+            "adapterSha256":"4".repeat(64),"adapterScale":1,"sampleRate":24000,"pairs":planned});
+        let mut captures = plan.clone();
+        captures["pairs"] = json!(captured);
+        let capture = pin("captures.json", captures.to_string().as_bytes())?;
+        let mut review = json!({"schemaVersion":1,"capturesSha256":capture["sha256"],
+            "listener":"independent","playbackDevice":"headphones","playbackLevel":"fixed",
+            "observations":observations});
+        let evaluate = |plan: &Value, review: &Value| -> Result<Value> {
+            super::super::run(json!({
+                "operation":"tts-edit-listening","captures":capture,
+                "assessment":pin("assessment.json",plan.to_string().as_bytes())?,
+                "review":pin("review.json",review.to_string().as_bytes())?
+            }))
+        };
+        let report = evaluate(&plan, &review)?;
+        assert_eq!(report["heldOutScreenPassed"], true);
+        assert_eq!(report["improvedDesignPairs"], 2);
+        review["observations"][0]["missingWords"] = json!(1);
+        assert_eq!(evaluate(&plan, &review)?["heldOutScreenPassed"], false);
+        review["observations"][0]["missingWords"] = json!(0);
+        review["capturesSha256"] = json!("f".repeat(64));
+        assert!(evaluate(&plan, &review).is_err());
+        review["capturesSha256"] = capture["sha256"].clone();
+        plan["pairs"][0]["textSha256"] = json!("a".repeat(64));
+        assert!(evaluate(&plan, &review).is_err());
         Ok(())
     }
 }

@@ -731,13 +731,19 @@ factor allocation. Keep absent and loaded-zero controls and repeat the parent's
 held-out capability comparisons before accepting a reduction.
 
 Pass the original Prism site-sensitivity JSON file to
-`Invoke-AdapterSweep.ps1 -Mode ReallocateRanks -SiteSensitivitiesPath`, or pass
-its object as `reallocateConfig.sensitivityCapture`. Supply the locked parent
-digest in `expectedInputSha256`. The allocator checks the producer's adapter
+`Invoke-AdapterSweep.ps1 -Mode ReallocateRanks -SiteSensitivitiesPath` with
+`-SiteSensitivityCaptureSha256` from the independently retained capture.
+The equivalent native request is
+`reallocateConfig.sensitivityCapturePin: { "path": "...", "expectedSha256": "..." }`.
+Supply the locked parent digest in `expectedInputSha256`. Native intake verifies
+the original capture bytes in addition to checking the producer's adapter
 and diagnostic token identities, fixes unmeasured sites, and constrains the
 rank selection to a strictly smaller factor payload when `requireSmaller` is
 set. The completed receipt includes the parent payload, effective byte ceiling,
-chosen ranks and source diagnostic digests.
+chosen ranks, source diagnostic digests, fit input digest and pinned capture
+digest. The last two identities also bind the GGUF provenance metadata.
+Inline `sensitivityCapture` or unpinned measurements remain available for
+exploratory work but do not prove original capture-byte identity.
 
 For creative edits, use a diagnosed quality loss to select the smallest factor
 change. Set `foldPatchConfig.expectedInputSha256` or

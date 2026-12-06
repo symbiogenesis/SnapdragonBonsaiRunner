@@ -144,7 +144,6 @@ fn rejects_unsupported_shapes_and_noncanonical_sites() {
     for (field, value) in [
         ("layer", json!(64)),
         ("layer", json!(-1)),
-        ("recoveryRank", json!(0)),
         ("recoveryRank", json!(17)),
         ("recoveryRank", json!(1.5)),
         ("unknown", json!(true)),
@@ -173,6 +172,31 @@ fn rejects_unsupported_shapes_and_noncanonical_sites() {
         value_request[field] = value;
         assert!(run(value_request).is_err(), "{field}");
     }
+}
+
+#[test]
+fn omission_only_and_mixed_rank_geometry_uses_same_canonical_groups() -> crate::Result<()> {
+    let sites = json!([
+        {"layer":1,"omittedGroups":[0],"recoveryRank":0},
+        {"layer":63,"omittedGroups":[2,16],"recoveryRank":16}
+    ]);
+    let plan = run(request(sites.clone()))?;
+    assert_eq!(plan["sites"][0]["accounting"]["newFactorPayloadBytes"], 0);
+    assert_eq!(
+        plan["aggregate"]["grossOmittedPackedPayloadBytes"],
+        12_533_760
+    );
+    assert_eq!(plan["aggregate"]["newFactorPayloadBytes"], 655_360);
+    assert_eq!(
+        plan["aggregate"]["netPackedMinusFactorPayloadBytes"],
+        11_878_400
+    );
+    for groups in [json!([]), json!([0, 0]), json!([16, 0]), json!([17])] {
+        let mut invalid = sites.clone();
+        invalid[0]["omittedGroups"] = groups;
+        assert!(run(request(invalid)).is_err());
+    }
+    Ok(())
 }
 
 #[test]
@@ -335,6 +359,9 @@ fn u2_sensitivity_screen_enforces_splits_separates_roles_and_beats_baselines() -
         plan2["frozenSelectionSha256"],
         plan["frozenSelectionSha256"]
     );
+    // Same selected geometry does not imply the same evidence. The independent
+    // request pin covers the sealed held-out inventory and unselected options.
+    assert_ne!(plan2["selectionInputSha256"], plan["selectionInputSha256"]);
 
     // Reject overlapping heldout / fit / dev prompt digests (U1 split disjointness).
     assert!(
@@ -358,6 +385,40 @@ fn u2_sensitivity_screen_enforces_splits_separates_roles_and_beats_baselines() -
         .is_err()
     );
 
+    Ok(())
+}
+
+#[test]
+fn sensitivity_rejects_duplicate_split_and_option_evidence() -> crate::Result<()> {
+    let input = json!({
+        "schemaVersion":2,"weightRepresentation":"PQ2_0","maxRecoveryFactorBytes":40960,
+        "fitPromptSha256s":["a".repeat(64)],"devPromptSha256s":["b".repeat(64)],
+        "heldoutPromptSha256s":["c".repeat(64)],
+        "sites":[{"layer":0,"role":"ffn","magnitudeScore":1.0,"branchMagnitude":1.0,
+            "logitDeltaL2":0.1,"residualDrift":0.1,
+            "candidates":[{"omittedGroups":[0],"recoveryRank":1,"expectedKlLoss":0.1}]}]
+    });
+    let baseline = run(input.clone())?;
+    let mut heldout = input.clone();
+    heldout["heldoutPromptSha256s"] = json!(["d".repeat(64)]);
+    let adjusted = run(heldout)?;
+    assert_eq!(
+        adjusted["frozenSelectionSha256"],
+        baseline["frozenSelectionSha256"]
+    );
+    assert_ne!(
+        adjusted["selectionInputSha256"],
+        baseline["selectionInputSha256"]
+    );
+    let mut duplicate_split = input.clone();
+    duplicate_split["fitPromptSha256s"] = json!(["a".repeat(64), "a".repeat(64)]);
+    assert!(run(duplicate_split).is_err());
+    let mut duplicate_option = input;
+    duplicate_option["sites"][0]["candidates"] = json!([
+        {"omittedGroups":[0],"recoveryRank":1,"expectedKlLoss":0.1},
+        {"omittedGroups":[0],"recoveryRank":1,"expectedKlLoss":0.2}
+    ]);
+    assert!(run(duplicate_option).is_err());
     Ok(())
 }
 

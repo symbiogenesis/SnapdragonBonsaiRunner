@@ -28,6 +28,8 @@ struct Handoff {
     recovery_artifact_path: Option<PathBuf>,
     compacted_plan_output_path: Option<PathBuf>,
     controls: Option<Value>,
+    selected_sites: Option<Vec<Value>>,
+    plan_representation: Option<String>,
     output_path: Option<PathBuf>,
 }
 
@@ -70,41 +72,22 @@ struct ProbeCheck {
 pub(super) fn check_probe(value: Value) -> crate::Result<Value> {
     let req: ProbeCheck = serde_json::from_value(value).map_err(|_| "Invalid W8 probe check.")?;
     let manifest = reviewed_plan(&req.manifest_path, &req.manifest_sha256)?;
+    verify_selection(
+        &manifest,
+        &req.selected_sites,
+        req.rank,
+        &req.plan_representation,
+    )?;
     let source = &manifest.source;
     let capture = &manifest.capture;
     let probe = req.probe;
-    let rep = manifest.representation()?;
-    let plan_rep = match rep {
-        "Bonsai-2.5-PQ2_0" => "PQ2_0",
-        "Bonsai-2.5-PTQ1_0" => "current-repacked-PTQ1_0",
-        _ => return Err("Unsupported W8 representation.".into()),
-    };
-    let mut sites = req
-        .selected_sites
-        .iter()
-        .filter(|site| site["layer"] == capture.layer);
-    let selected = sites
-        .next()
-        .ok_or("W8 calibration site missing from FFN plan.")?;
-    let fit_rows: usize = capture
-        .sequences
-        .iter()
-        .filter(|s| s.split == super::Split::Fit)
-        .map(|s| s.capture_token_indices.len())
-        .sum();
     if req.schema_version != 1
         || req.operation != "check-probe"
-        || sites.next().is_some()
-        || req.plan_representation != plan_rep
-        || selected["omittedGroups"] != json!(capture.omitted_groups)
-        || selected["recoveryRank"] != req.rank
-        || !(1..=16).contains(&req.rank)
-        || usize::try_from(req.rank).map_or(true, |rank| rank > fit_rows)
         || probe["schemaVersion"] != 1
         || probe["captureKind"] != "ffn-group-omission"
         || !probe["patchPath"].is_null()
         || probe["runtimeSourceCommit"] != source.runtime_source_commit
-        || probe["weightRepresentation"] != rep
+        || probe["weightRepresentation"] != manifest.representation()?
         || probe["adapterScaleBits"] != source.adapter_scale_bits
         || probe["adapterPath"].is_null() != source.adapter_sha256.is_none()
         || probe["layer"] != capture.layer
@@ -119,6 +102,45 @@ pub(super) fn check_probe(value: Value) -> crate::Result<Value> {
     Ok(
         json!({"schemaVersion":1,"status":"probe-plan-matched","manifestSha256":req.manifest_sha256}),
     )
+}
+
+fn verify_selection(
+    manifest: &Plan,
+    selected_sites: &[Value],
+    rank: u64,
+    plan_representation: &str,
+) -> crate::Result<()> {
+    let capture = &manifest.capture;
+    let rep = manifest.representation()?;
+    let plan_rep = match rep {
+        "Bonsai-2.5-PQ2_0" => "PQ2_0",
+        "Bonsai-2.5-PTQ1_0" => "current-repacked-PTQ1_0",
+        _ => return Err("Unsupported W8 representation.".into()),
+    };
+    let mut sites = selected_sites
+        .iter()
+        .filter(|site| site["layer"] == capture.layer);
+    let selected = sites
+        .next()
+        .ok_or("W8 calibration site missing from FFN plan.")?;
+    let fit_rows: usize = capture
+        .sequences
+        .iter()
+        .filter(|s| s.split == super::Split::Fit)
+        .map(|s| s.capture_token_indices.len())
+        .sum();
+    if sites.next().is_some()
+        || plan_representation != plan_rep
+        || selected["omittedGroups"] != json!(capture.omitted_groups)
+        || selected["recoveryRank"] != rank
+        || !(1..=16).contains(&rank)
+        || usize::try_from(rank).map_or(true, |rank| rank > fit_rows)
+    {
+        return Err(
+            "W8 rank, representation and selected FFN site must match the reviewed calibration plan.".into(),
+        );
+    }
+    Ok(())
 }
 
 fn prefix_sha256(graph: &str, tokens: &[u32]) -> crate::Result<String> {
@@ -141,6 +163,26 @@ fn prefix_sha256(graph: &str, tokens: &[u32]) -> crate::Result<String> {
     h.finalize_hex()
 }
 
+// Mirror the exact Prism producer policy, not a digest of the captured rows.
+// This binds reset policy, fixed token sequences, groups and the recovery file
+// to each declared student graph; the original producer still needs review.
+fn prefix_policy_sha256(plan: &Plan, student: &Value, recovery: &str) -> crate::Result<String> {
+    let policy = json!({
+        "graphIdentity":student["graphIdentity"],
+        "omittedGroups":plan.capture.omitted_groups,
+        "executionProfile":student["executionProfile"],
+        "recovery":recovery,
+        "rollout":"fixed-token-ids-teacher-forced",
+        "reset":"before-each-sequence",
+        "sequences":plan.capture.sequences.iter().map(|sequence|json!({
+            "sampleId":sequence.sample_id,"groupId":sequence.group_id,
+            "split":sequence.split,"tokenIds":sequence.token_ids,
+        })).collect::<Vec<_>>()
+    });
+    let bytes = serde_json::to_vec(&policy).map_err(|error| error.to_string())?;
+    super::digest(b"prism-ffn-student-prefix-policy-v1\0", &bytes)
+}
+
 fn verify_rows(plan: &Plan, packet: &Value) -> crate::Result<()> {
     let source = &plan.source;
     let actual = &packet["source"];
@@ -161,8 +203,26 @@ fn verify_rows(plan: &Plan, packet: &Value) -> crate::Result<()> {
     }
     let student_graph = packet["studentExecution"]["graphIdentity"]
         .as_str()
-        .filter(|g| !g.is_empty() && g.len() <= 1024 && *g != source.graph_identity)
+        .filter(|g| {
+            !g.is_empty()
+                && g.len() <= 1024
+                && !g.chars().any(char::is_control)
+                && *g != source.graph_identity
+        })
         .ok_or("Missing distinct student graph in W8 capture.")?;
+    let recovery = match packet["schemaVersion"].as_u64() {
+        Some(2) => "none",
+        Some(3) => packet["recoveryArtifactSha256"]
+            .as_str()
+            .filter(|digest| is_lower_hex(digest, 64))
+            .ok_or("Missing frozen recovery digest for W8 student policy.")?,
+        _ => return Err("Unsupported W8 capture schema.".into()),
+    };
+    if packet["studentExecution"]["prefixPolicySha256"]
+        != prefix_policy_sha256(plan, &packet["studentExecution"], recovery)?
+    {
+        return Err("W8 student prefix policy differs from reviewed sequences or recovery.".into());
+    }
     let mut rows = packet["rows"]
         .as_array()
         .ok_or("Missing W8 capture rows.")?
@@ -195,10 +255,10 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
     let req: Handoff = serde_json::from_value(value).map_err(|_| "Invalid W8 handoff request.")?;
     if req.schema_version != 1
         || !is_lower_hex(&req.manifest_sha256, 64)
-        || req
+        || !req
             .capture_file_sha256
             .as_deref()
-            .is_some_and(|sha| !is_lower_hex(sha, 64))
+            .is_some_and(|sha| is_lower_hex(sha, 64))
     {
         return Err("Invalid W8 handoff schema or SHA-256.".into());
     }
@@ -221,13 +281,31 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
                 || req.recovery_artifact_sha256.is_some()
                 || req.recovery_artifact_path.is_some()
                 || req.compacted_plan_output_path.is_some()
-                || (req.capture_file_sha256.is_some() && packet.get("outputPath").is_some())
+                || packet.get("outputPath").is_some()
+                || packet.get("controls").is_some()
             {
                 return Err("W8 fitting requires an uncompensated schema-2 capture.".into());
             }
-            if let Some(controls) = req.controls {
-                packet["controls"] = controls;
+            let controls = req
+                .controls
+                .ok_or("W8 fitting needs separately selected controls.")?;
+            let rank = controls["rank"]
+                .as_u64()
+                .ok_or("Missing selected W8 recovery rank.")?;
+            if !controls["ridge"].is_number() || !controls["timeBudgetMilliseconds"].is_u64() {
+                return Err("W8 fitting requires explicit ridge and time controls.".into());
             }
+            verify_selection(
+                &plan,
+                req.selected_sites
+                    .as_deref()
+                    .ok_or("Missing selected FFN sites.")?,
+                rank,
+                req.plan_representation
+                    .as_deref()
+                    .ok_or("Missing selected FFN representation.")?,
+            )?;
+            packet["controls"] = controls;
             if let Some(path) = req.output_path {
                 packet["outputPath"] = json!(path);
             }
@@ -239,8 +317,9 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
                 .as_deref()
                 .filter(|sha| is_lower_hex(sha, 64))
                 .ok_or("Frozen recovery artifact SHA-256 required for replay.")?;
-            if req.capture_file_sha256.is_none()
-                || req.controls.is_some()
+            if req.controls.is_some()
+                || req.selected_sites.is_some()
+                || req.plan_representation.is_some()
                 || req.output_path.is_some()
                 || packet["schemaVersion"] != 3
                 || packet["recoveryArtifactSha256"] != recovery
@@ -263,8 +342,18 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
                 return Err("Replay recovery file differs from the frozen artifact.".into());
             }
             let mut artifact = decode(&factors)?;
-            let rows = crate::ffn_surrogate::check_replay_factors(&mut artifact, &mut packet)?;
-            let compacted_plan_sha256 = if let Some(path) = req.compacted_plan_output_path {
+            if artifact["studentExecution"]["prefixPolicySha256"]
+                != prefix_policy_sha256(&plan, &artifact["studentExecution"], "none")?
+            {
+                return Err(
+                    "Frozen recovery was fitted with a different student prefix policy.".into(),
+                );
+            }
+            let replay = crate::ffn_surrogate::check_replay_factors(&mut artifact, &mut packet)?;
+            let passed = replay["developmentScreen"]["passed"] == true;
+            let compacted_plan_sha256 = if let Some(path) =
+                req.compacted_plan_output_path.filter(|_| passed)
+            {
                 // A replay covers only this site. Derive a one-site plan from
                 // the observed omission and effective frozen rank.
                 let compacted = json!({"schemaVersion":1,"weightRepresentation":plan.representation()?,
@@ -282,8 +371,12 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
             } else {
                 None
             };
-            json!({"schemaVersion":1, "status":"replay-handoff-verified", "evidenceKind":"teacher-forced-forward",
-                "bitwiseVerifiedCompensatedRows":rows,
+            json!({"schemaVersion":1,
+                "status":if passed {"replay-handoff-verified"} else {"replay-development-rejected"},
+                "evidenceKind":"teacher-forced-forward",
+                "bitwiseVerifiedCompensatedRows":replay["bitwiseVerifiedCompensatedRows"],
+                "developmentScreen":replay["developmentScreen"],
+                "diagnostics":replay["diagnostics"],
                 "compactedPlanSha256":compacted_plan_sha256,
                 "recoveryArtifactSha256":recovery, "behaviorQualified":false, "performanceQualified":false})
         }
