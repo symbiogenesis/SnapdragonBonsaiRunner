@@ -350,12 +350,19 @@ omitted groups must share their uncompensated rows. The rank-zero option cannot
 change that arm, and an unchanged (empty omission, rank-zero) option must have
 zero KL and retain the teacher rows exactly. Raw tuples and asserted KL metrics
 are mutually exclusive; summary-only observations remain unauthenticated.
-A zero recovery-factor budget permits omission-only options. Its
+A zero recovery-factor budget permits omission-only options. With
+`requireMaterialTarget: true`, the selector minimizes development KL over
+combinations that recover at least 512 MiB of net packed-minus-factor payload
+and fit the recovery-factor budget. The W8 pipeline selects this mode with
+`-Require512MiBEnvelope` for schema 2. An infeasible combination or an exact
+search exceeding its work or storage bound returns an error. Baselines report
+their net bytes and a null KL improvement when they miss the required floor.
+The selector's
 `selectionInputSha256` binds the complete canonical JSON request, including the
 sealed held-out inventory and unselected options, under the
 `bonsai-ffn-sensitivity-input-v1` domain. The separate
 `frozenSelectionSha256` (`bonsai-ffn-frozen-selection-v2` domain) hashes the
-representation, budget, fit/development digest sets and selected
+representation, budget, required floor when active, fit/development digest sets and selected
 layer/target/group/rank geometry in physical layer order. Equal-cost/equal-loss
 options have a deterministic rank/group order. Reordering request arrays or
 changing the held-out inventory can change the complete input pin without

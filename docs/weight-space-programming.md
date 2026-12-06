@@ -632,6 +632,10 @@ scale, a different adapter digest, additional adapters or another compacted
 site cannot receive compensation launch recommendations from the one-site
 screen. Their payload arithmetic remains geometry only; matching both gates
 is still research eligibility rather than runtime or quality qualification.
+Eligible launch arguments select the plan's exact PQ2 or PTQ1 representation.
+Apply the planner's `requiredChatRequestOverrides` to each broker request,
+including `daisyrose_scale` when a primary scale was frozen. Launching an
+adapter establishes its availability. Each request selects its effective scale.
 Prepare and independently retain the calibration manifest and fit-plan
 identities before capture. The latter covers the manifest, selected geometry,
 rank, ridge and fitting time bound. Capture and fit cannot substitute their

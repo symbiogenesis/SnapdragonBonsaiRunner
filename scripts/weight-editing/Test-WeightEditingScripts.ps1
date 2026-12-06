@@ -433,10 +433,11 @@ Invoke-TestCase -Name 'Invoke-FfnOmissionPipeline.ps1 explicit v2 splits, ffn-ti
         [void](& $ffnScript -SurrogateRequestPath 'C:\External\Captures\stored-ffn.json')
     }
 
-    $v2 = (& $ffnScript -PlanSchemaVersion 2 -FitPrompts @('ffn-fit-0', 'ffn-fit-1') -DevelopmentPrompts @('ffn-dev-0') -HeldoutPrompts @('ffn-hold-0') `
+    $v2 = (& $ffnScript -PlanSchemaVersion 2 -Require512MiBEnvelope -FitPrompts @('ffn-fit-0', 'ffn-fit-1') -DevelopmentPrompts @('ffn-dev-0') -HeldoutPrompts @('ffn-hold-0') `
         -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe' -FfnProbePath 'C:\External\Tools\ffn_patch_probe.exe' `
         -ModelPath 'C:\External\Models\bonsai25.gguf' -AdapterPath 'C:\External\Models\adapter.gguf' -AdapterScaleBits '3f800000' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($v2.ffnPlan.request.schemaVersion -eq 2) 'Expected ffn-plan v2.'
+    Assert-True ($v2.ffnPlan.request.requireMaterialTarget -eq $true) 'The selector must receive the material payload floor.'
     $expectedManifest = New-SplitManifest -Fit @('ffn-fit-0', 'ffn-fit-1') -Development @('ffn-dev-0') -Heldout @('ffn-hold-0') -RequireAllNonEmpty
     Assert-True ($v2.ffnPlan.request.fitPromptSha256s[0] -ceq $expectedManifest.fit[0]) 'v2 plan must use explicit FitPrompts.'
     Assert-True ($v2.ffnTiming.arguments -contains 'ffn-timing') 'Expected ffn-timing dry-run.'

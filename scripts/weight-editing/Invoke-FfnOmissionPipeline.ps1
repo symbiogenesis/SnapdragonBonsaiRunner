@@ -420,6 +420,9 @@ if ($PlanSchemaVersion -eq 1) {
         heldoutPromptSha256s   = @($splitManifest.heldout)
         sites                  = @($planSites)
     }
+    if ($Require512MiBEnvelope) {
+        $planRequest['requireMaterialTarget'] = $true
+    }
 }
 
 $planReceipt = Invoke-BonsaiToolsJson -Command 'ffn-plan' -Request $planRequest `

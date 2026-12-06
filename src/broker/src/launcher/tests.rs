@@ -3838,7 +3838,10 @@ fn v0_1_50_coexistence_extra_loras_compacted_ffn_and_vulkan_steering_gate_cleanl
     );
 
     // Verified JSON and Plan memory budgeting + child flags.
-    let (_p, _guard) = LaunchConfig::verify_compacted_ffn_json_file(&ffn_plan)?;
+    let (_p, _guard) = LaunchConfig::verify_compacted_ffn_json_file(
+        &ffn_plan,
+        bonsai_artifacts::MAX_COMPACTED_FFN_PLAN_BYTES,
+    )?;
     let data = temp.join("data");
     let key = temp.join("backend.key");
     let mut plan =

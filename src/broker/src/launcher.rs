@@ -1239,8 +1239,6 @@ impl LaunchConfig {
             })
     }
 
-    const MAX_COMPACTED_FFN_JSON_BYTES: u64 = 16 * 1024 * 1024;
-
     fn verify_explicit_multi_rank_adapter(
         path: &std::path::Path,
         default_scale_tenths: u8,
@@ -1261,6 +1259,7 @@ impl LaunchConfig {
 
     fn verify_compacted_ffn_json_file(
         path: &std::path::Path,
+        limit: u64,
     ) -> Result<(PathBuf, bonsai_artifacts::VerifiedFile), LaunchError> {
         use std::io::Read as _;
         validate_external_path(path).map_err(|_| LaunchError::Path)?;
@@ -1269,7 +1268,7 @@ impl LaunchConfig {
             || !metadata.is_file()
             || bonsai_artifacts::is_redirect(&metadata)
             || metadata.len() == 0
-            || metadata.len() > Self::MAX_COMPACTED_FFN_JSON_BYTES
+            || metadata.len() > limit
         {
             return Err(LaunchError::Adapter);
         }
@@ -1277,7 +1276,7 @@ impl LaunchConfig {
             Vec::with_capacity(usize::try_from(metadata.len()).map_err(|_| LaunchError::Adapter)?);
         std::fs::File::open(path)
             .map_err(|_| LaunchError::Adapter)?
-            .take(Self::MAX_COMPACTED_FFN_JSON_BYTES + 1)
+            .take(limit + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| LaunchError::Adapter)?;
         let actual_len = u64::try_from(bytes.len()).map_err(|_| LaunchError::Adapter)?;
@@ -1737,12 +1736,22 @@ impl LaunchConfig {
         let compacted_ffn_plan = self
             .compacted_ffn_plan
             .as_deref()
-            .map(Self::verify_compacted_ffn_json_file)
+            .map(|path| {
+                Self::verify_compacted_ffn_json_file(
+                    path,
+                    bonsai_artifacts::MAX_COMPACTED_FFN_PLAN_BYTES,
+                )
+            })
             .transpose()?;
         let ffn_compensation = self
             .ffn_compensation
             .as_deref()
-            .map(Self::verify_compacted_ffn_json_file)
+            .map(|path| {
+                Self::verify_compacted_ffn_json_file(
+                    path,
+                    bonsai_artifacts::MAX_FFN_COMPENSATION_BYTES,
+                )
+            })
             .transpose()?;
         let cancel_model = AtomicBool::new(false);
         let signal_peer_failure = |_: &LaunchError| cancel_model.store(true, Ordering::Release);

@@ -22,11 +22,15 @@ pub(super) enum Representation {
 }
 
 impl Representation {
-    pub(super) const fn model_label(self) -> &'static str {
+    pub(super) const fn variant(self) -> bonsai_cpu_policy::Bonsai25Variant {
         match self {
-            Self::Pq2 => "Bonsai-2.5-PQ2_0",
-            Self::CurrentRepackedPtq1 => "Bonsai-2.5-PTQ1_0",
+            Self::Pq2 => bonsai_cpu_policy::Bonsai25Variant::Pq2,
+            Self::CurrentRepackedPtq1 => bonsai_cpu_policy::Bonsai25Variant::Ptq1,
         }
+    }
+
+    pub(super) const fn model_label(self) -> &'static str {
+        self.variant().representation_name()
     }
 
     pub(super) const fn block_bytes(self) -> u64 {

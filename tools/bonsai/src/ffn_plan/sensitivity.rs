@@ -13,6 +13,8 @@ use crate::identity::{Hasher, is_lower_hex};
 
 use super::{Accounting, Representation, Site};
 
+mod envelope;
+
 /// Distinct parameter role categories reported separately during U2 screening.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "kebab-case")]
@@ -76,6 +78,8 @@ struct RequestV2 {
     schema_version: u32,
     weight_representation: Representation,
     max_recovery_factor_bytes: u64,
+    #[serde(default)]
+    require_material_target: bool,
     fit_prompt_sha256s: Vec<String>,
     dev_prompt_sha256s: Vec<String>,
     heldout_prompt_sha256s: Vec<String>,
@@ -510,8 +514,15 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
     }
 
     // Solve exact fixed-budget MCKP minimizing total dev KL loss across FFN sites.
-    let mckp_choices =
-        solve_multiple_choice_knapsack_minimize(&ffn_knapsack, request.max_recovery_factor_bytes)?;
+    let mckp_choices = if request.require_material_target {
+        envelope::select(
+            &ffn_groups,
+            request.max_recovery_factor_bytes,
+            super::TARGET_BYTES,
+        )?
+    } else {
+        solve_multiple_choice_knapsack_minimize(&ffn_knapsack, request.max_recovery_factor_bytes)?
+    };
 
     let mut mckp_aggregate = Accounting::default();
     let mut mckp_total_kl = 0.0_f64;
@@ -535,7 +546,7 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
     }
     let mut hasher = Hasher::new()?;
     hasher.update(b"bonsai-ffn-frozen-selection-v2\0")?;
-    let selection = json!({
+    let mut selection = json!({
         "weightRepresentation":request.weight_representation,
         "maxRecoveryFactorBytes":request.max_recovery_factor_bytes,
         "fitPromptSha256s":fit_set,
@@ -545,15 +556,18 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
             "recoveryRank":site["recoveryRank"],"omittedGroups":site["omittedGroups"],
         })).collect::<Vec<_>>(),
     });
+    if request.require_material_target {
+        selection["minimumNetPayloadBytes"] = json!(super::TARGET_BYTES);
+    }
     hasher.update(&serde_json::to_vec(&selection).map_err(|error| error.to_string())?)?;
     let frozen_selection_sha256 = hasher.finalize_hex()?;
 
     // Baseline 1: Uniform rank across all FFN sites within budget (or lowest-cost fallback).
-    let (uniform_kl, uniform_bytes) =
+    let (uniform_kl, uniform_bytes, uniform_net) =
         compute_uniform_baseline(&ffn_groups, request.max_recovery_factor_bytes);
 
     // Baseline 2: Magnitude-greedy allocation prioritizing sites with largest magnitude_score.
-    let (magnitude_kl, magnitude_bytes) = compute_magnitude_baseline(
+    let (magnitude_kl, magnitude_bytes, magnitude_net) = compute_magnitude_baseline(
         &ffn_groups,
         &ffn_site_meta,
         request.max_recovery_factor_bytes,
@@ -601,6 +615,7 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
         "schemaVersion": 2,
         "weightRepresentation": request.weight_representation,
         "maxRecoveryFactorBytes": request.max_recovery_factor_bytes,
+        "requireMaterialTarget": request.require_material_target,
         "splitCounts": {
             "fit": fit_set.len(),
             "dev": dev_set.len(),
@@ -621,12 +636,16 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
             "uniform": {
                 "totalExpectedKlLoss": uniform_kl,
                 "totalFactorPayloadBytes": uniform_bytes,
-                "knapsackImprovementKl": uniform_kl - mckp_total_kl,
+                "netPackedMinusFactorPayloadBytes": uniform_net,
+                "knapsackImprovementKl": (!request.require_material_target || uniform_net >= super::TARGET_BYTES)
+                    .then_some(uniform_kl - mckp_total_kl),
             },
             "magnitudeGreedy": {
                 "totalExpectedKlLoss": magnitude_kl,
                 "totalFactorPayloadBytes": magnitude_bytes,
-                "knapsackImprovementKl": magnitude_kl - mckp_total_kl,
+                "netPackedMinusFactorPayloadBytes": magnitude_net,
+                "knapsackImprovementKl": (!request.require_material_target || magnitude_net >= super::TARGET_BYTES)
+                    .then_some(magnitude_kl - mckp_total_kl),
             }
         },
         "sourceAuthenticated": false,
@@ -636,7 +655,7 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
     }))
 }
 
-fn compute_uniform_baseline(groups: &[Vec<EvaluatedCandidate>], budget: u64) -> (f64, u64) {
+fn compute_uniform_baseline(groups: &[Vec<EvaluatedCandidate>], budget: u64) -> (f64, u64, u64) {
     let min_choices: Vec<usize> = groups
         .iter()
         .map(|g| {
@@ -656,6 +675,11 @@ fn compute_uniform_baseline(groups: &[Vec<EvaluatedCandidate>], budget: u64) -> 
         .zip(&min_choices)
         .map(|(g, &c)| g[c].accounting.new_factor_payload_bytes)
         .sum::<u64>();
+    let mut best_net = groups
+        .iter()
+        .zip(&min_choices)
+        .map(|(g, &c)| g[c].accounting.net_packed_minus_factor_payload_bytes)
+        .sum();
 
     let mut all_ranks: BTreeSet<u32> = BTreeSet::new();
     for g in groups {
@@ -665,6 +689,7 @@ fn compute_uniform_baseline(groups: &[Vec<EvaluatedCandidate>], budget: u64) -> 
     }
     for rank in all_ranks {
         let mut total_bytes = 0_u64;
+        let mut total_net = 0_u64;
         let mut total_kl = 0.0_f64;
         let mut valid = true;
         for g in groups {
@@ -674,6 +699,7 @@ fn compute_uniform_baseline(groups: &[Vec<EvaluatedCandidate>], budget: u64) -> 
                 .min_by(|a, b| a.expected_kl_loss.total_cmp(&b.expected_kl_loss))
             {
                 total_bytes = total_bytes.saturating_add(c.accounting.new_factor_payload_bytes);
+                total_net += c.accounting.net_packed_minus_factor_payload_bytes;
                 total_kl += c.expected_kl_loss;
             } else {
                 valid = false;
@@ -683,16 +709,17 @@ fn compute_uniform_baseline(groups: &[Vec<EvaluatedCandidate>], budget: u64) -> 
         if valid && total_bytes <= budget && total_kl < best_kl {
             best_kl = total_kl;
             best_bytes = total_bytes;
+            best_net = total_net;
         }
     }
-    (best_kl, best_bytes)
+    (best_kl, best_bytes, best_net)
 }
 
 fn compute_magnitude_baseline(
     groups: &[Vec<EvaluatedCandidate>],
     site_meta: &[(u32, String, f64)],
     budget: u64,
-) -> (f64, u64) {
+) -> (f64, u64, u64) {
     // Initialize every site at its minimum-cost candidate, then upgrade in descending magnitudeScore order.
     let mut chosen: Vec<usize> = groups
         .iter()
@@ -745,5 +772,10 @@ fn compute_magnitude_baseline(
         .zip(&chosen)
         .map(|(g, &c)| g[c].expected_kl_loss)
         .sum();
-    (total_kl, used_bytes)
+    let net = groups
+        .iter()
+        .zip(&chosen)
+        .map(|(g, &c)| g[c].accounting.net_packed_minus_factor_payload_bytes)
+        .sum();
+    (total_kl, used_bytes, net)
 }
