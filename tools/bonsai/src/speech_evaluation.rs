@@ -42,7 +42,7 @@ enum Request {
     #[serde(rename = "asr-word-error")]
     AsrWordError(word_error::Request),
     #[serde(rename = "asr-edit-compare")]
-    AsrEditCompare(word_error::EditComparison),
+    AsrEditCompare(Box<word_error::EditComparison>),
     #[serde(rename = "tts-edit-listening")]
     TtsEditListening(listening::Request),
     #[serde(rename = "host-plan")]
