@@ -348,6 +348,18 @@ manifest and those files with the score.
 Independently review CI, source, report and reviewer identities and require
 `promotionReady: true` for a full legacy qualification verdict.
 
+For new technical qualification, follow the
+[mechanical and agent-decidable gate protocol](validation.md#mechanical-and-agent-decidable-gates).
+The current version-2 scorer and its receipt fields below are retained legacy
+behavior, not a mechanism to label agents as human. Before qualifying a new
+promotion through mechanical measurements or rubric-bound agents, extend the
+owning scorer under PLAN's qualification automation to bind the applicable
+versioned decision method, independent review/telemetry inventory and exact
+evidence. Require all existing gate thresholds, including matched-device
+responsiveness and resource limits, and validate missing, conflicting and
+mislabelled verdicts. Preserve legacy replay; a legacy human-review boolean
+does not supply a replacement verdict.
+
 `serviceHarnessRevision` defaults to the pinned runtime source; explicitly select a
 reviewed Prism or Runner main revision when its owning checker tests a separately
 pinned release. Only `released-adapter-service-integration` uses that harness revision.

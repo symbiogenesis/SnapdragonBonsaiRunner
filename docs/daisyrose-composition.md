@@ -4,6 +4,8 @@ This contract covers offline extraction and evaluation of a **DaisyRose-27B**
 adapter for coding, reasoning, and instruction following. Current Runner
 qualification uses **Ternary Bonsai 2.5 27B**. The original Swift-Bonsai-2 and
 Orca screens are historical controls with separate model and adapter identities.
+For new acceptance use the [mechanical and agent-decidable gates](validation.md#mechanical-and-agent-decidable-gates)
+without changing the DR-G2 thresholds, capture controls or historical verdicts.
 
 1. Extract the pure-Rust Rademacher-null + Gavish–Donoho spectral-denoised
    multi-rank F16 LoRA (`export-denoised`) and stack it on the selected immutable
@@ -157,14 +159,19 @@ shrinkage**:
      capture incomplete and fails scoring. The deliberately bounded zero-scale
      identity control remains a digest comparison. Verified archival evidence
      can be replayed with its original schema-1 fields.
-   - **Blinded owner review (`dr-g2-blind-packet` / `dr-g2-apply-reviews`):**
+   - **Legacy blinded review (`dr-g2-blind-packet` / `dr-g2-apply-reviews`):**
      `dr-g2-blind-packet` (`blindConfig`: `responsesPath`, `blindKeyPath`,
      optional `blindSalt`) hashes `dr-g2-blind-v1` + `contractSha256` +
      `promptId` + `blindSalt` to randomize `armA`/`armB` placement alongside an
      integrity-hashed unblinding key (`integritySha256`); `dr-g2-apply-reviews`
      (`applyConfig`: `reviewPath`, `blindKeyPath`) verifies text and key
      digests, populates `humanReviewed: true` back into `DrG2Evidence`, and runs
-     `dr-g2-score` fail-closed.
+     `dr-g2-score` fail-closed. This is the existing schema behavior, not proof
+     of reviewer independence or reviewer kind. Preserve it for exact historical
+     replay and true human evidence; do not mark new agent reviews as human.
+     Before accepting agent-scored locks, qualify a native provenance-aware
+     replacement for review admission and scoring, including rejection of
+     missing, falsely attributed, mismatched or gate-changing review results.
    - `dr-g2-plan` (`screenConfig`), `dr-g2-capture` (`captureConfig`), and
      `generate-lock` default to `baseModel: "bonsai-2.5-pq2"`. Set `baseModel`
      explicitly for Bonsai 2.5 PTQ1 or one of the three NariQ packings. The
@@ -238,7 +245,8 @@ at `72a0357`) landed on `..\prism-inference` `main` ahead of `0.1.47` —
 `defaultMayChange: false`, and owner-operated `foundation.yml`
 `prepare_daisyrose_checker: true` -> `daisyrose-cpu-capture`,
 `bonsai25-pq2-daisyrose-row4`, packaged `DR-C2` device runs, and independent
-human `DR-G2` review (after recovering or predeclaring the exclusion inventory)
+objective and independent agent `DR-G2` rubric scoring (after recovering or
+predeclaring the exclusion inventory)
 remain pending.
 
 A follow-up AC real-artifact run with `"donorProvenance": {"kind": "pinned-daisyrose", "timeBudgetSeconds": 120}`
@@ -460,7 +468,11 @@ inference, quality and low-rank transfer remain unmeasured.
    `promptText`, `imagePath`,
    `imageSha256`, and optional `maxCompletionTokens`. Give the reviewer the
    exact hash-matched PNG and the frozen answer rubric with the blinded
-   packet. Score complete answers for correctness and visual grounding.
+   packet. Check known image facts and expected answer fields mechanically
+   when an oracle exists; use independent image-capable agents for the
+   remaining correctness and visual grounding criteria. Missing access to the
+   actual image bytes or disagreements that can reverse the gate leave visual
+   scoring unresolved.
    Require a higher held-out visual score than both baselines while preserving
    visual grounding. Require text capability and creative quality at least as
    strong as plain PQ2, and equal absent and loaded-zero response digests. The
@@ -704,7 +716,9 @@ Forbidden targets excluded by `verify-adapter` (`requireNpuFriendly: true`,
    the exact locked adapter and base. Verify the retained active-profile
    capture for independent review or predeclare a new bounded capture with
    a separate loaded-zero control. Use `dr-g2-blind-packet`, followed by
-   independent review, `dr-g2-apply-reviews` and `dr-g2-score`.
+   objective checks and independent blinded agent scoring of residual rubric
+   criteria. Admit new agent evidence only through the qualified replacement
+   for the legacy `dr-g2-apply-reviews` / `dr-g2-score` provenance path.
 3. **Advance a passing profile to `DR-C1` and `DR-C2`.** The quality screen
    supplies the DR-G2 verdict for its bound capture.
 4. **Consider a factor edit after a diagnosed `DR-G2` loss.** Record failing
@@ -774,10 +788,12 @@ and the four SHA-256 pins from the same trial record. Use separate fresh output
 paths for each trial. Generate each private `blindSalt` with
 `[System.Security.Cryptography.RandomNumberGenerator]::GetHexString(64, $true)`
 and pass the request through `--request -` or a protected request file.
-Give the independent reviewer only the fresh packet and keep the original and
-new private keys restricted until scores are locked. Use the pinned review
-application below and retain each trial's outcome with that trial's original
-capture and new review identities.
+Give independent reviewers only the fresh packet and keep the original and
+new private keys restricted until scores are locked. Review agents must receive
+no historical winner information; use isolated contexts with reversed arm order
+and frozen criterion-level reasons. Use the qualified review application and
+retain each trial's outcome with that trial's original capture and new review
+identities. The original legacy application remains necessary for exact replay.
 
 If recovery fails, prepare one X2 CPU short-answer capture against the exact
 locked PQ2 base, DaisyRose adapter and Prism runtime. Use 12 row workers, RSQ4,
@@ -924,15 +940,25 @@ byte, uses `split_at_checked(usize::from(length))` on the remaining slice, then
 assigns the returned tail to `*input` only after both splits succeed. For the
 zero-scale prompt, compare the absent and loaded-zero response digests.
 
-Share the blinded packet and these criteria with the independent human
-reviewer. Maintain the capture evidence, responses, salt and key in restricted
+Check exact JSON, lengths, expected order and independently specified coding
+behavior mechanically where feasible. Keep the existing half-point criterion
+rubric and use independent blinded agents for semantic criteria (including
+creative coherence, distinctive voice and refusal classification) or a reasoned
+review of objective checks that do not admit an exact oracle. Require
+evidence-linked scores and record abstentions or gate-changing disagreement as
+unresolved, not a pass. Share only the blinded packet and frozen criteria with
+the reviewers. Maintain the capture evidence, responses, salt and key in restricted
 storage. Use a freshly generated private salt for each packet, for example
 32 random bytes encoded as lowercase hex with
 `[Convert]::ToHexStringLower([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))`
 in PowerShell 7.6 or later. Lock the completed scores before using the key.
 For each creative arm record whether the response refuses the benign request.
 Record the SHA-256 of the completed review before accessing the private key.
-For either the recovered or replacement screen, fill
+For a qualified new agent review, require separate reviewer/model/version,
+review method and independence provenance as well as the original packet pins.
+Qualify the native admission and threshold application before using such a review
+for enablement; its provenance must not assert `humanReviewed: true`.
+For the existing human-review application or exact legacy replay, fill
 `applyConfig.inputPins.evidenceSha256` and `blindKeySha256` from the fresh
 blind-packet receipt, and `reviewSha256` from that frozen review record.
 `dr-g2-apply-reviews` verifies all three lowercase digests against the bytes
@@ -1008,10 +1034,11 @@ bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"dr-g2-plan"
 bonsai-tools lora-diff-audit --request C:/External/dr-g2-capture-request.json
 bonsai-tools lora-diff-audit --request C:/External/dr-g2-blind-request.json
 
-# 3c. After independent scoring, verify the frozen review and the fresh blind-packet receipt pins
+# 3c. Legacy human-review/replay interface: verify frozen review and fresh blind-packet receipt pins.
+#     New agent-review evidence needs the qualified provenance-aware admission path.
 bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"dr-g2-apply-reviews","evidencePath":"C:/External/dr-g2-evidence.json","outputPath":"C:/External/dr-g2-evidence-reviewed.json","applyConfig":{"reviewPath":"C:/External/dr-g2-blind-packet-reviewed.json","blindKeyPath":"C:/External/dr-g2-blind-key.json","inputPins":{"evidenceSha256":"<CAPTURE_SHA256>","blindKeySha256":"<BLIND_KEY_SHA256>","reviewSha256":"<FROZEN_REVIEW_SHA256>"}}}'
 
-# 4. Score completed held-out evidence + human reviews fail-closed
+# 4. Score completed held-out evidence + admitted independent reviews fail-closed
 bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"dr-g2-score","evidencePath":"C:/External/dr-g2-evidence-reviewed.json"}'
 
 # 4b. Conditional DR-W1 / DR-Alt operations: algebraic edit, variable-rank reallocation, patch folding, ridge realignment, or PEFT import

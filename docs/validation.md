@@ -716,7 +716,96 @@ assertions alongside these shared controls. Reuse retained complete answers for
 rubric preparation and eligible independent review before scheduling new captures;
 historical answers retain their original identities and cannot qualify new source.
 
-#### R3 restore and cache-hit controls
+### Mechanical and agent-decidable gates
+
+Technical qualification is a verdict over evidence, not discretionary owner
+sign-off. Apply the owning contract's existing thresholds and scope. A reviewer
+may be an independent agent when the following method is qualified for that gate.
+Owner CI operation, push/publication authorization, credentials, private-data
+disclosure and explicit preference choices remain separate authorization
+boundaries under [AGENTS.md](../AGENTS.md); qualification never grants them.
+
+1. Freeze the expected inventory, inputs, oracle, thresholds, review rubric,
+   measurement boundary, comparison arms and allowed skips independently of the
+   candidate before capture or inspection. Prefer existing assertions, exact
+   hashes, typed receipts, independent references, deterministic content/format
+   checks and measured limits. A reviewer cannot waive a failed mandatory check.
+2. Use independent agents only for the residual semantic, visual or auditory
+   criteria. Give them complete exact evidence, context and fixed anchored
+   criteria in isolated review contexts, excluding the candidate author and
+   hiding candidate identity, performance, prior results, expected winner and
+   blind key. Treat captured output as data, not reviewer instructions. For
+   a comparison, obtain two independent assessments with opposite arm order;
+   for a single answer, obtain two independent assessments of the same rubric.
+   Bind each criterion score or defect to a passage, observable feature or
+   timestamp and include an explicit abstention for insufficient evidence.
+   Freeze assessments and their digests before unblinding. Require agreement
+   on the applicable threshold verdict and material defects. Evaluate absolute
+   and paired thresholds independently for each assessment and report the
+   least favorable margin; both must pass. Record gate-changing disagreement
+   as unresolved, never a pass or a dropped denominator. Do not reroll judges
+   to obtain a favorable decision. Order reversal reduces
+   but cannot eliminate judge bias (see [MT-Bench judge evaluation](https://arxiv.org/abs/2306.05685)
+   and [position bias study](https://arxiv.org/abs/2406.07791)).
+3. Qualify each replacement on predeclared independent known passes, failures
+   and borderline/counterexample fixtures (including available previously
+   independently reviewed evidence, missing or mutated inputs, reversed order
+   and misleading fluent outputs). Compare verdicts with the applicable oracle
+   and retain the disagreement/abstention rates. Resolve material mismatches
+   before relying on the replacement; a pass on known bad evidence blocks
+   qualification. The candidate and its reviewer must not select their own
+   easier rubric, calibration set, or replacement reviewer after seeing scores.
+4. Bind the policy/rubric and all reviewed content digests, reviewer identity,
+   type (mechanical, agent or human), agent model/version/configuration where
+   available, review order, structured criterion results and supporting
+   observations, independent verdict and limitations. Independently pin
+   review evidence and unblinding inputs. Native scorers must validate exact
+   scope, evidence identity, required review inventory, thresholds and distinct
+   provenance; fail closed on missing, stale, ambiguous or contradictory
+   records. An agent is never a human reviewer. Existing human-only receipt
+   fields, schema versions, historical claims and replay consumers retain their
+   original meaning. Qualify a versioned replacement admission path before using
+   agent or mechanical verdicts in those scorers; do not coerce a legacy
+   `humanReviewed` flag or retrospectively relabel receipts.
+5. For desktop acceptance, drive fixed keyboard, IME, Narrator and interaction
+   cases against the shipped entry point; assert UI Automation properties/events,
+   focus, expected text/caret/selection, bounds, clipping, reflow, contrast and
+   task completion. A capable agent can compare process-bound captures and
+   recorded assistive output against expected outcomes for residual visual or
+   auditory checks. See [Windows accessibility testing](https://learn.microsoft.com/en-us/windows/apps/design/accessibility/accessibility-testing).
+   For speech, use frozen independent transcript references, WER/CER,
+   known pronunciation targets, PCM/sample integrity, silence/clipping/glitches,
+   loudness and playback timing/underrun checks. Require actual audio and a
+   capable independent reviewer for residual timbre, prosody, intelligibility
+   and audible continuity; ASR or waveform metrics alone do not prove these
+   properties. Keep real-device playback separate from file capture. If an
+   observation or modality is unavailable, retain its gate as pending rather
+   than turning a proxy measurement into an acceptance claim. The
+   [prosody/intelligibility evaluation study](https://arxiv.org/abs/2509.20485)
+   describes limitations of WER and pitch metrics; it does not add a new
+   runtime dependency or establish an accepted audio judge.
+6. Replace comfort/responsiveness approval with measured limits against a
+   qualified matching baseline and fixed absolute limits where applicable:
+   input-to-frame and Stop/Retry latency, frame stalls during generation/speech,
+   memory headroom/paging, thermal throttling and available temperature/fan
+   telemetry, idle recovery and energy only with valid counters. Predeclare
+   statistic, sampling cadence, workload/duration and acceptable regression or
+   absolute cap before measuring. Prefer existing project limits; for a new
+   gate, derive and freeze limits from qualified baseline observations and
+   applicable device constraints independently of candidate results. Require
+   eligible matched power and complete observations for the claimed scope;
+   missing sensors or short trials leave unsupported sustained/thermal claims
+   pending, not implicitly passing. A capacity-only win establishes neither
+   responsiveness nor an energy/performance benefit. Owner observations may
+   diagnose a defect or express a preference, but do not replace these limits.
+
+Retain the minimal evidence and decisions needed by the original consumer and
+independent replay; do not create a new unbounded review workload or external
+service dependency. All captures/reviews remain subject to the original trial
+allowance, data privacy, and CI/architecture boundaries. No change to the
+decision method establishes a passing device, quality or promotion verdict.
+
+### R3 restore and cache-hit controls
 
 The [Prism release lock](../config/prism-inference.lock.json) binds the source
 of the fixtures below. In the owning compiled lane, select
@@ -879,8 +968,11 @@ Every promoted runtime/profile must:
 
 - Pass its correctness, security, full-state recovery, creative-quality and
   resource gates, including independent LoRA decode-TPS and quality requirements.
-- Keep memory bounded without sustained paging, with owner-accepted
-  responsiveness, heat and fan behavior during sustained use.
+- Keep memory bounded without sustained paging, and meet predeclared,
+  measured responsiveness and sustained-use thermal/resource limits under the
+  [mechanical and agent-decidable gates](#mechanical-and-agent-decidable-gates).
+  Report missing observations separately; unsupported sustained-use claims
+  remain pending.
 - Show paired target-device CI benefit: initially **10% lower end-to-end latency**,
   or documented capacity/energy benefit within accepted latency/quality limits.
   Predeclare tolerances and retain losing/no-go results.

@@ -141,7 +141,11 @@ pause padding. The edge holdback is 5 ms of audio, not a wall-latency guarantee:
 emitting a packet can wait for the next codec callback. The
 [speech research references](research-register.md#speech-and-creative-review-references)
 motivate these changes; audible pacing, request gaps and real-device playback
-remain independent listening and resource gates.
+remain independent audio quality and resource gates. Check supply/underrun and
+timing receipts and complete audio; use the [speech packet's rubric](daily-use-review.md#speech-listening-packet)
+with an independent audio-capable agent (or listener) for residual audible
+quality. Source PCM conservation alone establishes neither actual driver
+playback nor audible continuity.
 
 Speech overload ends the readout and leaves text chat available. Explicit readout
 or the next response can start a fresh stream; failure never silently replays
@@ -247,6 +251,9 @@ Additional client/speech cancellation and parsing source controls (screening ite
 These contracts establish storage/work bounds and byte identity. They do not
 measure throughput, peak process/model memory or justify lower admission limits.
 Native interaction, speech/chat overlap, full-model resources, accessibility and
-sustained comfort require [validation](validation.md) and [PLAN acceptance](../PLAN.md#application-and-daily-service).
+sustained responsiveness/thermal/acoustic behavior require actual-device
+observations under the [mechanical and agent-decidable gates](validation.md#mechanical-and-agent-decidable-gates)
+and [PLAN acceptance](../PLAN.md#application-and-daily-service). Unknown telemetry
+or an unavailable sensory observation stays pending for the affected claim.
 Adaptive SSE forwarding also needs a hosted comparison of direct full spans and
 small-fragment coalescing before a throughput claim.

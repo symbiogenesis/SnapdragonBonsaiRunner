@@ -23,10 +23,11 @@ and rank-one Orca evidence to its producing revision, weights and invocation.
 Names such as `swift_model_check` and `SwiftSession` still identify
 current pinned Prism code.
 Follow [delivery ownership](docs/development-guide.md#implementation-delivery),
-[execution budgets](docs/validation.md) and
-[promotion criteria](docs/validation.md#promotion-criteria). Local checks leave
-hosted, device and human acceptance pending; push authorization and CI ownership
-follow [AGENTS.md](AGENTS.md).
+[execution budgets](docs/validation.md),
+[mechanical and agent-decidable gates](docs/validation.md#mechanical-and-agent-decidable-gates)
+and [promotion criteria](docs/validation.md#promotion-criteria). Local checks
+leave unexecuted hosted, device and evidence-adjudication gates pending; push
+authorization and CI ownership follow [AGENTS.md](AGENTS.md).
 
 The [repository research catalog](docs/research-register.md#research-catalog)
 records candidate sources, overlap and reuse limits. Its references are not
@@ -35,9 +36,10 @@ adoption decisions without displacing native daily-use acceptance.
 
 ## Daily-use decision order
 
-1. Prepare the exact candidate and surface the required checks and unresolved
-   decisions for review before owner publication. Collect the owner-operated
-   C1/L1 source verdicts and bind the pinned Prism package under R1.
+1. Prepare the exact candidate and derive its gate verdicts; report unresolved
+   evidence and authorization requests separately before owner publication.
+   Collect the owner-operated C1/L1 source verdicts and bind the pinned Prism
+   package under R1.
 2. Use A1's prepared standalone PQ2 broker case and the model-free Stop/Retry
    control to automate objective assertions for the released native UI flow.
    Qualify B25-1 recovery independently.
@@ -67,19 +69,32 @@ checkers, fixtures and receipts under the
   evidence. Enforce the gate's freshness rules even on build or cache hits.
   Reuse prior accepted evidence only where the owning contract permits its exact
   scope and identities. Produce a read-only report with failed or pending checks
-  and the specific decisions still needed. Keep owner authorization for dispatch,
-  publication and promotion under [AGENTS.md](AGENTS.md#ci-ownership-and-completion).
+  and the missing evidence or authorization still needed. Use the shared
+  [gate decision protocol](docs/validation.md#mechanical-and-agent-decidable-gates)
+  so agents can derive technical readiness without waiting for discretionary
+  owner sign-off. Keep owner authorization for dispatch and publication and
+  any owner-reserved promotion decision under
+  [AGENTS.md](AGENTS.md#ci-ownership-and-completion).
 - [ ] **Prove coverage before retiring a manual assertion.** Match its scope,
   inputs, thresholds, applicable independent oracle and expected failure outcomes.
   Compare old and new verdicts on representative passes and counterexamples,
   including missing, stale and mutated evidence. Resolve disagreements before
   relying on automation. Keep changes to check selection, fixtures, tolerances,
   trust and reviewer rubrics independently reviewable so a candidate cannot
-  loosen its own gate. Keep required direct accessibility observations,
-  independent creative judgments and listening, and owner comfort and
-  responsiveness decisions.
-  Automate packet preparation, applicable blinding, completeness checks and
-  application of existing thresholds to submitted observations.
+  loosen its own gate. Prefer exact assertions and measured bounds; for
+  semantic, visual and audio criteria not captured by them, qualify independent
+  rubric-bound agent assessments of the actual evidence. Use fixed desktop and
+  speech observations and matched responsiveness/resource/thermal telemetry;
+  never infer inaccessible modalities, sustained behavior or a passing verdict
+  from proxy checks. Replace discretionary human sign-off with the shared gate
+  protocol, including a fail-closed pending/no-go outcome for disagreement or
+  insufficient evidence. Automate packet preparation, blinding, score validation
+  and existing thresholds. Migrate native scorer policies, schemas, admission
+  fixtures and replay consumers to explicit review method, identity, evidence
+  and decision provenance (including runtime promotion, DR-G2, weight edits and
+  compressed KV); never label agent reviews as human or rewrite historical
+  receipts. Until the replacement verifier is qualified, leave the affected
+  new gate pending, not passed by a legacy boolean or free-form approval.
 
 ## Publication and qualification prerequisites
 
@@ -316,8 +331,18 @@ checkers, fixtures and receipts under the
   entry points and check UI Automation roles, names, focus, state and input
   ownership, real IME composition/commit/cancel, bidi selection and clipboard,
   and the measurable layout and contrast checks. Keep preview and packaged
-  verdicts scoped to their entry points. Use fixed scripts for direct Narrator,
-  system IME and bidirectional review of what the user hears, sees and can do.
+  verdicts scoped to their entry points. Drive fixed desktop scripts and check
+  expected Narrator utterance content/order from actual captured announcements,
+  system IME text/selection transitions and bidirectional glyph/selection
+  positions against known fixtures. Check control visibility, bounds, overlap,
+  clipping, reachable actions and the existing 4.5:1 text contrast minimum at
+  declared sizes and DPI/theme combinations, using theme-resolved colors. Measure
+  input-to-present and frame latency against frozen responsiveness bounds. Use
+  an independent vision/audio-capable agent with captured
+  pixels/audio and a frozen rubric for residual appearance/announcement checks
+  not covered by instrumentation; keep missing observations pending rather than
+  inferring accessibility from UI Automation alone. Follow the [mechanical and
+  agent-decidable gates](docs/validation.md#mechanical-and-agent-decidable-gates).
   Complete final-source native UI analysis and named ergonomics, appearance,
   profile, reader-size, Settings, deletion, context/Thinking and iteration controls.
   Verify first-frame shortcut and Escape ownership in audio setup help and
@@ -397,9 +422,13 @@ checkers, fixtures and receipts under the
   when diagnosing failed startup or pipe exchange.
 - [ ] Qualify Settings scope, compact/wrapped navigation, persistence, generation
   locks, adapter disclosure, diagnostics, scrolling and Close/Escape focus return.
+  Assert the documented visible/reachable navigation, focus and enabled-state
+  matrix at normal and minimum dimensions, not a subjective style preference.
 - [ ] Qualify responsive sidebar/drawer/hide/reopen behavior, stable manual width,
   branding/footer contrast, narrow composer controls, reading size/width and
   appearance persistence across restart and conversation-saving opt-out.
+  Check documented sidebar mode/width, reading size/width and theme transitions
+  from geometry, resolved colors and persisted values.
 - [ ] Qualify more than 16 conversations, branching/saving/reopening, virtualized
   live search and bounded encrypted storage while preserving drafts, settings,
   history, selection and keyboard focus.
@@ -451,7 +480,7 @@ checkers, fixtures and receipts under the
   final native analysis on the settled source.
 - [ ] Qualify speech after X1/X2 data-directory moves, CPU-feature or Windows
   changes, retaining pinned-model loading/tokenization/sampling, workspace/lease,
-  listening and lifecycle gates.
+  the S1 audio quality and S3 transcript gates and lifecycle checks.
 - [ ] Qualify [Bonsai 2.5 `mmproj`](config/bonsai-2-5-27b.lock.json)
   verification and provisioning, offline reuse of verified cached projectors,
   the `768 MiB` reserve, and `--no-mmproj` across X1/X2 memory configurations.
@@ -460,8 +489,10 @@ checkers, fixtures and receipts under the
   Qualify suffix/projector coexistence on the pinned Prism release, projector
   suppression on older suffix runtimes and text-only profiles, composer loading,
   draft staging during model preparation and encrypted attachment persistence.
-  Use repeatable PQ2 visual-reasoning misses with the required details still
-  visible in Runner's normalized images to decide whether `DR-Alt` is warranted.
+  Use repeated PQ2 failures against held-out known image answers to decide whether
+  `DR-Alt` is warranted. Check the required features survive Runner's normalization
+  against fixed region/feature fixtures or independent image-capable agent review
+  of the exact normalized bytes; missing or ambiguous feature evidence stays pending.
   [ZwZ2 baseline procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
 - [ ] Qualify full selected context/output, long histories, speech, offline
   restart, memory pressure and recovery. Independently exercise requested
@@ -491,7 +522,10 @@ checkers, fixtures and receipts under the
 - [ ] Complete signed-distribution acceptance: binary provenance, dependency and
   license notices, clean-machine prerequisites, installation, upgrades and rollback.
   Compare signatures, artifact and dependency locks, and shipped notice inventories
-  automatically. Surface changes in trust or license obligations for review.
+  automatically. Check changed trust or license obligations against independently
+  pinned policy and primary-source license/notice evidence; unexplained or
+  unsupported changes fail admission, while changing policy requires separate
+  authorization.
 
 ### Native application improvements
 
@@ -553,8 +587,9 @@ checkers, fixtures and receipts under the
   end-to-end. Qualify `inference-authority-v1` in sandbox CI and verify actual-model
   X1/MXC loading, atomic Job limits and exact identity without weaker fallback.
   Evaluate typed effective-policy, case and teardown receipts against the reviewed
-  authority matrix. Require the matching sandbox and actual-model verdicts and
-  surface changed permissions or unexplained results for review.
+  authority matrix. Require the matching sandbox and actual-model verdicts;
+  changed permissions outside the declared matrix or unexplained results fail
+  admission rather than relying on an informal sign-off.
 - [ ] Qualify trusted-host artifact ancestor sharing and nested rename/DELETE
   regressions through native/AppContainer integration; host guards must outlive
   contained readers and preserve their narrower rights. Exercise successful
@@ -583,12 +618,14 @@ checkers, fixtures and receipts under the
   Stop/recovery, task latency and peak memory. Include `#8` `Worker::settled_within`
   and the `speech-tts` cooperative `CancelHook`, plus `#50` incremental TTS
   segmentation, in owning compiled checks and actual-model use.
-- [ ] Generate and independently review exact-artifact Bonsai 2.5 and NariQ
+- [ ] Generate and independently verify exact-artifact Bonsai 2.5 and NariQ
   inventories with [`gguf` control-inventory](tools/bonsai/README.md#control-token-inventory).
   Use the compiled exact-set comparison to verify both directions against the
-  broker's independently pinned guard fixture. Review new or reclassified
-  spellings and bind the reviewed decisions to regression cases. Qualify native
-  count/generation sessions for escaped and
+  broker's independently pinned guard fixture. Classify new or reclassified
+  spellings from immutable tokenizer metadata, template use and independent
+  parser/tokenizer controls; bind each agent decision and its source evidence to
+  positive and negative regression cases. Leave unexplained differences pending.
+  Qualify native count/generation sessions for escaped and
   split text, history and reasoning, accepted lookalikes, fixed-400 recovery and
   canonical request parity. Retain the existing 33-spelling Swift fixture for
   its bound tokenizer and keep the Qwen reference vocabulary controls independent.
@@ -620,8 +657,11 @@ checkers, fixtures and receipts under the
   scorer/restore tamper controls in owning CI. Use the original evaluator and
   authentic packet for the independent offline handoff.
   Validate typed records against the native selection from each reviewed
-  consumer inventory before sealing. Route unstructured output and uncertain
-  sensitivity for review before retention.
+  consumer inventory before sealing. Require allowed credential-free fields
+  and known replay consumers; exclude unstructured or potentially sensitive
+  output until independently classified from its exact bytes. Never treat a
+  redaction scan as authorization to retain private data; if required replay
+  bytes cannot be admitted, keep the associated gate pending.
   Verify retrieval and independent replay with the separately retained manifest
   digest. Keep required raw bytes, including review inputs and losing outcomes.
 
@@ -636,8 +676,10 @@ checkers, fixtures and receipts under the
   hosted images, preserving complete correctness, input mutation, packaging
   and independent ABI/SDK obligations. Compare named reference cases, inputs,
   geometry and order, numerical tolerances, exclusions and unsupported outcomes
-  with independently pinned inventories. Keep review on changed coverage and
-  assumptions and preserve the linked gates' independent execution and replay.
+  with independently pinned inventories. Report changed coverage and assumptions
+  as explicit differences; require independent source-backed justification and
+  counterexamples before admitting a revised inventory, or retain the original
+  gate. Preserve the linked gates' independent execution and replay.
 - [ ] Qualify released private HTTP and internal-worker counting, adapter
   readiness/scales, active-graph cancellation, reset/rollback and stale-state
   rejection, with independently retained Prism-owned receipts.
@@ -767,8 +809,15 @@ checkers, fixtures and receipts under the
   complete graph/cache/code/PCM observations using the
   [speech acceptance workloads](docs/cpp-retirement.md#speech-acceptance).
   Close tokenizer/sampler, voice identity, Design/Base lifetime, cancellation,
-  recovery, listening and resources; diagnose the latency regression with matched
-  power. Mathematical controls and replay tooling do not close model acceptance.
+  recovery, audio quality and resources; diagnose the latency regression with
+  matched power. Apply objective spoken-coverage, waveform, gap/underrun and
+  timing checks to the complete clips and live playback under the [speech
+  packet](docs/daily-use-review.md#speech-listening-packet). Apply the existing
+  rubric to the remaining intelligibility, pronunciation, prosody, voice
+  consistency and audible continuity dimensions using independent blinded
+  audio-capable agent review of exact audio; absent suitable audio observations
+  remain pending. Mathematical controls and replay tooling do not close model
+  acceptance.
   Include owning compiled CI and actual-model validation of `#8` (`synthesize_*_cancellable`)
   and `#45`–`#48` (`sampling.rs` finite/`f64`/`Option<usize>` greedy and repetition-penalty
   ordering, GGUF `TYPE_BOOL`/UTF-8/`INT32` `general.alignment`/bounds, and scalar-boundary
@@ -782,8 +831,9 @@ checkers, fixtures and receipts under the
   First supply a reviewed session-bound provider for exact loaded-DSP bytes and
   effective usable VTCM; package/URI selection and capacity attributes cannot
   supply those missing observations. `Q8HvxQuantizationOracle` covers independent
-  host HVX (`0x2008` binary16/QF16) quantization arithmetic controls; still review
-  predeclared scalar projection-error tolerances for ordinary speech activations,
+  host HVX (`0x2008` binary16/QF16) quantization arithmetic controls; still derive
+  and freeze independently justified scalar projection-error tolerances for
+  ordinary speech activations from numerical/reference controls before capture,
   then qualify actual signed-path error on device independently of the exact diagnostic
   subset. Verify cancellation and the original absolute work deadline through
   controlled oracle preparation and final review, preserving native cleanup reserves.
@@ -832,9 +882,11 @@ checkers, fixtures and receipts under the
   scalar fallback and cancellation. Measure X1 first audio, streaming
   supply gaps, Rust ASR model intake and long-clip encoder peak memory and latency
   with matched power. Complete compiled CI,
-  actual-model `fp64`/teacher-forced/listening and X1/X2 device gates before
-  promotion. Score paired, independently pinned human and ASR transcripts with
-  the [offline word error rate scorer](tools/bonsai/README.md#offline-asr-word-error-rate).
+  actual-model `fp64`/teacher-forced/S1 audio quality and X1/X2 device gates before
+  promotion. Score paired ASR transcripts with the [offline word error rate
+  scorer](tools/bonsai/README.md#offline-asr-word-error-rate) against independently
+  pinned known spoken scripts or separately verified reference transcriptions
+  (never the ASR under test). Keep ambiguous or unverified references pending.
 - [ ] Retire the remaining Windows queue ABI, Prism reference and external
   reference runtime native/DLL families
   [file by file](docs/cpp-retirement.md): replace source assertions, geometry IDs,
@@ -877,15 +929,23 @@ checkers, fixtures and receipts under the
 
 ### Quality and speech
 
+Apply the [mechanical and agent-decidable gates](docs/validation.md#mechanical-and-agent-decidable-gates)
+throughout this section. Keep objective checks separate from rubric-based
+judgments and apply the owning thresholds to frozen complete evidence.
+
 - [ ] **Q1 — Complete independent creative/speech review.** Use the
   [fixed daily-use packets](docs/daily-use-review.md), complete answers/audio
   and declared writing/art-direction rubrics, including Thinking,
   output settings and Extra effort. Reuse applicable retained captures without
   transferring their verdicts to changed source. Apply the
   [separate prose and whole-story rubrics](docs/performance-expectations.md#creative-review-packets)
-  to held-out tasks with independent human review. Use U5's qualified scorers to
+  to held-out tasks with deterministic checks and independent blinded agent
+  review of the remaining rubric dimensions. Use U5's qualified scorers to
   verify packet eligibility, prepare blinded complete outputs, score deterministic
   criteria and apply per-dimension thresholds to frozen independent reviews.
+  Seal task, rubric and scope before capture; require evidence-linked scores
+  from isolated reviewers with reversed comparison order. Gate-changing
+  disagreement, incomplete context or unsupported ratings leave the gate unresolved.
   Pre-screen objective failures where the contract permits and retain all
   incomplete and losing outcomes in the original denominators.
   Include opt-in equal-resource comparisons of [DeepConf](docs/research-register.md#decoding-samplers-and-test-time-scaling)
@@ -897,26 +957,35 @@ checkers, fixtures and receipts under the
   (iterative multi-draft synthesis for open-ended prose/planning) alongside current 3-stage
   [Extra effort](docs/inference-defaults.md#experimental-extra-effort-mode).
   Compare [paired word counts and timed schedules](docs/daily-use-review.md#paired-objective-checks-for-extra-effort)
-  on the captured writing tasks alongside independent human review.
+  on the captured writing tasks alongside the frozen rubric verdicts.
 - [ ] Qualify Q8/Q4 speech and thread choices, punctuation/live read-aloud,
   sampling/accent/reference changes and boundary smoothing. Distinguish retained
   PCM continuity from audible continuity under [speech measurement](docs/performance-expectations.md).
   Automate sample, packet and timing checks, and prepare reproducible listening
-  copies tied to the original audio. Keep independent listening for intelligibility,
-  pronunciation, prosody and audible continuity. Use S3's separately pinned human
-  reference transcripts for automated ASR word-error scoring where applicable.
+  copies tied to the original audio. Check spoken coverage using independently
+  pinned reference transcripts and ASR word-error scoring where applicable;
+  measure underruns, boundary gaps and clipping from the actual playback path.
+  Use independent audio-capable agents on complete, blinded audio for the
+  residual intelligibility, pronunciation, prosody and audible continuity
+  rubric. Keep S3's original reference transcript identities. Missing audio
+  capability or unavailable device observations leave the corresponding gate
+  unresolved; PCM/loudness/ASR proxies alone cannot qualify perceived audio.
   Include clause-aware hard cuts, preserved live paragraph separators and 5 ms
   segment-edge fades, with first/last and exact-packet endings, under real-device
-  listening and synthesis-gap acceptance.
+  audio observation and synthesis-gap acceptance.
 - [ ] Qualify Rust ITU-R BS.1770-4 / EBU R128 loudness/true-peak observations
   and reproducible loudness-matched listening copies in `bonsai-audio` under
   [speech measurement](docs/performance-expectations.md#q4-speech-resource-comparison).
   Include compiled PCM16 true-peak ceiling and rounding controls, speech
-  packet captures and human listening.
+  packet captures and the same independent audio-capable rubric review.
   Preserve original PCM and sample identities as numerical evidence; loudness
   matching alone establishes neither voice quality nor intelligibility.
 - [ ] Qualify chat, warm TTS and overlap: idle/active/ASR monitoring, 30-second
-  leases, Stop/wake, shared threads, memory, heat and comfort.
+  leases, Stop/wake, shared threads and memory. Gate responsiveness and thermal
+  behavior on predeclared input-to-frame, longest-stall, idle-work, temperature
+  and throttling limits with matched power and available device telemetry;
+  keep unobservable thermal/acoustic behavior unknown, and owner comfort
+  preferences separate from the measured verdict.
 - [ ] Qualify shared Talker/CodePredictor decoder scratch. Run strict Release
   analysis/linking in the owning lane. Cover literal outputs, poisoned storage,
   width changes, allocation identity, late-failure recovery, packed Q8/Q4,
@@ -926,8 +995,8 @@ checkers, fixtures and receipts under the
   [speech storage contract](docs/streaming-resources.md#native-speech-generation-and-streaming).
   Complete workspace and owning CI acceptance.
 - [ ] After ordinary Q4 acceptance, evaluate a verified 48 kHz decoder only with
-  compatible locked weights, license, reference-audio/PCM/UI changes and listening
-  acceptance.
+  compatible locked weights, license, reference-audio/PCM/UI changes and the
+  same objective audio and independent audio-capable review gates.
 - [ ] After Q4 acceptance and compatible runtime/Hadamard artifacts, evaluate
   ternary Talker separately; do not infer compatibility from repacked Q8/Q4 or
   extend it to codec/head/predictor without independent work.
@@ -939,6 +1008,9 @@ checkers, fixtures and receipts under the
   [conversation-search review packet](docs/daily-use-review.md#conversation-search-packet)
   to compare search on/off under matched power and separate lookup choice,
   evidence relevance, answer correctness/attribution and useful-answer latency.
+  Assert fixture-defined retrieval IDs, answer facts and source attribution;
+  use blinded rubric judgments only for semantic relevance or answer coverage
+  not decided by the fixed oracle.
   Cover multilingual ranking, conflicting evidence and embedded instructions,
   Standard and Extra effort, automatic continuation, context-limit fallback,
   Stop, and deletion and opt-out while a background reply is pending.
@@ -953,9 +1025,12 @@ checkers, fixtures and receipts under the
   exclusion reasons, and a bounded token budget with authoritative broker
   counting. Verify the compiled budget regression for blank-line separators
   within one appendix and the exact boundary across pinned and triggered text.
-  Require reviewed canon changes; preserve branch ownership, encrypted
-  persistence/opt-out and draft recovery. Start without embeddings or an MCP/web
-  frontend, and evaluate complete-scene continuity and task cost before expansion;
+  Exercise explicit canon-change approval with scripted fixture actions;
+  verify exact facts, scope, activation and persistence and preserve
+  branch ownership, encrypted persistence/opt-out and draft recovery. Start
+  without embeddings or an MCP/web frontend, and evaluate complete-scene
+  continuity using known canon and chronology checks plus the Q1 blinded
+  residual rubric; require predeclared complete-task cost bounds before expansion;
   treat [Doc-to-LoRA](docs/research-register.md#speculative-decoding-kv-free-context-and-confirmed-low-roi-controls)
   (`arXiv:2602.15902`, hypernetwork canon compilation into temporary LoRAs without KV bloat)
   only as a later conditional complement after compatible artifacts and Rust support exist.
@@ -1006,7 +1081,8 @@ admitting the prepared replacement. No default or production lock changed.
   Compare the original graph, the cheaper graph without new compensation and the
   same cheaper graph with frozen adapter edits; retain existing adapter behavior
   at surviving sites and explicitly scope skipped targets. Bind execution/state
-  identities and qualify rollback per profile. Require held-out answer quality,
+  identities and qualify rollback per profile. Require frozen held-out objective
+  nonregression and independent rubric verdicts,
   material useful-answer latency and/or actual-process memory benefit, with
   predeclared tradeoffs and the existing budget/power/release gates. Distinguish
   skipped computation from unloaded weights and reduced KV state; an FFN-down
@@ -1088,8 +1164,10 @@ admitting the prepared replacement. No default or production lock changed.
   latency and memory gates; shorter answers alone cannot establish ability.
   Use `weight-edit-eval plan` with `w8Assessment` and `w8-screen` for the
   normal-effort and equal-resource arms. Verify the frozen task and capture
-  inventory, independent scores and actual process measurements. Source admission
-  now binds the sealed packet and all three split inventories, requires four
+  inventory, independent scores and actual process measurements. Derive objective
+  ratings from independent answer oracles where applicable; use the blinded
+  agent procedure for the remaining dimensions without changing W1/W8 cutoffs.
+  Source admission now binds the sealed packet and all three split inventories, requires four
   groups per category/split and assesses equally weighted content groups,
   mandatory/objective nonregression, per-pair ratings and per-category/order
   latency. Ordered assessment-plan and optional independent typed observation
@@ -1124,8 +1202,9 @@ derivation and held-out evidence.
   digest their ordered actual tokens and effective controls separately from the
   quality plan and retain every invocation's power/resource observations.
   Frozen W1 scores now require exact distinct capture identities and separately
-  reviewed edited-dense per-task controls, including their own power and process
-  observations; the scorer reports weight and execution latency ratios separately.
+  scored edited-dense per-task controls under the same independent rubric,
+  including their own power and process observations; the scorer reports
+  weight and execution latency ratios separately.
 - [ ] **W3 — Characterize a frozen candidate using W1/W2.** Establish
   per-site correction/logit tolerances under dense and sparse execution.
   Verify complete-state reset, rollback, cancellation, zero/nonzero scale
@@ -1154,8 +1233,10 @@ derivation and held-out evidence.
 - [ ] **W5 — Qualify frozen candidates on untouched held-out tasks.** Use the
   [frozen W1 contract](docs/weight-space-programming.md#w1-accuracy-latency-and-memory-gates).
   After W2 and applicable W3/W4 checks, use owner-operated CI for the full quality and
-  repeated/counterbalanced performance matrix. Admit only independently useful,
-  predeclared bounded device work; retain per-arm/aggregate power, losing/no-go
+  repeated/counterbalanced performance matrix. Apply the W1 mandatory checks,
+  3/4 floor, paired-loss cap and predeclared benefit/resource thresholds to the
+  objective and blinded rubric observations. Admit only bounded device work
+  with a predeclared gate and feasible workload; retain per-arm/aggregate power, losing/no-go
   results and cleanup. Reject speed comparisons with changed/unknown power;
   separate factor payload, actual RAM and unchanged dense GGUF size. Claim
   accuracy gains only from independent held-out evidence; retain Pareto tradeoffs
@@ -1205,8 +1286,8 @@ derivation and held-out evidence.
   a bounded AC X2 workload (`>= 16 GiB` free host RAM after the
   [closed X2 vet](docs/evidence/orca-residual-projection-x2-vet.md) memory block)
   verifying `0.0` bypass, full-state rollback, `DaisyRose`/`NariQ` composition,
-  and `DR-G2`-style blind quality before opt-in promotion (keeping
-  `defaultEnabled: false` until qualified; do not pursue low-rank projections
+  and `DR-G2`-style objective and independent blinded rubric gates before opt-in
+  promotion (keeping `defaultEnabled: false` until qualified; do not pursue low-rank projections
   for raw coding/math/reasoning gains).
 
 #### Chat and speech adapter improvements
@@ -1225,8 +1306,10 @@ derivation and held-out evidence.
   hosted CI remain open.) Follow the
   [paired edit evaluation](docs/daisyrose-composition.md#zero-retraining-extraction-direct-edit-remediation-and-split-disjointness-discipline).
 - [ ] **Expand DaisyRose's creative-writing capability with new weight edits.**
-  Review held-out writing across genres and formats for prose quality and
-  whole-story coherence, and check for regressions in existing capabilities.
+  Freeze held-out genres, full story/context, separate prose/continuity criteria,
+  objective constraints and per-dimension nonregression/improvement thresholds.
+  Apply Q1's independent blinded agent rubric and objective answer checks,
+  including the existing capability-preservation cases, before advancing edits.
 - [ ] **Evaluate the frozen TTS LoRA on held-out voice designs.** The one-site,
   rank-one VoiceDesign-to-Base candidate `voicedesign-to-base-k0-r1` is
   30,460 bytes (SHA-256 `ba15dcfd7bd6b285c55794fa389dbd1459c9c5b410415e5156f0f357eff6802a`).
@@ -1234,18 +1317,22 @@ derivation and held-out evidence.
   the [derivation recipe](docs/weight-editing-playbook.md) to reproduce it.
   Compare original and edited Base behind the same VoiceDesign reference,
   prompt, text and sampler. Use `speech-evaluation tts-edit-listening` with
-  independently reviewed, blinded WAV pairs across varied texts. Determine
-  whether design adherence improves while intelligibility and continuity hold.
+  independent blinded audio-capable agent reviews of complete WAV pairs across
+  varied texts. Apply the existing design-adherence improvement, intelligibility
+  and continuity nonregression rules to frozen rubric decisions, supported by
+  the independent reference transcript and boundary/gap controls where applicable.
   The native assessment binds the frozen profile and listening inventory,
-  independent review identities, decoded-audio identity and frozen plan pin,
-  and defect/nonregression verdicts. Native `speech-evaluation tts-edit-plan`
+  review identities, decoded-audio identity and frozen plan pin, and
+  defect/nonregression verdicts. Native `speech-evaluation tts-edit-plan`
   freezes two distinct text/design pairs and exact request bodies with the
   existing candidate/scale and independently reviewed runtime pins; all three
   focused listening/plan regressions passed at `e8cbd2d3`. Implement the bounded
   source-bound paired capture producer (including per-arm Design-reference PCM
   identity, common settings, original WAVs and teardown), then obtain actual
-  held-out clips and independent listening. The hosted quantization evaluator
-  is not an adapter comparator. Hosted CI and live listening remain open.
+  held-out clips and the qualified independent audio reviews under the
+  [gate decision protocol](docs/validation.md#mechanical-and-agent-decidable-gates).
+  The hosted quantization evaluator is not an adapter comparator. Hosted CI,
+  actual-device audio capture and qualified audio review remain open.
 - [ ] **Hand-write a new ASR LoRA for faster transcription within a smaller memory budget.**
   Opt-in `AsrLoraAdapter` (dense/sparse `A` with reusable zero-alloc scratch,
   `step_argmax`/`prefill_argmax`/`dec.token_embd.weight` argmax, JSON loading,
@@ -1270,21 +1357,27 @@ derivation and held-out evidence.
 
 Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
 
-- [ ] **DR-G2 — Independently review active PQ2 + DaisyRose.** Use the
+- [ ] **DR-G2 — Independently score active PQ2 + DaisyRose.** Use the
   [sealed X2 Bonsai 2.5 screen](docs/evidence/bonsai-2-5-x2-vet.md) for independent
-  human review if an authenticated archive supplies the capture, responses,
-  packet and key missing from local staging. Use the native reblinding tool to
+  objective and blinded agent scoring if an authenticated archive supplies the
+  capture, responses, packet and key missing from local staging. Use the native reblinding tool to
   verify all four independent pins with a fresh private salt and restrict access
   to the key until review is frozen. Preserve the losing creative screen and
   the original runtime identity of both screens.
   If the replay inputs cannot be recovered, obtain the authenticated exclusions
   and the source-bound helper for the prepared bounded replacement capture.
   Bind exact runtime, base, adapter, launch profile, prompts, resource use and
-  absent/loaded-zero controls. Freeze completed human scores and use the native
-  review application to verify their digest with the capture and fresh key
+  absent/loaded-zero controls. Freeze completed criterion-level scores and use
+  the native review application to verify their digest with the capture and fresh key
   before unblinding.
   Score capability gain, reasoning/loop behavior, creative nonregression and
-  zero-scale identity using the contract's distinct objective and human gates.
+  zero-scale identity using the contract's distinct objective and rubric gates.
+  Use exact-output checks, independently checked coding and reasoning answers,
+  and the frozen four-criterion rubrics rather than overall preferences.
+  Qualify native admission of independent agent reviewer provenance without
+  asserting the legacy `humanReviewed` flag for an agent. Preserve current
+  thresholds and require frozen agreement on the rubric gate outcomes before
+  allowing the qualified enablement scorer to consume any new agent reviews.
   Retain the independently pinned review application receipt and exact scored
   evidence for enabled-lock generation.
   Follow the [DR-G2 review and replacement capture contract](docs/daisyrose-composition.md#active-pq2-review-and-replacement-capture).
@@ -1332,15 +1425,17 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   baseline. Confirm the raw donor's license and exact upstream revision, then
   check whether compatible language-model targets can carry the visual gain.
   Compare the standalone candidate against plain PQ2 and the locked DaisyRose
-  profile on matched held-out images. Require visual
+  profile on matched held-out images. Score the frozen image-specific answer
+  facts, exact normalized image identity and remaining visual rubric criteria
+  with independent blinded image-capable agents. Require the contract's visual
   improvement, text nonregression and bit-exact zero-scale behavior before
   testing composition with DaisyRose.
   [ZwZ2 donor procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
 - [ ] **NQ-1 — Qualify opt-in NariQ trellis on native CPU.** Bind each locked
   `2.0bpw`, `2.5bpw` and `3.0bpw` representation, compatible adapter state
   and cache. Verify text-only admission and unsupported-placement rejection.
-  Compare quality, throughput and RAM against current Bonsai 2.5 PQ2, with owning
-  CI and matched-power X1/X2 evidence.
+  Compare frozen objective/rubric quality, throughput and RAM against current
+  Bonsai 2.5 PQ2, with owning CI and matched-power X1/X2 evidence.
 - [ ] **B25-1 — Qualify Bonsai 2.5 selection and recovery.** Cover explicit
   PQ2/PTQ1, cached-only and memory-selected startup, and interrupted and offline
   preparation. Verify clean install, authenticated representation and effective
@@ -1419,12 +1514,15 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   Verify CPU readiness and retain setup, prefill, decode, end-to-end latency,
   process-memory domains and losing outcomes. Compare automatic PQ2 placement
   on X2 separately. Use owning CI for repeated comparisons.
-- [ ] **P5 — Qualify Bonsai 2.5 PTQ1 for daily use.** Close independent human
-  quality and comfort, cache/reuse/full context and output, resources, isolation,
+- [ ] **P5 — Qualify Bonsai 2.5 PTQ1 for daily use.** Close independent objective
+  and blinded rubric quality, measured responsiveness/thermal limits,
+  cache/reuse/full context and output, resources, isolation,
   recovery and clean installation before changing automatic selection policy.
   Assemble objective service, recovery and resource verdicts with the exact
-  PTQ1 device and profile identities. Keep X1/X2 and historical Swift evidence
-  distinct.
+  PTQ1 device and profile identities. Use the Q1 and hardware profile contracts
+  to freeze quality, warm/idle, frame-stall and telemetry requirements before
+  capture; unmeasured required observations remain pending. Keep X1/X2 and
+  historical Swift evidence distinct.
 - [ ] Qualify [source request timing](docs/validation.md#bounded-source-request-attribution)
   for explicit adapter-free Bonsai 2.5 PQ2 and PTQ1. Qualify Runner's
   prebuilt-checker intake, arguments and started/final receipt verification in
@@ -1435,9 +1533,19 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
 - [ ] Qualify the development Qwen reference service only when its 18 GiB runtime
   budget plus 4 GiB host reserve is admissible; retain explicit model selection.
 - [ ] Qualify creative/daily/long-context/battery profiles with complete-request
-  memory, energy, latency and comfort measurements under [profile policy](docs/hardware-capabilities.md).
+  memory, measured energy, latency, responsiveness and available thermal
+  measurements. Apply versioned, predeclared objective limits, eligible-power
+  rules and deterministic ranking under [profile policy](docs/hardware-capabilities.md);
+  keep subjective owner preferences outside the technical verdict.
 
 ## Native context expansion roadmap
+
+For this roadmap and the conditional experiments below, use the
+[mechanical and agent-decidable gates](docs/validation.md#mechanical-and-agent-decidable-gates).
+Freeze comparison inputs, applicable thresholds and workload admission before
+capture. Derive a pass, hold or no-go from the recorded evidence; defer a
+candidate when its trigger, evidence or required verdict is missing. Publication
+and CI remain subject to owner authorization.
 
 - [ ] **M1 — Qualify memory-selected context.** Test paired context/memory child
   arguments, unknown/insufficient/changing RAM, prelaunch admission, Job pressure
@@ -1447,8 +1555,9 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
 - [ ] **M2 — Qualify cache-aware accounting and staged 64K/128K windows.** Cover
   selected-cache process/state/checkpoint bounds, native sequential scratch,
   two-cache rollback, full-state restore, adapters, cancellation, quality,
-  resources and complete-request latency. Preflight the feasibility of each
-  staged or larger-window capture before selecting it.
+  resources and complete-request latency. Admit each staged or larger-window
+  capture only when its calculated storage, memory and conservative elapsed
+  cost fit the available resources and original aggregate workload allowance.
 - [ ] **M3 — Qualify the scoped 262,144-token K4/V4 profile.** Test complete
   checkpoints, edited/divergent/reused histories, adapter changes, Stop/Retry,
   resource peaks, ingestion latency and held-out long-range quality. Keep generic
@@ -1505,9 +1614,12 @@ schedule calibration after native daily-use acceptance.
   Thinking/effort, activation basis, graph/profile and the selected token positions.
   Use independently reviewed tokenization fixtures to check rendered inputs,
   token IDs and positions. Check manifest membership and overlap across fit,
-  development and untouched complete-answer groups. Independently review
-  tokenization changes and semantic separation and representativeness for
-  dialogue, creative prose, instructions, Unicode and selected history lengths.
+  development and untouched complete-answer groups. Compare changed token
+  fixtures against independent expected IDs. Require predeclared category and
+  history-length coverage counts for dialogue, creative prose, instructions
+  and Unicode; reject normalized duplicates across splits. Use an independent
+  rubric-constrained agent to flag unresolved semantic near-duplicates and
+  category misassignments against the frozen split inventory before capture.
   After daily-use acceptance, freeze one bounded adapter-free PQ2 capture with
   the reviewed inputs and a selected consumer. Retain finite second moments/counts,
   coverage, outliers and explicit missing observations only where that consumer
@@ -1521,9 +1633,10 @@ schedule calibration after native daily-use acceptance.
   (`E[p_v(1 - p_v)]`) weighting on disjoint U1 splits
   ([LookAtMyQuant sensitivity allocation](docs/research-register.md#small-edits-around-cheaper-execution)). Keep comparative site/rank/policy screens in owner-operated
   CI; device capture selects one predeclared site within its original aggregate
-  allowance. Review FFN/projection roles, embeddings/output and
-  attention/recurrent boundaries separately. Compare exact MCKP with uniform and
-  magnitude baselines before allocating omission groups or recovery rank under a
+  allowance. Verify applicable tensor role and activation-basis coverage for
+  FFN/projection, embeddings/output and attention/recurrent boundaries
+  separately. Compare exact MCKP with uniform and magnitude baselines before
+  allocating omission groups or recovery rank under a
   fixed net RAM/work budget. Freeze the selection on development data, then
   qualify multi-site composition and complete held-out answers through W8.4;
   stop at a failed local gate. No wider decode of ternary weights can recover
@@ -1539,7 +1652,8 @@ schedule calibration after native daily-use acceptance.
   factors against net resources. Add native kernels only for an admitted format;
   bind the complete policy to discovery, admission, prefix/checkpoint identity,
   reset/rollback and release gates. Consider runtime adaptation only after a
-  static policy establishes useful benefit and its state-transition costs fit.
+  static policy passes its predeclared whole-request benefit threshold and
+  measured state-transition costs fit the declared resource and latency limits.
 - [ ] **U4 — Qualify multi-token diagnostics and complete-task review.**
   Qualify the [offline teacher-forced comparator](tools/bonsai/README.md#bonsai-25-teacher-forced-comparison)
   on exact common-prefix captures before using it for W2/Q1/K1. Qualify the
@@ -1551,9 +1665,10 @@ schedule calibration after native daily-use acceptance.
   numerical profile, sampler/seed, reasoning-inclusive caps and termination.
   Keep per-domain/site failures and long-prefix accumulation visible; short
   greedy agreement or a lower mean KLD cannot qualify creativity, instructions
-  or a changed sampler. Freeze candidates before held-out review and use the
-  owning CI for repeated/counterbalanced scoring, preserving truncated/no-go
-  outcomes and source-bound useful-answer latency/resources.
+  or a changed sampler. Freeze candidates, objective checks and independent
+  blinded agent rubrics before held-out scoring; use the owning CI for
+  repeated/counterbalanced scoring, preserving truncated/no-go outcomes and
+  source-bound useful-answer latency/resources.
 - [ ] **U5 — Validate evaluation machinery independently of candidates.** Qualify
   the compiled paired creative scorer across the four writing prompts and the
   timed companion. Verify prompt and frozen answer digest binding, applicable
@@ -1567,12 +1682,14 @@ schedule calibration after native daily-use acceptance.
   scorer source. Retain original responses for required independent replay and
   cross-check frozen outputs before trusting a score change. Validate review-packet
   generation, answer-to-score binding, label secrecy and rejection of missing or
-  changed frozen scores wherever those controls apply. Preserve losing candidates
-  and original owner-device trial boundaries.
+  changed frozen scores wherever those controls apply. Include independently
+  anchored rubric examples, both label orders and unresolved-disagreement
+  controls for agent-scored criteria before using those scores. Preserve losing
+  candidates and original owner-device trial boundaries.
 - [ ] **U6 — Evaluate reasoning and sampling on unchanged Bonsai 2.5.** (`TempQuant` + mild
   DRY calibrated preset `SamplingPreset::TempQuantDry` and `recommend_ternary_sampler_preset`
   now wired opt-in in `bonsai-tools` and `bonsai-chat`; canonical default remains pending
-  held-out review.) Bind
+  held-out objective and independent blinded rubric verdicts.) Bind
   effective template effort and reason-budget behavior to the selected runtime.
   Compare supported explicit Thinking/budget choices with the current default
   using Q1's held-out tasks. Qualify sampler/TempQuant/DRY choices separately
@@ -1586,8 +1703,14 @@ schedule calibration after native daily-use acceptance.
   more than 10% latency regression where timing is qualified. Retain explicit
   fresh-session FP16 recovery; qualify larger windows separately under M1–M3.
   Use `kv-promotion` to freeze the paired plan and score retained objective results
-  and blind reviews. Keep the owner's responsiveness decision for capacity-only
-  qualification where timing is unavailable.
+  and independent blinded rubric judgments at the existing quality thresholds.
+  Extend the current-source scorer and regressions to derive usability from
+  the applicable responsiveness controls instead of requiring owner acceptance.
+  If matched-power timing is unavailable, retain the valid capacity and quality
+  verdicts separately; comparative latency stays unqualified, and usability
+  remains pending until eligible direct responsiveness evidence meets the
+  predeclared absolute limits. Do not infer usability or performance from
+  memory savings or a reviewer assertion.
 - [ ] Close selected-profile packed-attention, scalar/NEON, exact quantized
   checkpoint, prefix/adapter/cancellation and discovery-inventory gates. Charge
   scales, rotations, scratch and retained copies; preserve FP32 GDN/conv state.
@@ -1648,8 +1771,9 @@ schedule calibration after native daily-use acceptance.
 - [ ] Measure event waits versus polling and valid energy telemetry before
   selecting idle/active power policy or claiming energy benefit.
 - [ ] Qualify the bounded deterministic profile catalog and live-resource
-  admission against independently verified common evidence. Populate reviewed
-  profiles and connect serving only after exact-source backend acceptance;
+  admission against independently verified common evidence. Populate profiles
+  from exact-source passing backend verdicts and connect serving only after
+  applicable profile evidence passes the independent policy checks;
   the current catalog is an offline policy. Verify fallback diagnostics for Auto
   and direct success or rejection for strict backend selection.
 - [ ] Connect truthful requested/effective diagnostics and native Auto controls
@@ -2246,9 +2370,11 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   uncertain buffers until terminal completion or supervised exit.
 - [ ] **NPU-5 — Establish end-to-end benefit.** Select measured bottlenecks and
   compare matched CPU/default settings with repeated complete answers, prefill/
-  decode, resources, quality and comfort. Charge startup, transfers, RPC and
-  synchronization; require the [promotion benefit](docs/validation.md#promotion-criteria)
-  and eligible matched power conditions.
+  decode, resources, objective and blinded rubric quality scores, and the
+  [responsiveness and thermal controls](docs/validation.md#mechanical-and-agent-decidable-gates).
+  Charge startup, transfers, RPC and synchronization; require the
+  [promotion benefit](docs/validation.md#promotion-criteria) and eligible
+  matched power conditions.
 - [ ] **NPU-6 — Qualify the explicit application profile.** Release/pin supported
   Rust helpers and signed kernels; verify broker/launcher placement/readiness,
   authentication/counting/one-slot/cancellation, child-only environment, override
@@ -2258,9 +2384,11 @@ the Rust runtime's exact model arithmetic as separate sources of truth.
   correctness, adapter, lifecycle, resource, quality, benefit, packaging/isolation
   and rollback gates against one settled source/release/device tuple. Automate
   exact signed-artifact, loaded-DSP and placement checks, independent oracle
-  replay, state/lifetime/teardown checks and eligible benefit scoring. Retain
-  numerical and human review, supported subsets and no-go cases. Requalify after
-  relevant identity changes.
+  replay, state/lifetime/teardown checks and eligible benefit scoring. Bind
+  independent numerical checks, blinded rubric score records and measured
+  responsiveness/thermal verdicts; retain supported subsets and no-go cases.
+  Require all applicable verdicts before requesting authorized promotion.
+  Requalify after relevant identity changes.
 - [ ] **NPU-8 — Qualify later expansion separately.** Add common-evidence
   request-boundary CPU/GPU/NPU selection only after backend/resource/fallback
   acceptance. Qualify HMX, PTQ1, X1 and Adreno independently of an explicit X2
@@ -2293,8 +2421,9 @@ allowance in [the owner-device rules](AGENTS.md#owner-device-execution-budgets).
 Use existing native planners and evaluators to check each item's trigger before
 scheduling work. Record the measured bottleneck or prerequisite artifact, X1/X2
 capability, bounded work and applicable controls. Keep the item deferred when a
-required input is missing. Review new trust, license and approximation assumptions
-before adoption.
+required input is missing. Check new trust/license obligations against the
+admitted policy and require a verified numerical/quality gate for approximation
+changes before adoption. Escalate actual trust or license exceptions.
 
 #### Memory, loading and approximate cache
 
@@ -2468,30 +2597,37 @@ before adoption.
   submission, timeout and cancellation with device-specific lifetime accounting.
 - [ ] **#44 — Sustained versus burst accelerator DCVS/HMX power policy.** Compare
   sustained versus burst clock/power modes on X1/X2 using complete-answer latency,
-  energy/charge delta and thermal comfort rather than peak microbenchmark clocks.
+  eligible energy observations, charge delta (not an energy estimate), and
+  measured thermal/fan/throttling and responsiveness limits rather than peak
+  microbenchmark clocks or subjective comfort. Retain unavailable sensors and
+  resulting unqualified claims explicitly.
   (Source `--hexagon-poll-ms <0..=500>` hybrid FastRPC completion polling hook
   landed in Prism `71cea03` and Runner `bonsai-broker`/`bonsai-tools` (`>= 0.1.49`
   gate); matched-power X1/X2 qualification remains open.)
 
 ## Survey ideas outside the current laptop backlog
 
-- [ ] **F1 — Conditional research.** After a useful verifier and compatible
-  published auxiliary exist, screen trained parallel/phrase proposals — including
+- [ ] **F1 — Conditional research.** After a verifier passes its target-distribution
+  and complete-request benefit gates and a compatible published auxiliary
+  exists, screen trained parallel/phrase proposals — including
   Apache-2.0 [`DSpine`](docs/research-register.md#speculative-decoding-kv-free-context-and-confirmed-low-roi-controls)
   (`arXiv:2609.36173`, conditional on a compact Bonsai-compatible draft),
   compact extracted native `Qwen3.8` `draft-mtp` heads,
   [Test-Time Speculation](docs/research-register.md#speculative-decoding-kv-free-context-and-confirmed-low-roi-controls)
   (`arXiv:2605.09329`), and [Architectural Sampling](docs/research-register.md#decoding-samplers-and-test-time-scaling)
   (`arXiv:2610.01687`) — with admitted native resources and full stochastic target
-  verification. After a useful fixed chain, consider scheduling, rejected-suffix
+  verification. After a fixed chain passes its predeclared acceptance and
+  net-work/complete-request benefit limits, consider scheduling, rejected-suffix
   conditioning or overlap only with required target features and independent hardware
   capacity under the [research scope](docs/research-register.md#research-catalog).
 - [ ] Consider [learned corpus retrieval and clustered vector indexing](docs/research-register.md#conditional-learned-corpus-retrieval)
   (including KeyNet/SupportNet routing and native Rust SuperEMeans-style
   dimension-pruned EMA centroid clustering for IVF/partitioned indexes) only
-  after embeddings are justified and vector search or index construction is a
-  measured bottleneck; qualify passage relevance, cluster balance and
-  scanned-vector query latency (including dead-cluster revival tuning),
+  after a frozen retrieval evaluation establishes a relevance gap for the
+  existing non-embedding path and vector search or index construction is a
+  measured bottleneck; qualify passage relevance against independently anchored
+  task judgments, cluster balance and scanned-vector query latency (including
+  dead-cluster revival tuning),
   complete-task cost, resource bounds and exact-scan fallback on X1/X2.
 - [ ] After portable-update acceptance, design a separate signed-metadata trust
   extension using the [tough/TUF reference](docs/research-register.md#reliability-and-distribution-references).
@@ -2520,19 +2656,23 @@ release intake, CPU text parity and application acceptance.
   forced decode and checkpoint replay. Evaluate the bounded causal attention
   path against the release's masks and logits before reuse. If selected, qualify
   longer contexts, MTP, projectors and adapters under their own evidence gates.
-- [ ] Evaluate justified expert capacity/tiering and complete release intake
+- [ ] Evaluate expert capacity/tiering only when resident expert demands exceed
+  the measured/calculated admission budget or expert traffic is a measured
+  bottleneck; complete release intake
   under the [conditional MoE design](docs/model-selection.md#conditional-future-bonsai-moe-design)
   (using `OpenAI 110` weighted `k`-server competitive bounds in
   [open math conjectures](docs/open-math-conjectures.md#kv-compression-dimension-reduction-online-paging-and-space-time)
   only as a conditional reference for large-`k` tiered expert/KV eviction while
   preserving deterministic policy controls). On X1 and X2, qualify state and
-  resource bounds, quality, useful-answer latency, Stop/Retry, cleanup and native
+  resource bounds, fixed held-out objective and independent blinded rubric
+  quality scores, useful-answer latency, Stop/Retry, cleanup and native
   application behavior against Bonsai 2.5 with explicit rollback. Follow the
   [launch qualification contract](docs/model-selection.md#bonsai-3-launch-qualification).
 
 ## Deferred Prism migration
 
-- [ ] Reopen broader Prism work for an active Runner dependency or selected milestone;
+- [ ] Reopen broader Prism work for an identified active Runner dependency or
+  an unmet requirement of a selected milestone recorded in this backlog;
   close reference provenance/backend, geometry/performance and Windows-source
   inventories under [conformance](docs/prism-upstream-tests.md). Follow the
   independent source contracts for each selected numerical/codec, callback,

@@ -364,7 +364,9 @@ affected entries on changes. Diagnostics exclude prompts and tensor payloads.
 Receipts bind actual SKU/capabilities, OS/driver/backend, artifacts/profile, settled main revision,
 CI run, raw captures and uncertainty. Workloads distinguish cold/warm/reused/edited state, short/
 long prefill, fixed/natural outputs, AC/battery, pressure and sustained use. Report first useful
-token, complete task, decode, peak memory, responsiveness, thermals/comfort and observable energy.
+token, complete task, decode, peak memory, measured responsiveness, available temperature/fan/
+throttling observations and observable energy. Apply frozen limits and leave unavailable observations
+explicitly unknown under the [shared gates](validation.md#mechanical-and-agent-decidable-gates).
 One family/device does not qualify another; missing valid power telemetry excludes energy ranking.
 
 Selector checks cover unknown/misidentified devices, missing ISA/signed backend, stale runtime/

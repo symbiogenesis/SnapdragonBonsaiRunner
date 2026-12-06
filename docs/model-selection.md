@@ -22,9 +22,11 @@ reasoning benchmarks likewise do not establish prose quality. The Gemma fallback
 is unselected; there is no local exact-artifact comparison or comfort acceptance.
 
 Compare complete held-out tasks with exact model, template, sampler, thinking,
-quantization and termination identities. Keep human prose quality, instruction
-following, memory, useful-answer latency and thermal comfort separate. Missing
-benchmark entries mean missing evidence, not zero scores.
+quantization and termination identities. Keep independently scored prose quality,
+instruction following, memory, useful-answer latency and measured temperature/fan/
+throttling behavior separate under the
+[shared gates](validation.md#mechanical-and-agent-decidable-gates). Missing benchmark
+entries mean missing evidence, not zero scores.
 
 ## Source-only compatibility and memory sanity check
 
@@ -291,7 +293,7 @@ Bonsai 2.5 uses `qwen35` geometry, Hadamard sign transforms and the verified
 projector. The [Prism lock](../config/prism-inference.lock.json) supplies the
 exact native runtime. See the [X2 vetting record](evidence/bonsai-2-5-x2-vet.md)
 for historical PQ2/PTQ1 observations, the delegated DaisyRose review and its
-limits. Independent human review, full X1/X2 acceptance and reserved MTP
+limits. Independent blinded rubric scoring, full X1/X2 acceptance and reserved MTP
 runtime support remain open in [PLAN](../PLAN.md).
 
 ## Stop and reopen conditions
@@ -303,9 +305,10 @@ allowances in [validation](validation.md). Custom quantization and backend kerne
 are outside this reference bring-up.
 
 Reopen the reference choice if that route cannot produce correct bounded output, exceeds
-18 GiB at 8K with reuse off, or later fails creative, interactive-wait or owner-accepted
-heat/fan requirements after bounded tuning. Record the failure and a fresh literature
-decision before provisioning the fallback. Keep candidate benchmarks on CI.
+18 GiB at 8K with reuse off, or later fails the frozen creative, interactive-wait
+or measured thermal/fan limits after bounded tuning. Record the failing verdict
+and an evidence-bound selection of a compatible fallback (artifact, license,
+graph and budget constraints) before provisioning it. Keep candidate benchmarks on CI.
 
 See [PLAN.md](../PLAN.md) for qualification, the [development
 guide](development-guide.md) for commands and [licensing](licensing.md) for

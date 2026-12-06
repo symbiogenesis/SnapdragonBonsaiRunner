@@ -132,6 +132,6 @@ is evidence for the independent review and does not itself perform that review.
 A complete all 48 match would establish reproducibility of this public-input
 candidate at the fixed bound. It would leave authenticated original-run
 provenance, authoring-to-native writer mappings and residual captures,
-loaded-zero/nonzero logits/state, human quality, performance and promotion gates
+loaded-zero/nonzero logits/state, independent quality, performance and promotion gates
 pending. The report keeps those qualification/default flags false even on a
 numeric match. Owner-device execution is outside this hosted reconstruction lane.

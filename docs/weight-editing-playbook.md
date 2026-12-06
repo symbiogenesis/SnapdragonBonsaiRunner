@@ -145,8 +145,11 @@ and category, all three graph identities, `pins.checkerSha256` and measured
 correction/logit max-abs tolerances before opening the held-out packet.
 The seal covers the prompts, references, rubrics, rendering and prior
 turns. The settings digest covers the execution profile, sampling, resource
-accounting and cache policy. Reviewers own those records, blinding,
-semantic disjointness, packet diversity and the accuracy of reported values.
+accounting and cache policy. Verify those records, blinding, semantic
+disjointness, packet diversity and reported values mechanically where possible;
+use the [gate decision protocol](validation.md#mechanical-and-agent-decidable-gates)
+for residual judgments. Keep review provenance distinct from the scorer's
+current record format until qualified admission binds it explicitly.
 
 Pass the original plan as `frozenPlan` and its `planSha256` to `score`.
 Supply `infrastructureValid` with the independent infrastructure verdict.
