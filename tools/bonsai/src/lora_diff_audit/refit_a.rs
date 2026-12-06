@@ -228,8 +228,8 @@ fn load_capture_rows(
         return Err("Refit rows differ from the capture receipt artifact identity.".into());
     }
     let rows: Vec<RefitRow> = crate::bounded_input::read_json_bytes(&bytes)?;
-    if rows.len() != receipt.rows {
-        return Err("Refit row count differs from the capture receipt.".into());
+    if rows.len() != receipt.rows || rows.iter().any(|row| row.target_output.is_some()) {
+        return Err("Refit rows differ from the producer's activation-only artifact contract.".into());
     }
     Ok((
         rows,
@@ -505,6 +505,25 @@ pub(super) fn validate_refit_a_config(config: &RefitAConfig) -> crate::Result<()
             "refitAConfig.sites must contain 1..={MAX_REFIT_SITES} entries."
         ));
     }
+    // Source-bound mode cannot mix independently pinned producer observations
+    // with unbound rows and then advertise a partially sourced fit receipt.
+    let pinned_count = config
+        .sites
+        .iter()
+        .filter(|site| site.capture_receipt.is_some())
+        .count();
+    if pinned_count != 0 && pinned_count != config.sites.len() {
+        return Err("Choose pinned capture receipts for all refit sites or exploratory rows for all sites.".into());
+    }
+
+    match (config.keep_numerator, config.keep_denominator) {
+        (Some(num), Some(den)) if num >= 1 && num <= den && den <= 1_024 => {}
+        (None, None) => {}
+        _ => return Err("refitAConfig keepNumerator/keepDenominator must both be supplied and satisfy 1 <= num <= den <= 1024.".into()),
+    }
+    if config.max_nonzero_per_rank == Some(0) {
+        return Err("refitAConfig.maxNonzeroPerRank must be positive.".into());
+    }
 
     match config.mode {
         RefitAMode::ActivationWeightedRidge => {
@@ -514,34 +533,8 @@ pub(super) fn validate_refit_a_config(config: &RefitAConfig) -> crate::Result<()
                     "refitAConfig.ridge must be finite and in [1e-10, 1e6], got {ridge}."
                 ));
             }
-            match (config.keep_numerator, config.keep_denominator) {
-                (Some(num), Some(den)) => {
-                    if num == 0 || num > den || den > 1_024 {
-                        return Err(
-                            "refitAConfig keepNumerator/keepDenominator must satisfy 1 <= num <= den <= 1024."
-                                .into(),
-                        );
-                    }
-                }
-                (None, None) => {
-                    if config.max_nonzero_per_rank.is_none() {
-                        return Err(
-                            "activation-weighted-ridge requires keepNumerator/keepDenominator or maxNonzeroPerRank."
-                                .into(),
-                        );
-                    }
-                }
-                _ => {
-                    return Err(
-                        "refitAConfig.keepNumerator and keepDenominator must be supplied together."
-                            .into(),
-                    );
-                }
-            }
-            if let Some(k) = config.max_nonzero_per_rank
-                && k == 0
-            {
-                return Err("refitAConfig.maxNonzeroPerRank must be positive.".into());
+            if config.keep_numerator.is_none() && config.max_nonzero_per_rank.is_none() {
+                return Err("activation-weighted-ridge requires keepNumerator/keepDenominator or maxNonzeroPerRank.".into());
             }
         }
         RefitAMode::AlignedLpFold => {
@@ -571,11 +564,6 @@ pub(super) fn validate_refit_a_config(config: &RefitAConfig) -> crate::Result<()
                 return Err(
                     "refitAConfig LP controls exceed finite numerical or iteration bounds.".into(),
                 );
-            }
-            if let Some(k) = config.max_nonzero_per_rank
-                && k == 0
-            {
-                return Err("refitAConfig.maxNonzeroPerRank must be positive.".into());
             }
         }
         RefitAMode::CansNeuronScale => {
@@ -733,6 +721,25 @@ fn validate_cross_site_splits(resolved_rows: &[Vec<RefitRow>]) -> crate::Result<
     Ok(())
 }
 
+/// Different sites of one captured candidate must use a single parent scale
+/// and scalar activation profile, not independently valid but incomparable
+/// producer observations.
+fn validate_capture_bindings(bindings: &[Option<CaptureBinding>]) -> crate::Result<()> {
+    if let Some(first) = bindings.iter().flatten().next() {
+        let mut receipts = BTreeSet::new();
+        for binding in bindings {
+            let binding = binding.as_ref().ok_or("Mixed pinned and exploratory refit capture bindings.")?;
+            if binding.adapter_scale_bits != first.adapter_scale_bits
+                || binding.execution_profile != first.execution_profile
+                || !receipts.insert(&binding.receipt_sha256)
+            {
+                return Err("Refit capture receipts must be distinct and use one adapter scale and execution profile across all sites.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn compute_effective_delta_outputs(
     a_raw: &[f64],
     b_raw: &[f64],
@@ -810,8 +817,10 @@ fn round_trip_a_factors(
     let mut a_f32 = Vec::with_capacity(a_raw_f64.len());
     let mut a_eval = Vec::with_capacity(a_raw_f64.len());
     for &v in a_raw_f64 {
-        let (vf32, veff) = round_trip_factor_value(v, out_dtype, "refitted lora_a")?;
-        a_f32.push(vf32);
+        let (_, veff) = round_trip_factor_value(v, out_dtype, "refitted lora_a")?;
+        // A decoded F16 is exactly representable as F32. Count support and
+        // publish the same round-trip values that numerical checks evaluate.
+        a_f32.push(f64_to_f32(veff));
         a_eval.push(veff);
     }
     Ok((a_f32, a_eval))
@@ -1138,6 +1147,7 @@ fn solve_aligned_lp_fold_site(
     remaining_budget: Duration,
     budget: &mut WorkBudget,
 ) -> crate::Result<Result<(Vec<f32>, Value, bool), Value>> {
+    let started = Instant::now();
     let rank = pair.rank;
     let in_f = pair.in_features;
     let out_f = pair.out_features;
@@ -1294,6 +1304,7 @@ fn solve_aligned_lp_fold_site(
             activation: act.as_slice(),
         })
         .collect();
+    let remaining_budget = remaining_budget.saturating_sub(started.elapsed());
     if remaining_budget.is_zero() {
         return Err("Realign time/work budget exhausted; no adapter published.".into());
     }
@@ -1345,9 +1356,27 @@ fn solve_aligned_lp_fold_site(
         .map(|&r| nnz_per_rank[r])
         .max()
         .unwrap_or(0);
-    let sparsity_ok = config
-        .max_nonzero_per_rank
-        .is_none_or(|limit| max_coupled_rank_nnz <= limit);
+    let keep_per_rank = resolve_keep_per_rank(config, in_f)?;
+    let sparsity_ok = max_coupled_rank_nnz <= keep_per_rank;
+
+    // The LP solved its narrowed F32 operator. Re-evaluate the exported
+    // coefficients (which may have rounded again to F16) against that same
+    // operator and dual; this is not a production-backend parity certificate.
+    let stored_factors: Vec<f32> = coupled_ranks
+        .iter()
+        .flat_map(|&rank_idx| &a_eval[rank_idx * in_f..(rank_idx + 1) * in_f])
+        .copied()
+        .map(f64_to_f32)
+        .collect();
+    budget.charge(lp_rows.len().saturating_mul(lp_width))?;
+    let stored_certificate = solver::recertify_stored_factors(
+        &lp_rows,
+        Some(&lp_offsets),
+        expanded_mask.as_deref(),
+        &stored_factors,
+        &lp_sol,
+        lp_controls,
+    )?;
 
     let eval_split_loss = |a_mat: &[f64], split: RefitSplit| -> (f64, u32, f64) {
         let mut total_loss = 0.0_f64;
@@ -1395,10 +1424,11 @@ fn solve_aligned_lp_fold_site(
     let (after_dev_loss, after_dev_viols, after_dev_max_v) =
         eval_split_loss(&a_eval, RefitSplit::Development);
 
-    let cert_gap_ok = lp_sol.certificate.relative_gap <= lp_controls.relative_gap_tolerance;
+    let cert_gap_ok = stored_certificate.relative_gap <= lp_controls.relative_gap_tolerance;
     let certified = lp_operator_nonzero
         && sparsity_ok
-        && (lp_sol.status == "converged" || (lp_sol.status == "no-op" && cert_gap_ok));
+        && cert_gap_ok
+        && matches!(lp_sol.status, "converged" | "no-op");
     let regressed = after_dev_loss > before_dev_loss * (1.0 + 1e-12);
 
     let diag = json!({
@@ -1417,15 +1447,19 @@ fn solve_aligned_lp_fold_site(
         "perRankNonzeroCounts": nnz_per_rank,
         "maxRankNonzero": max_rank_nnz,
         "maxCoupledRankNonzero": max_coupled_rank_nnz,
+        "keepPerCoupledRank": keep_per_rank,
         "sparsityBudgetExceeded": !sparsity_ok,
         "lpOperatorNonzero": lp_operator_nonzero,
         "totalNonzeroA": nnz_per_rank.iter().sum::<usize>(),
         "optimizationCertificate": {
             "certified": certified,
-            "primalObjective": lp_sol.certificate.primal,
-            "dualLowerBound": lp_sol.certificate.dual,
-            "relativeGap": lp_sol.certificate.relative_gap,
-            "dualGradientMaximum": lp_sol.certificate.dual_gradient_max,
+            "primalObjective": stored_certificate.primal,
+            "dualLowerBound": stored_certificate.dual,
+            "relativeGap": stored_certificate.relative_gap,
+            "dualGradientMaximum": stored_certificate.dual_gradient_max,
+            "solverF32RelativeGap": lp_sol.certificate.relative_gap,
+            "evaluatedFactorDtype": out_dtype,
+            "operator": "narrowed-f32-coupled-activations-v1",
             "lambda": lp_controls.lambda,
         },
         "before": {
@@ -1684,6 +1718,13 @@ fn solve_cans_neuron_scale_site(
     }
     let (a_f32, a_eval) = round_trip_a_factors(&a_new, out_dtype)?;
 
+    let nnz_per_rank = per_rank_nonzero_counts(&a_f32, rank, in_f);
+    let max_rank_nnz = nnz_per_rank.iter().copied().max().unwrap_or(0);
+    let keep_per_rank = resolve_keep_per_rank(config, in_f)?;
+    if max_rank_nnz > keep_per_rank {
+        return Err(format!("Site '{}' neuron scaling cannot satisfy final A support budget ({max_rank_nnz} > {keep_per_rank}).", pair.gguf_base_name));
+    }
+
     let eval_split_cans = |a_mat: &[f64],
                            split: RefitSplit|
      -> crate::Result<(f64, f64, usize, usize)> {
@@ -1770,6 +1811,17 @@ fn solve_cans_neuron_scale_site(
     let (after_dev_align, after_dev_dist, _, _) =
         eval_split_cans(&a_eval, RefitSplit::Development)?;
 
+    if !after_fit_dist.is_finite()
+        || !after_dev_dist.is_finite()
+        || !before_fit_align.is_finite()
+        || !before_dev_align.is_finite()
+        || !after_fit_align.is_finite()
+        || !after_dev_align.is_finite()
+        || after_fit_dist > dist_budget * (1.0 + 1e-6) + 1e-12
+    {
+        return Err(format!("Site '{}' exported neuron scaling exceeds its finite fit preserve-distortion contract.", pair.gguf_base_name));
+    }
+
     let regressed = (dev_p_count > 0 && after_dev_dist > dist_budget * (1.0 + 1e-6) + 1e-12)
         || (dev_t_count > 0 && after_dev_align + 1e-12 < before_dev_align);
 
@@ -1777,6 +1829,8 @@ fn solve_cans_neuron_scale_site(
         "target": pair.gguf_base_name,
         "mode": config.mode.as_str(),
         "rank": rank,
+        "keepPerRank": keep_per_rank,
+        "perRankNonzeroCounts": nnz_per_rank,
         "lagrangianLambda": chosen_lambda,
         "radialKktScale": radial_kkt_scale,
         "preserveDistortionBudget": dist_budget,
@@ -1885,6 +1939,7 @@ pub(super) fn run_refit_a_with_dims(
         budget.charge(0)?;
     }
     validate_cross_site_splits(&resolved_rows_by_site)?;
+    validate_capture_bindings(&capture_bindings)?;
     let capture_evidence: BTreeMap<_, _> = config
         .sites
         .iter()

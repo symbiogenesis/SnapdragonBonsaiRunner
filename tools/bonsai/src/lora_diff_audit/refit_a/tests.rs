@@ -135,6 +135,33 @@ fn refit_capture_receipt_binds_original_artifact_and_parent() -> crate::Result<(
 }
 
 #[test]
+fn refit_capture_bindings_require_one_profile_and_distinct_receipts() {
+    let binding = |receipt: String, scale: &str| super::CaptureBinding {
+        receipt_sha256: receipt,
+        rows_sha256: "aa".repeat(32),
+        execution_profile: super::CAPTURE_EXECUTION_PROFILE.into(),
+        adapter_scale_bits: scale.into(),
+    };
+    let first = || binding("ab".repeat(32), "3f800000");
+    let second = || binding("cd".repeat(32), "3f800000");
+    assert!(super::validate_capture_bindings(&[Some(first()), Some(second())]).is_ok());
+    assert!(super::validate_capture_bindings(&[Some(first()), None]).is_err());
+    assert!(super::validate_capture_bindings(&[Some(first()), Some(first())]).is_err());
+    assert!(super::validate_capture_bindings(&[
+        Some(first()), Some(binding("cd".repeat(32), "3f000000")),
+    ]).is_err());
+    assert!(super::validate_capture_bindings(&[None, None]).is_ok());
+}
+
+#[test]
+fn refit_stored_f16_support_counts_rounded_zeros() -> crate::Result<()> {
+    let (a, evaluated) = super::round_trip_a_factors(&[1e-10, 1.0, -1e-10, 0.0], ExportDtype::F16)?;
+    assert_eq!(super::per_rank_nonzero_counts(&a, 1, 4), vec![1]);
+    assert_eq!(evaluated, a.iter().copied().map(f64::from).collect::<Vec<_>>());
+    Ok(())
+}
+
+#[test]
 fn refit_split_guards_cover_joint_candidate_and_signed_zero() -> crate::Result<()> {
     let fixture = vec![
         make_row("sample-a", "group-a", 0, "fit", None, vec![1.0, 0.0]),
