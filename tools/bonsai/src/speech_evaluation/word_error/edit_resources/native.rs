@@ -1,7 +1,7 @@
 //! Three independently fresh native ASR arms under one clock and Job boundary.
 
 use super::{
-    Ac, Arm, Artifact, FilePin, Plan, Power, native_budget_seconds, native_clips,
+    Ac, Arm, Artifact, FilePin, Plan, Power, current_native_budget_seconds, native_clips,
     native_proof::{
         self, Entry, MEMORY_LIMIT_BYTES, PHYSICAL_RESERVE_BYTES, Proof, REQUIRED_AVAILABLE_BYTES,
         WORK_RESERVE_SECONDS, milliseconds,
@@ -53,7 +53,7 @@ impl Clock {
     fn admit(request: &Request, plan: &Plan) -> Result<Self> {
         let (now, frequency) =
             bonsai_windows_process::monotonic_ticks().map_err(|error| error.to_string())?;
-        let budget = native_budget_seconds(plan, request.estimated_seconds)?;
+        let budget = current_native_budget_seconds(plan, request.estimated_seconds)?;
         if frequency == 0
             || frequency != request.clock_frequency
             || request.owner_started_tick == 0

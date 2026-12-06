@@ -357,7 +357,10 @@ reported sampled private-commit peak is a 25 ms lower bound, not mapped model
 residency or a measured continuous peak. Equal power endpoints do not establish
 uninterrupted stability. Legacy resource screens remain diagnostics;
 `sourceBoundCaptureVerified` and `sourceBoundScreenPassed` distinguish the
-native replay. External authentication, held-out acceptance, hosted/actual
+native replay. New captures require a schema-2 plan with its independently
+frozen conservative estimate. Historical native proofs remain replayable but
+cannot pass the current source-bound screen without
+`independentlyFrozenEstimateVerified`. External authentication, held-out acceptance, hosted/actual
 device evidence and production qualification remain separate and required.
 
 #### Capture the frozen TTS candidate against its parent
