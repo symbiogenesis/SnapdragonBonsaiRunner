@@ -272,210 +272,61 @@ gate pending; a longer ceiling alone does not make the workload eligible.
 
 ## Default-runtime promotion
 
-The Rust `runtime-promotion` command preserves the reviewed legacy Swift/Orca
-policy, including its scale `1.3` proofs and standard-profile qualification
-requirements. Use the producing revision and validator to replay retained
-results. The Bonsai 2.5 release and recovery requirements live in [PLAN.md](../PLAN.md).
-The evaluator's existing full-context numerical gate still names the FP16
-reference contract; it does not score or qualify K4/V4 cache quality. That
-approximate cache needs its [independent packet](quantized-kv.md#first-practical-promotion-packet).
-It reads the compiled release/model/adapter/template locks and requires an explicit full
-Runner revision. Omitting `weightRepresentation`, or explicitly selecting
-`original-PQ2_0`, preserves the existing PQ2 policy. Select
-`current-repacked-PTQ1_0` for a separate PTQ1 policy bound to the complete export
-receipt, exact derived model and original PQ2 rollback identities. It retains all
-seventeen runtime/application gates and adds independently reviewed lossless-packing
-and actual-device original-PQ2 rollback gates. Its paired benefit gate compares
-PQ2 and PTQ1 on the same reviewed engine with CPU placement, FP16 cache and
-request reset. K4/V4, prefix reuse and automatic X2 NPU placement each need an
-independent production acceptance packet.
+Qualify the released native Bonsai 2.5 model and runtime under the
+[active backlog](../PLAN.md), [model selection](model-selection.md#default-native-model-representations)
+and [promotion criteria](validation.md#promotion-criteria). Bind the exact
+selected weight representation, adapter composition, placement, state policy,
+worker settings, runtime release and application source. Require scoped
+numerical, state/lifecycle, resource, quality, isolation, installation,
+rollback and complete-request benefit evidence against the selected controls.
+Qualify [compressed KV](quantized-kv.md#first-practical-promotion-packet),
+prefix reuse and automatic X2 placement independently of CPU/FP16 acceptance.
+Device gates require actual native Windows ARM64 X1 or X2 evidence for the
+qualified profile; matched comparison and power controls determine the scope
+of any measured benefit.
 
-### Inspect the policy
+Derive technical readiness using the
+[mechanical and agent-decidable gate protocol](validation.md#mechanical-and-agent-decidable-gates).
+Use independently derived, source-bound check inventories and typed verdicts
+for objective requirements, and independently frozen rubric assessments for
+residual quality criteria. Require measured responsiveness, resources and
+thermal observations for sustained device claims. Missing, stale or
+contradictory evidence leaves the applicable gate pending or rejected;
+no offline integrity report substitutes for the owning checks. Publication
+authorization and CI ownership remain separate under [AGENTS.md](../AGENTS.md).
+
+### Historical scorer replay
+
+The `runtime-promotion` command is scoped to the original Swift/Orca CPU,
+FP16, fixed-8K, standard-adapter-scale-1.3 assessment profile and its
+separate current-weight Swift PTQ1 representation. It does not qualify
+Bonsai 2.5 or any active serving defaults. Retain its original schema,
+requirements and behavior for the source-bound
+[historical scorer replay](validation.md#historical-scorer-replay).
+
+Recover the producing revision's exact evaluator, policy, artifact locks,
+manifest and reports rather than constructing a new packet from an older
+assessment. Use the original recorded Runner revision, row-worker count,
+weight representation and service harness revision (when supplied). Pin the
+manifest from an independently retained exact-byte SHA-256; regenerate the
+policy only with the original evaluator and recorded invocation.
 
 ```powershell
-$revision = '<full Runner revision recorded for the historical candidate>'
+$revision = '<original recorded Runner revision>'
 $independentlyRetainedEvidenceDigest = '<lowercase SHA-256 of the original manifest>'
-$plan = & $env:BONSAI_TOOLS_PATH runtime-promotion --json (@{
-    operation = 'plan'; runnerRevision = $revision; nativeRowWorkers = 1
-} | ConvertTo-Json -Depth 64 -Compress) | ConvertFrom-Json -AsHashtable
-$plan.policy.requiredGates
-& $env:BONSAI_TOOLS_PATH runtime-promotion --json (@{
-    operation = 'file-score'; runnerRevision = $revision; nativeRowWorkers = 1
+# Use the executable retained with the originating assessment and the actual
+# original profile, worker count and optional service harness revision.
+& $originalEvaluator runtime-promotion --json (@{
+    operation = 'file-score'; runnerRevision = $revision
+    nativeRowWorkers = $originalRowWorkers; weightRepresentation = $originalWeightRepresentation
     evidencePath = 'D:\Evidence\promotion.json'
     evidenceSha256 = $independentlyRetainedEvidenceDigest
 } | ConvertTo-Json -Depth 64 -Compress) | ConvertFrom-Json -AsHashtable
-# Review the four-worker candidate independently; its evidence cannot qualify one worker.
-& $env:BONSAI_TOOLS_PATH runtime-promotion --json (@{
-    operation = 'plan'; runnerRevision = $revision; nativeRowWorkers = 4
-} | ConvertTo-Json -Depth 64 -Compress) | ConvertFrom-Json -AsHashtable
-# Review the current-weight PTQ1 candidate independently from original PQ2.
-& $env:BONSAI_TOOLS_PATH runtime-promotion --json (@{
-    operation = 'plan'; runnerRevision = $revision; nativeRowWorkers = 1
-    weightRepresentation = 'current-repacked-PTQ1_0'
-} | ConvertTo-Json -Depth 64 -Compress) | ConvertFrom-Json -AsHashtable
-# Bind a reviewed owning Prism or Runner main harness separately from the release.
-& $env:BONSAI_TOOLS_PATH runtime-promotion --json (@{
-    operation = 'plan'; runnerRevision = $revision; nativeRowWorkers = 1
-    serviceHarnessRevision = $reviewedHarnessMain
-} | ConvertTo-Json -Depth 64 -Compress) | ConvertFrom-Json -AsHashtable
 ```
 
-The evaluator checks offline completeness and byte integrity, without inference,
-benchmarks, selection changes, reviewer authentication or network provenance checks.
-The version-2 policy binds the selected `nativeRowWorkers` (one by default, or explicit four),
-`servingStatePolicy: reset-every-request`, `placement: cpu`, `projectionBackend: cpu`
-and `kvCache: f16`. The same execution identities bind original-PQ2 rollback.
-Evidence for a different worker count, placement, cache or state reuse cannot qualify
-this reference policy. Regenerate pending manifests after a policy identity change.
-PTQ1 `file-score` requests must select the same `weightRepresentation`; PQ2 evidence,
-changed packing receipts and changed original-PQ2 rollback identities are rejected.
-The scored report retains the policy digest, profile, exact identities, gate counts
-and observed device family. Each gate includes its requirement, owning repository,
-device/human-review requirements and submitted review note and reviewer identity,
-so a retained score identifies the candidate and the work still pending. Filter
-`gates` by `status` to review pending or rejected requirements; a successful command
-with either status still leaves `promotionReady: false`.
-File scores also retain `evidenceManifest.bytes` and `evidenceManifest.sha256`
-over the exact input file bytes before parsing. Supply `evidenceSha256` from
-the independently retained manifest identity to require the original bytes.
-A UTF-8 BOM counts in the byte length and digest. Parsing accepts it and
-rejects duplicate JSON keys. The input-file digest differs from the canonical
-JSON `policySha256`. Completed gate records include the verified
-relative `reportFile` and service `harness.packageFile` for archive retrieval;
-pending attachments expose no unverified retrieval path, report digest, execution,
-runtime or reviewer provenance. Their review note remains visible. Archive the original
-manifest and those files with the score.
-Independently review CI, source, report and reviewer identities and require
-`promotionReady: true` for a full legacy qualification verdict.
-
-For new technical qualification, follow the
-[mechanical and agent-decidable gate protocol](validation.md#mechanical-and-agent-decidable-gates).
-The current version-2 scorer and its receipt fields below are retained legacy
-behavior, not a mechanism to label agents as human. Before qualifying a new
-promotion through mechanical measurements or rubric-bound agents, extend the
-owning scorer under PLAN's qualification automation to bind the applicable
-versioned decision method, independent review/telemetry inventory and exact
-evidence. Require all existing gate thresholds, including matched-device
-responsiveness and resource limits, and validate missing, conflicting and
-mislabelled verdicts. Preserve legacy replay; a legacy human-review boolean
-does not supply a replacement verdict.
-
-`serviceHarnessRevision` defaults to the pinned runtime source; explicitly select a
-reviewed Prism or Runner main revision when its owning checker tests a separately
-pinned release. Only `released-adapter-service-integration` uses that harness revision.
-Runtime Foundation/conformance and all other Prism gates still require the exact
-released source, and Runner gates retain their exact application revision.
-The policy exposes both accepted `serviceHarnessProvenance` triples; their addition
-changes the policy digest, so regenerate the evidence envelope. A scored gate's
-`repository` identifies its owning project; `executionRepository` identifies the
-actual CI repository alongside `executionRevision` and `runUrl`.
-
-### Required evidence
-
-Required gates cover release provenance, runtime Foundation/conformance, Runner
-Foundation, 8K logits/full state, prompts/sampling/stops, 4K-output lifecycle/recovery,
-complete-model resources, adapter basis/logits, standard-scale TPS/human quality,
-actual-model sandbox/transport, speech/offline recovery, sustained device/creative
-acceptance, installation and rollback. Released private-service adapter readiness and
-per-request scale/state lifecycle qualify independently of source-graph support or
-adapter-disabled smoke checks.
-
-Device gates require self-hosted ARM64 Snapdragon X Elite or Snapdragon X2 Elite
-Extreme evidence, with the same family across all completed device gates.
-`processorName` must match that family.
-Paired promotion requires predeclared **10% end-to-end latency benefit**, or reviewed
-capacity/energy benefit within accepted limits; same-engine LoRA TPS is independent.
-Full suites/benchmarks stay CI-only; focused local correctness checks are allowed.
-
-### Manifest format
-
-The 1 MiB UTF-8 JSON evidence manifest must live outside Git alongside its retained
-reports. Copy `policySha256` and the entire `policy.identities` object from the plan.
-`gates` may omit unfinished work; every omitted gate stays pending. A complete pending
-skeleton is also returned as `evidenceTemplate` by the plan. A supplied record has this
-shape:
-
-```json
-{
-  "schemaVersion": 2,
-  "policySha256": "<exact plan policySha256>",
-  "identities": { "<copy every policy.identities member>": "<unchanged>" },
-  "gates": [
-    {
-      "id": "runner-foundation",
-      "status": "passed",
-      "note": "Reviewed required jobs, exact revision and retained final verdict.",
-      "report": { "file": "runner/foundation.json", "sha256": "<report SHA-256>" },
-      "execution": {
-        "repository": "symbiogenesis/SnapdragonBonsaiRunner",
-        "revision": "<exact selected Runner main revision>",
-        "gitRef": "refs/heads/main",
-        "runId": "123456789",
-        "runAttempt": 1,
-        "architecture": "ARM64",
-        "deviceModel": "Snapdragon X Elite",
-        "selfHosted": true
-      },
-      "reviewerId": "<actual independent reviewer>",
-      "humanReviewed": false
-    }
-  ]
-}
-```
-
-Each completed (`passed` or `rejected`) gate requires a nonblank report, bounded to 16
-MiB, with an exact lowercase SHA-256 and a relative path without traversal. Reports must
-remain outside Git, namespace paths and reparse points. Runtime gates bind the selected
-Prism source revision except the explicitly separated released-service harness;
-application gates bind the supplied settled Runner revision. Each
-named CI execution must use `refs/heads/main`. Passed gates require an identified
-reviewer; human quality and sustained comfort also require `humanReviewed: true`.
-Pending records need only `id`, `status` and a bounded nonempty `note`.
-
-A completed released-service record additionally requires `testedRuntime` equal to
-the selected policy's release identity, and `harness` identifying the exact owning
-workflow and retained package. Its `execution` describes the selected owning harness
-main revision, run and device. For example (placeholders must be replaced):
-
-```json
-{
-  "testedRuntime": {
-    "revision": "<runtimeRevision>", "version": "<runtimeVersion>",
-    "archiveSha256": "<runtimeArchiveSha256>",
-    "serverSha256": "<serverSha256>", "workerSha256": "<workerSha256>"
-  },
-  "harness": {
-    "workflowPath": ".github/workflows/private-service-acceptance.yml",
-    "artifactId": "<numeric Actions artifact ID>",
-    "artifactName": "private-service-check-<harness revision>-<run ID>-<attempt>",
-    "package": { "file": "prism/harness.zip", "sha256": "<retained package SHA-256>" }
-  }
-}
-```
-
-The existing Prism pair requires `execution.repository` equal to
-`symbiogenesis/prism-inference` with the workflow and artifact naming above.
-Runner's owning harness requires `execution.repository` equal to
-`symbiogenesis/SnapdragonBonsaiRunner`, `workflowPath` equal to
-`.github/workflows/native-runtime-acceptance.yml`, and `artifactName` equal to
-`native-acceptance-bin-<run ID>-<attempt>`. Both require the exact selected
-`serviceHarnessRevision`, full tested-runtime identities and retained package
-digest. Mixing repositories, workflows or artifact naming families rejects.
-The owning source/run/artifact identities must be independently verified; a
-successful narrow service workload alone cannot attest that every gate requirement
-was exercised.
-
-The retained package is bounded to 64 MiB and uses the same external relative-path,
-locked-file and digest checks as reports. Artifact ID, owning workflow/run and
-package contents still need independent provenance review; the offline evaluator
-does not query GitHub or authenticate those claims. Separate harness fields on
-other completed gates reject. Only schema-2 manifests can pass scoring.
-
-### Evaluation rules
-
-Unknown or duplicate gates, malformed identities, non-main provenance, wrong devices,
-missing reports and digest mismatches fail the command. Any known rejected gate makes
-the aggregate rejected even when other work remains pending. Only every required gate
-passing produces `promotionReady: true`.
-
-Evidence collection/review follows [validation](validation.md), the supported runtime contract above and [PLAN.md](../PLAN.md).
+Replay checks the selected historical policy, evidence integrity and exact
+artifact/run identity fields offline; it does not authenticate independent
+decisions or reproduce an execution. Preserve its original result and
+independent provenance without carrying its verdict to current source or
+another serving profile. Retain the required report and service-package paths
+for replay under [evidence retention](validation.md#evidence-retention).
