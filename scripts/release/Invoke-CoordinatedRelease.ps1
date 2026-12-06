@@ -43,6 +43,9 @@ Push-Location -LiteralPath $runnerRoot
 $previousPushPwshPath = $env:BONSAI_PUSH_PWSH_PATH
 try {
     $env:BONSAI_PUSH_PWSH_PATH = [Environment]::ProcessPath
+    if (-not $AbandonReservation) {
+        Write-Warning 'Review existing CI for both main commits before making release changes. Inspect errors with gh run view RUN_ID --repo OWNER/REPO --log-failed.'
+    }
     & cargo run --locked --package bonsai-ci --bin bonsai-ci -- @releaseArguments
     $exitCode = $LASTEXITCODE
 } finally {

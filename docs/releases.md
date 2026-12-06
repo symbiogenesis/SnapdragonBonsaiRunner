@@ -113,6 +113,11 @@ Runner's next version (for example `release-v0-3-35`). Running without
 Runner commit plan. Review all local `main` commits ahead of `origin` in both
 repositories before using `-Publish`.
 
+When a local `main` matches GitHub, the coordinator lists its existing Actions
+runs, latest first, with their status and links. Before changing release source,
+inspect failed jobs with `gh run view RUN_ID --repo OWNER/REPO --log-failed`.
+Check active runs again for their final result.
+
 Prism and Runner cross-repository crates are decoupled from crates.io during
 coordinated releases:
 

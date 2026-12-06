@@ -33,6 +33,52 @@ const MANIFEST: &str = "release-manifest.json";
 const CHECKSUMS: &str = "SHA256SUMS.txt";
 const EXECUTABLE_SMOKE: &str = "passed-inspect-extract-verify-without-model";
 
+pub(super) fn show_existing_main_runs(root: &Path, repository: &str, head: &str) -> Result<()> {
+    let remote = capture(
+        root,
+        "gh",
+        &[
+            "api",
+            &format!("repos/{repository}/git/ref/heads/main"),
+            "--jq",
+            ".object.sha",
+        ],
+    )?;
+    let remote = remote.trim();
+    if !crate::impact::workspace::is_lower_hex(remote, 40) {
+        return Err(format!(
+            "GitHub returned an invalid main revision for {repository}."
+        ));
+    }
+    if remote != head {
+        return super::log(&format!(
+            "{repository}: local HEAD {head} differs from GitHub main {remote}. Skipping the existing CI lookup for local HEAD."
+        ));
+    }
+    let route = format!("repos/{repository}/actions/runs?branch=main&head_sha={head}&per_page=100");
+    let runs = capture(
+        root,
+        "gh",
+        &[
+            "api",
+            "--paginate",
+            &route,
+            "--jq",
+            ".workflow_runs[] | [.created_at, .name, (.conclusion // .status), .html_url] | @tsv",
+        ],
+    )?;
+    if runs.trim().is_empty() {
+        super::log(&format!(
+            "{repository}: GitHub returned no CI runs for main at {head}."
+        ))
+    } else {
+        super::log(&format!(
+            "Existing CI for {repository} main at {head} (latest first):\n{}",
+            runs.trim_end()
+        ))
+    }
+}
+
 pub(super) struct Workflow<'a> {
     pub(super) root: &'a Path,
     pub(super) revision: &'a str,

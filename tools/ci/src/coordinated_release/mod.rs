@@ -1144,6 +1144,10 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
             runner_head?,
         ))
     })?;
+    if action != Some("--abandon-reservation") {
+        github::show_existing_main_runs(&prism, PRISM, &prism_head)?;
+        github::show_existing_main_runs(&runner, RUNNER, &runner_head)?;
+    }
     let plan_file = state.join("plan.json");
     let stored = read_plan(&plan_file)?;
     let stale_auto_preview = explicit_operation.is_none()
