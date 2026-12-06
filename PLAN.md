@@ -1085,21 +1085,32 @@ were still absent from the known staging/cache paths. Obtain them from an
 owner-supplied authenticated archive, or obtain independent exclusions before
 admitting the prepared replacement. No default or production lock changed.
 
-The 2026-12-06 integrated fan-out prepares one model-free local source
-check of all four source lanes. The fixed selection is: PowerShell AST,
-adapter-sweep and FFN pipeline request/failure controls and owned-language
-guard; 16 exact `bonsai-tools` library regressions covering DR-G2 agent and
-legacy replay, FFN timing and composition, W1/W2/W4/W8, ASR producer replay
-and TTS consensus; one exact `bonsai-artifacts` ASR PCM check, one exact
-`bonsai-speech-tts` capture check, and the all-feature Release
-`bonsai-speech-asr` package build (including the replay CLI). Use the
-source-bound native supervisor built from `58739f97`, with each native
-invocation still subject to its narrower owner limit, and a single
-predeclared 840-second aggregate allowance. Estimated 600 seconds for cold
-compilation, selected execution, power snapshots, summary and cleanup;
-840 seconds is the ceiling to allow variation across the four packages,
-not a target. No model intake, full suites, benchmark, retry or hosted CI.
-The logged selection and verdicts must distinguish skipped from passed.
+The 2026-12-06 four-lane integration at `51b72c40` closed its single
+predeclared 840-second aggregate allowance in 373.7 seconds (estimated
+600 seconds, including cold compilation, observations and cleanup).
+The fixed native `bonsai-ci rust-check --profile Foundation --offline`
+selection used the verified prebuilt supervisor from `58739f97`
+(SHA-256 `7222285668c9c4c6952e93fb8d09d13abbfc591ed30234965627de5716f993c5`),
+with each native invocation capped at its independently narrower limit.
+All four selected PowerShell controls passed (AST, adapter-sweep, FFN
+pipeline, owned-language guard; 7.5 seconds). The tools library first
+case stopped at compilation (unused `bounded_input` import in TTS
+consensus, exit 101; 179.1 seconds); no tools test ran, and the remaining
+15 exact cases were skipped. The separate exact ASR PCM artifact
+regression (54.5 seconds), exact TTS capture regression (93.4 seconds),
+and all-feature ASR Release package build including the replay CLI
+(35.8 seconds) passed. The compiler repair at `2e13177d` is uncompiled;
+do not reuse the closed trial or treat a missing test as a pass.
+AC was Online and energy saver off at all aggregate and arm endpoints,
+with charge 94–95%. All four native inner working directories and the
+dedicated scratch lane were removed. No continuous-power observation,
+actual-model, performance, hosted CI, or quality/promotion verdict.
+The four source lanes delivered independent FFN timing/composition and
+failure retention, typed W1/W2/W4 review and replay, exact DR-G2
+short-screen review admission, native ASR capture and TTS consensus.
+Keep the exact unexecuted tools regressions in the owning acceptance
+lanes; no default or lock changed.
+
 #### Primary: cheaper model execution with small weight edits
 
 - [ ] **W8 — Use small editable adapters to preserve quality under substantially
@@ -1161,7 +1172,10 @@ The logged selection and verdicts must distinguish skipped from passed.
   and cross-capture split isolation now bind the export. Native
   `supervise-probe` owns the original deadline, fixed arm and memory bounds,
   held inputs, per-arm power and Job teardown. Qualify these source additions
-  before live capture.)
+  before live capture. The bounded `check-ffn-timing` reader now requires
+  independent token-file and full ordered layer inventory pins and separates
+  first-token from subsequent attribution; the wrapper retains per-stage
+  failure and teardown observations. Compiled focused acceptance is pending.)
 - [ ] **W8.2 — Qualify removed work and allocations for a viable FFN candidate.**
   Qualify opt-in group compaction and the source-level selective packed-payload
   loading (`Model::load_verified_compacted_ffn`, `Qwen35::from_compacted_ffn`,
@@ -1181,8 +1195,10 @@ The logged selection and verdicts must distinguish skipped from passed.
   before adding compensation. Qualify selected sites independently and their
   changed-prefix composition. Replay and stack planning now share frozen
   factor, sign, profile and rank admission; unmaterialized rank-positive plans
-  report geometry only and do not recommend serving flags. Measure actual
-  process memory and work.
+  report geometry only and do not recommend serving flags. Serving recommendations
+  now bind the calibrated one-site composition, exact primary adapter identity
+  and scale, including explicit adapter-free behavior; multi-site or unadmitted
+  extra composition remains ineligible. Measure actual process memory and work.
 - [ ] **W8.3 — Evaluate learned prompt retention only for a long-prefill hotspot.**
   Use the [TokenGate hybrid reference](docs/research-register.md#small-edits-around-cheaper-execution)
   to scope retained positions, gate bias, pre-/post-gate GDN history, attention
@@ -1249,8 +1265,11 @@ derivation and held-out evidence.
   weight and execution latency ratios separately. Weight-only and sparse-only
   quality failures now independently block advancement; forward receipt
   admission verifies ordered token positions, exact producer profile and
-  adapter/storage controls, and pinned F32 logits bytes. Failed schedules
-  retain path-free partial invocation, power and teardown observations.
+  adapter/storage controls, and pinned F32 logits bytes. Native replay now derives
+  bounded F64 max-absolute and cosine logit diagnostics separately for the two
+  comparison pairs, and a declared rollback pass cannot replace missing or
+  failing producer observations. Failed schedules retain path-free partial
+  invocation, power and teardown observations. Qualify the added regressions.
 - [ ] **W3 — Characterize a frozen candidate using W1/W2.** Establish
   per-site correction/logit tolerances under dense and sparse execution.
   Verify complete-state reset, rollback, cancellation, zero/nonzero scale
@@ -1267,6 +1286,9 @@ derivation and held-out evidence.
   Refit admission now verifies pinned producer receipts against the exact rows,
   parent, site, profile, scale and count, requires cross-site split isolation,
   preserves the parent factor dtype and binds the fit evidence in GGUF metadata.
+  Optional independently pinned raw producer-request replay now binds exact
+  ordered sample/token/group/split/label inventory and cross-site sequence
+  consistency; legacy captures remain diagnostic. Qualify the new admission.
   Optimize final A-factor support and
   activation-weighted correction error under measured storage/work limits; fold
   aligned LP edits into existing A with exact direction/alpha/scale handling.
@@ -1281,7 +1303,10 @@ derivation and held-out evidence.
   After W2 and applicable W3/W4 checks, use owner-operated CI for the full quality and
   repeated/counterbalanced performance matrix. Apply the W1 mandatory checks,
   3/4 floor, paired-loss cap and predeclared benefit/resource thresholds to the
-  objective and blinded rubric observations. Admit only bounded device work
+  objective and blinded rubric observations. W1 source scoring now requires
+  frozen objective/rubric policies and exact typed independent dimension
+  reviews on original-dense, edited-dense and edited-sparse answers; legacy
+  scalar-only rows are diagnostic. Qualify review identity and source admission. Admit only bounded device work
   with a predeclared gate and feasible workload; retain per-arm/aggregate power, losing/no-go
   results and cleanup. Reject speed comparisons with changed/unknown power;
   separate factor payload, actual RAM and unchanged dense GGUF size. Claim
@@ -1380,7 +1405,11 @@ derivation and held-out evidence.
   settings, per-arm Design-reference PCM, original WAVs, exact source pins,
   original aggregate/arm clocks, resources, power and teardown. Schema-2
   listening admission independently replays the bound inputs and requires
-  explicit blinded audio-capable-agent review provenance. Qualify the producer
+  explicit blinded audio-capable-agent review provenance. Native
+  `tts-edit-listening-consensus` adds separately pinned rubric and assignments,
+  schema-3 reviewer contexts, opposite-order clip coverage, and abstention or
+  gate-changing disagreement as unresolved, preserving the screen thresholds.
+  Its source regression is pending. Qualify the producer
   and obtain actual
   held-out clips and the qualified independent audio reviews under the
   [gate decision protocol](docs/validation.md#mechanical-and-agent-decidable-gates).
@@ -1404,6 +1433,11 @@ derivation and held-out evidence.
   retained tensor bytes and decoder-only changed projections. The opt-in
   `bonsai-asr-rust-qualification` binary admits the independently pinned smaller
   GGUF and optional frozen adapter without changing the production lock.
+  Source-level `asr-edit-profile`, `asr-edit-capture` and
+  `bonsai-asr-replay --edit-capture` now produce and independently replay the
+  three exact corpus/receipt, source clock, resource, power and Job teardown
+  handoffs. The PCM regression and all-feature ASR package Release build passed
+  in the integrated source; tools producer-replay verdict remains pending.
   Smaller-base intake, hosted CI and
   live speech benchmarking remain open. Compare end-to-end latency and peak
   process memory with the unmodified ASR model while preserving transcription
@@ -1425,7 +1459,13 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   Bind exact runtime, base, adapter, launch profile, prompts, resource use and
   absent/loaded-zero controls. Freeze completed criterion-level scores and use
   the native review application to verify their digest with the capture and fresh key
-  before unblinding.
+  before unblinding. For the prepared six-prompt replacement, source admission
+  now checks the compiled exact short-answer rubric and separate zero control,
+  two independent reviewer/model/version/context identities, both frozen
+  criterion-level reports and reversed arm order, without asserting legacy
+  human review. New schema-2 score/application receipts retain provenance
+  and block incomplete or disagreeing reviews; compile and independently
+  authenticate them before promotion. Historical legacy replay remains separate.
   Score capability gain, reasoning/loop behavior, creative nonregression and
   zero-scale identity using the contract's distinct objective and rubric gates.
   Use exact-output checks, independently checked coding and reasoning answers,
