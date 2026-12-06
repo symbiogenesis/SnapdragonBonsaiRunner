@@ -2356,7 +2356,7 @@ fn pinned_sensitivity_capture_rejects_mutation_and_ambiguous_measurements() -> c
         "expectedInputSha256": parent,
         "diagnosticPromptSha256s": [prompt],
         "siteSensitivities": [
-            {"target": "blk.63.ffn_down.weight", "reasoningKlGap": 0.02}
+            {"target": "blk.63.ffn_down.weight", "reasoningKlGap": 0.02, "softmaxFisherWeight": 0.5}
         ]
     });
     let bytes = serde_json::to_vec(&capture).map_err(|error| error.to_string())?;
@@ -2378,7 +2378,7 @@ fn pinned_sensitivity_capture_rejects_mutation_and_ambiguous_measurements() -> c
     };
     resolve(config.clone())?;
     let mut ambiguous = config.clone();
-    ambiguous["sensitivityCapture"] = capture;
+    ambiguous["sensitivityCapture"] = capture.clone();
     assert!(resolve(ambiguous).is_err());
     let mut wrong_parent = config.clone();
     wrong_parent["expectedInputSha256"] = json!("ef".repeat(32));
@@ -2392,7 +2392,64 @@ fn pinned_sensitivity_capture_rejects_mutation_and_ambiguous_measurements() -> c
     let mut mutated = bytes;
     mutated.push(b' ');
     std::fs::write(&capture_path, mutated).map_err(|error| error.to_string())?;
-    assert!(resolve(config).is_err());
+    assert!(resolve(config.clone()).is_err());
+
+    // A fresh digest cannot admit a document that is not the producer's
+    // common-Fisher, nonnegative leave-one-out measurement format.
+    let verify_capture = |candidate: Value| -> crate::Result<()> {
+        let bytes = serde_json::to_vec(&candidate).map_err(|error| error.to_string())?;
+        std::fs::write(&capture_path, &bytes).map_err(|error| error.to_string())?;
+        let mut pinned = config.clone();
+        pinned["sensitivityCapturePin"]["expectedSha256"] = json!(crate::identity::sha256(&bytes));
+        resolve(pinned)
+    };
+    let mut altered = capture.clone();
+    altered["siteSensitivities"][0]["softmaxFisherWeight"] = json!(1.01);
+    assert!(verify_capture(altered).is_err());
+    let mut altered = capture.clone();
+    altered["siteSensitivities"][0]["reasoningKlGap"] = json!(-0.01);
+    assert!(verify_capture(altered).is_err());
+    let mut altered = capture.clone();
+    altered["diagnosticPromptSha256s"] = json!([prompt, "ee".repeat(32)]);
+    assert!(verify_capture(altered).is_err());
+    let mut altered = capture;
+    altered["siteSensitivities"] = json!([
+        {"target": "blk.63.ffn_down.weight", "reasoningKlGap": 0.02, "softmaxFisherWeight": 0.5},
+        {"target": "blk.62.ffn_down.weight", "reasoningKlGap": 0.03, "softmaxFisherWeight": 0.4}
+    ]);
+    assert!(verify_capture(altered.clone()).is_err());
+    altered["siteSensitivities"][1]["softmaxFisherWeight"] = json!(0.5);
+    verify_capture(altered.clone())?;
+    altered["siteSensitivities"][1]["thinkingOffKlPenalty"] = json!(0.0);
+    assert!(verify_capture(altered).is_err());
+    Ok(())
+}
+
+#[test]
+fn reallocation_rejects_duplicate_measurement_forms() -> crate::Result<()> {
+    let raw = json!({
+        "diagnosticPromptSha256s": ["ab".repeat(32)],
+        "siteSensitivities": [{
+            "target": "blk.63.ffn_down.weight",
+            "teacherReasoningLogits": [[1.0, 0.0]],
+            "baseReasoningLogits": [[0.0, 1.0]],
+            "recoveredReasoningLogits": [[1.0, 0.0]],
+            "teacherThinkingOffLogits": [[1.0, 0.0]],
+            "baseThinkingOffLogits": [[1.0, 0.0]],
+            "recoveredThinkingOffLogits": [[1.0, 0.0]]
+        }]
+    });
+    let validate = |value: Value| -> crate::Result<()> {
+        let config = serde_json::from_value(value).map_err(|error| error.to_string())?;
+        super::reallocate::validate_reallocate_config(&config)
+    };
+    validate(raw.clone())?;
+    let mut duplicate = raw.clone();
+    duplicate["siteSensitivities"][0]["reasoningKlGap"] = json!(1.0);
+    assert!(validate(duplicate).is_err());
+    let mut duplicate = raw;
+    duplicate["siteSensitivities"][0]["thinkingOffKlPenalty"] = json!(0.0);
+    assert!(validate(duplicate).is_err());
     Ok(())
 }
 

@@ -11,7 +11,7 @@ use crate::calibration_metrics::{
 };
 
 use super::gguf_adapter::{
-    ExportDtype, ExportTensorPair, read_lora_gguf_pairs_with_dims, sort_pairs_canonically,
+    ExportDtype, ExportTensorPair, read_lora_gguf_pairs_with_identity, sort_pairs_canonically,
     swift_base_dims_map, write_lora_gguf_with_limit,
 };
 use super::transform::{check_factor_value, target_layer_and_family_map, verify_published_adapter};
@@ -46,13 +46,68 @@ pub(super) struct SiteSensitivityInput {
     pub(super) recovered_thinking_off_logits: Option<Vec<Vec<f64>>>,
 }
 
-/// Exact result file emitted by Prism's site-sensitivity producer.
+/// Inline exploratory measurement bundle. A pinned producer file must obey
+/// the narrower `ProducerSensitivityCapture` contract below.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct SensitivityCapture {
     expected_input_sha256: String,
     diagnostic_prompt_sha256s: Vec<String>,
     site_sensitivities: Vec<SiteSensitivityInput>,
+}
+
+/// The currently pinned Prism producer measures leave-one-out KL and a
+/// single common Fisher weight over one exact teacher-forced token stream.
+/// Do not silently interpret another measurement format as its output.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProducerSensitivityEntry {
+    target: String,
+    reasoning_kl_gap: f64,
+    softmax_fisher_weight: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProducerSensitivityCapture {
+    expected_input_sha256: String,
+    diagnostic_prompt_sha256s: Vec<String>,
+    site_sensitivities: Vec<ProducerSensitivityEntry>,
+}
+
+impl ProducerSensitivityCapture {
+    fn into_capture(self) -> crate::Result<SensitivityCapture> {
+        let common_weight = self
+            .site_sensitivities
+            .first()
+            .ok_or("Pinned sensitivity capture contains no sites.")?
+            .softmax_fisher_weight;
+        if self.diagnostic_prompt_sha256s.len() != 1
+            || !common_weight.is_finite()
+            || !(0.0..=1.0).contains(&common_weight)
+            || self.site_sensitivities.iter().any(|entry| {
+                !entry.reasoning_kl_gap.is_finite()
+                    || entry.reasoning_kl_gap < 0.0
+                    || entry.softmax_fisher_weight.to_bits() != common_weight.to_bits()
+            })
+        {
+            return Err("Pinned Prism sensitivity capture must contain one diagnostic token digest, nonnegative leave-one-out KL and one common finite Fisher weight in [0, 1].".into());
+        }
+        Ok(SensitivityCapture {
+            expected_input_sha256: self.expected_input_sha256,
+            diagnostic_prompt_sha256s: self.diagnostic_prompt_sha256s,
+            site_sensitivities: self
+                .site_sensitivities
+                .into_iter()
+                .map(|entry| SiteSensitivityInput {
+                    target: entry.target,
+                    reasoning_kl_gap: Some(entry.reasoning_kl_gap),
+                    softmax_fisher_weight: Some(entry.softmax_fisher_weight),
+                    ..Default::default()
+                })
+                .collect(),
+        })
+    }
 }
 
 /// Independently pinned bytes of the original Prism site-sensitivity output.
@@ -109,9 +164,10 @@ impl ReallocateRanksConfig {
                     "Site sensitivity capture differs from its independent SHA-256 pin.".into(),
                 );
             }
-            let capture: SensitivityCapture = crate::bounded_input::read_json_bytes(&bytes)?;
+            let capture: ProducerSensitivityCapture =
+                crate::bounded_input::read_json_bytes(&bytes)?;
             self.capture_sha256 = Some(sha256);
-            Some(capture)
+            Some(capture.into_capture()?)
         } else {
             self.sensitivity_capture.take()
         };
@@ -280,6 +336,20 @@ fn evaluate_site_sensitivity(
     entry: &SiteSensitivityInput,
     penalty_weight: f64,
 ) -> crate::Result<EvaluatedSensitivity> {
+    if (entry.reasoning_kl_gap.is_some()
+        && (entry.teacher_reasoning_logits.is_some()
+            || entry.base_reasoning_logits.is_some()
+            || entry.recovered_reasoning_logits.is_some()))
+        || (entry.thinking_off_kl_penalty.is_some()
+            && (entry.teacher_thinking_off_logits.is_some()
+                || entry.base_thinking_off_logits.is_some()
+                || entry.recovered_thinking_off_logits.is_some()))
+    {
+        return Err(format!(
+            "Site '{}' supplies both a scalar and raw logits for the same sensitivity measurement.",
+            entry.target
+        ));
+    }
     let fisher_weight = entry.softmax_fisher_weight.unwrap_or(1.0);
     if !fisher_weight.is_finite() || fisher_weight < 0.0 {
         return Err(format!(
@@ -468,7 +538,13 @@ pub(super) fn run_reallocate_ranks_with_dims(
         .ok_or("reallocate-ranks requires reallocateConfig.")?;
     validate_reallocate_config(config)?;
 
-    let loaded = read_lora_gguf_pairs_with_dims(adapter_path, base_dims)?;
+    let loaded = read_lora_gguf_pairs_with_identity(
+        adapter_path,
+        base_dims,
+        None,
+        config.expected_input_sha256.as_deref(),
+    )
+    .map_err(|error| format!("Cannot admit reallocation parent against expectedInputSha256: {error}"))?;
     if config
         .expected_input_sha256
         .as_ref()

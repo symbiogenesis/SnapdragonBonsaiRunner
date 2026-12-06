@@ -737,7 +737,12 @@ The equivalent native request is
 `reallocateConfig.sensitivityCapturePin: { "path": "...", "expectedSha256": "..." }`.
 Supply the locked parent digest in `expectedInputSha256`. Native intake verifies
 the original capture bytes in addition to checking the producer's adapter
-and diagnostic token identities, fixes unmeasured sites, and constrains the
+and diagnostic token identities. The pinned Prism output must describe one
+token-stream digest, finite nonnegative leave-one-out KL per measured site,
+and the same finite Fisher weight in `[0, 1]` for each site. Inline exploratory
+measurements may use raw logits instead of the corresponding scalar, but not
+both forms. Parent admission verifies the supplied digest before factor
+decoding. The allocator fixes unmeasured sites and constrains the
 rank selection to a strictly smaller factor payload when `requireSmaller` is
 set. The completed receipt includes the parent payload, effective byte ceiling,
 chosen ranks, source diagnostic digests, fit input digest and pinned capture
