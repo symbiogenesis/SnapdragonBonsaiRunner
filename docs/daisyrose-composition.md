@@ -525,6 +525,16 @@ inference, quality and low-rank transfer remain unmeasured.
    [Donor tokenizer](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8/blob/9bc0f2dd8b14ed19f3192dd841b5e4306db8d8c0/tokenizer.json) ·
    [Comparison tokenizer](https://huggingface.co/Qwen/Qwen3.8-27B/blob/37561816e66b5b9153b1b64c10968c18c1e6f4a0/tokenizer.json)
 
+   The publisher packaged the same `tokenizer.json` in both its Qwen3.6- and
+   Qwen3.8-based ZwZ2-27B releases (LFS SHA-256
+   `06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523`).
+   Their `chat_template.jinja` files also share Git blob `3769af91`, and
+   their `tokenizer_config.json` files differ. To resolve the mismatch, the
+   publisher would need to identify the tokenizer and template used during
+   Qwen3.8 training as well as the base weight revision.
+   [Qwen3.6-based release inventory](https://huggingface.co/api/models/inclusionAI/ZwZ2-27B/tree/e2da6489353c7e726930f4e2d967a46c9d747770) ·
+   [Qwen3.8-based release inventory](https://huggingface.co/api/models/inclusionAI/ZwZ2-27B-Qwen3.8/tree/9bc0f2dd8b14ed19f3192dd841b5e4306db8d8c0)
+
    For independent replay, build the reference ahead of the trial with
    `cargo build --locked --manifest-path tools/native-reference/zwz2-tokenizer/Cargo.toml --target aarch64-pc-windows-msvc`.
    Run `zwz2-tokenizer.exe SWIFT_TEMPLATE DONOR_TOKENIZER_JSON QWEN_TOKENIZER_JSON`
