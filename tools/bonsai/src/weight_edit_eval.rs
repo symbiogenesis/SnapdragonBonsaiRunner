@@ -31,6 +31,7 @@ const RUBRIC_FLOOR: u8 = 3;
 const RUBRIC_CEILING: u8 = 4;
 const MAX_CATEGORY_MEAN_PAIRED_LOSS: f64 = 0.25;
 const BONSAI_VOCAB_SIZE: u32 = 248_320;
+const BONSAI_LOGIT_BYTES: u64 = 248_320 * 4;
 const MAX_PROMPTS: usize = 64;
 const MAX_FORWARD_TOKENS: usize = 16;
 const DEFAULT_MEMORY_LIMIT_BYTES: usize = 12 * 1024 * 1024 * 1024;
@@ -2020,11 +2021,50 @@ struct ArmRunOutput {
     evaluation_ms: Option<f64>,
     peak_private_bytes: Option<u64>,
     working_set_bytes: Option<u64>,
-    factor_payload_bytes: Option<u64>,
+    // Producer-reported resident representation, not the GGUF factor payload.
+    adapter_storage_bytes: Option<u64>,
     graph_identity: Option<String>,
     logit_digests: Vec<String>,
     forward_complete: bool,
     rollback_state_parity: Option<bool>,
+}
+
+struct ForwardExpectation<'a> {
+    tokens: &'a [u32],
+    backend: SwiftBackend,
+    row_workers: usize,
+    adapter: Option<ExpectedAdapter<'a>>,
+}
+
+struct ExpectedAdapter<'a> {
+    sha256: &'a str,
+    scale_bits: String,
+    mode: &'static str,
+}
+
+fn forward_expectation<'a>(
+    request: &'a ExecuteRequest,
+    arm: ArmKind,
+    scale: f32,
+    tokens: &'a [u32],
+) -> ForwardExpectation<'a> {
+    let adapter_sha256 = match arm {
+        ArmKind::OriginalDense => Some(request.pins.parent_sha256.as_str()),
+        ArmKind::EditedDense | ArmKind::EditedSparse => Some(request.pins.candidate_sha256.as_str()),
+        ArmKind::Original | ArmKind::Omitted | ArmKind::Compensated => {
+            request.pins.common_adapter_sha256.as_deref()
+        }
+    };
+    ForwardExpectation {
+        tokens,
+        backend: request.backend.clone(),
+        row_workers: request.row_workers.unwrap_or(1),
+        adapter: adapter_sha256.map(|sha256| ExpectedAdapter {
+            sha256,
+            scale_bits: format!("{:08x}", scale.to_bits()),
+            mode: if arm == ArmKind::EditedSparse { "sparse-a" } else { "dense" },
+        }),
+    }
 }
 
 struct ArmInvocation<'a> {
@@ -2058,7 +2098,7 @@ struct ArmInvocation<'a> {
         )
     )]
     ordering: &'a str,
-    expected_tokens: usize,
+    expected: ForwardExpectation<'a>,
 }
 
 trait ExecutionRunner {
@@ -2104,36 +2144,71 @@ fn read_bounded_utf8(path: &Path, limit: u64, label: &str) -> Result<String> {
 
 fn parse_forward_stdout(
     stdout: &str,
-    expected_tokens: usize,
+    expected: &ForwardExpectation<'_>,
     wall_ms: f64,
 ) -> Result<ArmRunOutput> {
     let mut logit_digests = Vec::new();
     let mut graph_identity: Option<String> = None;
-    let mut factor_payload_bytes: Option<u64> = None;
+    let mut adapter_storage_bytes: Option<u64> = None;
+    let mut adapter_execution_identity: Option<String> = None;
     let mut eval_ms_sum = 0.0_f64;
     let mut eval_ms_count = 0_usize;
     let mut rollback_state_parity: Option<bool> = None;
 
     for line in stdout.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if !trimmed.starts_with('{') {
             continue;
         }
-        let Ok(record) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
+        let record = crate::strict_json::decode(trimmed.as_bytes())
+            .map_err(|_| "Forward producer emitted malformed or ambiguous JSON.")?;
         if record["event"] == "forward-step" {
-            if let Some(id) = record["identity"].as_str() {
-                if graph_identity
-                    .as_deref()
-                    .is_some_and(|previous| previous != id)
-                {
-                    return Err("Forward steps report inconsistent graph identities.".into());
-                }
-                graph_identity = Some(id.to_owned());
+            let position = logit_digests.len();
+            let token = expected.tokens.get(position).ok_or("Surplus forward-step receipt.")?;
+            if record["position"] != json!(position) || record["input_token"] != json!(token) {
+                return Err("Forward-step position or input token differs from the scheduled sequence.".into());
             }
-            if let Some(bytes) = record["multiRankAdapterStorageBytes"].as_u64() {
-                factor_payload_bytes = Some(bytes);
+            if record["backend_requested"] != expected.backend.as_str()
+                || record["row_workers"] != json!(expected.row_workers)
+            {
+                return Err("Forward-step backend or row-worker count differs from the scheduled controls.".into());
+            }
+            let id = record["identity"].as_str().ok_or("Missing forward-step graph identity.")?;
+            require_nonempty_token(id, "forward-step identity")?;
+            if graph_identity
+                .as_deref()
+                .is_some_and(|previous| previous != id)
+            {
+                return Err("Forward steps report inconsistent graph identities.".into());
+            }
+            graph_identity = Some(id.to_owned());
+            if let Some(adapter) = &expected.adapter {
+                let bytes = record["multiRankAdapterStorageBytes"]
+                    .as_u64()
+                    .filter(|&bytes| bytes > 0)
+                    .ok_or("Missing positive runtime adapter storage byte count.")?;
+                let identity = record["multiRankAdapterExecutionIdentity"]
+                    .as_str()
+                    .ok_or("Missing multi-rank adapter execution identity.")?;
+                require_nonempty_token(identity, "forward-step adapter execution identity")?;
+                if record["multiRankAdapterSha256"] != adapter.sha256
+                    || record["multiRankAdapterScaleBits"] != adapter.scale_bits.as_str()
+                    || record["multiRankAdapterExecutionMode"] != adapter.mode
+                    || adapter_storage_bytes.is_some_and(|previous| previous != bytes)
+                    || adapter_execution_identity.as_deref().is_some_and(|previous| previous != identity)
+                {
+                    return Err("Forward-step adapter bytes, scale, mode or execution identity differs from its selected control.".into());
+                }
+                adapter_storage_bytes = Some(bytes);
+                adapter_execution_identity = Some(identity.to_owned());
+            } else if [
+                "multiRankAdapterSha256",
+                "multiRankAdapterScaleBits",
+                "multiRankAdapterExecutionMode",
+                "multiRankAdapterStorageBytes",
+                "multiRankAdapterExecutionIdentity",
+            ].iter().any(|field| !record[*field].is_null()) {
+                return Err("Adapter-free forward arm reports a loaded adapter.".into());
             }
             if let Some(ms) = record["evaluation_milliseconds"].as_f64()
                 && ms.is_finite()
@@ -2142,34 +2217,65 @@ fn parse_forward_stdout(
                 eval_ms_sum += ms;
                 eval_ms_count += 1;
             }
-            if let Some(digest) = record["logits"]["sha256"]
-                .as_str()
-                .or_else(|| record["logits_sha256"].as_str())
+            let logits = &record["logits"];
+            if record["logit_count"] != BONSAI_VOCAB_SIZE
+                || logits["role"] != "logits-snapshot"
+                || logits["name"] != format!("logits-{position}.f32le")
+                || logits["bytes"] != BONSAI_LOGIT_BYTES
             {
-                require_sha256(digest, "forward-step logits.sha256")?;
-                logit_digests.push(digest.to_owned());
+                return Err("Forward-step logits snapshot geometry or canonical name differs from the active base.".into());
             }
+            let digest = logits["sha256"].as_str().ok_or("Missing forward-step logits digest.")?;
+            require_sha256(digest, "forward-step logits.sha256")?;
+            logit_digests.push(digest.to_owned());
             if let Some(parity) = record["rollback_state_parity"].as_bool() {
-                rollback_state_parity = Some(parity);
+                rollback_state_parity = Some(rollback_state_parity.unwrap_or(true) && parity);
             }
         }
     }
 
-    let forward_complete = logit_digests.len() == expected_tokens;
+    let forward_complete = logit_digests.len() == expected.tokens.len();
     let evaluation_ms =
-        (eval_ms_count == expected_tokens && eval_ms_count > 0).then_some(eval_ms_sum);
+        (eval_ms_count == expected.tokens.len() && eval_ms_count > 0).then_some(eval_ms_sum);
+    if !forward_complete {
+        return Err("Missing scheduled forward-step receipts.".into());
+    }
 
     Ok(ArmRunOutput {
         latency_ms: wall_ms,
         evaluation_ms,
         peak_private_bytes: None,
         working_set_bytes: None,
-        factor_payload_bytes,
+        adapter_storage_bytes,
         graph_identity,
         logit_digests,
         forward_complete,
         rollback_state_parity,
     })
+}
+
+fn verify_forward_artifacts(
+    directory: &Path,
+    output: &ArmRunOutput,
+    deadline: Instant,
+) -> Result<()> {
+    for (position, digest) in output.logit_digests.iter().enumerate() {
+        let path = directory.join(format!("logits-{position}.f32le"));
+        let mut file = bonsai_artifacts::open_locked_file_sequential(&path)
+            .map_err(|error| error.to_string())?;
+        crate::identity::hash_reader_checked(
+            &mut file,
+            Some(BONSAI_LOGIT_BYTES),
+            Some(digest),
+            &mut || {
+                if Instant::now() >= deadline {
+                    return Err("Aggregate deadline expired during forward artifact verification.".into());
+                }
+                crate::startup_cancel::checkpoint()
+            },
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -2246,7 +2352,12 @@ fn run_swift_process(
         ));
     }
     let stdout = read_bounded_utf8(invocation.stdout_path, MAX_STDOUT_BYTES, "arm stdout")?;
-    let mut parsed = parse_forward_stdout(&stdout, invocation.expected_tokens, wall_ms)?;
+    let mut parsed = parse_forward_stdout(&stdout, &invocation.expected, wall_ms)?;
+    verify_forward_artifacts(
+        invocation.working_directory,
+        &parsed,
+        started + remaining_budget,
+    )?;
     parsed.peak_private_bytes = peak_private_bytes;
     parsed.working_set_bytes = peak_working_set_bytes;
     Ok(parsed)
@@ -2309,7 +2420,13 @@ fn run_swift_process(
         ));
     }
     let stdout = read_bounded_utf8(invocation.stdout_path, MAX_STDOUT_BYTES, "arm stdout")?;
-    parse_forward_stdout(&stdout, invocation.expected_tokens, wall_ms)
+    let parsed = parse_forward_stdout(&stdout, &invocation.expected, wall_ms)?;
+    verify_forward_artifacts(
+        invocation.working_directory,
+        &parsed,
+        started + remaining_budget,
+    )?;
+    Ok(parsed)
 }
 
 fn validate_execute_paths_and_prompts(
@@ -2784,10 +2901,16 @@ fn aggregate_arms(
             .iter()
             .filter_map(|r| r.output.working_set_bytes)
             .max();
-        let factor_payload_bytes = arm_runs
+        let adapter_storage_bytes = arm_runs[0].output.adapter_storage_bytes;
+        if arm_runs
             .iter()
-            .filter_map(|r| r.output.factor_payload_bytes)
-            .next();
+            .any(|r| r.output.adapter_storage_bytes != adapter_storage_bytes)
+        {
+            return Err(format!(
+                "Arm '{}' reported inconsistent adapter storage across repeated runs.",
+                arm.as_str()
+            ));
+        }
 
         let rollback_state_parity = if let Some(explicit) = request.arm_rollback_parity.get(&arm) {
             Some(*explicit)
@@ -2814,7 +2937,7 @@ fn aggregate_arms(
             warm_request_ms,
             peak_private_bytes,
             working_set_bytes,
-            factor_payload_bytes,
+            factor_payload_bytes: None,
             gguf_bytes: None,
             rollback_state_parity,
             numerical_check,
@@ -2837,7 +2960,7 @@ fn aggregate_arms(
             "medianLatencyMs": warm_request_ms,
             "peakPrivateBytes": peak_private_bytes,
             "workingSetBytes": working_set_bytes,
-            "factorPayloadBytes": factor_payload_bytes,
+            "runtimeAdapterStorageBytes": adapter_storage_bytes,
             "graphIdentity": graph_identity,
             "cliFlags": arm_runs[0].cli_flags,
             "runLogitDigests": run_digests,
@@ -2935,7 +3058,7 @@ fn run_execute_with_runner(
                     arm,
                     prompt_id: &prompt.prompt_id,
                     ordering,
-                    expected_tokens: prompt.token_ids.len(),
+                    expected: forward_expectation(&request, arm, scale, &prompt.token_ids),
                 };
                 let power_before = runner.power_snapshot();
                 let remaining = deadline.saturating_duration_since(Instant::now());
@@ -3141,7 +3264,7 @@ fn run_execute_with_runner(
             "evaluationMs": record.output.evaluation_ms,
             "peakPrivateBytes": record.output.peak_private_bytes,
             "workingSetBytes": record.output.working_set_bytes,
-            "factorPayloadBytes": record.output.factor_payload_bytes,
+            "runtimeAdapterStorageBytes": record.output.adapter_storage_bytes,
             "graphIdentity": record.output.graph_identity,
             "forwardComplete": record.output.forward_complete,
             "rollbackStateParity": record.output.rollback_state_parity,
@@ -3789,32 +3912,57 @@ mod tests {
                 .ok_or_else(|| format!("Missing stub metrics for {}", invocation.arm.as_str()))?;
             let step_digest = std::iter::repeat_n(digest_char, 64).collect::<String>();
             let per_step_eval_ms = (latency_ms * 0.9)
-                / f64::from(u32::try_from(invocation.expected_tokens.max(1)).unwrap_or(1));
-            let stdout_line = json!({
-                "event": "forward-step",
-                "position": 0,
-                "input_token": 100,
-                "greedy_token": 200,
-                "logits": {
-                    "role": "logits-snapshot",
-                    "name": "logits-0.f32le",
-                    "bytes": 993_280,
-                    "sha256": step_digest,
-                },
-                "identity": format!("stub-graph-{}", invocation.arm.as_str()),
-                "evaluation_milliseconds": per_step_eval_ms,
-                "multiRankAdapterStorageBytes": 4_096_000_u64,
-            });
+                / f64::from(u32::try_from(invocation.expected.tokens.len().max(1)).unwrap_or(1));
             let mut stdout = String::new();
-            for _ in 0..invocation.expected_tokens {
+            for (position, token) in invocation.expected.tokens.iter().enumerate() {
+                let mut stdout_line = forward_step_fixture(
+                    &invocation.expected,
+                    position,
+                    *token,
+                    &step_digest,
+                );
+                stdout_line["identity"] = json!(format!("stub-graph-{}", invocation.arm.as_str()));
+                stdout_line["evaluation_milliseconds"] = json!(per_step_eval_ms);
                 stdout.push_str(&stdout_line.to_string());
                 stdout.push('\n');
             }
-            let mut parsed = parse_forward_stdout(&stdout, invocation.expected_tokens, latency_ms)?;
+            let mut parsed = parse_forward_stdout(&stdout, &invocation.expected, latency_ms)?;
             parsed.peak_private_bytes = Some(peak_private_bytes);
             parsed.working_set_bytes = Some(peak_private_bytes - 50_000_000);
             Ok(parsed)
         }
+    }
+
+    fn forward_step_fixture(
+        expected: &ForwardExpectation<'_>,
+        position: usize,
+        token: u32,
+        digest: &str,
+    ) -> Value {
+        let mut record = json!({
+            "event": "forward-step",
+            "position": position,
+            "input_token": token,
+            "greedy_token": 200,
+            "logit_count": BONSAI_VOCAB_SIZE,
+            "logits": {
+                "role": "logits-snapshot",
+                "name": format!("logits-{position}.f32le"),
+                "bytes": BONSAI_LOGIT_BYTES,
+                "sha256": digest,
+            },
+            "identity": "fixture-graph",
+            "backend_requested": expected.backend.as_str(),
+            "row_workers": expected.row_workers,
+        });
+        if let Some(adapter) = &expected.adapter {
+            record["multiRankAdapterSha256"] = json!(adapter.sha256);
+            record["multiRankAdapterScaleBits"] = json!(adapter.scale_bits);
+            record["multiRankAdapterExecutionMode"] = json!(adapter.mode);
+            record["multiRankAdapterStorageBytes"] = json!(4_096_000_u64);
+            record["multiRankAdapterExecutionIdentity"] = json!("fixture-adapter");
+        }
+        record
     }
 
     fn connected_power() -> PowerSnapshot {
@@ -4203,21 +4351,84 @@ mod tests {
 
         // 6. Optional rollback_state_parity parsing and wall_ms fallback when evaluation_milliseconds is omitted.
         let digest = hex_fill('9');
-        let line_without_eval = json!({
-            "event": "forward-step",
-            "logits": { "sha256": digest },
-            "rollback_state_parity": true
-        })
-        .to_string();
-        let parsed = parse_forward_stdout(&line_without_eval, 1, 123.0)?;
+        let expected = ForwardExpectation {
+            tokens: &[1],
+            backend: SwiftBackend::Scalar,
+            row_workers: 1,
+            adapter: None,
+        };
+        let mut line_without_eval = forward_step_fixture(&expected, 0, 1, &digest);
+        line_without_eval["rollback_state_parity"] = json!(true);
+        let parsed = parse_forward_stdout(&line_without_eval.to_string(), &expected, 123.0)?;
         assert_eq!(parsed.latency_ms, 123.0);
         assert_eq!(parsed.evaluation_ms, None);
         assert_eq!(parsed.rollback_state_parity, Some(true));
         assert!(parse_forward_stdout(
             "{\"event\":\"forward-step\",\"identity\":\"first\"}\n{\"event\":\"forward-step\",\"identity\":\"second\"}",
-            2,
+            &expected,
             123.0
         ).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn execute_admits_ordered_forward_tokens_controls_and_exact_logit_artifacts() -> Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-WeightEditForwardAdmission")?;
+        let digest = hex_fill('a');
+        let expected = ForwardExpectation {
+            tokens: &[17, 25],
+            backend: SwiftBackend::Scalar,
+            row_workers: 4,
+            adapter: Some(ExpectedAdapter {
+                sha256: &digest,
+                scale_bits: "3f800000".into(),
+                mode: "sparse-a",
+            }),
+        };
+        let bytes = vec![0_u8; usize::try_from(BONSAI_LOGIT_BYTES).map_err(|err| err.to_string())?];
+        let logit_sha256 = crate::identity::sha256(&bytes);
+        let first = forward_step_fixture(&expected, 0, 17, &logit_sha256);
+        let second = forward_step_fixture(&expected, 1, 25, &logit_sha256);
+        let stdout = format!("{first}\n{second}\n");
+        let output = parse_forward_stdout(&stdout, &expected, 15.0)?;
+        assert!(output.forward_complete);
+        assert_eq!(output.adapter_storage_bytes, Some(4_096_000));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        assert!(verify_forward_artifacts(scratch.path(), &output, deadline).is_err());
+        for position in 0..2 {
+            fs::write(scratch.join(format!("logits-{position}.f32le")), &bytes)
+                .map_err(|err| err.to_string())?;
+        }
+        verify_forward_artifacts(scratch.path(), &output, deadline)?;
+        let mut altered = bytes;
+        altered[0] = 1;
+        fs::write(scratch.join("logits-0.f32le"), altered).map_err(|err| err.to_string())?;
+        assert!(verify_forward_artifacts(scratch.path(), &output, deadline).is_err());
+
+        for (key, value) in [
+            ("position", json!(0)),
+            ("input_token", json!(17)),
+            ("identity", json!("another-graph")),
+            ("backend_requested", json!("neon")),
+            ("row_workers", json!(1)),
+            ("logit_count", json!(1)),
+            ("multiRankAdapterSha256", json!(hex_fill('b'))),
+            ("multiRankAdapterStorageBytes", json!(8)),
+            ("multiRankAdapterScaleBits", json!("00000000")),
+            ("multiRankAdapterExecutionIdentity", json!("another-adapter")),
+            ("multiRankAdapterExecutionMode", json!("dense")),
+            ("logits", json!({"role":"logits-snapshot","name":"../outside.f32le","bytes":BONSAI_LOGIT_BYTES,"sha256":logit_sha256})),
+        ] {
+            let mut bad = second.clone();
+            bad[key] = value;
+            assert!(parse_forward_stdout(&format!("{first}\n{bad}"), &expected, 15.0).is_err(), "{key}");
+        }
+        assert!(parse_forward_stdout(&format!("{second}\n{first}"), &expected, 15.0).is_err());
+        assert!(parse_forward_stdout(&first.to_string(), &expected, 15.0).is_err());
+        assert!(parse_forward_stdout(&format!("{stdout}{second}"), &expected, 15.0).is_err());
+        let ambiguous = stdout.replacen("\"position\":0", "\"position\":1,\"position\":0", 1);
+        assert_ne!(ambiguous, stdout);
+        assert!(parse_forward_stdout(&ambiguous, &expected, 15.0).is_err());
         Ok(())
     }
 }
