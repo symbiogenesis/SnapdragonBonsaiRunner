@@ -51,14 +51,18 @@ pub(in super::super) fn add_reviews(
             "schemaVersion":1,"reviewerId":review["reviewerId"],"modelId":review["modelId"],
             "modelVersion":review["modelVersion"],"context":context,"orientation":review["orientation"],
             "independentContextSha256": if index == 0 {"33".repeat(32)} else {"44".repeat(32)}, "items":{},
+            "counterbalancedContextSha256": if index == 0 {"55".repeat(32)} else {"66".repeat(32)}, "counterbalancedItems":{},
         });
         for (anchor, expected) in anchors.items.iter().zip([
             ["grounded","ungrounded"], ["partial","ungrounded"], ["abstain","abstain"],
         ]) {
-            qualification["items"][&anchor.id] = pair(
+            let decisions = pair(
                 judgment(&anchor.answers[0], expected[0]), judgment(&anchor.answers[1], expected[1]),
                 anchor.image_present.then_some(sha256(CONTROL_PNG).as_str()),
             );
+            qualification["counterbalancedItems"][&anchor.id] = json!({
+                "armA":decisions["armB"], "armB":decisions["armA"], "imageSha256":decisions["imageSha256"]});
+            qualification["items"][&anchor.id] = decisions;
         }
         let path = scratch.join(format!("anchor-review-{index}.json"));
         let sha = write(&path,&qualification)?;

@@ -116,9 +116,11 @@ struct Qualification {
     model_id: String,
     model_version: String,
     independent_context_sha256: String,
+    counterbalanced_context_sha256: String,
     context: ImageContext,
     orientation: Orientation,
     items: BTreeMap<String, ImagePair>,
+    counterbalanced_items: BTreeMap<String, ImagePair>,
 }
 
 #[derive(Deserialize)]
@@ -141,6 +143,7 @@ impl Qualification {
             || self.context.policy_sha256 != policy_sha
             || !is_lower_hex(&self.context.configuration_sha256, 64)
             || !is_lower_hex(&self.independent_context_sha256, 64)
+            || !is_lower_hex(&self.counterbalanced_context_sha256, 64)
             || !is_lower_hex(pin, 64) || images.qualification_sha256 != pin
             || self.reviewer_id != review.reviewer_id || self.model_id != review.model_id
             || self.model_version != review.model_version || self.orientation != review.orientation
@@ -148,7 +151,7 @@ impl Qualification {
             return Err("ZwZ2 judge identity, configuration, policy, order or qualification pin changed.".into());
         }
         let anchors: AnchorSet = serde_json::from_str(ANCHORS).map_err(|e| e.to_string())?;
-        if self.items.len() != anchors.items.len() {
+        if self.items.len() != anchors.items.len() || self.counterbalanced_items.len() != anchors.items.len() {
             return Err("U5 requires both decisions on every frozen image control.".into());
         }
         let image_sha = sha256(CONTROL_PNG);
@@ -160,18 +163,18 @@ impl Qualification {
                 "control-03" => [Abstain, Abstain],
                 _ => return Err("Unknown U5 image control.".into()),
             };
-            let pair = self.items.get(&anchor.id).ok_or("U5 image control omitted.")?;
-            if pair.image_sha256.as_deref() != anchor.image_present.then_some(image_sha.as_str()) {
-                return Err("U5 image control modality or image digest changed.".into());
-            }
-            let arms = match self.orientation {
-                Orientation::PacketOrder => [&pair.arm_a, &pair.arm_b],
-                Orientation::ReversedPacketOrder => [&pair.arm_b, &pair.arm_a],
-            };
-            for ((judgment, wanted), answer) in arms.into_iter().zip(expected).zip(anchor.answers) {
-                judgment.verify(&answer)?;
-                if judgment.decision != wanted {
-                    return Err(format!("U5 image judge missed a mandatory control on {}.", anchor.id));
+            let reversed = self.orientation == Orientation::ReversedPacketOrder;
+            for (items, reverse) in [(&self.items, reversed), (&self.counterbalanced_items, !reversed)] {
+                let pair = items.get(&anchor.id).ok_or("U5 image control omitted.")?;
+                if pair.image_sha256.as_deref() != anchor.image_present.then_some(image_sha.as_str()) {
+                    return Err("U5 image control modality or image digest changed.".into());
+                }
+                let arms = if reverse { [&pair.arm_b, &pair.arm_a] } else { [&pair.arm_a, &pair.arm_b] };
+                for ((judgment, wanted), answer) in arms.into_iter().zip(expected).zip(&anchor.answers) {
+                    judgment.verify(answer)?;
+                    if judgment.decision != wanted {
+                        return Err(format!("U5 image judge missed a mandatory control on {}.", anchor.id));
+                    }
                 }
             }
         }
@@ -256,6 +259,7 @@ impl ImageEvidence {
             if !review.image_review.as_ref().is_some_and(|images| images.items.keys().eq(ids.iter()))
                 || !contexts.insert(review.independent_context_sha256.as_str())
                 || !contexts.insert(qualification.independent_context_sha256.as_str())
+                || !contexts.insert(qualification.counterbalanced_context_sha256.as_str())
             {
                 return Err("ZwZ2 reviews require distinct qualification and scoring contexts and the full image inventory.".into());
             }
@@ -347,7 +351,7 @@ impl ImageEvidence {
             "policySha256": self.qualifications[0].context.policy_sha256,
             "qualificationSha256s": self.qualification_sha256s,
             "heldoutImagesScored": self.answers.len(),
-            "anchorArmsRequiredPerReviewer": 6,
+            "anchorArmsRequiredPerReviewer": 12,
         })
     }
 

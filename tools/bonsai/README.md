@@ -300,11 +300,13 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   modality-loss item. Record schema 1, the same `reviewerId`, `modelId`,
   `modelVersion`, `context`, and `orientation` as the corresponding review,
   a distinct `independentContextSha256`, and `items` with the same typed
-  decisions (`imageSha256: null` for missing modality). Freeze each receipt
+  decisions (`imageSha256: null` for missing modality). Repeat the same
+  controls in the opposite order in a fresh `counterbalancedContextSha256`
+  and freeze its `counterbalancedItems`. Freeze each receipt
   and pass its independently obtained `{path, sha256}` in
   `applyConfig.agentReviews.imageQualifications`, in primary then secondary
   order. Present the second grader with reversed answers in both sessions.
-  All six anchor decisions per grader must match the frozen labels. These
+  All twelve anchor decisions per grader must match the frozen labels. These
   controls exercise the cross-region grounding dimension on the supplied
   reference image. Preserve the original inputs, including failed or
   abstained assessments. [Independent control packet](../../docs/fixtures/zwz2/grounding-anchors.json)
