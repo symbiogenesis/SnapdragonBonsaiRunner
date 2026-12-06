@@ -199,8 +199,9 @@ and transcript for leaked lookup commands or raw appendices.
 Check exact fixture-defined lookup IDs, facts, cited titles and formatted answers
 mechanically wherever the fixture admits an unambiguous oracle. For open answer
 wording or evidence relevance, blind the complete answer and retrieved excerpts
-for independent rubric judgments using the seeded facts as the reference;
-require the decision to remain unchanged under the independent review controls.
+for qualified independent agent rubric judgments using the seeded facts as the
+reference; require the decision to remain unchanged under the independent
+review controls.
 
 Record time to first useful answer and to complete answer for each branch.
 Where source-bound diagnostics permit, attribute the work to history fitting
@@ -240,7 +241,7 @@ for a declared collection; do not split a matrix into repeated laptop trials.
 
 Count words as nonempty runs separated by Unicode whitespace in the complete
 final answer, including any headings; punctuation within a run does not split it.
-Record the count and independent reviewer's identity with each exact answer hash.
+Record the count and independent assessment identities with each exact answer hash.
 Check deterministic requirements against the frozen oracles first. For residual
 judgments, independent blinded agents review the exact hashed final answer with
 the complete relevant context and frozen rubric. Score each applicable
@@ -262,7 +263,8 @@ packet threshold, not a change to independent LoRA/default-promotion gates.
 Flag generic filler, invented canon, unwanted refusals, abrupt truncation and
 contradictions separately; a high average cannot erase a failed task/dimension.
 A scene packet does not qualify whole-story coherence. For a story claim the
-reviewer needs the complete relevant narrative and its unresolved promises.
+assessment agents need the complete relevant narrative and its unresolved
+promises.
 When comparing candidates, blind the labels, predeclare order and tolerances,
 and preserve losing/no-go outcomes. Keep private writing local.
 
@@ -271,7 +273,8 @@ and preserve losing/no-go outcomes. Keep private writing local.
 The four writing tasks above use the paired scorer with task IDs `scene-v1`,
 `continuity-v1`, `revision-v1` and `practical-ideation-v1`, respectively.
 Each checks its own inclusive word range. The original Practical ideation
-prompt leaves schedule formatting open, so the reviewer checks its duration.
+prompt leaves schedule formatting open, so independent agents check its
+duration if no exact automated oracle applies.
 The fenced schedule check below applies to the companion prompt.
 
 Use `timed-skill-exchange-v1` as a companion to the Practical ideation prompt above.
@@ -347,8 +350,8 @@ The report's `objectivePolicy` records the fixed prompt digest, the SHA-256 of
 the scorer's compiled-in `tools/bonsai/src/creative_review.rs` source bytes,
 the word-count rule and inclusive bounds, and the applicable schedule target.
 Bind the executable and toolchain to the review record. Match the original
-prompt and blind reviewer's answer to their hashes. The reviewer still
-checks whether the schedule represents the full plan and scores prose,
+prompt and each blinded answer to their hashes. Independent agents still
+check whether the schedule represents the full plan and score prose,
 feasibility and usefulness. Use the original Practical ideation prompt and its
 independent rubric review for the original packet. Apply the independent
 review controls to every new assessment. Keep objective changes alongside the paired resource

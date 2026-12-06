@@ -459,8 +459,8 @@ inference, quality and low-rank transfer remain unmeasured.
    In `dr-g2-capture`, supply `mmprojPath`, `multimodalPrompts`, and
    `visionPrimary: true`. Each image case carries `promptId`, `category`,
    `promptText`, `imagePath`,
-   `imageSha256`, and optional `maxCompletionTokens`. Give the reviewer the
-   exact hash-matched PNG and the frozen answer rubric with the blinded
+   `imageSha256`, and optional `maxCompletionTokens`. Give each independent
+   image-capable agent the exact hash-matched PNG and the frozen answer rubric with the blinded
    packet. Check known image facts and expected answer fields mechanically
    when an oracle exists; use independent image-capable agents for the
    remaining correctness and visual grounding criteria. Missing access to the
@@ -544,7 +544,7 @@ held-out prompts, power, resources and cleanup. Use the pending gates in
      native `Ternary-Bonsai-2.5-27B-PQ2_0` (Orca-free) default when present and
      verified locally (`pinned_daisyrose_lora_artifact` keeps `Ok(None)` without
      a remote `source`).
-   - **Trials #2–#4 + delegated blinded review ([bonsai-2-5-x2-vet.md](evidence/bonsai-2-5-x2-vet.md)):**
+   - **Trials #2–#4 + blinded agent assessment ([bonsai-2-5-x2-vet.md](evidence/bonsai-2-5-x2-vet.md)):**
      On `bonsai-2.5-pq2` Orca-free + `daisyrose-npu-r16-drw1.gguf` (`scale 1.0`,
      `reasoningEffort: "medium"`, `reasoningBudget: 448`), Trial #2 (`886.959 s`,
      `900 s` AC allowance) sealed zero-scale parity (`0` mismatches) and `3/3`
@@ -553,7 +553,7 @@ held-out prompts, power, resources and cleanup. Use the pending gates in
      `drG2Passed: false` (`9d8e9a71...`, `3.2 < 3.5`). Bounded disjoint `n = 3`
      Thinking-OFF Trial #4 (`459.898 s <= 540 s` AC, `creative-b25-002..004`
      merged against sealed Trial #2 into `c708ef98...`, receipt `eff37bb1...`,
-     owner-delegated blinded `reviewerId: "agent-delegated-by-owner"` applied via
+     blinded agent `reviewerId: "agent-delegated-by-owner"` applied via
      `dr-g2-apply-reviews` / `dr-g2-score`) returned **`drG2Passed: true`** across
      all `4/4` gates: `capabilityGain` `+0.8333` (`3.1667` vs `2.3333`; `coding`
      `+1.5`, `reasoning` `+1.0`, `IF` `0.0`), `antiLoopingPreservation`
@@ -561,12 +561,12 @@ held-out prompts, power, resources and cleanup. Use the pending gates in
      `creativeAndOrcaNonRegression` candidate beat baseline on `3/3` prompts
      (`3.4` vs `3.1`, `3.6` vs `2.2`, `3.5` vs `3.2`; median `3.5 >= 3.1`,
      `min = 3.4 >= 3.0`, `0` refusals), and `zeroScaleIdentity` (`0/1`
-     mismatches). The delegated verdict retains its original provenance.
+     mismatches). The verdict retains its original provenance.
      For independent review, verify the selected packet, responses, capture
      evidence and key against the recorded digests. Generate a new packet with
      a private fresh `blindSalt` because historical write-ups disclose arm
-     mappings for some reused prompts. Give the reviewer only the new blinded
-     packet. Keep the reviewed packet and score receipt with the verified
+     mappings for some reused prompts. Give each assessment agent only the new
+     blinded packet. Keep the reviewed packet and score receipt with the verified
      inputs. The losing Trial #3 remains part of the record.
    - **Newly landed `DR-C1` work in `..\prism-inference`:**
      - `examples/swift_model_check.rs`, `examples/swift_model_check/request_timing.rs`,

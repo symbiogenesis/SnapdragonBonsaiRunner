@@ -143,7 +143,7 @@ emitting a packet can wait for the next codec callback. The
 motivate these changes; audible pacing, request gaps and real-device playback
 remain independent audio quality and resource gates. Check supply/underrun and
 timing receipts and complete audio; use the [speech packet's rubric](daily-use-review.md#speech-listening-packet)
-with an independent audio-capable agent (or listener) for residual audible
+with qualified independent audio-capable agents for residual audible
 quality. Source PCM conservation alone establishes neither actual driver
 playback nor audible continuity.
 

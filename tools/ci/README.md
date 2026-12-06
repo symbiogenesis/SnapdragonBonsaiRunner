@@ -559,7 +559,7 @@ The [native CPU bundle evaluator](../cpu-bundle/README.md) documents the
 retired `0.1.23`/`0.1.25` comparison and current-source offline admission.
 
 Native `plan`/`screen-plan` commands inspect LoRA/PTQ1 policy without capture.
-Outstanding model/device/provenance/performance/human gates live in [PLAN.md](../../PLAN.md).
+Outstanding model/device/provenance/performance and independent evaluation gates live in [PLAN.md](../../PLAN.md).
 
 ## Current source acceptance contract
 

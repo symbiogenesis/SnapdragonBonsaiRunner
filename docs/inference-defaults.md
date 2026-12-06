@@ -139,7 +139,7 @@ where applicable.
   ([`Qwen3.8-27B-antislop`](research-register.md#decoding-samplers-and-test-time-scaling)) stays
   opt-in and unqualified under `U6`, preserving zero default penalties.
 
-Charge predictor work, extra prefills, failed attempts and human revisions to
+Charge predictor work, extra prefills, failed attempts and revision work to
 useful completed-answer time under the [measurement protocol](performance-expectations.md#measurement-and-comparison).
 Preserve selected Thinking/Extra effort, exact reservations, cancellation and
 truthful truncation.

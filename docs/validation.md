@@ -400,8 +400,8 @@ context, phases, incomplete Stop, counter domains and prelaunch rejection.
 independent audio fixtures, readiness types, incomplete comparison pairs, hostile
 HTTP framing and original request deadlines. Evaluation requires a prebuilt tool;
 self-hosted, missing and unknown environments reject before preparation storage.
-Hosted speech resource results establish no Snapdragon conclusion. Actual-model quality needs
-independent listening.
+Hosted speech resource results establish no Snapdragon conclusion. Actual-model
+quality needs independent measurements and qualified audio-capable agent assessment.
 
 ## Standards
 
@@ -719,8 +719,8 @@ historical answers retain their original identities and cannot qualify new sourc
 ### Mechanical and agent-decidable gates
 
 Technical qualification derives a verdict from evidence under the owning
-contract's thresholds and scope. A reviewer
-may be an independent agent when the following method is qualified for that gate.
+contract's thresholds and scope using mechanical checks and qualified
+independent agent assessments.
 Owner CI operation, push/publication authorization, credentials, private-data
 disclosure and explicit preference choices remain separate authorization
 boundaries under [AGENTS.md](../AGENTS.md); qualification never grants them.
@@ -755,9 +755,9 @@ boundaries under [AGENTS.md](../AGENTS.md); qualification never grants them.
    before relying on the method; a pass on known bad evidence blocks
    qualification. The candidate and its reviewer must not select their own
    easier rubric, calibration set, or alternate reviewer after seeing scores.
-4. Bind the policy/rubric and all reviewed content digests, reviewer identity,
-   type (mechanical, agent or human), agent model/version/configuration where
-   available, review order, structured criterion results and supporting
+4. Bind the policy/rubric and all reviewed content digests, assessment identity,
+   method (mechanical or independent agent), agent model/version/configuration
+   where available, review order, structured criterion results and supporting
    observations, independent verdict and limitations. Independently pin
    review evidence and unblinding inputs. Native scorers must validate exact
    scope, evidence identity, required review inventory, thresholds and distinct
@@ -769,17 +769,17 @@ boundaries under [AGENTS.md](../AGENTS.md); qualification never grants them.
 5. For desktop acceptance, drive fixed keyboard, IME, Narrator and interaction
    cases against the shipped entry point; assert UI Automation properties/events,
    focus, expected text/caret/selection, bounds, clipping, reflow, contrast and
-   task completion. A capable agent can compare process-bound captures and
-   recorded assistive output against expected outcomes for residual visual or
-   auditory checks. See [Windows accessibility testing](https://learn.microsoft.com/en-us/windows/apps/design/accessibility/accessibility-testing).
+   task completion. Qualified independent agents compare process-bound captures
+   and recorded assistive output against expected outcomes for residual visual
+   or auditory checks. See [Windows accessibility testing](https://learn.microsoft.com/en-us/windows/apps/design/accessibility/accessibility-testing).
    For speech, use frozen independent transcript references, WER/CER,
    known pronunciation targets, PCM/sample integrity, silence/clipping/glitches,
-   loudness and playback timing/underrun checks. Require actual audio and a
-   capable independent reviewer for residual timbre, prosody, intelligibility
-   and audible continuity; ASR or waveform metrics alone do not prove these
-   properties. Keep real-device playback separate from file capture. If an
-   observation or modality is unavailable, retain its gate as pending rather
-   than turning a proxy measurement into an acceptance claim. The
+   loudness and playback timing/underrun checks. Require actual audio and
+   qualified independent audio-capable agent assessments for residual timbre,
+   prosody, intelligibility and audible continuity; ASR or waveform metrics
+   alone do not prove these properties. Keep real-device playback separate from
+   file capture. If an observation or modality is unavailable, retain its gate as
+   pending rather than turning a proxy measurement into an acceptance claim. The
    [prosody/intelligibility evaluation study](https://arxiv.org/abs/2509.20485)
    describes limitations of WER and pitch metrics; it does not add a new
    runtime dependency or establish an accepted audio judge.

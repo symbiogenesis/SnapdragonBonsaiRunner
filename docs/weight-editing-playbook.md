@@ -471,7 +471,7 @@ the WAVs in durable evidence.
 
 The independent
 schema-2 policy binds `capturesSha256`, `assessmentSha256`, a rubric file pin,
-two assigned reviewers (`listener`, `modelVersion`, `configurationSha256`,
+two assigned audio-capable agent reviewers (`listener`, `modelVersion`, `configurationSha256`,
 `contextSha256`), a two-element ordered `contexts` pin array and one
 `firstReviewerEditedFirst` boolean per frozen pair in capture order.
 Native consensus replays both exact neutral contexts; a schema-1
@@ -489,7 +489,7 @@ consensus checks both inventories and assignments, applies the unchanged
 rubric thresholds independently, and leaves abstention or material disagreement
 pending. It does not authenticate external reviewer independence or actual
 audio access, or qualify uninterrupted power, production parity, performance or
-promotion. Actual clips and qualified audio-capable reviewers remain required
+promotion. Actual clips and qualified audio-capable assessment agents remain required
 under the existing [gate decision protocol](validation.md#mechanical-and-agent-decidable-gates).
 
 For either experiment, omit `-PrintRequestOnly` during the declared workload.

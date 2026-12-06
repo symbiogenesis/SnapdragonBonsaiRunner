@@ -798,7 +798,8 @@ and codec rates. Stage fusion or RVQ speculation must retain voice identity,
 accepted-prefix state, bounded scratch and cancellation. Model-family similarity
 does not establish compatible streaming ASR state or artifact support. The
 [speech measurement contract](performance-expectations.md#q4-speech-resource-comparison)
-requires real-device audio and independent listening.
+requires real-device audio observations and qualified independent audio-capable
+agent assessment of residual perceptual criteria.
 
 ### 2026 systems, measurement and output-budget work
 
@@ -969,7 +970,8 @@ Larger context windows do not by themselves provide reliable story memory.
 
 These sources support [speech measurement](performance-expectations.md#q4-speech-resource-comparison)
 and [sample/resource conservation](streaming-resources.md). They do not replace
-independent listening or complete-answer review.
+qualified independent agent assessment of complete audio or answers for residual
+rubric criteria.
 
 | Reference | Useful idea and adoption boundary |
 | --- | --- |

@@ -1703,17 +1703,17 @@ Use a fresh, predeclared bounded owner workload only after a conservative
 whole-work estimate and power/cleanup admission; otherwise use the owning
 hosted lane. No existing single-order quantization capture substitutes for
 these four clips, and no live evaluation is authorized by producing this plan.
-For new promotion, use the
+Promotion requires the
 [mechanical and agent-decidable gate protocol](../../docs/validation.md#mechanical-and-agent-decidable-gates):
-two independent capable audio reviews with reversed arm order, qualified review
-admission, and both assessments passing. The existing single-review listening
-scorer and this plan do not establish that new promotion verdict.
+two independent audio-capable agent assessments with reversed arm order,
+qualified review admission, and both assessments passing. The single-review
+listening scorer and this plan do not establish a promotion verdict.
 
 Pass `{"operation":"tts-edit-listening","captures":{"path":"…","sha256":"…"},"review":{"path":"…","sha256":"…"}}`
 to `bonsai-tools speech-evaluation`. Freeze the capture manifest before
-unblinding. Give the independent listener the requested text and voice design
-with clips identified only by request and WAV hashes. Retain the original
-samples, playback order, and the listener's signed-off review.
+unblinding. Give the independent audio-capable agent the requested text and
+voice design with clips identified only by request and WAV hashes. Retain the
+original samples, playback order, and the agent's frozen review.
 
 The schema-1 capture manifest names `executableSha256`, `modelSetSha256`
 (the pinned talker, Base and codec identities), `settingsSha256` (including seed,
@@ -1733,8 +1733,8 @@ pair with `requestSha256`, `wavSha256`, `dropouts`, `missingWords`,
 same request share one observation. The command verifies the named WAV bytes,
 rejects missing or extra observations and reports each pair's change in
 design adherence, the dimension floors and any reported defects. Preserve
-losing pairs and ties. Held-out coverage and independent listening remain
-reviewer decisions. [Listening rubric](../../docs/daily-use-review.md#speech-listening-packet)
+losing pairs and ties. Verify held-out coverage and qualify independent audio
+assessment separately. [Listening rubric](../../docs/daily-use-review.md#speech-listening-packet)
 
 For an additional held-out edit screen, include the independently frozen
 `assessment` file pin. This schema-1 plan repeats the profile fields and
@@ -1751,7 +1751,7 @@ and no lower than its baseline score, and no edited dropouts, missing words
 or truncation. A failure retains the pair-level outcomes; when the plan is
 absent, the screen verdict is null and only descriptive scores are returned.
 The scorer cannot independently verify blinding, content disjointness,
-human rating accuracy or producer provenance; those remain required before
+agent-rating accuracy or producer provenance; those remain required before
 qualification.
 
 ## Hexagon preparation and bounded device probes
@@ -1865,7 +1865,7 @@ frozen.
 
 A frozen assessment contains the following fields:
 
-- `reviewMethod`: `independent-agent` or `independent-human`, a concrete
+- `reviewMethod`: `independent-agent`, a concrete
   `reviewerId` distinct from the author, producer and other reviewer, nullable
   `reviewerModel` and `reviewerConfigurationSha256` (retain when available).
 - `rubricSha256`, `blindPacketSha256`, and two `answers` entries in the

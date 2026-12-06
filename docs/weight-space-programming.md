@@ -182,8 +182,8 @@ Unicode in each split. Use these task families to build disjoint groups:
 | Creative output | Scene, dialogue and constrained revision | New briefs with perspective, continuity and ending constraints | Original scenes and revisions with separate checks for prose, continuity and task completion |
 | Intended adapter behavior | Examples of the declared behavior and adjacent preservation cases | New examples that probe the boundary and neighboring ordinary tasks | Fresh positive and preservation cases with a frozen rubric derived from the approved adapter's stated purpose |
 
-A reviewer (human or agent) independent of fitting and candidate selection
-seals the held-out prompt, history, reference and rubric bytes before selection. Bind their digests
+An agent independent of fitting and candidate selection seals the held-out
+prompt, history, reference and rubric bytes before selection. Bind their digests
 and compare rendered input identities for exact duplicates across splits. Review
 semantic overlap by group against the frozen sources, answer families and
 group membership; exclude uncertain groups before selection. Freeze candidate
@@ -197,15 +197,16 @@ The native [calibration manifest](../tools/bonsai/README.md#bonsai-25-calibratio
 binds reviewed render/token identities across fit, development and untouched
 groups and admits one model-free W8 capture plan. Schema 1 covers the
 adapter-free PQ2 teacher. Schema 2 binds the locked PQ2 or PTQ1 representation
-and optional standard adapter digest and scale. The reviewer
+and optional standard adapter digest and scale. The independent agent
 can compute identities privately and seal the untouched packet before sharing
 digests. The intake enforces exact duplicate and selected-prefix checks.
-Reviewers own semantic overlap, actual rendering/tokenizer proof and the larger
-W1 quality-set coverage. The plan's work bound counts both passes and captures
-one site. Capture setup, source verification, power, deadline and retention
+Use independent mechanical checks for actual rendering/tokenizer proof and W1
+quality-set coverage, with independent agent assessment of residual semantic
+overlap. The plan's work bound counts both passes and captures one site.
+Capture setup, source verification, power, deadline and retention
 remain in the selected native workload's acceptance.
 
-Score exact-reference checks mechanically. Independently review the remaining
+Score exact-reference checks mechanically. Independent agents review the remaining
 criteria on the exact final answer bytes under blinded, balanced arm labels
 using the [0–4 rubric anchors](daily-use-review.md#creative-writing-packet) and
 the independent agent review controls. Record the criteria that admit an exact
@@ -226,7 +227,7 @@ For native W1 scoring, freeze `w1Assessment.rubricSha256` and each task's
 typed `baselineReviewEvidence`, `middleControl.reviewEvidence` and
 `candidateReviewEvidence`. Each contains `objectiveEvidence` with the exact
 answer, policy and receipt digests and mandatory/objective verdicts, and two
-`dimensionReviews` with explicit independent-agent or independent-human method,
+`dimensionReviews` with explicit `independent-agent` method,
 distinct reviewer and decision identities, exact answer and rubric digests,
 and the agreed scores, reasons and supporting passages for all frozen
 dimensions. The scorer rejects mismatched summaries and provenance, and
@@ -732,10 +733,11 @@ tasks must separately rate prose, continuity and task completion. Supply an
 affirmative `infrastructureValid` observation and mandatory/objective verdicts
 for each complete answer, with `objectiveEvidence` identifying the frozen
 policy, exact answer and oracle receipt. Each arm's `dimensionReviews` must
-include two distinct independent reviewers, each with explicit agent or human
-method, reviewer identity, exact answer and rubric digests, decision digest,
-and ratings with reasons and supporting passages. A missing typed review or
-unresolved dimension disagreement produces a pending review-evidence screen;
+include two distinct independent agent reviewers, each with explicit
+`independent-agent` method, reviewer identity, exact answer and rubric digests,
+decision digest, and ratings with reasons and supporting passages. A missing
+typed review or unresolved dimension disagreement produces a pending
+review-evidence screen;
 historical scalar scores remain diagnostic only and are not rewritten.
 Normal and equal-resource candidate ratings must meet the 3/4 floor, paired-loss
 cap, 0.25-point category/dimension mean paired-loss cap and objective
