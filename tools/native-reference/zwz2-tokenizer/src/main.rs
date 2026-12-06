@@ -12,7 +12,9 @@ use bonsai_prism_runtime::{
     Result,
     chat::ChatTemplate,
     model::swift::Representation,
-    swift_chat::{ContentPart, ImageChunkPlan, MultimodalContent, MultimodalMessage, SwiftChatSession},
+    swift_chat::{
+        ContentPart, ImageChunkPlan, MultimodalContent, MultimodalMessage, SwiftChatSession,
+    },
     vision::plan_image_grid,
 };
 use serde_json::{Value, json};
@@ -88,7 +90,10 @@ fn turns() -> Result<[Turn; 3]> {
         Turn {
             name: "queue-cards",
             prompt: prompt.into(),
-            grid: Some(ImageChunkPlan { grid_width: w / 32, grid_height: h / 32 }),
+            grid: Some(ImageChunkPlan {
+                grid_width: w / 32,
+                grid_height: h / 32,
+            }),
         },
     ])
 }
@@ -196,7 +201,11 @@ fn native_pq2(path: &Path, result: &mut Value) -> Result<()> {
             }
             None => MultimodalContent::Text(&prompt),
         };
-        let message = MultimodalMessage { role: "user", content, reasoning_content: None };
+        let message = MultimodalMessage {
+            role: "user",
+            content,
+            reasoning_content: None,
+        };
         let prepared = session.prepare_multimodal_with_thinking(&[message], 128, false)?;
         let tokens = prepared.tokenization.token_ids;
         rows.push(json!({
