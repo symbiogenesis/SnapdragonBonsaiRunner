@@ -206,7 +206,7 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   To generate an enabled candidate, supply `promotionReview.scoredEvidencePath`
   from `dr-g2-apply-reviews`, `promotionReview.applyReceiptPath` containing its
   JSON receipt and `promotionReview.applyReceiptSha256` from an independent
-  integrity record. The receipt must record a passing result, verified review
+  integrity record. New enablement requires schema-2 independent reviewer provenance, a passing result, verified review
   input pins and a private 32-byte blind salt. The scorer replays the exact
   scored bytes and checks the text-quality verdict against the lock's base,
   adapter digest, rank, target count and configured scale. Bonsai 2.5 evidence
@@ -217,7 +217,7 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   `"bonsai-2.5-pq2"` and also accepts `"bonsai-2.5-ptq1"`, `"nariq-2.5bpw"`,
   `"nariq-3.0bpw"`, `"nariq-2.0bpw"`, and historical `"swift-pq2"`.
   The default baseline has `orcaAdapterSha256: null` and `orcaScale: 0.0`.
-  In existing evidence, an omitted `baseModel` identifies historical Swift PQ2.
+  Archived scored receipts are replay-only and cannot enable a new candidate.
   The planner accepts `includeMultimodalChecks`, `candidateAdapterSha256`,
   `candidateMaxRank`, `candidateTargetCount`, `scaleGrid`, and optional
   `outputPath`. The scorer checks `evidencePath` fail-closed
@@ -244,19 +244,28 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   `blindSalt` encoded as lowercase hex. The tool checks the four file digests
   and rejects the original salt before writing a fresh packet and key. The
   receipt includes the two original packet and key digests alongside the new
-  ones. `dr-g2-apply-reviews` checks the reviewer’s packet category and
-  text against the evidence and key, and checks the image digest for image
-  items. Supply the reviewer the exact PNG whose SHA-256 appears in the packet.
-  The operation applies the scores to a fresh
-  `outputPath`, and scores the result via `dr-g2-score`. Its receipt binds the
-  exact input evidence, completed review, key and updated evidence bytes.
-  For independent review, supply `applyConfig.inputPins` with the lowercase
-  `evidenceSha256` and `blindKeySha256` from the fresh blind-packet receipt and
-  the `reviewSha256` recorded before key access. The operation verifies all
-  three byte digests before unblinding, then records `inputPinsVerified: true`.
-  It records `privateBlindSaltUsed: true` for a key with a lowercase 64-hex
-  salt without disclosing the salt. Save the JSON receipt and record its
-  SHA-256 separately before using it for enabled lock generation.
+  ones. For current qualification, apply two independent frozen reviews of
+  the prepared active-PQ2 text-only short screen with its exact six scored
+  prompts, separate zero-scale control and `[0.0, 1.0]` scale grid. Use
+  `applyConfig.inputPins` with independent lowercase `evidenceSha256`,
+  `blindKeySha256` and first `reviewSha256`, and `applyConfig.agentReviews`
+  with `packetPath` / `packetSha256`, `rubricPath` / `rubricSha256`, and
+  `secondReviewPath` / `secondReviewSha256`. The rubric must match the
+  [source-bound rubric](src/lora_diff_audit/readiness/short_rubric.json).
+  Give independent agents only their blinded packets in opposite arm order
+  and the frozen rubric. Each review binds distinct reviewer and context
+  provenance, exact answer digests, four reasoned half-point criterion
+  decisions per arm, and applicable refusal observations. Freeze both
+  reviews before unblinding. The application verifies complete answers,
+  exact inventory and content, independent contexts, opposite arm order
+  and criterion agreement, producing schema-2 scored evidence without
+  changing numerical thresholds. See
+  [the active DR-G2 contract](../../docs/daisyrose-composition.md#active-pq2-review-and-replacement-capture).
+  The receipt binds the independent review and content pins and exact updated
+  evidence. Keep its JSON and authenticated SHA-256 for enabled lock generation.
+  Structural checks do not authenticate reviewer identities or prove actual
+  independence; qualification remains separate. Archived schema-1 scored
+  evidence and its numeric verdict are replay-only.
 - `"dr-g2-capture"`: native Windows capture (`captureConfig`: `serverPath`,
   optional lowercase `serverSha256`, `modelPath`, optional lowercase `modelSha256`,
   `candidateAdapterPath`, optional lowercase `candidateAdapterSha256`,

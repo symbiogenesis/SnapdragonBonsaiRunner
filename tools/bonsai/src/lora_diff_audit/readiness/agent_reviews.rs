@@ -1,5 +1,4 @@
-//! Provenance-aware DR-G2 text review admission. Legacy human receipts remain
-//! independently replayable; agent reviews never set the human-reviewed bit.
+//! Source-bound independent DR-G2 text review admission. Archived score receipts are replay-only.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -673,7 +672,26 @@ mod tests {
         // model quality or authenticity of any real reviewer.
         let scratch = ScratchDir::new("dr-g2-agent-reviews")?;
         let run = super::super::super::run;
-        let sha = "aa".repeat(32);
+        let adapter_path = scratch.join("reviewed-candidate.gguf");
+        let make_pair = |name: &str| super::super::super::gguf_adapter::ExportTensorPair {
+            gguf_base_name: name.to_owned(),
+            in_features: 5_120,
+            out_features: 1_024,
+            rank: 2,
+            lora_a_f32: vec![0.01; 10_240],
+            lora_b_f32: vec![0.02; 2_048],
+        };
+        let sha = super::super::super::gguf_adapter::write_lora_gguf(
+            &adapter_path,
+            super::super::super::ExportDtype::F16,
+            2.0,
+            &[],
+            &[
+                make_pair("blk.3.attn_k.weight"),
+                make_pair("blk.3.attn_v.weight"),
+            ],
+        )?
+        .sha256;
         let plan = run(json!({
             "schemaVersion": 1, "operation": "dr-g2-plan",
             "screenConfig": {"baseModel":"bonsai-2.5-pq2", "includeMultimodalChecks":false,
@@ -817,10 +835,24 @@ mod tests {
             assert!(matches!(run(rejected), Err(error) if error.contains(expected)));
             assert!(!output_path.exists());
         }
+        let mut ambiguous_request = request.clone();
+        ambiguous_request["applyConfig"]["historicalReplay"] = json!(true);
+        assert!(
+            matches!(run(ambiguous_request), Err(error) if error.contains("cannot be combined"))
+        );
+        assert!(!output_path.exists());
         let applied = run(request)?;
         assert_eq!(applied["schemaVersion"], 2);
         assert_eq!(applied["drG2Passed"], true);
         assert_eq!(applied["agentReview"]["reviewMethod"], METHOD);
+        super::super::tests::verify_reviewed_lock_generation(
+            &scratch,
+            &adapter_path,
+            &output_path,
+            &evidence_path,
+            10,
+            &applied,
+        )?;
         let scored = super::super::read_dr_g2_evidence(&output_path)?;
         assert!(!scored.thinking_on_prompts[0].candidate.human_reviewed);
         assert_eq!(score_dr_g2_evidence(&scored)?["drG2Passed"], true);
