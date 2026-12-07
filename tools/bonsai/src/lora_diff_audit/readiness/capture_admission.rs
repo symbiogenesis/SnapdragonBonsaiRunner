@@ -20,10 +20,10 @@ const PRISM_LOCK: &str = include_str!("../../../../../config/prism-inference.loc
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct PromotionCapture {
-    receipt_path: PathBuf,
-    receipt_sha256: String,
-    helper_sha256: String,
-    responses_sha256: String,
+    pub(super) receipt_path: PathBuf,
+    pub(super) receipt_sha256: String,
+    pub(super) helper_sha256: String,
+    pub(super) responses_sha256: String,
 }
 
 #[derive(Deserialize)]

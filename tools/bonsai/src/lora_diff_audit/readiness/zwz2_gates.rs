@@ -1,6 +1,6 @@
 //! Fail-closed ZwZ2 tokenizer, projector, composition, and master readiness gates.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use bonsai_cpu_policy::{

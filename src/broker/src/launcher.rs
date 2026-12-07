@@ -2134,7 +2134,7 @@ impl LaunchConfig {
         compacted_ffn_plan: Option<&std::path::Path>,
         ffn_compensation: Option<&std::path::Path>,
         residual_projection: Option<&bonsai_artifacts::VerifiedFile>,
-        mmproj: Option<(&bonsai_artifacts::VerifiedFile, &str)>,
+        mmproj: Option<&bonsai_artifacts::VerifiedFile>,
         credentials: &PrivateCredentials,
         broker_pipe: bool,
     ) -> Vec<PathBuf> {

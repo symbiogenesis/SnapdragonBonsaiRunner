@@ -2585,6 +2585,7 @@ mod tests {
             tts_quantization: "Q8_0".into(),
             nariq_variant: None,
             bonsai25_variant: None,
+            vision_projector: None,
         };
         let generated_path = {
             let working = working_directory(&base_request)?;
