@@ -60,6 +60,8 @@ mod speech;
 #[cfg(windows)]
 mod startup;
 #[cfg(windows)]
+mod thinking;
+#[cfg(windows)]
 mod tool_capture;
 #[cfg(windows)]
 mod tts;
