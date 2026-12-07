@@ -292,6 +292,7 @@ playback for a hidden response.
 | **Close find / Escape** | Close Find and clear its highlights. A further Escape stops generation in the responding chat, or speech, when no popup or dialog owns it. |
 | **Latest / down arrow** | Return to the newest message. |
 | Message **Copy** | Copy exact source text, including Markdown. Assistant responses render supported Markdown natively; selecting text copies its displayed form. Generated links remain inert, HTML stays literal and code never executes. |
+| **Copy thinking** | Copy a response's reasoning text and any embedded externalized sequential-thinking ledger block alongside **Show thinking / Hide thinking**. |
 | **Edit and resend / Regenerate** | Create and send a branch using the verified history prefix, preserving the original chat and draft. |
 | **Branch from here** | Create a branch without sending. A selected user message becomes the new draft. |
 | **Continue response** | Send an explicit continuation for the latest answer in context, preserving the current draft. Appears directly beneath the latest interrupted or reply-capped answer, and in the latest answer's message menu. |
@@ -361,7 +362,7 @@ closes the popup; Enter cannot send the background draft.
 | Response setting | Default and behavior |
 | --- | --- |
 | **Thinking** | Off. Enables reasoning on the next response and every Extra effort pass. |
-| **Extra effort** | Off. Makes at most three sequential plan/draft/review calls. Stage labels and complete drafts stay visible; a truncated revision does not replace a complete draft. Quality gains remain unproven. |
+| **Extra effort** | Off. Default **Plan -> Draft -> Review** makes at most three sequential calls; **Settings → Response** also offers **RSA Multi-Draft Synthesis** and **Sequential Thinking (External Ledger)** (up to 10 structured steps plus final answer over an external working-state ledger with rejected-idea tombstones, two-stage `RECALL`/`GET` retrieval, and a self-delimiting Markdown block stored in thinking that resumes across turns or when pasted into a message). Stage labels and complete drafts stay visible; a truncated revision does not replace a complete draft. Quality gains remain unproven. |
 | **Reply length** | 4,096 reasoning-inclusive tokens per segment. Advanced controls also offer 512/1,024/2,048, subject to exact context admission and the 64-token reserve, plus per-conversation **Auto-continue long responses** (on by default). |
 | **Adapter strength** | 1.3 for the pinned adapter; advanced controls offer 0–2 in 0.1 steps. Zero disables its correction for that response. Effects on quality remain experimental. |
 

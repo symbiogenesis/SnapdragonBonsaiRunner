@@ -33,9 +33,9 @@ still need [acceptance testing](PLAN.md).
 
 - Separate conversations and drafts, local search, and encrypted workspace
   storage that can be disabled in Settings.
-- Optional Thinking, Extra effort planning/review and multi-draft synthesis,
-  cognitive/sampling controls, and adjustable DaisyRose multi-rank LoRA strength
-  when configured.
+- Optional Thinking, Extra effort planning/review, multi-draft synthesis, and
+  external-ledger sequential thinking, cognitive/sampling controls, and
+  adjustable DaisyRose multi-rank LoRA strength when configured.
 - UTF-8 text/code file attachments and isolated image/video decoding for
   multimodal prompts.
 - Local dictation, audio-file transcription, and read-aloud with a voice

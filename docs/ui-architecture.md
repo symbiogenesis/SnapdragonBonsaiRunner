@@ -165,7 +165,12 @@ interrupted stream keeps its last valid continuation text for recovery.
 
 Extra effort answers the original task directly after a fully received but
 incomplete or empty plan. A fully received review with no visible revision keeps
-the complete draft and its reasoning.
+the complete draft and its reasoning. With **Sequential Thinking (External Ledger)**,
+Extra effort keeps an append-only trace, mutable working state, and rejected-idea
+tombstones outside the model's context (up to 10 steps with two-stage `RECALL`/`GET`
+retrieval before a final answering pass), strips prior ledger blocks from wire requests,
+and attaches the compacted self-delimiting Markdown ledger to the answer's thinking so
+it can resume across turns or when pasted into a message.
 
 Capacity stays pending until authenticated startup reports it. Retry clears stale
 capacity. Extra effort guidance covers its first pass only. A smaller reply limit
@@ -401,7 +406,8 @@ Guidance performs no network/disk work.
 
 Message headers contain speaker, Copy, read-aloud and iteration actions. Cards use
 16-point horizontal/12-point vertical insets with a 12-point gap; text wrapping and
-Find geometry use those same insets. Thinking expands to measured text height.
+Find geometry use those same insets. Thinking expands to measured text height beside
+a **Copy thinking** action.
 Read-aloud/Stop stays keyboard accessible; unavailable speech reserves no footer.
 
 Full model errors remain in session memory across conversation switches; recovery
