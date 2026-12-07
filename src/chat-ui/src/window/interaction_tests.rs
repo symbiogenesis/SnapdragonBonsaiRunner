@@ -1478,6 +1478,49 @@ fn thinking_toggle_reveals_current_streamed_reasoning_after_each_expansion() {
 }
 
 #[test]
+fn copy_thinking_button_copies_message_reasoning() {
+    let mut fixture = (Fixture::new(true), Option::<String>::None);
+    let expected = "External ledger reasoning block.";
+    fixture.0.app.model = ModelLifecycle::Generating;
+    fixture
+        .0
+        .app
+        .model_event(Event::Reasoning(expected.to_owned()));
+    let mut chat = Harness::builder()
+        .with_size([1180.0, 860.0])
+        .with_max_steps(8)
+        .with_theme(egui::Theme::Dark)
+        .with_context_setup(configure_test_context)
+        .build_ui_state(
+            |ui, (fixture, copied): &mut (Fixture, Option<String>)| {
+                fixture.app.handle_input_shortcuts(ui.ctx());
+                fixture.app.draw(ui);
+                ui.ctx().output(|output| {
+                    for command in &output.commands {
+                        if let egui::OutputCommand::CopyText(text) = command {
+                            *copied = Some(text.clone());
+                        }
+                    }
+                });
+            },
+            fixture,
+        );
+    chat.run();
+    let toggle = chat
+        .get_by_role_and_label(egui::Role::Button, "Show thinking")
+        .rect();
+    let copy_button = chat
+        .get_by_role_and_label(egui::Role::Button, "Copy thinking")
+        .rect();
+    assert!((copy_button.center().y - toggle.center().y).abs() < 0.5);
+    assert!(copy_button.left() >= toggle.right());
+    chat.get_by_role_and_label(egui::Role::Button, "Copy thinking")
+        .click();
+    chat.run();
+    assert_eq!(chat.state().1.as_deref(), Some(expected));
+}
+
+#[test]
 fn streaming_append_preserves_a_real_transcript_text_selection() {
     let mut chat = harness([1180.0, 860.0], true);
     chat.state_mut().app.model = ModelLifecycle::Generating;

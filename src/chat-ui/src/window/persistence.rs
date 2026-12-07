@@ -2479,6 +2479,15 @@ mod tests {
         assert_eq!(restored_custom.cognitive, custom.cognitive);
         assert_eq!(restored_custom.memory, custom.memory);
 
+        custom.cognitive.extra_effort_strategy = client::ExtraEffortStrategy::SequentialThinking;
+        let saved_sequential = custom.workspace_bytes()?;
+        let mut restored_sequential = state();
+        restored_sequential.restore_workspace(&saved_sequential)?;
+        assert_eq!(
+            restored_sequential.cognitive.extra_effort_strategy,
+            client::ExtraEffortStrategy::SequentialThinking
+        );
+
         let mut legacy_no_cog: serde_json::Value =
             serde_json::from_slice(&saved_custom).map_err(io::Error::other)?;
         if let Some(root) = legacy_no_cog.as_object_mut() {

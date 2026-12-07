@@ -734,6 +734,7 @@ fn cognitive_preferences(
                         for option in [
                             ExtraEffortStrategy::PlanDraftReview,
                             ExtraEffortStrategy::MultiDraftSynthesis,
+                            ExtraEffortStrategy::SequentialThinking,
                         ] {
                             ui.selectable_value(
                                 &mut cognitive.extra_effort_strategy,

@@ -2110,13 +2110,32 @@ impl Message {
                     );
                 });
                 let toggle_response = child
-                    .scope(|ui| {
-                        ui.spacing_mut().button_padding = egui::vec2(6.0, 4.0);
-                        ui.add(
-                            super::controls::quiet_button((chevron, label))
-                                .gap(6.0)
-                                .min_size(egui::vec2(0.0, MESSAGE_ACTION_SIZE)),
-                        )
+                    .horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let toggle = ui
+                            .scope(|ui| {
+                                ui.spacing_mut().button_padding = egui::vec2(6.0, 4.0);
+                                ui.add(
+                                    super::controls::quiet_button((chevron, label))
+                                        .gap(6.0)
+                                        .min_size(egui::vec2(0.0, MESSAGE_ACTION_SIZE)),
+                                )
+                            })
+                            .inner;
+                        let copy_id = ui.make_persistent_id(("reasoning-copy", self.id));
+                        super::controls::CopyButton::new("Copy thinking", copy_id)
+                            .source(egui::Id::unique((
+                                "reasoning-copy-src",
+                                self.id,
+                                self.reasoning.len(),
+                            )))
+                            .quiet(true)
+                            .icon_only(true)
+                            .min_size(egui::Vec2::splat(MESSAGE_ACTION_SIZE))
+                            .corner_radius(8)
+                            .tooltip("Copy thinking")
+                            .show(ui, || self.reasoning.as_str().to_owned());
+                        toggle
                     })
                     .inner;
                 if toggle_response
