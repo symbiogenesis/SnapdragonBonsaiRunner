@@ -84,6 +84,15 @@ impl TextSegmentCache {
 
 pub(super) enum CachedSegment {
     Text(TextSegmentCache),
+    CodeBlock {
+        language: Arc<str>,
+        text: TextSegmentCache,
+        index: usize,
+    },
+    BlockQuote {
+        text: TextSegmentCache,
+        index: usize,
+    },
     Image {
         svg: PrehashedSvg,
         intrinsic_size: Vec2,
@@ -97,9 +106,45 @@ pub(super) enum CachedSegment {
 }
 
 impl CachedSegment {
+    pub(super) const fn text_cache(&self) -> Option<&TextSegmentCache> {
+        match self {
+            Self::Text(text) | Self::CodeBlock { text, .. } | Self::BlockQuote { text, .. } => {
+                Some(text)
+            }
+            Self::Image { .. } | Self::GeneratingImage { .. } => None,
+        }
+    }
+
+    const fn text_cache_mut(&mut self) -> Option<&mut TextSegmentCache> {
+        match self {
+            Self::Text(text) | Self::CodeBlock { text, .. } | Self::BlockQuote { text, .. } => {
+                Some(text)
+            }
+            Self::Image { .. } | Self::GeneratingImage { .. } => None,
+        }
+    }
+
+    const fn text_top_inset(&self) -> f32 {
+        match self {
+            Self::CodeBlock { .. } => {
+                formatting::CODE_BLOCK_HEADER_HEIGHT + formatting::CODE_BLOCK_PAD_Y
+            }
+            Self::BlockQuote { .. } => formatting::BLOCK_QUOTE_PAD_Y,
+            Self::Text(_) | Self::Image { .. } | Self::GeneratingImage { .. } => 0.0,
+        }
+    }
+
     fn height(&self) -> f32 {
         match self {
             Self::Text(text) => text.body.size().y,
+            Self::CodeBlock { text, .. } => {
+                formatting::CODE_BLOCK_HEADER_HEIGHT
+                    + 2.0 * formatting::CODE_BLOCK_PAD_Y
+                    + text.body.size().y.max(18.0)
+            }
+            Self::BlockQuote { text, .. } => (text.body.size().y
+                + 2.0 * formatting::BLOCK_QUOTE_PAD_Y)
+                .max(formatting::BLOCK_QUOTE_MIN_HEIGHT),
             Self::Image { card_size, .. } | Self::GeneratingImage { card_size } => card_size.y,
         }
     }
@@ -116,6 +161,9 @@ pub(super) struct LayoutStyleKey {
     pub(super) reasoning_color: Color32,
     pub(super) highlight_fill: Color32,
     pub(super) highlight_color: Color32,
+    pub(super) dark_mode: bool,
+    pub(super) high_contrast: bool,
+    pub(super) override_text_color: Option<Color32>,
 }
 
 impl LayoutStyleKey {
@@ -131,6 +179,9 @@ impl LayoutStyleKey {
             reasoning_color: visuals.weak_text_color(),
             highlight_fill: visuals.selection.bg_fill,
             highlight_color: visuals.selection.stroke.color,
+            dark_mode: visuals.dark_mode,
+            high_contrast: super::appearance::is_high_contrast(visuals),
+            override_text_color: visuals.override_text_color,
         }
     }
 }
@@ -142,6 +193,7 @@ struct LayoutCache {
     color: Color32,
     code_background: Option<Color32>,
     strong_color: Option<Color32>,
+    assistant_syntax_theme: Option<(bool, bool, Option<Color32>)>,
     reasoning_color: Color32,
     body_revision: u64,
     pending: bool,
@@ -172,26 +224,20 @@ enum RetainedPrefix {
 impl LayoutCache {
     #[cfg(test)]
     pub(super) fn first_text(&self) -> Option<&TextSegmentCache> {
-        self.segments.iter().find_map(|segment| match segment {
-            CachedSegment::Text(text) => Some(text),
-            CachedSegment::Image { .. } | CachedSegment::GeneratingImage { .. } => None,
-        })
+        self.segments.iter().find_map(CachedSegment::text_cache)
     }
 
     pub(super) fn text_offset_y(&self, source_offset: usize) -> Option<f32> {
         let first_segment = first_offset_segment(&self.segments, source_offset);
-        let (index, text) = self
+        let (index, segment, text) = self
             .segments
             .iter()
             .enumerate()
             .skip(first_segment)
-            .find_map(|(index, segment)| match segment {
-                CachedSegment::Text(text) => Some((index, text)),
-                CachedSegment::Image { .. } | CachedSegment::GeneratingImage { .. } => None,
-            })?;
+            .find_map(|(index, segment)| segment.text_cache().map(|text| (index, segment, text)))?;
         let y = index.checked_sub(1).map_or(0.0, |previous| {
             self.segment_ends[previous] + MESSAGE_CONTENT_GAP
-        });
+        }) + segment.text_top_inset();
         let display = text.source_map.offset(source_offset);
         let characters = text.body.job.text.get(..display)?.chars().count();
         Some(
@@ -276,12 +322,12 @@ fn first_offset_segment(segments: &[CachedSegment], source_offset: usize) -> usi
     // set a boundary, but can still receive the existing clamped cursor.
     segments
         .iter()
-        .rposition(|segment| match segment {
-            CachedSegment::Text(text) => text
-                .source_map
-                .first_source_start()
-                .is_some_and(|start| start <= source_offset),
-            CachedSegment::Image { .. } | CachedSegment::GeneratingImage { .. } => false,
+        .rposition(|segment| {
+            segment.text_cache().is_some_and(|text| {
+                text.source_map
+                    .first_source_start()
+                    .is_some_and(|start| start <= source_offset)
+            })
         })
         .unwrap_or(0)
 }
@@ -1188,6 +1234,11 @@ impl Message {
         let color = style.color;
         let code_background = (self.role == Role::Assistant).then_some(style.code_background);
         let strong_color = (self.role == Role::Assistant).then_some(style.strong_color);
+        let assistant_syntax_theme = (self.role == Role::Assistant).then_some((
+            style.dark_mode,
+            style.high_contrast,
+            style.override_text_color,
+        ));
         let reasoning_color = style.reasoning_color;
         let pixels_per_point = style.pixels_per_point;
         let text_size = style.text_size;
@@ -1211,6 +1262,7 @@ impl Message {
                 && cache.color == color
                 && cache.code_background == code_background
                 && cache.strong_color == strong_color
+                && cache.assistant_syntax_theme == assistant_syntax_theme
                 && (matches.is_empty()
                     || (cache.highlight_fill == highlight_fill
                         && cache.highlight_color == highlight_color));
@@ -1327,7 +1379,7 @@ impl Message {
                 let first_active_segment = first_offset_segment(&segments, selected.start);
                 for (index, segment) in segments.iter_mut().enumerate().skip(start_index) {
                     let active_here = index >= first_active_segment;
-                    if let CachedSegment::Text(text) = segment {
+                    if let Some(text) = segment.text_cache_mut() {
                         let mapped = text.source_map.range(selected.clone());
                         text.underline = if active_here || !mapped.is_empty() {
                             active_underline(
@@ -1343,7 +1395,7 @@ impl Message {
                 }
             } else if had_selection {
                 for segment in &mut segments {
-                    if let CachedSegment::Text(text) = segment {
+                    if let Some(text) = segment.text_cache_mut() {
                         text.underline.clear();
                     }
                 }
@@ -1365,6 +1417,7 @@ impl Message {
             color,
             code_background,
             strong_color,
+            assistant_syntax_theme,
             reasoning_color,
             body_revision: self.body_revision,
             pending: self.pending,
@@ -1438,6 +1491,12 @@ impl Message {
                     == (self.role == Role::Assistant).then_some(style.code_background)
                 && cache.strong_color
                     == (self.role == Role::Assistant).then_some(style.strong_color)
+                && cache.assistant_syntax_theme
+                    == (self.role == Role::Assistant).then_some((
+                        style.dark_mode,
+                        style.high_contrast,
+                        style.override_text_color,
+                    ))
                 && cache.highlights == highlights
                 && (highlights.count == 0
                     || (cache.highlight_fill == style.highlight_fill
@@ -1503,7 +1562,7 @@ impl Message {
                 width,
                 tail_segments,
                 false,
-                0,
+                formatting::LayoutPrefix::default(),
                 Some(&old_tail),
                 &mut cached,
             );
@@ -1544,7 +1603,12 @@ impl Message {
                 width,
                 tail_segments,
                 show_generating,
-                anchor.prefix_images,
+                formatting::LayoutPrefix {
+                    segments: anchor.prefix_segments,
+                    images: anchor.prefix_images,
+                    code_blocks: anchor.prefix_code_blocks,
+                    block_quotes: anchor.prefix_block_quotes,
+                },
                 Some(&old_tail),
                 &mut cached,
             );
@@ -1585,7 +1649,7 @@ impl Message {
             width,
             layout.tail,
             layout.generating,
-            retained.images,
+            retained,
             previous_tail.as_deref(),
             &mut cached,
         );
@@ -1598,7 +1662,7 @@ impl Message {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "Appending laid-out segments matches reusable tail galleys and image cards."
+        reason = "Appending laid-out segments matches reusable tail galleys and card indices."
     )]
     fn append_cached_segments(
         &mut self,
@@ -1606,10 +1670,13 @@ impl Message {
         width: f32,
         body_segments: Vec<formatting::BodySegment>,
         show_generating: bool,
-        mut image_index: usize,
+        prefix_counts: formatting::LayoutPrefix,
         previous_segments: Option<&[CachedSegment]>,
         cached: &mut Vec<CachedSegment>,
     ) {
+        let mut image_index = prefix_counts.images;
+        let mut code_block_index = prefix_counts.code_blocks;
+        let mut block_quote_index = prefix_counts.block_quotes;
         let mut prev_cursor = 0_usize;
         for segment in body_segments {
             match segment {
@@ -1662,6 +1729,132 @@ impl Message {
                         underline: Vec::new(),
                         chunk_digest: layout.chunk_digest,
                     }));
+                }
+                formatting::BodySegment::ReusedCodeBlock { language, text } => {
+                    if let Some(prevs) = previous_segments {
+                        while let Some(prev) = prevs.get(prev_cursor) {
+                            prev_cursor += 1;
+                            if let CachedSegment::CodeBlock {
+                                text: candidate, ..
+                            } = prev
+                                && Arc::ptr_eq(&candidate.body, &text.body)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    cached.push(CachedSegment::CodeBlock {
+                        language,
+                        text,
+                        index: code_block_index,
+                    });
+                    code_block_index += 1;
+                }
+                formatting::BodySegment::CodeBlock { language, layout } => {
+                    let reused = previous_segments.and_then(|prevs| {
+                        prevs[prev_cursor..]
+                            .iter()
+                            .enumerate()
+                            .find_map(|(offset, seg)| {
+                                let CachedSegment::CodeBlock {
+                                    language: prev_lang,
+                                    text: prev,
+                                    ..
+                                } = seg
+                                else {
+                                    return None;
+                                };
+                                (prev_lang == &language
+                                    && prev.body.job.text == layout.job.text
+                                    && sections_match(
+                                        &prev.body.job.sections,
+                                        &layout.job.sections,
+                                    ))
+                                .then_some((prev_cursor + offset + 1, prev))
+                            })
+                    });
+                    let body = if let Some((next_cursor, prev)) = reused {
+                        prev_cursor = next_cursor;
+                        Arc::clone(&prev.body)
+                    } else {
+                        #[cfg(test)]
+                        {
+                            self.shaped_galleys += 1;
+                        }
+                        ui.fonts_mut(|fonts| fonts.layout_job(layout.job))
+                    };
+                    cached.push(CachedSegment::CodeBlock {
+                        language,
+                        text: TextSegmentCache {
+                            body,
+                            code_panels: Arc::default(),
+                            source_map: layout.source_map,
+                            underline: Vec::new(),
+                            chunk_digest: layout.chunk_digest,
+                        },
+                        index: code_block_index,
+                    });
+                    code_block_index += 1;
+                }
+                formatting::BodySegment::ReusedBlockQuote(text) => {
+                    if let Some(prevs) = previous_segments {
+                        while let Some(prev) = prevs.get(prev_cursor) {
+                            prev_cursor += 1;
+                            if let CachedSegment::BlockQuote {
+                                text: candidate, ..
+                            } = prev
+                                && Arc::ptr_eq(&candidate.body, &text.body)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    cached.push(CachedSegment::BlockQuote {
+                        text,
+                        index: block_quote_index,
+                    });
+                    block_quote_index += 1;
+                }
+                formatting::BodySegment::BlockQuote(layout) => {
+                    let reused = previous_segments.and_then(|prevs| {
+                        prevs[prev_cursor..]
+                            .iter()
+                            .enumerate()
+                            .find_map(|(offset, seg)| {
+                                let CachedSegment::BlockQuote { text: prev, .. } = seg else {
+                                    return None;
+                                };
+                                (prev.body.job.text == layout.job.text
+                                    && sections_match(
+                                        &prev.body.job.sections,
+                                        &layout.job.sections,
+                                    ))
+                                .then_some((prev_cursor + offset + 1, prev))
+                            })
+                    });
+                    let (body, code_panels) = if let Some((next_cursor, prev)) = reused {
+                        prev_cursor = next_cursor;
+                        (Arc::clone(&prev.body), Arc::clone(&prev.code_panels))
+                    } else {
+                        #[cfg(test)]
+                        {
+                            self.shaped_galleys += 1;
+                        }
+                        let body = ui.fonts_mut(|fonts| fonts.layout_job(layout.job));
+                        let code_panels = formatting::code_panels(&body);
+                        (body, code_panels)
+                    };
+                    cached.push(CachedSegment::BlockQuote {
+                        text: TextSegmentCache {
+                            body,
+                            code_panels,
+                            source_map: layout.source_map,
+                            underline: Vec::new(),
+                            chunk_digest: layout.chunk_digest,
+                        },
+                        index: block_quote_index,
+                    });
+                    block_quote_index += 1;
                 }
                 formatting::BodySegment::Image {
                     svg,
@@ -1816,13 +2009,48 @@ impl Message {
                 let target_segment =
                     target.map(|offset| (first_offset_segment(&cache.segments, offset), offset));
                 for (seg_index, segment) in cache.segments.iter().enumerate() {
+                    let target_here = target_segment
+                        .filter(|(first, _)| seg_index >= *first)
+                        .map(|(_, offset)| offset);
                     match segment {
                         CachedSegment::Text(text) => {
-                            let target_here = target_segment
-                                .filter(|(first, _)| seg_index >= *first)
-                                .map(|(_, offset)| offset);
                             if let Some(rect) = render_text_segment(
                                 &mut child,
+                                text,
+                                cache.highlight_color,
+                                target_here,
+                            ) {
+                                found_rect = Some(rect);
+                            }
+                        }
+                        CachedSegment::CodeBlock {
+                            language,
+                            text,
+                            index,
+                        } => {
+                            if let Some(rect) = render_code_block_segment(
+                                &mut child,
+                                self.id,
+                                self.body_revision,
+                                *index,
+                                cache.width,
+                                segment.height(),
+                                language,
+                                text,
+                                cache.highlight_color,
+                                target_here,
+                            ) {
+                                found_rect = Some(rect);
+                            }
+                        }
+                        CachedSegment::BlockQuote { text, index } => {
+                            if let Some(rect) = render_block_quote_segment(
+                                &mut child,
+                                self.id,
+                                self.body_revision,
+                                *index,
+                                cache.width,
+                                segment.height(),
                                 text,
                                 cache.highlight_color,
                                 target_here,
@@ -2150,6 +2378,248 @@ fn render_text_segment(
             .pos_from_cursor(egui::text::CCursor::new(characters))
             .translate(response.rect.min.to_vec2())
     })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Code block card rendering owns message/segment identity, measured height, language label, and Find target."
+)]
+fn render_code_block_segment(
+    ui: &mut egui::Ui,
+    message_id: u64,
+    body_revision: u64,
+    index: usize,
+    width: f32,
+    card_height: f32,
+    language: &str,
+    text: &TextSegmentCache,
+    highlight_color: Color32,
+    target: Option<usize>,
+) -> Option<egui::Rect> {
+    let (_, card_rect) = ui.allocate_space(Vec2::new(width.max(1.0), card_height));
+    let visuals = ui.visuals();
+    let high_contrast = super::appearance::is_high_contrast(visuals);
+    let code_bg = visuals.code.bg_color;
+    let border_color = visuals.widgets.noninteractive.bg_stroke.color;
+    let code_stroke = if high_contrast {
+        visuals.widgets.noninteractive.bg_stroke
+    } else {
+        egui::Stroke::new(1.0, border_color.gamma_multiply(0.65))
+    };
+    let dark_mode = visuals.dark_mode;
+    let weak_color = visuals.weak_text_color();
+
+    ui.painter().rect(
+        card_rect,
+        10.0,
+        code_bg,
+        code_stroke,
+        egui::StrokeKind::Inside,
+    );
+
+    let header_rect = egui::Rect::from_min_max(
+        card_rect.min,
+        egui::pos2(
+            card_rect.max.x,
+            (card_rect.min.y + formatting::CODE_BLOCK_HEADER_HEIGHT).min(card_rect.max.y),
+        ),
+    );
+    if !high_contrast {
+        let header_tint = if dark_mode {
+            Color32::from_white_alpha(8)
+        } else {
+            Color32::from_black_alpha(7)
+        };
+        ui.painter().rect_filled(
+            header_rect.shrink(1.0),
+            egui::CornerRadius {
+                nw: 9,
+                ne: 9,
+                sw: 0,
+                se: 0,
+            },
+            header_tint,
+        );
+    }
+    ui.painter().line_segment(
+        [
+            egui::pos2(card_rect.min.x + 1.0, header_rect.max.y),
+            egui::pos2(card_rect.max.x - 1.0, header_rect.max.y),
+        ],
+        egui::Stroke::new(
+            1.0,
+            if high_contrast {
+                border_color
+            } else {
+                border_color.gamma_multiply(0.5)
+            },
+        ),
+    );
+
+    let header_inner = header_rect.shrink2(egui::vec2(12.0, 2.0));
+    let mut header_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("code-block-header", message_id, index))
+            .max_rect(header_inner)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    header_ui.set_clip_rect(header_inner.intersect(ui.clip_rect()));
+    let display_lang = if language.is_empty() {
+        "code"
+    } else {
+        language
+    };
+    header_ui.label(
+        RichText::new(display_lang)
+            .font(FontId::monospace(12.0))
+            .color(weak_color),
+    );
+    header_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().button_padding = egui::vec2(7.0, 2.0);
+        let copy_id = ui.make_persistent_id(("code-block-copy", message_id, index));
+        super::controls::CopyButton::new("Copy", copy_id)
+            .accessible_name("Copy code")
+            .source(egui::Id::unique((
+                "code-block-copy-src",
+                message_id,
+                index,
+                body_revision,
+            )))
+            .quiet(true)
+            .min_size(egui::vec2(0.0, 24.0))
+            .corner_radius(6)
+            .tooltip("Copy code")
+            .show(ui, || text.body.job.text.clone());
+    });
+
+    let body_rect = egui::Rect::from_min_max(
+        egui::pos2(
+            card_rect.min.x + formatting::CODE_BLOCK_PAD_X,
+            header_rect.max.y + formatting::CODE_BLOCK_PAD_Y,
+        ),
+        egui::pos2(
+            (card_rect.max.x - formatting::CODE_BLOCK_PAD_X)
+                .max(card_rect.min.x + formatting::CODE_BLOCK_PAD_X + 1.0),
+            (card_rect.max.y - formatting::CODE_BLOCK_PAD_Y)
+                .max(header_rect.max.y + formatting::CODE_BLOCK_PAD_Y + 1.0),
+        ),
+    );
+    let mut body_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("code-block-body", message_id, index))
+            .max_rect(body_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    body_ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
+    render_text_segment(&mut body_ui, text, highlight_color, target)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Blockquote card rendering owns message/segment identity, measured height, and Find target."
+)]
+fn render_block_quote_segment(
+    ui: &mut egui::Ui,
+    message_id: u64,
+    body_revision: u64,
+    index: usize,
+    width: f32,
+    card_height: f32,
+    text: &TextSegmentCache,
+    highlight_color: Color32,
+    target: Option<usize>,
+) -> Option<egui::Rect> {
+    let (_, card_rect) = ui.allocate_space(Vec2::new(width.max(1.0), card_height));
+    let quote_hovered = ui.rect_contains_pointer(card_rect);
+    let visuals = ui.visuals();
+    let high_contrast = super::appearance::is_high_contrast(visuals);
+    let bg = if high_contrast {
+        visuals.extreme_bg_color
+    } else {
+        visuals.faint_bg_color.gamma_multiply(0.55)
+    };
+    let stroke = if high_contrast {
+        visuals.widgets.noninteractive.bg_stroke
+    } else {
+        egui::Stroke::NONE
+    };
+    let rail_color = if high_contrast {
+        visuals.widgets.noninteractive.bg_stroke.color
+    } else {
+        super::appearance::accent_color(visuals).gamma_multiply(0.75)
+    };
+    let weak_color = visuals.weak_text_color();
+
+    ui.painter()
+        .rect(card_rect, 8.0, bg, stroke, egui::StrokeKind::Inside);
+
+    let rail_rect = egui::Rect::from_min_max(
+        egui::pos2(card_rect.min.x + 3.0, card_rect.min.y + 5.0),
+        egui::pos2(
+            card_rect.min.x + 3.0 + formatting::BLOCK_QUOTE_BAR_WIDTH,
+            (card_rect.max.y - 5.0).max(card_rect.min.y + 6.0),
+        ),
+    );
+    ui.painter().rect_filled(rail_rect, 2.0, rail_color);
+
+    let body_rect = egui::Rect::from_min_max(
+        egui::pos2(
+            card_rect.min.x + formatting::BLOCK_QUOTE_PAD_LEFT,
+            card_rect.min.y + formatting::BLOCK_QUOTE_PAD_Y,
+        ),
+        egui::pos2(
+            (card_rect.max.x - formatting::BLOCK_QUOTE_PAD_RIGHT)
+                .max(card_rect.min.x + formatting::BLOCK_QUOTE_PAD_LEFT + 1.0),
+            (card_rect.max.y - formatting::BLOCK_QUOTE_PAD_Y)
+                .max(card_rect.min.y + formatting::BLOCK_QUOTE_PAD_Y + 1.0),
+        ),
+    );
+    let mut body_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("block-quote-body", message_id, index))
+            .max_rect(body_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    body_ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
+    let found_rect = render_text_segment(&mut body_ui, text, highlight_color, target);
+
+    let copy_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            (card_rect.max.x - 6.0 - 28.0).max(card_rect.min.x + 2.0),
+            card_rect.min.y + 6.0,
+        ),
+        Vec2::splat(28.0),
+    );
+    let mut copy_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("block-quote-copy-wrap", message_id, index))
+            .max_rect(copy_rect)
+            .layout(egui::Layout::centered_and_justified(
+                egui::Direction::LeftToRight,
+            )),
+    );
+    copy_ui.set_clip_rect(copy_rect.intersect(ui.clip_rect()));
+    let copy_id = copy_ui.make_persistent_id(("block-quote-copy", message_id, index));
+    super::controls::CopyButton::new("Copy quote", copy_id)
+        .source(egui::Id::unique((
+            "block-quote-copy-src",
+            message_id,
+            index,
+            body_revision,
+        )))
+        .icon_only(true)
+        .quiet(true)
+        .min_size(Vec2::splat(28.0))
+        .corner_radius(6)
+        .muted_color(if quote_hovered {
+            weak_color
+        } else {
+            weak_color.gamma_multiply(0.6)
+        })
+        .tooltip("Copy quote")
+        .show(&mut copy_ui, || text.body.job.text.clone());
+
+    found_rect
 }
 
 pub(super) fn aspect_fit_rect(bounds: egui::Rect, texture_size: Vec2) -> egui::Rect {

@@ -6,7 +6,7 @@ use bonsai_markdown_wire::MAX_MARKDOWN_BYTES;
 use std::{ops::Range, sync::Arc};
 
 mod pending;
-mod presentation;
+pub(in crate::window) mod presentation;
 pub(crate) mod wire;
 pub(super) use pending::Pending;
 #[cfg(test)]
@@ -14,6 +14,23 @@ mod tests;
 
 const MAX_STYLE_SPANS: usize = 16_384;
 const MAX_RENDERED_BYTES: usize = 4 * MAX_MARKDOWN_BYTES;
+
+pub(super) const CODE_BLOCK_HEADER_HEIGHT: f32 = 32.0;
+pub(super) const CODE_BLOCK_PAD_X: f32 = 14.0;
+pub(super) const CODE_BLOCK_PAD_Y: f32 = 10.0;
+pub(super) const BLOCK_QUOTE_BAR_WIDTH: f32 = 3.5;
+pub(super) const BLOCK_QUOTE_PAD_LEFT: f32 = 16.0;
+pub(super) const BLOCK_QUOTE_PAD_RIGHT: f32 = 40.0;
+pub(super) const BLOCK_QUOTE_PAD_Y: f32 = 10.0;
+pub(super) const BLOCK_QUOTE_MIN_HEIGHT: f32 = 40.0;
+
+pub(super) fn code_block_text_width(width: f32) -> f32 {
+    (width - 2.0 * CODE_BLOCK_PAD_X).max(64.0)
+}
+
+pub(super) fn block_quote_text_width(width: f32) -> f32 {
+    (width - BLOCK_QUOTE_PAD_LEFT - BLOCK_QUOTE_PAD_RIGHT).max(64.0)
+}
 
 #[derive(Clone)]
 struct Mapping {
@@ -145,6 +162,16 @@ pub(super) struct Layout {
 pub(super) enum BodySegment {
     Text(Layout),
     ReusedText(super::TextSegmentCache),
+    CodeBlock {
+        language: Arc<str>,
+        layout: Layout,
+    },
+    ReusedCodeBlock {
+        language: Arc<str>,
+        text: super::TextSegmentCache,
+    },
+    BlockQuote(Layout),
+    ReusedBlockQuote(super::TextSegmentCache),
     Image {
         svg: PrehashedSvg,
         intrinsic_size: egui::Vec2,
@@ -155,6 +182,8 @@ pub(super) enum BodySegment {
 pub(super) struct LayoutPrefix {
     pub(super) segments: usize,
     pub(super) images: usize,
+    pub(super) code_blocks: usize,
+    pub(super) block_quotes: usize,
 }
 
 pub(super) struct DocumentLayout {
@@ -749,12 +778,10 @@ impl ParsedDocument {
     }
 
     fn last_text(&self) -> Option<&wire::TextSegment> {
-        self.parts.iter().rev().find_map(|doc| {
-            doc.segments.iter().rev().find_map(|segment| match segment {
-                wire::Segment::Text(layout) => Some(layout),
-                wire::Segment::Image(_) => None,
-            })
-        })
+        self.parts
+            .iter()
+            .rev()
+            .find_map(|doc| doc.segments.iter().rev().find_map(wire::Segment::text))
     }
 
     const fn has_images(&self) -> bool {
@@ -816,8 +843,14 @@ fn rebase_document(doc: Arc<wire::Document>, offset: usize) -> Arc<wire::Documen
     match Arc::try_unwrap(doc) {
         Ok(mut owned) => {
             for segment in &mut owned.segments {
-                if let wire::Segment::Text(text) = segment {
-                    rebase_source_map(&mut text.source_map, offset);
+                match segment {
+                    wire::Segment::Text(text) | wire::Segment::BlockQuote(text) => {
+                        rebase_source_map(&mut text.source_map, offset);
+                    }
+                    wire::Segment::CodeBlock(code) => {
+                        rebase_source_map(&mut code.text.source_map, offset);
+                    }
+                    wire::Segment::Image(_) => {}
                 }
             }
             Arc::new(owned)
@@ -829,6 +862,15 @@ fn rebase_document(doc: Arc<wire::Document>, offset: usize) -> Arc<wire::Documen
                 .map(|segment| match segment {
                     wire::Segment::Text(text) => {
                         wire::Segment::Text(clone_text_segment_with_offset(text, offset))
+                    }
+                    wire::Segment::CodeBlock(code) => {
+                        wire::Segment::CodeBlock(wire::CodeBlockSegment {
+                            language: Arc::clone(&code.language),
+                            text: clone_text_segment_with_offset(&code.text, offset),
+                        })
+                    }
+                    wire::Segment::BlockQuote(text) => {
+                        wire::Segment::BlockQuote(clone_text_segment_with_offset(text, offset))
                     }
                     wire::Segment::Image(image) => wire::Segment::Image(image.clone()),
                 })
@@ -1067,14 +1109,53 @@ fn slice_doc_prefix(
                     segments: out_segments,
                 });
             }
+            wire::Segment::CodeBlock(code) => {
+                let entries = &code.text.source_map.entries;
+                let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
+                    return None;
+                };
+                if first.source.start >= abs_split {
+                    return (!out_segments.is_empty()).then_some(wire::Document {
+                        segments: out_segments,
+                    });
+                }
+                if last.source.end <= abs_split {
+                    if seg_idx + 1 == doc.segments.len() {
+                        return None;
+                    }
+                    out_segments.push(wire::Segment::CodeBlock(wire::CodeBlockSegment {
+                        language: Arc::clone(&code.language),
+                        text: clone_text_segment_with_offset(&code.text, 0),
+                    }));
+                    continue;
+                }
+                return None;
+            }
+            wire::Segment::BlockQuote(quote) => {
+                let entries = &quote.source_map.entries;
+                let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
+                    return None;
+                };
+                if first.source.start >= abs_split {
+                    return (!out_segments.is_empty()).then_some(wire::Document {
+                        segments: out_segments,
+                    });
+                }
+                if last.source.end <= abs_split {
+                    if seg_idx + 1 == doc.segments.len() {
+                        return None;
+                    }
+                    out_segments.push(wire::Segment::BlockQuote(clone_text_segment_with_offset(
+                        quote, 0,
+                    )));
+                    continue;
+                }
+                return None;
+            }
             wire::Segment::Image(image) => {
-                let next_text_abs =
-                    doc.segments[seg_idx + 1..]
-                        .iter()
-                        .find_map(|later| match later {
-                            wire::Segment::Text(text) => text.source_map.first_source_start(),
-                            wire::Segment::Image(_) => None,
-                        });
+                let next_text_abs = doc.segments[seg_idx + 1..]
+                    .iter()
+                    .find_map(|later| later.text().and_then(|t| t.source_map.first_source_start()));
                 match next_text_abs {
                     Some(next_start) if next_start <= abs_split => {
                         out_segments.push(wire::Segment::Image(image.clone()));
@@ -1127,6 +1208,8 @@ pub(super) struct PrefixAnchor {
     pub(super) doc: Arc<ParsedDocument>,
     pub(super) prefix_segments: usize,
     pub(super) prefix_images: usize,
+    pub(super) prefix_code_blocks: usize,
+    pub(super) prefix_block_quotes: usize,
     // Cumulative widget counts through each immutable, nonfinal parser part.
     settled_parts: Vec<LayoutPrefix>,
     last_block_display_start: usize,
@@ -1453,8 +1536,23 @@ struct ChunkRenderer<'a> {
 }
 
 impl<'a> ChunkRenderer<'a> {
-    fn chunk_digest(&self, chunk: Range<usize>, mut cursors: ParsedCursors) -> u64 {
+    fn chunk_digest(&self, chunk: Range<usize>, cursors: ParsedCursors) -> u64 {
+        self.chunk_digest_with_tag(chunk, cursors, None)
+    }
+
+    fn chunk_digest_with_tag(
+        &self,
+        chunk: Range<usize>,
+        mut cursors: ParsedCursors,
+        tag: Option<&str>,
+    ) -> u64 {
         let mut hasher = Fnv1a::new();
+        if let Some(tag) = tag {
+            hasher.write_u8(1);
+            hasher.write_str(tag);
+        } else {
+            hasher.write_u8(0);
+        }
         hasher.write_str(&self.parsed.text[chunk.clone()]);
 
         let mut mapping_count = 0_usize;
@@ -1490,7 +1588,8 @@ impl<'a> ChunkRenderer<'a> {
                     | (u8::from(span.is_code_block()) << 1)
                     | (u8::from(span.is_italic()) << 2)
                     | (u8::from(span.is_strong()) << 3)
-                    | (u8::from(span.is_strike()) << 4);
+                    | (u8::from(span.is_strike()) << 4)
+                    | (span.syntax_token().to_u8() << 5);
                 hasher.write_usize(start);
                 hasher.write_usize(end);
                 hasher.write_u8(flags);
@@ -1538,6 +1637,17 @@ impl<'a> ChunkRenderer<'a> {
         hasher.write_color(self.style.visuals.selection.stroke.color);
         hasher.write_u8(u8::from(crate::window::appearance::has_native_italics()));
         hasher.write_u8(u8::from(crate::window::appearance::has_native_code_italic()));
+        hasher.write_u8(u8::from(self.style.visuals.dark_mode));
+        hasher.write_u8(u8::from(crate::window::appearance::is_high_contrast(
+            self.style.visuals,
+        )));
+        match self.style.visuals.override_text_color {
+            Some(override_color) => {
+                hasher.write_u8(1);
+                hasher.write_color(override_color);
+            }
+            None => hasher.write_u8(0),
+        }
 
         hasher.0
     }
@@ -1774,7 +1884,7 @@ pub(super) fn layout_document_tail(
             }
             Some((rendered, generating))
         }
-        wire::Segment::Image(_) => {
+        wire::Segment::Image(_) | wire::Segment::CodeBlock(_) | wire::Segment::BlockQuote(_) => {
             let rendered = if tail_start < effective_body.len() {
                 plain_chunked(
                     &effective_body[tail_start..],
@@ -1789,6 +1899,46 @@ pub(super) fn layout_document_tail(
             Some((rendered, generating))
         }
     }
+}
+
+fn slice_segment_matches<'a>(
+    matches: &'a [search::Match],
+    match_cursor: &mut usize,
+    layout: &wire::TextSegment,
+    tail_start: usize,
+    include_tail: bool,
+) -> &'a [search::Match] {
+    while matches
+        .get(*match_cursor)
+        .is_some_and(|found| found.range.end <= tail_start)
+        && !layout
+            .source_map
+            .covers_exact(&matches[*match_cursor].range)
+        && layout
+            .source_map
+            .entries
+            .last()
+            .is_some_and(|entry| matches[*match_cursor].range.end <= entry.source.start)
+    {
+        *match_cursor += 1;
+    }
+    let mut slice_end = *match_cursor;
+    while let Some(found) = matches.get(slice_end) {
+        if found.range.end <= tail_start {
+            if layout.source_map.covers_exact(&found.range) {
+                slice_end += 1;
+            } else {
+                break;
+            }
+        } else if include_tail && found.range.start >= tail_start {
+            slice_end += 1;
+        } else {
+            break;
+        }
+    }
+    let slice = &matches[*match_cursor..slice_end];
+    *match_cursor = slice_end;
+    slice
 }
 
 #[expect(
@@ -1856,7 +2006,9 @@ pub(super) fn layout_document(
     let match_unmapped = matches.iter().any(|found| {
         if found.range.end <= tail_start {
             !doc.segments().any(|segment| {
-                matches!(segment, wire::Segment::Text(layout) if layout.source_map.covers_exact(&found.range))
+                segment
+                    .text()
+                    .is_some_and(|layout| layout.source_map.covers_exact(&found.range))
             })
         } else {
             found.range.start < tail_start
@@ -1892,6 +2044,8 @@ pub(super) fn layout_document(
     );
     let mut prefix_segments = 0_usize;
     let mut prefix_images = retained.images;
+    let mut prefix_code_blocks = retained.code_blocks;
+    let mut prefix_block_quotes = retained.block_quotes;
     let mut last_anchor = LastBlockAnchor {
         prefix_blocks: 0,
         display_start: 0,
@@ -1915,33 +2069,8 @@ pub(super) fn layout_document(
         match segment {
             wire::Segment::Text(layout) => {
                 let is_last = last_part && last_in_part;
-                while matches
-                    .get(match_cursor)
-                    .is_some_and(|found| found.range.end <= tail_start)
-                    && !layout.source_map.covers_exact(&matches[match_cursor].range)
-                    && layout
-                        .source_map
-                        .entries
-                        .last()
-                        .is_some_and(|entry| matches[match_cursor].range.end <= entry.source.start)
-                {
-                    match_cursor += 1;
-                }
-                let mut slice_end = match_cursor;
-                while let Some(found) = matches.get(slice_end) {
-                    if found.range.end <= tail_start {
-                        if layout.source_map.covers_exact(&found.range) {
-                            slice_end += 1;
-                        } else {
-                            break;
-                        }
-                    } else if is_last && found.range.start >= tail_start {
-                        slice_end += 1;
-                    } else {
-                        break;
-                    }
-                }
-                let seg_matches = &matches[match_cursor..slice_end];
+                let seg_matches =
+                    slice_segment_matches(matches, &mut match_cursor, layout, tail_start, is_last);
                 if streaming_chunks {
                     let highlights: Vec<_> = seg_matches
                         .iter()
@@ -1969,7 +2098,11 @@ pub(super) fn layout_document(
                         BodySegment::ReusedText(reused) => {
                             !reused.body.job.text.is_empty() || allow_empty
                         }
-                        BodySegment::Image { .. } => true,
+                        BodySegment::CodeBlock { .. }
+                        | BodySegment::ReusedCodeBlock { .. }
+                        | BodySegment::BlockQuote(_)
+                        | BodySegment::ReusedBlockQuote(_)
+                        | BodySegment::Image { .. } => true,
                     };
                     if append_tail {
                         prefix_segments =
@@ -1994,7 +2127,128 @@ pub(super) fn layout_document(
                         rendered.push(BodySegment::Text(out));
                     }
                 }
-                match_cursor = slice_end;
+            }
+            wire::Segment::CodeBlock(code) => {
+                let seg_matches = slice_segment_matches(
+                    matches,
+                    &mut match_cursor,
+                    &code.text,
+                    tail_start,
+                    false,
+                );
+                let code_style = RenderStyle {
+                    width: code_block_text_width(width),
+                    ..style
+                };
+                let digest = if streaming_chunks {
+                    let highlights: Vec<_> = seg_matches
+                        .iter()
+                        .filter(|found| found.range.end <= tail_start)
+                        .map(|found| code.text.source_map.range(found.range.clone()))
+                        .collect();
+                    let renderer = ChunkRenderer {
+                        parsed: &code.text,
+                        style: code_style,
+                        normal: code_style.body_format(),
+                        highlights: &highlights,
+                    };
+                    Some(renderer.chunk_digest_with_tag(
+                        0..code.text.text.len(),
+                        ParsedCursors::default(),
+                        Some(&code.language),
+                    ))
+                } else {
+                    None
+                };
+                if let (Some(digest), Some(super::CachedSegment::CodeBlock { language, text, .. })) = (
+                    digest,
+                    previous_segments.and_then(|prevs| prevs.get(prev_cursor)),
+                ) && language == &code.language
+                    && text.chunk_digest == Some(digest)
+                    && text.body.job.text.len() == code.text.text.len()
+                {
+                    prev_cursor += 1;
+                    rendered.push(BodySegment::ReusedCodeBlock {
+                        language: Arc::clone(&code.language),
+                        text: text.clone_settled(),
+                    });
+                } else {
+                    if matches!(
+                        previous_segments.and_then(|prevs| prevs.get(prev_cursor)),
+                        Some(super::CachedSegment::CodeBlock { .. })
+                    ) {
+                        prev_cursor += 1;
+                    }
+                    let mut out = render_parsed_text_segment(
+                        effective_body,
+                        code_style,
+                        seg_matches,
+                        &code.text,
+                        tail_start,
+                        false,
+                    );
+                    out.chunk_digest = digest;
+                    rendered.push(BodySegment::CodeBlock {
+                        language: Arc::clone(&code.language),
+                        layout: out,
+                    });
+                }
+                prefix_code_blocks += 1;
+            }
+            wire::Segment::BlockQuote(quote) => {
+                let seg_matches =
+                    slice_segment_matches(matches, &mut match_cursor, quote, tail_start, false);
+                let quote_style = RenderStyle {
+                    width: block_quote_text_width(width),
+                    ..style
+                };
+                let digest = if streaming_chunks {
+                    let highlights: Vec<_> = seg_matches
+                        .iter()
+                        .filter(|found| found.range.end <= tail_start)
+                        .map(|found| quote.source_map.range(found.range.clone()))
+                        .collect();
+                    let renderer = ChunkRenderer {
+                        parsed: quote,
+                        style: quote_style,
+                        normal: quote_style.body_format(),
+                        highlights: &highlights,
+                    };
+                    Some(renderer.chunk_digest_with_tag(
+                        0..quote.text.len(),
+                        ParsedCursors::default(),
+                        None,
+                    ))
+                } else {
+                    None
+                };
+                if let (Some(digest), Some(super::CachedSegment::BlockQuote { text, .. })) = (
+                    digest,
+                    previous_segments.and_then(|prevs| prevs.get(prev_cursor)),
+                ) && text.chunk_digest == Some(digest)
+                    && text.body.job.text.len() == quote.text.len()
+                {
+                    prev_cursor += 1;
+                    rendered.push(BodySegment::ReusedBlockQuote(text.clone_settled()));
+                } else {
+                    if matches!(
+                        previous_segments.and_then(|prevs| prevs.get(prev_cursor)),
+                        Some(super::CachedSegment::BlockQuote { .. })
+                    ) {
+                        prev_cursor += 1;
+                    }
+                    let mut out = render_parsed_text_segment(
+                        effective_body,
+                        quote_style,
+                        seg_matches,
+                        quote,
+                        tail_start,
+                        false,
+                    );
+                    out.chunk_digest = digest;
+                    rendered.push(BodySegment::BlockQuote(out));
+                }
+                prefix_block_quotes += 1;
             }
             wire::Segment::Image(image) => {
                 if matches!(
@@ -2014,6 +2268,8 @@ pub(super) fn layout_document(
             settled_parts.push(LayoutPrefix {
                 segments: retained.segments + rendered.len(),
                 images: prefix_images,
+                code_blocks: prefix_code_blocks,
+                block_quotes: prefix_block_quotes,
             });
         }
     }
@@ -2056,6 +2312,8 @@ pub(super) fn layout_document(
         doc: Arc::clone(doc),
         prefix_segments,
         prefix_images,
+        prefix_code_blocks,
+        prefix_block_quotes,
         settled_parts,
         last_block_display_start: last_anchor.display_start,
         last_block_span_cursor: last_anchor.span_cursor,
@@ -2232,7 +2490,7 @@ mod streaming_tests {
                 width,
                 old.tail,
                 old.generating,
-                0,
+                LayoutPrefix::default(),
                 None,
                 &mut cached,
             );

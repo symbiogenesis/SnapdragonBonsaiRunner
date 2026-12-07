@@ -799,6 +799,19 @@ mod tests {
                     "{theme:?} accent contrast below 4.5 on {surface:?}"
                 );
             }
+            for token_val in 0_u8..=7 {
+                if let Some(token) = bonsai_markdown_wire::SyntaxToken::from_u8(token_val) {
+                    let fg = crate::window::transcript::formatting::presentation::syntax_color(
+                        token, &visuals,
+                    );
+                    for surface in [visuals.code.bg_color, visuals.faint_bg_color] {
+                        assert!(
+                            contrast_ratio(fg, surface) >= 4.5,
+                            "{theme:?} syntax token {token:?} contrast below 4.5 on {surface:?}"
+                        );
+                    }
+                }
+            }
             assert_ne!(visuals.window_shadow, egui::Shadow::NONE);
         }
 

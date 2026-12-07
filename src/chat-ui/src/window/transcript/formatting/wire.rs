@@ -3,17 +3,16 @@
 use super::{MAX_MARKDOWN_BYTES, MAX_RENDERED_BYTES, MAX_STYLE_SPANS, Mapping, SourceMap};
 use crate::window::image_cache::PrehashedSvg;
 use bonsai_markdown_wire::{
-    MARKDOWN_SEGMENTED_MAGIC as MAGIC_SEGMENTED, MARKDOWN_TEXT_MAGIC as MAGIC,
-    MAX_MARKDOWN_RESPONSE_BYTES as MAX_FRAME_BYTES,
+    MARKDOWN_SEGMENTED_MAGIC as MAGIC_SEGMENTED, MARKDOWN_TEXT_MAGIC as MAGIC, MAX_LANGUAGE_BYTES,
+    MAX_MARKDOWN_RESPONSE_BYTES as MAX_FRAME_BYTES, MAX_SEGMENTS, SEGMENT_BLOCK_QUOTE,
+    SEGMENT_CODE_BLOCK, SEGMENT_IMAGE, SEGMENT_TEXT, STYLE_SYNTAX_MASK, STYLE_SYNTAX_SHIFT,
+    SyntaxToken, is_valid_language_byte,
 };
 use std::{ops::Range, sync::Arc};
 
 const MAX_SVG_IMAGES: usize = 8;
-const MAX_SEGMENTS: usize = 2 * MAX_SVG_IMAGES + 1;
 const SECTION_BYTES: usize = 10;
 const MAPPING_BYTES: usize = 17;
-const SEGMENT_TEXT: u8 = 0;
-const SEGMENT_IMAGE: u8 = 1;
 const CODE: u8 = 1;
 const ITALIC: u8 = 2;
 const STRONG: u8 = 4;
@@ -64,12 +63,27 @@ impl StyleSpan {
     pub(super) const fn size(self) -> u8 {
         self.size
     }
+
+    pub(super) const fn syntax_token(self) -> SyntaxToken {
+        if !self.is_code_block() {
+            return SyntaxToken::Plain;
+        }
+        match SyntaxToken::from_u8((self.flags & STYLE_SYNTAX_MASK) >> STYLE_SYNTAX_SHIFT) {
+            Some(token) => token,
+            None => SyntaxToken::Plain,
+        }
+    }
 }
 
 pub(super) struct TextSegment {
     pub(super) text: String,
     pub(super) spans: Vec<StyleSpan>,
     pub(super) source_map: Arc<SourceMap>,
+}
+
+pub(super) struct CodeBlockSegment {
+    pub(super) language: Arc<str>,
+    pub(super) text: TextSegment,
 }
 
 #[derive(Clone)]
@@ -82,6 +96,18 @@ pub(super) struct ImageBlock {
 pub(super) enum Segment {
     Text(TextSegment),
     Image(ImageBlock),
+    CodeBlock(CodeBlockSegment),
+    BlockQuote(TextSegment),
+}
+
+impl Segment {
+    pub(super) const fn text(&self) -> Option<&TextSegment> {
+        match self {
+            Self::Text(text) | Self::BlockQuote(text) => Some(text),
+            Self::CodeBlock(code) => Some(&code.text),
+            Self::Image(_) => None,
+        }
+    }
 }
 
 pub(crate) struct Document {
@@ -123,9 +149,11 @@ impl<'a> Reader<'a> {
 }
 
 fn valid_style(flags: u8, size: u8) -> bool {
-    flags & !KNOWN_FLAGS == 0
-        && (flags & CODE_BLOCK == 0 || flags & CODE != 0)
-        && [16, 17, 18, 19, 20, 21, 22, 24, 28].contains(&size)
+    if flags & CODE_BLOCK != 0 {
+        flags & CODE != 0 && flags & (ITALIC | STRONG | STRIKE) == 0 && size == 16
+    } else {
+        flags & !KNOWN_FLAGS == 0 && [16, 17, 18, 19, 20, 21, 22, 24, 28].contains(&size)
+    }
 }
 
 fn content_range(text: &str, range: &Range<usize>, previous_end: usize) -> bool {
@@ -233,6 +261,38 @@ fn decode_text_segment(
     })
 }
 
+fn decode_code_block_segment(
+    source: &str,
+    reader: &mut Reader<'_>,
+    previous_source_end: &mut usize,
+    rendered_bytes: &mut usize,
+    span_count: &mut usize,
+    text_budget: usize,
+) -> Option<CodeBlockSegment> {
+    let lang_len = usize::from(reader.byte()?);
+    if lang_len > MAX_LANGUAGE_BYTES {
+        return None;
+    }
+    let lang_bytes = reader.take(lang_len)?;
+    if !lang_bytes.iter().all(|&byte| is_valid_language_byte(byte)) {
+        return None;
+    }
+    let language = Arc::from(std::str::from_utf8(lang_bytes).ok()?);
+    let text = decode_text_segment(
+        source,
+        reader,
+        previous_source_end,
+        rendered_bytes,
+        span_count,
+        text_budget,
+        true,
+    )?;
+    if !text.spans.iter().all(|span| span.is_code_block()) {
+        return None;
+    }
+    Some(CodeBlockSegment { language, text })
+}
+
 const MIN_INTRINSIC_DIM: f32 = 1.0e-3;
 const MAX_INTRINSIC_DIM: f32 = 1.0e7;
 
@@ -321,6 +381,23 @@ pub(crate) fn decode(source: &str, bytes: &[u8]) -> Option<Document> {
                 &mut previous_source_end,
                 &mut images,
             )?)),
+            SEGMENT_CODE_BLOCK => segments.push(Segment::CodeBlock(decode_code_block_segment(
+                source,
+                &mut reader,
+                &mut previous_source_end,
+                &mut rendered_bytes,
+                &mut span_count,
+                text_budget,
+            )?)),
+            SEGMENT_BLOCK_QUOTE => segments.push(Segment::BlockQuote(decode_text_segment(
+                source,
+                &mut reader,
+                &mut previous_source_end,
+                &mut rendered_bytes,
+                &mut span_count,
+                text_budget,
+                true,
+            )?)),
             _ => return None,
         }
     }
@@ -351,12 +428,23 @@ mod tests {
             width: f32,
             height: f32,
         },
+        CodeBlock {
+            language: &'a [u8],
+            text: &'a str,
+            sections: &'a [Section],
+            mappings: &'a [Map],
+        },
+        BlockQuote {
+            text: &'a str,
+            sections: &'a [Section],
+            mappings: &'a [Map],
+        },
     }
 
     fn first_text(document: Document) -> Option<TextSegment> {
         match document.segments.into_iter().next()? {
             Segment::Text(segment) => Some(segment),
-            Segment::Image(_) => None,
+            Segment::Image(_) | Segment::CodeBlock(_) | Segment::BlockQuote(_) => None,
         }
     }
 
@@ -424,6 +512,25 @@ mod tests {
                     bytes.extend_from_slice(&source.end.to_le_bytes());
                     bytes.extend_from_slice(&width.to_bits().to_le_bytes());
                     bytes.extend_from_slice(&height.to_bits().to_le_bytes());
+                }
+                TestSegment::CodeBlock {
+                    language,
+                    text,
+                    sections,
+                    mappings,
+                } => {
+                    bytes.push(SEGMENT_CODE_BLOCK);
+                    bytes.push(u8::try_from(language.len()).unwrap_or(u8::MAX));
+                    bytes.extend_from_slice(language);
+                    push_text_body(&mut bytes, text, sections, mappings);
+                }
+                TestSegment::BlockQuote {
+                    text,
+                    sections,
+                    mappings,
+                } => {
+                    bytes.push(SEGMENT_BLOCK_QUOTE);
+                    push_text_body(&mut bytes, text, sections, mappings);
                 }
             }
         }
@@ -541,7 +648,23 @@ mod tests {
             }]
         );
         assert!(segment.spans[0].is_code_block() && segment.spans[0].is_code());
-        for flags in [CODE_BLOCK, CODE_BLOCK | STRONG, 32, 255] {
+        assert_eq!(segment.spans[0].syntax_token(), SyntaxToken::Plain);
+        let kw_flags = CODE | CODE_BLOCK | (SyntaxToken::Keyword.to_u8() << STYLE_SYNTAX_SHIFT);
+        let kw_doc = decode(
+            "code",
+            &packet("code", &[(0, 4, kw_flags, 16)], &[(0, 4, 0, 4, 1)]),
+        )
+        .and_then(first_text)
+        .ok_or("Valid syntax-token code style rejected")?;
+        assert_eq!(kw_doc.spans[0].syntax_token(), SyntaxToken::Keyword);
+        for flags in [
+            CODE_BLOCK,
+            CODE_BLOCK | STRONG,
+            CODE_BLOCK | CODE | ITALIC,
+            CODE | (SyntaxToken::Keyword.to_u8() << STYLE_SYNTAX_SHIFT),
+            32,
+            255,
+        ] {
             assert!(decode("code", &packet("code", &[(0, 4, flags, 16)], &[])).is_none());
         }
         for size in [0, 15, 23, 29, 255] {
@@ -658,7 +781,7 @@ mod tests {
             );
         }
         assert!(decode(source, &bmd2_packet(&[])).is_none());
-        let too_many_segments: Vec<_> = (0..18)
+        let too_many_segments: Vec<_> = (0..=MAX_SEGMENTS)
             .map(|_| TestSegment::Text {
                 text: "",
                 sections: &[],
@@ -666,6 +789,67 @@ mod tests {
             })
             .collect();
         assert!(decode(source, &bmd2_packet(&too_many_segments)).is_none());
+        let too_many_images: Vec<_> = (0..=MAX_SVG_IMAGES)
+            .map(|_| TestSegment::Image {
+                source: image_start..image_end,
+                width: 10.0,
+                height: 10.0,
+            })
+            .collect();
+        assert!(decode(source, &bmd2_packet(&too_many_images)).is_none());
+
+        // CodeBlock and BlockQuote segments decode with syntax tokens and reject bad language/spans.
+        let seg_source = "```rust\nlet x = 1;\n```\n\n> quoted";
+        let let_at = u32::try_from("```rust\n".len()).map_err(|_| "offset overflow")?;
+        let line_end = let_at + u32::try_from("let x = 1;".len()).map_err(|_| "offset overflow")?;
+        let quote_at = u32::try_from(seg_source.find("quoted").ok_or("missing quoted")?)
+            .map_err(|_| "offset overflow")?;
+        let quote_end = quote_at + 6;
+        let kw_flags = CODE | CODE_BLOCK | (SyntaxToken::Keyword.to_u8() << STYLE_SYNTAX_SHIFT);
+        let plain_code = CODE | CODE_BLOCK;
+        let valid_blocks = bmd2_packet(&[
+            TestSegment::CodeBlock {
+                language: b"rust",
+                text: "let x = 1;",
+                sections: &[(0, 3, kw_flags, 16), (3, 10, plain_code, 16)],
+                mappings: &[(let_at, line_end, 0, 10, 1)],
+            },
+            TestSegment::BlockQuote {
+                text: "quoted",
+                sections: &[(0, 6, 0, 16)],
+                mappings: &[(quote_at, quote_end, 0, 6, 1)],
+            },
+        ]);
+        let decoded_blocks =
+            decode(seg_source, &valid_blocks).ok_or("Valid CodeBlock/BlockQuote rejected")?;
+        assert_eq!(decoded_blocks.segments.len(), 2);
+        assert!(matches!(
+            &decoded_blocks.segments[0],
+            Segment::CodeBlock(cb)
+                if cb.language.as_ref() == "rust"
+                    && cb.text.spans[0].syntax_token() == SyntaxToken::Keyword
+        ));
+        assert!(matches!(
+            &decoded_blocks.segments[1],
+            Segment::BlockQuote(q) if q.text == "quoted"
+        ));
+
+        for bad_lang in [&b"bad lang"[..], &[b'a'; MAX_LANGUAGE_BYTES + 1]] {
+            let bad = bmd2_packet(&[TestSegment::CodeBlock {
+                language: bad_lang,
+                text: "let x = 1;",
+                sections: &[(0, 10, plain_code, 16)],
+                mappings: &[(let_at, line_end, 0, 10, 1)],
+            }]);
+            assert!(decode(seg_source, &bad).is_none());
+        }
+        let non_code_span = bmd2_packet(&[TestSegment::CodeBlock {
+            language: b"rust",
+            text: "let x = 1;",
+            sections: &[(0, 10, 0, 16)],
+            mappings: &[(let_at, line_end, 0, 10, 1)],
+        }]);
+        assert!(decode(seg_source, &non_code_span).is_none());
         Ok(())
     }
 }

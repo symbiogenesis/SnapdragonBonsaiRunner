@@ -132,18 +132,30 @@ fn markdown_code_surfaces_reflow_with_unicode_and_preserve_find() -> std::io::Re
             .cache
             .as_ref()
             .ok_or_else(|| std::io::Error::other("Missing formatted cache"))?;
-        let before_text = before
-            .first_text()
-            .ok_or_else(|| std::io::Error::other("Missing formatted text segment"))?;
-        assert_eq!(before_text.code_panels.len(), 2);
-        assert!(before_text.code_panels.iter().all(|panel| {
-            panel.is_finite()
-                && panel.left() == 0.0
-                && panel.width() == before.width
-                && panel.height() >= 24.0
+        assert_eq!(before.segments.len(), 5);
+        assert!(matches!(
+            &before.segments[1],
+            CachedSegment::BlockQuote { .. }
+        ));
+        let code_blocks: Vec<_> = before
+            .segments
+            .iter()
+            .filter_map(|seg| match seg {
+                CachedSegment::CodeBlock { language, text, .. } => {
+                    Some((language.as_ref(), text, seg.height()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(code_blocks.len(), 2);
+        assert_eq!(code_blocks[0].0, "rust");
+        assert_eq!(code_blocks[1].0, "text");
+        assert!(code_blocks.iter().all(|(_, text, height)| {
+            height.is_finite()
+                && *height >= text.body.size().y + formatting::CODE_BLOCK_HEADER_HEIGHT
         }));
-        assert!(before_text.code_panels[0].height() > before_text.code_panels[1].height());
-        let panels = before_text.code_panels.clone();
+        assert!(code_blocks[0].2 > code_blocks[1].2);
+        let code_galley = Arc::clone(&code_blocks[0].1.body);
         if let Some(directory) = &capture {
             chat.render()
                 .map_err(std::io::Error::other)?
@@ -154,14 +166,10 @@ fn markdown_code_surfaces_reflow_with_unicode_and_preserve_find() -> std::io::Re
         chat.run();
         let message = &chat.state().messages[0];
         assert_eq!(message.body.as_str(), source);
-        assert_eq!(
-            message
-                .cache
-                .as_ref()
-                .and_then(LayoutCache::first_text)
-                .map(|text| &text.code_panels),
-            Some(&panels)
-        );
+        assert!(matches!(
+            &message.cache.as_ref().ok_or_else(|| std::io::Error::other("Missing cache"))?.segments[2],
+            CachedSegment::CodeBlock { text, .. } if text.body.job.text == code_galley.job.text
+        ));
         assert_active_underline_matches_glyphs(message);
         chat.run();
         assert_eq!(chat.state().messages[0].body.as_str(), source);
@@ -494,8 +502,20 @@ fn assert_active_underline_matches_glyphs(message: &Message) {
         assert!(cache.selected.is_some(), "Expected an active Find result");
         return;
     };
-    let Some(text) = cache.first_text() else {
-        assert!(cache.first_text().is_some(), "Expected text segment");
+    let seg_idx = first_offset_segment(&cache.segments, selected.start);
+    let Some(text) = cache
+        .segments
+        .get(seg_idx)
+        .and_then(CachedSegment::text_cache)
+    else {
+        assert!(
+            cache
+                .segments
+                .get(seg_idx)
+                .and_then(CachedSegment::text_cache)
+                .is_some(),
+            "Expected text segment for active Find result"
+        );
         return;
     };
     let selected = text.source_map.range(selected.clone());
@@ -1037,7 +1057,7 @@ fn incremental_streaming_layout_reuses_completed_chunks_and_preserves_find_offse
     let CachedSegment::Text(first) = &cache.segments[0] else {
         return Err("Expected first paragraph segment");
     };
-    let CachedSegment::Text(fence) = &cache.segments[1] else {
+    let CachedSegment::CodeBlock { text: fence, .. } = &cache.segments[1] else {
         return Err("Expected closed fence segment");
     };
     let first_galley = Arc::clone(&first.body);
@@ -1058,7 +1078,10 @@ fn incremental_streaming_layout_reuses_completed_chunks_and_preserves_find_offse
     let CachedSegment::Text(first_after) = &cache.segments[0] else {
         return Err("Expected first paragraph segment");
     };
-    let CachedSegment::Text(fence_after) = &cache.segments[1] else {
+    let CachedSegment::CodeBlock {
+        text: fence_after, ..
+    } = &cache.segments[1]
+    else {
         return Err("Expected closed fence segment");
     };
     assert!(Arc::ptr_eq(&first_galley, &first_after.body));
@@ -1356,5 +1379,147 @@ fn streaming_reasoning_reuses_settled_paragraph_galleys_and_reflows_on_geometry_
     assert_eq!(cache.reasoning.len(), 4);
     assert!(!Arc::ptr_eq(&size_first, &cache.reasoning[0]));
     assert_eq!(message.reasoning_galleys_shaped, shaped_before + 13);
+    Ok(())
+}
+
+#[test]
+fn code_blocks_and_blockquotes_render_with_padding_syntax_highlighting_and_copy_buttons()
+-> Result<(), &'static str> {
+    use egui_kittest::kittest::Queryable as _;
+
+    struct Scene {
+        transcript: Transcript,
+        copied: Vec<String>,
+    }
+
+    let source = concat!(
+        "```rust\nlet count = 42;\nprintln!(\"界 🌱\");\n```\n\n",
+        "> Quoted **line** 界\n>\n> ```python\n> def greet():\n>     return \"hi\"\n> ```",
+    );
+    let mut transcript = Transcript::default();
+    transcript.push(Role::Assistant, source.to_owned());
+
+    let mut chat = Harness::builder()
+        .with_size([720.0, 620.0])
+        .with_theme(egui::Theme::Dark)
+        .with_context_setup(|context| {
+            crate::window::configure_test_context(context);
+        })
+        .build_ui_state(
+            |ui, scene: &mut Scene| {
+                egui::ScrollArea::vertical()
+                    .animated(false)
+                    .show_viewport(ui, |ui, viewport| {
+                        scene.transcript.show(
+                            ui,
+                            ui.available_width().min(660.0),
+                            viewport,
+                            None,
+                            true,
+                        );
+                    });
+                ui.ctx().output(|output| {
+                    for command in &output.commands {
+                        if let egui::OutputCommand::CopyText(text) = command {
+                            scene.copied.push(text.clone());
+                        }
+                    }
+                });
+            },
+            Scene {
+                transcript,
+                copied: Vec::new(),
+            },
+        );
+    chat.run();
+
+    let message = &chat.state().transcript.messages[0];
+    let cache = message.cache.as_ref().ok_or("Missing layout cache")?;
+    assert_eq!(cache.segments.len(), 2);
+
+    let CachedSegment::CodeBlock {
+        language,
+        text: code,
+        ..
+    } = &cache.segments[0]
+    else {
+        return Err("Expected CodeBlock segment");
+    };
+    assert_eq!(language.as_ref(), "rust");
+    assert_eq!(code.body.job.text, "let count = 42;\nprintln!(\"界 🌱\");");
+    assert!(
+        cache.segments[0].height()
+            >= code.body.size().y
+                + formatting::CODE_BLOCK_HEADER_HEIGHT
+                + 2.0 * formatting::CODE_BLOCK_PAD_Y
+                - 0.1
+    );
+    assert!(code.body.job.sections.iter().any(|s| s.format.color
+        == formatting::presentation::syntax_color(
+            bonsai_markdown_wire::SyntaxToken::Keyword,
+            &chat.ctx.style_of(egui::Theme::Dark).visuals
+        )));
+
+    let CachedSegment::BlockQuote { text: quote, .. } = &cache.segments[1] else {
+        return Err("Expected BlockQuote segment");
+    };
+    let quote_text = quote.body.job.text.clone();
+    assert!(!quote_text.starts_with("│ "));
+    assert!(quote_text.contains("Quoted line 界"));
+    assert!(!quote.code_panels.is_empty());
+    assert!(
+        cache.segments[1].height()
+            >= (quote.body.size().y + 2.0 * formatting::BLOCK_QUOTE_PAD_Y)
+                .max(formatting::BLOCK_QUOTE_MIN_HEIGHT)
+                - 0.1
+    );
+
+    // Language header label is visible.
+    assert!(chat.query_by_label("rust").is_some());
+
+    // Copy code button copies exact code without markdown fences and keeps accessible identity.
+    let copy_code_before = chat
+        .get_by_role_and_label(egui::Role::Button, "Copy code")
+        .rect();
+    chat.get_by_role_and_label(egui::Role::Button, "Copy code")
+        .click();
+    chat.run();
+    assert_eq!(
+        chat.state().copied.last().map(String::as_str),
+        Some("let count = 42;\nprintln!(\"界 🌱\");")
+    );
+    let copy_code_after = chat
+        .get_by_role_and_label(egui::Role::Button, "Copy code")
+        .rect();
+    assert!((copy_code_before.width() - copy_code_after.width()).abs() < 0.5);
+    assert!((copy_code_before.height() - copy_code_after.height()).abs() < 0.5);
+
+    // Copy quote button copies exact quote body without raw `> ` prefixes.
+    chat.get_by_role_and_label(egui::Role::Button, "Copy quote")
+        .click();
+    chat.run();
+    assert_eq!(
+        chat.state().copied.last().map(String::as_str),
+        Some(quote_text.as_str())
+    );
+
+    // Visible Find highlights and underlines inside code blocks and blockquotes.
+    chat.state_mut().transcript.open_find_with_query("count");
+    chat.run();
+    assert_active_underline_matches_glyphs(&chat.state().transcript.messages[0]);
+
+    // Hidden-syntax Find reveals complete literal source.
+    chat.state_mut().transcript.open_find_with_query("```rust");
+    chat.run();
+    assert!(matches!(
+        chat.state().transcript.messages[0]
+            .cache
+            .as_ref()
+            .ok_or("Missing fallback cache")?
+            .segments
+            .as_slice(),
+        [CachedSegment::Text(plain)] if plain.body.job.text == source
+    ));
+
     Ok(())
 }

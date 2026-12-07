@@ -1,6 +1,7 @@
 //! Native reading typography, independent of the offline parser's style hints.
 use super::egui;
 use crate::window::appearance;
+use bonsai_markdown_wire::SyntaxToken;
 use std::{
     ops::Range,
     sync::{Arc, LazyLock},
@@ -71,6 +72,38 @@ pub(super) fn body_format(size: f32, visuals: &egui::Visuals) -> egui::TextForma
     format
 }
 
+pub(crate) fn syntax_color(token: SyntaxToken, visuals: &egui::Visuals) -> egui::Color32 {
+    if token == SyntaxToken::Plain
+        || appearance::is_high_contrast(visuals)
+        || visuals.override_text_color.is_some()
+    {
+        return visuals.text_color();
+    }
+    if visuals.dark_mode {
+        match token {
+            SyntaxToken::Plain => visuals.text_color(),
+            SyntaxToken::Keyword => egui::Color32::from_rgb(199, 146, 234),
+            SyntaxToken::String => egui::Color32::from_rgb(152, 214, 152),
+            SyntaxToken::Comment => egui::Color32::from_rgb(148, 154, 162),
+            SyntaxToken::Number => egui::Color32::from_rgb(240, 179, 118),
+            SyntaxToken::Type => egui::Color32::from_rgb(122, 208, 220),
+            SyntaxToken::Function => egui::Color32::from_rgb(130, 186, 250),
+            SyntaxToken::Attribute => egui::Color32::from_rgb(238, 148, 158),
+        }
+    } else {
+        match token {
+            SyntaxToken::Plain => visuals.text_color(),
+            SyntaxToken::Keyword => egui::Color32::from_rgb(130, 44, 156),
+            SyntaxToken::String => egui::Color32::from_rgb(30, 108, 52),
+            SyntaxToken::Comment => egui::Color32::from_rgb(92, 100, 110),
+            SyntaxToken::Number => egui::Color32::from_rgb(154, 72, 16),
+            SyntaxToken::Type => egui::Color32::from_rgb(14, 104, 118),
+            SyntaxToken::Function => egui::Color32::from_rgb(24, 82, 168),
+            SyntaxToken::Attribute => egui::Color32::from_rgb(164, 38, 66),
+        }
+    }
+}
+
 pub(super) fn text_format(
     span: super::wire::StyleSpan,
     size: f32,
@@ -124,7 +157,9 @@ pub(super) fn text_format(
     } else {
         (egui::FontFamily::Proportional, false)
     };
-    let color = if strong {
+    let color = if code_block {
+        syntax_color(span.syntax_token(), visuals)
+    } else if strong {
         visuals.strong_text_color()
     } else {
         visuals.text_color()

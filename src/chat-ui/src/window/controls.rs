@@ -38,6 +38,7 @@ pub(super) fn paint_chevron(ui: &egui::Ui, rect: egui::Rect, color: egui::Color3
 #[must_use]
 pub(super) struct CopyButton<'a> {
     label: &'a str,
+    accessible_name: Option<&'a str>,
     feedback: egui::Id,
     source: egui::Id,
     min_size: egui::Vec2,
@@ -55,6 +56,7 @@ impl<'a> CopyButton<'a> {
     pub(super) const fn new(label: &'a str, feedback: egui::Id) -> Self {
         Self {
             label,
+            accessible_name: None,
             feedback,
             source: feedback,
             min_size: egui::Vec2::ZERO,
@@ -66,6 +68,12 @@ impl<'a> CopyButton<'a> {
             tooltip: None,
             confirmation_duration: Duration::from_millis(1_500),
         }
+    }
+
+    /// Override the AccessKit accessible name independently of the visible button text.
+    pub(super) const fn accessible_name(mut self, name: &'a str) -> Self {
+        self.accessible_name = Some(name);
+        self
     }
 
     /// Invalidate confirmation when the caller's copyable content changes.
@@ -171,7 +179,7 @@ impl<'a> CopyButton<'a> {
                     ui.add(button)
                 })
                 .inner
-                .accessible_name(self.label)
+                .accessible_name(self.accessible_name.unwrap_or(self.label))
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             let icon_color = if appearance::is_high_contrast(ui.visuals()) {
                 ui.style().interact(&response).fg_stroke.color
@@ -291,7 +299,7 @@ impl<'a> CopyButton<'a> {
                 }
                 ui.add(button)
             }
-            .accessible_name(self.label)
+            .accessible_name(self.accessible_name.unwrap_or(self.label))
             .on_hover_cursor(egui::CursorIcon::PointingHand);
             if let Some(tooltip) = self.tooltip {
                 response.on_hover_text(tooltip)

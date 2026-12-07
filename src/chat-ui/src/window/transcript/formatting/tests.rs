@@ -14,6 +14,47 @@ fn render(source: &str, matches: &[search::Match]) -> Layout {
     )
 }
 
+fn render_doc_with_visuals(
+    source: &str,
+    size: f32,
+    visuals: &egui::Visuals,
+    matches: &[search::Match],
+) -> DocumentLayout {
+    let doc = wire::decode(source, &parse_wire(source))
+        .map(Arc::new)
+        .map(ParsedDocument::from_single)
+        .map(Arc::new);
+    layout_document(
+        source,
+        true,
+        600.0,
+        size,
+        visuals,
+        matches,
+        doc.as_ref().map(|d| (d, source.len())),
+        None,
+        false,
+        None,
+        None,
+    )
+}
+
+fn render_doc(source: &str, matches: &[search::Match]) -> DocumentLayout {
+    render_doc_with_visuals(source, 16.0, &egui::Visuals::dark(), matches)
+}
+
+const fn segment_layout(segment: &BodySegment) -> Option<&Layout> {
+    match segment {
+        BodySegment::Text(layout)
+        | BodySegment::CodeBlock { layout, .. }
+        | BodySegment::BlockQuote(layout) => Some(layout),
+        BodySegment::ReusedText(_)
+        | BodySegment::ReusedCodeBlock { .. }
+        | BodySegment::ReusedBlockQuote(_)
+        | BodySegment::Image { .. } => None,
+    }
+}
+
 fn format_at<'a>(job: &'a egui::text::LayoutJob, needle: &str) -> Option<&'a egui::TextFormat> {
     let offset = job.text.find(needle)?;
     job.sections
@@ -23,58 +64,74 @@ fn format_at<'a>(job: &'a egui::text::LayoutJob, needle: &str) -> Option<&'a egu
 }
 
 #[test]
-fn markdown_renders_native_headings_emphasis_and_literal_code() {
+fn markdown_renders_native_headings_emphasis_and_literal_code() -> Result<(), &'static str> {
     let source = "# Heading 界\n\nUse **bold** and *emphasis*, ~~obsolete~~ and `let 界 = 1;`.\n\n```rust\nfn main() {}\n```\n";
-    let layout = render(source, &[]);
+    let doc = render_doc(source, &[]);
+    assert_eq!(doc.tail.len(), 2);
+    let BodySegment::Text(text) = &doc.tail[0] else {
+        return Err("Expected leading Text segment");
+    };
     assert_eq!(
-        layout.job.text,
-        "Heading 界\n\nUse bold and emphasis, obsolete and let 界 = 1;.\n\nfn main() {}\n"
+        text.job.text,
+        "Heading 界\n\nUse bold and emphasis, obsolete and let 界 = 1;."
     );
     assert!(
-        format_at(&layout.job, "Heading")
+        format_at(&text.job, "Heading")
             .is_some_and(|format| format.font_id.size.to_bits() == 28.0_f32.to_bits()
                 && format.extra_letter_spacing < 0.0)
     );
     if crate::window::appearance::has_native_italics() {
-        assert!(format_at(&layout.job, "emphasis").is_some_and(|format| {
+        assert!(format_at(&text.job, "emphasis").is_some_and(|format| {
             format.font_id.family == egui::FontFamily::Name("Bonsai Italic".into())
                 && !format.italics
         }));
     } else {
-        assert!(format_at(&layout.job, "emphasis").is_some_and(|format| format.italics));
+        assert!(format_at(&text.job, "emphasis").is_some_and(|format| format.italics));
     }
     assert!(
-        format_at(&layout.job, "obsolete").is_some_and(|format| format.strikethrough.width > 0.0)
+        format_at(&text.job, "obsolete").is_some_and(|format| format.strikethrough.width > 0.0)
     );
-    assert!(format_at(&layout.job, "let 界").is_some_and(|format| {
+    assert!(format_at(&text.job, "let 界").is_some_and(|format| {
         format.font_id.family == egui::FontFamily::Monospace
             && format.background == egui::Visuals::dark().code.bg_color
     }));
-    assert!(format_at(&layout.job, "fn main").is_some_and(|format| {
+    let BodySegment::CodeBlock { language, layout } = &doc.tail[1] else {
+        return Err("Expected trailing CodeBlock segment");
+    };
+    assert_eq!(language.as_ref(), "rust");
+    assert_eq!(layout.job.text, "fn main() {}");
+    assert!(format_at(&layout.job, "fn").is_some_and(|format| {
         format.font_id.family == egui::FontFamily::Name(presentation::CODE_BLOCK.into())
             && format.background == egui::Color32::TRANSPARENT
+            && format.color
+                == presentation::syntax_color(
+                    bonsai_markdown_wire::SyntaxToken::Keyword,
+                    &egui::Visuals::dark(),
+                )
     }));
+    assert!(format_at(&layout.job, "main").is_some_and(|format| {
+        format.color
+            == presentation::syntax_color(
+                bonsai_markdown_wire::SyntaxToken::Function,
+                &egui::Visuals::dark(),
+            )
+    }));
+    Ok(())
 }
 
 #[test]
 fn markdown_reading_theme_preserves_weight_spacing_scaling_and_find_colors()
 -> Result<(), &'static str> {
     let source = "## Heading\n\nBody **bold** and ***both*** with `code`.\n\n```\nblock\n```";
-    let parsed = parse_layout(source);
     for mut visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
         // A contrast theme may deliberately give strong and normal text the
         // same ink. Font weight still has to distinguish bold and headings.
         visuals.override_text_color = Some(egui::Color32::YELLOW);
         for size in [14.0, 24.0] {
-            let layout = layout_job(
-                source,
-                true,
-                240.0,
-                size,
-                &visuals,
-                &[],
-                Some((&parsed, source.len())),
-            );
+            let doc = render_doc_with_visuals(source, size, &visuals, &[]);
+            let BodySegment::Text(layout) = &doc.tail[0] else {
+                return Err("Expected Text segment");
+            };
             let native_italics = crate::window::appearance::has_native_italics();
             for needle in ["Heading", "bold", "both"] {
                 let format = format_at(&layout.job, needle).ok_or("Missing styled text")?;
@@ -112,10 +169,6 @@ fn markdown_reading_theme_preserves_weight_spacing_scaling_and_find_colors()
                 format_at(&layout.job, "code").map(|format| format.background),
                 Some(visuals.code.bg_color)
             );
-            assert_eq!(
-                format_at(&layout.job, "block").map(|format| format.background),
-                Some(egui::Color32::TRANSPARENT)
-            );
             assert!(
                 layout
                     .job
@@ -123,21 +176,27 @@ fn markdown_reading_theme_preserves_weight_spacing_scaling_and_find_colors()
                     .iter()
                     .any(|section| section.format.line_height == Some(size * 0.65))
             );
+            let BodySegment::CodeBlock { layout: code, .. } = &doc.tail[1] else {
+                return Err("Expected CodeBlock segment");
+            };
+            assert_eq!(
+                format_at(&code.job, "block").map(|format| format.background),
+                Some(egui::Color32::TRANSPARENT)
+            );
+            assert_eq!(
+                format_at(&code.job, "block").map(|format| format.color),
+                Some(visuals.text_color())
+            );
         }
         let start = source.find("bold").ok_or("Missing source match")?;
         let found = [search::Match {
             message: 1,
             range: start..start + 4,
         }];
-        let layout = layout_job(
-            source,
-            true,
-            240.0,
-            16.0,
-            &visuals,
-            &found,
-            Some((&parsed, source.len())),
-        );
+        let doc = render_doc_with_visuals(source, 16.0, &visuals, &found);
+        let BodySegment::Text(layout) = &doc.tail[0] else {
+            return Err("Expected highlighted Text segment");
+        };
         let bold = format_at(&layout.job, "bold").ok_or("Missing highlighted bold")?;
         assert_eq!(
             bold.font_id.family,
@@ -153,20 +212,46 @@ fn markdown_reading_theme_preserves_weight_spacing_scaling_and_find_colors()
             Some("bold")
         );
     }
+
+    // Syntax colors stay distinct in Dark/Light and collapse to text_color() under override or high contrast.
+    let rust = "```rust\nlet n: u32 = 42; // hi\n```";
+    for visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
+        let doc = render_doc_with_visuals(rust, 16.0, &visuals, &[]);
+        let BodySegment::CodeBlock { layout, .. } = &doc.tail[0] else {
+            return Err("Expected Rust CodeBlock");
+        };
+        let kw = format_at(&layout.job, "let")
+            .ok_or("missing keyword")?
+            .color;
+        let ty = format_at(&layout.job, "u32").ok_or("missing type")?.color;
+        let num = format_at(&layout.job, "42").ok_or("missing number")?.color;
+        let cmt = format_at(&layout.job, "// hi")
+            .ok_or("missing comment")?
+            .color;
+        assert_ne!(kw, num);
+        assert_ne!(ty, cmt);
+    }
     Ok(())
 }
 
 #[test]
 fn markdown_lists_tables_and_inert_content_preserve_readable_text() {
     let source = "- First\n- [x] **Done**\n  - Nested\n\n3. Third\n4. Fourth\n\n> A quote\n\n| Name | Value |\n| --- | --- |\n| 界 | `🌱` |\n\n[Label](https://example.com) ![alt](file:///secret)\n\n<script>alert(1)</script>\n\n$x$";
-    let layout = render(source, &[]);
+    let doc = render_doc(source, &[]);
+    let combined: String = doc
+        .tail
+        .iter()
+        .filter_map(segment_layout)
+        .map(|layout| layout.job.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     for needle in [
         "• First",
         "☑ Done",
         "• Nested",
         "3. Third",
         "4. Fourth",
-        "│ A quote",
+        "A quote",
         "Name  │  Value",
         "界  │  🌱",
         "Label alt",
@@ -174,21 +259,27 @@ fn markdown_lists_tables_and_inert_content_preserve_readable_text() {
         "$x$",
     ] {
         assert!(
-            layout.job.text.contains(needle),
-            "Missing {needle:?} in {:?}",
-            layout.job.text
+            combined.contains(needle),
+            "Missing {needle:?} in {combined:?}"
         );
     }
-    assert!(!layout.job.text.contains("https://example.com"));
-    assert!(!layout.job.text.contains("file:///secret"));
-    for pair in layout.source_map.entries.windows(2) {
-        assert!(pair[0].source.end <= pair[1].source.start);
-        assert!(pair[0].display.end <= pair[1].display.start);
+    assert!(
+        doc.tail
+            .iter()
+            .any(|seg| matches!(seg, BodySegment::BlockQuote(q) if q.job.text == "A quote"))
+    );
+    assert!(!combined.contains("https://example.com"));
+    assert!(!combined.contains("file:///secret"));
+    for layout in doc.tail.iter().filter_map(segment_layout) {
+        for pair in layout.source_map.entries.windows(2) {
+            assert!(pair[0].source.end <= pair[1].source.start);
+            assert!(pair[0].display.end <= pair[1].display.start);
+        }
     }
 }
 
 #[test]
-fn markdown_find_maps_unicode_styles_entities_and_code_lines() {
+fn markdown_find_maps_unicode_styles_entities_and_code_lines() -> Result<(), &'static str> {
     let source =
         "# Find 界\n\n**🌱 target** and &amp; \\*escaped\\*\n\n> ```rust\n> let 界 = 1;\n> ```";
     for needle in ["界", "🌱 target", "&amp;", "escaped", "let 界 = 1;"] {
@@ -198,12 +289,29 @@ fn markdown_find_maps_unicode_styles_entities_and_code_lines() {
             message: 1,
             range: range.clone(),
         }];
-        let layout = render(source, &matches);
+        let doc = render_doc(source, &matches);
+        let layout = doc
+            .tail
+            .iter()
+            .filter_map(segment_layout)
+            .find(|layout| layout.source_map.covers_exact(&range))
+            .ok_or("Missing segment covering Find match")?;
         let display = layout.source_map.range(range);
         let expected = if needle == "&amp;" { "&" } else { needle };
         assert_eq!(layout.job.text.get(display.clone()), Some(expected));
-        assert!(layout.job.sections.iter().filter(|section| section.byte_range.start.0 < display.end && section.byte_range.end.0 > display.start).all(|section| section.format.background == egui::Visuals::dark().selection.bg_fill));
+        assert!(
+            layout
+                .job
+                .sections
+                .iter()
+                .filter(|section| {
+                    section.byte_range.start.0 < display.end
+                        && section.byte_range.end.0 > display.start
+                })
+                .all(|section| section.format.background == egui::Visuals::dark().selection.bg_fill)
+        );
     }
+    Ok(())
 }
 
 #[test]
@@ -261,16 +369,21 @@ fn markdown_bounds_and_user_text_retain_complete_literal_source() {
 }
 
 #[test]
-fn markdown_streaming_incomplete_and_normalized_spans_stay_readable() {
+fn markdown_streaming_incomplete_and_normalized_spans_stay_readable() -> Result<(), &'static str> {
     for (source, expected) in [
-        ("~~~rust\n界", "界\n"),
-        ("````rust\n```\nstill code", "```\nstill code\n"),
+        ("~~~rust\n界", "界"),
+        ("````rust\n```\nstill code", "```\nstill code"),
         ("An unfinished `界", "An unfinished `界"),
         ("`界\n🌱`", "界 🌱"),
         ("\\*literal\\* &amp; &#x1f331;", "*literal* & 🌱"),
         ("<https://example.com>", "https://example.com"),
     ] {
-        let layout = render(source, &[]);
+        let doc = render_doc(source, &[]);
+        let layout = doc
+            .tail
+            .first()
+            .and_then(segment_layout)
+            .ok_or("Expected layout segment")?;
         assert_eq!(layout.job.text, expected, "Source {source:?}");
         for entry in &layout.source_map.entries {
             assert!(
@@ -283,6 +396,7 @@ fn markdown_streaming_incomplete_and_normalized_spans_stay_readable() {
             );
         }
     }
+    Ok(())
 }
 
 #[test]

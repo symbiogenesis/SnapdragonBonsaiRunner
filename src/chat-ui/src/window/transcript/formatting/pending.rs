@@ -766,20 +766,14 @@ mod tests {
             .ok_or_else(|| std::io::Error::other("missing final doc"))?;
         let rendered: String = final_doc
             .segments()
-            .filter_map(|seg| match seg {
-                wire::Segment::Text(text) => Some(text.text.as_str()),
-                wire::Segment::Image(_) => None,
-            })
+            .filter_map(|seg| seg.text().map(|text| text.text.as_str()))
             .collect();
         let expected_full = wire::decode(&final_source, &super::super::parse_wire(&final_source))
             .ok_or_else(|| std::io::Error::other("expected valid full doc"))?;
         let expected_rendered: String = expected_full
             .segments
             .iter()
-            .filter_map(|seg| match seg {
-                wire::Segment::Text(text) => Some(text.text.as_str()),
-                wire::Segment::Image(_) => None,
-            })
+            .filter_map(|seg| seg.text().map(|text| text.text.as_str()))
             .collect();
         assert_eq!(rendered, expected_rendered);
         assert!(rendered.contains("See ref here."));
