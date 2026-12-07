@@ -419,13 +419,6 @@ fn discovery_metrics(receipt: &Value) -> crate::Result<(usize, usize, u64, u64, 
     Ok((matched_facts, total_facts, total_wall_ms, peak_ws, per_case))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct HeldoutProjectorReviewInput {
-    review: DrG2PromotionReview,
-    projector: VisionProjector,
-}
-
 struct VerifiedHeldoutVision {
     evidence: DrG2Evidence,
     scoring: Value,

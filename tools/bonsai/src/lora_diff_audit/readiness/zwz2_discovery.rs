@@ -41,14 +41,6 @@ pub(in crate::lora_diff_audit) struct DiscoveryPin {
 }
 
 impl DiscoveryPin {
-    pub(super) fn receipt_path(&self) -> &std::path::Path {
-        &self.receipt_path
-    }
-
-    pub(super) fn receipt_sha256(&self) -> &str {
-        &self.receipt_sha256
-    }
-
     pub(in crate::lora_diff_audit) fn verify(&self) -> crate::Result<Value> {
         let file = crate::bounded_input::open_plain_regular_file(&self.receipt_path)?;
         let bytes = crate::bounded_input::read_open_file(

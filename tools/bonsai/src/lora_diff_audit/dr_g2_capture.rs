@@ -2796,14 +2796,6 @@ pub(super) enum DiscoveryProfile {
 }
 
 impl DiscoveryProfile {
-    pub(super) const fn schema_version(self) -> u32 {
-        match self {
-            Self::Legacy8k => 1,
-            Self::SingleImage => 2,
-            Self::SingleImageTiled { .. } => 3,
-        }
-    }
-
     pub(super) fn config(self, projector: PathBuf) -> DrG2CaptureConfig {
         match self {
             Self::Legacy8k => DrG2CaptureConfig {
