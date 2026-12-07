@@ -170,7 +170,9 @@ fn exchange(mut input: File, mut output: File) -> io::Result<()> {
     let hostile_svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 32\"><script>alert(1)</script><image href=\"https://example.invalid/p.png\" width=\"64\" height=\"32\"/></svg>";
     send_markdown(&mut input, 5, &format!("```svg\n{hostile_svg}\n```"))?;
     let fallback_code = read_response_payload(&mut output, 5)?;
-    assert!(fallback_code.starts_with(b"BMD1"));
+    assert!(fallback_code.starts_with(b"BMD2"));
+    assert_eq!(&fallback_code[4..8], &1_u32.to_le_bytes());
+    assert_eq!(fallback_code.get(8).copied(), Some(2));
 
     send_raster(&mut input, 6, 64, 32, hostile_svg)?;
     let mut rejected_header = b"BMG1".to_vec();

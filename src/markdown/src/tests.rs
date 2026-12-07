@@ -184,30 +184,36 @@ fn markdown_typography_preserves_six_heading_levels_and_inline_code_size() -> io
 fn markdown_typography_prefixes_quote_lines_and_indents_nested_lists() -> io::Result<()> {
     let source =
         "> First\n> second\n>\n> Third\n>\n>> Nested\n\n- Parent\n  - Child\n    - Grandchild";
-    let layout = parse_layout(source);
-    assert_eq!(
-        layout.text,
-        "│ First\n│ second\n\n│ Third\n\n│ │ Nested\n\n• Parent\n    • Child\n        • Grandchild"
-    );
-    for mapping in &layout.mappings {
+    let doc = parse_document(source);
+    assert_eq!(doc.segments.len(), 2);
+    let Segment::BlockQuote(quoted) = &doc.segments[0] else {
+        return Err(io::Error::other("Expected leading BlockQuote segment"));
+    };
+    assert_eq!(quoted.text, "First\nsecond\n\nThird\n\n│ Nested");
+    for mapping in &quoted.mappings {
         assert!(mapping.verbatim);
         assert_eq!(
             source.get(mapping.source.clone()),
-            layout.text.get(mapping.display.clone())
+            quoted.text.get(mapping.display.clone())
         );
     }
-    for pair in layout.mappings.windows(2) {
+    for pair in quoted.mappings.windows(2) {
         assert!(pair[0].source.end <= pair[1].source.start);
         assert!(pair[0].display.end <= pair[1].display.start);
     }
-    let first = layout
+    let first = quoted
         .text
         .find("First")
         .ok_or_else(|| io::Error::other("Missing quote text"))?;
-    let style = layout
+    let style = quoted
         .style_at_byte(first)
         .ok_or_else(|| io::Error::other("Missing quote style"))?;
     assert_eq!(style.flags & super::STYLE_ITALIC, 0);
+
+    let Segment::Text(list) = &doc.segments[1] else {
+        return Err(io::Error::other("Expected trailing Text list segment"));
+    };
+    assert_eq!(list.text, "• Parent\n    • Child\n        • Grandchild");
     assert!(!parse(source).is_empty());
     Ok(())
 }
@@ -215,31 +221,43 @@ fn markdown_typography_prefixes_quote_lines_and_indents_nested_lists() -> io::Re
 #[test]
 fn markdown_typography_marks_code_blocks_separately_from_inline_code() -> io::Result<()> {
     let source = "```rust\nlet first = 1;\nlet second = 2;\n```\n\nUse `inline`.";
-    let layout = parse_layout(source);
-    let packet = parse(source);
-    let count_offset = 8 + layout.text.len();
-    let count = usize::try_from(u32::from_le_bytes(
-        packet
-            .get(count_offset..count_offset + 4)
-            .ok_or_else(|| io::Error::other("Missing section count"))?
-            .try_into()
-            .map_err(io::Error::other)?,
-    ))
-    .map_err(io::Error::other)?;
-    let sections = packet
-        .get(count_offset + 4..count_offset + 4 + count * 10)
-        .ok_or_else(|| io::Error::other("Missing style sections"))?;
-    let (chunks, _) = sections.as_chunks::<10>();
-    let flags: Vec<_> = chunks.iter().map(|section| section[8]).collect();
-    assert!(flags.contains(&17), "block code must carry CODE|CODE_BLOCK");
-    assert!(flags.contains(&1), "inline code must carry only CODE");
-    assert!(flags.iter().all(|flags| flags & 16 == 0 || flags & 1 != 0));
-    for mapping in &layout.mappings {
+    let doc = parse_document(source);
+    assert_eq!(doc.segments.len(), 2);
+    let Segment::CodeBlock(code) = &doc.segments[0] else {
+        return Err(io::Error::other("Expected CodeBlock segment"));
+    };
+    assert_eq!(code.language, "rust");
+    assert_eq!(code.layout.text, "let first = 1;\nlet second = 2;");
+    assert!(code.layout.sections.iter().all(|s| {
+        s.style.flags & (super::STYLE_CODE | super::STYLE_CODE_BLOCK)
+            == (super::STYLE_CODE | super::STYLE_CODE_BLOCK)
+    }));
+    let let_style = code
+        .layout
+        .style_at_byte(0)
+        .ok_or_else(|| io::Error::other("Missing keyword style"))?;
+    assert_eq!(
+        let_style.flags >> bonsai_markdown_wire::STYLE_SYNTAX_SHIFT,
+        bonsai_markdown_wire::SyntaxToken::Keyword.to_u8()
+    );
+    for mapping in &code.layout.mappings {
         assert_eq!(
             source.get(mapping.source.clone()),
-            layout.text.get(mapping.display.clone())
+            code.layout.text.get(mapping.display.clone())
         );
     }
+    let Segment::Text(inline) = &doc.segments[1] else {
+        return Err(io::Error::other("Expected Text segment"));
+    };
+    let inline_offset = inline
+        .text
+        .find("inline")
+        .ok_or_else(|| io::Error::other("Missing inline code"))?;
+    let inline_style = inline
+        .style_at_byte(inline_offset)
+        .ok_or_else(|| io::Error::other("Missing inline style"))?;
+    assert_eq!(inline_style.flags, super::STYLE_CODE);
+    assert!(parse(source).starts_with(b"BMD2"));
     Ok(())
 }
 
@@ -283,22 +301,38 @@ fn segmented_markdown_extracts_top_level_svg_and_preserves_monotonic_source_maps
 
 #[test]
 fn svg_fallback_keeps_nested_unclosed_invalid_and_excess_blocks_as_code() {
-    // Nested inside blockquote stays code (`BMD1`)
+    // Nested inside blockquote stays inside BlockQuote (never Segment::Image)
     let quoted = format!("> ```svg\n> {SAMPLE_SVG}\n> ```");
-    assert!(parse(&quoted).starts_with(b"BMD1"));
+    let quoted_doc = parse_document(&quoted);
+    assert_eq!(quoted_doc.segments.len(), 1);
+    assert!(matches!(&quoted_doc.segments[0], Segment::BlockQuote(_)));
+    assert!(parse(&quoted).starts_with(b"BMD2"));
 
-    // Unclosed fence stays code (`BMD1`)
+    // Unclosed fence stays CodeBlock (never Segment::Image)
     let unclosed = format!("```svg\n{SAMPLE_SVG}");
-    assert!(parse(&unclosed).starts_with(b"BMD1"));
+    let unclosed_doc = parse_document(&unclosed);
+    assert_eq!(unclosed_doc.segments.len(), 1);
+    assert!(matches!(
+        &unclosed_doc.segments[0],
+        Segment::CodeBlock(cb) if cb.language == "svg"
+    ));
+    assert!(parse(&unclosed).starts_with(b"BMD2"));
 
-    // Malformed XML stays code (`BMD1`)
-    assert!(parse("```svg\n<svg><broken\n```").starts_with(b"BMD1"));
+    // Malformed XML stays CodeBlock (never Segment::Image)
+    let broken = parse_document("```svg\n<svg><broken\n```");
+    assert_eq!(broken.segments.len(), 1);
+    assert!(matches!(&broken.segments[0], Segment::CodeBlock(_)));
 
-    // Tagged xml stays code (`BMD1`)
+    // Tagged xml stays CodeBlock (never Segment::Image)
     let xml = format!("```xml\n{SAMPLE_SVG}\n```");
-    assert!(parse(&xml).starts_with(b"BMD1"));
+    let xml_doc = parse_document(&xml);
+    assert_eq!(xml_doc.segments.len(), 1);
+    assert!(matches!(
+        &xml_doc.segments[0],
+        Segment::CodeBlock(cb) if cb.language == "xml"
+    ));
 
-    // At most MAX_SVG_IMAGES are extracted; a 9th becomes a code block
+    // At most MAX_SVG_IMAGES are extracted; a 9th becomes a CodeBlock
     let many = format!("```svg\n{SAMPLE_SVG}\n```\n\n").repeat(MAX_SVG_IMAGES + 1);
     let doc = parse_document(&many);
     let image_count = doc
@@ -307,7 +341,7 @@ fn svg_fallback_keeps_nested_unclosed_invalid_and_excess_blocks_as_code() {
         .filter(|seg| matches!(seg, Segment::Image(_)))
         .count();
     assert_eq!(image_count, MAX_SVG_IMAGES);
-    assert!(matches!(doc.segments.last(), Some(Segment::Text(_))));
+    assert!(matches!(doc.segments.last(), Some(Segment::CodeBlock(_))));
 }
 
 #[test]
@@ -568,9 +602,14 @@ fn untrusted_svg_policy_rejects_scripts_events_dtds_urls_css_escapes_and_use_bom
             "{label} must fail svg::inspect"
         );
         let markdown = format!("```svg\n{svg_source}\n```");
+        let doc = parse_document(&markdown);
         assert!(
-            parse(&markdown).starts_with(b"BMD1"),
-            "{label} must remain an inert BMD1 code block"
+            matches!(doc.segments.as_slice(), [Segment::CodeBlock(cb)] if cb.language == "svg"),
+            "{label} must remain an inert CodeBlock segment"
+        );
+        assert!(
+            parse(&markdown).starts_with(b"BMD2"),
+            "{label} must encode as segmented CodeBlock without Image"
         );
         let raster = rasterize(svg_source, 64, 64);
         assert_eq!(raster.len(), svg::RASTER_HEADER_BYTES, "{label}");
@@ -695,9 +734,15 @@ fn svg_policy_rejects_duplicate_ids_and_unbounded_filters() {
             svg::inspect(svg_source).is_none(),
             "{label} must fail svg::inspect"
         );
+        let markdown = format!("```svg\n{svg_source}\n```");
+        let doc = parse_document(&markdown);
         assert!(
-            parse(&format!("```svg\n{svg_source}\n```")).starts_with(b"BMD1"),
-            "{label} must remain an inert BMD1 code block"
+            matches!(doc.segments.as_slice(), [Segment::CodeBlock(cb)] if cb.language == "svg"),
+            "{label} must remain an inert CodeBlock segment"
+        );
+        assert!(
+            parse(&markdown).starts_with(b"BMD2"),
+            "{label} must encode as segmented CodeBlock without Image"
         );
         let packet = rasterize(svg_source, 64, 64);
         assert_eq!(packet.len(), svg::RASTER_HEADER_BYTES, "{label}");
@@ -768,11 +813,17 @@ fn svg_parse_tree_cache_reuses_valid_trees_and_evicts_lru_after_eight() -> io::R
 
 #[test]
 fn nested_quotes_deep_ordered_lists_and_multiline_code_coalesce_sections() -> io::Result<()> {
-    let quoted = parse_layout("> > one\n> > two");
-    assert_eq!(quoted.text, "│ │ one\n│ │ two");
+    let quoted_doc = parse_document("> > one\n> > two");
+    let [Segment::BlockQuote(quoted)] = quoted_doc.segments.as_slice() else {
+        return Err(io::Error::other("Expected single BlockQuote segment"));
+    };
+    assert_eq!(quoted.text, "│ one\n│ two");
 
-    let deep_quote = parse_layout(&format!("{}deep quote", "> ".repeat(10)));
-    assert_eq!(deep_quote.text, format!("{}deep quote", "│ ".repeat(10)));
+    let deep_doc = parse_document(&format!("{}deep quote", "> ".repeat(10)));
+    let [Segment::BlockQuote(deep_quote)] = deep_doc.segments.as_slice() else {
+        return Err(io::Error::other("Expected deep BlockQuote segment"));
+    };
+    assert_eq!(deep_quote.text, format!("{}deep quote", "│ ".repeat(9)));
 
     let ordered = parse_layout("12. top\n13. second\n14. third");
     assert_eq!(ordered.text, "12. top\n13. second\n14. third");
@@ -796,39 +847,47 @@ fn nested_quotes_deep_ordered_lists_and_multiline_code_coalesce_sections() -> io
     );
 
     let code_source = "```rust\nlet a = 1;\nlet b = 2;\nlet c = 3;\n```";
-    let code_layout = parse_layout(code_source);
-    assert_eq!(code_layout.text, "let a = 1;\nlet b = 2;\nlet c = 3;\n");
-    assert_eq!(code_layout.sections.len(), 1);
-    for mapping in &code_layout.mappings {
+    let code_doc = parse_document(code_source);
+    let [Segment::CodeBlock(code)] = code_doc.segments.as_slice() else {
+        return Err(io::Error::other("Expected single CodeBlock segment"));
+    };
+    assert_eq!(code.language, "rust");
+    assert_eq!(code.layout.text, "let a = 1;\nlet b = 2;\nlet c = 3;");
+    assert_eq!(code.layout.mappings.len(), 3);
+    for mapping in &code.layout.mappings {
         assert_eq!(
             code_source.get(mapping.source.clone()),
-            code_layout.text.get(mapping.display.clone())
+            code.layout.text.get(mapping.display.clone())
         );
     }
-    assert!(parse(code_source).starts_with(b"BMD1"));
+    assert!(parse(code_source).starts_with(b"BMD2"));
     Ok(())
 }
 
 #[test]
 fn wire_bounds_svg_dimensions_span_budget_and_plain_fallback_align() {
-    // 1. Rendered bytes stay capped at 4x source length; expansion falls back to plain BMD1.
+    // 1. Rendered bytes stay within 4x source length and decode cleanly.
     let nested_lists = format!("{}1. x", "  ".repeat(12));
     let list_packet = parse(&nested_lists);
-    assert!(list_packet.starts_with(b"BMD1"));
+    assert!(list_packet.starts_with(b"BMD2"));
     let doc = parse_document(&nested_lists);
     assert_eq!(doc.segments.len(), 1);
-    if let Segment::Text(layout) = &doc.segments[0] {
-        assert!(layout.text.len() <= nested_lists.len() * 4);
+    if let Segment::CodeBlock(cb) = &doc.segments[0] {
+        assert!(cb.layout.text.len() <= nested_lists.len() * 4);
     }
 
-    // 2. Out-of-range SVG dimensions (< 1.0e-3 or > 1.0e7) are rejected by inspect and stay BMD1.
+    // 2. Out-of-range SVG dimensions (< 1.0e-3 or > 1.0e7) are rejected by inspect and stay CodeBlock.
     for (w, h) in [("0.0005", "10"), ("20000000", "10")] {
         let svg_src = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\"><rect width=\"1\" height=\"1\"/></svg>"
         );
         assert!(svg::inspect(&svg_src).is_none());
         let md = format!("```svg\n{svg_src}\n```");
-        assert!(parse(&md).starts_with(b"BMD1"));
+        let svg_doc = parse_document(&md);
+        assert!(matches!(
+            svg_doc.segments.as_slice(),
+            [Segment::CodeBlock(cb)] if cb.language == "svg"
+        ));
     }
     let min_ok = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"0.001\" height=\"0.001\"><rect width=\"1\" height=\"1\"/></svg>";
     assert!(svg::inspect(min_ok).is_some());
@@ -890,4 +949,214 @@ fn wire_bounds_svg_dimensions_span_budget_and_plain_fallback_align() {
 
     let expanded_doc = parse_document("abcdef");
     assert_eq!(super::wire::encode("a", &expanded_doc), parse("a"));
+}
+
+#[test]
+fn syntax_highlighter_covers_languages_multiline_state_unicode_and_span_budget() -> io::Result<()> {
+    use super::syntax::{Language, LexerState, sanitize_language, tokenize_line};
+    use bonsai_markdown_wire::SyntaxToken;
+
+    assert_eq!(sanitize_language(Some("Rust workspace")), "rust");
+    assert_eq!(sanitize_language(Some("C++")), "c++");
+    assert_eq!(sanitize_language(Some("bad!lang")), "");
+    assert_eq!(sanitize_language(Some(&"a".repeat(33))), "");
+    assert_eq!(sanitize_language(None), "");
+
+    let collect_tokens = |lang: Language, lines: &[&str]| -> Vec<Vec<(String, SyntaxToken)>> {
+        let mut state = LexerState::default();
+        lines
+            .iter()
+            .map(|line| {
+                let mut out = Vec::new();
+                let mut covered = 0_usize;
+                tokenize_line(lang, &mut state, line, |range, token| {
+                    assert_eq!(range.start, covered);
+                    assert!(range.start < range.end);
+                    assert!(line.is_char_boundary(range.start) && line.is_char_boundary(range.end));
+                    covered = range.end;
+                    out.push((line[range].to_owned(), token));
+                });
+                assert_eq!(covered, line.len());
+                out
+            })
+            .collect()
+    };
+
+    let rust = collect_tokens(
+        Language::Rust,
+        &[
+            "#[derive(Debug)] /* outer /* inner",
+            "still comment */ */ fn greet<'a>(name: &str) -> Option<u32> {",
+            "    let s = r#\"界 🌱\"#; // trailing",
+            "    println!(\"{s}\");",
+            "    Some(42)",
+            "}",
+        ],
+    );
+    assert!(
+        rust[0]
+            .iter()
+            .any(|(s, t)| s == "#[derive(Debug)]" && *t == SyntaxToken::Attribute)
+    );
+    assert!(
+        rust[0]
+            .iter()
+            .any(|(s, t)| s.contains("outer") && *t == SyntaxToken::Comment)
+    );
+    assert!(
+        rust[1]
+            .iter()
+            .any(|(s, t)| s == "still comment */ */" && *t == SyntaxToken::Comment)
+    );
+    assert!(
+        rust[1]
+            .iter()
+            .any(|(s, t)| s == "fn" && *t == SyntaxToken::Keyword)
+    );
+    assert!(
+        rust[1]
+            .iter()
+            .any(|(s, t)| s == "'a" && *t == SyntaxToken::Attribute)
+    );
+    assert!(
+        rust[1]
+            .iter()
+            .any(|(s, t)| s == "greet" && *t == SyntaxToken::Function)
+    );
+    assert!(
+        rust[1]
+            .iter()
+            .any(|(s, t)| s == "Option" && *t == SyntaxToken::Type)
+    );
+    assert!(
+        rust[2]
+            .iter()
+            .any(|(s, t)| s == "r#\"界 🌱\"#" && *t == SyntaxToken::String)
+    );
+    assert!(
+        rust[2]
+            .iter()
+            .any(|(s, t)| s == "// trailing" && *t == SyntaxToken::Comment)
+    );
+    assert!(
+        rust[3]
+            .iter()
+            .any(|(s, t)| s == "println!" && *t == SyntaxToken::Attribute)
+    );
+    assert!(
+        rust[4]
+            .iter()
+            .any(|(s, t)| s == "Some" && *t == SyntaxToken::Number)
+    );
+    assert!(
+        rust[4]
+            .iter()
+            .any(|(s, t)| s == "42" && *t == SyntaxToken::Number)
+    );
+
+    let py = collect_tokens(
+        Language::Python,
+        &[
+            "@cache",
+            "def f(x: int):",
+            "    s = \"\"\"multi",
+            "line\"\"\" # c",
+        ],
+    );
+    assert!(
+        py[0]
+            .iter()
+            .any(|(s, t)| s == "@cache" && *t == SyntaxToken::Attribute)
+    );
+    assert!(
+        py[1]
+            .iter()
+            .any(|(s, t)| s == "def" && *t == SyntaxToken::Keyword)
+    );
+    assert!(
+        py[2]
+            .iter()
+            .any(|(s, t)| s.contains("multi") && *t == SyntaxToken::String)
+    );
+    assert!(
+        py[3]
+            .iter()
+            .any(|(s, t)| s == "line\"\"\"" && *t == SyntaxToken::String)
+    );
+    assert!(
+        py[3]
+            .iter()
+            .any(|(s, t)| s == "# c" && *t == SyntaxToken::Comment)
+    );
+
+    for (lang, sample) in [
+        (
+            Language::from_info(Some("ts")),
+            "const x: string = `hi`; // ok",
+        ),
+        (
+            Language::from_info(Some("cpp")),
+            "#include <vector>\nint main() { return 0; }",
+        ),
+        (
+            Language::from_info(Some("pwsh")),
+            "<# doc #>\nGet-ChildItem -Path $HOME",
+        ),
+        (
+            Language::from_info(Some("bash")),
+            "export FOO=\"bar\" --flag 10 # hi",
+        ),
+        (
+            Language::from_info(Some("sql")),
+            "SELECT COUNT(*) FROM users WHERE id = 1 -- q",
+        ),
+        (
+            Language::from_info(Some("json")),
+            "{\"key\": \"val\", \"n\": 123, \"ok\": true}",
+        ),
+        (
+            Language::from_info(Some("toml")),
+            "[package]\nname = \"bonsai\"\nver = 1",
+        ),
+        (
+            Language::from_info(Some("yaml")),
+            "---\nname: \"bonsai\"\ncount: 42",
+        ),
+        (
+            Language::from_info(Some("html")),
+            "<!-- c --><div class=\"a\">&amp;</div>",
+        ),
+        (
+            Language::from_info(Some("css")),
+            ".btn { color: #1a2b3c; width: 100%; }",
+        ),
+        (
+            Language::from_info(Some("diff")),
+            "--- a\n+++ b\n+added\n-removed",
+        ),
+    ] {
+        let mut state = LexerState::default();
+        for line in sample.lines() {
+            let mut covered = 0_usize;
+            tokenize_line(lang, &mut state, line, |range, _| {
+                assert_eq!(range.start, covered);
+                covered = range.end;
+            });
+            assert_eq!(covered, line.len());
+        }
+    }
+
+    // Large code block gracefully degrades to Plain instead of overflowing MAX_STYLE_SPANS.
+    let huge_body = "let x = 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9;\n".repeat(1_500);
+    let huge_md = format!("```rust\n{huge_body}```");
+    assert!(huge_md.len() <= MAX_MARKDOWN_BYTES);
+    let huge_doc = parse_document(&huge_md);
+    let [Segment::CodeBlock(cb)] = huge_doc.segments.as_slice() else {
+        return Err(io::Error::other(
+            "Huge code block must stay CodeBlock, not plain fallback",
+        ));
+    };
+    assert_eq!(cb.layout.mappings.len(), 1_500);
+    assert!(!parse(&huge_md).is_empty());
+    Ok(())
 }

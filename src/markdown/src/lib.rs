@@ -1,12 +1,13 @@
 //! Bounded inert Markdown packets and offline SVG rasterization without UI or OS APIs.
 #![forbid(unsafe_code)]
 
-use bonsai_markdown_wire::MAX_MARKDOWN_BYTES;
+use bonsai_markdown_wire::{MAX_MARKDOWN_BYTES, STYLE_SYNTAX_SHIFT, SyntaxToken};
 use std::ops::Range;
 
 mod markdown;
 mod protocol;
 mod svg;
+mod syntax;
 mod wire;
 
 #[cfg(test)]
@@ -55,6 +56,14 @@ impl Style {
             size: self.size,
         }
     }
+
+    const fn with_code_token(self, token: SyntaxToken) -> Self {
+        let _ = self;
+        Self {
+            flags: STYLE_CODE | STYLE_CODE_BLOCK | (token.to_u8() << STYLE_SYNTAX_SHIFT),
+            size: 16,
+        }
+    }
 }
 
 struct Section {
@@ -90,9 +99,16 @@ struct ImageBlock {
     intrinsic_height: f32,
 }
 
+struct CodeBlockSegment {
+    language: String,
+    layout: Layout,
+}
+
 enum Segment {
     Text(Layout),
     Image(ImageBlock),
+    CodeBlock(CodeBlockSegment),
+    BlockQuote(Layout),
 }
 
 struct DocumentLayout {
@@ -105,6 +121,7 @@ struct LayoutBuffer {
     mappings: Vec<Mapping>,
     segments: Vec<Segment>,
     quote_depth: usize,
+    in_quote_segment: bool,
     flushed_spans: usize,
     rendered_bytes: usize,
     max_rendered_bytes: usize,
@@ -113,6 +130,28 @@ struct LayoutBuffer {
 }
 
 impl LayoutBuffer {
+    fn emit_quote_prefix_if_needed(&mut self, source_text: &str, text: &str) {
+        let prefix_depth = self
+            .quote_depth
+            .saturating_sub(usize::from(self.in_quote_segment));
+        if prefix_depth != 0
+            && !text.starts_with('\n')
+            && (self.text.is_empty() || self.text.ends_with('\n'))
+        {
+            // Container markers are presentation text, never part of a source
+            // match. Prefix each authored line rather than only the first one.
+            let mut overflow = String::new();
+            let prefix = repeated_slice(
+                QUOTE_PREFIX,
+                QUOTE_PREFIX_BLOCK,
+                prefix_depth,
+                self.max_rendered_bytes,
+                &mut overflow,
+            );
+            self.append_raw(source_text, prefix, None, Style::NORMAL);
+        }
+    }
+
     fn append(
         &mut self,
         source_text: &str,
@@ -123,23 +162,81 @@ impl LayoutBuffer {
         if text.is_empty() || self.limited {
             return;
         }
-        if self.quote_depth != 0
-            && !text.starts_with('\n')
-            && (self.text.is_empty() || self.text.ends_with('\n'))
-        {
-            // Container markers are presentation text, never part of a source
-            // match. Prefix each authored line rather than only the first one.
-            let mut overflow = String::new();
-            let prefix = repeated_slice(
-                QUOTE_PREFIX,
-                QUOTE_PREFIX_BLOCK,
-                self.quote_depth,
-                self.max_rendered_bytes,
-                &mut overflow,
-            );
-            self.append_raw(source_text, prefix, None, Style::NORMAL);
-        }
+        self.emit_quote_prefix_if_needed(source_text, text);
         self.append_raw(source_text, text, source, style);
+    }
+
+    fn append_code_line(
+        &mut self,
+        source_text: &str,
+        line: &str,
+        source_range: Range<usize>,
+        lang: syntax::Language,
+        state: &mut syntax::LexerState,
+    ) {
+        if line.is_empty() || self.limited {
+            return;
+        }
+        self.emit_quote_prefix_if_needed(source_text, line);
+        let current_spans = self
+            .flushed_spans
+            .saturating_add(self.sections.len())
+            .saturating_add(self.mappings.len());
+        let syntax_budget = MAX_STYLE_SPANS / 2;
+        if lang == syntax::Language::Plain || current_spans >= syntax_budget {
+            self.append_raw(
+                source_text,
+                line,
+                Some(source_range),
+                Style::NORMAL.with_code_token(SyntaxToken::Plain),
+            );
+            return;
+        }
+        let line_display_start = self.text.len();
+        let mut stopped = false;
+        syntax::tokenize_line(lang, state, line, |rel, token| {
+            if stopped || self.limited {
+                return;
+            }
+            let used = self
+                .flushed_spans
+                .saturating_add(self.sections.len())
+                .saturating_add(self.mappings.len());
+            if used >= syntax_budget {
+                self.append_raw(
+                    source_text,
+                    &line[rel.start..],
+                    None,
+                    Style::NORMAL.with_code_token(SyntaxToken::Plain),
+                );
+                stopped = true;
+            } else {
+                self.append_raw(
+                    source_text,
+                    &line[rel],
+                    None,
+                    Style::NORMAL.with_code_token(token),
+                );
+            }
+        });
+        if self.limited {
+            return;
+        }
+        let base_spans = self
+            .flushed_spans
+            .saturating_add(self.sections.len())
+            .saturating_add(self.mappings.len());
+        if base_spans.saturating_add(1) > MAX_STYLE_SPANS {
+            self.limited = true;
+            return;
+        }
+        if !source_range.is_empty() && line_display_start < self.text.len() {
+            self.mappings.push(Mapping {
+                verbatim: source_text.get(source_range.clone()) == Some(line),
+                source: source_range,
+                display: line_display_start..self.text.len(),
+            });
+        }
     }
 
     fn append_raw(
@@ -197,10 +294,7 @@ impl LayoutBuffer {
         }
     }
 
-    fn flush_text(&mut self) {
-        if self.text.is_empty() && self.mappings.is_empty() {
-            return;
-        }
+    fn take_current_layout(&mut self) -> Layout {
         let text = std::mem::take(&mut self.text);
         let sections = std::mem::take(&mut self.sections);
         let mappings = std::mem::take(&mut self.mappings);
@@ -208,11 +302,19 @@ impl LayoutBuffer {
             .flushed_spans
             .saturating_add(sections.len())
             .saturating_add(mappings.len());
-        self.segments.push(Segment::Text(Layout {
+        Layout {
             text,
             sections,
             mappings,
-        }));
+        }
+    }
+
+    fn flush_text(&mut self) {
+        if self.text.is_empty() && self.mappings.is_empty() {
+            return;
+        }
+        let layout = self.take_current_layout();
+        self.segments.push(Segment::Text(layout));
     }
 
     fn push_image(&mut self, image: ImageBlock) {
@@ -376,6 +478,7 @@ fn parse_document(body: &str) -> DocumentLayout {
             mappings: Vec::with_capacity(estimated_spans),
             segments: Vec::new(),
             quote_depth: 0,
+            in_quote_segment: false,
             flushed_spans: 0,
             rendered_bytes: 0,
             max_rendered_bytes,

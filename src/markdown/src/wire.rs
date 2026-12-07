@@ -4,14 +4,12 @@ use super::{
     Segment, svg,
 };
 use bonsai_markdown_wire::{
-    MARKDOWN_SEGMENTED_MAGIC as MAGIC_SEGMENTED, MARKDOWN_TEXT_MAGIC as MAGIC,
-    MAX_MARKDOWN_RESPONSE_BYTES as MAX_FRAME_BYTES,
+    MARKDOWN_SEGMENTED_MAGIC as MAGIC_SEGMENTED, MARKDOWN_TEXT_MAGIC as MAGIC, MAX_LANGUAGE_BYTES,
+    MAX_MARKDOWN_RESPONSE_BYTES as MAX_FRAME_BYTES, MAX_SEGMENTS, SEGMENT_BLOCK_QUOTE,
+    SEGMENT_CODE_BLOCK, SEGMENT_IMAGE, SEGMENT_TEXT, is_valid_language_byte,
 };
 use std::ops::Range;
 
-const SEGMENT_TEXT: u8 = 0;
-const SEGMENT_IMAGE: u8 = 1;
-const MAX_SEGMENTS: usize = 2 * svg::MAX_SVG_IMAGES + 1;
 const SECTION_BYTES: usize = 10;
 const MAPPING_BYTES: usize = 17;
 const IMAGE_SEGMENT_BYTES: usize = 17;
@@ -109,7 +107,7 @@ fn encode_segmented(segments: &[Segment], max_rendered_bytes: usize) -> Option<V
     let mut length = 8_usize;
     for segment in segments {
         match segment {
-            Segment::Text(layout) => {
+            Segment::Text(layout) | Segment::BlockQuote(layout) => {
                 rendered_bytes = rendered_bytes.checked_add(layout.text.len())?;
                 span_count = span_count
                     .checked_add(layout.sections.len())?
@@ -117,6 +115,21 @@ fn encode_segmented(segments: &[Segment], max_rendered_bytes: usize) -> Option<V
                 length = length
                     .checked_add(1)?
                     .checked_add(text_section_bytes(layout)?)?;
+            }
+            Segment::CodeBlock(cb) => {
+                if cb.language.len() > MAX_LANGUAGE_BYTES
+                    || !cb.language.bytes().all(is_valid_language_byte)
+                {
+                    return None;
+                }
+                rendered_bytes = rendered_bytes.checked_add(cb.layout.text.len())?;
+                span_count = span_count
+                    .checked_add(cb.layout.sections.len())?
+                    .checked_add(cb.layout.mappings.len())?;
+                length = length
+                    .checked_add(2)?
+                    .checked_add(cb.language.len())?
+                    .checked_add(text_section_bytes(&cb.layout)?)?;
             }
             Segment::Image(_) => {
                 length = length.checked_add(IMAGE_SEGMENT_BYTES)?;
@@ -141,6 +154,16 @@ fn encode_segmented(segments: &[Segment], max_rendered_bytes: usize) -> Option<V
             }
             Segment::Image(image) => {
                 encode_image_segment(&mut bytes, image, &mut previous_source_end)?;
+            }
+            Segment::CodeBlock(cb) => {
+                bytes.push(SEGMENT_CODE_BLOCK);
+                bytes.push(u8::try_from(cb.language.len()).ok()?);
+                bytes.extend_from_slice(cb.language.as_bytes());
+                encode_text_section(&mut bytes, &cb.layout, &mut previous_source_end)?;
+            }
+            Segment::BlockQuote(layout) => {
+                bytes.push(SEGMENT_BLOCK_QUOTE);
+                encode_text_section(&mut bytes, layout, &mut previous_source_end)?;
             }
         }
     }

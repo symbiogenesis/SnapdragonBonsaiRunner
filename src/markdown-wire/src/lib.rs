@@ -18,6 +18,83 @@ pub const MAX_MARKDOWN_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 pub const MARKDOWN_TEXT_MAGIC: &[u8; 4] = b"BMD1";
 /// Identity of a segmented text/image Markdown response payload.
 pub const MARKDOWN_SEGMENTED_MAGIC: &[u8; 4] = b"BMD2";
+/// `BMD2` segment tag for a general formatted text run.
+pub const SEGMENT_TEXT: u8 = 0;
+/// `BMD2` segment tag for an extracted standalone SVG image block.
+pub const SEGMENT_IMAGE: u8 = 1;
+/// `BMD2` segment tag for a standalone syntax-highlighted code block.
+pub const SEGMENT_CODE_BLOCK: u8 = 2;
+/// `BMD2` segment tag for a standalone blockquote block.
+pub const SEGMENT_BLOCK_QUOTE: u8 = 3;
+/// Maximum number of segments admitted in a `BMD2` document.
+pub const MAX_SEGMENTS: usize = 512;
+/// Maximum byte length of a sanitized code-block language tag.
+pub const MAX_LANGUAGE_BYTES: usize = 32;
+/// Bit shift of the 3-bit [`SyntaxToken`] class inside `StyleSpan` flags.
+pub const STYLE_SYNTAX_SHIFT: u8 = 5;
+/// Bit mask of the 3-bit [`SyntaxToken`] class inside `StyleSpan` flags.
+pub const STYLE_SYNTAX_MASK: u8 = 0b1110_0000;
+
+/// Bounded syntax token classes emitted by the offline parser for code blocks.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SyntaxToken {
+    /// Unclassified identifier, operator, punctuation, or whitespace.
+    #[default]
+    Plain = 0,
+    /// Language keyword or directive.
+    Keyword = 1,
+    /// String, character, or template literal.
+    String = 2,
+    /// Line or block comment.
+    Comment = 3,
+    /// Numeric literal or language constant (`true`, `false`, `null`, `None`).
+    Number = 4,
+    /// Type name, primitive type, or object/config key.
+    Type = 5,
+    /// Function, method, cmdlet, or tag name.
+    Function = 6,
+    /// Attribute, macro, decorator, preprocessor directive, or variable sigil.
+    Attribute = 7,
+}
+
+impl SyntaxToken {
+    /// Encode the token class into its 3-bit wire value (`0..=7`).
+    #[must_use]
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::Plain => 0,
+            Self::Keyword => 1,
+            Self::String => 2,
+            Self::Comment => 3,
+            Self::Number => 4,
+            Self::Type => 5,
+            Self::Function => 6,
+            Self::Attribute => 7,
+        }
+    }
+
+    /// Decode a 3-bit wire value (`0..=7`) into a [`SyntaxToken`].
+    #[must_use]
+    pub const fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Plain),
+            1 => Some(Self::Keyword),
+            2 => Some(Self::String),
+            3 => Some(Self::Comment),
+            4 => Some(Self::Number),
+            5 => Some(Self::Type),
+            6 => Some(Self::Function),
+            7 => Some(Self::Attribute),
+            _ => None,
+        }
+    }
+}
+
+/// Returns whether `byte` is permitted in a sanitized code-block language tag.
+#[must_use]
+pub const fn is_valid_language_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'+' | b'#' | b'.')
+}
 /// Byte length of the two little-endian `u32` raster request dimensions.
 pub const RASTER_REQUEST_PREFIX_BYTES: usize = 8;
 /// Maximum bytes in a raster request, including the dimensions.
