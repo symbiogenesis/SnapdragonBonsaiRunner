@@ -3926,3 +3926,136 @@ fn v0_1_50_coexistence_extra_loras_compacted_ffn_and_vulkan_steering_gate_cleanl
     let _ = std::fs::remove_dir_all(&temp);
     Ok(())
 }
+
+#[test]
+fn vision_projector_cli_gates_and_routes_mmproj_guard_cleanly() -> Result<(), LaunchError> {
+    use bonsai_cpu_policy::VisionProjector;
+
+    let mut native_args = arguments();
+    native_args.extend(["--profile", "native-chat"].map(OsString::from));
+
+    let default_cfg = LaunchConfig::parse_with_zwz2_mmproj_capabilities(native_args.clone(), false)?;
+    assert_eq!(
+        default_cfg.vision_projector,
+        bonsai_cpu_policy::default_vision_projector().map_err(|_| LaunchError::Policy)?
+    );
+    assert!(!default_cfg.explicit_vision_projector);
+
+    // Explicit `bonsai` works regardless of ZwZ2 runtime support.
+    let mut bonsai_args = native_args.clone();
+    bonsai_args.extend(["--vision-projector", "bonsai"].map(OsString::from));
+    let bonsai_cfg = LaunchConfig::parse_with_zwz2_mmproj_capabilities(bonsai_args.clone(), false)?;
+    assert_eq!(bonsai_cfg.vision_projector, VisionProjector::Bonsai);
+    assert!(bonsai_cfg.explicit_vision_projector);
+
+    // Explicit `zwz2` requires >= 0.1.55 runtime support.
+    let mut zwz2_args = native_args.clone();
+    zwz2_args.extend(["--vision-projector", "zwz2"].map(OsString::from));
+    assert_eq!(
+        LaunchConfig::parse_with_zwz2_mmproj_capabilities(zwz2_args.clone(), false).err(),
+        Some(LaunchError::NativeRuntime)
+    );
+    let zwz2_cfg = LaunchConfig::parse_with_zwz2_mmproj_capabilities(zwz2_args.clone(), true)?;
+    assert_eq!(zwz2_cfg.vision_projector, VisionProjector::Zwz2);
+    assert!(zwz2_cfg.explicit_vision_projector);
+
+    // `--no-mmproj` alone stays valid, while explicit `--vision-projector` conflicts with `--no-mmproj`.
+    let mut no_mmproj_only = native_args.clone();
+    no_mmproj_only.push("--no-mmproj".into());
+    assert!(LaunchConfig::parse_with_zwz2_mmproj_capabilities(no_mmproj_only, false).is_ok());
+
+    for projector in ["bonsai", "zwz2"] {
+        let mut conflict = native_args.clone();
+        conflict.extend(["--no-mmproj", "--vision-projector", projector].map(OsString::from));
+        assert_eq!(
+            LaunchConfig::parse_with_zwz2_mmproj_capabilities(conflict, true).err(),
+            Some(LaunchError::Arguments)
+        );
+
+        let mut reference_rejected = arguments();
+        reference_rejected.extend(["--vision-projector", projector].map(OsString::from));
+        assert_eq!(
+            LaunchConfig::parse_with_zwz2_mmproj_capabilities(reference_rejected, true).err(),
+            Some(LaunchError::Arguments)
+        );
+
+        let mut nariq_rejected = native_args.clone();
+        nariq_rejected
+            .extend(["--nariq", "2.5bpw", "--vision-projector", projector].map(OsString::from));
+        assert_eq!(
+            LaunchConfig::parse_with_zwz2_mmproj_capabilities(nariq_rejected, true).err(),
+            Some(LaunchError::Arguments)
+        );
+    }
+
+    // Duplicate, missing value, and invalid projector names fail closed.
+    for bad_suffix in [
+        vec!["--vision-projector"],
+        vec!["--vision-projector", "Bonsai"],
+        vec!["--vision-projector", "zwz"],
+        vec!["--vision-projector", "invalid"],
+        vec![
+            "--vision-projector",
+            "bonsai",
+            "--vision-projector",
+            "zwz2",
+        ],
+    ] {
+        let mut bad = native_args.clone();
+        bad.extend(bad_suffix.into_iter().map(OsString::from));
+        assert_eq!(
+            LaunchConfig::parse_with_zwz2_mmproj_capabilities(bad, true).err(),
+            Some(LaunchError::Arguments)
+        );
+    }
+
+    // `mmproj_guard` verifies the selected projector path independently.
+    let temp_dir = crate::test_util::TempDir::new("Bonsai-zwz2-mmproj-guard-test")
+        .map_err(|_| LaunchError::Path)?;
+    let temp = temp_dir.path();
+    let evidence = temp.join("evidence");
+    std::fs::create_dir_all(&evidence).map_err(|_| LaunchError::Path)?;
+    let mut temp_zwz2 = LaunchConfig::parse_with_zwz2_mmproj_capabilities(
+        [
+            OsString::from("--launch-development"),
+            "--allow-unisolated-backend".into(),
+            "--profile".into(),
+            "native-chat".into(),
+            "--vision-projector".into(),
+            "zwz2".into(),
+            "--data-directory".into(),
+            temp.as_os_str().to_owned(),
+            "--evidence-parent".into(),
+            evidence.as_os_str().to_owned(),
+            "--frontend-port".into(),
+            "0".into(),
+            "--backend-port".into(),
+            "8081".into(),
+        ],
+        true,
+    )?;
+    assert!(temp_zwz2.mmproj_guard(1)?.is_none());
+
+    // Corrupt Bonsai file does not interfere with ZwZ2 selection; corrupt ZwZ2 file fails closed.
+    let bonsai_artifact =
+        bonsai_cpu_policy::vision_projector_artifact(temp, VisionProjector::Bonsai)
+            .map_err(|_| LaunchError::Policy)?;
+    if let Some(parent) = bonsai_artifact.path.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| LaunchError::Path)?;
+    }
+    std::fs::write(&bonsai_artifact.path, b"corrupt bonsai mmproj")
+        .map_err(|_| LaunchError::Path)?;
+    assert!(temp_zwz2.mmproj_guard(1)?.is_none());
+
+    let zwz2_artifact = bonsai_cpu_policy::vision_projector_artifact(temp, VisionProjector::Zwz2)
+        .map_err(|_| LaunchError::Policy)?;
+    if let Some(parent) = zwz2_artifact.path.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| LaunchError::Path)?;
+    }
+    std::fs::write(&zwz2_artifact.path, b"corrupt zwz2 mmproj").map_err(|_| LaunchError::Path)?;
+    assert_eq!(temp_zwz2.mmproj_guard(1).err(), Some(LaunchError::Artifacts));
+
+    temp_zwz2.no_mmproj = true;
+    assert!(temp_zwz2.mmproj_guard(1)?.is_none());
+    Ok(())
+}
