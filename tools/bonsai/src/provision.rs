@@ -93,6 +93,8 @@ struct Request {
     nariq_variant: Option<bonsai_cpu_policy::NariqVariant>,
     #[serde(default)]
     bonsai25_variant: Option<bonsai_cpu_policy::Bonsai25Variant>,
+    #[serde(default)]
+    vision_projector: Option<bonsai_cpu_policy::VisionProjector>,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -355,7 +357,8 @@ fn engine(_request: &Request, _working: &Path) -> crate::Result<Value> {
 }
 
 fn mmproj(request: &Request, working: &Path) -> crate::Result<Value> {
-    let selected = bonsai_cpu_policy::bonsai25_mmproj_artifact(&request.data_directory)?;
+    let projector = request.vision_projector.unwrap_or_default();
+    let selected = bonsai_cpu_policy::vision_projector_artifact(&request.data_directory, projector)?;
     if request.verify_only {
         crate::startup_download::verify(&selected.path, selected.bytes, &selected.sha256)?;
     } else {
@@ -369,6 +372,7 @@ fn mmproj(request: &Request, working: &Path) -> crate::Result<Value> {
     }
     Ok(json!({
         "Status": "verified",
+        "VisionProjector": projector.as_str(),
         "MmprojPath": selected.path,
         "Repository": selected.repository,
         "Revision": selected.revision,
@@ -1597,6 +1601,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
         || request.tts_quantization != "Q8_0" && request.operation != Operation::Speech
         || request.nariq_variant.is_some() && request.operation != Operation::NariqModel
         || request.bonsai25_variant.is_some() && request.operation != Operation::Bonsai25Model
+        || request.vision_projector.is_some() && request.operation != Operation::Mmproj
     {
         return Err("Provisioning options do not apply to the selected operation.".into());
     }
@@ -1883,22 +1888,46 @@ mod tests {
             "Bonsai-Provision-Mmproj-{}",
             crate::startup_process::unique()
         ));
-        let artifact = bonsai_cpu_policy::bonsai25_mmproj_artifact(&data)?;
-        let missing = run(json!({
-            "operation": "mmproj",
-            "dataDirectory": data,
-            "verifyOnly": true,
-        }));
-        assert!(missing.is_err());
-        fs::create_dir_all(artifact.path.parent().ok_or("Missing mmproj parent.")?)
-            .map_err(|error| error.to_string())?;
-        fs::write(&artifact.path, b"not a valid mmproj gguf").map_err(|error| error.to_string())?;
-        let mismatched = run(json!({
-            "operation": "mmproj",
-            "dataDirectory": data,
-            "verifyOnly": true,
-        }));
-        assert!(mismatched.is_err());
+        for (projector, explicit) in [
+            (bonsai_cpu_policy::VisionProjector::Bonsai, None),
+            (
+                bonsai_cpu_policy::VisionProjector::Zwz2,
+                Some("zwz2"),
+            ),
+        ] {
+            let artifact = bonsai_cpu_policy::vision_projector_artifact(&data, projector)?;
+            let mut missing_req = json!({
+                "operation": "mmproj",
+                "dataDirectory": data,
+                "verifyOnly": true,
+            });
+            if let Some(name) = explicit {
+                missing_req["visionProjector"] = json!(name);
+            }
+            assert!(run(missing_req).is_err());
+            fs::create_dir_all(artifact.path.parent().ok_or("Missing mmproj parent.")?)
+                .map_err(|error| error.to_string())?;
+            fs::write(&artifact.path, b"not a valid mmproj gguf")
+                .map_err(|error| error.to_string())?;
+            let mut mismatched_req = json!({
+                "operation": "mmproj",
+                "dataDirectory": data,
+                "verifyOnly": true,
+            });
+            if let Some(name) = explicit {
+                mismatched_req["visionProjector"] = json!(name);
+            }
+            assert!(run(mismatched_req).is_err());
+        }
+        assert!(
+            run(json!({
+                "operation": "model",
+                "dataDirectory": data,
+                "visionProjector": "zwz2",
+                "verifyOnly": true,
+            }))
+            .is_err()
+        );
         fs::remove_dir_all(&data).map_err(|error| error.to_string())
     }
 
