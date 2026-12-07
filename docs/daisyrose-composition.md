@@ -462,7 +462,11 @@ inference, quality and low-rank transfer remain unmeasured.
    snapshots. Schema-1 discovery receipts replay with the original 8,192-token
    context. Before sending an image, the helper checks the PQ2 and projector
    digests reported by the server and verifies the expected adapter state.
-   Timing for `single-image-tiled` remains unmeasured on X1/X2 until qualified.
+   Stage any locally built `bonsai-tools.exe` and `prism-inference-server.exe`
+   outside a `.git` checkout before discovery because `validate_external_path`
+   rejects paths under `.git` ancestors (`captureHelper: Artifact storage could
+   not be opened safely`). Timing for `single-image-tiled` remains unmeasured on
+   X1/X2 until qualified.
 
    The [frozen image cases](fixtures/zwz2/README.md) contain three discovery
    cases and three disjoint held-out cases. The single CPU server runs two fresh requests per discovery PNG with the
@@ -628,8 +632,31 @@ inference, quality and low-rank transfer remain unmeasured.
    output reports `allCasesMatchComparisonReference`,
    `allCasesMatchDonorReference`, and `pq2MatchesQwenNotDonor`. Replay and
    verify that receipt with `bonsai-tools zwz2-screen` using
-   `operation: "replay-tokenizer"`; native PQ2 tokenizer replay on hardware
-   remains open.
+   `operation: "replay-tokenizer"`.
+
+   On 2026-12-06 (`2026-12-07T02:15:06Z`), a predeclared 840-second X2
+   owner-device workload (`620`-second estimate; prebuilt `bonsai-tools.exe`
+   `b26c32bfc6e03ab6397edfd9607f7589cff7ae8cdbc3d8f05da26f3079452eaf`,
+   `zwz2-tokenizer.exe`
+   `96c06aa61317f0f11e280f86af4c9d10352c4a64ec552974d1784f50187ffda2`)
+   completed in 18.99 seconds with AC disconnected, battery saver off, and
+   charge 82% at outer and arm endpoints (external stage removed). Arm 1
+   (`zwz2-tokenizer --pq2`, 17,969 ms) completed and replayed via
+   `replay-tokenizer` ([PQ2 tokenizer receipt](evidence/zwz2-pq2-tokenizer.json),
+   SHA-256 `1df8fef302d8d824825d35dcc8352080fe450fc35927acfd19b9204188a37b2c`):
+   native `PQ2_0` produced 18 IDs (`c34a20834916da314316def6cb12fe05fe0b583b82517083fa7a75b17e539414`)
+   on `composed-and-decomposed` (vs. 17 Qwen/Donor), 34 IDs
+   (`45efb8aa0cdd1c211ab36de55a9b433a316a67dceded2ee8f500fa59287c0cf5`) on
+   `combining-marks` (distinct from Qwen `a05cfa58...` and 37-token Donor
+   `cf1ec554...`), and exact 864 IDs (`16dcca17...`) on `queue-cards`, failing
+   parity (`nativeMatchesQwen: false`, `nativeMatchesDonor: false`). Arm 2
+   (`single-image-tiled` Bonsai discovery) stopped in 3 ms at `captureHelper`
+   because `bonsai-tools.exe` ran from inside a `.git` worktree. Arm 3
+   (`provision mmproj zwz2`) exited 1 on startup-cache lock contention, leaving
+   `mmproj-ZwZ2-Qwen3.8-27B-Q8_0.gguf` verified cached at `625,707,968` bytes
+   (SHA-256 `7c4d69a0...`) without starting projector inference. Arm 4
+   replayed U5 Alpha/Bravo controls (12/12 each) and confirmed `readiness`
+   `defaultMayFlip: false` on both tracks.
 
    Inspect vision encoder and projector deltas separately. Probe
    coherent low-rank signal in the allowed language writers before exporting

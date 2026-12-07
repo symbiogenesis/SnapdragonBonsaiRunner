@@ -514,7 +514,13 @@ thresholds, required modalities and owner authorization boundaries.
   the correct card by its printed label. The complete baseline verdict is
   open. Use the observed 115.6–116.9 seconds per completed request when
   budgeting future projector qualification. Keep both X2 trials closed and
-  reserve the held-out cases for the adapter comparison.
+  reserve the held-out cases for the adapter comparison. The
+  requested `single-image-tiled` profile was blocked at `3` ms in the worktree
+  because `bonsai-tools.exe` resided inside a Git checkout, leaving tiled X2
+  speedup unmeasured until run from an externally staged binary. Opt-in
+  Apache-2.0 [ZwZ2 projector support](config/zwz2-mmproj.lock.json)
+  (`--vision-projector zwz2`) keeps `defaultEnabled: false` until released Prism
+  `>= 0.1.55` ships and `zwz2-screen readiness` reports `defaultMayFlip: true`.
   [X2 projector receipt](docs/evidence/zwz2-pq2-x2-context4352.json) ·
   [ZwZ2 baseline procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
 - [ ] Qualify full selected context/output, long histories, speech, offline
@@ -1519,13 +1525,17 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   envelope. Qualify derivation, zero-scale identity and a disjoint DR-G2 profile
   before runtime work.
   All 13 known weight-bearing public Qwen revisions share the tokenizer
-  that failed the ZwZ2 combining-mark case. Reopen this donor only after a
+  that failed the ZwZ2 combining-mark case, and the native X2 `PQ2_0` tokenizer
+  check also returned `tokenizerParityPassed: false` (diverging on
+  `composed-and-decomposed` and `combining-marks` IDs while matching `864`
+  tokens on `queue-cards`). Reopen this donor only after a
   measured PQ2 image gap and publisher evidence for the raw weight terms,
   exact training base and tokenizer/template used in training. For an admitted
   pairing, qualify the writer basis and low-rank signal. Replay both schema-3
   DR-G2 applications against matched PQ2 and DaisyRose held-out captures
   with fresh blinded graders bound to their U5 qualifications. Require visual improvement,
   text nonregression and bit-exact zero-scale behavior before testing composition.
+  [PQ2 tokenizer receipt](docs/evidence/zwz2-pq2-tokenizer.json) ·
   [ZwZ2 donor procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
 - [ ] **NQ-1 — Qualify opt-in NariQ trellis on native CPU.** Bind each locked
   `2.0bpw`, `2.5bpw` and `3.0bpw` representation, compatible adapter state

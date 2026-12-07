@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "helperSha256": "96c06aa61317f0f11e280f86af4c9d10352c4a64ec552974d1784f50187ffda2",
+  "helperBytes": 4180992,
+  "helperExitCode": 0,
+  "elapsedMilliseconds": 17969,
+  "scratchRemoved": true,
+  "operatorPowerBefore": {
+    "status": "observed",
+    "source": "GetSystemPowerStatus",
+    "ac_online": false,
+    "battery_saver": false,
+    "battery_percent": 82
+  },
+  "operatorPowerAfter": {
+    "status": "observed",
+    "source": "GetSystemPowerStatus",
+    "ac_online": false,
+    "battery_saver": false,
+    "battery_percent": 82
+  },
+  "result": {
+    "allCasesMatchComparisonReference": false,
+    "allCasesMatchDonorReference": false,
+    "cases": [
+      {
+        "case": "composed-and-decomposed",
+        "imageSha256": null,
+        "imageTokenCount": 0,
+        "matchesComparisonReference": false,
+        "matchesDonorReference": false,
+        "pq2IdsSha256": "c34a20834916da314316def6cb12fe05fe0b583b82517083fa7a75b17e539414",
+        "pq2TokenCount": 18,
+        "renderedSha256": "c65c3c763bf04c033d09def759ac3a4a4c7f5461b9180395632183166b5af13a"
+      },
+      {
+        "case": "combining-marks",
+        "imageSha256": null,
+        "imageTokenCount": 0,
+        "matchesComparisonReference": false,
+        "matchesDonorReference": false,
+        "pq2IdsSha256": "45efb8aa0cdd1c211ab36de55a9b433a316a67dceded2ee8f500fa59287c0cf5",
+        "pq2TokenCount": 34,
+        "renderedSha256": "93bb988eb38162c41297bf7f9cfe842f728904d157dd9976005e2b42625262de"
+      },
+      {
+        "case": "queue-cards",
+        "imageSha256": "4b645a446cd907067980d72b9a1fb964b84aced49a5e47082fa6d4ccadcf0320",
+        "imageTokenCount": 800,
+        "matchesComparisonReference": true,
+        "matchesDonorReference": true,
+        "pq2IdsSha256": "16dcca17d040b93f2d496df3501cca790fa9d932c499ae787062025a75157d6a",
+        "pq2TokenCount": 864,
+        "renderedSha256": "fedf17e823734dc251262a696cc76292717309e5fc89711a52d50eaea83fdfc0"
+      }
+    ],
+    "modelBytes": 7253354848,
+    "modelSha256": "103a11c94324029d8bae3f8152f30bba414730064cfb77438f8589db72e1aa85",
+    "operation": "zwz2-pq2-tokenizer",
+    "powerAfter": {
+      "acOnline": false,
+      "batteryPercent": 82,
+      "batterySaver": false
+    },
+    "powerBefore": {
+      "acOnline": false,
+      "batteryPercent": 82,
+      "batterySaver": false
+    },
+    "pq2MatchesQwenNotDonor": false,
+    "schemaVersion": 1,
+    "templateSha256": "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041"
+  }
+}
