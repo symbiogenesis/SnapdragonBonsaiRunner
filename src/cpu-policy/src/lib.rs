@@ -47,9 +47,11 @@ pub use nariq::{
 mod bonsai25;
 pub use bonsai25::{
     BONSAI_2_5_LOCK, BONSAI25_PTQ1_AUTO_TOTAL_PHYSICAL_MAX_BYTES, Bonsai25CachedVariants,
-    Bonsai25MemorySnapshot, Bonsai25ModelArtifact, Bonsai25Variant, bonsai25_mmproj_artifact,
-    bonsai25_model_artifact, is_super_memory_constrained_for_pq2, select_default_bonsai25_variant,
-    select_default_bonsai25_variant_with_coexistence,
+    Bonsai25MemorySnapshot, Bonsai25ModelArtifact, Bonsai25Variant, VisionProjector,
+    ZWZ2_MMPROJ_BYTES, ZWZ2_MMPROJ_LOCK, ZWZ2_MMPROJ_SHA256, bonsai25_mmproj_artifact,
+    bonsai25_model_artifact, default_vision_projector, is_super_memory_constrained_for_pq2,
+    select_default_bonsai25_variant, select_default_bonsai25_variant_with_coexistence,
+    vision_projector_artifact, zwz2_mmproj_artifact,
 };
 
 const REFERENCE_LOCK: &str = include_str!("../../../config/runtime.lock.json");

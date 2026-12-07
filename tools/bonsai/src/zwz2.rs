@@ -8,29 +8,27 @@ const PINS: &str = include_str!("../../../docs/fixtures/zwz2/normalized/sha256.j
 const WIDTH: usize = 1280;
 const HEIGHT: usize = 640;
 
-fn png(id: &str) -> crate::Result<&'static [u8]> {
-    let bytes: &'static [u8] = match id {
-        "queue-cards" => {
-            include_bytes!("../../../docs/fixtures/zwz2/normalized/queue-cards.png")
-        }
-        "weekly-bars" => {
-            include_bytes!("../../../docs/fixtures/zwz2/normalized/weekly-bars.png")
-        }
-        "sensor-map" => {
-            include_bytes!("../../../docs/fixtures/zwz2/normalized/sensor-map.png")
-        }
-        "alert-trays" => {
-            include_bytes!("../../../docs/fixtures/zwz2/normalized/alert-trays.png")
-        }
-        "route-lengths" => {
-            include_bytes!("../../../docs/fixtures/zwz2/normalized/route-lengths.png")
-        }
-        "transfer-map" => {
-            include_bytes!("../../../docs/fixtures/zwz2/normalized/transfer-map.png")
-        }
-        _ => return Err(format!("Unknown ZwZ2 case {id}")),
+macro_rules! image {
+    ($name:literal) => {
+        include_bytes!(concat!(
+            "../../../docs/fixtures/zwz2/normalized/",
+            $name,
+            ".png"
+        ))
+        .as_slice()
     };
-    Ok(bytes)
+}
+
+fn png(id: &str) -> crate::Result<&'static [u8]> {
+    match id {
+        "queue-cards" => Ok(image!("queue-cards")),
+        "weekly-bars" => Ok(image!("weekly-bars")),
+        "sensor-map" => Ok(image!("sensor-map")),
+        "alert-trays" => Ok(image!("alert-trays")),
+        "route-lengths" => Ok(image!("route-lengths")),
+        "transfer-map" => Ok(image!("transfer-map")),
+        _ => Err(format!("Unknown ZwZ2 case {id}")),
+    }
 }
 
 #[derive(Deserialize)]

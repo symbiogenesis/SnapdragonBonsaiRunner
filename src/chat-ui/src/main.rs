@@ -187,6 +187,7 @@ fn configuration_for_family(
     let mut residual_direction = None;
     let mut no_residual_direction = false;
     let mut no_mmproj = false;
+    let mut vision_projector = None;
     let mut bonsai25_variant = None;
     let mut nariq_variant = None;
     let mut explicit_native = false;
@@ -243,6 +244,13 @@ fn configuration_for_family(
                 no_residual_direction = true;
             }
             Some("--no-mmproj") if !no_mmproj => no_mmproj = true,
+            Some("--vision-projector") if vision_projector.is_none() => {
+                vision_projector = Some(next_str(
+                    &mut args,
+                    |text| text.parse::<bonsai_cpu_policy::VisionProjector>().ok(),
+                    "Vision projector must be bonsai or zwz2.",
+                )?);
+            }
             Some("--bonsai-2-5") if bonsai25_variant.is_none() => {
                 bonsai25_variant = Some(next_str(
                     &mut args,
@@ -457,7 +465,7 @@ fn configuration_for_family(
             Some("--no-tts-weight-edit") if !no_tts_weight_edit => no_tts_weight_edit = true,
             _ => {
                 return Err(
-                    "Usage: bonsai-chat --broker-path ABSOLUTE_EXE --data-directory ABSOLUTE_DIRECTORY --evidence-directory ABSOLUTE_DIRECTORY [--frontend-port 5173] [--backend-port 8081] [--daisyrose-lora ABSOLUTE_GGUF] [--no-daisyrose-lora] [--residual-direction ABSOLUTE_FILE] [--no-residual-direction] [--no-mmproj] [--bonsai-2-5 pq2|ptq1 | --nariq 2.0bpw|2.5bpw|3.0bpw] [--native-engine] [--native-row-workers 1|4|8|12] [--prompt-reuse disabled|latest] [--kv-cache f16|rsq4|rsq4kvf|rsq4k3v] [--cpu-prefill-tokens 8|16|32|64] [--placement auto|cpu|vulkan|composite] [--hexagon-poll-ms 0..=500] [--canary-key-file ABSOLUTE_FILE --canary-port 8766 [--canary-executable ABSOLUTE_EXE --canary-model ABSOLUTE_GGUF]] [--tts-key-file ABSOLUTE_FILE --tts-port 8767 [--tts-executable ABSOLUTE_EXE --tts-model ABSOLUTE_GGUF --tts-codec ABSOLUTE_GGUF --tts-voice-model ABSOLUTE_GGUF [--tts-quantization Q8_0|Q4_K_M] [--tts-threads 10]]]",
+                    "Usage: bonsai-chat --broker-path ABSOLUTE_EXE --data-directory ABSOLUTE_DIRECTORY --evidence-directory ABSOLUTE_DIRECTORY [--frontend-port 5173] [--backend-port 8081] [--daisyrose-lora ABSOLUTE_GGUF] [--no-daisyrose-lora] [--residual-direction ABSOLUTE_FILE] [--no-residual-direction] [--no-mmproj] [--vision-projector bonsai|zwz2] [--bonsai-2-5 pq2|ptq1 | --nariq 2.0bpw|2.5bpw|3.0bpw] [--native-engine] [--native-row-workers 1|4|8|12] [--prompt-reuse disabled|latest] [--kv-cache f16|rsq4|rsq4kvf|rsq4k3v] [--cpu-prefill-tokens 8|16|32|64] [--placement auto|cpu|vulkan|composite] [--hexagon-poll-ms 0..=500] [--canary-key-file ABSOLUTE_FILE --canary-port 8766 [--canary-executable ABSOLUTE_EXE --canary-model ABSOLUTE_GGUF]] [--tts-key-file ABSOLUTE_FILE --tts-port 8767 [--tts-executable ABSOLUTE_EXE --tts-model ABSOLUTE_GGUF --tts-codec ABSOLUTE_GGUF --tts-voice-model ABSOLUTE_GGUF [--tts-quantization Q8_0|Q4_K_M] [--tts-threads 10]]]",
                 );
             }
         }
@@ -524,6 +532,7 @@ fn configuration_for_family(
         residual_direction,
         no_residual_direction,
         no_mmproj,
+        vision_projector,
         bonsai25_variant,
         nariq_variant,
         native_row_workers,
@@ -655,7 +664,13 @@ fn finalize_configuration(
     if config.no_residual_direction && config.residual_direction.is_some() {
         return Err("--no-residual-direction cannot be combined with --residual-direction.");
     }
+    if config.no_mmproj && config.vision_projector.is_some() {
+        return Err("--no-mmproj cannot be combined with --vision-projector.");
+    }
     if config.nariq_variant.is_some() {
+        if config.vision_projector.is_some() {
+            return Err("--nariq cannot be combined with --vision-projector.");
+        }
         if config.bonsai25_variant.is_some() {
             return Err("--nariq cannot be combined with --bonsai-2-5.");
         }
@@ -1436,8 +1451,24 @@ mod tests {
         mmproj_disabled.push("--no-mmproj".into());
         let no_vision = configuration(mmproj_disabled.clone()).map_err(io::Error::other)?;
         assert!(no_vision.no_mmproj);
+        assert_eq!(no_vision.vision_projector, None);
+        let mut projector_conflict = mmproj_disabled.clone();
+        projector_conflict.extend(["--vision-projector".into(), "zwz2".into()]);
+        assert!(configuration(projector_conflict).is_err());
         mmproj_disabled.push("--no-mmproj".into());
         assert!(configuration(mmproj_disabled).is_err());
+        let mut with_projector = native.clone();
+        with_projector.extend(["--vision-projector".into(), "zwz2".into()]);
+        let parsed_projector = configuration(with_projector.clone()).map_err(io::Error::other)?;
+        assert_eq!(
+            parsed_projector.vision_projector,
+            Some(bonsai_cpu_policy::VisionProjector::Zwz2)
+        );
+        with_projector.extend(["--vision-projector".into(), "bonsai".into()]);
+        assert!(configuration(with_projector).is_err());
+        let mut invalid_projector = native.clone();
+        invalid_projector.extend(["--vision-projector".into(), "other".into()]);
+        assert!(configuration(invalid_projector).is_err());
         let daisy_gguf = directory.join("daisyrose-vet.gguf");
         fs::write(&daisy_gguf, b"GGUF")?;
         let mut with_daisy = native.clone();

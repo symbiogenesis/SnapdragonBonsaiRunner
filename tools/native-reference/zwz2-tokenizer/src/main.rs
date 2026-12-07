@@ -181,6 +181,69 @@ fn arm(
     result
 }
 
+#[derive(Clone, Copy)]
+struct TurnReference {
+    name: &'static str,
+    comparison_token_count: usize,
+    comparison_ids_sha256: &'static str,
+    donor_token_count: usize,
+    donor_ids_sha256: &'static str,
+}
+
+// Pinned from docs/evidence/zwz2-tokenizer-reference.json.
+const TURN_REFERENCES: [TurnReference; 3] = [
+    TurnReference {
+        name: "composed-and-decomposed",
+        comparison_token_count: 17,
+        comparison_ids_sha256: "6431552c3ba13d9c28f4a09e023c14b678cc3a6beb48ef88844634811bcb28b5",
+        donor_token_count: 17,
+        donor_ids_sha256: "6431552c3ba13d9c28f4a09e023c14b678cc3a6beb48ef88844634811bcb28b5",
+    },
+    TurnReference {
+        name: "combining-marks",
+        comparison_token_count: 34,
+        comparison_ids_sha256: "a05cfa5837d0a4672fd439d9fabbc28abe9d2262bac4f451f969bd55a9b37a45",
+        donor_token_count: 37,
+        donor_ids_sha256: "cf1ec554f089444e18100e97f5796af8e8ab650aaa81b45c5807376113130911",
+    },
+    TurnReference {
+        name: "queue-cards",
+        comparison_token_count: 864,
+        comparison_ids_sha256: "16dcca17d040b93f2d496df3501cca790fa9d932c499ae787062025a75157d6a",
+        donor_token_count: 864,
+        donor_ids_sha256: "16dcca17d040b93f2d496df3501cca790fa9d932c499ae787062025a75157d6a",
+    },
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ReferenceMatch {
+    matches_comparison: bool,
+    matches_donor: bool,
+}
+
+fn turn_reference(case_name: &str) -> Result<&'static TurnReference> {
+    TURN_REFERENCES
+        .iter()
+        .find(|reference| reference.name == case_name)
+        .ok_or_else(|| format!("Missing pinned reference digests for case {case_name}").into())
+}
+
+fn match_reference(case_name: &str, token_count: usize, ids_sha256: &str) -> Result<ReferenceMatch> {
+    let reference = turn_reference(case_name)?;
+    Ok(ReferenceMatch {
+        matches_comparison: token_count == reference.comparison_token_count
+            && ids_sha256 == reference.comparison_ids_sha256,
+        matches_donor: token_count == reference.donor_token_count
+            && ids_sha256 == reference.donor_ids_sha256,
+    })
+}
+
+fn pq2_parity_summary(matches: &[ReferenceMatch]) -> (bool, bool, bool) {
+    let all_comparison = !matches.is_empty() && matches.iter().all(|m| m.matches_comparison);
+    let all_donor = !matches.is_empty() && matches.iter().all(|m| m.matches_donor);
+    (all_comparison, all_donor, all_comparison && !all_donor)
+}
+
 fn ids_digest(ids: &[u32]) -> Result<String> {
     let bytes: Vec<_> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
     digest(&bytes)
@@ -192,6 +255,7 @@ fn native_pq2(path: &Path, result: &mut Value) -> Result<()> {
     result["modelSha256"] = json!(pq2.model_sha256());
     result["modelBytes"] = json!(pq2.model_bytes());
     let mut rows = Vec::new();
+    let mut matches = Vec::with_capacity(TURN_REFERENCES.len());
     for Turn { name, prompt, grid } in turns()? {
         let parts;
         let content = match grid {
@@ -208,14 +272,24 @@ fn native_pq2(path: &Path, result: &mut Value) -> Result<()> {
         };
         let prepared = session.prepare_multimodal_with_thinking(&[message], 128, false)?;
         let tokens = prepared.tokenization.token_ids;
+        let pq2_token_count = tokens.len();
+        let pq2_ids_sha256 = ids_digest(&tokens)?;
+        let parity = match_reference(name, pq2_token_count, &pq2_ids_sha256)?;
+        matches.push(parity);
         rows.push(json!({
             "case": name, "renderedSha256": digest(prepared.rendered.as_bytes())?,
             "imageSha256": grid.map(|_| IMAGE_SHA),
             "imageTokenCount": prepared.image_spans.iter().map(|s| s.token_count).sum::<usize>(),
-            "pq2TokenCount": tokens.len(), "pq2IdsSha256": ids_digest(&tokens)?,
+            "pq2TokenCount": pq2_token_count, "pq2IdsSha256": pq2_ids_sha256,
+            "matchesComparisonReference": parity.matches_comparison,
+            "matchesDonorReference": parity.matches_donor,
         }));
     }
+    let (all_comparison, all_donor, pq2_matches_qwen_not_donor) = pq2_parity_summary(&matches);
     result["cases"] = json!(rows);
+    result["allCasesMatchComparisonReference"] = json!(all_comparison);
+    result["allCasesMatchDonorReference"] = json!(all_donor);
+    result["pq2MatchesQwenNotDonor"] = json!(pq2_matches_qwen_not_donor);
     Ok(())
 }
 
@@ -281,4 +355,184 @@ fn main() -> Result<()> {
     serde_json::to_writer_pretty(&mut out, &result)?;
     writeln!(out)?;
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REFERENCE_RECEIPT: &str =
+        include_str!("../../../../docs/evidence/zwz2-tokenizer-reference.json");
+
+    #[test]
+    fn frozen_turns_keep_expected_order_and_image_grid() -> Result<()> {
+        let frozen = turns()?;
+        let names: Vec<_> = frozen.iter().map(|turn| turn.name).collect();
+        assert_eq!(
+            names,
+            ["composed-and-decomposed", "combining-marks", "queue-cards"]
+        );
+        assert_eq!(frozen[0].prompt, "Compare café with cafe\u{301}.");
+        assert!(frozen[0].grid.is_none());
+        assert_eq!(
+            frozen[1].prompt,
+            "Read q\u{301}\u{323}, क्षि, हिन्दी, ภาษาไทย and شُكْرًا."
+        );
+        assert!(frozen[1].grid.is_none());
+        assert!(!frozen[2].prompt.is_empty());
+        let grid = frozen[2].grid.ok_or("Missing queue-cards image grid")?;
+        assert_eq!(grid.grid_width, 40);
+        assert_eq!(grid.grid_height, 20);
+        assert_eq!(grid.patch_count()?, 800);
+        Ok(())
+    }
+
+    #[test]
+    fn ids_digest_hashes_little_endian_u32_bytes() -> Result<()> {
+        assert_eq!(
+            ids_digest(&[])?,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        let sample = [1_u32, 0x0203_0405_u32];
+        assert_eq!(
+            ids_digest(&sample)?,
+            digest(&[1, 0, 0, 0, 5, 4, 3, 2])?
+        );
+        assert_ne!(ids_digest(&sample)?, ids_digest(&[1_u32, 0x0203_0406_u32])?);
+        Ok(())
+    }
+
+    #[test]
+    fn reference_matching_distinguishes_qwen_donor_and_mismatches() -> Result<()> {
+        let composed = match_reference(
+            "composed-and-decomposed",
+            17,
+            "6431552c3ba13d9c28f4a09e023c14b678cc3a6beb48ef88844634811bcb28b5",
+        )?;
+        assert_eq!(
+            composed,
+            ReferenceMatch {
+                matches_comparison: true,
+                matches_donor: true,
+            }
+        );
+
+        let qwen_combining = match_reference(
+            "combining-marks",
+            34,
+            "a05cfa5837d0a4672fd439d9fabbc28abe9d2262bac4f451f969bd55a9b37a45",
+        )?;
+        assert_eq!(
+            qwen_combining,
+            ReferenceMatch {
+                matches_comparison: true,
+                matches_donor: false,
+            }
+        );
+
+        let donor_combining = match_reference(
+            "combining-marks",
+            37,
+            "cf1ec554f089444e18100e97f5796af8e8ab650aaa81b45c5807376113130911",
+        )?;
+        assert_eq!(
+            donor_combining,
+            ReferenceMatch {
+                matches_comparison: false,
+                matches_donor: true,
+            }
+        );
+
+        let wrong_count = match_reference(
+            "combining-marks",
+            35,
+            "a05cfa5837d0a4672fd439d9fabbc28abe9d2262bac4f451f969bd55a9b37a45",
+        )?;
+        assert_eq!(
+            wrong_count,
+            ReferenceMatch {
+                matches_comparison: false,
+                matches_donor: false,
+            }
+        );
+
+        let wrong_digest = match_reference(
+            "queue-cards",
+            864,
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        )?;
+        assert_eq!(
+            wrong_digest,
+            ReferenceMatch {
+                matches_comparison: false,
+                matches_donor: false,
+            }
+        );
+
+        assert!(match_reference("unknown-case", 17, "00").is_err());
+
+        let queue_cards = match_reference(
+            "queue-cards",
+            864,
+            "16dcca17d040b93f2d496df3501cca790fa9d932c499ae787062025a75157d6a",
+        )?;
+        assert_eq!(
+            pq2_parity_summary(&[composed, qwen_combining, queue_cards]),
+            (true, false, true)
+        );
+        assert_eq!(
+            pq2_parity_summary(&[composed, donor_combining, queue_cards]),
+            (false, true, false)
+        );
+        assert_eq!(
+            pq2_parity_summary(&[composed, wrong_count, queue_cards]),
+            (false, false, false)
+        );
+        assert_eq!(pq2_parity_summary(&[]), (false, false, false));
+        Ok(())
+    }
+
+    #[test]
+    fn pq2_reference_table_matches_turns_and_pinned_receipt() -> Result<()> {
+        let frozen = turns()?;
+        assert_eq!(TURN_REFERENCES.len(), frozen.len());
+        for (turn, reference) in frozen.iter().zip(TURN_REFERENCES.iter()) {
+            assert_eq!(turn.name, reference.name);
+        }
+
+        let receipt: Value = serde_json::from_str(REFERENCE_RECEIPT)?;
+        let cases = receipt["reference"]["cases"]
+            .as_array()
+            .ok_or("Missing reference cases in receipt")?;
+        assert_eq!(cases.len(), TURN_REFERENCES.len());
+
+        for (row, reference) in cases.iter().zip(TURN_REFERENCES.iter()) {
+            assert_eq!(row["case"].as_str(), Some(reference.name));
+            let comparison_count = usize::try_from(
+                row["comparisonTokenCount"]
+                    .as_u64()
+                    .ok_or("Missing comparisonTokenCount")?,
+            )?;
+            let donor_count = usize::try_from(
+                row["donorTokenCount"]
+                    .as_u64()
+                    .ok_or("Missing donorTokenCount")?,
+            )?;
+            let comparison_sha = row["comparisonIdsSha256"]
+                .as_str()
+                .ok_or("Missing comparisonIdsSha256")?;
+            let donor_sha = row["donorIdsSha256"]
+                .as_str()
+                .ok_or("Missing donorIdsSha256")?;
+            assert!(comparison_count > 0);
+            assert!(donor_count > 0);
+            assert_eq!(comparison_sha.len(), 64);
+            assert_eq!(donor_sha.len(), 64);
+            assert_eq!(reference.comparison_token_count, comparison_count);
+            assert_eq!(reference.comparison_ids_sha256, comparison_sha);
+            assert_eq!(reference.donor_token_count, donor_count);
+            assert_eq!(reference.donor_ids_sha256, donor_sha);
+        }
+        Ok(())
+    }
 }

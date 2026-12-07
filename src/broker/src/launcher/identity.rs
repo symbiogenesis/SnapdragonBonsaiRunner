@@ -50,6 +50,7 @@ pub(super) struct WorkerReadiness<'a> {
     pub(super) prompt_reuse: crate::inference::PromptReuseMode,
     pub(super) prompt_reuse_checkpoints: u8,
     pub(super) vision: bool,
+    pub(super) mmproj_sha256: Option<&'a str>,
     pub(super) kv_cache: Option<crate::inference::KvCache>,
     pub(super) cpu_prefill: Option<(u8, usize)>,
     pub(super) cpu_prefill_gdn_wy_f32: bool,
@@ -73,6 +74,7 @@ impl<'a> WorkerReadiness<'a> {
             prompt_reuse: crate::inference::PromptReuseMode::Disabled,
             prompt_reuse_checkpoints: 1,
             vision: false,
+            mmproj_sha256: None,
             kv_cache: None,
             cpu_prefill: None,
             cpu_prefill_gdn_wy_f32: false,
@@ -652,15 +654,20 @@ pub(super) fn validate_native_identity_for_representation(
     }
     let vision_match = if is_nariq {
         !workers.vision
+            && workers.mmproj_sha256.is_none()
             && !model.vision.unwrap_or(false)
             && model.mmproj_sha256.is_none()
             && model.image_max_tokens.is_none()
     } else if workers.vision {
+        let expected_mmproj_sha256 = workers
+            .mmproj_sha256
+            .unwrap_or(crate::inference::MMPROJ_SHA256);
         model.vision == Some(true)
-            && model.mmproj_sha256.as_deref() == Some(crate::inference::MMPROJ_SHA256)
+            && model.mmproj_sha256.as_deref() == Some(expected_mmproj_sha256)
             && model.image_max_tokens == Some(bonsai_cpu_policy::DEFAULT_IMAGE_MAX_TOKENS)
     } else {
-        !model.vision.unwrap_or(false)
+        workers.mmproj_sha256.is_none()
+            && !model.vision.unwrap_or(false)
             && model.mmproj_sha256.is_none()
             && model.image_max_tokens.is_none()
     };
@@ -1807,6 +1814,23 @@ mod context_tests {
             .map_err(|err| format!("{err:?}"))?;
         assert!(validate_native_identity(&text_wire, false, expect_text).is_ok());
         assert!(validate_native_identity(&text_wire, false, expect_vision).is_err());
+
+        // ZwZ2 vision projector readiness validates against the selected projector's SHA-256.
+        let zwz2 = bonsai_cpu_policy::zwz2_mmproj_artifact(&std::env::temp_dir())?;
+        let mut with_zwz2 = base_model;
+        with_zwz2["vision"] = serde_json::json!(true);
+        with_zwz2["mmproj_sha256"] = serde_json::json!(zwz2.sha256);
+        with_zwz2["image_max_tokens"] = serde_json::json!(1024);
+        let zwz2_wire = crate::test_util::http_models_response(&with_zwz2)
+            .map_err(|err| format!("{err:?}"))?;
+        let expect_zwz2 = WorkerReadiness {
+            vision: true,
+            mmproj_sha256: Some(&zwz2.sha256),
+            ..WorkerReadiness::new(1)
+        };
+        assert!(validate_native_identity(&zwz2_wire, false, expect_zwz2).is_ok());
+        assert!(validate_native_identity(&zwz2_wire, false, expect_vision).is_err());
+        assert!(validate_native_identity(&vision_wire, false, expect_zwz2).is_err());
         Ok(())
     }
 

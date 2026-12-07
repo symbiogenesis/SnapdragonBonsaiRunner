@@ -137,8 +137,12 @@ pub(super) struct DrG2CaptureConfig {
     pub(super) candidate_max_rank: Option<u16>,
     #[serde(default)]
     pub(super) candidate_target_count: Option<usize>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) row_workers: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) prefill_row_workers: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) vision_projector: Option<bonsai_cpu_policy::VisionProjector>,
     #[serde(default)]
     pub(super) kv_cache: Option<String>,
     #[serde(default)]
@@ -541,6 +545,11 @@ pub(super) fn validate_capture_request(
     if !(1..=16).contains(&row_workers) {
         return Err("captureConfig.rowWorkers must be in 1..=16.".into());
     }
+    if let Some(prefill_row_workers) = config.prefill_row_workers
+        && !(1..=18).contains(&prefill_row_workers)
+    {
+        return Err("captureConfig.prefillRowWorkers must be in 1..=18.".into());
+    }
     let kv_cache = config.kv_cache.as_deref().unwrap_or(DEFAULT_KV_CACHE);
     let _ = parse_kv_cache_format(kv_cache)?;
     if let Some(ctx) = config.context_tokens
@@ -825,11 +834,14 @@ struct ResolvedCaptureContract {
     contract_sha256: String,
 }
 
-fn capture_projector_artifact(path: &Path) -> crate::Result<bonsai_cpu_policy::MmprojArtifact> {
+fn capture_projector_artifact(
+    path: &Path,
+    projector: bonsai_cpu_policy::VisionProjector,
+) -> crate::Result<bonsai_cpu_policy::MmprojArtifact> {
     let parent = path
         .parent()
         .ok_or("Capture projector path has no parent.")?;
-    bonsai_cpu_policy::bonsai25_mmproj_artifact(parent)
+    bonsai_cpu_policy::vision_projector_artifact(parent, projector)
 }
 
 struct SupplementInputs {
@@ -2089,10 +2101,11 @@ fn capture_against_endpoints_inner(
     let started = Instant::now();
     let power_before = crate::host_cpu::power_snapshot();
 
+    let projector_variant = config.vision_projector.unwrap_or_default();
     let projector = config
         .mmproj_path
         .as_deref()
-        .map(capture_projector_artifact)
+        .map(|path| capture_projector_artifact(path, projector_variant))
         .transpose()?;
     let mmproj_sha256 = projector.as_ref().map(|artifact| artifact.sha256.as_str());
     wait_endpoint_ready(
@@ -2779,21 +2792,49 @@ pub(super) fn discover(request: Value) -> crate::Result<Value> {
 pub(super) enum DiscoveryProfile {
     Legacy8k,
     SingleImage,
+    SingleImageTiled { prefill_row_workers: u8 },
 }
 
 impl DiscoveryProfile {
-    fn config(self, projector: PathBuf) -> DrG2CaptureConfig {
-        DrG2CaptureConfig {
-            base_model: Some(BaseModelProfile::Bonsai25Pq2),
-            placement: Some("cpu".into()),
-            mmproj_path: Some(projector),
-            // One image, a short frozen prompt and 128 output tokens fit within
-            // the pinned child's minimum page-aligned launch capacity.
-            context_tokens: Some(match self {
-                Self::Legacy8k => 8_192,
-                Self::SingleImage => bonsai_cpu_policy::context::MIN_CONTEXT_TOKENS,
-            }),
-            ..Default::default()
+    pub(super) const fn schema_version(self) -> u32 {
+        match self {
+            Self::Legacy8k => 1,
+            Self::SingleImage => 2,
+            Self::SingleImageTiled { .. } => 3,
+        }
+    }
+
+    pub(super) fn config(self, projector: PathBuf) -> DrG2CaptureConfig {
+        match self {
+            Self::Legacy8k => DrG2CaptureConfig {
+                base_model: Some(BaseModelProfile::Bonsai25Pq2),
+                placement: Some("cpu".into()),
+                mmproj_path: Some(projector),
+                context_tokens: Some(8_192),
+                ..Default::default()
+            },
+            Self::SingleImage => DrG2CaptureConfig {
+                base_model: Some(BaseModelProfile::Bonsai25Pq2),
+                placement: Some("cpu".into()),
+                mmproj_path: Some(projector),
+                // One image, a short frozen prompt and 128 output tokens fit within
+                // the pinned child's minimum page-aligned launch capacity.
+                context_tokens: Some(bonsai_cpu_policy::context::MIN_CONTEXT_TOKENS),
+                ..Default::default()
+            },
+            Self::SingleImageTiled {
+                prefill_row_workers,
+            } => DrG2CaptureConfig {
+                base_model: Some(BaseModelProfile::Bonsai25Pq2),
+                placement: Some("cpu".into()),
+                mmproj_path: Some(projector),
+                context_tokens: Some(bonsai_cpu_policy::context::MIN_CONTEXT_TOKENS),
+                cpu_prefill_tokens: Some(32),
+                cpu_prefill_gdn: Some("wy-f32".into()),
+                row_workers: Some(8),
+                prefill_row_workers: Some(prefill_row_workers),
+                ..Default::default()
+            },
         }
     }
 
@@ -3047,6 +3088,8 @@ mod tests {
             candidate_max_rank: Some(16),
             candidate_target_count: Some(128),
             row_workers: Some(12),
+            prefill_row_workers: None,
+            vision_projector: None,
             kv_cache: Some("rsq4".to_owned()),
             context_tokens: Some(4608),
             cpu_prefill_tokens: Some(16),

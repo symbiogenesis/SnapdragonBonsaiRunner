@@ -260,6 +260,19 @@ pub(super) fn supports_v0_1_50_features() -> bool {
         .is_some_and(|release| version_supports_v0_1_50_features(&release.version))
 }
 
+/// Reports whether `version` (`>= 0.1.55`) supports the ZwZ2 Q8_0 vision projector (`mmproj`).
+pub(super) fn version_supports_zwz2_mmproj(version: &str) -> bool {
+    version_at_least(version, (0, 1, 55))
+}
+
+/// Reports whether the compiled pinned `prism-inference` runtime (`>= 0.1.55`) supports
+/// the ZwZ2 Q8_0 vision projector (`mmproj`).
+pub(super) fn supports_zwz2_mmproj() -> bool {
+    pinned_release()
+        .ok()
+        .is_some_and(|release| version_supports_zwz2_mmproj(&release.version))
+}
+
 /// Post-0.1.52 experimental accelerator options require a separately reviewed
 /// released source pin with effective model-thread readiness facts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -691,6 +704,20 @@ mod tests {
         assert!(version_supports_v0_1_50_features("0.1.50"));
         assert!(version_supports_v0_1_50_features("0.2.0"));
         assert!(version_supports_v0_1_50_features("1.0.0"));
+    }
+
+    #[test]
+    fn zwz2_mmproj_support_gates_at_v0_1_55() {
+        assert!(!version_supports_zwz2_mmproj("0.1.54"));
+        assert!(!version_supports_zwz2_mmproj("0.1.54-rc1"));
+        assert!(!version_supports_zwz2_mmproj("0.1.55-rc1"));
+        assert!(version_supports_zwz2_mmproj("0.1.55"));
+        assert!(version_supports_zwz2_mmproj("0.2.0"));
+        assert!(version_supports_zwz2_mmproj("1.0.0"));
+        let expected_pinned = pinned_release()
+            .ok()
+            .is_some_and(|release| version_supports_zwz2_mmproj(&release.version));
+        assert_eq!(supports_zwz2_mmproj(), expected_pinned);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
-use bonsai_cpu_policy::{Bonsai25Variant, hardware::SnapdragonFamily};
+use bonsai_cpu_policy::{Bonsai25Variant, VisionProjector, hardware::SnapdragonFamily};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -36,9 +36,19 @@ pub(in crate::lora_diff_audit) struct DiscoveryPin {
     receipt_path: PathBuf,
     receipt_sha256: String,
     helper_sha256: String,
+    #[serde(default)]
+    source_build_server_sha256: Option<String>,
 }
 
 impl DiscoveryPin {
+    pub(super) fn receipt_path(&self) -> &std::path::Path {
+        &self.receipt_path
+    }
+
+    pub(super) fn receipt_sha256(&self) -> &str {
+        &self.receipt_sha256
+    }
+
     pub(in crate::lora_diff_audit) fn verify(&self) -> crate::Result<Value> {
         let file = crate::bounded_input::open_plain_regular_file(&self.receipt_path)?;
         let bytes = crate::bounded_input::read_open_file(
@@ -60,20 +70,6 @@ impl DiscoveryPin {
         if receipt["operation"] != "discover" {
             return Err("Expected a ZwZ2 discovery receipt.".into());
         }
-        let profile = match receipt["schemaVersion"].as_u64() {
-            Some(1) => DiscoveryProfile::Legacy8k,
-            Some(2) => DiscoveryProfile::SingleImage,
-            _ => return Err("Unsupported ZwZ2 discovery receipt schema.".into()),
-        };
-        let helper = &receipt["helperIdentity"];
-        verify_dr_g2_digest(
-            "discovery helper",
-            helper["sha256"].as_str().unwrap_or(""),
-            &self.helper_sha256,
-        )?;
-        if helper["bytes"].as_u64().unwrap_or(0) == 0 {
-            return Err("Missing discovery helper byte count.".into());
-        }
         let host = &receipt["hostIdentity"];
         let family = host["processor_name"]
             .as_str()
@@ -85,10 +81,37 @@ impl DiscoveryPin {
         {
             return Err("Discovery processor identity and device model disagree.".into());
         }
+        let profile = match receipt["schemaVersion"].as_u64() {
+            Some(1) => DiscoveryProfile::Legacy8k,
+            Some(2) => DiscoveryProfile::SingleImage,
+            Some(3) => DiscoveryProfile::SingleImageTiled {
+                prefill_row_workers: SnapdragonFamily::default_native_row_worker_budget(Some(
+                    family,
+                ))
+                .1,
+            },
+            _ => return Err("Unsupported ZwZ2 discovery receipt schema.".into()),
+        };
+        let projector_variant = match receipt.get("projectorVariant").and_then(Value::as_str) {
+            None | Some("bonsai") => VisionProjector::Bonsai,
+            Some("zwz2") => VisionProjector::Zwz2,
+            Some(_) => return Err("Unsupported ZwZ2 discovery projectorVariant.".into()),
+        };
+        let helper = &receipt["helperIdentity"];
+        verify_dr_g2_digest(
+            "discovery helper",
+            helper["sha256"].as_str().unwrap_or(""),
+            &self.helper_sha256,
+        )?;
+        if helper["bytes"].as_u64().unwrap_or(0) == 0 {
+            return Err("Missing discovery helper byte count.".into());
+        }
         let mut summary = json!({
             "status": "unresolved", "repeatableGap": null, "repeatedMissedFacts": null,
             "deviceModel": family.device_model(), "receiptSha256": self.receipt_sha256,
-            "helperSha256": self.helper_sha256, "performanceQualified": false,
+            "helperSha256": self.helper_sha256,
+            "projectorVariant": projector_variant.as_str(),
+            "performanceQualified": false,
         });
         if let Some(native) = document.get("discovery") {
             verify_owner_record(document, native, &self.helper_sha256)?;
@@ -98,23 +121,53 @@ impl DiscoveryPin {
             return Ok(summary);
         }
         verify_completed_workload(receipt, profile)?;
-        let (server_sha, server_bytes, revision) = locked_server()?;
-        let projector = bonsai_cpu_policy::bonsai25_mmproj_artifact(
-            self.receipt_path
-                .parent()
-                .ok_or("Missing discovery receipt directory.")?,
-        )?;
+        let receipt_dir = self
+            .receipt_path
+            .parent()
+            .ok_or("Missing discovery receipt directory.")?;
+        let projector = bonsai_cpu_policy::vision_projector_artifact(receipt_dir, projector_variant)?;
         let pq2 = Bonsai25Variant::Pq2;
         let identity = |name: &str, sha: &str, bytes: u64| {
             receipt[name]["sha256"] == sha && receipt[name]["bytes"] == bytes
         };
+        let pin_scope = match receipt.get("serverPinScope").and_then(Value::as_str) {
+            None | Some("compiled-prism-lock") => {
+                if self.source_build_server_sha256.is_some() {
+                    return Err("sourceBuildServerSha256 only applies to source-built-trial receipts.".into());
+                }
+                let (server_sha, server_bytes, revision) = locked_server()?;
+                if !identity("serverIdentity", &server_sha, server_bytes)
+                    || receipt["expectedPrismRevision"] != revision
+                {
+                    return Err("Discovery requires the locked Prism server.".into());
+                }
+                "compiled-prism-lock"
+            }
+            Some("source-built-trial") => {
+                if projector_variant != VisionProjector::Zwz2 {
+                    return Err("source-built-trial discovery is only permitted for the ZwZ2 projector.".into());
+                }
+                let expected_server = self
+                    .source_build_server_sha256
+                    .as_deref()
+                    .filter(|sha| crate::identity::is_lower_hex(sha, 64))
+                    .ok_or("Replaying a source-built-trial receipt requires a 64-hex sourceBuildServerSha256 pin.")?;
+                if receipt["serverIdentity"]["sha256"] != expected_server
+                    || receipt["serverIdentity"]["bytes"].as_u64().unwrap_or(0) == 0
+                {
+                    return Err("Discovery source-built server identity differs from sourceBuildServerSha256.".into());
+                }
+                summary["promotionEligible"] = json!(false);
+                "source-built-trial"
+            }
+            Some(_) => return Err("Unsupported ZwZ2 discovery serverPinScope.".into()),
+        };
+        summary["serverPinScope"] = json!(pin_scope);
         if !identity("modelIdentity", pq2.sha256(), pq2.weight_bytes())
-            || !identity("serverIdentity", &server_sha, server_bytes)
             || !identity("projectorIdentity", &projector.sha256, projector.bytes)
-            || receipt["expectedPrismRevision"] != revision
             || receipt["serverLaunchSettings"] != profile.launch_settings()?
         {
-            return Err("Discovery requires the locked plain PQ2, projector, Prism server and CPU launch settings.".into());
+            return Err("Discovery requires the locked plain PQ2, verified projector, and CPU launch settings.".into());
         }
         let facts = replay_cases(receipt)?;
         let gap = facts.values().any(|misses| !misses.is_empty());
@@ -221,7 +274,10 @@ fn verify_completed_workload(receipt: &Value, profile: DiscoveryProfile) -> crat
     }
     if let Some(preflight) = receipt.get("memoryBeforeIntake") {
         verify_memory_admission(preflight, profile, VisionMemoryStage::Selection)?;
-    } else if profile == DiscoveryProfile::SingleImage {
+    } else if matches!(
+        profile,
+        DiscoveryProfile::SingleImage | DiscoveryProfile::SingleImageTiled { .. }
+    ) {
         return Err("Missing physical-memory observation before discovery intake.".into());
     }
     verify_memory_admission(
@@ -327,6 +383,7 @@ mod tests {
                     .as_str()
                     .ok_or("Missing helper.")?
                     .to_owned(),
+                source_build_server_sha256: None,
             },
             owner,
         ))
@@ -491,6 +548,47 @@ mod tests {
         receipt["memoryAdmission"] =
             legacy.memory_admission(20_000_000_000, VisionMemoryStage::BeforeSpawn)?;
         assert_eq!(pin.replay(&receipt)?["repeatableGap"], true);
+
+        // Schema-3 tiled discovery uses 32-token wy-f32 CPU prefill and family prefill row workers.
+        let tiled = DiscoveryProfile::SingleImageTiled {
+            prefill_row_workers: 16,
+        };
+        receipt["schemaVersion"] = json!(3);
+        receipt["profile"] = json!("single-image-tiled");
+        receipt["serverLaunchSettings"] = tiled.launch_settings()?;
+        receipt["memoryBeforeIntake"] =
+            tiled.memory_admission(25_000_000_000, VisionMemoryStage::Selection)?;
+        receipt["memoryAdmission"] =
+            tiled.memory_admission(25_000_000_000, VisionMemoryStage::BeforeSpawn)?;
+        let tiled_summary = pin.replay(&receipt)?;
+        assert_eq!(tiled_summary["repeatableGap"], true);
+        assert_eq!(tiled_summary["projectorVariant"], "bonsai");
+        assert_eq!(tiled_summary["serverPinScope"], "compiled-prism-lock");
+
+        // ZwZ2 Q8_0 projector trial with source-built server requires explicit server pin and
+        // marks promotionEligible false.
+        let zwz2_artifact = bonsai_cpu_policy::zwz2_mmproj_artifact(
+            pin.receipt_path.parent().ok_or("Missing receipt parent.")?,
+        )?;
+        let mut zwz2_pin = DiscoveryPin {
+            receipt_path: pin.receipt_path.clone(),
+            receipt_sha256: pin.receipt_sha256.clone(),
+            helper_sha256: pin.helper_sha256.clone(),
+            source_build_server_sha256: Some("cd".repeat(32)),
+        };
+        receipt["projectorVariant"] = json!("zwz2");
+        receipt["serverPinScope"] = json!("source-built-trial");
+        receipt["serverIdentity"] = json!({"sha256": "cd".repeat(32), "bytes": 10_000_000});
+        receipt["projectorIdentity"] = json!({
+            "sha256": zwz2_artifact.sha256,
+            "bytes": zwz2_artifact.bytes
+        });
+        let zwz2_summary = zwz2_pin.replay(&receipt)?;
+        assert_eq!(zwz2_summary["projectorVariant"], "zwz2");
+        assert_eq!(zwz2_summary["serverPinScope"], "source-built-trial");
+        assert_eq!(zwz2_summary["promotionEligible"], false);
+        zwz2_pin.source_build_server_sha256 = None;
+        assert!(zwz2_pin.replay(&receipt).is_err());
         Ok(())
     }
 }

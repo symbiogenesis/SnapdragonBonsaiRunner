@@ -69,6 +69,7 @@ pub const LAUNCH_USAGE: &str = concat!(
     "  [--hexagon-poll-ms <0..=500>] (native-chat only; requires auto or composite placement; >= 0.1.49)\n",
     "  [--reset-on-cancel] (native-chat only; reset live state in place on client cancel)\n",
     "  [--no-mmproj] (disable multimodal vision projector; native-chat only)\n",
+    "  [--vision-projector <bonsai|zwz2>] (select vision projector; native-chat only, zwz2 requires >= 0.1.55)\n",
     "  [--daisyrose-lora <absolute-gguf>] (verified NpuFriendly primary LoRA; custom edits start at scale 1.0, request range 0..2)\n",
     "  [--no-daisyrose-lora] (disable any default-enabled DaisyRose adapter; native-chat only)\n",
     "  [--extra-lora <absolute-gguf>] (up to 3 stacked NpuFriendly LoRAs at scale 1.0, slots 1..=3; native-chat >= 0.1.50)\n",
@@ -174,6 +175,9 @@ pub struct LaunchConfig {
     hexagon_poll_ms: Option<u32>,
     reset_on_cancel: bool,
     no_mmproj: bool,
+    vision_projector: bonsai_cpu_policy::VisionProjector,
+    explicit_vision_projector: bool,
+    zwz2_mmproj_supported: bool,
     daisyrose_lora: Option<PathBuf>,
     no_daisyrose_lora: bool,
     extra_loras: Vec<PathBuf>,
@@ -377,6 +381,23 @@ impl LaunchConfig {
         )
     }
 
+    #[cfg(test)]
+    fn parse_with_zwz2_mmproj_capabilities(
+        args: impl IntoIterator<Item = OsString>,
+        zwz2_mmproj_supported: bool,
+    ) -> Result<Self, LaunchError> {
+        Self::parse_for_host_with_vision_capabilities(
+            args,
+            None,
+            None,
+            true,
+            true,
+            true,
+            false,
+            zwz2_mmproj_supported,
+        )
+    }
+
     fn parse_for_host_with_all_capabilities(
         args: impl IntoIterator<Item = OsString>,
         family: Option<bonsai_cpu_policy::hardware::SnapdragonFamily>,
@@ -385,6 +406,32 @@ impl LaunchConfig {
         hexagon_poll_cli_supported: bool,
         v0_1_50_supported: bool,
         accelerator_trial_supported: bool,
+    ) -> Result<Self, LaunchError> {
+        Self::parse_for_host_with_vision_capabilities(
+            args,
+            family,
+            memory,
+            residual_cli_supported,
+            hexagon_poll_cli_supported,
+            v0_1_50_supported,
+            accelerator_trial_supported,
+            crate::inference::supports_zwz2_mmproj(),
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Allows deterministic capability gating across unit tests without altering release pins."
+    )]
+    fn parse_for_host_with_vision_capabilities(
+        args: impl IntoIterator<Item = OsString>,
+        family: Option<bonsai_cpu_policy::hardware::SnapdragonFamily>,
+        memory: Option<bonsai_cpu_policy::Bonsai25MemorySnapshot>,
+        residual_cli_supported: bool,
+        hexagon_poll_cli_supported: bool,
+        v0_1_50_supported: bool,
+        accelerator_trial_supported: bool,
+        zwz2_mmproj_supported: bool,
     ) -> Result<Self, LaunchError> {
         fn set_flag(slot: &mut bool) -> Result<(), LaunchError> {
             if *slot {
@@ -429,6 +476,7 @@ impl LaunchConfig {
         let mut accelerator_trial = None;
         let (mut reset_on_cancel, mut no_mmproj, mut no_daisyrose_lora, mut no_residual_direction) =
             (false, false, false, false);
+        let mut vision_projector: Option<bonsai_cpu_policy::VisionProjector> = None;
         let (
             mut daisyrose_lora,
             mut compacted_ffn_plan,
@@ -539,6 +587,11 @@ impl LaunchConfig {
                 }
                 Some("--reset-on-cancel") => set_flag(&mut reset_on_cancel)?,
                 Some("--no-mmproj") => set_flag(&mut no_mmproj)?,
+                Some("--vision-projector") => take_once(&mut vision_projector, &mut args, |v| {
+                    v.and_then(|s| s.into_string().ok())
+                        .and_then(|s| s.parse::<bonsai_cpu_policy::VisionProjector>().ok())
+                        .ok_or(LaunchError::Arguments)
+                })?,
                 Some("--daisyrose-lora") => take_once(&mut daisyrose_lora, &mut args, take_path)?,
                 Some("--no-daisyrose-lora") => set_flag(&mut no_daisyrose_lora)?,
                 Some("--extra-lora") => {
@@ -648,6 +701,11 @@ impl LaunchConfig {
         )?;
         let placement = crate::inference::select_placement(native_chat, placement)?;
         let kv_cache = crate::inference::select_kv_cache(native_chat, kv_cache, placement)?;
+        let explicit_vision_projector = vision_projector.is_some();
+        let vision_projector = match vision_projector {
+            Some(selected) => selected,
+            None => bonsai_cpu_policy::default_vision_projector().map_err(|_| LaunchError::Policy)?,
+        };
         let mut configuration = Self {
             data: data.ok_or(LaunchError::Arguments)?,
             evidence_parent: evidence_parent.ok_or(LaunchError::Arguments)?,
@@ -675,6 +733,9 @@ impl LaunchConfig {
             hexagon_poll_ms,
             reset_on_cancel,
             no_mmproj,
+            vision_projector,
+            explicit_vision_projector,
+            zwz2_mmproj_supported,
             daisyrose_lora,
             no_daisyrose_lora,
             extra_loras,
@@ -827,6 +888,7 @@ impl LaunchConfig {
                     || self.spec_type == Some(crate::inference::SpeculationType::Suffix)))
             || (self.reset_on_cancel && !native_chat)
             || (self.no_mmproj && !native_chat)
+            || (self.explicit_vision_projector && (!native_chat || self.no_mmproj || is_nariq))
             || (self.daisyrose_lora.is_some() && !native_chat)
             || (self.no_daisyrose_lora && (!native_chat || self.daisyrose_lora.is_some()))
             || (!self.extra_loras.is_empty() && !native_chat)
@@ -871,6 +933,14 @@ impl LaunchConfig {
             || self.compacted_ffn_plan.is_some()
             || self.ffn_compensation.is_some())
             && !self.v0_1_50_supported
+        {
+            return Err(LaunchError::NativeRuntime);
+        }
+        if native_chat
+            && !self.no_mmproj
+            && !is_nariq
+            && self.vision_projector == bonsai_cpu_policy::VisionProjector::Zwz2
+            && !self.zwz2_mmproj_supported
         {
             return Err(LaunchError::NativeRuntime);
         }
@@ -1626,7 +1696,7 @@ impl LaunchConfig {
         if !self.runtime_supports_vision() {
             return Ok(None);
         }
-        let artifact = bonsai_cpu_policy::bonsai25_mmproj_artifact(&self.data)
+        let artifact = bonsai_cpu_policy::vision_projector_artifact(&self.data, self.vision_projector)
             .map_err(|_| LaunchError::Policy)?;
         bonsai_artifacts::validate_external_path(&artifact.path).map_err(|_| LaunchError::Path)?;
         match std::fs::symlink_metadata(&artifact.path) {
@@ -2061,7 +2131,7 @@ impl LaunchConfig {
         compacted_ffn_plan: Option<&std::path::Path>,
         ffn_compensation: Option<&std::path::Path>,
         residual_projection: Option<&bonsai_artifacts::VerifiedFile>,
-        mmproj: Option<&bonsai_artifacts::VerifiedFile>,
+        mmproj: Option<(&bonsai_artifacts::VerifiedFile, &str)>,
         credentials: &PrivateCredentials,
         broker_pipe: bool,
     ) -> Vec<PathBuf> {
@@ -2102,7 +2172,7 @@ impl LaunchConfig {
         compacted_ffn_plan: Option<&std::path::Path>,
         ffn_compensation: Option<&std::path::Path>,
         residual_projection: Option<&bonsai_artifacts::VerifiedFile>,
-        mmproj: Option<&bonsai_artifacts::VerifiedFile>,
+        mmproj: Option<(&bonsai_artifacts::VerifiedFile, &str)>,
         credentials: &PrivateCredentials,
         broker_pipe: bool,
     ) -> Result<
@@ -2132,7 +2202,7 @@ impl LaunchConfig {
             compacted_ffn_plan,
             ffn_compensation,
             residual_projection,
-            mmproj,
+            mmproj.map(|(file, _)| file),
             credentials,
             broker_pipe,
         );
@@ -2168,9 +2238,9 @@ impl LaunchConfig {
                 section_files.push(extra_file.file().ok_or(LaunchError::Adapter)?);
                 section_digests.push(decode_sha256_hex(extra_file.sha256())?);
             }
-            if let Some(mmproj_file) = mmproj {
+            if let Some((mmproj_file, mmproj_sha256)) = mmproj {
                 section_files.push(mmproj_file.file().ok_or(LaunchError::Artifacts)?);
-                section_digests.push(decode_sha256_hex(crate::inference::MMPROJ_SHA256)?);
+                section_digests.push(decode_sha256_hex(mmproj_sha256)?);
             }
             let (process, child_in, child_out, grants) =
                 OwnedProcess::start_sandboxed_broker_pipe_with_sections(
@@ -2405,7 +2475,11 @@ impl LaunchConfig {
                     .map_err(|_| LaunchError::Policy)?;
             }
             let vision_enabled = active_mmproj.is_some();
-            let active_mmproj_guard = vision_enabled.then(|| mmproj_file.as_ref()).flatten();
+            let active_mmproj_guard = active_mmproj.and_then(|artifact| {
+                mmproj_file
+                    .as_ref()
+                    .map(|guard| (guard, artifact.sha256.as_str()))
+            });
             let context_tokens = plan.context_tokens;
             let cpu_prefill = plan.cpu_prefill;
             let cpu_speculation = plan.cpu_speculation;
@@ -2548,7 +2622,7 @@ impl LaunchConfig {
                     &process,
                     &models,
                     context_tokens,
-                    vision_enabled,
+                    active_mmproj.map(|artifact| artifact.sha256.as_str()),
                     active_daisyrose.map(|d| (d.guard.sha256(), d.guard.max_rank())),
                     &extra_lora_pairs,
                     compacted_ffn_plan.is_some(),
@@ -2723,7 +2797,7 @@ impl LaunchConfig {
         process: &OwnedProcess,
         models: &[u8],
         context_tokens: usize,
-        vision_enabled: bool,
+        vision_mmproj_sha256: Option<&str>,
         daisyrose: Option<(&str, u16)>,
         extra_loras: &[(&str, u16)],
         compacted_ffn: bool,
@@ -2740,7 +2814,8 @@ impl LaunchConfig {
                 prefill_row_workers: self.prefill_row_workers.unwrap_or(base.prefill_row_workers),
                 prompt_reuse: self.prompt_reuse,
                 prompt_reuse_checkpoints: self.prompt_reuse_checkpoints.unwrap_or(1),
-                vision: vision_enabled,
+                vision: vision_mmproj_sha256.is_some(),
+                mmproj_sha256: vision_mmproj_sha256,
                 daisyrose,
                 extra_loras,
                 compacted_ffn,

@@ -50,9 +50,31 @@ function Get-CargoEmbeddedFiles([string]$Package,[string]$Source) {
     $text=([IO.File]::ReadAllText($Source) -split '#\[cfg\(test\)\]',2)[0]
     $ordinary=[regex]::Matches($text,'include_(?:str|bytes)!\(\s*"([^"\\]+)"\s*\)')
     $manifestRelative=[regex]::Matches($text,'include_(?:str|bytes)!\(\s*concat!\(\s*env!\("CARGO_MANIFEST_DIR"\),\s*"([^"\\]+)"\s*\)\s*\)')
-    if ([regex]::Matches($text,'\binclude_(?:str|bytes)!\s*\(').Count -ne $ordinary.Count+$manifestRelative.Count) { throw "Extend cache closure controls for an unfamiliar include expression in $Source" }
-    foreach ($match in $ordinary) { [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetDirectoryName($Source)) $match.Groups[1].Value)) }
+    $literalMacroPattern='macro_rules!\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{\s*\(\s*\$([A-Za-z_][A-Za-z0-9_]*)\s*:\s*literal\s*\)\s*=>\s*\{\s*include_(?:str|bytes)!\s*\(\s*concat!\s*\(\s*"([^"\\]*)"\s*,\s*\$([A-Za-z_][A-Za-z0-9_]*)\s*,\s*"([^"\\]*)"\s*,?\s*\)\s*\)(?:\s*\.\s*as_slice\s*\(\s*\))?\s*;?\s*\}\s*;?\s*\}'
+    $literalMacros=@{}
+    $macroBodyIncludes=0
+    foreach ($match in [regex]::Matches($text,$literalMacroPattern)) {
+        if ($match.Groups[2].Value -cne $match.Groups[4].Value) { continue }
+        $macroName=$match.Groups[1].Value
+        if ($literalMacros.ContainsKey($macroName)) { throw "Extend cache closure controls for duplicate include macro $macroName in $Source" }
+        $literalMacros[$macroName]=@{Prefix=$match.Groups[3].Value;Suffix=$match.Groups[5].Value}
+        $macroBodyIncludes+=1
+    }
+    $totalIncludes=[regex]::Matches($text,'\binclude_(?:str|bytes)!\s*\(').Count
+    if (($totalIncludes - $macroBodyIncludes) -ne ($ordinary.Count + $manifestRelative.Count)) { throw "Extend cache closure controls for an unfamiliar include expression in $Source" }
+    $sourceDirectory=[IO.Path]::GetDirectoryName($Source)
+    foreach ($match in $ordinary) { [IO.Path]::GetFullPath((Join-Path $sourceDirectory $match.Groups[1].Value)) }
     foreach ($match in $manifestRelative) { [IO.Path]::GetFullPath((Join-Path $Package $match.Groups[1].Value.TrimStart('/'))) }
+    foreach ($macroName in $literalMacros.Keys) {
+        $macro=$literalMacros[$macroName]
+        $escaped=[regex]::Escape($macroName)
+        $allInvocations=[regex]::Matches($text,"\b$escaped!\s*[\(\[\{]")
+        $literalInvocations=[regex]::Matches($text,"\b$escaped!\(\s*`"([^`"\\]+)`"\s*\)")
+        if ($allInvocations.Count -ne $literalInvocations.Count) { throw "Extend cache closure controls for an unfamiliar $macroName! invocation in $Source" }
+        foreach ($match in $literalInvocations) {
+            [IO.Path]::GetFullPath((Join-Path $sourceDirectory ($macro.Prefix + $match.Groups[1].Value + $macro.Suffix)))
+        }
+    }
     if ([IO.Path]::GetFileName($Source) -ceq 'build.rs') { foreach ($match in [regex]::Matches($text,'\.set_icon\("([^"\\]+)"\)')) { [IO.Path]::GetFullPath((Join-Path $Package $match.Groups[1].Value)) } }
 }
 function Get-RequiredToolsFiles([string]$Root,[string[]]$Packages=@('tools/bonsai')) {
@@ -261,6 +283,47 @@ $cases=[ordered]@{
         $source=Join-Path $scratch 'tools/build.rs'; [IO.File]::WriteAllText($source,'const A: &str = include_str!("../shared/data");'+"`n"+'const B: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../leaf/data"));'+"`n"+'r.set_icon("../leaf/icon.ico");')
         Assert-CiSet @(Get-CargoEmbeddedFiles (Split-Path $source -Parent) $source) @((Join-Path $scratch 'shared/data'),(Join-Path $scratch 'leaf/data'),(Join-Path $scratch 'leaf/icon.ico'))
         [IO.File]::WriteAllText($source,'const A: &str = include_str!(unreviewed!());'); Assert-CiReject { Get-CargoEmbeddedFiles (Split-Path $source -Parent) $source }
+    } finally { Remove-CiScratch $scratch }
+ }
+ literal_include_macros_resolve_paths_and_reject_non_literals={
+    $scratch=New-CiScratch 'bonsai-cache-macro-'
+    try {
+        $package=Join-Path $scratch 'pkg'
+        $source=Join-Path $package 'src/lib.rs'
+        $validMacro=@'
+const MANIFEST: &str = include_str!("../manifest.json");
+macro_rules! image {
+    ($name:literal) => {
+        include_bytes!(concat!(
+            "../images/",
+            $name,
+            ".png"
+        ))
+        .as_slice()
+    };
+}
+fn load(id: &str) -> &'static [u8] {
+    match id {
+        "alpha" => image!("alpha"),
+        "beta" => image!("beta"),
+        _ => b"",
+    }
+}
+'@
+        Write-CiFixture $scratch 'pkg/src/lib.rs' $validMacro
+        Assert-CiSet @(Get-CargoEmbeddedFiles $package $source) @((Join-Path $package 'manifest.json'),(Join-Path $package 'images/alpha.png'),(Join-Path $package 'images/beta.png'))
+        Write-CiFixture $scratch 'pkg/src/lib.rs' ($validMacro + "`nfn bad() -> &'static [u8] { image!(dynamic) }`n")
+        Assert-CiReject { Get-CargoEmbeddedFiles $package $source } 'unfamiliar image! invocation'
+        Write-CiFixture $scratch 'pkg/src/lib.rs' ($validMacro + "`nconst EXTRA: &[u8] = include_bytes!(other!());`n")
+        Assert-CiReject { Get-CargoEmbeddedFiles $package $source } 'unfamiliar include expression'
+        Write-CiFixture $scratch 'pkg/src/lib.rs' @'
+macro_rules! image {
+    ($name:literal) => {
+        include_bytes!(concat!("../images/", $other, ".png"))
+    };
+}
+'@
+        Assert-CiReject { Get-CargoEmbeddedFiles $package $source } 'unfamiliar include expression'
     } finally { Remove-CiScratch $scratch }
  }
  native_caches_share_environment_filter={

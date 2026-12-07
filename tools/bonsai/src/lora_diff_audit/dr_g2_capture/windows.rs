@@ -22,7 +22,7 @@ use super::{
     OwnerClockBudget, Request, bounded_utf8_preview, capture_against_endpoints_inner,
     capture_projector_artifact, compiled_orca_adapter_sha256, effective_time_budget_seconds,
     load_supplement_inputs,
-    server_arguments::{build_server_arguments, capture_settings},
+    server_arguments::{build_server_arguments, calibrated_server_memory_bytes, capture_settings},
 };
 
 const SERVER_STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -252,6 +252,23 @@ fn verify_model(
     Ok((bytes, expected_sha256, verified))
 }
 
+fn server_job_memory_limit_bytes(
+    config: &DrG2CaptureConfig,
+    has_projector: bool,
+) -> crate::Result<usize> {
+    let (calibrated_bytes, _) = calibrated_server_memory_bytes(config)?;
+    let calibrated = usize::try_from(calibrated_bytes).map_err(|error| error.to_string())?;
+    let projector_reserve = if has_projector {
+        usize::try_from(MMPROJ_RESERVE_BYTES).map_err(|error| error.to_string())?
+    } else {
+        0
+    };
+    SERVER_JOB_MEMORY_LIMIT_BYTES
+        .max(calibrated)
+        .checked_add(projector_reserve)
+        .ok_or_else(|| "DR-G2 server Job memory calculation overflowed.".into())
+}
+
 fn verify_projector(
     config: &DrG2CaptureConfig,
     mut checkpoint: impl FnMut() -> crate::Result<()>,
@@ -260,7 +277,7 @@ fn verify_projector(
         return Ok(None);
     };
     validate_regular_external_file(path, "captureConfig.mmprojPath")?;
-    let artifact = capture_projector_artifact(path)?;
+    let artifact = capture_projector_artifact(path, config.vision_projector.unwrap_or_default())?;
     let guard = VerifiedFile::verify_with(path, artifact.bytes, &artifact.sha256, || {
         checkpoint().map_err(|_| ArtifactError::Cancelled)
     })
@@ -457,14 +474,8 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
         "loaded": capture_settings(&args_b),
     });
 
-    let projector_reserve = if projector.is_some() {
-        usize::try_from(MMPROJ_RESERVE_BYTES).map_err(|error| error.to_string())?
-    } else {
-        0
-    };
-    let server_job_memory_limit_bytes = SERVER_JOB_MEMORY_LIMIT_BYTES
-        .checked_add(projector_reserve)
-        .ok_or("DR-G2 server Job memory calculation overflowed.")?;
+    let server_job_memory_limit_bytes =
+        server_job_memory_limit_bytes(config, projector.is_some())?;
     let spec_a = ProcessSpec {
         executable: config.server_path.clone(),
         arguments: args_a,

@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "variant": "zwz2",
+  "repository": "inclusionAI/ZwZ2-27B-Qwen3.8-GGUF",
+  "revision": "b4ecd78c5feb90cb26cb3d70f09f9e9bc5ac2dc5",
+  "license": "Apache-2.0",
+  "filename": "mmproj-ZwZ2-Qwen3.8-27B-Q8_0.gguf",
+  "bytes": 625707968,
+  "sha256": "7c4d69a073878956c195b56fc937da49bb1a7ea749c7de6fef1852bb3e524d34",
+  "url": "https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8-GGUF/resolve/b4ecd78c5feb90cb26cb3d70f09f9e9bc5ac2dc5/mmproj-ZwZ2-Qwen3.8-27B-Q8_0.gguf",
+  "defaultEnabled": false,
+  "minPrismVersion": "0.1.55"
+}

@@ -1371,3 +1371,147 @@ fn prefill_coexistence_validation_and_prepared_chat_backwards_compatibility() ->
     assert!(chat_startup::pinned_prism_version_supports_hexagon_poll_ms());
     Ok(())
 }
+
+#[test]
+fn zwz2_mmproj_lock_validates_identity_paths_default_selection_and_tamper_rejection()
+-> Result<(), String> {
+    let data = std::env::temp_dir().join("Bonsai zwz2 mmproj policy fixture");
+    let zwz2 = zwz2_mmproj_artifact(&data)?;
+    assert_eq!(zwz2.bytes, ZWZ2_MMPROJ_BYTES);
+    assert_eq!(zwz2.sha256, ZWZ2_MMPROJ_SHA256);
+    assert_eq!(zwz2.repository, "inclusionAI/ZwZ2-27B-Qwen3.8-GGUF");
+    assert_eq!(zwz2.revision, "b4ecd78c5feb90cb26cb3d70f09f9e9bc5ac2dc5");
+    assert_eq!(zwz2.filename, "mmproj-ZwZ2-Qwen3.8-27B-Q8_0.gguf");
+    assert_eq!(
+        zwz2.path,
+        data.join("mmproj")
+            .join("b4ecd78c5feb90cb26cb3d70f09f9e9bc5ac2dc5")
+            .join("mmproj-ZwZ2-Qwen3.8-27B-Q8_0.gguf")
+    );
+    assert_eq!(
+        zwz2.url,
+        format!(
+            "https://huggingface.co/{}/resolve/{}/{}",
+            zwz2.repository, zwz2.revision, zwz2.filename
+        )
+    );
+    assert_eq!(zwz2.chunk_bytes, None);
+    assert_eq!(zwz2.chunk_sha256s, None);
+
+    assert_eq!(
+        vision_projector_artifact(&data, VisionProjector::Bonsai)?,
+        bonsai25_mmproj_artifact(&data)?
+    );
+    assert_eq!(
+        vision_projector_artifact(&data, VisionProjector::Zwz2)?,
+        zwz2
+    );
+
+    assert_eq!(VisionProjector::default(), VisionProjector::Bonsai);
+    assert_eq!(default_vision_projector()?, VisionProjector::Bonsai);
+    assert_eq!(VisionProjector::Bonsai.as_str(), "bonsai");
+    assert_eq!(VisionProjector::Zwz2.as_str(), "zwz2");
+    assert_eq!("bonsai".parse::<VisionProjector>()?, VisionProjector::Bonsai);
+    assert_eq!("zwz2".parse::<VisionProjector>()?, VisionProjector::Zwz2);
+    for invalid_name in ["", "Bonsai", "ZwZ2", "zwz", "default"] {
+        assert!(invalid_name.parse::<VisionProjector>().is_err());
+    }
+    assert_eq!(
+        serde_json::to_string(&VisionProjector::Zwz2).map_err(|error| error.to_string())?,
+        "\"zwz2\""
+    );
+    assert_eq!(
+        serde_json::from_str::<VisionProjector>("\"bonsai\"").map_err(|error| error.to_string())?,
+        VisionProjector::Bonsai
+    );
+
+    let mut enabled_lock = parse(ZWZ2_MMPROJ_LOCK)?;
+    enabled_lock["defaultEnabled"] = json!(true);
+    assert_eq!(
+        bonsai25::default_vision_projector_from_lock(&enabled_lock.to_string())?,
+        VisionProjector::Zwz2
+    );
+
+    for bad_dir in [
+        Path::new("relative\\data"),
+        Path::new(r"%LOCALAPPDATA%\SnapdragonBonsai"),
+        Path::new("C:\\data\0bad"),
+    ] {
+        assert!(zwz2_mmproj_artifact(bad_dir).is_err());
+        assert!(vision_projector_artifact(bad_dir, VisionProjector::Zwz2).is_err());
+    }
+
+    for (key, replacement) in [
+        ("schemaVersion", json!(2)),
+        ("variant", json!("bonsai")),
+        ("license", json!("MIT")),
+        ("bytes", json!(ZWZ2_MMPROJ_BYTES - 1)),
+        ("sha256", json!("f".repeat(64))),
+        ("revision", json!("main")),
+        (
+            "url",
+            json!("https://huggingface.co/other/repo/resolve/main/mmproj.gguf"),
+        ),
+        ("filename", json!("../mmproj.gguf")),
+        ("repository", json!("")),
+        ("minPrismVersion", json!("")),
+        ("minPrismVersion", json!("   ")),
+        ("unknownField", json!(true)),
+    ] {
+        let mut tampered = parse(ZWZ2_MMPROJ_LOCK)?;
+        tampered[key] = replacement;
+        let encoded = tampered.to_string();
+        assert!(
+            bonsai25::zwz2_mmproj_artifact_from_lock(&data, &encoded).is_err(),
+            "accepted tampered {key}"
+        );
+        assert!(
+            bonsai25::default_vision_projector_from_lock(&encoded).is_err(),
+            "default_vision_projector accepted tampered {key}"
+        );
+    }
+
+    for required_key in [
+        "schemaVersion",
+        "variant",
+        "repository",
+        "revision",
+        "license",
+        "filename",
+        "bytes",
+        "sha256",
+        "url",
+        "defaultEnabled",
+        "minPrismVersion",
+    ] {
+        let mut missing = parse(ZWZ2_MMPROJ_LOCK)?;
+        missing
+            .as_object_mut()
+            .ok_or("ZwZ2 lock must be an object.")?
+            .remove(required_key);
+        assert!(
+            bonsai25::zwz2_mmproj_artifact_from_lock(&data, &missing.to_string()).is_err(),
+            "accepted missing {required_key}"
+        );
+    }
+
+    // Optional chunk manifest validation also applies to the ZwZ2 lock.
+    let chunk_bytes = 16 * 1024 * 1024_usize;
+    let chunk_bytes_u64 = u64::try_from(chunk_bytes).map_err(|error| error.to_string())?;
+    let expected_chunks = usize::try_from(ZWZ2_MMPROJ_BYTES.div_ceil(chunk_bytes_u64))
+        .map_err(|error| error.to_string())?;
+    let mut chunked_lock = parse(ZWZ2_MMPROJ_LOCK)?;
+    chunked_lock["chunkBytes"] = json!(chunk_bytes);
+    chunked_lock["chunkSha256s"] = json!(vec!["a".repeat(64); expected_chunks]);
+    let parsed_chunked =
+        bonsai25::zwz2_mmproj_artifact_from_lock(&data, &chunked_lock.to_string())?;
+    assert_eq!(parsed_chunked.chunk_bytes, Some(chunk_bytes));
+    assert_eq!(
+        parsed_chunked.chunk_sha256s.as_ref().map(Vec::len),
+        Some(expected_chunks)
+    );
+
+    chunked_lock["chunkSha256s"] = json!(vec!["a".repeat(64); expected_chunks - 1]);
+    assert!(bonsai25::zwz2_mmproj_artifact_from_lock(&data, &chunked_lock.to_string()).is_err());
+    Ok(())
+}

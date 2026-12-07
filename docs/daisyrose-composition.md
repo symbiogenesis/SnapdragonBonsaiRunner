@@ -433,27 +433,36 @@ inference, quality and low-rank transfer remain unmeasured.
    [Image normalization](ui-architecture.md#speech-input-and-output)
 
    Run `bonsai-tools zwz2-screen --request ABSOLUTE_JSON_PATH` on the target
-   using a source-bound helper. Set `schemaVersion` to 1 and `operation` to
-   `discover`. Supply absolute `serverPath`, `modelPath`, and `mmprojPath`
-   for the locked Prism server, PQ2 and projector, plus `estimatedTotalSeconds`
-   for the fixed workload. Optional `serverSha256` must match the compiled
-   Prism lock. The default `timeBudgetSeconds` is 300. A justified extension
-   requires `budgetReason` and is capped at 900 seconds. For an owner clock
-   started before invocation, supply `ownerStartedTick`, `ownerStartedUtc`,
-   `ownerClockFrequency`, and any earlier `workDeadlineTick`.
+   using a source-bound helper. To project total allowance and cleanup reserves
+   before running discovery, invoke `operation: "plan-discovery"` (with optional
+   profile selection including `single-image-tiled` alongside `single-image`).
+   For capture, set `operation` to `discover` and `schemaVersion` to `3` for the
+   `single-image-tiled` profile (or `2` for untiled `single-image`; `1` replays
+   legacy `8,192`-token receipts). Supply absolute `serverPath`, `modelPath`, and
+   `mmprojPath` for the locked Prism server, PQ2 and projector, plus
+   `estimatedTotalSeconds` for the fixed workload. Optional `serverSha256` must
+   match the compiled Prism lock. The default `timeBudgetSeconds` is 300. A
+   justified extension requires `budgetReason` and is capped at 900 seconds. For
+   an owner clock started before invocation, supply `ownerStartedTick`,
+   `ownerStartedUtc`, `ownerClockFrequency`, and any earlier
+   `workDeadlineTick`.
 
    The helper records available physical memory in `memoryBeforeIntake` before
    reading the image cases, PQ2 weights or projector. Discovery stops there if
    the fixed workload does not fit. After verifying the inputs, the helper takes
    a fresh `memoryAdmission` snapshot immediately before server launch. Both
    observations include the required footprint and its component reserves.
-   Current discovery receipts use schema 2. The single-image requests fit
-   Prism's minimum 4,352-token context. This requires 17,616,429,056 bytes
-   before intake and 17,347,993,600 bytes at launch. The difference is the
-   256 MiB startup reserve. Both checks include the projector and 4 GiB for
-   the host. Schema-1 discovery receipts replay with the original 8,192-token
+   Untiled schema-2 discovery receipts use Prism's minimum 4,352-token context
+   (`17,616,429,056` bytes before intake and `17,347,993,600` bytes at launch,
+   the `256 MiB` startup reserve difference, with both checks including the
+   projector and `4 GiB` for the host). Schema-3 `single-image-tiled` discovery
+   keeps the 4,352-token context, passes `--cpu-prefill-tokens 32`,
+   `--cpu-prefill-gdn wy-f32`, and `--prefill-row-workers` `16` on X2 (`12` on
+   X1), and adds the calibrated tiled prefill scratch reserve to both memory
+   snapshots. Schema-1 discovery receipts replay with the original 8,192-token
    context. Before sending an image, the helper checks the PQ2 and projector
    digests reported by the server and verifies the expected adapter state.
+   Timing for `single-image-tiled` remains unmeasured on X1/X2 until qualified.
 
    The [frozen image cases](fixtures/zwz2/README.md) contain three discovery
    cases and three disjoint held-out cases. The single CPU server runs two fresh requests per discovery PNG with the
@@ -508,13 +517,23 @@ inference, quality and low-rank transfer remain unmeasured.
    factors. [Publisher collection](https://huggingface.co/collections/inclusionAI/zooming-without-zooming-v2) ·
    [GGUF release and checksums](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8-GGUF/tree/b4ecd78c5feb90cb26cb3d70f09f9e9bc5ac2dc5)
 
-   The publisher's Q8_0 projector is 625,707,968 bytes with SHA-256
-   `7c4d69a073878956c195b56fc937da49bb1a7ea749c7de6fef1852bb3e524d34`.
-   Its two temporal patch tensors (`v.patch_embd.weight` and `.weight.1`)
-   are F16 with dimensions `[16,16,3,1152]`. Pinned Prism verifies the
-   629,246,976-byte Bonsai projector and requires F32 for both tensors during
-   patch fusion. A projector-only trial would need native support for that
-   exact artifact. [Publisher Q8_0 projector](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8-GGUF/blob/b4ecd78c5feb90cb26cb3d70f09f9e9bc5ac2dc5/mmproj-ZwZ2-Qwen3.8-27B-Q8_0.gguf) ·
+   The publisher's Q8_0 projector is `mmproj-ZwZ2-Qwen3.8-27B-Q8_0.gguf`,
+   `625,707,968` bytes with SHA-256
+   `7c4d69a073878956c195b56fc937da49bb1a7ea749c7de6fef1852bb3e524d34`
+   (Apache-2.0). Its two temporal patch tensors (`v.patch_embd.weight` and
+   `.weight.1`) are F16 with dimensions `[16,16,3,1152]`. Historical pinned
+   Prism `0.1.54` (`68146286`) verified only the 629,246,976-byte Bonsai
+   projector and required F32 for both tensors during patch fusion.
+   [ZwZ2 projector lock](../config/zwz2-mmproj.lock.json) (`config/zwz2-mmproj.lock.json`)
+   pins `mmproj-ZwZ2-Qwen3.8-27B-Q8_0.gguf` with `minPrismVersion: "0.1.55"` and
+   `defaultEnabled: false`. Provision it with `bonsai-tools provision` using
+   `operation: "mmproj"` and `visionProjector` (`"bonsai"` or `"zwz2"`), and
+   select it at launch with `--vision-projector bonsai|zwz2` (keeping
+   `defaultEnabled: false` until the fail-closed `readiness` gate reports
+   `defaultMayFlip: true`). Projector-only PQ2 quality and latency on X1/X2
+   remain unmeasured.
+   [Publisher Q8_0 projector](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8-GGUF/blob/b4ecd78c5feb90cb26cb3d70f09f9e9bc5ac2dc5/mmproj-ZwZ2-Qwen3.8-27B-Q8_0.gguf) ·
+   [ZwZ2 projector lock](../config/zwz2-mmproj.lock.json) ·
    [Bonsai lock](../config/bonsai-2-5-27b.lock.json) ·
    [Prism projector loader](https://github.com/symbiogenesis/prism-inference/blob/68146286b4383c1892ff8c20779c9ec7927debbc/src/model/swift.rs) ·
    [Prism patch fusion](https://github.com/symbiogenesis/prism-inference/blob/68146286b4383c1892ff8c20779c9ec7927debbc/src/vision.rs)
@@ -602,9 +621,15 @@ inference, quality and low-rank transfer remain unmeasured.
    and reports token counts, SHA-256 over little-endian u32 IDs, and the
    first difference for each turn. The result field is `allCaseIdsMatch`.
    To verify the locked Bonsai 2.5 PQ2 GGUF via `SwiftChatSession::load` and
-   report token counts and ID digests on the same three frozen turns, run
-   `zwz2-tokenizer.exe --pq2 PQ2_GGUF`; native PQ2 tokenizer replay remains
-   open.
+   check token counts and ID digests against the pinned Qwen and ZwZ2
+   references in [the measured reference](evidence/zwz2-tokenizer-reference.json),
+   run `zwz2-tokenizer.exe --pq2 PQ2_GGUF`. Each case reports
+   `matchesComparisonReference` and `matchesDonorReference`, and the top-level
+   output reports `allCasesMatchComparisonReference`,
+   `allCasesMatchDonorReference`, and `pq2MatchesQwenNotDonor`. Replay and
+   verify that receipt with `bonsai-tools zwz2-screen` using
+   `operation: "replay-tokenizer"`; native PQ2 tokenizer replay on hardware
+   remains open.
 
    Inspect vision encoder and projector deltas separately. Probe
    coherent low-rank signal in the allowed language writers before exporting
@@ -679,7 +704,11 @@ inference, quality and low-rank transfer remain unmeasured.
    and the text, visual and response-identity gates against PQ2. Schema 3
    also requires a positive visual median margin and at most as many grounding
    losses against the second plain-PQ2 observation in the DaisyRose capture.
-   Schema 2 remains available for replay of its original decision.
+   Schema 2 remains available for replay of its original decision. To evaluate
+   the Apache-2.0 ZwZ2 Q8_0 projector (`--vision-projector zwz2`) directly
+   against the locked Bonsai Q8_0 projector on plain PQ2 under matched inputs,
+   settings, runtime (`minPrismVersion: "0.1.55"`), and power, use
+   `operation: "compare-projector"`.
    [Capture and review inputs](../tools/bonsai/README.md#packaged-use) ·
    [Shared gates](#shared-acceptance-gates-dr-g2-dr-c1-dr-c2)
 5. **Qualify resources and composition.** Predeclare one fixed workload, a
@@ -691,9 +720,18 @@ inference, quality and low-rank transfer remain unmeasured.
    Qualify performance only under matched known power. Preserve the selected
    PNGs and integrity records needed for independent review. After a standalone
    visual win, compare a bounded composition with DaisyRose alone and with the
-   standalone vision candidate. Require that the combination preserves the
-   demonstrated text and image gains, zero-scale behavior and the NPU-friendly
-   writer envelope before serving integration. [Validation and retention](validation.md#evidence-retention)
+   standalone vision candidate using `bonsai-tools zwz2-screen`
+   `operation: "compare-composition"`. Require that the combination preserves
+   the demonstrated text and image gains, zero-scale behavior and the
+   NPU-friendly writer envelope before serving integration.
+
+   Default promotion is fail-closed: run `bonsai-tools zwz2-screen` with
+   `operation: "readiness"` over the verified receipts (`replay-tokenizer`,
+   `replay-discovery` / `discover`, `compare-projector` or `compare`, and
+   `compare-composition` when composed). Keep `defaultEnabled: false` in
+   `config/zwz2-mmproj.lock.json` (and any candidate default) until `readiness`
+   reports `defaultMayFlip: true`.
+   [Validation and retention](validation.md#evidence-retention)
 
 ## GGUF multi-rank adapter contract
 

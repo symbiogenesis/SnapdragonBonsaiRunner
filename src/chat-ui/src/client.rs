@@ -421,6 +421,7 @@ pub(crate) struct Config {
     pub(crate) residual_direction: Option<PathBuf>,
     pub(crate) no_residual_direction: bool,
     pub(crate) no_mmproj: bool,
+    pub(crate) vision_projector: Option<bonsai_cpu_policy::VisionProjector>,
     pub(crate) bonsai25_variant: Option<Bonsai25Variant>,
     pub(crate) nariq_variant: Option<NariqVariant>,
     pub(crate) native_row_workers: u8,
@@ -1101,6 +1102,8 @@ fn runtime_arguments(config: &Config) -> Vec<String> {
     }
     if config.no_mmproj {
         arguments.push("--no-mmproj".into());
+    } else if let Some(projector) = config.vision_projector {
+        arguments.extend(["--vision-projector".into(), projector.as_str().into()]);
     }
     if let Some(variant) = config.nariq_variant {
         arguments.extend(["--nariq".into(), variant.name().into()]);
@@ -3008,6 +3011,7 @@ mod tests {
             residual_direction: None,
             no_residual_direction: false,
             no_mmproj: false,
+            vision_projector: None,
             bonsai25_variant: None,
             nariq_variant: None,
             native_row_workers: 1,
@@ -3089,12 +3093,30 @@ mod tests {
             ]
         );
         config.no_mmproj = true;
+        config.vision_projector = Some(bonsai_cpu_policy::VisionProjector::Zwz2);
         assert!(
             runtime_arguments(&config)
                 .iter()
                 .any(|arg| arg == "--no-mmproj")
         );
+        assert!(
+            !runtime_arguments(&config)
+                .iter()
+                .any(|arg| arg == "--vision-projector")
+        );
         config.no_mmproj = false;
+        assert!(
+            runtime_arguments(&config)
+                .array_windows::<2>()
+                .any(|args| *args == ["--vision-projector", "zwz2"])
+        );
+        config.vision_projector = Some(bonsai_cpu_policy::VisionProjector::Bonsai);
+        assert!(
+            runtime_arguments(&config)
+                .array_windows::<2>()
+                .any(|args| *args == ["--vision-projector", "bonsai"])
+        );
+        config.vision_projector = None;
         for policy in [
             super::KvCache::Rsq4,
             super::KvCache::Rsq4Kvf,
@@ -3199,6 +3221,7 @@ mod tests {
             residual_direction: None,
             no_residual_direction: false,
             no_mmproj: false,
+            vision_projector: None,
             bonsai25_variant: None,
             nariq_variant: None,
             native_row_workers: 4,
