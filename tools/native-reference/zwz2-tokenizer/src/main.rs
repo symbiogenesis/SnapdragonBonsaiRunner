@@ -228,7 +228,11 @@ fn turn_reference(case_name: &str) -> Result<&'static TurnReference> {
         .ok_or_else(|| format!("Missing pinned reference digests for case {case_name}").into())
 }
 
-fn match_reference(case_name: &str, token_count: usize, ids_sha256: &str) -> Result<ReferenceMatch> {
+fn match_reference(
+    case_name: &str,
+    token_count: usize,
+    ids_sha256: &str,
+) -> Result<ReferenceMatch> {
     let reference = turn_reference(case_name)?;
     Ok(ReferenceMatch {
         matches_comparison: token_count == reference.comparison_token_count
@@ -394,10 +398,7 @@ mod tests {
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
         let sample = [1_u32, 0x0203_0405_u32];
-        assert_eq!(
-            ids_digest(&sample)?,
-            digest(&[1, 0, 0, 0, 5, 4, 3, 2])?
-        );
+        assert_eq!(ids_digest(&sample)?, digest(&[1, 0, 0, 0, 5, 4, 3, 2])?);
         assert_ne!(ids_digest(&sample)?, ids_digest(&[1_u32, 0x0203_0406_u32])?);
         Ok(())
     }

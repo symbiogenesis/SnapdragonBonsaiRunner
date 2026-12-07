@@ -125,7 +125,8 @@ impl DiscoveryPin {
             .receipt_path
             .parent()
             .ok_or("Missing discovery receipt directory.")?;
-        let projector = bonsai_cpu_policy::vision_projector_artifact(receipt_dir, projector_variant)?;
+        let projector =
+            bonsai_cpu_policy::vision_projector_artifact(receipt_dir, projector_variant)?;
         let pq2 = Bonsai25Variant::Pq2;
         let identity = |name: &str, sha: &str, bytes: u64| {
             receipt[name]["sha256"] == sha && receipt[name]["bytes"] == bytes
@@ -133,7 +134,10 @@ impl DiscoveryPin {
         let pin_scope = match receipt.get("serverPinScope").and_then(Value::as_str) {
             None | Some("compiled-prism-lock") => {
                 if self.source_build_server_sha256.is_some() {
-                    return Err("sourceBuildServerSha256 only applies to source-built-trial receipts.".into());
+                    return Err(
+                        "sourceBuildServerSha256 only applies to source-built-trial receipts."
+                            .into(),
+                    );
                 }
                 let (server_sha, server_bytes, revision) = locked_server()?;
                 if !identity("serverIdentity", &server_sha, server_bytes)
@@ -145,7 +149,10 @@ impl DiscoveryPin {
             }
             Some("source-built-trial") => {
                 if projector_variant != VisionProjector::Zwz2 {
-                    return Err("source-built-trial discovery is only permitted for the ZwZ2 projector.".into());
+                    return Err(
+                        "source-built-trial discovery is only permitted for the ZwZ2 projector."
+                            .into(),
+                    );
                 }
                 let expected_server = self
                     .source_build_server_sha256

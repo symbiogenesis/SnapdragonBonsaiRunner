@@ -1821,8 +1821,8 @@ mod context_tests {
         with_zwz2["vision"] = serde_json::json!(true);
         with_zwz2["mmproj_sha256"] = serde_json::json!(zwz2.sha256);
         with_zwz2["image_max_tokens"] = serde_json::json!(1024);
-        let zwz2_wire = crate::test_util::http_models_response(&with_zwz2)
-            .map_err(|err| format!("{err:?}"))?;
+        let zwz2_wire =
+            crate::test_util::http_models_response(&with_zwz2).map_err(|err| format!("{err:?}"))?;
         let expect_zwz2 = WorkerReadiness {
             vision: true,
             mmproj_sha256: Some(&zwz2.sha256),

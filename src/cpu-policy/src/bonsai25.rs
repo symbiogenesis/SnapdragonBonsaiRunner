@@ -486,8 +486,8 @@ struct Zwz2MmprojLock {
 }
 
 fn validated_zwz2_lock(lock_json: &str) -> Result<Zwz2MmprojLock, String> {
-    let parsed: Zwz2MmprojLock = serde_json::from_str(lock_json)
-        .map_err(|_| "Invalid ZwZ2 mmproj lock JSON.".to_owned())?;
+    let parsed: Zwz2MmprojLock =
+        serde_json::from_str(lock_json).map_err(|_| "Invalid ZwZ2 mmproj lock JSON.".to_owned())?;
     require(
         parsed.schema_version == 1,
         "ZwZ2 mmproj lock schemaVersion must be 1.",

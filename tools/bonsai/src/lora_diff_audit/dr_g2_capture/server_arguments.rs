@@ -94,10 +94,7 @@ pub(super) fn build_server_arguments(
         args.push(OsString::from(workers.to_string()));
     }
 
-    args.extend([
-        OsString::from("--kv-cache"),
-        OsString::from(kv_cache),
-    ]);
+    args.extend([OsString::from("--kv-cache"), OsString::from(kv_cache)]);
 
     if let Some(placement) = &config.placement {
         args.push(OsString::from("--placement"));

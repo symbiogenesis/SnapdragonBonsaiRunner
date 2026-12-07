@@ -1411,7 +1411,10 @@ fn zwz2_mmproj_lock_validates_identity_paths_default_selection_and_tamper_reject
     assert_eq!(default_vision_projector()?, VisionProjector::Bonsai);
     assert_eq!(VisionProjector::Bonsai.as_str(), "bonsai");
     assert_eq!(VisionProjector::Zwz2.as_str(), "zwz2");
-    assert_eq!("bonsai".parse::<VisionProjector>()?, VisionProjector::Bonsai);
+    assert_eq!(
+        "bonsai".parse::<VisionProjector>()?,
+        VisionProjector::Bonsai
+    );
     assert_eq!("zwz2".parse::<VisionProjector>()?, VisionProjector::Zwz2);
     for invalid_name in ["", "Bonsai", "ZwZ2", "zwz", "default"] {
         assert!(invalid_name.parse::<VisionProjector>().is_err());

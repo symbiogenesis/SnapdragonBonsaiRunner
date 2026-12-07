@@ -474,8 +474,7 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
         "loaded": capture_settings(&args_b),
     });
 
-    let server_job_memory_limit_bytes =
-        server_job_memory_limit_bytes(config, projector.is_some())?;
+    let server_job_memory_limit_bytes = server_job_memory_limit_bytes(config, projector.is_some())?;
     let spec_a = ProcessSpec {
         executable: config.server_path.clone(),
         arguments: args_a,

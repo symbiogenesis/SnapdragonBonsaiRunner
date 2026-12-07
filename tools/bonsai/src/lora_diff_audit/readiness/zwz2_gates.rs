@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use bonsai_cpu_policy::{Bonsai25Variant, VisionProjector, ZWZ2_MMPROJ_LOCK, hardware::SnapdragonFamily};
+use bonsai_cpu_policy::{
+    Bonsai25Variant, VisionProjector, ZWZ2_MMPROJ_LOCK, hardware::SnapdragonFamily,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -191,10 +193,16 @@ pub(in super::super) fn replay_tokenizer(request: Value) -> crate::Result<Value>
         let valid = match mode {
             "reference" => op == "zwz2-tokenizer-reference",
             "pq2" => op == "zwz2-pq2-tokenizer",
-            _ => return Err("Unsupported replay-tokenizer mode; expected 'reference' or 'pq2'.".into()),
+            _ => {
+                return Err(
+                    "Unsupported replay-tokenizer mode; expected 'reference' or 'pq2'.".into(),
+                );
+            }
         };
         if !valid {
-            return Err(format!("Tokenizer receipt operation '{op}' disagrees with requested mode '{mode}'."));
+            return Err(format!(
+                "Tokenizer receipt operation '{op}' disagrees with requested mode '{mode}'."
+            ));
         }
     }
     if let Some(err) = payload.get("error").filter(|v| !v.is_null()) {
@@ -230,7 +238,9 @@ pub(in super::super) fn replay_tokenizer(request: Value) -> crate::Result<Value>
                     && expected.donor_ids_sha256 == expected.qwen_ids_sha256;
             }
             if payload["allCaseIdsMatch"] != donor_matches_qwen {
-                return Err("Tokenizer reference allCaseIdsMatch disagrees with case digests.".into());
+                return Err(
+                    "Tokenizer reference allCaseIdsMatch disagrees with case digests.".into(),
+                );
             }
             Ok(json!({
                 "schemaVersion": 1,
@@ -246,8 +256,12 @@ pub(in super::super) fn replay_tokenizer(request: Value) -> crate::Result<Value>
         }
         "zwz2-pq2-tokenizer" => {
             let pq2 = Bonsai25Variant::Pq2;
-            if payload["modelSha256"] != pq2.sha256() || payload["modelBytes"] != pq2.weight_bytes() {
-                return Err("PQ2 tokenizer receipt model identity differs from locked Bonsai 2.5 PQ2.".into());
+            if payload["modelSha256"] != pq2.sha256() || payload["modelBytes"] != pq2.weight_bytes()
+            {
+                return Err(
+                    "PQ2 tokenizer receipt model identity differs from locked Bonsai 2.5 PQ2."
+                        .into(),
+                );
             }
             let mut native_matches_qwen = true;
             let mut native_matches_donor = true;
@@ -270,7 +284,8 @@ pub(in super::super) fn replay_tokenizer(request: Value) -> crate::Result<Value>
                     .filter(|s| crate::identity::is_lower_hex(s, 64))
                     .ok_or("Invalid pq2IdsSha256.")?;
                 let matches_qwen = count == expected.qwen_tokens && sha == expected.qwen_ids_sha256;
-                let matches_donor = count == expected.donor_tokens && sha == expected.donor_ids_sha256;
+                let matches_donor =
+                    count == expected.donor_tokens && sha == expected.donor_ids_sha256;
                 native_matches_qwen &= matches_qwen;
                 native_matches_donor &= matches_donor;
                 case_summaries.push(json!({
@@ -295,46 +310,10 @@ pub(in super::super) fn replay_tokenizer(request: Value) -> crate::Result<Value>
                 "tokenizerParityPassed": parity_passed,
             }))
         }
-        other => Err(format!("Unsupported tokenizer receipt operation '{other}'.")),
+        other => Err(format!(
+            "Unsupported tokenizer receipt operation '{other}'."
+        )),
     }
-}
-
-fn evaluate_projector_promotion(
-    zwz2_dr_g2_passed: bool,
-    bonsai_visual: (f64, u64),
-    zwz2_visual: (f64, u64),
-    bonsai_text: (f64, f64),
-    zwz2_text: (f64, f64),
-) -> (bool, bool, bool) {
-    let visual_win = zwz2_visual.0 > bonsai_visual.0 && zwz2_visual.1 <= bonsai_visual.1;
-    let text_nonregression = zwz2_text.0 >= bonsai_text.0 && zwz2_text.1 >= bonsai_text.1;
-    (
-        zwz2_dr_g2_passed && visual_win && text_nonregression,
-        visual_win,
-        text_nonregression,
-    )
-}
-
-fn evaluate_composition_gates(
-    composed_dr_g2_passed: bool,
-    composed_text: (f64, f64),
-    daisy_text: (f64, f64),
-    composed_visual: (f64, u64),
-    daisy_visual: (f64, u64),
-    standalone_visual: (f64, u64),
-    pq2_visual: (f64, u64),
-) -> (bool, bool, bool) {
-    let text_preserved =
-        composed_dr_g2_passed && composed_text.0 >= daisy_text.0 && composed_text.1 >= daisy_text.1;
-    let visual_preserved = composed_visual.0 > pq2_visual.0
-        && composed_visual.0 > daisy_visual.0
-        && composed_visual.0 >= standalone_visual.0
-        && composed_visual.1 <= pq2_visual.1.min(daisy_visual.1).min(standalone_visual.1);
-    (
-        text_preserved && visual_preserved,
-        text_preserved,
-        visual_preserved,
-    )
 }
 
 #[derive(Deserialize)]
@@ -348,18 +327,23 @@ struct ProjectorDiscoveryInput {
 }
 
 impl ProjectorDiscoveryInput {
-    fn verify_and_read(&self, expected_projector: VisionProjector) -> crate::Result<(Value, Value)> {
+    fn verify_and_read(
+        &self,
+        expected_projector: VisionProjector,
+    ) -> crate::Result<(Value, Value)> {
         let pin_json = json!({
             "receiptPath": self.receipt_path,
             "receiptSha256": self.receipt_sha256,
             "helperSha256": self.helper_sha256,
             "sourceBuildServerSha256": self.source_build_server_sha256,
         });
-        let pin: DiscoveryPin = serde_json::from_value(pin_json)
-            .map_err(|e| crate::cli::bounded_json_error(&e))?;
+        let pin: DiscoveryPin =
+            serde_json::from_value(pin_json).map_err(|e| crate::cli::bounded_json_error(&e))?;
         let summary = pin.verify()?;
         if summary["status"] == "unresolved" || summary["repeatableGap"].is_null() {
-            return Err("Projector discovery comparison requires completed discovery receipts.".into());
+            return Err(
+                "Projector discovery comparison requires completed discovery receipts.".into(),
+            );
         }
         let doc = read_verified_json(
             &self.receipt_path,
@@ -433,44 +417,6 @@ fn discovery_metrics(receipt: &Value) -> crate::Result<(usize, usize, u64, u64, 
         .as_u64()
         .unwrap_or(0);
     Ok((matched_facts, total_facts, total_wall_ms, peak_ws, per_case))
-}
-
-fn evaluate_projector_promotion(
-    zwz2_dr_g2_passed: bool,
-    bonsai_visual: (f64, u64),
-    zwz2_visual: (f64, u64),
-    bonsai_text: (f64, f64),
-    zwz2_text: (f64, f64),
-) -> (bool, bool, bool) {
-    let visual_win = zwz2_visual.0 > bonsai_visual.0 && zwz2_visual.1 <= bonsai_visual.1;
-    let text_nonregression = zwz2_text.0 >= bonsai_text.0 && zwz2_text.1 >= bonsai_text.1;
-    (
-        zwz2_dr_g2_passed && visual_win && text_nonregression,
-        visual_win,
-        text_nonregression,
-    )
-}
-
-fn evaluate_composition_gates(
-    composed_dr_g2_passed: bool,
-    composed_text: (f64, f64),
-    daisy_text: (f64, f64),
-    composed_visual: (f64, u64),
-    daisy_visual: (f64, u64),
-    standalone_visual: (f64, u64),
-    pq2_visual: (f64, u64),
-) -> (bool, bool, bool) {
-    let text_preserved =
-        composed_dr_g2_passed && composed_text.0 >= daisy_text.0 && composed_text.1 >= daisy_text.1;
-    let visual_preserved = composed_visual.0 > pq2_visual.0
-        && composed_visual.0 > daisy_visual.0
-        && composed_visual.0 >= standalone_visual.0
-        && composed_visual.1 <= pq2_visual.1.min(daisy_visual.1).min(standalone_visual.1);
-    (
-        text_preserved && visual_preserved,
-        text_preserved,
-        visual_preserved,
-    )
 }
 
 #[derive(Deserialize)]
@@ -562,7 +508,9 @@ fn verify_heldout_vision_review(
         || capture_json["helperIdentity"]["sha256"] != capture_pin.helper_sha256
         || capture_json["baseModelSha256"] != Bonsai25Variant::Pq2.sha256()
     {
-        return Err("Held-out vision capture receipt failed completeness, teardown, or pin checks.".into());
+        return Err(
+            "Held-out vision capture receipt failed completeness, teardown, or pin checks.".into(),
+        );
     }
     if let (Some(sha), Some(bytes)) = (expected_adapter_sha256, expected_adapter_bytes)
         && (capture_json["candidateAdapterSha256"] != sha
@@ -578,7 +526,8 @@ fn verify_heldout_vision_review(
         .receipt_path
         .parent()
         .ok_or("Missing capture directory.")?;
-    let expected_proj = bonsai_cpu_policy::vision_projector_artifact(receipt_dir, expected_projector)?;
+    let expected_proj =
+        bonsai_cpu_policy::vision_projector_artifact(receipt_dir, expected_projector)?;
     let proj_id = &capture_json["projectorIdentity"];
     if proj_id["sha256"] != expected_proj.sha256
         || proj_id["bytes"] != expected_proj.bytes
@@ -625,7 +574,10 @@ fn require_fresh_matched_graders(profiles: [&VerifiedHeldoutVision; 2]) -> crate
             .iter()
             .any(|ctx| b.scoring_contexts.contains(ctx))
     {
-        return Err("Comparison requires the same qualified U5 graders in distinct fresh scoring sessions.".into());
+        return Err(
+            "Comparison requires the same qualified U5 graders in distinct fresh scoring sessions."
+                .into(),
+        );
     }
     Ok(())
 }
@@ -675,45 +627,7 @@ pub(in super::super) fn compare_projector(request: Value) -> crate::Result<Value
     }
     match mode {
         Some("discovery-screen") => {
-            fn evaluate_projector_promotion(
-    zwz2_dr_g2_passed: bool,
-    bonsai_visual: (f64, u64),
-    zwz2_visual: (f64, u64),
-    bonsai_text: (f64, f64),
-    zwz2_text: (f64, f64),
-) -> (bool, bool, bool) {
-    let visual_win = zwz2_visual.0 > bonsai_visual.0 && zwz2_visual.1 <= bonsai_visual.1;
-    let text_nonregression = zwz2_text.0 >= bonsai_text.0 && zwz2_text.1 >= bonsai_text.1;
-    (
-        zwz2_dr_g2_passed && visual_win && text_nonregression,
-        visual_win,
-        text_nonregression,
-    )
-}
-
-fn evaluate_composition_gates(
-    composed_dr_g2_passed: bool,
-    composed_text: (f64, f64),
-    daisy_text: (f64, f64),
-    composed_visual: (f64, u64),
-    daisy_visual: (f64, u64),
-    standalone_visual: (f64, u64),
-    pq2_visual: (f64, u64),
-) -> (bool, bool, bool) {
-    let text_preserved =
-        composed_dr_g2_passed && composed_text.0 >= daisy_text.0 && composed_text.1 >= daisy_text.1;
-    let visual_preserved = composed_visual.0 > pq2_visual.0
-        && composed_visual.0 > daisy_visual.0
-        && composed_visual.0 >= standalone_visual.0
-        && composed_visual.1 <= pq2_visual.1.min(daisy_visual.1).min(standalone_visual.1);
-    (
-        text_preserved && visual_preserved,
-        text_preserved,
-        visual_preserved,
-    )
-}
-
-#[derive(Deserialize)]
+            #[derive(Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
             struct Req {
                 schema_version: u32,
@@ -782,45 +696,7 @@ fn evaluate_composition_gates(
             }))
         }
         Some("heldout-promotion") => {
-            fn evaluate_projector_promotion(
-    zwz2_dr_g2_passed: bool,
-    bonsai_visual: (f64, u64),
-    zwz2_visual: (f64, u64),
-    bonsai_text: (f64, f64),
-    zwz2_text: (f64, f64),
-) -> (bool, bool, bool) {
-    let visual_win = zwz2_visual.0 > bonsai_visual.0 && zwz2_visual.1 <= bonsai_visual.1;
-    let text_nonregression = zwz2_text.0 >= bonsai_text.0 && zwz2_text.1 >= bonsai_text.1;
-    (
-        zwz2_dr_g2_passed && visual_win && text_nonregression,
-        visual_win,
-        text_nonregression,
-    )
-}
-
-fn evaluate_composition_gates(
-    composed_dr_g2_passed: bool,
-    composed_text: (f64, f64),
-    daisy_text: (f64, f64),
-    composed_visual: (f64, u64),
-    daisy_visual: (f64, u64),
-    standalone_visual: (f64, u64),
-    pq2_visual: (f64, u64),
-) -> (bool, bool, bool) {
-    let text_preserved =
-        composed_dr_g2_passed && composed_text.0 >= daisy_text.0 && composed_text.1 >= daisy_text.1;
-    let visual_preserved = composed_visual.0 > pq2_visual.0
-        && composed_visual.0 > daisy_visual.0
-        && composed_visual.0 >= standalone_visual.0
-        && composed_visual.1 <= pq2_visual.1.min(daisy_visual.1).min(standalone_visual.1);
-    (
-        text_preserved && visual_preserved,
-        text_preserved,
-        visual_preserved,
-    )
-}
-
-#[derive(Deserialize)]
+            #[derive(Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
             struct Req {
                 schema_version: u32,
@@ -884,45 +760,7 @@ fn evaluate_composition_gates(
 
 /// Compare a composed DaisyRose + ZwZ2 adapter against DaisyRose alone, standalone vision, and plain PQ2.
 pub(in super::super) fn compare_composition(request: Value) -> crate::Result<Value> {
-    fn evaluate_projector_promotion(
-    zwz2_dr_g2_passed: bool,
-    bonsai_visual: (f64, u64),
-    zwz2_visual: (f64, u64),
-    bonsai_text: (f64, f64),
-    zwz2_text: (f64, f64),
-) -> (bool, bool, bool) {
-    let visual_win = zwz2_visual.0 > bonsai_visual.0 && zwz2_visual.1 <= bonsai_visual.1;
-    let text_nonregression = zwz2_text.0 >= bonsai_text.0 && zwz2_text.1 >= bonsai_text.1;
-    (
-        zwz2_dr_g2_passed && visual_win && text_nonregression,
-        visual_win,
-        text_nonregression,
-    )
-}
-
-fn evaluate_composition_gates(
-    composed_dr_g2_passed: bool,
-    composed_text: (f64, f64),
-    daisy_text: (f64, f64),
-    composed_visual: (f64, u64),
-    daisy_visual: (f64, u64),
-    standalone_visual: (f64, u64),
-    pq2_visual: (f64, u64),
-) -> (bool, bool, bool) {
-    let text_preserved =
-        composed_dr_g2_passed && composed_text.0 >= daisy_text.0 && composed_text.1 >= daisy_text.1;
-    let visual_preserved = composed_visual.0 > pq2_visual.0
-        && composed_visual.0 > daisy_visual.0
-        && composed_visual.0 >= standalone_visual.0
-        && composed_visual.1 <= pq2_visual.1.min(daisy_visual.1).min(standalone_visual.1);
-    (
-        text_preserved && visual_preserved,
-        text_preserved,
-        visual_preserved,
-    )
-}
-
-#[derive(Deserialize)]
+    #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Req {
         schema_version: u32,
@@ -946,7 +784,9 @@ fn evaluate_composition_gates(
         || req.composed_adapter_bytes == 0
         || req.standalone_adapter_bytes == 0
     {
-        return Err("Expected valid schema-1 compare-composition request with adapter pins.".into());
+        return Err(
+            "Expected valid schema-1 compare-composition request with adapter pins.".into(),
+        );
     }
     let lock = bonsai_cpu_policy::DaisyRoseLoraLock::compiled()?;
     let composed = verify_heldout_vision_review(
@@ -980,7 +820,10 @@ fn evaluate_composition_gates(
     require_fresh_matched_graders([&composed, &standalone])?;
     require_fresh_matched_graders([&daisy, &standalone])?;
     super::agent_reviews::require_shared_text_decisions([&composed.evidence, &daisy.evidence])?;
-    super::agent_reviews::require_shared_text_decisions([&composed.evidence, &standalone.evidence])?;
+    super::agent_reviews::require_shared_text_decisions([
+        &composed.evidence,
+        &standalone.evidence,
+    ])?;
 
     for (profile, allowed_envelopes) in [
         (&composed, ["npu-friendly"].as_slice()),
@@ -988,7 +831,9 @@ fn evaluate_composition_gates(
         (&standalone, ["residual-writers", "npu-friendly"].as_slice()),
     ] {
         let Some(factors) = profile.factor_profile.as_ref() else {
-            return Err("Composition comparison requires candidateFactorProfile on every capture.".into());
+            return Err(
+                "Composition comparison requires candidateFactorProfile on every capture.".into(),
+            );
         };
         let env = factors["envelope"].as_str().unwrap_or("");
         if !allowed_envelopes.contains(&env)
@@ -1054,87 +899,11 @@ fn evaluate_composition_gates(
     }))
 }
 
-fn evaluate_projector_promotion(
-    zwz2_dr_g2_passed: bool,
-    bonsai_visual: (f64, u64),
-    zwz2_visual: (f64, u64),
-    bonsai_text: (f64, f64),
-    zwz2_text: (f64, f64),
-) -> (bool, bool, bool) {
-    let visual_win = zwz2_visual.0 > bonsai_visual.0 && zwz2_visual.1 <= bonsai_visual.1;
-    let text_nonregression = zwz2_text.0 >= bonsai_text.0 && zwz2_text.1 >= bonsai_text.1;
-    (
-        zwz2_dr_g2_passed && visual_win && text_nonregression,
-        visual_win,
-        text_nonregression,
-    )
-}
-
-fn evaluate_composition_gates(
-    composed_dr_g2_passed: bool,
-    composed_text: (f64, f64),
-    daisy_text: (f64, f64),
-    composed_visual: (f64, u64),
-    daisy_visual: (f64, u64),
-    standalone_visual: (f64, u64),
-    pq2_visual: (f64, u64),
-) -> (bool, bool, bool) {
-    let text_preserved =
-        composed_dr_g2_passed && composed_text.0 >= daisy_text.0 && composed_text.1 >= daisy_text.1;
-    let visual_preserved = composed_visual.0 > pq2_visual.0
-        && composed_visual.0 > daisy_visual.0
-        && composed_visual.0 >= standalone_visual.0
-        && composed_visual.1 <= pq2_visual.1.min(daisy_visual.1).min(standalone_visual.1);
-    (
-        text_preserved && visual_preserved,
-        text_preserved,
-        visual_preserved,
-    )
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReadinessFilePin {
     path: PathBuf,
     sha256: String,
-}
-
-fn evaluate_projector_promotion(
-    zwz2_dr_g2_passed: bool,
-    bonsai_visual: (f64, u64),
-    zwz2_visual: (f64, u64),
-    bonsai_text: (f64, f64),
-    zwz2_text: (f64, f64),
-) -> (bool, bool, bool) {
-    let visual_win = zwz2_visual.0 > bonsai_visual.0 && zwz2_visual.1 <= bonsai_visual.1;
-    let text_nonregression = zwz2_text.0 >= bonsai_text.0 && zwz2_text.1 >= bonsai_text.1;
-    (
-        zwz2_dr_g2_passed && visual_win && text_nonregression,
-        visual_win,
-        text_nonregression,
-    )
-}
-
-fn evaluate_composition_gates(
-    composed_dr_g2_passed: bool,
-    composed_text: (f64, f64),
-    daisy_text: (f64, f64),
-    composed_visual: (f64, u64),
-    daisy_visual: (f64, u64),
-    standalone_visual: (f64, u64),
-    pq2_visual: (f64, u64),
-) -> (bool, bool, bool) {
-    let text_preserved =
-        composed_dr_g2_passed && composed_text.0 >= daisy_text.0 && composed_text.1 >= daisy_text.1;
-    let visual_preserved = composed_visual.0 > pq2_visual.0
-        && composed_visual.0 > daisy_visual.0
-        && composed_visual.0 >= standalone_visual.0
-        && composed_visual.1 <= pq2_visual.1.min(daisy_visual.1).min(standalone_visual.1);
-    (
-        text_preserved && visual_preserved,
-        text_preserved,
-        visual_preserved,
-    )
 }
 
 #[derive(Deserialize)]
@@ -1185,7 +954,10 @@ fn check_u5_calibration(
     bravo: Option<&ReadinessFilePin>,
 ) -> Value {
     let (Some(a), Some(b)) = (alpha, bravo) else {
-        return gate("pending", "U5 Alpha and Bravo qualification pins were not supplied.");
+        return gate(
+            "pending",
+            "U5 Alpha and Bravo qualification pins were not supplied.",
+        );
     };
     let req = json!({
         "schemaVersion": 1,
@@ -1194,10 +966,17 @@ fn check_u5_calibration(
         "bravo": { "path": b.path, "sha256": b.sha256 },
     });
     match super::agent_reviews::replay_controls(req) {
-        Ok(res) if res["status"] == "controls-verified" => {
-            gate("passed", format!("Verified U5 Alpha/Bravo controls against policy {}.", res["policySha256"].as_str().unwrap_or("")))
-        }
-        Ok(res) => gate("failed", format!("Unexpected U5 control status: {}", res["status"])),
+        Ok(res) if res["status"] == "controls-verified" => gate(
+            "passed",
+            format!(
+                "Verified U5 Alpha/Bravo controls against policy {}.",
+                res["policySha256"].as_str().unwrap_or("")
+            ),
+        ),
+        Ok(res) => gate(
+            "failed",
+            format!("Unexpected U5 control status: {}", res["status"]),
+        ),
         Err(err) => gate("failed", err),
     }
 }
@@ -1222,9 +1001,15 @@ pub(in super::super) fn readiness(request: Value) -> crate::Result<Value> {
             gates.insert(
                 "apache2LicenseAndLock".into(),
                 if license_ok {
-                    gate("passed", "Pinned Apache-2.0 mmproj-ZwZ2-Qwen3.8-27B-Q8_0.gguf lock verified.")
+                    gate(
+                        "passed",
+                        "Pinned Apache-2.0 mmproj-ZwZ2-Qwen3.8-27B-Q8_0.gguf lock verified.",
+                    )
                 } else {
-                    gate("failed", "ZwZ2 projector lock digest or Apache-2.0 metadata mismatch.")
+                    gate(
+                        "failed",
+                        "ZwZ2 projector lock digest or Apache-2.0 metadata mismatch.",
+                    )
                 },
             );
 
@@ -1238,16 +1023,27 @@ pub(in super::super) fn readiness(request: Value) -> crate::Result<Value> {
             gates.insert(
                 "prismRuntimeSupport".into(),
                 if runtime_ok {
-                    gate("passed", format!("Compiled Prism lock {prism_ver} >= {min_ver}."))
+                    gate(
+                        "passed",
+                        format!("Compiled Prism lock {prism_ver} >= {min_ver}."),
+                    )
                 } else {
-                    gate("blocked", format!("Compiled Prism lock is {prism_ver}; requires released >= {min_ver}."))
+                    gate(
+                        "blocked",
+                        format!(
+                            "Compiled Prism lock is {prism_ver}; requires released >= {min_ver}."
+                        ),
+                    )
                 },
             );
 
             gates.insert("u5GraderCalibration".into(), u5_gate);
 
             let discovery_gate = match req.discovery_receipt {
-                None => gate("pending", "X2 plain-PQ2 discovery receipt pin not supplied."),
+                None => gate(
+                    "pending",
+                    "X2 plain-PQ2 discovery receipt pin not supplied.",
+                ),
                 Some(pin) => match serde_json::from_value::<DiscoveryPin>(pin)
                     .map_err(|e| crate::cli::bounded_json_error(&e))
                     .and_then(|p| p.verify())
@@ -1272,16 +1068,27 @@ pub(in super::super) fn readiness(request: Value) -> crate::Result<Value> {
                     Ok(res) if res["mode"] == "heldout-promotion" && res["passed"] == true => {
                         gate("passed", "Held-out U5 projector comparison passed.")
                     }
-                    Ok(res) => gate("failed", format!("Held-out projector comparison failed or wrong mode ({}).", res["mode"])),
+                    Ok(res) => gate(
+                        "failed",
+                        format!(
+                            "Held-out projector comparison failed or wrong mode ({}).",
+                            res["mode"]
+                        ),
+                    ),
                     Err(err) => gate("failed", err),
                 },
             };
             gates.insert("heldoutProjectorWin".into(), heldout_gate);
 
             let comp_gate = match req.composition_compare {
-                None => gate("pending", "DaisyRose composition visual/text preservation comparison not supplied."),
+                None => gate(
+                    "pending",
+                    "DaisyRose composition visual/text preservation comparison not supplied.",
+                ),
                 Some(payload) => match compare_composition(payload) {
-                    Ok(res) if res["passed"] == true => gate("passed", "Composition comparison passed."),
+                    Ok(res) if res["passed"] == true => {
+                        gate("passed", "Composition comparison passed.")
+                    }
                     Ok(_) => gate("failed", "Composition comparison failed."),
                     Err(err) => gate("failed", err),
                 },
@@ -1293,7 +1100,10 @@ pub(in super::super) fn readiness(request: Value) -> crate::Result<Value> {
                 if req.x1_verified {
                     gate("passed", "X1 and X2 resource acceptance verified.")
                 } else {
-                    gate("pending", "X1 device resource/throughput acceptance remains pending.")
+                    gate(
+                        "pending",
+                        "X1 device resource/throughput acceptance remains pending.",
+                    )
                 },
             );
         }
@@ -1309,8 +1119,16 @@ pub(in super::super) fn readiness(request: Value) -> crate::Result<Value> {
             let tok_gate = match req.tokenizer_receipt {
                 None => gate("pending", "Tokenizer parity receipt not supplied."),
                 Some(payload) => match replay_tokenizer(payload) {
-                    Ok(res) if res["tokenizerParityPassed"] == true => gate("passed", "Tokenizer parity verified."),
-                    Ok(res) => gate("blocked", format!("Tokenizer parity failed (donorMatchesQwen={}, nativeMatchesDonor={}).", res["donorMatchesQwen"], res["nativeMatchesDonor"])),
+                    Ok(res) if res["tokenizerParityPassed"] == true => {
+                        gate("passed", "Tokenizer parity verified.")
+                    }
+                    Ok(res) => gate(
+                        "blocked",
+                        format!(
+                            "Tokenizer parity failed (donorMatchesQwen={}, nativeMatchesDonor={}).",
+                            res["donorMatchesQwen"], res["nativeMatchesDonor"]
+                        ),
+                    ),
                     Err(err) => gate("failed", err),
                 },
             };
@@ -1326,16 +1144,27 @@ pub(in super::super) fn readiness(request: Value) -> crate::Result<Value> {
                     Ok(summary) if summary["repeatableGap"] == true => {
                         gate("passed", "Repeatable plain-PQ2 discovery gap confirmed.")
                     }
-                    Ok(summary) => gate("failed", format!("Repeatable plain-PQ2 gap not established (status={}).", summary["status"])),
+                    Ok(summary) => gate(
+                        "failed",
+                        format!(
+                            "Repeatable plain-PQ2 gap not established (status={}).",
+                            summary["status"]
+                        ),
+                    ),
                     Err(err) => gate("failed", err),
                 },
             };
             gates.insert("discoveryRepeatableGap".into(), gap_gate);
 
             let heldout_gate = match req.heldout_donor_compare {
-                None => gate("pending", "Schema-3 held-out donor comparison not supplied."),
+                None => gate(
+                    "pending",
+                    "Schema-3 held-out donor comparison not supplied.",
+                ),
                 Some(payload) => match super::zwz2_compare::run(payload) {
-                    Ok(res) if res["passed"] == true => gate("passed", "Schema-3 held-out donor comparison passed."),
+                    Ok(res) if res["passed"] == true => {
+                        gate("passed", "Schema-3 held-out donor comparison passed.")
+                    }
                     Ok(_) => gate("failed", "Schema-3 held-out donor comparison failed."),
                     Err(err) => gate("failed", err),
                 },
@@ -1346,13 +1175,18 @@ pub(in super::super) fn readiness(request: Value) -> crate::Result<Value> {
                 if req.dr_c1_verified {
                     gate("passed", "DR-C1 zero-scale logits and rollback verified.")
                 } else {
-                    gate("pending", "DR-C1 zero-scale logits and rollback remain pending.")
+                    gate(
+                        "pending",
+                        "DR-C1 zero-scale logits and rollback remain pending.",
+                    )
                 },
             );
             let comp_gate = match req.composition_compare {
                 None => gate("pending", "DaisyRose composition comparison not supplied."),
                 Some(payload) => match compare_composition(payload) {
-                    Ok(res) if res["passed"] == true => gate("passed", "Composition comparison passed."),
+                    Ok(res) if res["passed"] == true => {
+                        gate("passed", "Composition comparison passed.")
+                    }
                     Ok(_) => gate("failed", "Composition comparison failed."),
                     Err(err) => gate("failed", err),
                 },
@@ -1369,7 +1203,13 @@ pub(in super::super) fn readiness(request: Value) -> crate::Result<Value> {
     let remaining_blockers: Vec<String> = gates
         .iter()
         .filter(|(_, v)| v["status"] != "passed")
-        .map(|(k, v)| format!("{k} ({}): {}", v["status"].as_str().unwrap_or("unknown"), v["detail"].as_str().unwrap_or("")))
+        .map(|(k, v)| {
+            format!(
+                "{k} ({}): {}",
+                v["status"].as_str().unwrap_or("unknown"),
+                v["detail"].as_str().unwrap_or("")
+            )
+        })
         .collect();
     let default_may_flip = remaining_blockers.is_empty();
     let policy_sha = super::agent_reviews::vision_policy()?["policySha256"]
@@ -1495,7 +1335,12 @@ mod tests {
         assert_eq!(res["gates"]["apache2LicenseAndLock"]["status"], "passed");
         assert_eq!(res["gates"]["prismRuntimeSupport"]["status"], "blocked");
         assert_eq!(res["gates"]["u5GraderCalibration"]["status"], "pending");
-        assert!(!res["remainingBlockers"].as_array().ok_or("Missing blockers.")?.is_empty());
+        assert!(
+            !res["remainingBlockers"]
+                .as_array()
+                .ok_or("Missing blockers.")?
+                .is_empty()
+        );
 
         let donor = readiness(json!({
             "schemaVersion": 1,
@@ -1503,7 +1348,10 @@ mod tests {
             "track": "zwz2-donor-lora",
         }))?;
         assert_eq!(donor["defaultMayFlip"], false);
-        assert_eq!(donor["gates"]["donorLicenseAndRevision"]["status"], "blocked");
+        assert_eq!(
+            donor["gates"]["donorLicenseAndRevision"]["status"],
+            "blocked"
+        );
         assert!(
             readiness(json!({
                 "schemaVersion": 1,
@@ -1594,11 +1442,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(idx, case)| {
-                let missed = if idx == 0 {
-                    vec!["side"]
-                } else {
-                    Vec::new()
-                };
+                let missed = if idx == 0 { vec!["side"] } else { Vec::new() };
                 json!({
                     "promptId": case.prompt_id,
                     "attempts": [

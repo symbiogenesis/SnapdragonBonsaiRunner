@@ -3934,7 +3934,8 @@ fn vision_projector_cli_gates_and_routes_mmproj_guard_cleanly() -> Result<(), La
     let mut native_args = arguments();
     native_args.extend(["--profile", "native-chat"].map(OsString::from));
 
-    let default_cfg = LaunchConfig::parse_with_zwz2_mmproj_capabilities(native_args.clone(), false)?;
+    let default_cfg =
+        LaunchConfig::parse_with_zwz2_mmproj_capabilities(native_args.clone(), false)?;
     assert_eq!(
         default_cfg.vision_projector,
         bonsai_cpu_policy::default_vision_projector().map_err(|_| LaunchError::Policy)?
@@ -3994,12 +3995,7 @@ fn vision_projector_cli_gates_and_routes_mmproj_guard_cleanly() -> Result<(), La
         vec!["--vision-projector", "Bonsai"],
         vec!["--vision-projector", "zwz"],
         vec!["--vision-projector", "invalid"],
-        vec![
-            "--vision-projector",
-            "bonsai",
-            "--vision-projector",
-            "zwz2",
-        ],
+        vec!["--vision-projector", "bonsai", "--vision-projector", "zwz2"],
     ] {
         let mut bad = native_args.clone();
         bad.extend(bad_suffix.into_iter().map(OsString::from));
@@ -4053,7 +4049,10 @@ fn vision_projector_cli_gates_and_routes_mmproj_guard_cleanly() -> Result<(), La
         std::fs::create_dir_all(parent).map_err(|_| LaunchError::Path)?;
     }
     std::fs::write(&zwz2_artifact.path, b"corrupt zwz2 mmproj").map_err(|_| LaunchError::Path)?;
-    assert_eq!(temp_zwz2.mmproj_guard(1).err(), Some(LaunchError::Artifacts));
+    assert_eq!(
+        temp_zwz2.mmproj_guard(1).err(),
+        Some(LaunchError::Artifacts)
+    );
 
     temp_zwz2.no_mmproj = true;
     assert!(temp_zwz2.mmproj_guard(1)?.is_none());

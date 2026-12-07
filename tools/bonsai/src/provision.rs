@@ -358,7 +358,8 @@ fn engine(_request: &Request, _working: &Path) -> crate::Result<Value> {
 
 fn mmproj(request: &Request, working: &Path) -> crate::Result<Value> {
     let projector = request.vision_projector.unwrap_or_default();
-    let selected = bonsai_cpu_policy::vision_projector_artifact(&request.data_directory, projector)?;
+    let selected =
+        bonsai_cpu_policy::vision_projector_artifact(&request.data_directory, projector)?;
     if request.verify_only {
         crate::startup_download::verify(&selected.path, selected.bytes, &selected.sha256)?;
     } else {
@@ -1890,10 +1891,7 @@ mod tests {
         ));
         for (projector, explicit) in [
             (bonsai_cpu_policy::VisionProjector::Bonsai, None),
-            (
-                bonsai_cpu_policy::VisionProjector::Zwz2,
-                Some("zwz2"),
-            ),
+            (bonsai_cpu_policy::VisionProjector::Zwz2, Some("zwz2")),
         ] {
             let artifact = bonsai_cpu_policy::vision_projector_artifact(&data, projector)?;
             let mut missing_req = json!({
