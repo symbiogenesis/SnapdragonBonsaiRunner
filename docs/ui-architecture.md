@@ -333,14 +333,21 @@ system-script fallback. A native DirectWrite and GPU `egui::Plugin` shapes runs
 with `IDWriteFontFallback1`, tracks live per-monitor ClearType calibration, and
 renders a 4-bin subpixel glyph atlas while Direct2D COLRv1 rasterizes native
 `Segoe UI Emoji` color clusters and preserves `egui` selection, Find highlights,
-underlines, strikethroughs and AccessKit semantics. Nested lists indent and quotes
-repeat their marker on authored lines. Inline code has a compact background; code
-blocks use rounded full-width native surfaces behind selectable text and Find
-highlights. Surface bounds share the galley's cache and reflow with width, DPI
-and reading size. A fixed code-block style bit and closed heading-size allowlist
+underlines, strikethroughs and AccessKit semantics. Nested lists indent; top-level
+blockquotes use padded rounded native surfaces with a left accent rail and lazy
+top-right `Copy quote` action, while nested quotes repeat their marker on
+authored lines. Inline code has a compact background; top-level code blocks use
+padded rounded full-width native cards with a sanitized language header, lazy
+per-block `Copy code` action, and bounded 3-bit syntax token classes mapped by
+the trusted UI to WCAG AA Light/Dark theme colors behind selectable text and
+Find highlights (nested code blocks inside quotes or lists retain syntax
+highlighting and rounded surfaces). Card and surface bounds share the galley's
+cache and reflow with width, DPI and reading size. A fixed code-block style bit,
+closed syntax-token/heading-size allowlists and bounded ASCII language tags
 remain subject to trusted-parent validation; the worker supplies no arbitrary
 fonts, coordinates or theme colors. Windows high contrast continues to take
-precedence. These styles add no separately persisted theme.
+precedence, collapsing syntax tokens to the theme's foreground ink. These styles
+add no separately persisted theme.
 
 The model states are unavailable, preparing, ready, generating, awaiting teardown,
 stopping, stopping model, stopped, retryable and restarting. Send requires
