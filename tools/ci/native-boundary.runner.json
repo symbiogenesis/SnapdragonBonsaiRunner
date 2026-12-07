@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "59e2e084249a659c1c2176adbeb832ba7529b1ce",
+  "sourceRevision": "301fc2d06bb394b5d9965fc0737e6b1d394b801b",
   "exclusions": [
     {
       "path": ".git",
@@ -141,8 +141,8 @@
     },
     {
       "path": "src/cpu-policy/src/lib.rs",
-      "bytes": 36481,
-      "sha256": "b8ec91a49338b161e10ea6e2785297f4365f8a066e38e65dd6e06ea7d38b7ed3",
+      "bytes": 36638,
+      "sha256": "5c6b7ded483ca7ba33688b68eb4ca11b871f7c663c80059c5c69dc98afeb31cb",
       "family": "msvc-unwind"
     },
     {
