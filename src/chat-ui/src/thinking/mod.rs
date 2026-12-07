@@ -14,11 +14,6 @@
 //! This directory depends only on `std` and can be copied into another crate
 //! unchanged. Transport, control-token policy and UI events stay with the caller.
 #![forbid(unsafe_code)]
-#![expect(
-    dead_code,
-    unused_imports,
-    reason = "Externalized ledger is wired into client/effort in the next commit."
-)]
 
 mod codec;
 mod controller;

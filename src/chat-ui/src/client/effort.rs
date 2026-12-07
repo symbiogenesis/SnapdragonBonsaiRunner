@@ -17,6 +17,19 @@ const REVIEW: &str = "Extra effort: Reviewing (3/3)";
 const RSA_DRAFT_A: &str = "Extra effort: Draft A (1/3)";
 const RSA_DRAFT_B: &str = "Extra effort: Draft B (2/3)";
 const RSA_SYNTHESIZE: &str = "Extra effort: Synthesizing (3/3)";
+const SEQ_STEPS: [&str; crate::thinking::MAX_STEPS] = [
+    "Extra effort: Thinking step 1/10",
+    "Extra effort: Thinking step 2/10",
+    "Extra effort: Thinking step 3/10",
+    "Extra effort: Thinking step 4/10",
+    "Extra effort: Thinking step 5/10",
+    "Extra effort: Thinking step 6/10",
+    "Extra effort: Thinking step 7/10",
+    "Extra effort: Thinking step 8/10",
+    "Extra effort: Thinking step 9/10",
+    "Extra effort: Thinking step 10/10",
+];
+const SEQ_ANSWER: &str = "Extra effort: Answering";
 
 /// Perform no more than three logical passes under one cancellation signal.
 #[expect(
@@ -237,6 +250,7 @@ where
         match self.options.cognitive.extra_effort_strategy {
             ExtraEffortStrategy::PlanDraftReview => self.plan_draft_review(pending),
             ExtraEffortStrategy::MultiDraftSynthesis => self.multi_draft_synthesis(pending),
+            ExtraEffortStrategy::SequentialThinking => self.sequential_thinking(pending),
         }
     }
 
@@ -578,6 +592,141 @@ where
             );
         }
         Ok((synthesis, comp_s))
+    }
+
+    fn sequential_thinking(&mut self, pending: &[Message]) -> Result<(Message, Completion)> {
+        if pending.last().is_none_or(|message| message.role != "user") {
+            return Err(Failure::Rejected(
+                "Extra effort requires a user task. Start a new conversation.",
+            ));
+        }
+
+        // Resume the most recent ledger pasted into a message or saved in prior reasoning.
+        let prior = pending.iter().rev().find_map(|message| {
+            crate::thinking::decode(message.content.as_ref()).or_else(|| {
+                message
+                    .reasoning_content
+                    .as_deref()
+                    .and_then(crate::thinking::decode)
+            })
+        });
+
+        // Keep the cold ledger outside the model's context window on every pass.
+        let base_pending: Vec<Message> = pending
+            .iter()
+            .map(|message| {
+                if message.role == "assistant"
+                    && let Some(reasoning) = message.reasoning_content.as_deref()
+                {
+                    let stripped = crate::thinking::strip(reasoning);
+                    Message {
+                        reasoning_content: (!stripped.is_empty()).then(|| stripped.into()),
+                        ..message.clone()
+                    }
+                } else {
+                    message.clone()
+                }
+            })
+            .collect();
+
+        let mut session =
+            crate::thinking::Session::begin(prior, crate::thinking::Limits::default());
+
+        while session.finish().is_none() {
+            check_commands(self.commands)?;
+            notify(
+                self.events,
+                Event::Stage(SEQ_STEPS[session.calls().min(SEQ_STEPS.len() - 1)]),
+            )?;
+            let prompt = session.prompt();
+            let mut sections = vec![WorkingSection {
+                heading: Cow::Borrowed("Thinking ledger"),
+                body: &prompt.ledger_view,
+            }];
+            if let Some(retrieved) = prompt.retrieved.as_deref() {
+                sections.push(WorkingSection {
+                    heading: Cow::Borrowed("Recalled thoughts"),
+                    body: retrieved,
+                });
+            }
+            let step_outcome =
+                bounded_stage_messages(&base_pending, &prompt.instruction, &sections).and_then(
+                    |messages| self.run_stage(&messages, self.options.clone(), false, false),
+                );
+            let (reply, _, _) = match step_outcome {
+                Err(error) if is_capacity_rejection(error) => {
+                    if session.recorded() == 0 {
+                        return self.answer_without_workflow(
+                            pending,
+                            "Extra effort exceeded capacity; answering in one pass",
+                        );
+                    }
+                    session.stop(crate::thinking::Finish::Capacity);
+                    break;
+                }
+                outcome => outcome?,
+            };
+            check_commands(self.commands)?;
+            if matches!(
+                session.accept(reply.content.as_ref()),
+                crate::thinking::Accepted::Finished(_)
+            ) {
+                break;
+            }
+        }
+
+        if session.recorded() == 0 {
+            return self.answer_without_workflow(
+                pending,
+                "Thinking steps unusable; answering in one pass",
+            );
+        }
+
+        check_commands(self.commands)?;
+        notify(self.events, Event::Stage(SEQ_ANSWER))?;
+        let material = session.answer_material();
+        let outcome = bounded_stage_messages(
+            &base_pending,
+            "Write the complete final answer to the original task using the thinking ledger below \
+             as working notes. Check every claim against the original task and constraints. Return \
+             only the final answer.",
+            &[WorkingSection {
+                heading: Cow::Borrowed("Thinking ledger"),
+                body: &material,
+            }],
+        )
+        .and_then(|messages| {
+            self.run_stage(&messages, self.options.clone(), false, self.auto_continue)
+        });
+        let (mut answer, completion, _) = match outcome {
+            Err(error) if is_capacity_rejection(error) => {
+                return self.answer_without_workflow(
+                    &base_pending,
+                    "Extra effort exceeded capacity; answering in one pass",
+                );
+            }
+            outcome => outcome?,
+        };
+        check_commands(self.commands)?;
+
+        let doc = session.document();
+        if !crate::prompt_compact::contains_control_tokens(&doc) {
+            let existing = answer.reasoning_content.as_deref().unwrap_or_default();
+            let added = if existing.is_empty() {
+                doc
+            } else {
+                format!("\n\n{doc}")
+            };
+            let combined = if existing.is_empty() {
+                added.clone()
+            } else {
+                format!("{existing}{added}")
+            };
+            answer.reasoning_content = Some(combined.into());
+            notify(self.events, Event::Reasoning(added))?;
+        }
+
+        Ok((answer, completion))
     }
 }
 

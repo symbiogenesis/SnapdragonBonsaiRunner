@@ -545,6 +545,7 @@ pub(crate) enum ExtraEffortStrategy {
     #[default]
     PlanDraftReview,
     MultiDraftSynthesis,
+    SequentialThinking,
 }
 
 impl ExtraEffortStrategy {
@@ -552,6 +553,7 @@ impl ExtraEffortStrategy {
         match self {
             Self::PlanDraftReview => "Plan -> Draft -> Review",
             Self::MultiDraftSynthesis => "RSA Multi-Draft Synthesis",
+            Self::SequentialThinking => "Sequential Thinking (External Ledger)",
         }
     }
 }

@@ -1599,3 +1599,299 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
     );
     Ok(())
 }
+
+fn seq_options(enable_thinking: bool) -> ResponseOptions {
+    ResponseOptions {
+        max_completion_tokens: 1024,
+        enable_thinking,
+        daisyrose_scale: None,
+        cognitive: CognitiveOptions {
+            extra_effort_strategy: ExtraEffortStrategy::SequentialThinking,
+            ..CognitiveOptions::default()
+        },
+        ..ResponseOptions::default()
+    }
+}
+
+#[test]
+fn sequential_thinking_runs_steps_streams_ledger_and_resumes_with_stripped_context() -> Result<()> {
+    let (_commands, incoming) = mpsc::channel();
+    let (events, outgoing) = crate::client::event_channel();
+    let mut responses = VecDeque::from([
+        (
+            "MOVE: OBSERVE\nSUMMARY: Note coastal constraint\nSTATE:\n\
+             + constraint: Keep the sea green\nNEXT: continue\nTHOUGHT:\nTask requires green sea.",
+            None,
+        ),
+        (
+            "MOVE: TEST\nSUMMARY: Check green sea constraint\nSTATE:\n\
+             + decision: Paint calm green waves at dawn\nNEXT: continue\nTHOUGHT:\nMatches constraints.",
+            None,
+        ),
+        (
+            "MOVE: DECIDE\nSUMMARY: Commit to dawn waves\nSTATE:\nNEXT: decide\nTHOUGHT:\nReady.",
+            None,
+        ),
+        (
+            "Green waves lap the shore at dawn.",
+            Some("Answer reasoning."),
+        ),
+    ]);
+    let mut seen_prompts = Vec::new();
+    let (answer, completion) = run_with_detailed(
+        &task(),
+        &seq_options(true),
+        &incoming,
+        &events,
+        |body, _| {
+            let request: serde_json::Value = serde_json::from_slice(&body)
+                .map_err(|_| Failure::Message("invalid sequential request JSON"))?;
+            let prompt = request["messages"][3]["content"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            seen_prompts.push(prompt);
+            let (text, reasoning) = responses
+                .pop_front()
+                .ok_or(Failure::Message("unexpected extra call"))?;
+            Ok((
+                Message {
+                    role: "assistant",
+                    content: text.into(),
+                    reasoning_content: reasoning.map(Into::into),
+                    images: Arc::default(),
+                },
+                Completion::Finished,
+                None,
+            ))
+        },
+    )?;
+
+    assert_eq!(completion, Completion::Finished);
+    assert!(responses.is_empty());
+    assert_eq!(
+        answer.content.as_ref(),
+        "Green waves lap the shore at dawn."
+    );
+    assert!(seen_prompts[1].contains("C1: Keep the sea green"));
+    assert!(seen_prompts[3].contains("Decisive thought T003 DECIDE: Commit to dawn waves"));
+
+    let full_reasoning = answer
+        .reasoning_content
+        .as_deref()
+        .ok_or(Failure::Message("missing appended ledger in reasoning"))?;
+    assert!(full_reasoning.starts_with("Answer reasoning.\n\n<!-- bonsai-thinking v1 -->"));
+    let decoded = crate::thinking::decode(full_reasoning)
+        .ok_or(Failure::Message("appended ledger did not decode"))?;
+    assert_eq!(decoded.episode, 1);
+    assert_eq!(decoded.thoughts.len(), 3);
+
+    let mut streamed_stages = Vec::new();
+    let mut streamed_reasoning = String::new();
+    for event in outgoing.try_iter() {
+        match event {
+            Event::Stage(label) => streamed_stages.push(label),
+            Event::Reasoning(chunk) => streamed_reasoning.push_str(&chunk),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        streamed_stages,
+        vec![
+            "Extra effort: Thinking step 1/10",
+            "Extra effort: Thinking step 2/10",
+            "Extra effort: Thinking step 3/10",
+            "Extra effort: Answering",
+        ]
+    );
+    // Final stage resets transcript reasoning in the UI; the controller only
+    // explicitly emits `added`, so simulate what `StreamGenerator` does or verify
+    // `added` matches the suffix after `Answer reasoning.`.
+    assert_eq!(
+        format!("Answer reasoning.{streamed_reasoning}"),
+        full_reasoning
+    );
+
+    // Turn 2: resume from committed history while keeping the cold ledger stripped
+    // from wire `reasoning_content` sent to the model.
+    let turn2_history = vec![
+        message(
+            "user",
+            "Write a quiet coastal scene. Keep the approved facts.",
+        ),
+        answer,
+        message("user", "Add a moored rowboat."),
+    ];
+    let (_commands2, incoming2) = mpsc::channel();
+    let (events2, _outgoing2) = crate::client::event_channel();
+    let mut turn2_calls = 0_usize;
+    let (answer2, _) = run_with(
+        &turn2_history,
+        seq_options(false),
+        &incoming2,
+        &events2,
+        |body| {
+            turn2_calls += 1;
+            let request: serde_json::Value = serde_json::from_slice(&body)
+                .map_err(|_| Failure::Message("invalid turn2 JSON"))?;
+            assert_eq!(
+                request["messages"][2]["reasoning_content"],
+                "Answer reasoning."
+            );
+            let prompt = request["messages"][3]["content"]
+                .as_str()
+                .unwrap_or_default();
+            if turn2_calls == 1 {
+                assert!(prompt.contains("- C1: Keep the sea green (earlier turn)"));
+                assert!(prompt.contains("3 from earlier turns"));
+                Ok((
+                    message(
+                        "assistant",
+                        "MOVE: TEST\nSUMMARY: Check rowboat\nNEXT: decide\nTHOUGHT:\nFits.",
+                    ),
+                    Completion::Finished,
+                ))
+            } else {
+                Ok((
+                    message("assistant", "Green waves lap a moored rowboat."),
+                    Completion::Finished,
+                ))
+            }
+        },
+    )?;
+    assert_eq!(turn2_calls, 2);
+    let decoded2 =
+        crate::thinking::decode(answer2.reasoning_content.as_deref().unwrap_or_default())
+            .ok_or(Failure::Message("turn2 ledger did not decode"))?;
+    assert_eq!(decoded2.episode, 2);
+    assert_eq!(decoded2.thoughts.len(), 4);
+    Ok(())
+}
+
+#[test]
+fn sequential_thinking_resumes_ledger_pasted_in_user_message() -> Result<()> {
+    let mut session = crate::thinking::Session::begin(None, crate::thinking::Limits::default());
+    let _ = session.accept(
+        "MOVE: OBSERVE\nSUMMARY: Prior insight\nSTATE:\n+ fact: Brass lantern\n\
+         NEXT: continue\nTHOUGHT:\nRecorded.",
+    );
+    let pasted = session.document();
+    let pending = vec![message(
+        "user",
+        &format!("Continue this scene:\n\n{pasted}"),
+    )];
+    let (_commands, incoming) = mpsc::channel();
+    let (events, _outgoing) = crate::client::event_channel();
+    let mut calls = 0_usize;
+    let (answer, _) = run_with(&pending, seq_options(false), &incoming, &events, |body| {
+        calls += 1;
+        let request: serde_json::Value = serde_json::from_slice(&body)
+            .map_err(|_| Failure::Message("invalid pasted resume JSON"))?;
+        let prompt = request["messages"][1]["content"]
+            .as_str()
+            .unwrap_or_default();
+        if calls == 1 {
+            assert!(prompt.contains("- F1: Brass lantern (earlier turn)"));
+            Ok((
+                message(
+                    "assistant",
+                    "MOVE: TEST\nSUMMARY: Verify lantern\nNEXT: decide\nTHOUGHT:\nChecked.",
+                ),
+                Completion::Finished,
+            ))
+        } else {
+            Ok((message("assistant", "Lit by brass."), Completion::Finished))
+        }
+    })?;
+    assert_eq!(calls, 2);
+    let decoded = crate::thinking::decode(answer.reasoning_content.as_deref().unwrap_or_default())
+        .ok_or(Failure::Message("resumed pasted ledger did not decode"))?;
+    assert_eq!(decoded.episode, 2);
+    Ok(())
+}
+
+#[test]
+fn sequential_thinking_fallbacks_and_capacity_stop_work_cleanly() -> Result<()> {
+    // 1. Capacity rejection on step 1 falls back to a direct single pass.
+    let pending = vec![message("user", "Original task")];
+    let (_c1, inc1) = mpsc::channel();
+    let (ev1, out1) = crate::client::event_channel();
+    let mut calls1 = 0_usize;
+    let (ans1, _) = run_with(&pending, seq_options(false), &inc1, &ev1, |body| {
+        calls1 += 1;
+        if calls1 == 1 {
+            return Err(Failure::Rejected(CONTEXT_LIMIT_MESSAGE));
+        }
+        let req: serde_json::Value =
+            serde_json::from_slice(&body).map_err(|_| Failure::Message("invalid fallback JSON"))?;
+        assert_eq!(req["messages"][1]["content"], "Original task");
+        Ok((message("assistant", "Direct pass"), Completion::Finished))
+    })?;
+    assert_eq!(calls1, 2);
+    assert_eq!(ans1.content.as_ref(), "Direct pass");
+    assert!(out1.try_iter().any(|e| matches!(
+        e,
+        Event::Stage("Extra effort exceeded capacity; answering in one pass")
+    )));
+
+    // 2. Two malformed steps fall back to direct single pass.
+    let (_c2, inc2) = mpsc::channel();
+    let (ev2, out2) = crate::client::event_channel();
+    let mut calls2 = 0_usize;
+    let (ans2, _) = run_with(&pending, seq_options(false), &inc2, &ev2, |_| {
+        calls2 += 1;
+        if calls2 <= 2 {
+            Ok((
+                message("assistant", "Unstructured prose"),
+                Completion::Finished,
+            ))
+        } else {
+            Ok((
+                message("assistant", "Recovered direct"),
+                Completion::Finished,
+            ))
+        }
+    })?;
+    assert_eq!(calls2, 3);
+    assert_eq!(ans2.content.as_ref(), "Recovered direct");
+    assert!(out2.try_iter().any(|e| matches!(
+        e,
+        Event::Stage("Thinking steps unusable; answering in one pass")
+    )));
+
+    // 3. Capacity rejection on step 2 keeps step 1 and proceeds to final answer.
+    let (_c3, inc3) = mpsc::channel();
+    let (ev3, out3) = crate::client::event_channel();
+    let mut calls3 = 0_usize;
+    let (ans3, _) = run_with(&pending, seq_options(false), &inc3, &ev3, |body| {
+        calls3 += 1;
+        match calls3 {
+            1 => Ok((
+                message(
+                    "assistant",
+                    "MOVE: OBSERVE\nSUMMARY: Core fact\nSTATE:\n+ fact: Early stop\nNEXT: continue\nTHOUGHT:\nStep one.",
+                ),
+                Completion::Finished,
+            )),
+            2 => Err(Failure::Rejected(CONTEXT_LIMIT_MESSAGE)),
+            _ => {
+                let req: serde_json::Value = serde_json::from_slice(&body)
+                    .map_err(|_| Failure::Message("invalid capacity answer JSON"))?;
+                let prompt = req["messages"][1]["content"].as_str().unwrap_or_default();
+                assert!(prompt.contains("the context filled before an explicit decision"));
+                assert!(prompt.contains("- F1: Early stop"));
+                Ok((
+                    message("assistant", "Answered from step 1"),
+                    Completion::Finished,
+                ))
+            }
+        }
+    })?;
+    assert_eq!(calls3, 3);
+    assert_eq!(ans3.content.as_ref(), "Answered from step 1");
+    assert!(
+        out3.try_iter()
+            .any(|e| matches!(e, Event::Stage("Extra effort: Answering")))
+    );
+    Ok(())
+}
