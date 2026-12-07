@@ -955,11 +955,13 @@ fn check_u5_calibration(
     let req = json!({
         "schemaVersion": 1,
         "operation": "review-controls",
-        "alpha": { "path": a.path, "sha256": a.sha256 },
-        "bravo": { "path": b.path, "sha256": b.sha256 },
+        "imageQualifications": [
+            { "path": a.path, "sha256": a.sha256 },
+            { "path": b.path, "sha256": b.sha256 },
+        ],
     });
     match super::agent_reviews::replay_controls(req) {
-        Ok(res) if res["status"] == "controls-verified" => gate(
+        Ok(res) if res["status"] == "controls-matched" => gate(
             "passed",
             format!(
                 "Verified U5 Alpha/Bravo controls against policy {}.",
@@ -1353,7 +1355,30 @@ mod tests {
             }))
             .is_err()
         );
-        Ok(())
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .ok_or("Missing repo root.")?;
+        let dir = temp_dir("u5-controls")?;
+        let mut pins = Vec::new();
+        for name in ["zwz2-u5-alpha.json", "zwz2-u5-bravo.json"] {
+            let bytes =
+                fs::read(root.join("docs/evidence").join(name)).map_err(|e| e.to_string())?;
+            let dest = dir.join(name);
+            fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+            pins.push(json!({ "path": dest, "sha256": crate::identity::sha256(&bytes) }));
+        }
+        let with_u5 = readiness(json!({
+            "schemaVersion": 1,
+            "operation": "readiness",
+            "track": "zwz2-projector",
+            "u5Alpha": pins[0],
+            "u5Bravo": pins[1],
+        }))?;
+        assert_eq!(with_u5["gates"]["u5GraderCalibration"]["status"], "passed");
+        assert_eq!(with_u5["defaultMayFlip"], false);
+        fs::remove_dir_all(&dir).map_err(|e| e.to_string())
     }
 
     #[test]
