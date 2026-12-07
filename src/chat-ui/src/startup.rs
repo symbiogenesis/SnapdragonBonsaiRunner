@@ -246,6 +246,7 @@ fn prepared_configuration(output: &str) -> io::Result<crate::client::Config> {
         residual_direction: prepared.residual_direction,
         no_residual_direction: prepared.no_residual_direction,
         no_mmproj: prepared.no_mmproj,
+        vision_projector: None,
         bonsai25_variant: prepared.bonsai25_variant.map(|variant| match variant {
             Bonsai25Variant::Pq2 => client::Bonsai25Variant::Pq2,
             Bonsai25Variant::Ptq1 => client::Bonsai25Variant::Ptq1,
@@ -736,6 +737,7 @@ mod tests {
             residual_direction: None,
             no_residual_direction: false,
             no_mmproj: false,
+            vision_projector: None,
             bonsai25_variant: None,
             nariq_variant: None,
             native_row_workers: 4,
