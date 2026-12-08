@@ -38,10 +38,10 @@ function Test-OwnedLanguages([string]$RepositoryRoot) {
     $commandPredicate=[Delegate]::CreateDelegate([Func[Management.Automation.Language.Ast,bool]],
         [Management.Automation.Language.CommandAst], [type].GetMethod('IsInstanceOfType',[type[]]@([object])))
     $interpreterName=[regex]::new('^(?:python(?:[23](?:\.[0-9]+)*)?w?|py)(?:\.exe)?$',[Text.RegularExpressions.RegexOptions]::IgnoreCase)
-    $linePolicy=[regex]::new((@(
-        '^\s*(?:(?:-\s*)?(?:run:\s*)?(?:&\s*)?[''"]?(?:python(?:[23](?:\.[0-9]+)*)?w?|py)(?:\.exe)?(?:\s|[''"]|$)|shell:\s*[''"]?python(?:[23](?:\.[0-9]+)*)?(?:\s|[''"]|$)|(?:-\s*)?uses:\s*[''"]?actions/setup-python@)'
-        '(?:Command::new|startup_process::resolve|::resolve)\([^;]*["''](?:python(?:[23](?:\.[0-9]+)*)?w?|py)(?:\.exe)?["'']'
-    ) -join '|'),[Text.RegularExpressions.RegexOptions]'IgnoreCase,Multiline,Compiled')
+    # Keep shell/YAML invocation rules scoped to scripts/workflows so Rust string
+    # and match-arm literals such as "py" | "python" are not treated as commands.
+    $scriptLinePolicy=[regex]::new('^\s*(?:(?:-\s*)?(?:run:\s*)?(?:&\s*)?[''"]?(?:python(?:[23](?:\.[0-9]+)*)?w?|py)(?:\.exe)?(?:\s|[''"]|$)|shell:\s*[''"]?python(?:[23](?:\.[0-9]+)*)?(?:\s|[''"]|$)|(?:-\s*)?uses:\s*[''"]?actions/setup-python@)',[Text.RegularExpressions.RegexOptions]'IgnoreCase,Multiline,Compiled')
+    $rustLinePolicy=[regex]::new('(?:Command::new|startup_process::resolve|::resolve)\([^;]*["''](?:python(?:[23](?:\.[0-9]+)*)?w?|py)(?:\.exe)?["'']',[Text.RegularExpressions.RegexOptions]'IgnoreCase,Multiline,Compiled')
     $rustPolicy=[regex]::new('(?is)(?:Command::new|(?:startup_process::)?resolve)\(\s*(?:OsStr::new\(\s*)?"(?:python(?:[23](?:\.[0-9]+)*)?w?|py)(?:\.exe)?"',[Text.RegularExpressions.RegexOptions]::Compiled)
     $rootPath=[IO.Path]::GetFullPath($RepositoryRoot)
     $pending=[Collections.Generic.Stack[IO.DirectoryInfo]]::new(); $pending.Push([IO.DirectoryInfo]::new($rootPath))
@@ -78,16 +78,18 @@ function Test-OwnedLanguages([string]$RepositoryRoot) {
             # Most files have no candidate. Scan those in .NET without entering
             # a PowerShell loop for every line; retain exact per-line diagnostics
             # for candidates, including CR-only files and multiline false alarms.
+            $isRust=$extension -ieq '.rs'
+            $activeLinePolicy=if ($isRust) { $rustLinePolicy } else { $scriptLinePolicy }
             $normalized=if ($text.IndexOf("`r") -ge 0) { $text.Replace("`r`n","`n").Replace("`r","`n") } else { $text }
-            if ($linePolicy.IsMatch($normalized)) {
+            if ($activeLinePolicy.IsMatch($normalized)) {
                 if ($null -eq $relative) { $relative=[IO.Path]::GetRelativePath($rootPath,$entry).Replace('\','/') }
                 $lineNumber=0
                 foreach ($line in [IO.File]::ReadAllLines($entry)) {
                     $lineNumber++
-                    if ($linePolicy.IsMatch($line)) { $errors.Add("${relative}:${lineNumber}: Python execution/setup is prohibited") }
+                    if ($activeLinePolicy.IsMatch($line)) { $errors.Add("${relative}:${lineNumber}: Python execution/setup is prohibited") }
                 }
             }
-            if ($extension -ieq '.rs' -and $rustPolicy.IsMatch($text)) {
+            if ($isRust -and $rustPolicy.IsMatch($text)) {
                 if ($null -eq $relative) { $relative=[IO.Path]::GetRelativePath($rootPath,$entry).Replace('\','/') }
                 $errors.Add("${relative}: Python runtime process resolution is prohibited")
             }

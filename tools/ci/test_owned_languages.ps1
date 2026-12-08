@@ -51,6 +51,41 @@ function Invoke-Nested {
  } }
  historical_metadata_and_vendor_sources_preserved={ Invoke-LanguageFixture { param($r) Write-CiFixture $r 'docs/history.md' 'Historical python tools/a.py identity'; Write-CiFixture $r 'tools/schema.rs' 'const HISTORICAL_PATH: &str = "original/export.py";'; Write-CiFixture $r 'third_party/vendor/a.py' 'external source'; Write-CiFixture $r '.worktrees/worker/a.py' 'isolated parallel source'; Assert-CiEqual (Test-OwnedLanguages $r) @() } }
  rust_multiline_runtime_resolution_rejected={ Invoke-LanguageFixture { param($r) Write-CiFixture $r 'tools/runtime.rs' "let executable = startup_process::resolve(`n OsStr::new(`"python.exe`"));`n"; Assert-Ci ((Test-OwnedLanguages $r).Count -gt 0) } }
+ rust_string_literals_preserved={ Invoke-LanguageFixture { param($r)
+    $source=@(
+        'match lower.as_str() {'
+        '    "py" | "python" | "py3" => Self::Python,'
+        '    _ => Self::Plain,'
+        '}'
+        'const NAMES: &[&str] = &['
+        '    "python",'
+        '    "python3.exe",'
+        '];'
+    ) -join "`n"
+    Write-CiFixture $r 'src/syntax.rs' $source
+    Assert-CiEqual (Test-OwnedLanguages $r) @()
+ } }
+ rust_single_line_process_calls_rejected={ Invoke-LanguageFixture { param($r)
+    $bad=@(
+        'fn spawn() {'
+        '    let _ = Command::new("python3");'
+        '    let _ = startup_process::resolve("py.exe");'
+        '    let _ = tool::resolve("python");'
+        '}'
+    ) -join "`n"
+    $crossLine=@(
+        'let x = Command::new('
+        '    historical = "python.exe"'
+    ) -join "`n"
+    Write-CiFixture $r 'tools/spawn.rs' $bad
+    Write-CiFixture $r 'tools/inert.rs' $crossLine
+    Assert-CiEqual (Test-OwnedLanguages $r) @(
+        'tools/spawn.rs:2: Python execution/setup is prohibited'
+        'tools/spawn.rs:3: Python execution/setup is prohibited'
+        'tools/spawn.rs:4: Python execution/setup is prohibited'
+        'tools/spawn.rs: Python runtime process resolution is prohibited'
+    )
+ } }
  allowed_rust_and_powershell_commands_pass={ Invoke-LanguageFixture { param($r) Write-CiFixture $r 'tools/control.ps1' "#Requires -Version 7.6`n& pwsh -NoProfile -File tools/check.ps1`n"; Write-CiFixture $r '.github/workflows/check.yml' "shell: pwsh`nrun: cargo check --locked`n"; Write-CiFixture $r 'src/main.rs' 'fn main() {}'; Assert-CiEqual (Test-OwnedLanguages $r) @() } }
 }
 Invoke-CiCases $cases $Case
