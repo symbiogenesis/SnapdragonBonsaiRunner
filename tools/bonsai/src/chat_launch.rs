@@ -16,11 +16,13 @@ use std::sync::{
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bonsai_artifacts::validate_external_path;
+use bonsai_cpu_policy::VisionProjector;
 use bonsai_cpu_policy::chat_startup::{
     CpuFamily, CpuPrefillGdn, KvCache, MAX_EXTRA_LORAS, Placement, PrefillOptionError,
     PreparedChat, PreparedOutput, PreparedResponse, PromptReuse, Recognition, SpeculationType,
-    Speech, Synthesis, pinned_prism_version_supports_hexagon_poll_ms,
-    pinned_prism_version_supports_v0_1_50, validate_prefill_options_with_coexistence,
+    Speech, Synthesis, effective_default_vision_projector,
+    pinned_prism_version_supports_hexagon_poll_ms, pinned_prism_version_supports_v0_1_50,
+    pinned_prism_version_supports_v0_1_55, validate_prefill_options_with_coexistence,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -103,6 +105,12 @@ struct Request {
     ffn_compensation: Option<PathBuf>,
     #[serde(default)]
     no_mmproj: bool,
+    #[serde(
+        default,
+        rename = "VisionProjector",
+        skip_serializing_if = "Option::is_none"
+    )]
+    vision_projector: Option<VisionProjector>,
     #[serde(default, rename = "NariqVariant")]
     nariq_variant: Option<bonsai_cpu_policy::NariqVariant>,
     #[serde(default, rename = "Bonsai25Variant")]
@@ -371,6 +379,34 @@ impl Request {
         self.requests_vision_with_coexistence(pinned_prism_version_supports_v0_1_50())
     }
 
+    fn resolved_vision_projector_with(&self, zwz2_supported: bool) -> crate::Result<VisionProjector> {
+        if self.vision_projector.is_some() {
+            if self.no_mmproj {
+                return Err("VisionProjector cannot be combined with NoMmproj.".into());
+            }
+            if self.nariq_variant.is_some() {
+                return Err("VisionProjector cannot be combined with NariqVariant.".into());
+            }
+            if self.placement == Some(Placement::Vulkan) {
+                return Err("VisionProjector cannot be combined with Vulkan placement.".into());
+            }
+        }
+        if self.vision_projector == Some(VisionProjector::Zwz2) && !zwz2_supported {
+            return Err("VisionProjector zwz2 requires prism-inference >= 0.1.55.".into());
+        }
+        if let Some(projector) = self.vision_projector {
+            return Ok(projector);
+        }
+        if !self.requests_vision() || self.placement == Some(Placement::Vulkan) {
+            return Ok(VisionProjector::Bonsai);
+        }
+        effective_default_vision_projector(zwz2_supported)
+    }
+
+    fn resolved_vision_projector(&self) -> crate::Result<VisionProjector> {
+        self.resolved_vision_projector_with(pinned_prism_version_supports_v0_1_55())
+    }
+
     fn calibrated_cow_admits(
         &self,
         memory: bonsai_cpu_policy::Bonsai25MemorySnapshot,
@@ -448,6 +484,7 @@ impl Request {
             None,
             pinned_prism_version_supports_hexagon_poll_ms(),
             pinned_prism_version_supports_v0_1_50(),
+            pinned_prism_version_supports_v0_1_55(),
         )
     }
 
@@ -457,6 +494,7 @@ impl Request {
         memory: Option<bonsai_cpu_policy::Bonsai25MemorySnapshot>,
         hexagon_poll_supported: bool,
         v0_1_50_supported: bool,
+        v0_1_55_supported: bool,
     ) -> crate::Result<()> {
         if !self.native_engine {
             return Err(PUBLISHER_ENGINE_RETIRED.into());
@@ -565,6 +603,7 @@ impl Request {
         {
             return Err("HexagonPollMs requires auto or composite placement.".into());
         }
+        self.resolved_vision_projector_with(v0_1_55_supported)?;
         let vulkan = self.placement == Some(Placement::Vulkan);
         if vulkan {
             if !matches!(self.kv_cache, None | Some(KvCache::F16)) {
@@ -814,6 +853,7 @@ fn prepare_for_host(
         memory,
         pinned_prism_version_supports_hexagon_poll_ms(),
         pinned_prism_version_supports_v0_1_50(),
+        pinned_prism_version_supports_v0_1_55(),
     )
 }
 
@@ -824,12 +864,14 @@ fn prepare_for_host_with_capabilities(
     memory: Option<bonsai_cpu_policy::Bonsai25MemorySnapshot>,
     hexagon_poll_supported: bool,
     v0_1_50_supported: bool,
+    v0_1_55_supported: bool,
 ) -> crate::Result<Plan> {
     request.validate_native_runtime_with_capabilities(
         family,
         memory,
         hexagon_poll_supported,
         v0_1_50_supported,
+        v0_1_55_supported,
     )?;
     if !request.speech_models_only && !native_host {
         return Err("Run chat in the native ARM64 executable on Windows ARM64.".into());
@@ -1371,6 +1413,8 @@ fn legacy_arguments(prepared: &PreparedChat) -> crate::Result<Vec<String>> {
     }
     if prepared.no_mmproj {
         arguments.push("--no-mmproj".into());
+    } else if let Some(projector) = prepared.vision_projector {
+        argument(&mut arguments, "--vision-projector", projector.as_str());
     }
     if let Some(variant) = prepared.nariq_variant {
         argument(&mut arguments, "--nariq", variant.as_str());
@@ -1526,6 +1570,7 @@ fn prepared_configuration(
             residual_direction: request.residual_direction.clone(),
             no_residual_direction: request.no_residual_direction,
             no_mmproj: request.no_mmproj || request.nariq_variant.is_some(),
+            vision_projector: request.vision_projector,
             bonsai25_variant: request.effective_bonsai25_variant(),
             nariq_variant: request.nariq_variant,
             native_row_workers: request.native_row_workers(),

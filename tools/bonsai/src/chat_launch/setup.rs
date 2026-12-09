@@ -216,7 +216,12 @@ fn prepare_resolved_model_artifacts(
     };
     let mmproj = request
         .requests_vision()
-        .then(|| bonsai_cpu_policy::bonsai25_mmproj_artifact(&request.data_directory))
+        .then(|| {
+            bonsai_cpu_policy::vision_projector_artifact(
+                &request.data_directory,
+                request.resolved_vision_projector()?,
+            )
+        })
         .transpose()?;
     let residual_direction = (!request.no_residual_direction
         && request.residual_direction.is_none())
@@ -280,6 +285,21 @@ fn prepare_weights(
     working: &Path,
     receive: impl FnMut(&str, &Path, u64, &str, &Path) -> crate::Result<()>,
 ) -> crate::Result<()> {
+    prepare_weights_with_zwz2_support(
+        request,
+        working,
+        crate::chat_launch::pinned_prism_version_supports_v0_1_55(),
+        receive,
+    )
+}
+
+#[cfg(test)]
+fn prepare_weights_with_zwz2_support(
+    request: &Request,
+    working: &Path,
+    zwz2_supported: bool,
+    receive: impl FnMut(&str, &Path, u64, &str, &Path) -> crate::Result<()>,
+) -> crate::Result<()> {
     let selected = select_model_artifact(request)?;
     let model_exists = selected.path.exists();
     let kind = if model_exists {
@@ -289,7 +309,12 @@ fn prepare_weights(
     };
     let mmproj = request
         .requests_vision()
-        .then(|| bonsai_cpu_policy::bonsai25_mmproj_artifact(&request.data_directory))
+        .then(|| {
+            bonsai_cpu_policy::vision_projector_artifact(
+                &request.data_directory,
+                request.resolved_vision_projector_with(zwz2_supported)?,
+            )
+        })
         .transpose()?;
     let daisyrose = selected_hosted_daisyrose(request, &selected.sha256)?;
     let residual_direction = (!request.no_residual_direction
@@ -568,7 +593,10 @@ mod tests {
             assert_eq!(received[0].2, selected.bytes);
             assert_eq!(received[0].3, selected.sha256);
             if expect_mmproj {
-                let expected = bonsai_cpu_policy::bonsai25_mmproj_artifact(&data)?;
+                let expected = bonsai_cpu_policy::vision_projector_artifact(
+                    &data,
+                    request.resolved_vision_projector()?,
+                )?;
                 assert_eq!(received[1].1, expected.path);
                 assert_eq!(received[1].2, expected.bytes);
                 assert_eq!(received[1].3, expected.sha256);
@@ -1233,5 +1261,79 @@ mod tests {
         assert_eq!(leftover_temps, 0);
 
         fs::remove_dir_all(working).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn vision_projector_setup_selects_bonsai_or_zwz2_artifact_and_respects_v0_1_55_gate()
+    -> crate::Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SetupVisionProjector")?;
+        let working = scratch.path();
+        let data = working.join("data");
+        fs::create_dir(&data).map_err(|error| error.to_string())?;
+        let mut request: Request = serde_json::from_value(json!({
+            "DataDirectory": data,
+            "RepositoryRoot": working.join("source"),
+            "NativeEngine": true,
+            "NoDaisyRoseLora": true,
+            "NoResidualDirection": true,
+        }))
+        .map_err(|error| error.to_string())?;
+        let selected = select_model_artifact(&request)?;
+        fs::create_dir_all(selected.path.parent().ok_or("Missing model parent.")?)
+            .map_err(|error| error.to_string())?;
+        fs::write(&selected.path, b"model-free placeholder").map_err(|error| error.to_string())?;
+
+        // Explicit zwz2 is rejected when v0.1.55 is unsupported and selects ZwZ2 when supported.
+        request.vision_projector = Some(bonsai_cpu_policy::VisionProjector::Zwz2);
+        let rejected = prepare_weights_with_zwz2_support(&request, working, false, |_, _, _, _, _| {
+            Ok(())
+        })
+        .err()
+        .ok_or("Expected zwz2 to require prism-inference >= 0.1.55.")?;
+        assert!(rejected.contains("0.1.55"), "{rejected}");
+
+        let zwz2_artifact = bonsai_cpu_policy::zwz2_mmproj_artifact(&data)?;
+        let mut received = Vec::new();
+        prepare_weights_with_zwz2_support(&request, working, true, |url, path, bytes, hash, _| {
+            received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
+            Ok(())
+        })?;
+        assert_eq!(received.len(), 2);
+        assert_eq!(received[1].0, zwz2_artifact.url);
+        assert_eq!(received[1].1, zwz2_artifact.path);
+        assert_eq!(received[1].2, zwz2_artifact.bytes);
+        assert_eq!(received[1].3, zwz2_artifact.sha256);
+
+        // Explicit bonsai always selects the Bonsai 2.5 projector.
+        request.vision_projector = Some(bonsai_cpu_policy::VisionProjector::Bonsai);
+        let bonsai_artifact = bonsai_cpu_policy::bonsai25_mmproj_artifact(&data)?;
+        received.clear();
+        prepare_weights_with_zwz2_support(&request, working, true, |url, path, bytes, hash, _| {
+            received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
+            Ok(())
+        })?;
+        assert_eq!(received.len(), 2);
+        assert_eq!(received[1].0, bonsai_artifact.url);
+        assert_eq!(received[1].1, bonsai_artifact.path);
+        assert_eq!(received[1].2, bonsai_artifact.bytes);
+        assert_eq!(received[1].3, bonsai_artifact.sha256);
+
+        // Omitted VisionProjector follows effective_default_vision_projector.
+        request.vision_projector = None;
+        let expected_default = bonsai_cpu_policy::vision_projector_artifact(
+            &data,
+            bonsai_cpu_policy::chat_startup::effective_default_vision_projector(true)?,
+        )?;
+        received.clear();
+        prepare_weights_with_zwz2_support(&request, working, true, |url, path, bytes, hash, _| {
+            received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
+            Ok(())
+        })?;
+        assert_eq!(received.len(), 2);
+        assert_eq!(received[1].1, expected_default.path);
+        assert_eq!(received[1].2, expected_default.bytes);
+        assert_eq!(received[1].3, expected_default.sha256);
+
+        Ok(())
     }
 }
