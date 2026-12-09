@@ -178,11 +178,47 @@ impl DiscoveryPin {
         if receipt["repeatableGap"] != gap || receipt["status"] != status {
             return Err("Discovery gap verdict differs from the six replayed answers.".into());
         }
+        let (total_wall_ms, longest_wall_ms, mean_wall_ms) = aggregate_timing_telemetry(receipt);
+        let profile_name = receipt
+            .get("profile")
+            .and_then(Value::as_str)
+            .unwrap_or(match profile {
+                DiscoveryProfile::Legacy8k => "legacy-8k",
+                DiscoveryProfile::SingleImage => "single-image",
+                DiscoveryProfile::SingleImageTiled { .. } => "single-image-tiled",
+            });
         summary["status"] = json!(status);
         summary["repeatableGap"] = json!(gap);
         summary["repeatedMissedFacts"] = json!(facts);
+        summary["totalWallMilliseconds"] = json!(total_wall_ms);
+        summary["longestRequestWallMilliseconds"] = json!(longest_wall_ms);
+        summary["meanRequestWallMilliseconds"] = json!(mean_wall_ms);
+        summary["profile"] = json!(profile_name);
         Ok(summary)
     }
+}
+
+fn aggregate_timing_telemetry(receipt: &Value) -> (u64, u64, u64) {
+    let mut total_wall_ms = 0_u64;
+    let mut longest_wall_ms = 0_u64;
+    let mut attempt_count = 0_u64;
+    if let Some(rows) = receipt["cases"].as_array() {
+        for row in rows {
+            if let Some(attempts) = row["attempts"].as_array() {
+                for attempt in attempts {
+                    let wall = attempt["wallMilliseconds"]
+                        .as_u64()
+                        .or_else(|| attempt["requestWallMilliseconds"].as_u64())
+                        .unwrap_or(0);
+                    total_wall_ms = total_wall_ms.saturating_add(wall);
+                    longest_wall_ms = longest_wall_ms.max(wall);
+                    attempt_count += 1;
+                }
+            }
+        }
+    }
+    let mean_wall_ms = total_wall_ms.checked_div(attempt_count).unwrap_or(0);
+    (total_wall_ms, longest_wall_ms, mean_wall_ms)
 }
 
 fn power_recorded(snapshot: &Value) -> bool {
@@ -391,7 +427,10 @@ mod tests {
     #[test]
     fn zwz2_discovery_keeps_the_closed_x2_receipt_unresolved() -> crate::Result<()> {
         let (mut pin, mut owner) = closed_x2()?;
-        assert_eq!(pin.verify()?["repeatableGap"], Value::Null);
+        let summary = pin.verify()?;
+        assert_eq!(summary["repeatableGap"], Value::Null);
+        assert!(summary.get("totalWallMilliseconds").is_none());
+        assert!(summary.get("profile").is_none());
         owner["discovery"]["repeatableGap"] = json!(true);
         owner["discovery"]["status"] = json!("repeatable-gap");
         assert!(pin.replay(&owner).is_err());
@@ -415,11 +454,16 @@ mod tests {
         let facts = case.missed_facts(&answer).ok_or("Invalid test answer.")?;
         let power = bonsai_cpu_policy::power::unknown_snapshot();
         let arm = |index| {
-            json!({
+            let mut value = json!({
                 "arm": index, "answerStatus": "complete", "finishReason":"stop",
                 "answer": answer, "responseSha256":crate::identity::sha256(answer.as_bytes()),
-                "missedFacts": facts, "completionTokens": 40, "powerBefore": power, "powerAfter": power
-            })
+                "missedFacts": facts, "completionTokens": 40, "powerBefore": power, "powerAfter": power,
+                "requestWallMilliseconds": 1_500 * index
+            });
+            if index == 1 {
+                value["wallMilliseconds"] = json!(1_000);
+            }
+            value
         };
         Ok(json!({
             "promptId": case.prompt_id, "promptSha256": case.prompt_sha256(), "category": case.category,
@@ -511,6 +555,10 @@ mod tests {
             let summary = pin.replay(&receipt)?;
             assert_eq!(summary["repeatableGap"], missed);
             assert_eq!(summary["performanceQualified"], false);
+            assert_eq!(summary["totalWallMilliseconds"], 12_000);
+            assert_eq!(summary["longestRequestWallMilliseconds"], 3_000);
+            assert_eq!(summary["meanRequestWallMilliseconds"], 2_000);
+            assert_eq!(summary["profile"], "single-image");
         }
         for (path, value) in [
             ("/schemaVersion", json!(1)),
@@ -546,7 +594,12 @@ mod tests {
         receipt["serverLaunchSettings"] = legacy.launch_settings()?;
         receipt["memoryAdmission"] =
             legacy.memory_admission(20_000_000_000, VisionMemoryStage::BeforeSpawn)?;
-        assert_eq!(pin.replay(&receipt)?["repeatableGap"], true);
+        let legacy_summary = pin.replay(&receipt)?;
+        assert_eq!(legacy_summary["repeatableGap"], true);
+        assert_eq!(legacy_summary["profile"], "legacy-8k");
+        assert_eq!(legacy_summary["totalWallMilliseconds"], 12_000);
+        assert_eq!(legacy_summary["longestRequestWallMilliseconds"], 3_000);
+        assert_eq!(legacy_summary["meanRequestWallMilliseconds"], 2_000);
 
         // Schema-3 tiled discovery uses 32-token wy-f32 CPU prefill and family prefill row workers.
         let tiled = DiscoveryProfile::SingleImageTiled {
@@ -563,6 +616,10 @@ mod tests {
         assert_eq!(tiled_summary["repeatableGap"], true);
         assert_eq!(tiled_summary["projectorVariant"], "bonsai");
         assert_eq!(tiled_summary["serverPinScope"], "compiled-prism-lock");
+        assert_eq!(tiled_summary["profile"], "single-image-tiled");
+        assert_eq!(tiled_summary["totalWallMilliseconds"], 12_000);
+        assert_eq!(tiled_summary["longestRequestWallMilliseconds"], 3_000);
+        assert_eq!(tiled_summary["meanRequestWallMilliseconds"], 2_000);
 
         // ZwZ2 Q8_0 projector trial with source-built server requires explicit server pin and
         // marks promotionEligible false.
@@ -586,6 +643,10 @@ mod tests {
         assert_eq!(zwz2_summary["projectorVariant"], "zwz2");
         assert_eq!(zwz2_summary["serverPinScope"], "source-built-trial");
         assert_eq!(zwz2_summary["promotionEligible"], false);
+        assert_eq!(zwz2_summary["profile"], "single-image-tiled");
+        assert_eq!(zwz2_summary["totalWallMilliseconds"], 12_000);
+        assert_eq!(zwz2_summary["longestRequestWallMilliseconds"], 3_000);
+        assert_eq!(zwz2_summary["meanRequestWallMilliseconds"], 2_000);
         zwz2_pin.source_build_server_sha256 = None;
         assert!(zwz2_pin.replay(&receipt).is_err());
         Ok(())

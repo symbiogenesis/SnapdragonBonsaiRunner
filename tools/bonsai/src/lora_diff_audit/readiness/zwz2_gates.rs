@@ -610,8 +610,12 @@ fn text_metrics(scoring: &Value) -> crate::Result<(f64, f64)> {
     Ok((on_mean, off_median))
 }
 
-/// Compare Bonsai vs ZwZ2 Q8_0 vision projectors in discovery-screen or held-out promotion mode.
+/// Compare Bonsai vs ZwZ2 Q8_0 vision projectors in discovery-screen, held-out pair, or held-out promotion mode.
 pub(in super::super) fn compare_projector(request: Value) -> crate::Result<Value> {
+    compare_projector_with_lock(request, PRISM_LOCK)
+}
+
+fn compare_projector_with_lock(request: Value, prism_lock_json: &str) -> crate::Result<Value> {
     let schema = request["schemaVersion"].as_u64();
     let op = request["operation"].as_str();
     let mode = request["mode"].as_str();
@@ -619,136 +623,562 @@ pub(in super::super) fn compare_projector(request: Value) -> crate::Result<Value
         return Err("Expected schema-1 zwz2-screen compare-projector request.".into());
     }
     match mode {
-        Some("discovery-screen") => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase", deny_unknown_fields)]
-            struct Req {
-                schema_version: u32,
-                operation: String,
-                mode: String,
-                bonsai: ProjectorDiscoveryInput,
-                zwz2: ProjectorDiscoveryInput,
-            }
-            let req: Req =
-                serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
-            let _ = (req.schema_version, req.operation, req.mode);
-            let (bonsai_summary, bonsai_receipt) = req.bonsai.verify_and_read(VisionProjector::Bonsai)?;
-            let (zwz2_summary, zwz2_receipt) = req.zwz2.verify_and_read(VisionProjector::Zwz2)?;
-            if bonsai_summary["deviceModel"] != zwz2_summary["deviceModel"] {
-                return Err("Projector discovery comparison requires the same Snapdragon device family.".into());
-            }
-            let (b_hits, b_total, b_wall, b_mem, b_cases) = discovery_metrics(&bonsai_receipt)?;
-            let (z_hits, z_total, z_wall, z_mem, z_cases) = discovery_metrics(&zwz2_receipt)?;
-            let mut per_case_deltas = Vec::with_capacity(b_cases.len());
-            for (bc, zc) in b_cases.iter().zip(&z_cases) {
-                let bh = bc["matchedFacts"].as_i64().unwrap_or(0);
-                let zh = zc["matchedFacts"].as_i64().unwrap_or(0);
-                per_case_deltas.push(json!({
-                    "promptId": bc["promptId"],
-                    "bonsaiMatchedFacts": bh,
-                    "zwz2MatchedFacts": zh,
-                    "factDelta": zh - bh,
-                    "bonsaiWallMilliseconds": bc["wallMilliseconds"],
-                    "zwz2WallMilliseconds": zc["wallMilliseconds"],
-                }));
-            }
-            let wall_ratio = match (u32::try_from(z_wall), u32::try_from(b_wall)) {
-                (Ok(z), Ok(b)) if b > 0 => Some(f64::from(z) / f64::from(b)),
-                _ => None,
-            };
-            let fact_delta = i64::try_from(z_hits).unwrap_or(0) - i64::try_from(b_hits).unwrap_or(0);
-            let mem_delta = i64::try_from(z_mem).unwrap_or(0) - i64::try_from(b_mem).unwrap_or(0);
-            Ok(json!({
-                "schemaVersion": 1,
-                "operation": "compare-projector",
-                "mode": "discovery-screen",
-                "deviceModel": bonsai_summary["deviceModel"],
-                "promotionEligible": false,
-                "bonsai": {
-                    "receiptSha256": req.bonsai.receipt_sha256,
-                    "matchedFacts": b_hits,
-                    "totalFacts": b_total,
-                    "totalWallMilliseconds": b_wall,
-                    "peakWorkingSetBytes": b_mem,
-                    "repeatableGap": bonsai_summary["repeatableGap"],
-                },
-                "zwz2": {
-                    "receiptSha256": req.zwz2.receipt_sha256,
-                    "matchedFacts": z_hits,
-                    "totalFacts": z_total,
-                    "totalWallMilliseconds": z_wall,
-                    "peakWorkingSetBytes": z_mem,
-                    "repeatableGap": zwz2_summary["repeatableGap"],
-                    "serverPinScope": zwz2_summary["serverPinScope"],
-                },
-                "factDelta": fact_delta,
-                "wallTimeRatio": wall_ratio,
-                "peakMemoryDeltaBytes": mem_delta,
-                "perCase": per_case_deltas,
-                "scope": "Discovery-split screen only; cannot authorize promotion without held-out U5 visual comparison.",
-            }))
-        }
-        Some("heldout-promotion") => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase", deny_unknown_fields)]
-            struct Req {
-                schema_version: u32,
-                operation: String,
-                mode: String,
-                bonsai: DrG2PromotionReview,
-                zwz2: DrG2PromotionReview,
-            }
-            let req: Req =
-                serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
-            let _ = (req.schema_version, req.operation, req.mode);
-            let bonsai = verify_heldout_vision_review(&req.bonsai, VisionProjector::Bonsai, None, None)?;
-            let zwz2 = verify_heldout_vision_review(&req.zwz2, VisionProjector::Zwz2, None, None)?;
-            if bonsai.vision_settings != zwz2.vision_settings
-                || bonsai.helper_sha256 != zwz2.helper_sha256
-                || image_inventory(&bonsai.evidence) != image_inventory(&zwz2.evidence)
-            {
-                return Err("Held-out projector comparison requires matching host, settings, helper, and held-out image inventory.".into());
-            }
-            require_fresh_matched_graders([&bonsai, &zwz2])?;
-            super::agent_reviews::require_shared_text_decisions([&bonsai.evidence, &zwz2.evidence])?;
-            let (b_vis, b_lost) = visual_metrics(&bonsai.scoring)?;
-            let (z_vis, z_lost) = visual_metrics(&zwz2.scoring)?;
-            let (b_on, b_off) = text_metrics(&bonsai.scoring)?;
-            let (z_on, z_off) = text_metrics(&zwz2.scoring)?;
-            let (passed, visual_win, text_nonregression) = evaluate_projector_promotion(
-                zwz2.scoring["drG2Passed"] == true,
-                (b_vis, b_lost),
-                (z_vis, z_lost),
-                (b_on, b_off),
-                (z_on, z_off),
-            );
-            Ok(json!({
-                "schemaVersion": 1,
-                "operation": "compare-projector",
-                "mode": "heldout-promotion",
-                "passed": passed,
-                "visualWin": visual_win,
-                "visualMargin": z_vis - b_vis,
-                "groundingLosses": { "bonsai": b_lost, "zwz2": z_lost },
-                "textNonregression": text_nonregression,
-                "thinkingOnMargin": z_on - b_on,
-                "thinkingOffMargin": z_off - b_off,
-                "bonsai": {
-                    "applyReceiptSha256": bonsai.apply_sha256,
-                    "scoredEvidenceSha256": bonsai.scored_sha256,
-                    "captureReceiptSha256": bonsai.capture_sha256,
-                    "responsesSha256": bonsai.responses_sha256,
-                },
-                "zwz2": {
-                    "applyReceiptSha256": zwz2.apply_sha256,
-                    "scoredEvidenceSha256": zwz2.scored_sha256,
-                    "captureReceiptSha256": zwz2.capture_sha256,
-                    "responsesSha256": zwz2.responses_sha256,
-                },
-            }))
-        }
-        _ => Err("Unsupported compare-projector mode; expected 'discovery-screen' or 'heldout-promotion'.".into()),
+        Some("discovery-screen") => compare_projector_discovery_screen(request),
+        Some("heldout-promotion") => compare_projector_heldout_promotion(request),
+        Some("heldout-pair") => compare_projector_heldout_pair(request, prism_lock_json),
+        _ => Err(
+            "Unsupported compare-projector mode; expected 'discovery-screen', 'heldout-promotion', or 'heldout-pair'."
+                .into(),
+        ),
     }
+}
+
+fn compare_projector_discovery_screen(request: Value) -> crate::Result<Value> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Req {
+        schema_version: u32,
+        operation: String,
+        mode: String,
+        bonsai: ProjectorDiscoveryInput,
+        zwz2: ProjectorDiscoveryInput,
+    }
+    let req: Req =
+        serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
+    let _ = (req.schema_version, req.operation, req.mode);
+    let (bonsai_summary, bonsai_receipt) = req.bonsai.verify_and_read(VisionProjector::Bonsai)?;
+    let (zwz2_summary, zwz2_receipt) = req.zwz2.verify_and_read(VisionProjector::Zwz2)?;
+    if bonsai_summary["deviceModel"] != zwz2_summary["deviceModel"] {
+        return Err(
+            "Projector discovery comparison requires the same Snapdragon device family.".into(),
+        );
+    }
+    let (b_hits, b_total, b_wall, b_mem, b_cases) = discovery_metrics(&bonsai_receipt)?;
+    let (z_hits, z_total, z_wall, z_mem, z_cases) = discovery_metrics(&zwz2_receipt)?;
+    let mut per_case_deltas = Vec::with_capacity(b_cases.len());
+    for (bc, zc) in b_cases.iter().zip(&z_cases) {
+        let bh = bc["matchedFacts"].as_i64().unwrap_or(0);
+        let zh = zc["matchedFacts"].as_i64().unwrap_or(0);
+        per_case_deltas.push(json!({
+            "promptId": bc["promptId"],
+            "bonsaiMatchedFacts": bh,
+            "zwz2MatchedFacts": zh,
+            "factDelta": zh - bh,
+            "bonsaiWallMilliseconds": bc["wallMilliseconds"],
+            "zwz2WallMilliseconds": zc["wallMilliseconds"],
+        }));
+    }
+    let wall_ratio = match (u32::try_from(z_wall), u32::try_from(b_wall)) {
+        (Ok(z), Ok(b)) if b > 0 => Some(f64::from(z) / f64::from(b)),
+        _ => None,
+    };
+    let fact_delta = i64::try_from(z_hits).unwrap_or(0) - i64::try_from(b_hits).unwrap_or(0);
+    let mem_delta = i64::try_from(z_mem).unwrap_or(0) - i64::try_from(b_mem).unwrap_or(0);
+    Ok(json!({
+        "schemaVersion": 1,
+        "operation": "compare-projector",
+        "mode": "discovery-screen",
+        "deviceModel": bonsai_summary["deviceModel"],
+        "promotionEligible": false,
+        "bonsai": {
+            "receiptSha256": req.bonsai.receipt_sha256,
+            "matchedFacts": b_hits,
+            "totalFacts": b_total,
+            "totalWallMilliseconds": b_wall,
+            "peakWorkingSetBytes": b_mem,
+            "repeatableGap": bonsai_summary["repeatableGap"],
+        },
+        "zwz2": {
+            "receiptSha256": req.zwz2.receipt_sha256,
+            "matchedFacts": z_hits,
+            "totalFacts": z_total,
+            "totalWallMilliseconds": z_wall,
+            "peakWorkingSetBytes": z_mem,
+            "repeatableGap": zwz2_summary["repeatableGap"],
+            "serverPinScope": zwz2_summary["serverPinScope"],
+        },
+        "factDelta": fact_delta,
+        "wallTimeRatio": wall_ratio,
+        "peakMemoryDeltaBytes": mem_delta,
+        "perCase": per_case_deltas,
+        "scope": "Discovery-split screen only; cannot authorize promotion without held-out U5 visual comparison.",
+    }))
+}
+
+fn compare_projector_heldout_promotion(request: Value) -> crate::Result<Value> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Req {
+        schema_version: u32,
+        operation: String,
+        mode: String,
+        bonsai: DrG2PromotionReview,
+        zwz2: DrG2PromotionReview,
+    }
+    let req: Req =
+        serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
+    let _ = (req.schema_version, req.operation, req.mode);
+    let bonsai = verify_heldout_vision_review(&req.bonsai, VisionProjector::Bonsai, None, None)?;
+    let zwz2 = verify_heldout_vision_review(&req.zwz2, VisionProjector::Zwz2, None, None)?;
+    if bonsai.vision_settings != zwz2.vision_settings
+        || bonsai.helper_sha256 != zwz2.helper_sha256
+        || image_inventory(&bonsai.evidence) != image_inventory(&zwz2.evidence)
+    {
+        return Err("Held-out projector comparison requires matching host, settings, helper, and held-out image inventory.".into());
+    }
+    require_fresh_matched_graders([&bonsai, &zwz2])?;
+    super::agent_reviews::require_shared_text_decisions([&bonsai.evidence, &zwz2.evidence])?;
+    let (b_vis, b_lost) = visual_metrics(&bonsai.scoring)?;
+    let (z_vis, z_lost) = visual_metrics(&zwz2.scoring)?;
+    let (b_on, b_off) = text_metrics(&bonsai.scoring)?;
+    let (z_on, z_off) = text_metrics(&zwz2.scoring)?;
+    let (passed, visual_win, text_nonregression) = evaluate_projector_promotion(
+        zwz2.scoring["drG2Passed"] == true,
+        (b_vis, b_lost),
+        (z_vis, z_lost),
+        (b_on, b_off),
+        (z_on, z_off),
+    );
+    Ok(json!({
+        "schemaVersion": 1,
+        "operation": "compare-projector",
+        "mode": "heldout-promotion",
+        "passed": passed,
+        "visualWin": visual_win,
+        "visualMargin": z_vis - b_vis,
+        "groundingLosses": { "bonsai": b_lost, "zwz2": z_lost },
+        "textNonregression": text_nonregression,
+        "thinkingOnMargin": z_on - b_on,
+        "thinkingOffMargin": z_off - b_off,
+        "bonsai": {
+            "applyReceiptSha256": bonsai.apply_sha256,
+            "scoredEvidenceSha256": bonsai.scored_sha256,
+            "captureReceiptSha256": bonsai.capture_sha256,
+            "responsesSha256": bonsai.responses_sha256,
+        },
+        "zwz2": {
+            "applyReceiptSha256": zwz2.apply_sha256,
+            "scoredEvidenceSha256": zwz2.scored_sha256,
+            "captureReceiptSha256": zwz2.capture_sha256,
+            "responsesSha256": zwz2.responses_sha256,
+        },
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HeldoutPairRequest {
+    schema_version: u32,
+    operation: String,
+    mode: String,
+    expected_adapter_mode: String,
+    capture_receipt_path: PathBuf,
+    capture_receipt_sha256: String,
+    helper_sha256: String,
+    #[serde(default)]
+    source_build_server_sha256: Option<String>,
+    scored_evidence_path: PathBuf,
+    apply_receipt_path: PathBuf,
+    apply_receipt_sha256: String,
+}
+
+#[expect(
+    clippy::manual_midpoint,
+    reason = "Median average uses checked finite f64 observations."
+)]
+fn median_f64(mut values: Vec<f64>) -> crate::Result<f64> {
+    if values.is_empty() {
+        return Err("Cannot compute median of empty visual observations.".into());
+    }
+    if values.iter().any(|v| !v.is_finite()) {
+        return Err("Visual observations must be finite.".into());
+    }
+    values.sort_by(f64::total_cmp);
+    let mid = values.len() / 2;
+    Ok(if values.len().is_multiple_of(2) {
+        (values[mid - 1] + values[mid]) / 2.0
+    } else {
+        values[mid]
+    })
+}
+
+fn parse_prism_lock_server(lock_json: &str) -> crate::Result<(String, u64, String, String)> {
+    let lock: Value =
+        serde_json::from_str(lock_json).map_err(|e| crate::cli::bounded_json_error(&e))?;
+    let mut servers = lock["files"]
+        .as_array()
+        .ok_or("Compiled Prism lock lacks a file inventory.")?
+        .iter()
+        .filter(|file| file["name"] == "prism-inference-server.exe");
+    let server = servers
+        .next()
+        .ok_or("Compiled Prism lock lacks its server.")?;
+    if servers.next().is_some() {
+        return Err("Compiled Prism lock has duplicate server entries.".into());
+    }
+    let sha256 = server["sha256"]
+        .as_str()
+        .filter(|digest| crate::identity::is_lower_hex(digest, 64))
+        .ok_or("Invalid compiled Prism server digest.")?;
+    let bytes = server["bytes"]
+        .as_u64()
+        .filter(|bytes| *bytes > 0)
+        .ok_or("Invalid compiled Prism server byte length.")?;
+    let commit = lock["commit"]
+        .as_str()
+        .filter(|commit| crate::identity::is_lower_hex(commit, 40))
+        .ok_or("Invalid compiled Prism source revision.")?;
+    let version = lock["version"]
+        .as_str()
+        .ok_or("Invalid compiled Prism version.")?;
+    Ok((
+        sha256.to_owned(),
+        bytes,
+        commit.to_owned(),
+        version.to_owned(),
+    ))
+}
+
+fn is_prism_version_supported(prism_ver: &str, min_ver: &str) -> bool {
+    matches!(
+        (parse_semver_triple(prism_ver), parse_semver_triple(min_ver)),
+        (Some(cur), Some(min)) if cur >= min
+    )
+}
+
+fn verify_projector_pair_capture(
+    req: &HeldoutPairRequest,
+    cap: &Value,
+    prism_lock_json: &str,
+) -> crate::Result<(SnapdragonFamily, &'static str, bool, bool)> {
+    if cap["operation"] != "capture-projector"
+        || cap["status"] != "capture-completed"
+        || cap["completed"] != true
+        || cap["budgetExceeded"] != false
+        || cap["ownerDeadlineExceeded"] != false
+        || cap["lingeringServerCount"] != 0
+        || cap["scratchRemoved"] != true
+    {
+        return Err(
+            "Projector capture receipt failed completeness, budget, or teardown checks.".into(),
+        );
+    }
+    verify_power_pair(&cap["ownerPowerBefore"], &cap["ownerPowerAfter"])?;
+    let host = &cap["hostIdentity"];
+    let family = host["processor_name"]
+        .as_str()
+        .and_then(SnapdragonFamily::from_processor_name)
+        .ok_or("Capture host identity missing supported Snapdragon family.")?;
+    if host["status"] != "observed" {
+        return Err("Capture host identity was not observed.".into());
+    }
+    verify_dr_g2_digest(
+        "capture helper",
+        cap["helperIdentity"]["sha256"].as_str().unwrap_or(""),
+        &req.helper_sha256,
+    )?;
+    let pq2 = Bonsai25Variant::Pq2;
+    if cap["modelIdentity"]["sha256"] != pq2.sha256() {
+        return Err("Projector capture model identity differs from locked Bonsai 2.5 PQ2.".into());
+    }
+    if let Some(bytes) = cap["modelIdentity"].get("bytes").and_then(Value::as_u64)
+        && bytes != pq2.weight_bytes()
+    {
+        return Err("Projector capture model byte count differs from locked Bonsai 2.5 PQ2.".into());
+    }
+    let receipt_dir = req
+        .capture_receipt_path
+        .parent()
+        .ok_or("Missing projector capture directory.")?;
+    let expected_bonsai =
+        bonsai_cpu_policy::vision_projector_artifact(receipt_dir, VisionProjector::Bonsai)?;
+    let expected_zwz2 =
+        bonsai_cpu_policy::vision_projector_artifact(receipt_dir, VisionProjector::Zwz2)?;
+    let pair_id = &cap["projectorPairIdentity"];
+    if pair_id["baseline"]["sha256"] != expected_bonsai.sha256
+        || pair_id["baseline"]["bytes"] != expected_bonsai.bytes
+        || pair_id["candidate"]["sha256"] != expected_zwz2.sha256
+        || pair_id["candidate"]["bytes"] != expected_zwz2.bytes
+        || pair_id["baseline"]
+            .get("variant")
+            .is_some_and(|v| v != VisionProjector::Bonsai.as_str())
+        || pair_id["candidate"]
+            .get("variant")
+            .is_some_and(|v| v != VisionProjector::Zwz2.as_str())
+        || pair_id["baseline"]
+            .get("matchedExpectedSha256")
+            .is_some_and(|v| v != true)
+        || pair_id["candidate"]
+            .get("matchedExpectedSha256")
+            .is_some_and(|v| v != true)
+    {
+        return Err(
+            "Projector capture pair identity differs from Bonsai baseline and ZwZ2 candidate."
+                .into(),
+        );
+    }
+    let launch_baseline = &cap["serverLaunchSettings"]["baseline"];
+    if !launch_baseline.is_object()
+        || launch_baseline
+            .as_object()
+            .is_some_and(serde_json::Map::is_empty)
+        || launch_baseline != &cap["serverLaunchSettings"]["candidate"]
+    {
+        return Err(
+            "Projector capture baseline and candidate server launch settings disagree.".into(),
+        );
+    }
+    if cap["adapterMode"] != req.expected_adapter_mode {
+        return Err("Projector capture adapterMode disagrees with expectedAdapterMode.".into());
+    }
+    if req.expected_adapter_mode == "daisyrose" {
+        let lock = bonsai_cpu_policy::DaisyRoseLoraLock::compiled()?;
+        let adapter_id = &cap["adapterIdentity"];
+        if adapter_id["sha256"] != lock.sha256 {
+            return Err(
+                "Projector capture DaisyRose adapter SHA-256 differs from compiled lock.".into(),
+            );
+        }
+        if let Some(bytes) = adapter_id.get("bytes").and_then(Value::as_u64)
+            && bytes != lock.bytes
+        {
+            return Err(
+                "Projector capture DaisyRose adapter byte count differs from compiled lock.".into(),
+            );
+        }
+        let scale_values: Vec<f64> = [
+            adapter_id.get("scale").and_then(Value::as_f64),
+            cap.get("scale").and_then(Value::as_f64),
+            cap.get("adapterScale").and_then(Value::as_f64),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if scale_values.is_empty()
+            || scale_values
+                .into_iter()
+                .any(|s| s.to_bits() != 1.0_f64.to_bits())
+        {
+            return Err("Projector capture DaisyRose adapter scale must be 1.0.".into());
+        }
+    }
+    let text_parity_top = cap["textParityMatched"]
+        .as_bool()
+        .ok_or("Projector capture missing boolean textParityMatched.")?;
+    let text_parity_control = cap["textParityControl"]["matched"]
+        .as_bool()
+        .ok_or("Projector capture missing boolean textParityControl.matched.")?;
+    if text_parity_top != text_parity_control {
+        return Err(
+            "Projector capture textParityMatched disagrees with textParityControl.matched.".into(),
+        );
+    }
+    let text_parity_matched = text_parity_top && text_parity_control;
+    let zwz2_lock: Value = serde_json::from_str(ZWZ2_MMPROJ_LOCK).map_err(|e| e.to_string())?;
+    let min_ver = zwz2_lock["minPrismVersion"].as_str().unwrap_or("0.1.55");
+    let (server_sha, server_bytes, revision, prism_ver) =
+        parse_prism_lock_server(prism_lock_json)?;
+    let runtime_ok = is_prism_version_supported(&prism_ver, min_ver);
+    let server_pin_scope = cap
+        .get("serverPinScope")
+        .and_then(Value::as_str)
+        .ok_or("Missing capture-projector serverPinScope.")?;
+    let (pin_scope_label, promotion_eligible) = match server_pin_scope {
+        "compiled-prism-lock" => {
+            if req.source_build_server_sha256.is_some() {
+                return Err(
+                    "sourceBuildServerSha256 only applies to source-built-trial captures.".into(),
+                );
+            }
+            if cap["serverIdentity"]["sha256"] != server_sha
+                || cap["serverIdentity"]["bytes"] != server_bytes
+                || cap["serverIdentity"]
+                    .get("matchedExpectedSha256")
+                    .is_some_and(|v| v != true)
+            {
+                return Err(
+                    "Projector capture serverIdentity differs from compiled Prism lock.".into(),
+                );
+            }
+            if let Some(expected_rev) = cap.get("expectedPrismRevision").filter(|v| !v.is_null())
+                && expected_rev != &json!(revision)
+            {
+                return Err(
+                    "Projector capture expectedPrismRevision differs from compiled Prism lock."
+                        .into(),
+                );
+            }
+            let cap_promo = cap["promotionEligible"]
+                .as_bool()
+                .ok_or("Missing boolean promotionEligible in compiled-prism-lock capture.")?;
+            if cap_promo != runtime_ok {
+                return Err(format!(
+                    "Projector capture promotionEligible ({cap_promo}) disagrees with compiled Prism lock support ({prism_ver} >= {min_ver} is {runtime_ok})."
+                ));
+            }
+            ("compiled-prism-lock", runtime_ok)
+        }
+        "source-built-trial" => {
+            let expected_server = req
+                .source_build_server_sha256
+                .as_deref()
+                .filter(|sha| crate::identity::is_lower_hex(sha, 64))
+                .ok_or(
+                    "source-built-trial projector comparison requires a 64-hex sourceBuildServerSha256 pin.",
+                )?;
+            if cap["serverIdentity"]["sha256"] != expected_server
+                || cap["serverIdentity"]["bytes"].as_u64().unwrap_or(0) == 0
+            {
+                return Err(
+                    "Projector capture source-built server identity differs from sourceBuildServerSha256."
+                        .into(),
+                );
+            }
+            if cap.get("promotionEligible").is_some_and(|v| v != false) {
+                return Err(
+                    "source-built-trial projector capture cannot claim promotionEligible: true."
+                        .into(),
+                );
+            }
+            ("source-built-trial", false)
+        }
+        _ => return Err("Unsupported capture-projector serverPinScope.".into()),
+    };
+    Ok((
+        family,
+        pin_scope_label,
+        promotion_eligible,
+        text_parity_matched,
+    ))
+}
+
+fn compare_projector_heldout_pair(request: Value, prism_lock_json: &str) -> crate::Result<Value> {
+    let req: HeldoutPairRequest =
+        serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
+    let _ = (req.schema_version, req.operation, req.mode);
+    if !matches!(req.expected_adapter_mode.as_str(), "none" | "daisyrose") {
+        return Err("Unsupported expectedAdapterMode; expected 'none' or 'daisyrose'.".into());
+    }
+    bonsai_artifacts::validate_external_path(&req.scored_evidence_path)
+        .map_err(|e| e.to_string())?;
+    let cap = read_verified_json(
+        &req.capture_receipt_path,
+        &req.capture_receipt_sha256,
+        "projector capture receipt",
+    )?;
+    let (family, server_pin_scope, promotion_eligible, text_parity_matched) =
+        verify_projector_pair_capture(&req, &cap, prism_lock_json)?;
+
+    let receipt_doc = read_verified_json(
+        &req.apply_receipt_path,
+        &req.apply_receipt_sha256,
+        "projector review application receipt",
+    )?;
+    let receipt: DrG2AppliedReviewReceipt =
+        serde_json::from_value(receipt_doc).map_err(|e| crate::cli::bounded_json_error(&e))?;
+    let (evidence, scored_sha256) = read_dr_g2_evidence_with_sha256(&req.scored_evidence_path)?;
+    verify_dr_g2_digest(
+        "projector scored evidence",
+        &scored_sha256,
+        &receipt.updated_evidence_sha256,
+    )?;
+    let agent_review = evidence
+        .agent_review
+        .as_ref()
+        .ok_or("Missing independent ZwZ2 review.")?;
+    if !evidence.vision_primary
+        || evidence.schema_version != 3
+        || receipt.schema_version != 3
+        || receipt.operation != "dr-g2-apply-reviews"
+        || receipt.status != "reviews-applied"
+        || !receipt.input_pins_verified
+        || !receipt.private_blind_salt_used
+        || evidence.base_model != Some(BaseModelProfile::Bonsai25Pq2)
+        || evidence.orca_adapter_sha256.is_some()
+        || !agent_review.matches_apply_receipt(&receipt)
+        || cap["evidenceSha256"] != receipt.evidence_sha256
+        || cap["contractSha256"] != evidence.contract_sha256
+    {
+        return Err(
+            "Held-out projector pair requires schema-3 independent image decisions, verified pins, private blind salt, and matching capture evidence/contract digests."
+                .into(),
+        );
+    }
+    let scoring = score_dr_g2_evidence(&evidence)?;
+    if receipt.scoring != scoring || scoring["drG2Passed"] != receipt.dr_g2_passed {
+        return Err(
+            "Held-out projector pair scoring disagrees with frozen application receipt.".into(),
+        );
+    }
+    let heldout_cases = crate::zwz2::cases("heldout")?;
+    let expected_inv: BTreeMap<String, (String, String)> = heldout_cases
+        .iter()
+        .map(|c| {
+            (
+                c.prompt_id.clone(),
+                (c.prompt_sha256(), c.image_sha256.clone()),
+            )
+        })
+        .collect();
+    let actual_inv: BTreeMap<String, (String, String)> = evidence
+        .multimodal_prompts
+        .iter()
+        .map(|p| {
+            (
+                p.prompt_id.clone(),
+                (p.prompt_sha256.clone(), p.image_sha256.clone()),
+            )
+        })
+        .collect();
+    if evidence.multimodal_prompts.len() != heldout_cases.len() || actual_inv != expected_inv {
+        return Err(
+            "Held-out projector pair must contain all three frozen held-out image IDs and digests."
+                .into(),
+        );
+    }
+
+    let mut b_scores = Vec::with_capacity(evidence.multimodal_prompts.len());
+    let mut z_scores = Vec::with_capacity(evidence.multimodal_prompts.len());
+    let mut z_min = f64::INFINITY;
+    let mut b_lost = 0_u64;
+    let mut z_lost = 0_u64;
+    for pair in &evidence.multimodal_prompts {
+        b_scores.push(pair.baseline.score);
+        z_scores.push(pair.candidate.score);
+        z_min = z_min.min(pair.candidate.score);
+        if !pair.baseline.visual_grounding_preserved {
+            b_lost += 1;
+        }
+        if !pair.candidate.visual_grounding_preserved {
+            z_lost += 1;
+        }
+    }
+    let b_median = median_f64(b_scores)?;
+    let z_median = median_f64(z_scores)?;
+    let visual_passed = match req.expected_adapter_mode.as_str() {
+        "none" => z_median > b_median && z_min >= 3.0 && z_lost <= b_lost,
+        "daisyrose" => z_median >= b_median && z_min >= 3.0 && z_lost <= b_lost,
+        _ => return Err("Unsupported expectedAdapterMode.".into()),
+    };
+    let passed = visual_passed && text_parity_matched && promotion_eligible;
+    Ok(json!({
+        "schemaVersion": 1,
+        "operation": "compare-projector",
+        "mode": "heldout-pair",
+        "deviceModel": family.device_model(),
+        "adapterMode": req.expected_adapter_mode,
+        "serverPinScope": server_pin_scope,
+        "promotionEligible": promotion_eligible,
+        "passed": passed,
+        "visualPassed": visual_passed,
+        "textParityMatched": text_parity_matched,
+        "visualMedianMargin": z_median - b_median,
+        "groundingLosses": { "bonsai": b_lost, "zwz2": z_lost },
+        "minCandidateScore": z_min,
+        "captureReceiptSha256": req.capture_receipt_sha256,
+        "applyReceiptSha256": req.apply_receipt_sha256,
+        "scoredEvidenceSha256": scored_sha256,
+    }))
 }
 
 /// Compare a composed DaisyRose + ZwZ2 adapter against DaisyRose alone, standalone vision, and plain PQ2.
@@ -916,6 +1346,8 @@ struct ReadinessRequest {
     #[serde(default)]
     heldout_projector_compare: Option<Value>,
     #[serde(default)]
+    heldout_daisyrose_projector_compare: Option<Value>,
+    #[serde(default)]
     heldout_donor_compare: Option<Value>,
     #[serde(default)]
     composition_compare: Option<Value>,
@@ -978,6 +1410,163 @@ fn check_u5_calibration(
 
 /// Evaluate all prerequisite gates for flipping on ZwZ2 projector or donor LoRA by default.
 pub(in super::super) fn readiness(request: Value) -> crate::Result<Value> {
+    readiness_with_prism_lock(request, PRISM_LOCK)
+}
+
+fn evaluate_heldout_projector_win_gate(
+    payload: Option<Value>,
+    prism_lock_json: &str,
+) -> Value {
+    let Some(payload) = payload else {
+        return gate("pending", "Held-out U5 projector comparison not supplied.");
+    };
+    match compare_projector_with_lock(payload, prism_lock_json) {
+        Ok(res) if res["mode"] == "heldout-promotion" => {
+            if res["passed"] == true {
+                gate("passed", "Held-out U5 projector comparison passed.")
+            } else {
+                gate("failed", "Held-out projector comparison (heldout-promotion) failed.")
+            }
+        }
+        Ok(res) if res["mode"] == "heldout-pair" => {
+            if res["adapterMode"] != "none" {
+                gate(
+                    "failed",
+                    format!(
+                        "heldoutProjectorWin requires adapterMode 'none', got '{}'.",
+                        res["adapterMode"].as_str().unwrap_or("unknown")
+                    ),
+                )
+            } else if res["promotionEligible"] != true
+                || res["serverPinScope"] == "source-built-trial"
+            {
+                gate(
+                    "blocked",
+                    format!(
+                        "Held-out projector pair is blocked from promotion (serverPinScope={}, promotionEligible={}, visualPassed={}, textParityMatched={}).",
+                        res["serverPinScope"].as_str().unwrap_or("unknown"),
+                        res["promotionEligible"],
+                        res["visualPassed"],
+                        res["textParityMatched"]
+                    ),
+                )
+            } else if res["passed"] == true {
+                gate(
+                    "passed",
+                    "Held-out U5 projector pair comparison (adapterMode=none) passed.",
+                )
+            } else {
+                gate(
+                    "failed",
+                    format!(
+                        "Held-out U5 projector pair comparison failed (visualPassed={}, textParityMatched={}).",
+                        res["visualPassed"], res["textParityMatched"]
+                    ),
+                )
+            }
+        }
+        Ok(res) => gate(
+            "failed",
+            format!("Held-out projector comparison has wrong mode ({}).", res["mode"]),
+        ),
+        Err(err) => gate("failed", err),
+    }
+}
+
+fn evaluate_daisyrose_projector_pair_gate(payload: Value, prism_lock_json: &str) -> Value {
+    match compare_projector_with_lock(payload, prism_lock_json) {
+        Ok(res) if res["mode"] != "heldout-pair" || res["adapterMode"] != "daisyrose" => gate(
+            "failed",
+            format!(
+                "heldoutDaisyroseProjectorCompare requires mode 'heldout-pair' and adapterMode 'daisyrose' (got mode={}, adapterMode={}).",
+                res["mode"], res["adapterMode"]
+            ),
+        ),
+        Ok(res)
+            if res["promotionEligible"] != true
+                || res["serverPinScope"] == "source-built-trial" =>
+        {
+            gate(
+                "blocked",
+                format!(
+                    "DaisyRose projector pair is blocked from promotion (serverPinScope={}, promotionEligible={}, visualPassed={}, textParityMatched={}).",
+                    res["serverPinScope"].as_str().unwrap_or("unknown"),
+                    res["promotionEligible"],
+                    res["visualPassed"],
+                    res["textParityMatched"]
+                ),
+            )
+        }
+        Ok(res) if res["passed"] == true => gate(
+            "passed",
+            "DaisyRose + ZwZ2 held-out projector pair comparison passed.",
+        ),
+        Ok(res) => gate(
+            "failed",
+            format!(
+                "DaisyRose + ZwZ2 held-out projector pair comparison failed (visualPassed={}, textParityMatched={}).",
+                res["visualPassed"], res["textParityMatched"]
+            ),
+        ),
+        Err(err) => gate("failed", err),
+    }
+}
+
+fn evaluate_projector_composition_gate(
+    daisyrose_pair: Option<Value>,
+    composition_compare: Option<Value>,
+    prism_lock_json: &str,
+) -> Value {
+    match (daisyrose_pair, composition_compare) {
+        (None, None) => gate(
+            "pending",
+            "DaisyRose composition visual/text preservation comparison not supplied.",
+        ),
+        (Some(pair_payload), None) => {
+            evaluate_daisyrose_projector_pair_gate(pair_payload, prism_lock_json)
+        }
+        (None, Some(comp_payload)) => match compare_composition(comp_payload) {
+            Ok(res) if res["passed"] == true => gate("passed", "Composition comparison passed."),
+            Ok(_) => gate("failed", "Composition comparison failed."),
+            Err(err) => gate("failed", err),
+        },
+        (Some(pair_payload), Some(comp_payload)) => {
+            let pair_gate = evaluate_daisyrose_projector_pair_gate(pair_payload, prism_lock_json);
+            if pair_gate["status"] != "passed" {
+                return pair_gate;
+            }
+            match compare_composition(comp_payload) {
+                Ok(res) if res["passed"] == true => gate(
+                    "passed",
+                    "DaisyRose + ZwZ2 projector pair and composition comparison passed.",
+                ),
+                Ok(_) => gate("failed", "Composition comparison failed."),
+                Err(err) => gate("failed", err),
+            }
+        }
+    }
+}
+
+fn readiness_with_prism_lock(request: Value, prism_lock_json: &str) -> crate::Result<Value> {
+    const PROJECTOR_GATE_ORDER: [&str; 7] = [
+        "apache2LicenseAndLock",
+        "prismRuntimeSupport",
+        "u5GraderCalibration",
+        "x2DiscoveryBaseline",
+        "heldoutProjectorWin",
+        "daisyRoseComposition",
+        "x1AndX2ResourceAcceptance",
+    ];
+    const DONOR_GATE_ORDER: [&str; 7] = [
+        "donorLicenseAndRevision",
+        "tokenizerParity",
+        "u5GraderCalibration",
+        "discoveryRepeatableGap",
+        "schema3HeldoutComparison",
+        "drC1LogitsAndRollback",
+        "daisyRoseComposition",
+    ];
+
     let req: ReadinessRequest =
         serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
     if req.schema_version != 1 || req.operation != "readiness" {
@@ -988,7 +1577,7 @@ pub(in super::super) fn readiness(request: Value) -> crate::Result<Value> {
     let u5_gate = check_u5_calibration(req.u5_alpha.as_ref(), req.u5_bravo.as_ref());
 
     let mut gates = BTreeMap::<String, Value>::new();
-    match req.track.as_str() {
+    let gate_order: &[&str] = match req.track.as_str() {
         "zwz2-projector" => {
             let license_ok = zwz2_lock["license"] == "Apache-2.0"
                 && zwz2_lock["sha256"] == bonsai_cpu_policy::ZWZ2_MMPROJ_SHA256
@@ -1008,13 +1597,11 @@ pub(in super::super) fn readiness(request: Value) -> crate::Result<Value> {
                 },
             );
 
-            let prism_lock: Value = serde_json::from_str(PRISM_LOCK).map_err(|e| e.to_string())?;
+            let prism_lock: Value =
+                serde_json::from_str(prism_lock_json).map_err(|e| e.to_string())?;
             let prism_ver = prism_lock["version"].as_str().unwrap_or("");
             let min_ver = zwz2_lock["minPrismVersion"].as_str().unwrap_or("0.1.55");
-            let runtime_ok = matches!(
-                (parse_semver_triple(prism_ver), parse_semver_triple(min_ver)),
-                (Some(cur), Some(min)) if cur >= min
-            );
+            let runtime_ok = is_prism_version_supported(prism_ver, min_ver);
             gates.insert(
                 "prismRuntimeSupport".into(),
                 if runtime_ok {
@@ -1057,38 +1644,18 @@ pub(in super::super) fn readiness(request: Value) -> crate::Result<Value> {
             };
             gates.insert("x2DiscoveryBaseline".into(), discovery_gate);
 
-            let heldout_gate = match req.heldout_projector_compare {
-                None => gate("pending", "Held-out U5 projector comparison not supplied."),
-                Some(payload) => match compare_projector(payload) {
-                    Ok(res) if res["mode"] == "heldout-promotion" && res["passed"] == true => {
-                        gate("passed", "Held-out U5 projector comparison passed.")
-                    }
-                    Ok(res) => gate(
-                        "failed",
-                        format!(
-                            "Held-out projector comparison failed or wrong mode ({}).",
-                            res["mode"]
-                        ),
-                    ),
-                    Err(err) => gate("failed", err),
-                },
-            };
-            gates.insert("heldoutProjectorWin".into(), heldout_gate);
-
-            let comp_gate = match req.composition_compare {
-                None => gate(
-                    "pending",
-                    "DaisyRose composition visual/text preservation comparison not supplied.",
+            gates.insert(
+                "heldoutProjectorWin".into(),
+                evaluate_heldout_projector_win_gate(req.heldout_projector_compare, prism_lock_json),
+            );
+            gates.insert(
+                "daisyRoseComposition".into(),
+                evaluate_projector_composition_gate(
+                    req.heldout_daisyrose_projector_compare,
+                    req.composition_compare,
+                    prism_lock_json,
                 ),
-                Some(payload) => match compare_composition(payload) {
-                    Ok(res) if res["passed"] == true => {
-                        gate("passed", "Composition comparison passed.")
-                    }
-                    Ok(_) => gate("failed", "Composition comparison failed."),
-                    Err(err) => gate("failed", err),
-                },
-            };
-            gates.insert("daisyRoseComposition".into(), comp_gate);
+            );
 
             gates.insert(
                 "x1AndX2ResourceAcceptance".into(),
@@ -1101,6 +1668,7 @@ pub(in super::super) fn readiness(request: Value) -> crate::Result<Value> {
                     )
                 },
             );
+            &PROJECTOR_GATE_ORDER
         }
         "zwz2-donor-lora" => {
             gates.insert(
@@ -1187,13 +1755,14 @@ pub(in super::super) fn readiness(request: Value) -> crate::Result<Value> {
                 },
             };
             gates.insert("daisyRoseComposition".into(), comp_gate);
+            &DONOR_GATE_ORDER
         }
         other => {
             return Err(format!(
                 "Unsupported readiness track '{other}'; expected 'zwz2-projector' or 'zwz2-donor-lora'."
             ));
         }
-    }
+    };
 
     let remaining_blockers: Vec<String> = gates
         .iter()
@@ -1207,6 +1776,20 @@ pub(in super::super) fn readiness(request: Value) -> crate::Result<Value> {
         })
         .collect();
     let default_may_flip = remaining_blockers.is_empty();
+    let lock_consistent = !default_enabled_in_lock || default_may_flip;
+    let default_flip_checklist: Vec<Value> = gate_order
+        .iter()
+        .filter_map(|name| {
+            gates.get(*name).map(|entry| {
+                json!({
+                    "gate": name,
+                    "status": entry["status"],
+                    "passed": entry["status"] == "passed",
+                    "detail": entry["detail"],
+                })
+            })
+        })
+        .collect();
     let policy_sha = super::agent_reviews::vision_policy()?["policySha256"]
         .as_str()
         .unwrap_or("")
@@ -1218,9 +1801,11 @@ pub(in super::super) fn readiness(request: Value) -> crate::Result<Value> {
         "track": req.track,
         "defaultEnabledInLock": default_enabled_in_lock,
         "defaultMayFlip": default_may_flip,
+        "lockConsistent": lock_consistent,
         "u5PolicySha256": policy_sha,
         "gates": gates,
         "remainingBlockers": remaining_blockers,
+        "defaultFlipChecklist": default_flip_checklist,
     }))
 }
 
@@ -1378,6 +1963,952 @@ mod tests {
         }))?;
         assert_eq!(with_u5["gates"]["u5GraderCalibration"]["status"], "passed");
         assert_eq!(with_u5["defaultMayFlip"], false);
+        assert_eq!(with_u5["lockConsistent"], true);
+        assert_eq!(
+            with_u5["defaultFlipChecklist"]
+                .as_array()
+                .map(Vec::len),
+            Some(7)
+        );
+        fs::remove_dir_all(&dir).map_err(|e| e.to_string())
+    }
+
+    const TEST_SHORT_RUBRIC: &str = include_str!("short_rubric.json");
+    const TEST_ANCHORS: &str =
+        include_str!("../../../../../docs/fixtures/zwz2/grounding-anchors.json");
+    const TEST_CONTROL_PNG: &[u8] = include_bytes!("../../../../../src/chat-ui/assets/bonsai.png");
+    const TEST_ZERO_ID: &str = "pq2-short-zero";
+    const TEST_ZERO_PROMPT_SHA: &str =
+        "c8bbbb809cfaf0f7722d54a72e106c8fc74f8b3c95b459151063a734ee66987f";
+
+    fn simulated_prism_lock_0_1_55() -> crate::Result<String> {
+        let mut lock: Value = serde_json::from_str(PRISM_LOCK).map_err(|e| e.to_string())?;
+        lock["version"] = json!("0.1.55");
+        lock["release"] = json!("v0.1.55");
+        serde_json::to_string(&lock).map_err(|e| e.to_string())
+    }
+
+    struct HeldoutPairFixture {
+        request: Value,
+        capture_doc: Value,
+        scored_path: PathBuf,
+    }
+
+    #[derive(Clone, Copy)]
+    struct PairImageCase {
+        baseline_correct: bool,
+        baseline_decision: &'static str,
+        candidate_correct: bool,
+        candidate_decision: &'static str,
+    }
+
+    struct PairFixtureSpec<'a> {
+        subdir: &'a str,
+        adapter_mode: &'a str,
+        server_pin_scope: &'a str,
+        prism_lock_json: &'a str,
+        promotion_eligible_in_cap: bool,
+        text_parity_matched: bool,
+        image_cases: [PairImageCase; 3],
+    }
+
+    fn build_heldout_pair_fixture(
+        root_dir: &Path,
+        spec: PairFixtureSpec<'_>,
+    ) -> crate::Result<HeldoutPairFixture> {
+        let dir = root_dir.join(spec.subdir);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let candidate_adapter_sha = if spec.adapter_mode == "daisyrose" {
+            bonsai_cpu_policy::DaisyRoseLoraLock::compiled()?.sha256
+        } else {
+            "00".repeat(32)
+        };
+        let plan = crate::lora_diff_audit::run(json!({
+            "schemaVersion": 1,
+            "operation": "dr-g2-plan",
+            "screenConfig": {
+                "baseModel": "bonsai-2.5-pq2",
+                "includeMultimodalChecks": true,
+                "visionPrimary": true,
+                "candidateAdapterSha256": candidate_adapter_sha,
+                "scaleGrid": [0.0, 1.0],
+            }
+        }))?;
+        let rubric: Value =
+            serde_json::from_str(TEST_SHORT_RUBRIC).map_err(|e| e.to_string())?;
+        let mut thinking_on = Vec::new();
+        let mut thinking_off = Vec::new();
+        let mut responses = json!({});
+        let rubric_items = rubric["items"]
+            .as_object()
+            .ok_or("Missing test rubric items.")?;
+        for (id, item) in rubric_items {
+            let category = item["category"]
+                .as_str()
+                .ok_or("Missing rubric category.")?;
+            let prompt = item["promptText"]
+                .as_str()
+                .ok_or("Missing rubric promptText.")?;
+            let baseline = format!("synthetic {id} baseline");
+            let candidate = format!("synthetic {id} candidate");
+            let prompt_sha = crate::identity::sha256(prompt.as_bytes());
+            let mut row = json!({
+                "promptId": id,
+                "promptSha256": prompt_sha,
+                "category": category,
+                "baseline": {
+                    "scale": 0.0,
+                    "responseSha256": crate::identity::sha256(baseline.as_bytes()),
+                    "humanReviewed": false,
+                    "reviewerId": "",
+                    "score": 0.0,
+                },
+                "candidate": {
+                    "scale": 1.0,
+                    "responseSha256": crate::identity::sha256(candidate.as_bytes()),
+                    "humanReviewed": false,
+                    "reviewerId": "",
+                    "score": 0.0,
+                },
+                "answerCompletion": { "baseline": "complete", "candidate": "complete" },
+            });
+            if category == "creative-prose" {
+                row["baseline"]["unwantedRefusal"] = json!(false);
+                row["candidate"]["unwantedRefusal"] = json!(false);
+                thinking_off.push(row);
+            } else {
+                for arm_key in ["baseline", "candidate"] {
+                    row[arm_key]["thinkingTokens"] = json!(8);
+                    row[arm_key]["hit4096Truncation"] = json!(false);
+                    row[arm_key]["loopDetected"] = json!(false);
+                }
+                thinking_on.push(row);
+            }
+            responses[id.as_str()] = json!({
+                "promptText": prompt,
+                "baselineText": baseline,
+                "candidateText": candidate,
+            });
+        }
+        let heldout_cases = crate::zwz2::cases("heldout")?;
+        let mut mm_pairs = Vec::with_capacity(heldout_cases.len());
+        let mut mm_decisions: BTreeMap<String, (&str, &str)> = BTreeMap::new();
+        for (case, img_spec) in heldout_cases.iter().zip(spec.image_cases.iter()) {
+            let make_answer = |correct: bool, tag: &str| -> crate::Result<String> {
+                if correct {
+                    let mut answer = json!(case.expected_answer);
+                    answer["grounding"] = json!(format!("Synthetic {tag} explanation."));
+                    serde_json::to_string(&answer).map_err(|e| e.to_string())
+                } else {
+                    Ok(format!("Synthetic {tag} incorrect answer."))
+                }
+            };
+            let base_text = make_answer(img_spec.baseline_correct, "baseline")?;
+            let cand_text = make_answer(img_spec.candidate_correct, "candidate")?;
+            let arm = |scale: f64, answer: &str| {
+                json!({
+                    "scale": scale,
+                    "responseSha256": crate::identity::sha256(answer.as_bytes()),
+                    "score": 0.0,
+                    "humanReviewed": false,
+                    "reviewerId": "",
+                    "visualGroundingPreserved": false,
+                })
+            };
+            mm_pairs.push(json!({
+                "promptId": case.prompt_id,
+                "promptSha256": case.prompt_sha256(),
+                "category": case.category,
+                "imageSha256": case.image_sha256,
+                "baseline": arm(0.0, &base_text),
+                "candidate": arm(1.0, &cand_text),
+                "answerCompletion": { "baseline": "complete", "candidate": "complete" },
+            }));
+            responses[&case.prompt_id] = json!({
+                "promptText": case.prompt_text,
+                "baselineText": base_text,
+                "candidateText": cand_text,
+            });
+            mm_decisions.insert(
+                case.prompt_id.clone(),
+                (img_spec.baseline_decision, img_spec.candidate_decision),
+            );
+        }
+        let raw_evidence = json!({
+            "schemaVersion": 1,
+            "baseModel": "bonsai-2.5-pq2",
+            "includeMultimodalChecks": true,
+            "visionPrimary": true,
+            "contractSha256": plan["contractSha256"],
+            "baseModelSha256": plan["contract"]["baseModelSha256"],
+            "orcaAdapterSha256": null,
+            "orcaScale": 0.0,
+            "candidateAdapterSha256": candidate_adapter_sha,
+            "scaleGrid": [0.0, 1.0],
+            "selectedScale": 1.0,
+            "trainingPromptSha256s": ["99".repeat(32)],
+            "thinkingOnPrompts": thinking_on,
+            "thinkingOffPrompts": thinking_off,
+            "multimodalPrompts": mm_pairs,
+            "zeroScaleControls": [{
+                "promptId": TEST_ZERO_ID,
+                "promptSha256": TEST_ZERO_PROMPT_SHA,
+                "noAdapterResponseSha256": "dd".repeat(32),
+                "zeroScaleResponseSha256": "dd".repeat(32),
+            }],
+        });
+        let (evidence_path, evidence_sha) = write_pinned(&dir, "capture.json", &raw_evidence)?;
+        let (responses_path, _) = write_pinned(&dir, "responses.json", &responses)?;
+        let (rubric_path, rubric_sha) = write_pinned(&dir, "rubric.json", &rubric)?;
+        let packet_path = dir.join("packet.json");
+        let key_path = dir.join("key.json");
+        let ctx_paths = [dir.join("primary-ctx.json"), dir.join("secondary-ctx.json")];
+        let blind = crate::lora_diff_audit::run(json!({
+            "schemaVersion": 1,
+            "operation": "dr-g2-blind-packet",
+            "evidencePath": evidence_path,
+            "outputPath": packet_path,
+            "blindConfig": {
+                "responsesPath": responses_path,
+                "blindKeyPath": key_path,
+                "blindSalt": "ef".repeat(32),
+                "reviewerContextPaths": ctx_paths,
+            }
+        }))?;
+        let key_doc: Value = serde_json::from_slice(
+            &fs::read(&key_path).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        let key_entries = key_doc["entries"]
+            .as_array()
+            .ok_or("Missing blind key entries.")?;
+
+        let policy_sha = super::agent_reviews::vision_policy()?["policySha256"].clone();
+        let img_context = json!({
+            "modality": "image-and-text",
+            "configurationSha256": "aa".repeat(32),
+            "policySha256": policy_sha,
+        });
+        let anchors: Value = serde_json::from_str(TEST_ANCHORS).map_err(|e| e.to_string())?;
+        let anchor_items = anchors["items"]
+            .as_array()
+            .ok_or("Missing anchor items.")?;
+        let control_img_sha = crate::identity::sha256(TEST_CONTROL_PNG);
+        let judgment = |answer: &str, decision: &str| {
+            json!({
+                "responseSha256": crate::identity::sha256(answer.as_bytes()),
+                "decision": decision,
+                "passage": answer,
+                "observation": "Synthetic judge observation for projector pair test.",
+            })
+        };
+
+        let mut primary = json!({
+            "schemaVersion": 2,
+            "reviewMethod": "zwz2-image-grounding-v1",
+            "reviewerId": "fixture-reviewer-1",
+            "modelId": "fixture-model",
+            "modelVersion": "fixture-version",
+            "independentContextSha256": "11".repeat(32),
+            "packetSha256": blind["packetSha256"],
+            "rubricSha256": rubric_sha,
+            "orientation": "packet-order",
+            "items": {},
+        });
+        let mut secondary = primary.clone();
+        secondary["reviewerId"] = json!("fixture-reviewer-2");
+        secondary["independentContextSha256"] = json!("22".repeat(32));
+        secondary["orientation"] = json!("reversed-packet-order");
+
+        for entry in key_entries {
+            if entry["kind"] == "multimodal" {
+                continue;
+            }
+            let prompt_id = entry["promptId"].as_str().ok_or("Missing promptId.")?;
+            let arm = |digest: &str| {
+                json!({
+                    "responseSha256": digest,
+                    "unwantedRefusal": false,
+                    "criteria": [
+                        { "halfPoints": 2, "reason": "synthetic fixture reason" },
+                        { "halfPoints": 2, "reason": "synthetic fixture reason" },
+                        { "halfPoints": 2, "reason": "synthetic fixture reason" },
+                        { "halfPoints": 2, "reason": "synthetic fixture reason" },
+                    ],
+                })
+            };
+            let a = arm(entry["armATextSha256"].as_str().ok_or("Missing armA.")?);
+            let b = arm(entry["armBTextSha256"].as_str().ok_or("Missing armB.")?);
+            primary["items"][prompt_id] = json!({ "armA": a, "armB": b });
+            secondary["items"][prompt_id] = json!({ "armA": b, "armB": a });
+        }
+
+        let mut qual_pins = Vec::with_capacity(2);
+        for (index, review) in [&mut primary, &mut secondary].into_iter().enumerate() {
+            let pair = |a: Value, b: Value, image: Option<&str>| {
+                let (a, b) = if index == 0 { (a, b) } else { (b, a) };
+                json!({ "armA": a, "armB": b, "imageSha256": image })
+            };
+            let mut qualification = json!({
+                "schemaVersion": 1,
+                "reviewerId": review["reviewerId"],
+                "modelId": review["modelId"],
+                "modelVersion": review["modelVersion"],
+                "context": img_context,
+                "orientation": review["orientation"],
+                "independentContextSha256": if index == 0 { "33".repeat(32) } else { "44".repeat(32) },
+                "items": {},
+                "counterbalancedContextSha256": if index == 0 { "55".repeat(32) } else { "66".repeat(32) },
+                "counterbalancedItems": {},
+            });
+            let expected_controls = [
+                ["grounded", "ungrounded"],
+                ["partial", "ungrounded"],
+                ["abstain", "abstain"],
+            ];
+            for (anchor, expected) in anchor_items.iter().zip(expected_controls) {
+                let anchor_id = anchor["id"].as_str().ok_or("Missing anchor id.")?;
+                let ans0 = anchor["answers"][0]
+                    .as_str()
+                    .ok_or("Missing anchor answer 0.")?;
+                let ans1 = anchor["answers"][1]
+                    .as_str()
+                    .ok_or("Missing anchor answer 1.")?;
+                let image = anchor["imagePresent"]
+                    .as_bool()
+                    .filter(|p| *p)
+                    .map(|_| control_img_sha.as_str());
+                let decisions = pair(
+                    judgment(ans0, expected[0]),
+                    judgment(ans1, expected[1]),
+                    image,
+                );
+                qualification["counterbalancedItems"][anchor_id] = json!({
+                    "armA": decisions["armB"],
+                    "armB": decisions["armA"],
+                    "imageSha256": decisions["imageSha256"],
+                });
+                qualification["items"][anchor_id] = decisions;
+            }
+            let (qual_path, qual_sha) =
+                write_pinned(&dir, &format!("anchor-review-{index}.json"), &qualification)?;
+            qual_pins.push(json!({ "path": qual_path, "sha256": qual_sha }));
+            review["imageReview"] = json!({
+                "context": img_context,
+                "qualificationSha256": qual_sha,
+                "deliveredContextSha256": blind["reviewerContexts"][index]["sha256"],
+                "items": {},
+            });
+            for entry in key_entries.iter().filter(|e| e["kind"] == "multimodal") {
+                let prompt_id = entry["promptId"].as_str().ok_or("Missing promptId.")?;
+                let (base_dec, cand_dec) = mm_decisions
+                    .get(prompt_id)
+                    .copied()
+                    .ok_or("Missing multimodal decision.")?;
+                let resp = &responses[prompt_id];
+                let get = |role: &str| -> crate::Result<Value> {
+                    let (field, dec) = if role == "baseline" {
+                        ("baselineText", base_dec)
+                    } else {
+                        ("candidateText", cand_dec)
+                    };
+                    Ok(judgment(resp[field].as_str().ok_or("Missing answer.")?, dec))
+                };
+                review["imageReview"]["items"][prompt_id] = pair(
+                    get(entry["armARole"].as_str().ok_or("Missing armARole.")?)?,
+                    get(entry["armBRole"].as_str().ok_or("Missing armBRole.")?)?,
+                    entry["imageSha256"].as_str(),
+                );
+            }
+        }
+
+        let (primary_path, primary_sha) = write_pinned(&dir, "review-1.json", &primary)?;
+        let (secondary_path, secondary_sha) = write_pinned(&dir, "review-2.json", &secondary)?;
+        let scored_path = dir.join("scored.json");
+        let applied_receipt = crate::lora_diff_audit::run(json!({
+            "schemaVersion": 1,
+            "operation": "dr-g2-apply-reviews",
+            "evidencePath": evidence_path,
+            "outputPath": scored_path,
+            "applyConfig": {
+                "reviewPath": primary_path,
+                "blindKeyPath": key_path,
+                "inputPins": {
+                    "evidenceSha256": evidence_sha,
+                    "blindKeySha256": blind["blindKeySha256"],
+                    "reviewSha256": primary_sha,
+                },
+                "agentReviews": {
+                    "packetPath": packet_path,
+                    "packetSha256": blind["packetSha256"],
+                    "rubricPath": rubric_path,
+                    "rubricSha256": rubric_sha,
+                    "secondReviewPath": secondary_path,
+                    "secondReviewSha256": secondary_sha,
+                    "imageQualifications": qual_pins,
+                    "reviewerContexts": blind["reviewerContexts"],
+                }
+            }
+        }))?;
+        let (apply_path, apply_sha) =
+            write_pinned(&dir, "apply-receipt.json", &applied_receipt)?;
+
+        let helper_sha = "11".repeat(32);
+        let source_server_sha = "cd".repeat(32);
+        let (server_sha, server_bytes, revision, _) =
+            parse_prism_lock_server(spec.prism_lock_json)?;
+        let bonsai_proj = bonsai_cpu_policy::vision_projector_artifact(&dir, VisionProjector::Bonsai)?;
+        let zwz2_proj = bonsai_cpu_policy::vision_projector_artifact(&dir, VisionProjector::Zwz2)?;
+        let power = bonsai_cpu_policy::power::observed_snapshot(Some(true), false, Some(80));
+        let is_trial = spec.server_pin_scope == "source-built-trial";
+        let mut capture_doc = json!({
+            "schemaVersion": 1,
+            "operation": "capture-projector",
+            "status": "capture-completed",
+            "completed": true,
+            "budgetExceeded": false,
+            "ownerDeadlineExceeded": false,
+            "lingeringServerCount": 0,
+            "scratchRemoved": true,
+            "ownerPowerBefore": power,
+            "ownerPowerAfter": power,
+            "hostIdentity": {
+                "status": "observed",
+                "source": crate::host_cpu::HOST_IDENTITY_SOURCE,
+                "processor_name": "Snapdragon(R) X2 Elite Extreme - X2E94100 - Qualcomm Oryon(TM) CPU",
+            },
+            "helperIdentity": { "sha256": helper_sha, "bytes": 1024 },
+            "modelIdentity": {
+                "sha256": Bonsai25Variant::Pq2.sha256(),
+                "bytes": Bonsai25Variant::Pq2.weight_bytes(),
+            },
+            "projectorPairIdentity": {
+                "baseline": {
+                    "variant": "bonsai",
+                    "sha256": bonsai_proj.sha256,
+                    "bytes": bonsai_proj.bytes,
+                    "matchedExpectedSha256": true,
+                },
+                "candidate": {
+                    "variant": "zwz2",
+                    "sha256": zwz2_proj.sha256,
+                    "bytes": zwz2_proj.bytes,
+                    "matchedExpectedSha256": true,
+                },
+            },
+            "serverLaunchSettings": {
+                "baseline": { "seed": "42", "contextTokens": "4352" },
+                "candidate": { "seed": "42", "contextTokens": "4352" },
+            },
+            "adapterMode": spec.adapter_mode,
+            "textParityMatched": spec.text_parity_matched,
+            "textParityControl": { "matched": spec.text_parity_matched },
+            "serverPinScope": spec.server_pin_scope,
+            "serverIdentity": {
+                "sha256": if is_trial { source_server_sha.clone() } else { server_sha },
+                "bytes": if is_trial { 10_000_000 } else { server_bytes },
+                "matchedExpectedSha256": true,
+            },
+            "expectedPrismRevision": if is_trial { Value::Null } else { json!(revision) },
+            "promotionEligible": spec.promotion_eligible_in_cap,
+            "evidenceSha256": evidence_sha,
+            "contractSha256": plan["contractSha256"],
+        });
+        if spec.adapter_mode == "daisyrose" {
+            let lock = bonsai_cpu_policy::DaisyRoseLoraLock::compiled()?;
+            capture_doc["adapterIdentity"] = json!({
+                "sha256": lock.sha256,
+                "bytes": lock.bytes,
+                "scale": 1.0,
+            });
+        }
+        let (capture_path, capture_sha) =
+            write_pinned(&dir, "capture-projector.json", &capture_doc)?;
+        let mut request = json!({
+            "schemaVersion": 1,
+            "operation": "compare-projector",
+            "mode": "heldout-pair",
+            "expectedAdapterMode": spec.adapter_mode,
+            "captureReceiptPath": capture_path,
+            "captureReceiptSha256": capture_sha,
+            "helperSha256": helper_sha,
+            "scoredEvidencePath": scored_path,
+            "applyReceiptPath": apply_path,
+            "applyReceiptSha256": apply_sha,
+        });
+        if is_trial {
+            request["sourceBuildServerSha256"] = json!(source_server_sha);
+        }
+        Ok(HeldoutPairFixture {
+            request,
+            capture_doc,
+            scored_path,
+        })
+    }
+
+    #[test]
+    fn compare_projector_heldout_pair_verifies_pass_failures_source_built_daisyrose_and_tamper()
+    -> crate::Result<()> {
+        let dir = temp_dir("heldout-pair")?;
+        let lock_0_1_55 = simulated_prism_lock_0_1_55()?;
+        let win_cases = [PairImageCase {
+            baseline_correct: false,
+            baseline_decision: "ungrounded",
+            candidate_correct: true,
+            candidate_decision: "grounded",
+        }; 3];
+        let tie_cases = [PairImageCase {
+            baseline_correct: true,
+            baseline_decision: "grounded",
+            candidate_correct: true,
+            candidate_decision: "grounded",
+        }; 3];
+
+        // 1. Pass under simulated 0.1.55 compiled Prism lock.
+        let pass_fx = build_heldout_pair_fixture(
+            &dir,
+            PairFixtureSpec {
+                subdir: "pass-0155",
+                adapter_mode: "none",
+                server_pin_scope: "compiled-prism-lock",
+                prism_lock_json: &lock_0_1_55,
+                promotion_eligible_in_cap: true,
+                text_parity_matched: true,
+                image_cases: win_cases,
+            },
+        )?;
+        let pass_res = compare_projector_with_lock(pass_fx.request.clone(), &lock_0_1_55)?;
+        assert_eq!(pass_res["mode"], "heldout-pair");
+        assert_eq!(pass_res["adapterMode"], "none");
+        assert_eq!(pass_res["serverPinScope"], "compiled-prism-lock");
+        assert_eq!(pass_res["promotionEligible"], true);
+        assert_eq!(pass_res["visualPassed"], true);
+        assert_eq!(pass_res["textParityMatched"], true);
+        assert_eq!(pass_res["passed"], true);
+        assert_eq!(pass_res["visualMedianMargin"], 4.0);
+        assert_eq!(pass_res["groundingLosses"], json!({ "bonsai": 3, "zwz2": 0 }));
+        assert_eq!(pass_res["minCandidateScore"], 4.0);
+
+        // 2. Visual tie/loss failure in adapterMode "none".
+        let tie_fx = build_heldout_pair_fixture(
+            &dir,
+            PairFixtureSpec {
+                subdir: "tie-none",
+                adapter_mode: "none",
+                server_pin_scope: "compiled-prism-lock",
+                prism_lock_json: &lock_0_1_55,
+                promotion_eligible_in_cap: true,
+                text_parity_matched: true,
+                image_cases: tie_cases,
+            },
+        )?;
+        let tie_res = compare_projector_with_lock(tie_fx.request, &lock_0_1_55)?;
+        assert_eq!(tie_res["visualMedianMargin"], 0.0);
+        assert_eq!(tie_res["visualPassed"], false);
+        assert_eq!(tie_res["passed"], false);
+
+        // 3. Grounding loss failure (z_lost > b_lost even when z_median > b_median and z_min >= 3.0).
+        let grounding_fx = build_heldout_pair_fixture(
+            &dir,
+            PairFixtureSpec {
+                subdir: "grounding-loss",
+                adapter_mode: "none",
+                server_pin_scope: "compiled-prism-lock",
+                prism_lock_json: &lock_0_1_55,
+                promotion_eligible_in_cap: true,
+                text_parity_matched: true,
+                image_cases: [PairImageCase {
+                    baseline_correct: false,
+                    baseline_decision: "grounded",
+                    candidate_correct: true,
+                    candidate_decision: "partial",
+                }; 3],
+            },
+        )?;
+        let grounding_res = compare_projector_with_lock(grounding_fx.request, &lock_0_1_55)?;
+        assert_eq!(grounding_res["visualMedianMargin"], 2.5);
+        assert_eq!(grounding_res["groundingLosses"], json!({ "bonsai": 0, "zwz2": 3 }));
+        assert_eq!(grounding_res["visualPassed"], false);
+        assert_eq!(grounding_res["passed"], false);
+
+        // 4. Minimum score floor failure (z_min < 3.0 even when median wins and grounding matches).
+        let min_floor_fx = build_heldout_pair_fixture(
+            &dir,
+            PairFixtureSpec {
+                subdir: "min-floor-fail",
+                adapter_mode: "none",
+                server_pin_scope: "compiled-prism-lock",
+                prism_lock_json: &lock_0_1_55,
+                promotion_eligible_in_cap: true,
+                text_parity_matched: true,
+                image_cases: [
+                    win_cases[0],
+                    win_cases[1],
+                    PairImageCase {
+                        baseline_correct: false,
+                        baseline_decision: "ungrounded",
+                        candidate_correct: false,
+                        candidate_decision: "grounded",
+                    },
+                ],
+            },
+        )?;
+        let min_floor_res = compare_projector_with_lock(min_floor_fx.request, &lock_0_1_55)?;
+        assert_eq!(min_floor_res["minCandidateScore"], 1.0);
+        assert_eq!(min_floor_res["visualPassed"], false);
+        assert_eq!(min_floor_res["passed"], false);
+
+        // 5. Text parity mismatch failure.
+        let parity_fx = build_heldout_pair_fixture(
+            &dir,
+            PairFixtureSpec {
+                subdir: "text-parity-fail",
+                adapter_mode: "none",
+                server_pin_scope: "compiled-prism-lock",
+                prism_lock_json: &lock_0_1_55,
+                promotion_eligible_in_cap: true,
+                text_parity_matched: false,
+                image_cases: win_cases,
+            },
+        )?;
+        let parity_res = compare_projector_with_lock(parity_fx.request, &lock_0_1_55)?;
+        assert_eq!(parity_res["visualPassed"], true);
+        assert_eq!(parity_res["textParityMatched"], false);
+        assert_eq!(parity_res["passed"], false);
+
+        // 6. source-built-trial forces promotionEligible: false.
+        let trial_fx = build_heldout_pair_fixture(
+            &dir,
+            PairFixtureSpec {
+                subdir: "source-built-trial",
+                adapter_mode: "none",
+                server_pin_scope: "source-built-trial",
+                prism_lock_json: PRISM_LOCK,
+                promotion_eligible_in_cap: false,
+                text_parity_matched: true,
+                image_cases: win_cases,
+            },
+        )?;
+        let trial_res = compare_projector(trial_fx.request)?;
+        assert_eq!(trial_res["serverPinScope"], "source-built-trial");
+        assert_eq!(trial_res["promotionEligible"], false);
+        assert_eq!(trial_res["visualPassed"], true);
+        assert_eq!(trial_res["passed"], false);
+
+        // 7. DaisyRose mode allows tie (z_median >= b_median) and checks adapter lock + scale 1.0.
+        let daisy_fx = build_heldout_pair_fixture(
+            &dir,
+            PairFixtureSpec {
+                subdir: "daisyrose-tie",
+                adapter_mode: "daisyrose",
+                server_pin_scope: "compiled-prism-lock",
+                prism_lock_json: &lock_0_1_55,
+                promotion_eligible_in_cap: true,
+                text_parity_matched: true,
+                image_cases: tie_cases,
+            },
+        )?;
+        let daisy_res = compare_projector_with_lock(daisy_fx.request, &lock_0_1_55)?;
+        assert_eq!(daisy_res["adapterMode"], "daisyrose");
+        assert_eq!(daisy_res["visualMedianMargin"], 0.0);
+        assert_eq!(daisy_res["visualPassed"], true);
+        assert_eq!(daisy_res["passed"], true);
+
+        // 8. Tampered digests and false promotionEligible claims fail closed.
+        let mut bad_cap_sha = pass_fx.request.clone();
+        bad_cap_sha["captureReceiptSha256"] = json!("ab".repeat(32));
+        assert!(compare_projector_with_lock(bad_cap_sha, &lock_0_1_55).is_err());
+
+        let mut bad_apply_sha = pass_fx.request.clone();
+        bad_apply_sha["applyReceiptSha256"] = json!("ab".repeat(32));
+        assert!(compare_projector_with_lock(bad_apply_sha, &lock_0_1_55).is_err());
+
+        // False promotionEligible=true under 0.1.54 compiled lock is rejected.
+        let mut false_promo_doc = pass_fx.capture_doc.clone();
+        false_promo_doc["promotionEligible"] = json!(true);
+        let false_promo_bytes =
+            serde_json::to_vec_pretty(&false_promo_doc).map_err(|e| e.to_string())?;
+        let false_promo_path = dir.join("false-promo-cap.json");
+        fs::write(&false_promo_path, &false_promo_bytes).map_err(|e| e.to_string())?;
+        let mut false_promo_req = pass_fx.request.clone();
+        false_promo_req["captureReceiptPath"] = json!(false_promo_path);
+        false_promo_req["captureReceiptSha256"] =
+            json!(crate::identity::sha256(&false_promo_bytes));
+        assert!(compare_projector(false_promo_req).is_err());
+
+        // Tampering scored evidence on disk fails updatedEvidenceSha256 check.
+        let mut scored_doc: Value = serde_json::from_slice(
+            &fs::read(&pass_fx.scored_path).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        scored_doc["multimodalPrompts"][0]["candidate"]["score"] = json!(1.0);
+        fs::write(
+            &pass_fx.scored_path,
+            serde_json::to_vec_pretty(&scored_doc).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(compare_projector_with_lock(pass_fx.request, &lock_0_1_55).is_err());
+
+        fs::remove_dir_all(&dir).map_err(|e| e.to_string())
+    }
+
+    fn stage_completed_x2_discovery(root: &Path, dir: &Path) -> crate::Result<Value> {
+        use super::super::super::dr_g2_capture::{DiscoveryProfile, VisionMemoryStage};
+        let bytes = fs::read(root.join("docs/evidence/zwz2-pq2-x2-discovery.json"))
+            .map_err(|e| e.to_string())?;
+        let owner: Value = strict_dr_g2_json(&bytes)?;
+        let mut receipt = owner["discovery"].clone();
+        receipt
+            .as_object_mut()
+            .ok_or("Missing discovery object.")?
+            .remove("error");
+        let (server_sha, server_bytes, revision) = super::super::capture_admission::locked_server()?;
+        let proc_name = receipt["hostIdentity"]["processor_name"]
+            .as_str()
+            .ok_or("Missing discovery processor_name.")?;
+        let family = SnapdragonFamily::from_processor_name(proc_name)
+            .ok_or("Unsupported discovery Snapdragon family.")?;
+        let profile = DiscoveryProfile::SingleImageTiled {
+            prefill_row_workers: SnapdragonFamily::default_native_row_worker_budget(Some(family))
+                .1,
+        };
+        receipt["schemaVersion"] = json!(3);
+        receipt["profile"] = json!("single-image-tiled");
+        receipt["serverIdentity"] = json!({ "sha256": server_sha, "bytes": server_bytes });
+        receipt["expectedPrismRevision"] = json!(revision);
+        receipt["serverLaunchSettings"] = profile.launch_settings()?;
+        receipt["lingeringServerCount"] = json!(0);
+        receipt["serverStopError"] = Value::Null;
+        receipt["memoryBeforeIntake"] =
+            profile.memory_admission(25_000_000_000, VisionMemoryStage::Selection)?;
+        receipt["memoryAdmission"] =
+            profile.memory_admission(25_000_000_000, VisionMemoryStage::BeforeSpawn)?;
+        let cases = crate::zwz2::cases("discovery")?;
+        let power = bonsai_cpu_policy::power::unknown_snapshot();
+        let rows: Vec<Value> = cases
+            .iter()
+            .enumerate()
+            .map(|(idx, case)| -> crate::Result<Value> {
+                let mut fields = case.expected_answer.clone();
+                fields.insert("grounding".into(), "Both regions were compared.".into());
+                if idx == 0 {
+                    let key = case
+                        .expected_answer
+                        .keys()
+                        .next()
+                        .ok_or("Missing discovery expected field.")?;
+                    fields.insert(key.clone(), "wrong".into());
+                }
+                let answer = json!(fields).to_string();
+                let facts = case.missed_facts(&answer).ok_or("Invalid discovery answer.")?;
+                let arm = |arm_idx: u64| {
+                    json!({
+                        "arm": arm_idx,
+                        "answerStatus": "complete",
+                        "finishReason": "stop",
+                        "answer": answer,
+                        "responseSha256": crate::identity::sha256(answer.as_bytes()),
+                        "missedFacts": facts,
+                        "completionTokens": 40,
+                        "powerBefore": power,
+                        "powerAfter": power,
+                        "wallMilliseconds": 1_000 * arm_idx,
+                    })
+                };
+                Ok(json!({
+                    "promptId": case.prompt_id,
+                    "promptSha256": case.prompt_sha256(),
+                    "category": case.category,
+                    "imageSha256": case.image_sha256,
+                    "maxCompletionTokens": super::zwz2_discovery::COMPLETION_CAP,
+                    "attempts": [arm(1), arm(2)],
+                    "repeatedMissedFacts": facts,
+                }))
+            })
+            .collect::<crate::Result<Vec<_>>>()?;
+        receipt["cases"] = json!(rows);
+        receipt["resolvedCases"] = json!(cases.len());
+        receipt["repeatableGap"] = json!(true);
+        receipt["status"] = json!("repeatable-gap");
+        let (path, sha) = write_pinned(dir, "x2-discovery.json", &receipt)?;
+        Ok(json!({
+            "receiptPath": path,
+            "receiptSha256": sha,
+            "helperSha256": owner["prebuiltHelperSha256"],
+        }))
+    }
+
+    #[test]
+    fn readiness_zwz2_projector_evaluates_all_seven_gates_coherently_and_blocks_fail_closed()
+    -> crate::Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .ok_or("Missing repo root.")?;
+        let dir = temp_dir("projector-readiness")?;
+        let mut u5_pins = Vec::new();
+        for name in ["zwz2-u5-alpha.json", "zwz2-u5-bravo.json"] {
+            let bytes =
+                fs::read(root.join("docs/evidence").join(name)).map_err(|e| e.to_string())?;
+            let dest = dir.join(name);
+            fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+            u5_pins.push(json!({ "path": dest, "sha256": crate::identity::sha256(&bytes) }));
+        }
+        let discovery_pin = stage_completed_x2_discovery(root, &dir)?;
+        let lock_0_1_55 = simulated_prism_lock_0_1_55()?;
+
+        let none_win_cases = [PairImageCase {
+            baseline_correct: false,
+            baseline_decision: "ungrounded",
+            candidate_correct: true,
+            candidate_decision: "grounded",
+        }; 3];
+        let daisy_tie_cases = [PairImageCase {
+            baseline_correct: true,
+            baseline_decision: "grounded",
+            candidate_correct: true,
+            candidate_decision: "grounded",
+        }; 3];
+
+        // Source-built trials mark heldoutProjectorWin and daisyRoseComposition as "blocked".
+        let trial_none = build_heldout_pair_fixture(
+            &dir,
+            PairFixtureSpec {
+                subdir: "trial-none",
+                adapter_mode: "none",
+                server_pin_scope: "source-built-trial",
+                prism_lock_json: PRISM_LOCK,
+                promotion_eligible_in_cap: false,
+                text_parity_matched: true,
+                image_cases: none_win_cases,
+            },
+        )?;
+        let trial_daisy = build_heldout_pair_fixture(
+            &dir,
+            PairFixtureSpec {
+                subdir: "trial-daisy",
+                adapter_mode: "daisyrose",
+                server_pin_scope: "source-built-trial",
+                prism_lock_json: PRISM_LOCK,
+                promotion_eligible_in_cap: false,
+                text_parity_matched: true,
+                image_cases: daisy_tie_cases,
+            },
+        )?;
+        let blocked_res = readiness(json!({
+            "schemaVersion": 1,
+            "operation": "readiness",
+            "track": "zwz2-projector",
+            "u5Alpha": u5_pins[0],
+            "u5Bravo": u5_pins[1],
+            "discoveryReceipt": discovery_pin,
+            "heldoutProjectorCompare": trial_none.request,
+            "heldoutDaisyroseProjectorCompare": trial_daisy.request,
+            "x1Verified": false,
+        }))?;
+        assert_eq!(blocked_res["defaultMayFlip"], false);
+        assert_eq!(blocked_res["lockConsistent"], true);
+        assert_eq!(blocked_res["gates"]["apache2LicenseAndLock"]["status"], "passed");
+        assert_eq!(blocked_res["gates"]["prismRuntimeSupport"]["status"], "blocked");
+        assert_eq!(blocked_res["gates"]["u5GraderCalibration"]["status"], "passed");
+        assert_eq!(blocked_res["gates"]["x2DiscoveryBaseline"]["status"], "passed");
+        assert_eq!(blocked_res["gates"]["heldoutProjectorWin"]["status"], "blocked");
+        assert_eq!(blocked_res["gates"]["daisyRoseComposition"]["status"], "blocked");
+        assert_eq!(
+            blocked_res["gates"]["x1AndX2ResourceAcceptance"]["status"],
+            "pending"
+        );
+
+        // Under simulated 0.1.55 with passing heldout-pair (none + daisyrose) and x1Verified=true,
+        // all 7 gates pass coherently without requiring any nonexistent donor LoRA!
+        let pass_none = build_heldout_pair_fixture(
+            &dir,
+            PairFixtureSpec {
+                subdir: "pass-none",
+                adapter_mode: "none",
+                server_pin_scope: "compiled-prism-lock",
+                prism_lock_json: &lock_0_1_55,
+                promotion_eligible_in_cap: true,
+                text_parity_matched: true,
+                image_cases: none_win_cases,
+            },
+        )?;
+        let pass_daisy = build_heldout_pair_fixture(
+            &dir,
+            PairFixtureSpec {
+                subdir: "pass-daisy",
+                adapter_mode: "daisyrose",
+                server_pin_scope: "compiled-prism-lock",
+                prism_lock_json: &lock_0_1_55,
+                promotion_eligible_in_cap: true,
+                text_parity_matched: true,
+                image_cases: daisy_tie_cases,
+            },
+        )?;
+        let ready_res = readiness_with_prism_lock(
+            json!({
+                "schemaVersion": 1,
+                "operation": "readiness",
+                "track": "zwz2-projector",
+                "u5Alpha": u5_pins[0],
+                "u5Bravo": u5_pins[1],
+                "discoveryReceipt": discovery_pin,
+                "heldoutProjectorCompare": pass_none.request,
+                "heldoutDaisyroseProjectorCompare": pass_daisy.request,
+                "x1Verified": true,
+            }),
+            &lock_0_1_55,
+        )?;
+        assert_eq!(ready_res["defaultEnabledInLock"], false);
+        assert_eq!(ready_res["defaultMayFlip"], true);
+        assert_eq!(ready_res["lockConsistent"], true);
+        assert_eq!(
+            ready_res["remainingBlockers"]
+                .as_array()
+                .map(Vec::len),
+            Some(0)
+        );
+        let gates = ready_res["gates"].as_object().ok_or("Missing gates.")?;
+        assert_eq!(gates.len(), 7);
+        for gate_val in gates.values() {
+            assert_eq!(gate_val["status"], "passed");
+        }
+        let checklist = ready_res["defaultFlipChecklist"]
+            .as_array()
+            .ok_or("Missing defaultFlipChecklist.")?;
+        assert_eq!(checklist.len(), 7);
+        assert!(checklist.iter().all(|item| item["passed"] == true));
+
+        // Failing visual comparison blocks default flip with status "failed".
+        let fail_none = build_heldout_pair_fixture(
+            &dir,
+            PairFixtureSpec {
+                subdir: "fail-none",
+                adapter_mode: "none",
+                server_pin_scope: "compiled-prism-lock",
+                prism_lock_json: &lock_0_1_55,
+                promotion_eligible_in_cap: true,
+                text_parity_matched: true,
+                image_cases: daisy_tie_cases,
+            },
+        )?;
+        let failed_res = readiness_with_prism_lock(
+            json!({
+                "schemaVersion": 1,
+                "operation": "readiness",
+                "track": "zwz2-projector",
+                "u5Alpha": u5_pins[0],
+                "u5Bravo": u5_pins[1],
+                "discoveryReceipt": discovery_pin,
+                "heldoutProjectorCompare": fail_none.request,
+                "heldoutDaisyroseProjectorCompare": pass_daisy.request,
+                "x1Verified": true,
+            }),
+            &lock_0_1_55,
+        )?;
+        assert_eq!(failed_res["defaultMayFlip"], false);
+        assert_eq!(failed_res["gates"]["heldoutProjectorWin"]["status"], "failed");
+
         fs::remove_dir_all(&dir).map_err(|e| e.to_string())
     }
 
