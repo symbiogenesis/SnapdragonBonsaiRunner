@@ -51,6 +51,9 @@ param(
     [switch]$AsrWeightEdit,
     [string]$ResidualDirection,
     [switch]$NoResidualDirection,
+    [switch]$NoMmproj,
+    [ValidateSet('bonsai', 'zwz2')]
+    [string]$VisionProjector,
     [ValidateSet('dx12', 'vulkan', 'gl')]
     [string]$GraphicsBackend,
     [switch]$ForceBuild,
@@ -184,6 +187,8 @@ try {
     if ($AsrWeightEdit) { $launchArguments.Add('--asr-weight-edit') }
     if ($ResidualDirection) { $launchArguments.AddRange([string[]]@('--residual-direction', $ResidualDirection)) }
     if ($NoResidualDirection) { $launchArguments.Add('--no-residual-direction') }
+    if ($NoMmproj) { $launchArguments.Add('--no-mmproj') }
+    if ($VisionProjector) { $launchArguments.AddRange([string[]]@('--vision-projector', $VisionProjector.ToLowerInvariant())) }
     if ($GraphicsBackend) { $launchArguments.AddRange([string[]]@('--graphics-backend', $GraphicsBackend.ToLowerInvariant())) }
     if ($PSBoundParameters.ContainsKey('PromptReuse')) { $launchArguments.AddRange([string[]]@('--prompt-reuse', $PromptReuse.ToLowerInvariant())) }
     if ($PSBoundParameters.ContainsKey('PromptReuseCheckpoints')) { $launchArguments.AddRange([string[]]@('--prompt-reuse-checkpoints', [string]$PromptReuseCheckpoints)) }
