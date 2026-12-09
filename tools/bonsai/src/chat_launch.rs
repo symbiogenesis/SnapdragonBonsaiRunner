@@ -379,7 +379,10 @@ impl Request {
         self.requests_vision_with_coexistence(pinned_prism_version_supports_v0_1_50())
     }
 
-    fn resolved_vision_projector_with(&self, zwz2_supported: bool) -> crate::Result<VisionProjector> {
+    fn resolved_vision_projector_with(
+        &self,
+        zwz2_supported: bool,
+    ) -> crate::Result<VisionProjector> {
         if self.vision_projector.is_some() {
             if self.no_mmproj {
                 return Err("VisionProjector cannot be combined with NoMmproj.".into());

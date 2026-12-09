@@ -953,12 +953,7 @@ mod tests {
         }
         for arguments in [
             vec!["--vision-projector"],
-            vec![
-                "--vision-projector",
-                "bonsai",
-                "--vision-projector",
-                "zwz2",
-            ],
+            vec!["--vision-projector", "bonsai", "--vision-projector", "zwz2"],
             vec!["--no-mmproj", "--vision-projector", "zwz2"],
             vec!["--vision-projector", "bonsai", "--no-mmproj"],
         ] {

@@ -1285,11 +1285,10 @@ mod tests {
 
         // Explicit zwz2 is rejected when v0.1.55 is unsupported and selects ZwZ2 when supported.
         request.vision_projector = Some(bonsai_cpu_policy::VisionProjector::Zwz2);
-        let rejected = prepare_weights_with_zwz2_support(&request, working, false, |_, _, _, _, _| {
-            Ok(())
-        })
-        .err()
-        .ok_or("Expected zwz2 to require prism-inference >= 0.1.55.")?;
+        let rejected =
+            prepare_weights_with_zwz2_support(&request, working, false, |_, _, _, _, _| Ok(()))
+                .err()
+                .ok_or("Expected zwz2 to require prism-inference >= 0.1.55.")?;
         assert!(rejected.contains("0.1.55"), "{rejected}");
 
         let zwz2_artifact = bonsai_cpu_policy::zwz2_mmproj_artifact(&data)?;

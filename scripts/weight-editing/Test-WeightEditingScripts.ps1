@@ -649,11 +649,12 @@ Invoke-TestCase -Name 'Invoke-SteeringPipeline.ps1 -PrintRequestOnly across Capt
 Invoke-TestCase -Name 'Invoke-Zwz2ProjectorScreen.ps1 -PrintRequestOnly across all 5 modes, external staging, UTC format, and budget bounds' -Body {
     $zwz2Script = Join-Path -Path $scriptsDir -ChildPath 'Invoke-Zwz2ProjectorScreen.ps1'
 
-    $pair = (& $zwz2Script -Mode DiscoveryPair -Profile single-image-tiled -AllowanceSeconds 840 -EstimatedTotalSeconds 660 `
-        -Zwz2ServerPath 'C:\External\Build\prism-inference-server.exe' -CandidateSourceBuildTrial -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    $pairRaw = (& $zwz2Script -Mode DiscoveryPair -Profile single-image-tiled -AllowanceSeconds 840 -EstimatedTotalSeconds 660 `
+        -Zwz2ServerPath 'C:\External\Build\prism-inference-server.exe' -CandidateSourceBuildTrial -PrintRequestOnly) | Out-String
+    $pair = $pairRaw | ConvertFrom-Json -Depth 32
     Assert-True ($pair.printRequestOnly -eq $true) 'Expected printRequestOnly=true for DiscoveryPair.'
     Assert-True ($pair.mode -ceq 'DiscoveryPair') 'Expected Mode=DiscoveryPair.'
-    Assert-True ($pair.ownerClock.startedUtc -cmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$') 'Expected 28-char canonical UTC timestamp ending in Z.'
+    Assert-True ($pairRaw -cmatch '"startedUtc":\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z"') 'Expected 28-char canonical UTC timestamp ending in Z.'
     Assert-True (-not $pair.stagingDirectory.StartsWith($resolvedRoot, [StringComparison]::OrdinalIgnoreCase)) 'Staging directory must be outside repository root.'
     Assert-True ($pair.discoverBonsai.request.operation -ceq 'discover' -and $pair.discoverBonsai.request.projectorVariant -ceq 'bonsai') 'Expected bonsai discover request.'
     Assert-True ($pair.discoverBonsai.request.estimatedTotalSeconds -eq 330) 'DiscoveryPair should split EstimatedTotalSeconds across arms.'

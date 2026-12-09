@@ -2501,7 +2501,13 @@ fn best_defaults_wire_rsq4kvf_checkpoints_hexagon_poll_and_v0_1_50_coexistence()
         serde_json::from_value(fixture.request.clone()).map_err(|e| e.to_string())?;
     fallback_req.native_engine = true;
     fallback_req.bonsai25_variant = Some(bonsai_cpu_policy::Bonsai25Variant::Ptq1);
-    fallback_req.validate_native_runtime_with_capabilities(None, Some(tight_mem), true, false, false)?;
+    fallback_req.validate_native_runtime_with_capabilities(
+        None,
+        Some(tight_mem),
+        true,
+        false,
+        false,
+    )?;
     assert_eq!(fallback_req.prompt_reuse_checkpoints, Some(1));
 
     // 3. v0.1.50 coexistence auto-activates suffix (draft_max=4) alongside wy-f32 + mmproj,
@@ -2614,13 +2620,8 @@ fn vision_projector_validates_v0_1_55_gate_conflicts_and_prepared_serialization(
         zwz2_plan.request.resolved_vision_projector_with(true)?,
         VisionProjector::Zwz2
     );
-    let zwz2_prepared = prepared_configuration(
-        &zwz2_plan.request,
-        None,
-        false,
-        false,
-        &fixture.working,
-    )?;
+    let zwz2_prepared =
+        prepared_configuration(&zwz2_plan.request, None, false, false, &fixture.working)?;
     assert_eq!(
         zwz2_prepared.configuration_v1.vision_projector,
         Some(VisionProjector::Zwz2)
@@ -2657,13 +2658,8 @@ fn vision_projector_validates_v0_1_55_gate_conflicts_and_prepared_serialization(
         bonsai_plan.request.resolved_vision_projector_with(false)?,
         VisionProjector::Bonsai
     );
-    let bonsai_prepared = prepared_configuration(
-        &bonsai_plan.request,
-        None,
-        false,
-        false,
-        &fixture.working,
-    )?;
+    let bonsai_prepared =
+        prepared_configuration(&bonsai_plan.request, None, false, false, &fixture.working)?;
     assert_eq!(
         bonsai_prepared.configuration_v1.vision_projector,
         Some(VisionProjector::Bonsai)

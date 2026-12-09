@@ -884,7 +884,9 @@ fn verify_projector_pair_capture(
     if let Some(bytes) = cap["modelIdentity"].get("bytes").and_then(Value::as_u64)
         && bytes != pq2.weight_bytes()
     {
-        return Err("Projector capture model byte count differs from locked Bonsai 2.5 PQ2.".into());
+        return Err(
+            "Projector capture model byte count differs from locked Bonsai 2.5 PQ2.".into(),
+        );
     }
     let receipt_dir = req
         .capture_receipt_path
@@ -976,8 +978,7 @@ fn verify_projector_pair_capture(
     let text_parity_matched = text_parity_top && text_parity_control;
     let zwz2_lock: Value = serde_json::from_str(ZWZ2_MMPROJ_LOCK).map_err(|e| e.to_string())?;
     let min_ver = zwz2_lock["minPrismVersion"].as_str().unwrap_or("0.1.55");
-    let (server_sha, server_bytes, revision, prism_ver) =
-        parse_prism_lock_server(prism_lock_json)?;
+    let (server_sha, server_bytes, revision, prism_ver) = parse_prism_lock_server(prism_lock_json)?;
     let runtime_ok = is_prism_version_supported(&prism_ver, min_ver);
     let server_pin_scope = cap
         .get("serverPinScope")
@@ -1413,10 +1414,7 @@ pub(in super::super) fn readiness(request: Value) -> crate::Result<Value> {
     readiness_with_prism_lock(request, PRISM_LOCK)
 }
 
-fn evaluate_heldout_projector_win_gate(
-    payload: Option<Value>,
-    prism_lock_json: &str,
-) -> Value {
+fn evaluate_heldout_projector_win_gate(payload: Option<Value>, prism_lock_json: &str) -> Value {
     let Some(payload) = payload else {
         return gate("pending", "Held-out U5 projector comparison not supplied.");
     };
@@ -1425,7 +1423,10 @@ fn evaluate_heldout_projector_win_gate(
             if res["passed"] == true {
                 gate("passed", "Held-out U5 projector comparison passed.")
             } else {
-                gate("failed", "Held-out projector comparison (heldout-promotion) failed.")
+                gate(
+                    "failed",
+                    "Held-out projector comparison (heldout-promotion) failed.",
+                )
             }
         }
         Ok(res) if res["mode"] == "heldout-pair" => {
@@ -1467,7 +1468,10 @@ fn evaluate_heldout_projector_win_gate(
         }
         Ok(res) => gate(
             "failed",
-            format!("Held-out projector comparison has wrong mode ({}).", res["mode"]),
+            format!(
+                "Held-out projector comparison has wrong mode ({}).",
+                res["mode"]
+            ),
         ),
         Err(err) => gate("failed", err),
     }
@@ -1965,9 +1969,7 @@ mod tests {
         assert_eq!(with_u5["defaultMayFlip"], false);
         assert_eq!(with_u5["lockConsistent"], true);
         assert_eq!(
-            with_u5["defaultFlipChecklist"]
-                .as_array()
-                .map(Vec::len),
+            with_u5["defaultFlipChecklist"].as_array().map(Vec::len),
             Some(7)
         );
         fs::remove_dir_all(&dir).map_err(|e| e.to_string())
@@ -2034,8 +2036,7 @@ mod tests {
                 "scaleGrid": [0.0, 1.0],
             }
         }))?;
-        let rubric: Value =
-            serde_json::from_str(TEST_SHORT_RUBRIC).map_err(|e| e.to_string())?;
+        let rubric: Value = serde_json::from_str(TEST_SHORT_RUBRIC).map_err(|e| e.to_string())?;
         let mut thinking_on = Vec::new();
         let mut thinking_off = Vec::new();
         let mut responses = json!({});
@@ -2175,10 +2176,9 @@ mod tests {
                 "reviewerContextPaths": ctx_paths,
             }
         }))?;
-        let key_doc: Value = serde_json::from_slice(
-            &fs::read(&key_path).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
+        let key_doc: Value =
+            serde_json::from_slice(&fs::read(&key_path).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
         let key_entries = key_doc["entries"]
             .as_array()
             .ok_or("Missing blind key entries.")?;
@@ -2190,9 +2190,7 @@ mod tests {
             "policySha256": policy_sha,
         });
         let anchors: Value = serde_json::from_str(TEST_ANCHORS).map_err(|e| e.to_string())?;
-        let anchor_items = anchors["items"]
-            .as_array()
-            .ok_or("Missing anchor items.")?;
+        let anchor_items = anchors["items"].as_array().ok_or("Missing anchor items.")?;
         let control_img_sha = crate::identity::sha256(TEST_CONTROL_PNG);
         let judgment = |answer: &str, decision: &str| {
             json!({
@@ -2312,7 +2310,10 @@ mod tests {
                     } else {
                         ("candidateText", cand_dec)
                     };
-                    Ok(judgment(resp[field].as_str().ok_or("Missing answer.")?, dec))
+                    Ok(judgment(
+                        resp[field].as_str().ok_or("Missing answer.")?,
+                        dec,
+                    ))
                 };
                 review["imageReview"]["items"][prompt_id] = pair(
                     get(entry["armARole"].as_str().ok_or("Missing armARole.")?)?,
@@ -2350,14 +2351,14 @@ mod tests {
                 }
             }
         }))?;
-        let (apply_path, apply_sha) =
-            write_pinned(&dir, "apply-receipt.json", &applied_receipt)?;
+        let (apply_path, apply_sha) = write_pinned(&dir, "apply-receipt.json", &applied_receipt)?;
 
         let helper_sha = "11".repeat(32);
         let source_server_sha = "cd".repeat(32);
         let (server_sha, server_bytes, revision, _) =
             parse_prism_lock_server(spec.prism_lock_json)?;
-        let bonsai_proj = bonsai_cpu_policy::vision_projector_artifact(&dir, VisionProjector::Bonsai)?;
+        let bonsai_proj =
+            bonsai_cpu_policy::vision_projector_artifact(&dir, VisionProjector::Bonsai)?;
         let zwz2_proj = bonsai_cpu_policy::vision_projector_artifact(&dir, VisionProjector::Zwz2)?;
         let power = bonsai_cpu_policy::power::observed_snapshot(Some(true), false, Some(80));
         let is_trial = spec.server_pin_scope == "source-built-trial";
@@ -2486,7 +2487,10 @@ mod tests {
         assert_eq!(pass_res["textParityMatched"], true);
         assert_eq!(pass_res["passed"], true);
         assert_eq!(pass_res["visualMedianMargin"], 4.0);
-        assert_eq!(pass_res["groundingLosses"], json!({ "bonsai": 3, "zwz2": 0 }));
+        assert_eq!(
+            pass_res["groundingLosses"],
+            json!({ "bonsai": 3, "zwz2": 0 })
+        );
         assert_eq!(pass_res["minCandidateScore"], 4.0);
 
         // 2. Visual tie/loss failure in adapterMode "none".
@@ -2527,7 +2531,10 @@ mod tests {
         )?;
         let grounding_res = compare_projector_with_lock(grounding_fx.request, &lock_0_1_55)?;
         assert_eq!(grounding_res["visualMedianMargin"], 2.5);
-        assert_eq!(grounding_res["groundingLosses"], json!({ "bonsai": 0, "zwz2": 3 }));
+        assert_eq!(
+            grounding_res["groundingLosses"],
+            json!({ "bonsai": 0, "zwz2": 3 })
+        );
         assert_eq!(grounding_res["visualPassed"], false);
         assert_eq!(grounding_res["passed"], false);
 
@@ -2637,10 +2644,9 @@ mod tests {
         assert!(compare_projector(false_promo_req).is_err());
 
         // Tampering scored evidence on disk fails updatedEvidenceSha256 check.
-        let mut scored_doc: Value = serde_json::from_slice(
-            &fs::read(&pass_fx.scored_path).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
+        let mut scored_doc: Value =
+            serde_json::from_slice(&fs::read(&pass_fx.scored_path).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
         scored_doc["multimodalPrompts"][0]["candidate"]["score"] = json!(1.0);
         fs::write(
             &pass_fx.scored_path,
@@ -2662,15 +2668,15 @@ mod tests {
             .as_object_mut()
             .ok_or("Missing discovery object.")?
             .remove("error");
-        let (server_sha, server_bytes, revision) = super::super::capture_admission::locked_server()?;
+        let (server_sha, server_bytes, revision) =
+            super::super::capture_admission::locked_server()?;
         let proc_name = receipt["hostIdentity"]["processor_name"]
             .as_str()
             .ok_or("Missing discovery processor_name.")?;
         let family = SnapdragonFamily::from_processor_name(proc_name)
             .ok_or("Unsupported discovery Snapdragon family.")?;
         let profile = DiscoveryProfile::SingleImageTiled {
-            prefill_row_workers: SnapdragonFamily::default_native_row_worker_budget(Some(family))
-                .1,
+            prefill_row_workers: SnapdragonFamily::default_native_row_worker_budget(Some(family)).1,
         };
         receipt["schemaVersion"] = json!(3);
         receipt["profile"] = json!("single-image-tiled");
@@ -2700,7 +2706,9 @@ mod tests {
                     fields.insert(key.clone(), "wrong".into());
                 }
                 let answer = json!(fields).to_string();
-                let facts = case.missed_facts(&answer).ok_or("Invalid discovery answer.")?;
+                let facts = case
+                    .missed_facts(&answer)
+                    .ok_or("Invalid discovery answer.")?;
                 let arm = |arm_idx: u64| {
                     json!({
                         "arm": arm_idx,
@@ -2808,12 +2816,30 @@ mod tests {
         }))?;
         assert_eq!(blocked_res["defaultMayFlip"], false);
         assert_eq!(blocked_res["lockConsistent"], true);
-        assert_eq!(blocked_res["gates"]["apache2LicenseAndLock"]["status"], "passed");
-        assert_eq!(blocked_res["gates"]["prismRuntimeSupport"]["status"], "blocked");
-        assert_eq!(blocked_res["gates"]["u5GraderCalibration"]["status"], "passed");
-        assert_eq!(blocked_res["gates"]["x2DiscoveryBaseline"]["status"], "passed");
-        assert_eq!(blocked_res["gates"]["heldoutProjectorWin"]["status"], "blocked");
-        assert_eq!(blocked_res["gates"]["daisyRoseComposition"]["status"], "blocked");
+        assert_eq!(
+            blocked_res["gates"]["apache2LicenseAndLock"]["status"],
+            "passed"
+        );
+        assert_eq!(
+            blocked_res["gates"]["prismRuntimeSupport"]["status"],
+            "blocked"
+        );
+        assert_eq!(
+            blocked_res["gates"]["u5GraderCalibration"]["status"],
+            "passed"
+        );
+        assert_eq!(
+            blocked_res["gates"]["x2DiscoveryBaseline"]["status"],
+            "passed"
+        );
+        assert_eq!(
+            blocked_res["gates"]["heldoutProjectorWin"]["status"],
+            "blocked"
+        );
+        assert_eq!(
+            blocked_res["gates"]["daisyRoseComposition"]["status"],
+            "blocked"
+        );
         assert_eq!(
             blocked_res["gates"]["x1AndX2ResourceAcceptance"]["status"],
             "pending"
@@ -2863,9 +2889,7 @@ mod tests {
         assert_eq!(ready_res["defaultMayFlip"], true);
         assert_eq!(ready_res["lockConsistent"], true);
         assert_eq!(
-            ready_res["remainingBlockers"]
-                .as_array()
-                .map(Vec::len),
+            ready_res["remainingBlockers"].as_array().map(Vec::len),
             Some(0)
         );
         let gates = ready_res["gates"].as_object().ok_or("Missing gates.")?;
@@ -2907,7 +2931,10 @@ mod tests {
             &lock_0_1_55,
         )?;
         assert_eq!(failed_res["defaultMayFlip"], false);
-        assert_eq!(failed_res["gates"]["heldoutProjectorWin"]["status"], "failed");
+        assert_eq!(
+            failed_res["gates"]["heldoutProjectorWin"]["status"],
+            "failed"
+        );
 
         fs::remove_dir_all(&dir).map_err(|e| e.to_string())
     }

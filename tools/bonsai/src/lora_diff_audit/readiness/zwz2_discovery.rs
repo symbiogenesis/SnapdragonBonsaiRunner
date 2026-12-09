@@ -179,14 +179,15 @@ impl DiscoveryPin {
             return Err("Discovery gap verdict differs from the six replayed answers.".into());
         }
         let (total_wall_ms, longest_wall_ms, mean_wall_ms) = aggregate_timing_telemetry(receipt);
-        let profile_name = receipt
-            .get("profile")
-            .and_then(Value::as_str)
-            .unwrap_or(match profile {
-                DiscoveryProfile::Legacy8k => "legacy-8k",
-                DiscoveryProfile::SingleImage => "single-image",
-                DiscoveryProfile::SingleImageTiled { .. } => "single-image-tiled",
-            });
+        let profile_name =
+            receipt
+                .get("profile")
+                .and_then(Value::as_str)
+                .unwrap_or(match profile {
+                    DiscoveryProfile::Legacy8k => "legacy-8k",
+                    DiscoveryProfile::SingleImage => "single-image",
+                    DiscoveryProfile::SingleImageTiled { .. } => "single-image-tiled",
+                });
         summary["status"] = json!(status);
         summary["repeatableGap"] = json!(gap);
         summary["repeatedMissedFacts"] = json!(facts);

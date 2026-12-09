@@ -94,15 +94,15 @@ function Test-HasGitAncestor {
     param([Parameter(Mandatory)][string]$Path)
     $current = [System.IO.Path]::GetFullPath($Path)
     if (Test-Path -LiteralPath $current -PathType Leaf) {
-        $current = Split-Path -LiteralPath $current -Parent
+        $current = [System.IO.Path]::GetDirectoryName($current)
     }
     while (-not [string]::IsNullOrWhiteSpace($current)) {
         $gitMarker = Join-Path -Path $current -ChildPath '.git'
         if (Test-Path -LiteralPath $gitMarker) {
             return $true
         }
-        $parent = Split-Path -LiteralPath $current -Parent
-        if ($parent -ceq $current) { break }
+        $parent = [System.IO.Path]::GetDirectoryName($current)
+        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -ceq $current) { break }
         $current = $parent
     }
     return $false
@@ -341,7 +341,7 @@ $workDeadlineTick = $startedTick + ([long]$AllowanceSeconds * $clockFreq)
 $outerPowerBeforeRaw = Get-HostPowerSnapshot
 $outerPowerBefore = ConvertTo-ObservedPowerSnapshot -Snapshot $outerPowerBeforeRaw
 
-$repoRoot = Resolve-RepoRoot
+$repoRoot = [System.IO.Path]::GetFullPath((Split-Path -LiteralPath (Split-Path -LiteralPath $PSScriptRoot)))
 $prismLock = Get-Content -LiteralPath (Join-Path -Path $repoRoot -ChildPath 'config/prism-inference.lock.json') -Raw -Encoding UTF8 | ConvertFrom-Json -Depth 32
 $bonsaiLock = Get-Content -LiteralPath (Join-Path -Path $repoRoot -ChildPath 'config/bonsai-2-5-27b.lock.json') -Raw -Encoding UTF8 | ConvertFrom-Json -Depth 32
 $zwz2MmprojLock = Get-Content -LiteralPath (Join-Path -Path $repoRoot -ChildPath 'config/zwz2-mmproj.lock.json') -Raw -Encoding UTF8 | ConvertFrom-Json -Depth 32

@@ -334,40 +334,36 @@ pub(super) fn validate_capture_projector_request(
     }
 
     let source_build_trial = request.source_build_trial.unwrap_or(false);
-    let (
-        expected_server_sha256,
-        expected_server_bytes,
-        expected_prism_revision,
-        server_pin_scope,
-    ) = if source_build_trial {
-        let Some(sha) = request
-            .server_sha256
-            .as_ref()
-            .filter(|sha| crate::identity::is_lower_hex(sha, 64))
-            .cloned()
-        else {
-            return Err(
-                "sourceBuildTrial requires an explicit lowercase 64-hex serverSha256.".into(),
-            );
+    let (expected_server_sha256, expected_server_bytes, expected_prism_revision, server_pin_scope) =
+        if source_build_trial {
+            let Some(sha) = request
+                .server_sha256
+                .as_ref()
+                .filter(|sha| crate::identity::is_lower_hex(sha, 64))
+                .cloned()
+            else {
+                return Err(
+                    "sourceBuildTrial requires an explicit lowercase 64-hex serverSha256.".into(),
+                );
+            };
+            (sha, None, None, "source-built-trial")
+        } else {
+            let (digest, server_bytes, revision) = locked_server()?;
+            if let Some(sha) = &request.server_sha256 {
+                if !crate::identity::is_lower_hex(sha, 64) {
+                    return Err("serverSha256 must be a lowercase 64-hex SHA-256 digest.".into());
+                }
+                if sha != &digest {
+                    return Err("serverSha256 differs from the compiled Prism lock.".into());
+                }
+            }
+            (
+                digest,
+                Some(server_bytes),
+                Some(revision),
+                "compiled-prism-lock",
+            )
         };
-        (sha, None, None, "source-built-trial")
-    } else {
-        let (digest, server_bytes, revision) = locked_server()?;
-        if let Some(sha) = &request.server_sha256 {
-            if !crate::identity::is_lower_hex(sha, 64) {
-                return Err("serverSha256 must be a lowercase 64-hex SHA-256 digest.".into());
-            }
-            if sha != &digest {
-                return Err("serverSha256 differs from the compiled Prism lock.".into());
-            }
-        }
-        (
-            digest,
-            Some(server_bytes),
-            Some(revision),
-            "compiled-prism-lock",
-        )
-    };
 
     for (path, label) in [
         (&request.server_path, "serverPath"),
@@ -976,7 +972,10 @@ mod tests {
         let base = sample_capture_request(&scratch);
 
         let default_ok = validate_capture_projector_request(base.clone())?;
-        assert_eq!(default_ok.profile, ProjectorCaptureProfile::SingleImageTiled);
+        assert_eq!(
+            default_ok.profile,
+            ProjectorCaptureProfile::SingleImageTiled
+        );
         assert_eq!(default_ok.adapter_mode, AdapterMode::None);
         assert_eq!(default_ok.server_pin_scope, "compiled-prism-lock");
         assert_eq!(default_ok.budget_seconds, 300);
@@ -989,7 +988,10 @@ mod tests {
         daisy_ok["profile"] = json!("single-image");
         let daisy_validated = validate_capture_projector_request(daisy_ok)?;
         assert_eq!(daisy_validated.adapter_mode, AdapterMode::DaisyRose);
-        assert_eq!(daisy_validated.profile, ProjectorCaptureProfile::SingleImage);
+        assert_eq!(
+            daisy_validated.profile,
+            ProjectorCaptureProfile::SingleImage
+        );
 
         let mut missing_daisy_path = base.clone();
         missing_daisy_path["adapterMode"] = json!("daisyrose");
@@ -1049,7 +1051,10 @@ mod tests {
         #[cfg(not(windows))]
         {
             let res = crate::lora_diff_audit::zwz2_screen(sample_capture_request(&scratch));
-            assert_eq!(res.err().as_deref(), Some("capture-projector requires Windows."));
+            assert_eq!(
+                res.err().as_deref(),
+                Some("capture-projector requires Windows.")
+            );
         }
         Ok(())
     }
@@ -1373,7 +1378,10 @@ mod tests {
         let _ = join.join();
         let outcome = outcome.map_err(|e| format!("Mock chat completion failed: {e:?}"))?;
         assert_eq!(outcome.canonical_text, "READY");
-        assert!(matches!(outcome.answer_status, ScoredAnswerStatus::Complete));
+        assert!(matches!(
+            outcome.answer_status,
+            ScoredAnswerStatus::Complete
+        ));
 
         let recorded = captured_payloads
             .lock()

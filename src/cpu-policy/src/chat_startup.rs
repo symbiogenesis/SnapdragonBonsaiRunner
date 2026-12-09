@@ -493,10 +493,7 @@ mod tests {
             serde_json::from_str(&omitted_json).map_err(|error| error.to_string())?;
         assert_eq!(decoded_omitted.vision_projector, None);
 
-        for projector in [
-            crate::VisionProjector::Bonsai,
-            crate::VisionProjector::Zwz2,
-        ] {
+        for projector in [crate::VisionProjector::Bonsai, crate::VisionProjector::Zwz2] {
             let prepared = sample_prepared_chat(Some(projector));
             let json_text = serde_json::to_string(&prepared).map_err(|error| error.to_string())?;
             let expected_field = format!("\"VisionProjector\":\"{}\"", projector.as_str());
@@ -540,7 +537,9 @@ mod tests {
         let enabled_default =
             crate::bonsai25::default_vision_projector_from_lock(&enabled_lock.to_string());
         assert_eq!(enabled_default, Ok(crate::VisionProjector::Zwz2));
-        assert!(resolve_effective_default_vision_projector(enabled_default.clone(), false).is_err());
+        assert!(
+            resolve_effective_default_vision_projector(enabled_default.clone(), false).is_err()
+        );
         assert_eq!(
             resolve_effective_default_vision_projector(enabled_default, true)?,
             crate::VisionProjector::Zwz2

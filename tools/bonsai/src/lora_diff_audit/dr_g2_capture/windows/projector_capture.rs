@@ -20,11 +20,11 @@ use serde_json::{Value, json};
 use super::super::super::gguf_adapter::{VerifyPolicy, verify_lora_gguf_with_checkpoint};
 use super::super::super::readiness::ScoredAnswerStatus;
 use super::super::projector_capture::{
-    HELDOUT_IMAGE_MAX_TOKENS, HeldoutCapturedPair, TEXT_PARITY_MAX_TOKENS,
-    TEXT_PARITY_PROMPT_ID, TEXT_PARITY_PROMPT_TEXT, ValidatedCaptureProjectorRequest,
-    build_evidence_and_responses, evaluate_text_parity, is_promotion_eligible,
-    run_projector_chat_completion, single_server_vision_memory_observation,
-    validate_capture_projector_request, write_pretty_json_with_sha256,
+    HELDOUT_IMAGE_MAX_TOKENS, HeldoutCapturedPair, TEXT_PARITY_MAX_TOKENS, TEXT_PARITY_PROMPT_ID,
+    TEXT_PARITY_PROMPT_TEXT, ValidatedCaptureProjectorRequest, build_evidence_and_responses,
+    evaluate_text_parity, is_promotion_eligible, run_projector_chat_completion,
+    single_server_vision_memory_observation, validate_capture_projector_request,
+    write_pretty_json_with_sha256,
 };
 use super::super::{
     CandidateAdapterMeta, CaptureEndpoint, ChatCompletionOutcome, DrG2CaptureConfig,
@@ -114,7 +114,9 @@ fn verify_daisyrose_adapter(
         .and_then(|v| usize::try_from(v).ok())
         .ok_or("Verified DaisyRose adapter missing pairCount.")?;
     if bytes != lock.bytes || max_rank != lock.max_rank || pair_count != lock.target_count {
-        return Err("daisyRoseAdapterPath metadata differs from the compiled DaisyRose lock.".into());
+        return Err(
+            "daisyRoseAdapterPath metadata differs from the compiled DaisyRose lock.".into(),
+        );
     }
     let guard = VerifiedFile::verify_with(path, lock.bytes, &lock.sha256, || {
         checkpoint().map_err(|_| ArtifactError::Cancelled)
@@ -211,7 +213,9 @@ fn run_projector_arm(
         .map_err(|e| format!("Inspect {arm_label} loopback port: {e}"))?
         .port();
     if port < 1024 {
-        return Err(format!("Allocated privileged port {port} for {arm_label} arm."));
+        return Err(format!(
+            "Allocated privileged port {port} for {arm_label} arm."
+        ));
     }
 
     let has_daisy = daisyrose.is_some();
@@ -265,11 +269,7 @@ fn run_projector_arm(
     let check = || -> crate::Result<()> {
         crate::startup_cancel::checkpoint()?;
         if let Some(code) = process.try_wait().map_err(|e| e.to_string())? {
-            return Err(unexpected_server_exit_error(
-                arm_label,
-                code,
-                &spec.stderr,
-            ));
+            return Err(unexpected_server_exit_error(arm_label, code, &spec.stderr));
         }
         Ok(())
     };
@@ -360,11 +360,12 @@ fn run_projector_arm(
             power_samples.push(json!({"powerBefore": p_before, "powerAfter": p_after}));
             match c_resp {
                 Ok(outcome) => {
-                    let missed_facts = if matches!(outcome.answer_status, ScoredAnswerStatus::Complete) {
-                        case.missed_facts(&outcome.canonical_text)
-                    } else {
-                        None
-                    };
+                    let missed_facts =
+                        if matches!(outcome.answer_status, ScoredAnswerStatus::Complete) {
+                            case.missed_facts(&outcome.canonical_text)
+                        } else {
+                            None
+                        };
                     heldout.push(ArmPromptRecord {
                         outcome: Some(outcome),
                         power_before: p_before,
@@ -435,8 +436,10 @@ fn collect_heldout_pairs<'a>(
         let base_out = base_rec.and_then(|r| r.outcome.as_ref());
         let cand_out = cand_rec.and_then(|r| r.outcome.as_ref());
 
-        let base_complete = base_out.is_some_and(|o| matches!(o.answer_status, ScoredAnswerStatus::Complete));
-        let cand_complete = cand_out.is_some_and(|o| matches!(o.answer_status, ScoredAnswerStatus::Complete));
+        let base_complete =
+            base_out.is_some_and(|o| matches!(o.answer_status, ScoredAnswerStatus::Complete));
+        let cand_complete =
+            cand_out.is_some_and(|o| matches!(o.answer_status, ScoredAnswerStatus::Complete));
         if !base_complete || !cand_complete {
             all_complete = false;
         }
@@ -658,7 +661,8 @@ pub(super) fn capture_projector(value: Value) -> crate::Result<Value> {
     let text_a_out = arm_a.text_parity.as_ref().and_then(|r| r.outcome.as_ref());
     let text_b_out = arm_b.text_parity.as_ref().and_then(|r| r.outcome.as_ref());
     let text_parity_matched = evaluate_text_parity(text_a_out, text_b_out);
-    let text_both_complete = text_a_out.is_some_and(|o| matches!(o.answer_status, ScoredAnswerStatus::Complete))
+    let text_both_complete = text_a_out
+        .is_some_and(|o| matches!(o.answer_status, ScoredAnswerStatus::Complete))
         && text_b_out.is_some_and(|o| matches!(o.answer_status, ScoredAnswerStatus::Complete));
 
     let (pairs, heldout_complete, heldout_diagnostic_facts) =
