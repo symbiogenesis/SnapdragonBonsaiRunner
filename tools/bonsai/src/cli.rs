@@ -205,6 +205,7 @@ fn chat_options(arguments: &[OsString]) -> crate::Result<Map<String, Value>> {
             "--residual-direction" => ("ResidualDirection", false, false),
             "--no-residual-direction" => ("NoResidualDirection", true, false),
             "--no-mmproj" => ("NoMmproj", true, false),
+            "--vision-projector" => ("VisionProjector", false, false),
             "--no-tts" => ("NoTts", true, false),
             "--no-speech-models" => ("NoSpeechModels", true, false),
             "--speech-models-only" => ("SpeechModelsOnly", true, false),
@@ -235,6 +236,9 @@ fn chat_options(arguments: &[OsString]) -> crate::Result<Map<String, Value>> {
         return Err(
             "Weight selection flags (`--nariq`, `--bonsai-2-5`) are mutually exclusive.".into(),
         );
+    }
+    if request.contains_key("NoMmproj") && request.contains_key("VisionProjector") {
+        return Err("`--no-mmproj` cannot be combined with `--vision-projector`.".into());
     }
     Ok(request)
 }
@@ -923,6 +927,43 @@ mod tests {
             assert_eq!(
                 chat_options(&["--bonsai-2-5".into(), variant.into()])?["Bonsai25Variant"],
                 variant
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn vision_projector_option_preserves_selection_and_rejects_conflicts() -> crate::Result<()> {
+        assert!(chat_options(&[])?.get("VisionProjector").is_none());
+        let root = std::env::temp_dir().join("Bonsai vision projector package");
+        for projector in ["bonsai", "zwz2"] {
+            let selection = ["--vision-projector".into(), projector.into()];
+            assert_eq!(chat_options(&selection)?["VisionProjector"], projector);
+            let mut arguments = vec![
+                "--installation-directory".into(),
+                root.clone().into_os_string(),
+                "--data-directory".into(),
+                root.join("data").into_os_string(),
+            ];
+            arguments.extend(selection);
+            assert_eq!(
+                installed_chat(&arguments)?["options"]["VisionProjector"],
+                projector
+            );
+        }
+        for arguments in [
+            vec!["--vision-projector"],
+            vec![
+                "--vision-projector",
+                "bonsai",
+                "--vision-projector",
+                "zwz2",
+            ],
+            vec!["--no-mmproj", "--vision-projector", "zwz2"],
+            vec!["--vision-projector", "bonsai", "--no-mmproj"],
+        ] {
+            assert!(
+                chat_options(&arguments.into_iter().map(Into::into).collect::<Vec<_>>()).is_err()
             );
         }
         Ok(())

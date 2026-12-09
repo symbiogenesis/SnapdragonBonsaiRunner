@@ -356,14 +356,23 @@ fn engine(_request: &Request, _working: &Path) -> crate::Result<Value> {
     Err("Engine provisioning requires Windows.".into())
 }
 
-fn mmproj(request: &Request, working: &Path) -> crate::Result<Value> {
-    let projector = request.vision_projector.unwrap_or_default();
+fn mmproj_with(
+    request: &Request,
+    working: &Path,
+    verify: impl Fn(&Path, u64, &str) -> crate::Result<()>,
+    receive: impl FnOnce(&str, &Path, u64, &str, &Path) -> crate::Result<()>,
+) -> crate::Result<Value> {
+    crate::startup_cancel::checkpoint()?;
+    let projector = match request.vision_projector {
+        Some(projector) => projector,
+        None => bonsai_cpu_policy::default_vision_projector()?,
+    };
     let selected =
         bonsai_cpu_policy::vision_projector_artifact(&request.data_directory, projector)?;
     if request.verify_only {
-        crate::startup_download::verify(&selected.path, selected.bytes, &selected.sha256)?;
-    } else {
-        crate::startup_download::receive(
+        verify(&selected.path, selected.bytes, &selected.sha256)?;
+    } else if verify(&selected.path, selected.bytes, &selected.sha256).is_err() {
+        receive(
             &selected.url,
             &selected.path,
             selected.bytes,
@@ -380,6 +389,15 @@ fn mmproj(request: &Request, working: &Path) -> crate::Result<Value> {
         "Sha256": selected.sha256,
         "Qualification": "pretrained vision projector artifact integrity only"
     }))
+}
+
+fn mmproj(request: &Request, working: &Path) -> crate::Result<Value> {
+    mmproj_with(
+        request,
+        working,
+        crate::startup_download::verify,
+        crate::startup_download::receive,
+    )
 }
 
 fn nariq_model(request: &Request, working: &Path) -> crate::Result<Value> {
@@ -1890,7 +1908,8 @@ mod tests {
             crate::startup_process::unique()
         ));
         for (projector, explicit) in [
-            (bonsai_cpu_policy::VisionProjector::Bonsai, None),
+            (bonsai_cpu_policy::default_vision_projector()?, None),
+            (bonsai_cpu_policy::VisionProjector::Bonsai, Some("bonsai")),
             (bonsai_cpu_policy::VisionProjector::Zwz2, Some("zwz2")),
         ] {
             let artifact = bonsai_cpu_policy::vision_projector_artifact(&data, projector)?;
@@ -1927,6 +1946,119 @@ mod tests {
             .is_err()
         );
         fs::remove_dir_all(&data).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn mmproj_short_circuits_verified_cache_without_acquiring_download_lock() -> crate::Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "Bonsai-Provision-Mmproj-ShortCircuit-{}",
+            crate::startup_process::unique()
+        ));
+        let data = root.join("data");
+        let working = root.join("working");
+        fs::create_dir_all(&data).map_err(|error| error.to_string())?;
+        fs::create_dir_all(&working).map_err(|error| error.to_string())?;
+        let _cleanup = crate::fs_guard::TempDirGuard::new(root);
+
+        let default_projector = bonsai_cpu_policy::default_vision_projector()?;
+        let default_artifact =
+            bonsai_cpu_policy::vision_projector_artifact(&data, default_projector)?;
+        fs::create_dir_all(
+            default_artifact
+                .path
+                .parent()
+                .ok_or("Missing mmproj parent.")?,
+        )
+        .map_err(|error| error.to_string())?;
+        let download_lock = default_artifact.path.with_added_extension("download.lock");
+        let _held_lock = crate::startup_cache::lock_file(&download_lock)?;
+
+        let request = Request {
+            operation: Operation::Mmproj,
+            data_directory: data.clone(),
+            lock_path: None,
+            source_path: None,
+            working_directory: Some(working.clone()),
+            verify_only: false,
+            include_capabilities: false,
+            include_help: false,
+            model: "All".into(),
+            tts_quantization: "Q8_0".into(),
+            nariq_variant: None,
+            bonsai25_variant: None,
+            vision_projector: None,
+        };
+
+        // When verify succeeds (even while `.download.lock` is held), receive is never invoked.
+        let mut received = false;
+        let receipt = mmproj_with(
+            &request,
+            &working,
+            |path, bytes, sha| {
+                assert_eq!(path, default_artifact.path);
+                assert_eq!(bytes, default_artifact.bytes);
+                assert_eq!(sha, default_artifact.sha256);
+                Ok(())
+            },
+            |_, _, _, _, _| {
+                received = true;
+                Ok(())
+            },
+        )?;
+        assert!(!received);
+        assert_eq!(receipt["Status"], "verified");
+        assert_eq!(receipt["VisionProjector"], default_projector.as_str());
+        assert_eq!(receipt["MmprojPath"], json!(default_artifact.path));
+        assert_eq!(receipt["Sha256"], default_artifact.sha256);
+
+        // When verify fails and verify_only is false, receive IS invoked (and real receive contends on lock).
+        let mut receive_calls = 0_usize;
+        let zwz2_request = Request {
+            vision_projector: Some(bonsai_cpu_policy::VisionProjector::Zwz2),
+            ..request
+        };
+        let zwz2_artifact = bonsai_cpu_policy::vision_projector_artifact(
+            &data,
+            bonsai_cpu_policy::VisionProjector::Zwz2,
+        )?;
+        let zwz2_receipt = mmproj_with(
+            &zwz2_request,
+            &working,
+            |_, _, _| Err("missing".into()),
+            |url, path, bytes, sha, work| {
+                receive_calls += 1;
+                assert_eq!(url, zwz2_artifact.url);
+                assert_eq!(path, zwz2_artifact.path);
+                assert_eq!(bytes, zwz2_artifact.bytes);
+                assert_eq!(sha, zwz2_artifact.sha256);
+                assert_eq!(work, working);
+                Ok(())
+            },
+        )?;
+        assert_eq!(receive_calls, 1);
+        assert_eq!(zwz2_receipt["VisionProjector"], "zwz2");
+
+        // Verify-only propagates verification failure without calling receive.
+        let verify_only_request = Request {
+            verify_only: true,
+            ..zwz2_request
+        };
+        let mut verify_only_received = false;
+        assert!(
+            mmproj_with(
+                &verify_only_request,
+                &working,
+                |_, _, _| Err("missing".into()),
+                |_, _, _, _, _| {
+                    verify_only_received = true;
+                    Ok(())
+                },
+            )
+            .is_err()
+        );
+        assert!(!verify_only_received);
+
+        Ok(())
     }
 
     #[test]

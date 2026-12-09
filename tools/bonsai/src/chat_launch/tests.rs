@@ -2432,7 +2432,7 @@ fn best_defaults_wire_rsq4kvf_checkpoints_hexagon_poll_and_v0_1_50_coexistence()
     let mut base: Request =
         serde_json::from_value(fixture.request.clone()).map_err(|e| e.to_string())?;
     base.native_engine = true;
-    base.validate_native_runtime_with_capabilities(None, Some(ample), true, false)?;
+    base.validate_native_runtime_with_capabilities(None, Some(ample), true, false, false)?;
     assert_eq!(base.kv_cache, Some(KvCache::Rsq4Kvf));
     assert_eq!(base.prompt_reuse, Some(PromptReuse::PromptEndAndLatest));
     assert_eq!(base.prompt_reuse_checkpoints, Some(2));
@@ -2447,14 +2447,14 @@ fn best_defaults_wire_rsq4kvf_checkpoints_hexagon_poll_and_v0_1_50_coexistence()
         serde_json::from_value(fixture.request.clone()).map_err(|e| e.to_string())?;
     cpu_req.native_engine = true;
     cpu_req.placement = Some(Placement::Cpu);
-    cpu_req.validate_native_runtime_with_capabilities(None, Some(ample), true, false)?;
+    cpu_req.validate_native_runtime_with_capabilities(None, Some(ample), true, false, false)?;
     assert_eq!(cpu_req.hexagon_poll_ms, None);
 
     let mut nariq_req: Request =
         serde_json::from_value(fixture.request.clone()).map_err(|e| e.to_string())?;
     nariq_req.native_engine = true;
     nariq_req.nariq_variant = Some(bonsai_cpu_policy::NariqVariant::Bpw2_5);
-    nariq_req.validate_native_runtime_with_capabilities(None, Some(ample), true, false)?;
+    nariq_req.validate_native_runtime_with_capabilities(None, Some(ample), true, false, false)?;
     assert_eq!(nariq_req.hexagon_poll_ms, None);
     assert_eq!(nariq_req.kv_cache, Some(KvCache::Rsq4Kvf));
 
@@ -2501,7 +2501,7 @@ fn best_defaults_wire_rsq4kvf_checkpoints_hexagon_poll_and_v0_1_50_coexistence()
         serde_json::from_value(fixture.request.clone()).map_err(|e| e.to_string())?;
     fallback_req.native_engine = true;
     fallback_req.bonsai25_variant = Some(bonsai_cpu_policy::Bonsai25Variant::Ptq1);
-    fallback_req.validate_native_runtime_with_capabilities(None, Some(tight_mem), true, false)?;
+    fallback_req.validate_native_runtime_with_capabilities(None, Some(tight_mem), true, false, false)?;
     assert_eq!(fallback_req.prompt_reuse_checkpoints, Some(1));
 
     // 3. v0.1.50 coexistence auto-activates suffix (draft_max=4) alongside wy-f32 + mmproj,
@@ -2520,7 +2520,7 @@ fn best_defaults_wire_rsq4kvf_checkpoints_hexagon_poll_and_v0_1_50_coexistence()
     v50_rejected.ffn_compensation = v50.ffn_compensation.clone();
     assert!(
         v50_rejected
-            .validate_native_runtime_with_capabilities(None, Some(ample), true, false)
+            .validate_native_runtime_with_capabilities(None, Some(ample), true, false, false)
             .is_err()
     );
     let mut ambiguous: Request =
@@ -2529,11 +2529,11 @@ fn best_defaults_wire_rsq4kvf_checkpoints_hexagon_poll_and_v0_1_50_coexistence()
     ambiguous.extra_loras = v50.extra_loras.clone();
     assert!(
         ambiguous
-            .validate_native_runtime_with_capabilities(None, Some(ample), true, true)
+            .validate_native_runtime_with_capabilities(None, Some(ample), true, true, false)
             .is_err()
     );
     v50.no_daisyrose_lora = true;
-    v50.validate_native_runtime_with_capabilities(None, Some(ample), true, true)?;
+    v50.validate_native_runtime_with_capabilities(None, Some(ample), true, true, false)?;
     assert_eq!(v50.spec_type, Some(SpeculationType::Suffix));
     assert_eq!(v50.draft_max, Some(4));
     assert_eq!(v50.cpu_prefill_tokens, Some(16));
@@ -2560,6 +2560,192 @@ fn best_defaults_wire_rsq4kvf_checkpoints_hexagon_poll_and_v0_1_50_coexistence()
     assert!(args.windows(2).any(|w| w == ["--hexagon-poll-ms", "2"]));
     assert!(args.windows(2).any(|w| w == ["--spec-type", "suffix"]));
     assert!(args.windows(2).any(|w| w == ["--draft-max", "4"]));
+
+    fs::remove_dir_all(fixture.root).map_err(|error| error.to_string())
+}
+
+#[test]
+fn vision_projector_validates_v0_1_55_gate_conflicts_and_prepared_serialization()
+-> crate::Result<()> {
+    let fixture = fixture("vision-projector")?;
+    let gib = 1024_u64 * 1024 * 1024;
+    let ample = bonsai_cpu_policy::Bonsai25MemorySnapshot {
+        total_physical_bytes: 32 * gib,
+        available_physical_bytes: 32 * gib,
+    };
+
+    // 1. Explicit Zwz2 requires prism-inference >= 0.1.55.
+    let mut zwz2_payload = fixture.request.clone();
+    zwz2_payload["VisionProjector"] = json!("zwz2");
+    let mut zwz2_rejected: Request =
+        serde_json::from_value(zwz2_payload.clone()).map_err(|e| e.to_string())?;
+    let err = zwz2_rejected
+        .validate_native_runtime_with_capabilities(None, Some(ample), true, true, false)
+        .err()
+        .ok_or("Expected zwz2 to be rejected when v0.1.55 is unsupported.")?;
+    assert!(err.contains("0.1.55"), "{err}");
+    assert!(
+        prepare_for_host_with_capabilities(
+            serde_json::from_value(zwz2_payload.clone()).map_err(|e| e.to_string())?,
+            true,
+            None,
+            Some(ample),
+            true,
+            true,
+            false,
+        )
+        .is_err()
+    );
+
+    let zwz2_plan = prepare_for_host_with_capabilities(
+        serde_json::from_value(zwz2_payload).map_err(|e| e.to_string())?,
+        true,
+        None,
+        Some(ample),
+        true,
+        true,
+        true,
+    )?;
+    assert_eq!(
+        zwz2_plan.request.vision_projector,
+        Some(VisionProjector::Zwz2)
+    );
+    assert_eq!(
+        zwz2_plan.request.resolved_vision_projector_with(true)?,
+        VisionProjector::Zwz2
+    );
+    let zwz2_prepared = prepared_configuration(
+        &zwz2_plan.request,
+        None,
+        false,
+        false,
+        &fixture.working,
+    )?;
+    assert_eq!(
+        zwz2_prepared.configuration_v1.vision_projector,
+        Some(VisionProjector::Zwz2)
+    );
+    let zwz2_json = serde_json::to_value(&zwz2_prepared).map_err(|e| e.to_string())?;
+    assert_eq!(zwz2_json["ConfigurationV1"]["VisionProjector"], "zwz2");
+    let zwz2_roundtrip: PreparedResponse =
+        serde_json::from_value(zwz2_json).map_err(|e| e.to_string())?;
+    assert_eq!(
+        zwz2_roundtrip.configuration_v1.vision_projector,
+        Some(VisionProjector::Zwz2)
+    );
+    let zwz2_args = legacy_arguments(&zwz2_prepared.configuration_v1)?;
+    assert!(
+        zwz2_args
+            .windows(2)
+            .any(|w| w == ["--vision-projector", "zwz2"])
+    );
+    assert!(!zwz2_args.iter().any(|arg| arg == "--no-mmproj"));
+
+    // 2. Explicit Bonsai is admitted regardless of v0.1.55 capability and serializes cleanly.
+    let mut bonsai_payload = fixture.request.clone();
+    bonsai_payload["VisionProjector"] = json!("bonsai");
+    let bonsai_plan = prepare_for_host_with_capabilities(
+        serde_json::from_value(bonsai_payload).map_err(|e| e.to_string())?,
+        true,
+        None,
+        Some(ample),
+        true,
+        true,
+        false,
+    )?;
+    assert_eq!(
+        bonsai_plan.request.resolved_vision_projector_with(false)?,
+        VisionProjector::Bonsai
+    );
+    let bonsai_prepared = prepared_configuration(
+        &bonsai_plan.request,
+        None,
+        false,
+        false,
+        &fixture.working,
+    )?;
+    assert_eq!(
+        bonsai_prepared.configuration_v1.vision_projector,
+        Some(VisionProjector::Bonsai)
+    );
+    let bonsai_json = serde_json::to_value(&bonsai_prepared).map_err(|e| e.to_string())?;
+    assert_eq!(bonsai_json["ConfigurationV1"]["VisionProjector"], "bonsai");
+    let bonsai_args = legacy_arguments(&bonsai_prepared.configuration_v1)?;
+    assert!(
+        bonsai_args
+            .windows(2)
+            .any(|w| w == ["--vision-projector", "bonsai"])
+    );
+
+    // 3. Omitted VisionProjector follows effective_default_vision_projector and omits CLI override.
+    let default_req: Request =
+        serde_json::from_value(fixture.request.clone()).map_err(|e| e.to_string())?;
+    assert_eq!(default_req.vision_projector, None);
+    assert_eq!(
+        default_req.resolved_vision_projector_with(false)?,
+        effective_default_vision_projector(false)?
+    );
+    assert_eq!(
+        default_req.resolved_vision_projector_with(true)?,
+        effective_default_vision_projector(true)?
+    );
+    let default_prepared =
+        prepared_configuration(&default_req, None, false, false, &fixture.working)?;
+    assert_eq!(default_prepared.configuration_v1.vision_projector, None);
+    let default_json = serde_json::to_value(&default_prepared).map_err(|e| e.to_string())?;
+    let default_roundtrip: PreparedResponse =
+        serde_json::from_value(default_json).map_err(|e| e.to_string())?;
+    assert_eq!(default_roundtrip.configuration_v1.vision_projector, None);
+    let default_args = legacy_arguments(&default_prepared.configuration_v1)?;
+    assert!(!default_args.iter().any(|arg| arg == "--vision-projector"));
+
+    // 4. Reject invalid VisionProjector values and conflicts with NoMmproj, NariqVariant, and Vulkan.
+    let mut bad_value = fixture.request.clone();
+    bad_value["VisionProjector"] = json!("unknown");
+    assert!(serde_json::from_value::<Request>(bad_value).is_err());
+
+    for patch in [
+        json!({"NoMmproj": true, "VisionProjector": "zwz2"}),
+        json!({"NoMmproj": true, "VisionProjector": "bonsai"}),
+        json!({"NariqVariant": "2.5bpw", "VisionProjector": "bonsai"}),
+        json!({"Placement": "vulkan", "VisionProjector": "bonsai"}),
+    ] {
+        let mut conflict = fixture.request.clone();
+        if let (Some(target), Some(patch_obj)) = (conflict.as_object_mut(), patch.as_object()) {
+            for (key, value) in patch_obj {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+        let mut req: Request = serde_json::from_value(conflict).map_err(|e| e.to_string())?;
+        assert!(
+            req.validate_native_runtime_with_capabilities(None, Some(ample), true, true, true)
+                .is_err(),
+            "expected conflict rejection for {patch}"
+        );
+        assert!(
+            req.resolved_vision_projector_with(true).is_err(),
+            "expected resolved_vision_projector_with rejection for {patch}"
+        );
+    }
+
+    // 5. When VisionProjector is None, non-vision modes resolve to Bonsai without failing.
+    for patch in [
+        json!({"NoMmproj": true}),
+        json!({"NariqVariant": "2.5bpw"}),
+        json!({"Placement": "vulkan"}),
+    ] {
+        let mut non_vision = fixture.request.clone();
+        if let (Some(target), Some(patch_obj)) = (non_vision.as_object_mut(), patch.as_object()) {
+            for (key, value) in patch_obj {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+        let req: Request = serde_json::from_value(non_vision).map_err(|e| e.to_string())?;
+        assert_eq!(
+            req.resolved_vision_projector_with(true)?,
+            VisionProjector::Bonsai
+        );
+    }
 
     fs::remove_dir_all(fixture.root).map_err(|error| error.to_string())
 }

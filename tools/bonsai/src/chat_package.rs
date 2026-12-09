@@ -501,6 +501,7 @@ pub(crate) fn check_launch_option_names(
                 | "NoDaisyRoseLora"
                 | "NoResidualDirection"
                 | "NoMmproj"
+                | "VisionProjector"
                 | "NariqVariant"
                 | "Bonsai25Variant"
                 | "NativeEngine"
@@ -866,6 +867,19 @@ mod tests {
             .is_err()
         );
         assert!(!launched);
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn vision_projector_launch_option_is_admitted() -> crate::Result<()> {
+        let root = fixture()?;
+        let package = installed(&root)?;
+        let directory = PathBuf::from(package["Directory"].as_str().ok_or("Missing directory.")?);
+        for projector in ["bonsai", "zwz2"] {
+            let options = launch_options(&directory, json!({"VisionProjector": projector}))?;
+            assert_eq!(options["VisionProjector"], projector);
+        }
         fs::remove_dir_all(root).map_err(|error| error.to_string())?;
         Ok(())
     }
