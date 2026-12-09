@@ -33,7 +33,11 @@ fn startup_command(command: &str, request: &Value) -> bool {
             | "artifact"
             | "doctor"
             | "release-package"
-    ) || (command == "zwz2-screen" && request["operation"] == "discover")
+    ) || (command == "zwz2-screen"
+        && matches!(
+            request["operation"].as_str(),
+            Some("discover" | "capture-projector")
+        ))
         || (command == "speech-build"
             && matches!(request["operation"].as_str(), Some("models" | "build")))
         || (command == "speech-evaluation" && request["operation"] == "evaluate")

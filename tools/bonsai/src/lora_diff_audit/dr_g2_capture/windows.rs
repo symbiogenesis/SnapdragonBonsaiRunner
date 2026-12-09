@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 
 mod discovery;
 pub(super) use discovery::discover;
+mod projector_capture;
+pub(super) use projector_capture::capture_projector;
 
 use super::super::gguf_adapter::{VerifyPolicy, verify_lora_gguf_with_checkpoint};
 use super::{
