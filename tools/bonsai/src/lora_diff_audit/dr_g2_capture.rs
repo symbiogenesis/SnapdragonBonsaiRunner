@@ -32,6 +32,7 @@ use super::{Operation, Request, validate_output_path};
 #[cfg(windows)]
 mod discovery;
 pub(super) mod discovery_budget;
+pub(super) mod projector_capture;
 mod server_arguments;
 #[cfg(windows)]
 mod windows;
@@ -2785,6 +2786,18 @@ pub(super) fn discover(request: Value) -> crate::Result<Value> {
     {
         let _ = request;
         Err("ZwZ2 discovery requires native Windows process and power supervision.".into())
+    }
+}
+
+pub(super) fn capture_projector(request: Value) -> crate::Result<Value> {
+    #[cfg(windows)]
+    {
+        windows::capture_projector(request)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = request;
+        Err("capture-projector requires Windows.".into())
     }
 }
 

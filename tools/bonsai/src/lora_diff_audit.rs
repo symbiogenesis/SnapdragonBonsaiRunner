@@ -14,6 +14,8 @@ pub fn zwz2_screen(request: serde_json::Value) -> crate::Result<serde_json::Valu
     match request["operation"].as_str() {
         Some("plan-discovery") => dr_g2_capture::discovery_budget::plan(request),
         Some("discover") => dr_g2_capture::discover(request),
+        Some("plan-projector-capture") => dr_g2_capture::projector_capture::plan(request),
+        Some("capture-projector") => dr_g2_capture::capture_projector(request),
         Some("replay-discovery") => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
