@@ -227,6 +227,34 @@ pub fn pinned_prism_version_supports_v0_1_50() -> bool {
     pinned_prism_version().is_some_and(|version| version_at_least(&version, (0, 1, 50)))
 }
 
+/// Reports whether the compiled Prism lock version is `>= 0.1.55` (no prerelease)
+/// and supports the ZwZ2 Q8_0 vision projector (`mmproj`).
+#[must_use]
+pub fn pinned_prism_version_supports_v0_1_55() -> bool {
+    pinned_prism_version().is_some_and(|version| version_at_least(&version, (0, 1, 55)))
+}
+
+/// Resolves the effective default vision projector from the compiled ZwZ2 lock.
+///
+/// # Errors
+/// Rejects lockfile drift or when `defaultEnabled: true` while `zwz2_supported` is `false`.
+pub fn effective_default_vision_projector(
+    zwz2_supported: bool,
+) -> Result<crate::VisionProjector, String> {
+    resolve_effective_default_vision_projector(crate::default_vision_projector(), zwz2_supported)
+}
+
+fn resolve_effective_default_vision_projector(
+    default_projector: Result<crate::VisionProjector, String>,
+    zwz2_supported: bool,
+) -> Result<crate::VisionProjector, String> {
+    let default_projector = default_projector?;
+    if default_projector == crate::VisionProjector::Zwz2 && !zwz2_supported {
+        return Err("Default ZwZ2 vision projector requires prism-inference >= 0.1.55.".into());
+    }
+    Ok(default_projector)
+}
+
 /// Checks the prefill and speculation rules common to each startup boundary.
 ///
 /// # Errors
@@ -317,6 +345,9 @@ pub struct PreparedChat {
     pub no_residual_direction: bool,
     /// Disable the vision projector.
     pub no_mmproj: bool,
+    /// Optional pinned vision projector selection (`bonsai` or `zwz2`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision_projector: Option<crate::VisionProjector>,
     /// Selected Bonsai 2.5 representation.
     pub bonsai25_variant: Option<Bonsai25Variant>,
     /// Explicit NariQ representation.
@@ -411,4 +442,110 @@ pub struct Synthesis {
     pub no_weight_edit: bool,
     /// Optional override of synthesis threads.
     pub threads: Option<usize>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_prepared_chat(vision_projector: Option<crate::VisionProjector>) -> PreparedChat {
+        PreparedChat {
+            broker: PathBuf::from(r"C:\bin\bonsai-broker.exe"),
+            data: PathBuf::from(r"C:\data"),
+            evidence: PathBuf::from(r"C:\evidence"),
+            frontend_port: 8080,
+            backend_port: 8081,
+            require_broker_pipe: true,
+            daisyrose_lora: None,
+            no_daisyrose_lora: false,
+            residual_direction: None,
+            no_residual_direction: false,
+            no_mmproj: false,
+            vision_projector,
+            bonsai25_variant: Some(Bonsai25Variant::Pq2),
+            nariq_variant: None,
+            native_row_workers: 4,
+            prompt_reuse: Some("latest".to_owned()),
+            prompt_reuse_checkpoints: Some(1),
+            prompt_reuse_checkpoint_bytes: None,
+            kv_cache: Some("rsq4kvf".to_owned()),
+            cpu_prefill_tokens: Some(16),
+            cpu_prefill_gdn: Some("wy-f32".to_owned()),
+            spec_type: None,
+            draft_max: None,
+            cpu_family: None,
+            placement: Some("composite".to_owned()),
+            hexagon_poll_ms: None,
+            extra_loras: Vec::new(),
+            compacted_ffn_plan: None,
+            ffn_compensation: None,
+            canary: None,
+            tts: None,
+        }
+    }
+
+    #[test]
+    fn prepared_chat_vision_projector_round_trips_and_omits_none() -> Result<(), String> {
+        let omitted = sample_prepared_chat(None);
+        let omitted_json = serde_json::to_string(&omitted).map_err(|error| error.to_string())?;
+        assert!(!omitted_json.contains("VisionProjector"));
+        let decoded_omitted: PreparedChat =
+            serde_json::from_str(&omitted_json).map_err(|error| error.to_string())?;
+        assert_eq!(decoded_omitted.vision_projector, None);
+
+        for projector in [
+            crate::VisionProjector::Bonsai,
+            crate::VisionProjector::Zwz2,
+        ] {
+            let prepared = sample_prepared_chat(Some(projector));
+            let json_text = serde_json::to_string(&prepared).map_err(|error| error.to_string())?;
+            let expected_field = format!("\"VisionProjector\":\"{}\"", projector.as_str());
+            assert!(json_text.contains(&expected_field), "{json_text}");
+            let decoded: PreparedChat =
+                serde_json::from_str(&json_text).map_err(|error| error.to_string())?;
+            assert_eq!(decoded.vision_projector, Some(projector));
+        }
+
+        let mut invalid: serde_json::Value =
+            serde_json::from_str(&omitted_json).map_err(|error| error.to_string())?;
+        invalid["VisionProjector"] = serde_json::json!("unknown");
+        assert!(serde_json::from_value::<PreparedChat>(invalid).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pinned_prism_version_and_effective_default_vision_projector_gate_v0_1_55()
+    -> Result<(), String> {
+        assert!(!version_at_least("0.1.54", (0, 1, 55)));
+        assert!(!version_at_least("0.1.55-rc1", (0, 1, 55)));
+        assert!(version_at_least("0.1.55", (0, 1, 55)));
+        assert!(version_at_least("0.2.0", (0, 1, 55)));
+
+        let expected_v0_1_55 =
+            pinned_prism_version().is_some_and(|version| version_at_least(&version, (0, 1, 55)));
+        assert_eq!(pinned_prism_version_supports_v0_1_55(), expected_v0_1_55);
+
+        assert_eq!(
+            effective_default_vision_projector(false)?,
+            crate::VisionProjector::Bonsai
+        );
+        assert_eq!(
+            effective_default_vision_projector(true)?,
+            crate::VisionProjector::Bonsai
+        );
+
+        let mut enabled_lock: serde_json::Value =
+            serde_json::from_str(crate::ZWZ2_MMPROJ_LOCK).map_err(|error| error.to_string())?;
+        enabled_lock["defaultEnabled"] = serde_json::json!(true);
+        let enabled_default =
+            crate::bonsai25::default_vision_projector_from_lock(&enabled_lock.to_string());
+        assert_eq!(enabled_default, Ok(crate::VisionProjector::Zwz2));
+        assert!(resolve_effective_default_vision_projector(enabled_default.clone(), false).is_err());
+        assert_eq!(
+            resolve_effective_default_vision_projector(enabled_default, true)?,
+            crate::VisionProjector::Zwz2
+        );
+        assert!(resolve_effective_default_vision_projector(Err("drift".into()), true).is_err());
+        Ok(())
+    }
 }
