@@ -71,6 +71,7 @@ impl ModelLifecycle {
             Event::Restarting => matches!(self, Self::StoppingGeneration),
             Event::ContextCapacity(_)
             | Event::VisionAvailable(_)
+            | Event::VisionProjector(_)
             | Event::DaisyRoseAvailable(_)
             | Event::ExtraAdaptersAvailable(_)
             | Event::CompactedFfnActive(_)

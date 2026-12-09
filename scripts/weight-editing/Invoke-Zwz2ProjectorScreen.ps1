@@ -920,8 +920,13 @@ try {
             $resultSummary['summaryReceiptSha256'] = $written.sha256
         }
         'HeldoutPair' {
-            $bonsaiSrv = & $resolveBonsaiServer
-            $zwz2Srv = & $resolveZwz2Server
+            $pairSrv = if (-not [string]::IsNullOrWhiteSpace($Zwz2ServerPath) -or $SourceBuildTrial) {
+                $zwz2Srv = & $resolveZwz2Server
+                [pscustomobject]@{ path = $zwz2Srv.identity.path; sha256 = $zwz2Srv.identity.sha256; sourceBuildTrial = $zwz2Srv.sourceBuildTrial }
+            } else {
+                $bonsaiSrv = & $resolveBonsaiServer
+                [pscustomobject]@{ path = $bonsaiSrv.path; sha256 = $lockedServerSha256; sourceBuildTrial = $false }
+            }
             $responsesOut = Join-Path -Path $effectiveOutputDir -ChildPath 'heldout-pair-responses.json'
             $evidenceOut = Join-Path -Path $effectiveOutputDir -ChildPath 'heldout-pair-evidence.json'
             $req = [ordered]@{
@@ -932,8 +937,7 @@ try {
                 modelPath             = $pq2ModelPath
                 bonsaiMmprojPath      = $bonsaiMmprojPath
                 zwz2MmprojPath        = $zwz2MmprojPath
-                bonsaiServerPath      = $bonsaiSrv.path
-                zwz2ServerPath        = $zwz2Srv.identity.path
+                serverPath            = $pairSrv.path
                 estimatedTotalSeconds = $EstimatedTotalSeconds
                 timeBudgetSeconds     = $AllowanceSeconds
                 budgetReason          = $BudgetReason
@@ -946,11 +950,13 @@ try {
                 outputPath            = $effectiveReceiptPath
             }
             if ($AdapterMode -ceq 'daisyrose') {
-                $req['adapterPath'] = $daisyRoseAdapterPath
+                $req['daisyRoseAdapterPath'] = $daisyRoseAdapterPath
             }
-            if ($zwz2Srv.sourceBuildTrial) {
+            if ($pairSrv.sourceBuildTrial) {
                 $req['sourceBuildTrial'] = $true
-                $req['zwz2ServerSha256'] = $zwz2Srv.identity.sha256
+                $req['serverSha256'] = $pairSrv.sha256
+            } else {
+                $req['serverSha256'] = $lockedServerSha256
             }
             $run = Invoke-StagedZwz2Screen -ExePath $stagedTool.path -StageRoot $stageRoot -RequestName 'capture-projector' -Request $req
             $outerPowerAfter = ConvertTo-ObservedPowerSnapshot -Snapshot (Get-HostPowerSnapshot)
