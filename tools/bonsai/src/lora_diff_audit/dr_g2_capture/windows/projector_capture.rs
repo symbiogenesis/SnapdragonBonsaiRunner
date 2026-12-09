@@ -395,7 +395,10 @@ fn run_projector_arm(
 
     let memory = server_memory(&process);
     let stop = stop_server(&process, shutdown_deadline);
-    let lingering = process.active_processes().ok();
+    let lingering = process
+        .active_processes()
+        .ok()
+        .and_then(|count| usize::try_from(count).ok());
     let stop_error = stop.as_ref().err().map(ToString::to_string);
     drop(process);
     drop(credentials);
@@ -487,7 +490,7 @@ fn collect_heldout_pairs<'a>(
     clippy::too_many_lines,
     reason = "Owns sequential projector capture intake, both server arms, cleanup, artifacts, and Contract B receipt."
 )]
-pub(super) fn capture_projector(value: Value) -> crate::Result<Value> {
+pub(in super::super) fn capture_projector(value: Value) -> crate::Result<Value> {
     let started = Instant::now();
     let validated: ValidatedCaptureProjectorRequest = validate_capture_projector_request(value)?;
     let budget_seconds = validated.budget_seconds;
@@ -678,8 +681,8 @@ pub(super) fn capture_projector(value: Value) -> crate::Result<Value> {
     let evidence_sha256 =
         write_pretty_json_with_sha256(&validated.request.evidence_output_path, &evidence)?;
 
-    let mut all_power_samples = arm_a.power_samples;
-    all_power_samples.extend(arm_b.power_samples);
+    let mut all_power_samples = arm_a.power_samples.clone();
+    all_power_samples.extend(arm_b.power_samples.iter().cloned());
     let arm_power_comparison = compare_samples(&all_power_samples);
 
     let owner_power_after = crate::host_cpu::power_snapshot();

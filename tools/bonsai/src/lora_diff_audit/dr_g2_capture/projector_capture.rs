@@ -16,7 +16,7 @@ use std::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::readiness::{
+use super::super::readiness::{
     BaseModelProfile, BlindResponseEntry, DrG2Evidence, MultimodalArm, MultimodalPromptPair,
     ScoredAnswerCompletion, ScoredAnswerStatus, build_dr_g2_contract,
     capture_admission::locked_server, hash_contract, with_vision_primary,

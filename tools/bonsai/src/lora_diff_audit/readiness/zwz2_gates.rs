@@ -645,7 +645,7 @@ fn compare_projector_discovery_screen(request: Value) -> crate::Result<Value> {
     }
     let req: Req =
         serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
-    let _ = (req.schema_version, req.operation, req.mode);
+    let _ = (req.schema_version, &req.operation, &req.mode);
     let (bonsai_summary, bonsai_receipt) = req.bonsai.verify_and_read(VisionProjector::Bonsai)?;
     let (zwz2_summary, zwz2_receipt) = req.zwz2.verify_and_read(VisionProjector::Zwz2)?;
     if bonsai_summary["deviceModel"] != zwz2_summary["deviceModel"] {
@@ -717,7 +717,7 @@ fn compare_projector_heldout_promotion(request: Value) -> crate::Result<Value> {
     }
     let req: Req =
         serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
-    let _ = (req.schema_version, req.operation, req.mode);
+    let _ = (req.schema_version, &req.operation, &req.mode);
     let bonsai = verify_heldout_vision_review(&req.bonsai, VisionProjector::Bonsai, None, None)?;
     let zwz2 = verify_heldout_vision_review(&req.zwz2, VisionProjector::Zwz2, None, None)?;
     if bonsai.vision_settings != zwz2.vision_settings
@@ -1056,7 +1056,7 @@ fn verify_projector_pair_capture(
 fn compare_projector_heldout_pair(request: Value, prism_lock_json: &str) -> crate::Result<Value> {
     let req: HeldoutPairRequest =
         serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
-    let _ = (req.schema_version, req.operation, req.mode);
+    let _ = (req.schema_version, &req.operation, &req.mode);
     if !matches!(req.expected_adapter_mode.as_str(), "none" | "daisyrose") {
         return Err("Unsupported expectedAdapterMode; expected 'none' or 'daisyrose'.".into());
     }
@@ -1816,6 +1816,7 @@ fn readiness_with_prism_lock(request: Value, prism_lock_json: &str) -> crate::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lora_diff_audit::readiness::{agent_reviews, zwz2_discovery};
     use std::fs;
 
     fn temp_dir(name: &str) -> crate::Result<PathBuf> {
@@ -2183,7 +2184,7 @@ mod tests {
             .as_array()
             .ok_or("Missing blind key entries.")?;
 
-        let policy_sha = super::agent_reviews::vision_policy()?["policySha256"].clone();
+        let policy_sha = agent_reviews::vision_policy()?["policySha256"].clone();
         let img_context = json!({
             "modality": "image-and-text",
             "configurationSha256": "aa".repeat(32),
@@ -2728,7 +2729,7 @@ mod tests {
                     "promptSha256": case.prompt_sha256(),
                     "category": case.category,
                     "imageSha256": case.image_sha256,
-                    "maxCompletionTokens": super::zwz2_discovery::COMPLETION_CAP,
+                    "maxCompletionTokens": zwz2_discovery::COMPLETION_CAP,
                     "attempts": [arm(1), arm(2)],
                     "repeatedMissedFacts": facts,
                 }))
