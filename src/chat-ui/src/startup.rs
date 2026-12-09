@@ -246,7 +246,7 @@ fn prepared_configuration(output: &str) -> io::Result<crate::client::Config> {
         residual_direction: prepared.residual_direction,
         no_residual_direction: prepared.no_residual_direction,
         no_mmproj: prepared.no_mmproj,
-        vision_projector: None,
+        vision_projector: prepared.vision_projector,
         bonsai25_variant: prepared.bonsai25_variant.map(|variant| match variant {
             Bonsai25Variant::Pq2 => client::Bonsai25Variant::Pq2,
             Bonsai25Variant::Ptq1 => client::Bonsai25Variant::Ptq1,
@@ -993,6 +993,62 @@ mod tests {
         }
         value["ConfigurationV1"]["Canary"]["KeyFile"] = serde_json::json!("missing.key");
         assert!(prepared_configuration(&value.to_string()).is_err());
+        fs::remove_dir_all(directory)
+    }
+
+    #[test]
+    fn prepared_configuration_maps_and_validates_vision_projector() -> io::Result<()> {
+        let directory = scratch("vision-projector")?;
+        let broker = directory.join("bonsai-broker.exe");
+        fs::write(&broker, [])?;
+        let base = serde_json::json!({
+            "ConfigurationV1": {
+                "Broker": broker,
+                "Data": directory,
+                "Evidence": directory,
+                "FrontendPort": 5173,
+                "BackendPort": 8081,
+                "RequireBrokerPipe": true,
+                "NoDaisyroseLora": true,
+                "NoResidualDirection": true,
+                "NoMmproj": false,
+                "NativeRowWorkers": 4
+            }
+        });
+
+        let omitted = prepared_configuration(&base.to_string())?;
+        assert_eq!(omitted.vision_projector, None);
+
+        let mut zwz2 = base.clone();
+        zwz2["ConfigurationV1"]["VisionProjector"] = serde_json::json!("zwz2");
+        let parsed_zwz2 = prepared_configuration(&zwz2.to_string())?;
+        assert_eq!(
+            parsed_zwz2.vision_projector,
+            Some(bonsai_cpu_policy::VisionProjector::Zwz2)
+        );
+
+        let mut bonsai = base.clone();
+        bonsai["ConfigurationV1"]["VisionProjector"] = serde_json::json!("bonsai");
+        let parsed_bonsai = prepared_configuration(&bonsai.to_string())?;
+        assert_eq!(
+            parsed_bonsai.vision_projector,
+            Some(bonsai_cpu_policy::VisionProjector::Bonsai)
+        );
+
+        for projector in ["zwz2", "bonsai"] {
+            let mut conflict = base.clone();
+            conflict["ConfigurationV1"]["NoMmproj"] = serde_json::json!(true);
+            conflict["ConfigurationV1"]["VisionProjector"] = serde_json::json!(projector);
+            assert!(
+                prepared_configuration(&conflict.to_string()).is_err(),
+                "{projector}"
+            );
+        }
+
+        let mut invalid = base;
+        invalid["ConfigurationV1"]["VisionProjector"] = serde_json::json!("other");
+        assert!(prepared_configuration(&invalid.to_string()).is_err());
+
         fs::remove_dir_all(directory)
     }
 

@@ -239,6 +239,7 @@ struct State {
     model: ModelLifecycle,
     awaiting_first_token: bool,
     vision_available: bool,
+    vision_projector: Option<bonsai_cpu_policy::VisionProjector>,
     preview: bool,
     input: String,
     input_revision: u64,
@@ -437,6 +438,7 @@ impl State {
             model: ModelLifecycle::Unavailable,
             awaiting_first_token: false,
             vision_available: false,
+            vision_projector: None,
             preview: true,
             input: String::new(),
             input_revision: 0,
@@ -920,6 +922,7 @@ impl State {
     fn reset_model_capabilities(&mut self) {
         self.context_tokens = None;
         self.vision_available = false;
+        self.vision_projector = None;
         self.daisyrose_available = false;
         self.daisyrose_default_scale_tenths = 0;
         self.daisyrose_max_rank = None;
@@ -1604,6 +1607,7 @@ impl State {
         let adopted = mutating_turn && self.adopt_interrupted();
         self.context_tokens = None;
         self.vision_available = false;
+        self.vision_projector = None;
         self.awaiting_first_token = false;
         self.model = ModelLifecycle::Unavailable;
         self.transcript.remove_empty_response();
@@ -1856,6 +1860,7 @@ impl State {
             }
             Event::ContextCapacity(tokens) => self.context_tokens = Some(tokens),
             Event::VisionAvailable(available) => self.vision_available = available,
+            Event::VisionProjector(projector) => self.vision_projector = projector,
             Event::DaisyRoseAvailable(readiness) => {
                 self.daisyrose_available = readiness.available;
                 self.daisyrose_default_scale_tenths = if readiness.available {
@@ -2946,9 +2951,30 @@ impl State {
         self.sidebar_status(ui);
     }
 
+    fn vision_projector_status_label(&self) -> Option<&'static str> {
+        if !matches!(
+            self.model,
+            ModelLifecycle::Ready | ModelLifecycle::Generating | ModelLifecycle::StoppingGeneration
+        ) {
+            return None;
+        }
+        Some(match (self.vision_available, self.vision_projector) {
+            (true, Some(bonsai_cpu_policy::VisionProjector::Zwz2)) => {
+                "Vision projector: ZwZ2 Q8_0 (Apache-2.0)"
+            }
+            (true, Some(bonsai_cpu_policy::VisionProjector::Bonsai) | None) => {
+                "Vision projector: Bonsai 2.5 Q8_0"
+            }
+            (false, _) => "Vision projector: disabled",
+        })
+    }
+
     fn runtime_controls(&self, ui: &mut egui::Ui) {
         ui.heading("Runtime");
         ui.label(&self.runtime_description);
+        if let Some(vision_label) = self.vision_projector_status_label() {
+            ui.label(RichText::new(vision_label).small().weak());
+        }
         ui.label(
             RichText::new("Development build. Full-context, sustained-performance and output-quality qualification remain pending.")
                 .small()
@@ -4550,6 +4576,64 @@ mod startup_tests {
         let kept_cap = moderate.capacity();
         clear_and_shrink_buffer(&mut moderate);
         assert_eq!(moderate.capacity(), kept_cap);
+
+        drop(state);
+        fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[test]
+    fn vision_projector_state_tracks_events_clears_on_stop_and_formats_labels() -> io::Result<()> {
+        use bonsai_cpu_policy::VisionProjector;
+
+        let (request, directory) = fixture()?;
+        let (commands, _incoming) = mpsc::channel();
+        let (_events, incoming_events) = client::event_channel();
+        let mut state = State::pending_startup(commands, incoming_events, request);
+
+        assert_eq!(state.vision_projector, None);
+        assert_eq!(state.vision_projector_status_label(), None);
+
+        state.model_event(Event::VisionAvailable(true));
+        state.model_event(Event::VisionProjector(Some(VisionProjector::Zwz2)));
+        assert_eq!(state.vision_projector, Some(VisionProjector::Zwz2));
+        assert_eq!(state.vision_projector_status_label(), None);
+
+        state.model_event(Event::Ready);
+        assert_eq!(
+            state.vision_projector_status_label(),
+            Some("Vision projector: ZwZ2 Q8_0 (Apache-2.0)")
+        );
+
+        state.model = ModelLifecycle::StoppingModel;
+        state.model_event(Event::ModelStopped);
+        assert!(!state.vision_available);
+        assert_eq!(state.vision_projector, None);
+        assert_eq!(state.vision_projector_status_label(), None);
+
+        state.model = ModelLifecycle::Preparing;
+        state.model_event(Event::VisionAvailable(true));
+        state.model_event(Event::VisionProjector(Some(VisionProjector::Bonsai)));
+        state.model_event(Event::Ready);
+        assert_eq!(
+            state.vision_projector_status_label(),
+            Some("Vision projector: Bonsai 2.5 Q8_0")
+        );
+
+        state.model = ModelLifecycle::StoppingGeneration;
+        state.model_event(Event::Restarting);
+        assert!(!state.vision_available);
+        assert_eq!(state.vision_projector, None);
+        assert_eq!(state.vision_projector_status_label(), None);
+
+        state.model_event(Event::Starting);
+        state.model_event(Event::VisionAvailable(false));
+        state.model_event(Event::VisionProjector(None));
+        state.model_event(Event::Ready);
+        assert_eq!(
+            state.vision_projector_status_label(),
+            Some("Vision projector: disabled")
+        );
 
         drop(state);
         fs::remove_dir_all(&directory)?;

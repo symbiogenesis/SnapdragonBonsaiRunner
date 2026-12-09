@@ -604,6 +604,7 @@ pub(crate) enum Event {
     Restarting,
     ContextCapacity(usize),
     VisionAvailable(bool),
+    VisionProjector(Option<bonsai_cpu_policy::VisionProjector>),
     DaisyRoseAvailable(DaisyRoseReadiness),
     ExtraAdaptersAvailable(Vec<ExtraAdapterReadiness>),
     CompactedFfnActive(bool),
@@ -1255,6 +1256,7 @@ fn serve_broker(
     let key = ready.key;
     let context_tokens = ready.context_tokens;
     let vision_available = ready.vision_available;
+    let vision_projector = ready.vision_projector;
     let daisyrose = ready.daisyrose;
     let extra_adapters = ready.extra_adapters;
     let compacted_ffn_active = ready.compacted_ffn_active;
@@ -1262,6 +1264,7 @@ fn serve_broker(
     let cognitive_controls = ready.cognitive_controls;
     notify(events, Event::ContextCapacity(context_tokens))?;
     notify(events, Event::VisionAvailable(vision_available))?;
+    notify(events, Event::VisionProjector(vision_projector))?;
     let daisyrose_available = daisyrose.available;
     let extra_adapters_empty = extra_adapters.is_empty();
     notify(events, Event::DaisyRoseAvailable(daisyrose))?;
@@ -1402,6 +1405,7 @@ struct ReadyMetadata {
     key: RetainedCredential,
     context_tokens: usize,
     vision_available: bool,
+    vision_projector: Option<bonsai_cpu_policy::VisionProjector>,
     daisyrose: DaisyRoseReadiness,
     extra_adapters: Vec<ExtraAdapterReadiness>,
     compacted_ffn_active: bool,
@@ -1427,6 +1431,11 @@ fn wait_ready(
                 "The broker did not report its selected context capacity. Rebuild the broker and retry.",
             ))?;
             let vision_available = input_modalities(&output)?.unwrap_or(false);
+            let vision_projector = match vision_projector_declaration(&output)? {
+                Some(declared) => declared,
+                None if vision_available => Some(config.vision_projector.unwrap_or_default()),
+                None => None,
+            };
             let daisyrose = daisyrose_adapter(&output)?.unwrap_or_else(|| DaisyRoseReadiness {
                 available: config.daisyrose_lora.is_some(),
                 ..DaisyRoseReadiness::default()
@@ -1445,6 +1454,7 @@ fn wait_ready(
                 key,
                 context_tokens,
                 vision_available,
+                vision_projector,
                 daisyrose,
                 extra_adapters,
                 compacted_ffn_active,
@@ -1715,6 +1725,24 @@ fn input_modalities(output: &[u8]) -> Result<Option<bool>> {
             "text" => Ok(false),
             _ => Err(Failure::Message(
                 "The broker reported unsupported input modalities.",
+            )),
+        },
+    )
+}
+
+fn vision_projector_declaration(
+    output: &[u8],
+) -> Result<Option<Option<bonsai_cpu_policy::VisionProjector>>> {
+    parse_unique_complete_line(
+        output,
+        "Vision projector: ",
+        "The broker reported vision projector status more than once.",
+        |value| match value {
+            "bonsai" => Ok(Some(bonsai_cpu_policy::VisionProjector::Bonsai)),
+            "zwz2" => Ok(Some(bonsai_cpu_policy::VisionProjector::Zwz2)),
+            "none" => Ok(None),
+            _ => Err(Failure::Message(
+                "The broker reported an unsupported vision projector.",
             )),
         },
     )
@@ -4746,6 +4774,49 @@ mod tests {
         assert!(input_modalities(b"Input modalities: text\nInput modalities: text\n").is_err());
         assert!(
             input_modalities(b"Input modalities: text\nInput modalities: text, image\n").is_err()
+        );
+    }
+
+    #[test]
+    fn startup_vision_projector_declaration_parses_and_rejects_duplicates() {
+        use super::vision_projector_declaration;
+        use bonsai_cpu_policy::VisionProjector;
+
+        assert_eq!(
+            vision_projector_declaration(b"Vision projector: bonsai\n"),
+            Ok(Some(Some(VisionProjector::Bonsai)))
+        );
+        assert_eq!(
+            vision_projector_declaration(b"Vision projector: zwz2\r\n"),
+            Ok(Some(Some(VisionProjector::Zwz2)))
+        );
+        assert_eq!(
+            vision_projector_declaration(b"Vision projector: none\n"),
+            Ok(Some(None))
+        );
+        // Backward compatibility: older brokers omit this line.
+        assert_eq!(
+            vision_projector_declaration(b"Input modalities: text, image\n"),
+            Ok(None)
+        );
+        // Incomplete trailing line is ignored until newline-terminated.
+        assert_eq!(
+            vision_projector_declaration(b"other output\nVision projector: zwz"),
+            Ok(None)
+        );
+        for invalid in ["", "Bonsai", "ZwZ2", "other", "bonsai "] {
+            assert!(
+                vision_projector_declaration(format!("Vision projector: {invalid}\n").as_bytes())
+                    .is_err()
+            );
+        }
+        assert!(
+            vision_projector_declaration(b"Vision projector: bonsai\nVision projector: bonsai\n")
+                .is_err()
+        );
+        assert!(
+            vision_projector_declaration(b"Vision projector: bonsai\nVision projector: zwz2\n")
+                .is_err()
         );
     }
 
