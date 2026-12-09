@@ -152,6 +152,8 @@ fn launched(args: Vec<OsString>) -> ExitCode {
         } else {
             "text"
         };
+        let vision_projector_status =
+            bonsai_broker::launcher::vision_projector_declaration(owner.vision_projector());
         let daisyrose_status = if owner.daisyrose_enabled() {
             let tenths = owner.daisyrose_default_scale_tenths();
             let rank_part = owner
@@ -225,7 +227,7 @@ fn launched(args: Vec<OsString>) -> ExitCode {
             "inactive"
         };
         let notice = format!(
-            "DEVELOPMENT ONLY: owned {profile_name} backend ready; listening on http://127.0.0.1:{}.\nContext tokens: {}\nInput modalities: {modalities}\nDaisyRose adapter: {daisyrose_status}\nExtra LoRA adapters: {extra_loras_status}\nCompacted FFN: {compacted_ffn_status}\nOrca residual projection: {residual_status}\nCognitive controls: {cognitive_status}\nProtected credentials and technical evidence: {}\n{containment} Ctrl-C stops the complete owned Job.\n",
+            "DEVELOPMENT ONLY: owned {profile_name} backend ready; listening on http://127.0.0.1:{}.\nContext tokens: {}\nInput modalities: {modalities}\nVision projector: {vision_projector_status}\nDaisyRose adapter: {daisyrose_status}\nExtra LoRA adapters: {extra_loras_status}\nCompacted FFN: {compacted_ffn_status}\nOrca residual projection: {residual_status}\nCognitive controls: {cognitive_status}\nProtected credentials and technical evidence: {}\n{containment} Ctrl-C stops the complete owned Job.\n",
             owner.port(), owner.context_tokens(), owner.evidence_directory().display()
         );
         let notified = std::io::stdout().write_all(notice.as_bytes()).is_ok();

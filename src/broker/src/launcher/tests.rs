@@ -4058,3 +4058,77 @@ fn vision_projector_cli_gates_and_routes_mmproj_guard_cleanly() -> Result<(), La
     assert!(temp_zwz2.mmproj_guard(1)?.is_none());
     Ok(())
 }
+
+#[test]
+fn vision_projector_readiness_declaration_and_v0_1_55_default_gate() -> Result<(), LaunchError> {
+    use bonsai_cpu_policy::VisionProjector;
+
+    assert_eq!(
+        super::vision_projector_declaration(Some(VisionProjector::Bonsai)),
+        "bonsai"
+    );
+    assert_eq!(
+        super::vision_projector_declaration(Some(VisionProjector::Zwz2)),
+        "zwz2"
+    );
+    assert_eq!(super::vision_projector_declaration(None), "none");
+
+    let mut native_args = arguments();
+    native_args.extend(["--profile", "native-chat"].map(OsString::from));
+
+    // When `defaultEnabled: true` (`Zwz2`), `< 0.1.55` fails closed unless overridden.
+    assert_eq!(
+        LaunchConfig::parse_with_default_vision_projector_and_capabilities(
+            native_args.clone(),
+            VisionProjector::Zwz2,
+            false,
+        )
+        .err(),
+        Some(LaunchError::Policy)
+    );
+
+    // On `>= 0.1.55`, `defaultEnabled: true` resolves to `Zwz2` without an explicit flag.
+    let zwz2_default_cfg = LaunchConfig::parse_with_default_vision_projector_and_capabilities(
+        native_args.clone(),
+        VisionProjector::Zwz2,
+        true,
+    )?;
+    assert_eq!(zwz2_default_cfg.vision_projector, VisionProjector::Zwz2);
+    assert!(!zwz2_default_cfg.explicit_vision_projector);
+
+    // Explicit `--vision-projector bonsai` override succeeds even on `< 0.1.55`.
+    let mut bonsai_override = native_args.clone();
+    bonsai_override.extend(["--vision-projector", "bonsai"].map(OsString::from));
+    let bonsai_cfg = LaunchConfig::parse_with_default_vision_projector_and_capabilities(
+        bonsai_override,
+        VisionProjector::Zwz2,
+        false,
+    )?;
+    assert_eq!(bonsai_cfg.vision_projector, VisionProjector::Bonsai);
+    assert!(bonsai_cfg.explicit_vision_projector);
+
+    // `--no-mmproj` also succeeds when `defaultEnabled: true` on `< 0.1.55`.
+    let mut no_mmproj_args = native_args.clone();
+    no_mmproj_args.push("--no-mmproj".into());
+    let no_mmproj_cfg = LaunchConfig::parse_with_default_vision_projector_and_capabilities(
+        no_mmproj_args,
+        VisionProjector::Zwz2,
+        false,
+    )?;
+    assert!(no_mmproj_cfg.no_mmproj);
+
+    // Explicit `--vision-projector zwz2` on `< 0.1.55` still reports `NativeRuntime`.
+    let mut explicit_zwz2 = native_args;
+    explicit_zwz2.extend(["--vision-projector", "zwz2"].map(OsString::from));
+    assert_eq!(
+        LaunchConfig::parse_with_default_vision_projector_and_capabilities(
+            explicit_zwz2,
+            VisionProjector::Zwz2,
+            false,
+        )
+        .err(),
+        Some(LaunchError::NativeRuntime)
+    );
+
+    Ok(())
+}

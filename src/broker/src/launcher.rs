@@ -398,6 +398,25 @@ impl LaunchConfig {
         )
     }
 
+    #[cfg(test)]
+    fn parse_with_default_vision_projector_and_capabilities(
+        args: impl IntoIterator<Item = OsString>,
+        default_vision_projector: bonsai_cpu_policy::VisionProjector,
+        zwz2_mmproj_supported: bool,
+    ) -> Result<Self, LaunchError> {
+        Self::parse_for_host_with_vision_default(
+            args,
+            None,
+            None,
+            true,
+            true,
+            true,
+            false,
+            zwz2_mmproj_supported,
+            Some(default_vision_projector),
+        )
+    }
+
     fn parse_for_host_with_all_capabilities(
         args: impl IntoIterator<Item = OsString>,
         family: Option<bonsai_cpu_policy::hardware::SnapdragonFamily>,
@@ -432,6 +451,34 @@ impl LaunchConfig {
         v0_1_50_supported: bool,
         accelerator_trial_supported: bool,
         zwz2_mmproj_supported: bool,
+    ) -> Result<Self, LaunchError> {
+        Self::parse_for_host_with_vision_default(
+            args,
+            family,
+            memory,
+            residual_cli_supported,
+            hexagon_poll_cli_supported,
+            v0_1_50_supported,
+            accelerator_trial_supported,
+            zwz2_mmproj_supported,
+            None,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Allows deterministic capability and default-projector gating across unit tests."
+    )]
+    fn parse_for_host_with_vision_default(
+        args: impl IntoIterator<Item = OsString>,
+        family: Option<bonsai_cpu_policy::hardware::SnapdragonFamily>,
+        memory: Option<bonsai_cpu_policy::Bonsai25MemorySnapshot>,
+        residual_cli_supported: bool,
+        hexagon_poll_cli_supported: bool,
+        v0_1_50_supported: bool,
+        accelerator_trial_supported: bool,
+        zwz2_mmproj_supported: bool,
+        default_vision_projector_override: Option<bonsai_cpu_policy::VisionProjector>,
     ) -> Result<Self, LaunchError> {
         fn set_flag(slot: &mut bool) -> Result<(), LaunchError> {
             if *slot {
@@ -705,7 +752,27 @@ impl LaunchConfig {
         let vision_projector = match vision_projector {
             Some(selected) => selected,
             None => {
-                bonsai_cpu_policy::default_vision_projector().map_err(|_| LaunchError::Policy)?
+                let needs_default_vision_gate =
+                    native_chat && !no_mmproj && nariq_variant.is_none();
+                match default_vision_projector_override {
+                    Some(selected) => {
+                        if needs_default_vision_gate
+                            && selected == bonsai_cpu_policy::VisionProjector::Zwz2
+                            && !zwz2_mmproj_supported
+                        {
+                            return Err(LaunchError::Policy);
+                        }
+                        selected
+                    }
+                    None if needs_default_vision_gate => {
+                        bonsai_cpu_policy::chat_startup::effective_default_vision_projector(
+                            zwz2_mmproj_supported,
+                        )
+                        .map_err(|_| LaunchError::Policy)?
+                    }
+                    None => bonsai_cpu_policy::default_vision_projector()
+                        .map_err(|_| LaunchError::Policy)?,
+                }
             }
         };
         let mut configuration = Self {
@@ -944,7 +1011,11 @@ impl LaunchConfig {
             && self.vision_projector == bonsai_cpu_policy::VisionProjector::Zwz2
             && !self.zwz2_mmproj_supported
         {
-            return Err(LaunchError::NativeRuntime);
+            return Err(if self.explicit_vision_projector {
+                LaunchError::NativeRuntime
+            } else {
+                LaunchError::Policy
+            });
         }
         // An explicitly edited graph must not silently change its primary adapter
         // with cache availability or on a memory retry.
@@ -3164,6 +3235,17 @@ fn write_sandbox_failure(
     )
 }
 
+/// Canonical readiness declaration value for the active vision projector line.
+#[must_use]
+pub const fn vision_projector_declaration(
+    vision_projector: Option<bonsai_cpu_policy::VisionProjector>,
+) -> &'static str {
+    match vision_projector {
+        Some(projector) => projector.as_str(),
+        None => "none",
+    }
+}
+
 /// One ready development backend with retained artifact and credential handles.
 pub struct LaunchedService {
     // Keep `process` before `service` so dropping without `run()` stops the backend
@@ -3235,6 +3317,25 @@ impl LaunchedService {
     /// Whether the active supervised backend admits multimodal image context.
     pub const fn vision_enabled(&self) -> bool {
         self.service.vision_enabled()
+    }
+
+    /// Active pinned vision projector (`bonsai` or `zwz2`) when multimodal vision is enabled.
+    #[must_use]
+    pub fn vision_projector(&self) -> Option<bonsai_cpu_policy::VisionProjector> {
+        if !self.vision_enabled() {
+            return None;
+        }
+        let is_zwz2 = self
+            ._mmproj
+            .as_ref()
+            .and_then(|guard| guard.path().file_name())
+            .and_then(std::ffi::OsStr::to_str)
+            == Some("mmproj-ZwZ2-Qwen3.8-27B-Q8_0.gguf");
+        Some(if is_zwz2 {
+            bonsai_cpu_policy::VisionProjector::Zwz2
+        } else {
+            bonsai_cpu_policy::VisionProjector::Bonsai
+        })
     }
 
     /// Whether the stackable DaisyRose multi-rank `LoRA` adapter is active.
