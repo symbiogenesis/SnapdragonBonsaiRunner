@@ -646,6 +646,49 @@ Invoke-TestCase -Name 'Invoke-SteeringPipeline.ps1 -PrintRequestOnly across Capt
     }
 }
 
+Invoke-TestCase -Name 'Invoke-Zwz2ProjectorScreen.ps1 -PrintRequestOnly across all 5 modes, external staging, UTC format, and budget bounds' -Body {
+    $zwz2Script = Join-Path -Path $scriptsDir -ChildPath 'Invoke-Zwz2ProjectorScreen.ps1'
+
+    $pair = (& $zwz2Script -Mode DiscoveryPair -Profile single-image-tiled -AllowanceSeconds 840 -EstimatedTotalSeconds 660 `
+        -Zwz2ServerPath 'C:\External\Build\prism-inference-server.exe' -CandidateSourceBuildTrial -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($pair.printRequestOnly -eq $true) 'Expected printRequestOnly=true for DiscoveryPair.'
+    Assert-True ($pair.mode -ceq 'DiscoveryPair') 'Expected Mode=DiscoveryPair.'
+    Assert-True ($pair.ownerClock.startedUtc -cmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$') 'Expected 28-char canonical UTC timestamp ending in Z.'
+    Assert-True (-not $pair.stagingDirectory.StartsWith($resolvedRoot, [StringComparison]::OrdinalIgnoreCase)) 'Staging directory must be outside repository root.'
+    Assert-True ($pair.discoverBonsai.request.operation -ceq 'discover' -and $pair.discoverBonsai.request.projectorVariant -ceq 'bonsai') 'Expected bonsai discover request.'
+    Assert-True ($pair.discoverBonsai.request.estimatedTotalSeconds -eq 330) 'DiscoveryPair should split EstimatedTotalSeconds across arms.'
+    Assert-True ($pair.discoverZwz2.request.operation -ceq 'discover' -and $pair.discoverZwz2.request.projectorVariant -ceq 'zwz2') 'Expected zwz2 discover request.'
+    Assert-True ($pair.discoverZwz2.request.sourceBuildTrial -eq $true) 'Expected sourceBuildTrial=true with -CandidateSourceBuildTrial.'
+    Assert-True ($pair.compareProjector.request.operation -ceq 'compare-projector' -and $pair.compareProjector.request.mode -ceq 'discovery-screen') 'Expected discovery-screen compare-projector request.'
+    Assert-True ($pair.compareProjector.request.zwz2.sourceBuildServerSha256 -cmatch '^[0-9a-f]{64}$') 'Expected sourceBuildServerSha256 when Zwz2 arm is a source-build trial.'
+    Assert-True ($pair.readiness.request.operation -ceq 'readiness' -and $pair.readiness.request.track -ceq 'zwz2-projector') 'Expected zwz2-projector readiness request.'
+
+    $singleBonsai = (& $zwz2Script -Mode DiscoveryBonsai -Profile single-image -AllowanceSeconds 780 -EstimatedTotalSeconds 700 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($singleBonsai.discoverBonsai.request.profile -ceq 'single-image') 'Expected single-image profile.'
+    Assert-True ($singleBonsai.discoverBonsai.request.estimatedTotalSeconds -eq 700) 'Single-arm discovery should preserve full EstimatedTotalSeconds.'
+
+    $singleZwz2 = (& $zwz2Script -Mode DiscoveryZwz2 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($singleZwz2.discoverZwz2.request.sourceBuildTrial -eq $false) 'Locked server Zwz2 discovery should set sourceBuildTrial=false.'
+
+    $heldout = (& $zwz2Script -Mode HeldoutPair -AdapterMode daisyrose -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($heldout.captureProjector.request.operation -ceq 'capture-projector') 'Expected capture-projector operation.'
+    Assert-True ($heldout.captureProjector.request.adapterMode -ceq 'daisyrose') 'Expected adapterMode=daisyrose.'
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$heldout.captureProjector.request.responsesOutputPath)) 'Expected responsesOutputPath.'
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$heldout.captureProjector.request.evidenceOutputPath)) 'Expected evidenceOutputPath.'
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$heldout.captureProjector.request.outputPath)) 'Expected outputPath.'
+
+    $ready = (& $zwz2Script -Mode Readiness -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($ready.readiness.request.u5Alpha.sha256 -cmatch '^[0-9a-f]{64}$') 'Expected U5 Alpha sha256.'
+    Assert-True ($ready.readiness.request.u5Bravo.sha256 -cmatch '^[0-9a-f]{64}$') 'Expected U5 Bravo sha256.'
+
+    Assert-Throws -Message 'Reject EstimatedTotalSeconds > AllowanceSeconds' -ExpectedPattern 'must be within 1\.\.' -Action {
+        [void](& $zwz2Script -AllowanceSeconds 300 -EstimatedTotalSeconds 301 -PrintRequestOnly)
+    }
+    Assert-Throws -Message 'Reject AllowanceSeconds > 300 without BudgetReason' -ExpectedPattern '-BudgetReason is required' -Action {
+        [void](& $zwz2Script -AllowanceSeconds 400 -EstimatedTotalSeconds 300 -BudgetReason '' -PrintRequestOnly)
+    }
+}
+
 # 8. Language boundary check
 Invoke-TestCase -Name 'tools/ci/check_owned_languages.ps1 passes' -Body {
     $langScript = Join-Path -Path $resolvedRoot -ChildPath 'tools/ci/check_owned_languages.ps1'

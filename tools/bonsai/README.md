@@ -405,8 +405,11 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   admission. See the [ZwZ2 donor procedure](../../docs/daisyrose-composition.md#zwz2-vision-donor-screen).
 
   The single-server `zwz2-screen` discovery request uses schema 1 and emits a
-  schema-2 receipt. Its six short requests each use one image and a 128-token
-  reply cap within Prism's minimum 4,352-token context. The pre-intake check
+  schema-2 (`single-image`) or schema-3 (`single-image-tiled`) receipt. Its six
+  short requests each use one image and a 128-token reply cap within Prism's
+  minimum 4,352-token context, recording per-attempt timing telemetry
+  (`requestWallMilliseconds`, `wallMilliseconds`, `completionTokens`, and
+  `referenceCompletionMilliseconds`). The pre-intake check
   includes 256 MiB of startup slack. The pre-spawn check requires the complete
   child working set, projector and 4 GiB host reserve. Replay also accepts
   earlier schema-1 discovery receipts under their original 8,192-token policy.
@@ -424,6 +427,31 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   remaining arms from the longest elapsed request in the current workload,
   including reset and token count. An estimated overrun stops collection with
   the answers already returned and an unresolved overall verdict.
+
+  For paired projector qualification (locked Bonsai Q8_0 vs. Apache-2.0 ZwZ2
+  Q8_0), `zwz2-screen` also supports:
+  - `plan-projector-capture`: preflight budget/workload projection for paired
+    held-out projector capture (`adapterMode: "none" | "daisyrose"`,
+    `profile: "single-image-tiled" | "single-image"`).
+  - `capture-projector`: paired Bonsai vs. ZwZ2 held-out capture under matched
+    settings, monotonic/UTC owner clock, `SystemAwakeGuard`, and per-arm
+    power snapshots (`adapterMode`, `profile`, `responsesOutputPath`,
+    `evidenceOutputPath`, `outputPath`).
+  - `compare-projector`: supports `mode: "discovery-screen"` (discovery fact,
+    wall-time, and working-set deltas), `mode: "heldout-pair"` (paired held-out
+    projector comparison from `capture-projector` + U5 reviews), and
+    `mode: "heldout-promotion"` (full U5 promotion comparison).
+  - `compare-composition` and `readiness` (`track: "zwz2-projector"`): verify
+    DaisyRose + ZwZ2 projector composition preservation and evaluate the 7-gate
+    fail-closed readiness checklist (`apache2LicenseAndLock`,
+    `prismRuntimeSupport`, `u5GraderCalibration`, `x2DiscoveryBaseline`,
+    `heldoutProjectorWin`, `daisyRoseComposition`, and
+    `x1AndX2ResourceAcceptance`) before flipping `defaultEnabled: false`.
+  - `scripts/weight-editing/Invoke-Zwz2ProjectorScreen.ps1`: external-staging
+    qualification wrapper that stages `bonsai-tools.exe`, any source-built
+    server (`-SourceBuildTrial` / `-CandidateSourceBuildTrial`), and U5 control
+    files under `%TEMP%` outside any `.git` checkout across `DiscoveryBonsai`,
+    `DiscoveryZwz2`, `DiscoveryPair`, `HeldoutPair`, and `Readiness` modes.
 
 `ffn-plan` screens the packed-payload envelope of an explicit structured FFN
 omission plan without reading a model or choosing important sites. Supply
@@ -1304,7 +1332,11 @@ handshake in Rust. Cache hits skip Cargo; rebuilds use content freshness without
 cache cleanup. `chat` and JSON `chat-launch` own option validation, provisioning,
 credentials, arguments and native app lifetime (including `--daisyrose-lora` /
 `--no-daisyrose-lora` opt-in/opt-out forwarding, gated off by default while
-unpinned). Rust holds the persistent per-user
+unpinned, and `--vision-projector bonsai|zwz2` / `visionProjector` end-to-end
+selection across `scripts/Start-Chat.ps1`, `bonsai-tools provision`
+`operation: "mmproj"`, packaged `bonsai-chat` launch, `bonsai-broker`
+verification/readiness, and native **Settings > Runtime** status, rejecting
+incompatible `--no-mmproj` or `--nariq` combinations). Rust holds the persistent per-user
 instance lock until the owned app tree exits; when a newer version starts while
 a strictly older instance holds the lock, it terminates the older process tree
 and takes over, while keeping same-version, newer, or unidentifiable holders.

@@ -468,6 +468,10 @@ inference, quality and low-rank transfer remain unmeasured.
    not be opened safely`). Timing for `single-image-tiled` remains unmeasured on
    X1/X2 until qualified.
 
+   The single-server `zwz2-screen` discovery request uses schema 1 and emits a
+   schema-2 (`single-image`) or schema-3 (`single-image-tiled`) receipt with
+   per-attempt timing telemetry (`requestWallMilliseconds`, `wallMilliseconds`,
+   `completionTokens`, and `referenceCompletionMilliseconds` when matched).
    The [frozen image cases](fixtures/zwz2/README.md) contain three discovery
    cases and three disjoint held-out cases. The single CPU server runs two fresh requests per discovery PNG with the
    same settings and a 128-token completion cap. Retain the returned receipt.
@@ -530,11 +534,16 @@ inference, quality and low-rank transfer remain unmeasured.
    projector and required F32 for both tensors during patch fusion.
    [ZwZ2 projector lock](../config/zwz2-mmproj.lock.json) (`config/zwz2-mmproj.lock.json`)
    pins `mmproj-ZwZ2-Qwen3.8-27B-Q8_0.gguf` with `minPrismVersion: "0.1.55"` and
-   `defaultEnabled: false`. Provision it with `bonsai-tools provision` using
+   `defaultEnabled: false`. End-to-end `--vision-projector bonsai|zwz2` wiring
+   flows from `scripts/Start-Chat.ps1` (`-VisionProjector bonsai|zwz2`),
+   `bonsai-tools chat` (`chat-launch` `visionProjector`), and packaged
+   `bonsai-chat` launch (rejecting `--no-mmproj` and `--nariq` combinations)
+   into `bonsai-broker`, which verifies the selected projector artifact and
+   surfaces the active projector identity in native **Settings > Runtime**.
+   Provision either projector explicitly with `bonsai-tools provision` using
    `operation: "mmproj"` and `visionProjector` (`"bonsai"` or `"zwz2"`), and
-   select it at launch with `--vision-projector bonsai|zwz2` (keeping
-   `defaultEnabled: false` until the fail-closed `readiness` gate reports
-   `defaultMayFlip: true`). Projector-only PQ2 quality and latency on X1/X2
+   keep `defaultEnabled: false` until the fail-closed `readiness` gate reports
+   `defaultMayFlip: true`. Projector-only PQ2 quality and latency on X1/X2
    remain unmeasured.
    [Publisher Q8_0 projector](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8-GGUF/blob/b4ecd78c5feb90cb26cb3d70f09f9e9bc5ac2dc5/mmproj-ZwZ2-Qwen3.8-27B-Q8_0.gguf) ·
    [ZwZ2 projector lock](../config/zwz2-mmproj.lock.json) ·
@@ -732,10 +741,24 @@ inference, quality and low-rank transfer remain unmeasured.
    also requires a positive visual median margin and at most as many grounding
    losses against the second plain-PQ2 observation in the DaisyRose capture.
    Schema 2 remains available for replay of its original decision. To evaluate
-   the Apache-2.0 ZwZ2 Q8_0 projector (`--vision-projector zwz2`) directly
-   against the locked Bonsai Q8_0 projector on plain PQ2 under matched inputs,
-   settings, runtime (`minPrismVersion: "0.1.55"`), and power, use
-   `operation: "compare-projector"`.
+   the Apache-2.0 ZwZ2 Q8_0 projector (`--vision-projector zwz2`)
+   directly against the locked Bonsai Q8_0 projector under matched inputs,
+   settings, runtime (`minPrismVersion: "0.1.55"`), and power:
+   - Plan the paired held-out projector workload with `zwz2-screen`
+     `operation: "plan-projector-capture"` (`adapterMode: "none" | "daisyrose"`,
+     `profile: "single-image-tiled" | "single-image"`).
+   - Capture both projector arms with `zwz2-screen`
+     `operation: "capture-projector"` (`adapterMode`, `profile`,
+     `responsesOutputPath`, `evidenceOutputPath`, `outputPath`), or run the
+     external-staging PowerShell wrapper
+     `scripts/weight-editing/Invoke-Zwz2ProjectorScreen.ps1` (`-Mode
+     DiscoveryBonsai | DiscoveryZwz2 | DiscoveryPair | HeldoutPair | Readiness`,
+     using `-SourceBuildTrial` / `-CandidateSourceBuildTrial` when Arm 2 uses a
+     source-built `>= 0.1.55` server while Arm 1 uses the locked `0.1.54`
+     server).
+   - Compare discovery receipts (`mode: "discovery-screen"`), paired held-out
+     projector captures (`mode: "heldout-pair"`), or full promotion packets
+     (`mode: "heldout-promotion"`) with `operation: "compare-projector"`.
    [Capture and review inputs](../tools/bonsai/README.md#packaged-use) ·
    [Shared gates](#shared-acceptance-gates-dr-g2-dr-c1-dr-c2)
 5. **Qualify resources and composition.** Predeclare one fixed workload, a
@@ -748,16 +771,32 @@ inference, quality and low-rank transfer remain unmeasured.
    PNGs and integrity records needed for independent review. After a standalone
    visual win, compare a bounded composition with DaisyRose alone and with the
    standalone vision candidate using `bonsai-tools zwz2-screen`
-   `operation: "compare-composition"`. Require that the combination preserves
-   the demonstrated text and image gains, zero-scale behavior and the
-   NPU-friendly writer envelope before serving integration.
+   `operation: "compare-composition"`, and verify DaisyRose + ZwZ2 projector
+   composition preservation (both text/zero-scale parity against DaisyRose and
+   visual gain preservation under `adapterMode: "daisyrose"`). Require that the
+   combination preserves the demonstrated text and image gains, zero-scale
+   behavior and the NPU-friendly writer envelope before serving integration.
 
    Default promotion is fail-closed: run `bonsai-tools zwz2-screen` with
-   `operation: "readiness"` over the verified receipts (`replay-tokenizer`,
-   `replay-discovery` / `discover`, `compare-projector` or `compare`, and
-   `compare-composition` when composed). Keep `defaultEnabled: false` in
-   `config/zwz2-mmproj.lock.json` (and any candidate default) until `readiness`
-   reports `defaultMayFlip: true`.
+   `operation: "readiness"` over the verified receipts. For `track:
+   "zwz2-projector"`, all seven checklist gates must pass before
+   `defaultMayFlip` becomes `true`:
+   1. `apache2LicenseAndLock`: pinned Apache-2.0 `config/zwz2-mmproj.lock.json`
+      identity and length.
+   2. `prismRuntimeSupport`: compiled Prism lock version `>= minPrismVersion`
+      (`0.1.55`).
+   3. `u5GraderCalibration`: U5 Alpha/Bravo 12/12 anchor control replay
+      (`review-controls`).
+   4. `x2DiscoveryBaseline`: completed X2 plain-PQ2 discovery baseline.
+   5. `heldoutProjectorWin`: passing U5 held-out projector comparison
+      (`compare-projector` `heldout-pair` / `heldout-promotion`).
+   6. `daisyRoseComposition`: passing DaisyRose + ZwZ2 composition preservation
+      (`compare-composition` / composed `daisyrose` held-out comparison).
+   7. `x1AndX2ResourceAcceptance`: verified X1 and X2 device
+      resource/throughput acceptance.
+
+   Keep `defaultEnabled: false` in `config/zwz2-mmproj.lock.json` (and any
+   candidate default) until `readiness` reports `defaultMayFlip: true`.
    [Validation and retention](validation.md#evidence-retention)
 
 ## GGUF multi-rank adapter contract
