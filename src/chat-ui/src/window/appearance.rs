@@ -923,7 +923,8 @@ mod tests {
         let path = directory.join("chat-appearance.json");
         let legacy_json = br#"{"version":1,"preferences":{"theme":"dark","text_size":18,"reading_width":840,"sidebar_width":240.0,"sidebar_visible":true}}"#;
         fs::write(&path, legacy_json)?;
-        let (mut store, loaded) = Store::open(&directory)?;
+        let (store, loaded) = Store::open(&directory)?;
+        drop(store);
         assert_eq!(loaded.theme, Theme::Dark);
         assert_eq!(loaded.text_size, 18);
         assert_eq!(loaded.reading_width, 840);
@@ -934,11 +935,13 @@ mod tests {
             Some(bonsai_cpu_policy::VisionProjector::Zwz2),
             None,
         ] {
+            let (mut store, _) = Store::open(&directory)?;
             let next = Preferences {
                 vision_projector_preference: projector,
                 ..loaded
             };
             store.flush(next)?;
+            drop(store);
             assert_eq!(read(&path)?, next);
             if projector.is_none() {
                 let raw = fs::read_to_string(&path)?;
@@ -946,7 +949,6 @@ mod tests {
             }
         }
 
-        drop(store);
         fs::remove_file(path)?;
         fs::remove_dir(directory)
     }
