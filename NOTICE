@@ -97,3 +97,10 @@ is spectral-denoised and directly weight-edited (DR-E1/DR-W1) from RadixArk/Dais
 (revision 64a4ec665091bb0c1931babce4e97e686eef3c5c, Apache License 2.0) minus
 Qwen/Qwen3.8-27B (revision 37561816e66b5b9153b1b64c10968c18c1e6f4a0, Apache License 2.0).
 Retain Apache-2.0 notices and upstream attribution when redistributing adapter weights.
+
+Optional pinned ZwZ2 Q8_0 vision projector artifact (config/zwz2-mmproj.lock.json,
+mmproj-ZwZ2-Qwen3.8-27B-Q8_0.gguf, SHA-256 7c4d69a073878956c195b56fc937da49bb1a7ea749c7de6fef1852bb3e524d34)
+is distributed by inclusionAI under Apache License 2.0 at
+https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8-GGUF
+(revision b4ecd78c5feb90cb26cb3d70f09f9e9bc5ac2dc5). Retain Apache-2.0 notices
+and upstream attribution when redistributing projector weights.

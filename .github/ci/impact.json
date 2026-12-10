@@ -101,6 +101,7 @@
       "tools/hexagon/public-qaic-wire.expected.json",
       "config/prism-inference.lock.json",
       "docs/evidence/zwz2-pq2-x2-context4352.json",
+      "docs/evidence/zwz2-pq2-x2-tiled-discovery.json",
       "docs/fixtures/zwz2/cases.json",
       "docs/fixtures/zwz2/grounding-anchors.json",
       "docs/fixtures/zwz2/grounding-instructions.txt",
