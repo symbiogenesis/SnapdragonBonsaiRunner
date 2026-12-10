@@ -261,6 +261,10 @@ pub(super) struct CaptureProjectorRequest {
     pub(super) server_path: PathBuf,
     #[serde(default)]
     pub(super) server_sha256: Option<String>,
+    #[serde(default)]
+    pub(super) bonsai_server_path: Option<PathBuf>,
+    #[serde(default)]
+    pub(super) bonsai_server_sha256: Option<String>,
     pub(super) model_path: PathBuf,
     pub(super) bonsai_mmproj_path: PathBuf,
     pub(super) zwz2_mmproj_path: PathBuf,
@@ -300,8 +304,95 @@ pub(super) struct ValidatedCaptureProjectorRequest {
     pub(super) source_build_trial: bool,
     pub(super) expected_server_sha256: String,
     pub(super) expected_server_bytes: Option<u64>,
+    pub(super) expected_baseline_server_sha256: Option<String>,
+    pub(super) expected_baseline_server_bytes: Option<u64>,
     pub(super) expected_prism_revision: Option<String>,
     pub(super) server_pin_scope: &'static str,
+}
+
+struct ServerPinValidation {
+    expected_server_sha256: String,
+    expected_server_bytes: Option<u64>,
+    expected_baseline_server_sha256: Option<String>,
+    expected_baseline_server_bytes: Option<u64>,
+    expected_prism_revision: Option<String>,
+    server_pin_scope: &'static str,
+}
+
+fn validate_server_pins(
+    request: &CaptureProjectorRequest,
+    source_build_trial: bool,
+) -> crate::Result<ServerPinValidation> {
+    if !source_build_trial
+        && (request.bonsai_server_path.is_some() || request.bonsai_server_sha256.is_some())
+    {
+        return Err(
+            "bonsaiServerPath and bonsaiServerSha256 are only permitted when sourceBuildTrial is true."
+                .into(),
+        );
+    }
+    let (expected_server_sha256, expected_server_bytes, expected_prism_revision, server_pin_scope) =
+        if source_build_trial {
+            let Some(sha) = request
+                .server_sha256
+                .as_ref()
+                .filter(|sha| crate::identity::is_lower_hex(sha, 64))
+                .cloned()
+            else {
+                return Err(
+                    "sourceBuildTrial requires an explicit lowercase 64-hex serverSha256.".into(),
+                );
+            };
+            (sha, None, None, "source-built-trial")
+        } else {
+            let (digest, server_bytes, revision) = locked_server()?;
+            if let Some(sha) = &request.server_sha256 {
+                if !crate::identity::is_lower_hex(sha, 64) {
+                    return Err("serverSha256 must be a lowercase 64-hex SHA-256 digest.".into());
+                }
+                if sha != &digest {
+                    return Err("serverSha256 differs from the compiled Prism lock.".into());
+                }
+            }
+            (
+                digest,
+                Some(server_bytes),
+                Some(revision),
+                "compiled-prism-lock",
+            )
+        };
+
+    let (expected_baseline_server_sha256, expected_baseline_server_bytes) =
+        if let Some(baseline_path) = &request.bonsai_server_path {
+            bonsai_artifacts::validate_external_path(baseline_path)
+                .map_err(|e| format!("bonsaiServerPath: {e}"))?;
+            let (locked_sha, locked_bytes, _) = locked_server()?;
+            match &request.bonsai_server_sha256 {
+                Some(sha) => {
+                    if !crate::identity::is_lower_hex(sha, 64) {
+                        return Err(
+                            "bonsaiServerSha256 must be a lowercase 64-hex SHA-256 digest.".into(),
+                        );
+                    }
+                    let expected_bytes = (sha == &locked_sha).then_some(locked_bytes);
+                    (Some(sha.clone()), expected_bytes)
+                }
+                None => (Some(locked_sha), Some(locked_bytes)),
+            }
+        } else if request.bonsai_server_sha256.is_some() {
+            return Err("bonsaiServerSha256 requires bonsaiServerPath.".into());
+        } else {
+            (None, None)
+        };
+
+    Ok(ServerPinValidation {
+        expected_server_sha256,
+        expected_server_bytes,
+        expected_baseline_server_sha256,
+        expected_baseline_server_bytes,
+        expected_prism_revision,
+        server_pin_scope,
+    })
 }
 
 /// Deserializes and validates a `capture-projector` request without launching processes.
@@ -340,36 +431,7 @@ pub(super) fn validate_capture_projector_request(
     }
 
     let source_build_trial = request.source_build_trial.unwrap_or(false);
-    let (expected_server_sha256, expected_server_bytes, expected_prism_revision, server_pin_scope) =
-        if source_build_trial {
-            let Some(sha) = request
-                .server_sha256
-                .as_ref()
-                .filter(|sha| crate::identity::is_lower_hex(sha, 64))
-                .cloned()
-            else {
-                return Err(
-                    "sourceBuildTrial requires an explicit lowercase 64-hex serverSha256.".into(),
-                );
-            };
-            (sha, None, None, "source-built-trial")
-        } else {
-            let (digest, server_bytes, revision) = locked_server()?;
-            if let Some(sha) = &request.server_sha256 {
-                if !crate::identity::is_lower_hex(sha, 64) {
-                    return Err("serverSha256 must be a lowercase 64-hex SHA-256 digest.".into());
-                }
-                if sha != &digest {
-                    return Err("serverSha256 differs from the compiled Prism lock.".into());
-                }
-            }
-            (
-                digest,
-                Some(server_bytes),
-                Some(revision),
-                "compiled-prism-lock",
-            )
-        };
+    let server_pins = validate_server_pins(&request, source_build_trial)?;
 
     for (path, label) in [
         (&request.server_path, "serverPath"),
@@ -424,10 +486,12 @@ pub(super) fn validate_capture_projector_request(
         profile,
         adapter_mode,
         source_build_trial,
-        expected_server_sha256,
-        expected_server_bytes,
-        expected_prism_revision,
-        server_pin_scope,
+        expected_server_sha256: server_pins.expected_server_sha256,
+        expected_server_bytes: server_pins.expected_server_bytes,
+        expected_baseline_server_sha256: server_pins.expected_baseline_server_sha256,
+        expected_baseline_server_bytes: server_pins.expected_baseline_server_bytes,
+        expected_prism_revision: server_pins.expected_prism_revision,
+        server_pin_scope: server_pins.server_pin_scope,
     })
 }
 
@@ -1043,12 +1107,67 @@ mod tests {
         assert_eq!(trial_validated.server_pin_scope, "source-built-trial");
         assert_eq!(trial_validated.expected_server_bytes, None);
         assert_eq!(trial_validated.expected_prism_revision, None);
+        assert_eq!(trial_validated.expected_baseline_server_sha256, None);
+
+        let (locked_sha, locked_bytes, _) = locked_server()?;
+
+        let mut split_non_trial = base.clone();
+        split_non_trial["bonsaiServerPath"] = json!(r"C:\External\locked-server.exe");
+        assert!(validate_capture_projector_request(split_non_trial).is_err());
+
+        let mut split_explicit_false = base.clone();
+        split_explicit_false["sourceBuildTrial"] = json!(false);
+        split_explicit_false["bonsaiServerPath"] = json!(r"C:\External\locked-server.exe");
+        assert!(validate_capture_projector_request(split_explicit_false).is_err());
+
+        let mut split_sha_only = base.clone();
+        split_sha_only["sourceBuildTrial"] = json!(true);
+        split_sha_only["serverSha256"] = json!("ab".repeat(32));
+        split_sha_only["bonsaiServerSha256"] = json!(locked_sha.clone());
+        assert!(validate_capture_projector_request(split_sha_only).is_err());
+
+        let mut split_trial_locked_default = base.clone();
+        split_trial_locked_default["sourceBuildTrial"] = json!(true);
+        split_trial_locked_default["serverSha256"] = json!("ab".repeat(32));
+        split_trial_locked_default["bonsaiServerPath"] = json!(r"C:\External\locked-server.exe");
+        let split_default_validated =
+            validate_capture_projector_request(split_trial_locked_default)?;
+        assert_eq!(
+            split_default_validated.expected_baseline_server_sha256.as_deref(),
+            Some(locked_sha.as_str())
+        );
+        assert_eq!(
+            split_default_validated.expected_baseline_server_bytes,
+            Some(locked_bytes)
+        );
+
+        let custom_baseline_sha = "cd".repeat(32);
+        let mut split_trial_explicit_sha = base.clone();
+        split_trial_explicit_sha["sourceBuildTrial"] = json!(true);
+        split_trial_explicit_sha["serverSha256"] = json!("ab".repeat(32));
+        split_trial_explicit_sha["bonsaiServerPath"] = json!(r"C:\External\baseline-server.exe");
+        split_trial_explicit_sha["bonsaiServerSha256"] = json!(custom_baseline_sha);
+        let split_explicit_validated =
+            validate_capture_projector_request(split_trial_explicit_sha)?;
+        assert_eq!(
+            split_explicit_validated
+                .expected_baseline_server_sha256
+                .as_deref(),
+            Some(custom_baseline_sha.as_str())
+        );
+        assert_eq!(split_explicit_validated.expected_baseline_server_bytes, None);
+
+        let mut split_trial_bad_sha = base.clone();
+        split_trial_bad_sha["sourceBuildTrial"] = json!(true);
+        split_trial_bad_sha["serverSha256"] = json!("ab".repeat(32));
+        split_trial_bad_sha["bonsaiServerPath"] = json!(r"C:\External\baseline-server.exe");
+        split_trial_bad_sha["bonsaiServerSha256"] = json!("not-hex");
+        assert!(validate_capture_projector_request(split_trial_bad_sha).is_err());
 
         let mut locked_wrong_sha = base.clone();
         locked_wrong_sha["serverSha256"] = json!("00".repeat(32));
         assert!(validate_capture_projector_request(locked_wrong_sha).is_err());
 
-        let (locked_sha, _, _) = locked_server()?;
         let mut locked_exact_sha = base.clone();
         locked_exact_sha["serverSha256"] = json!(locked_sha);
         assert!(validate_capture_projector_request(locked_exact_sha).is_ok());

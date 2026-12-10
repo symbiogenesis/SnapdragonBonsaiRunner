@@ -562,6 +562,37 @@ pub(in super::super) fn capture_projector(value: Value) -> crate::Result<Value> 
     {
         return Err("Server byte count differs from the compiled Prism lock.".into());
     }
+    let (arm_a_config, _baseline_server_guard, baseline_server_identity) =
+        if let Some(baseline_path) = &validated.request.bonsai_server_path {
+            validate_regular_external_file(baseline_path, "bonsaiServerPath")?;
+            let mut cfg = base_config.clone();
+            cfg.server_path = baseline_path.clone();
+            cfg.server_sha256 = validated.expected_baseline_server_sha256.clone();
+            let (baseline_bytes, baseline_sha256, baseline_guard) =
+                verify_server(&cfg, checkpoint)?;
+            if let Some(expected_bytes) = validated.expected_baseline_server_bytes
+                && baseline_bytes != expected_bytes
+            {
+                return Err(
+                    "Baseline server byte count differs from the compiled Prism lock.".into(),
+                );
+            }
+            let baseline_source_trial = validated.expected_baseline_server_bytes.is_none();
+            let identity = json!({
+                "bytes": baseline_bytes,
+                "sha256": baseline_sha256,
+                "matchedExpectedSha256": true,
+                "sourceBuildTrial": baseline_source_trial,
+                "serverPinScope": if baseline_source_trial {
+                    "source-built-trial"
+                } else {
+                    "compiled-prism-lock"
+                },
+            });
+            (cfg, baseline_guard, Some(identity))
+        } else {
+            (base_config.clone(), None, None)
+        };
     let (bonsai_proj, _bonsai_guard) = verify_variant_projector(
         &validated.request.bonsai_mmproj_path,
         VisionProjector::Bonsai,
@@ -608,7 +639,7 @@ pub(in super::super) fn capture_projector(value: Value) -> crate::Result<Value> 
     let arm_a = run_projector_arm(
         "baseline",
         &scratch.path().join("baseline"),
-        &base_config,
+        &arm_a_config,
         &bonsai_proj,
         daisyrose.as_ref(),
         &cases,
@@ -725,7 +756,7 @@ pub(in super::super) fn capture_projector(value: Value) -> crate::Result<Value> 
         None => Value::Null,
     };
 
-    let receipt = json!({
+    let mut receipt = json!({
         "schemaVersion": 1,
         "operation": "capture-projector",
         "status": status,
@@ -805,6 +836,12 @@ pub(in super::super) fn capture_projector(value: Value) -> crate::Result<Value> 
         "lingeringServerCount": lingering_server_count,
         "scratchRemoved": scratch_removed,
     });
+
+    if let Some(baseline_id) = baseline_server_identity
+        && let Some(obj) = receipt.as_object_mut()
+    {
+        obj.insert("baselineServerIdentity".to_owned(), baseline_id);
+    }
 
     if let Some(output_path) = &validated.request.output_path {
         let _ = write_pretty_json_with_sha256(output_path, &receipt)?;
