@@ -42,6 +42,8 @@ const TEXT_CONTROL_ESTIMATE_MS: u128 = 15_000;
 const MIN_PRISM_VERSION_FOR_ZWZ2: (u64, u64, u64) = (0, 1, 55);
 const X2_RECEIPT: &[u8] =
     include_bytes!("../../../../../docs/evidence/zwz2-pq2-x2-context4352.json");
+const X2_TILED_RECEIPT: &[u8] =
+    include_bytes!("../../../../../docs/evidence/zwz2-pq2-x2-tiled-discovery.json");
 const PRISM_LOCK: &str = include_str!("../../../../../config/prism-inference.lock.json");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,8 +112,8 @@ struct X2Reference {
 }
 
 impl X2Reference {
-    fn load() -> crate::Result<Self> {
-        let mut record: Value = serde_json::from_slice(X2_RECEIPT)
+    fn load(bytes: &[u8]) -> crate::Result<Self> {
+        let mut record: Value = serde_json::from_slice(bytes)
             .map_err(|error| crate::cli::bounded_json_error(&error))?;
         let receipt = record["discovery"].take();
         let mut completed = 0;
@@ -180,7 +182,11 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
     if plan.measured_pace_milliseconds == Some(0) {
         return Err("measuredPaceMilliseconds must be positive.".into());
     }
-    let reference = X2Reference::load()?;
+    let receipt_bytes = match profile {
+        ProjectorCaptureProfile::SingleImage => X2_RECEIPT,
+        ProjectorCaptureProfile::SingleImageTiled => X2_TILED_RECEIPT,
+    };
+    let reference = X2Reference::load(receipt_bytes)?;
     let (pace, pace_source) = match (profile, plan.measured_pace_milliseconds) {
         (ProjectorCaptureProfile::SingleImageTiled, Some(millis)) => {
             (Duration::from_millis(millis), "measured-tiled")
@@ -189,7 +195,7 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
             (Duration::from_millis(millis), "measured-single-image")
         }
         (ProjectorCaptureProfile::SingleImageTiled, None) => {
-            (reference.longest, "unmeasured-tiled")
+            (reference.longest, "x2-reference-single-image-tiled")
         }
         (ProjectorCaptureProfile::SingleImage, None) => {
             (reference.longest, "x2-reference-single-image")
@@ -222,7 +228,7 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
         "adapterMode": adapter_mode.as_str(),
         "paceSource": pace_source,
         "measuredPaceMilliseconds": plan.measured_pace_milliseconds,
-        "receiptSha256": crate::identity::sha256(X2_RECEIPT),
+        "receiptSha256": crate::identity::sha256(receipt_bytes),
         "processor": receipt["hostIdentity"]["processor_name"],
         "serverSha256": receipt["serverIdentity"]["sha256"],
         "modelSha256": receipt["modelIdentity"]["sha256"],
@@ -911,6 +917,26 @@ mod tests {
         assert_eq!(untiled["estimatedCompletionMilliseconds"], 716_220);
         assert_eq!(untiled["estimatedTotalSeconds"], 802);
         assert_eq!(untiled["estimateFits"], false);
+
+        let tiled = plan(json!({
+            "schemaVersion": 1,
+            "operation": "plan-projector-capture",
+            "setupAndControlSeconds": 55,
+            "timeBudgetSeconds": 800,
+        }))?;
+        assert_eq!(tiled["profile"], "single-image-tiled");
+        assert_eq!(tiled["paceSource"], "x2-reference-single-image-tiled");
+        assert_eq!(
+            tiled["receiptSha256"],
+            "bd2c395548610d2499dece964c9d0b111d6d854cb888210e65b231f9acb84de4"
+        );
+        assert_eq!(tiled["observedCompletions"], 6);
+        assert_eq!(tiled["longestObservedCompletionMilliseconds"], 109_096);
+        assert_eq!(tiled["estimatedImageMilliseconds"], 654_576);
+        assert_eq!(tiled["estimatedTextControlMilliseconds"], 15_000);
+        assert_eq!(tiled["estimatedCompletionMilliseconds"], 669_576);
+        assert_eq!(tiled["estimatedTotalSeconds"], 755);
+        assert_eq!(tiled["estimateFits"], true);
 
         for bad in [
             json!({
