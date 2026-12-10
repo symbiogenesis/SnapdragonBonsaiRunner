@@ -116,6 +116,8 @@ pub(super) struct Preferences {
     pub(super) reading_width: u16,
     pub(super) sidebar_width: f32,
     pub(super) sidebar_visible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) vision_projector_preference: Option<bonsai_cpu_policy::VisionProjector>,
 }
 
 impl Default for Preferences {
@@ -126,6 +128,7 @@ impl Default for Preferences {
             reading_width: 800,
             sidebar_width: 256.0,
             sidebar_visible: true,
+            vision_projector_preference: None,
         }
     }
 }
@@ -620,6 +623,7 @@ mod tests {
             reading_width: 1_040,
             sidebar_width: 216.0,
             sidebar_visible: false,
+            vision_projector_preference: Some(bonsai_cpu_policy::VisionProjector::Zwz2),
         };
         store.queue(latest)?;
         drop(store);
@@ -911,5 +915,39 @@ mod tests {
             high_contrast.widgets.inactive.fg_stroke.color,
             high_contrast.selection.stroke.color
         );
+    }
+
+    #[test]
+    fn appearance_preferences_round_trip_and_default_missing_vision_projector() -> io::Result<()> {
+        let directory = crate::test_directory("appearance-vision-projector")?;
+        let path = directory.join("chat-appearance.json");
+        let legacy_json = br#"{"version":1,"preferences":{"theme":"dark","text_size":18,"reading_width":840,"sidebar_width":240.0,"sidebar_visible":true}}"#;
+        fs::write(&path, legacy_json)?;
+        let (mut store, loaded) = Store::open(&directory)?;
+        assert_eq!(loaded.theme, Theme::Dark);
+        assert_eq!(loaded.text_size, 18);
+        assert_eq!(loaded.reading_width, 840);
+        assert_eq!(loaded.vision_projector_preference, None);
+
+        for projector in [
+            Some(bonsai_cpu_policy::VisionProjector::Bonsai),
+            Some(bonsai_cpu_policy::VisionProjector::Zwz2),
+            None,
+        ] {
+            let next = Preferences {
+                vision_projector_preference: projector,
+                ..loaded
+            };
+            store.flush(next)?;
+            assert_eq!(read(&path)?, next);
+            if projector.is_none() {
+                let raw = fs::read_to_string(&path)?;
+                assert!(!raw.contains("vision_projector_preference"));
+            }
+        }
+
+        drop(store);
+        fs::remove_file(path)?;
+        fs::remove_dir(directory)
     }
 }

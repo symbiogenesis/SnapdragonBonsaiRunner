@@ -144,7 +144,14 @@ impl State {
         if !self.can_retry_setup() {
             return;
         }
-        self.startup_request = self.setup.request.clone();
+        let mut request = self.setup.request.clone();
+        if let Some(req) = &mut request
+            && !self.vision_projector_cli_override
+        {
+            req.vision_projector_override = self.resolved_preferred_vision_projector();
+            self.setup.request = Some(req.clone());
+        }
+        self.startup_request = request;
         self.setup.error = None;
         self.alerts
             .clear_dismissed(super::error_ui::AlertKind::Setup);

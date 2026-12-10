@@ -711,3 +711,98 @@ fn thinking_button_collapses_to_brain_icon_when_narrow() {
         .rect();
     assert!(busy_rect.width() <= 40.0);
 }
+
+#[test]
+fn runtime_vision_projector_selector_respects_prism_gate_cli_override_and_reload_visibility() {
+    use bonsai_cpu_policy::VisionProjector;
+
+    let mut chat = harness([1180.0, 860.0], false);
+    {
+        let app = &mut chat.state_mut().app;
+        app.zwz2_supported = false;
+        app.vision_available = true;
+        app.vision_projector = Some(VisionProjector::Bonsai);
+    }
+    open_settings(&mut chat);
+    select_page(&mut chat, "Application");
+
+    assert!(chat.query_by_label("Vision projector: Bonsai 2.5 Q8_0").is_some());
+    assert!(chat.query_by_label("Requires Prism >= 0.1.55").is_some());
+    assert!(
+        chat.get_by_role_and_label(egui::Role::Button, "ZwZ2 Q8_0 (Apache-2.0)")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        chat.query_by_role_and_label(egui::Role::Button, "Reload model to apply")
+            .is_none()
+    );
+
+    // Enabling Prism >= 0.1.55 unlocks ZwZ2 and surfaces Reload model to apply when selected.
+    chat.state_mut().app.zwz2_supported = true;
+    chat.run();
+    assert!(chat.query_by_label("Requires Prism >= 0.1.55").is_none());
+    chat.get_by_role_and_label(egui::Role::Button, "ZwZ2 Q8_0 (Apache-2.0)")
+        .scroll_to_me();
+    chat.run();
+    let zwz2_btn = chat.get_by_role_and_label(egui::Role::Button, "ZwZ2 Q8_0 (Apache-2.0)");
+    assert!(!zwz2_btn.accesskit_node().is_disabled());
+    zwz2_btn.click();
+    chat.run();
+    assert_eq!(
+        chat.state().app.appearance.vision_projector_preference,
+        Some(VisionProjector::Zwz2)
+    );
+    assert!(
+        chat.query_by_role_and_label(egui::Role::Button, "Reload model to apply")
+            .is_some()
+    );
+
+    // Visibility tracks Ready | Stopped | Retryable and hides during Generating or Preview.
+    for (lifecycle, preview, expected_visible) in [
+        (ModelLifecycle::Generating, false, false),
+        (ModelLifecycle::Stopped, false, true),
+        (ModelLifecycle::Retryable, false, true),
+        (ModelLifecycle::Ready, true, false),
+        (ModelLifecycle::Ready, false, true),
+    ] {
+        chat.state_mut().app.model = lifecycle;
+        chat.state_mut().app.preview = preview;
+        chat.run();
+        assert_eq!(
+            chat.query_by_role_and_label(egui::Role::Button, "Reload model to apply")
+                .is_some(),
+            expected_visible,
+            "lifecycle={lifecycle:?}, preview={preview}"
+        );
+    }
+
+    // Active CLI override shows precedence note and hides Reload model to apply.
+    chat.state_mut().app.vision_projector_cli_override = true;
+    chat.run();
+    assert!(
+        chat.query_by_label(
+            "Explicit launch option takes precedence over device preference for this session."
+        )
+        .is_some()
+    );
+    assert!(
+        chat.query_by_role_and_label(egui::Role::Button, "Reload model to apply")
+            .is_none()
+    );
+
+    // Clearing CLI override and clicking Reload model to apply triggers StopModel while Ready.
+    chat.state_mut().app.vision_projector_cli_override = false;
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::Button, "Reload model to apply")
+        .scroll_to_me();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::Button, "Reload model to apply")
+        .click();
+    chat.run();
+    assert_eq!(chat.state().app.model, ModelLifecycle::StoppingModel);
+    assert!(matches!(
+        chat.state().commands.try_recv(),
+        Ok(Command::StopModel)
+    ));
+}
