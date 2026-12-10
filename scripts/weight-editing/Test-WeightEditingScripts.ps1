@@ -646,7 +646,7 @@ Invoke-TestCase -Name 'Invoke-SteeringPipeline.ps1 -PrintRequestOnly across Capt
     }
 }
 
-Invoke-TestCase -Name 'Invoke-Zwz2ProjectorScreen.ps1 -PrintRequestOnly across all 5 modes, external staging, UTC format, and budget bounds' -Body {
+Invoke-TestCase -Name 'Invoke-Zwz2ProjectorScreen.ps1 -PrintRequestOnly across all 8 modes, external staging, UTC format, and budget bounds' -Body {
     $zwz2Script = Join-Path -Path $scriptsDir -ChildPath 'Invoke-Zwz2ProjectorScreen.ps1'
 
     $pairRaw = (& $zwz2Script -Mode DiscoveryPair -Profile single-image-tiled -AllowanceSeconds 840 -EstimatedTotalSeconds 660 `
@@ -671,16 +671,95 @@ Invoke-TestCase -Name 'Invoke-Zwz2ProjectorScreen.ps1 -PrintRequestOnly across a
     $singleZwz2 = (& $zwz2Script -Mode DiscoveryZwz2 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($singleZwz2.discoverZwz2.request.sourceBuildTrial -eq $false) 'Locked server Zwz2 discovery should set sourceBuildTrial=false.'
 
+    $cmpDisc = (& $zwz2Script -Mode CompareDiscovery -Zwz2DiscoveryReceiptPath 'C:\External\zwz2-discovery.json' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($cmpDisc.mode -ceq 'CompareDiscovery') 'Expected Mode=CompareDiscovery.'
+    Assert-True ($cmpDisc.compareProjector.command -ceq 'zwz2-screen') 'CompareDiscovery must target zwz2-screen.'
+    Assert-True ($cmpDisc.compareProjector.request.operation -ceq 'compare-projector' -and $cmpDisc.compareProjector.request.mode -ceq 'discovery-screen') 'Expected discovery-screen compare-projector request.'
+    Assert-True (-not $cmpDisc.compareProjector.request.bonsai.receiptPath.StartsWith($resolvedRoot, [StringComparison]::OrdinalIgnoreCase)) 'CompareDiscovery must stage repo-default Bonsai receipt outside repo root.'
+    Assert-True ($cmpDisc.compareProjector.request.bonsai.receiptSha256 -cmatch '^[0-9a-f]{64}$') 'Expected Bonsai receipt SHA-256.'
+    Assert-True ($cmpDisc.compareProjector.request.zwz2.receiptPath -like '*zwz2-discovery.json') 'Expected ZwZ2 discovery receipt path.'
+
     $heldout = (& $zwz2Script -Mode HeldoutPair -AdapterMode daisyrose -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($heldout.captureProjector.request.operation -ceq 'capture-projector') 'Expected capture-projector operation.'
     Assert-True ($heldout.captureProjector.request.adapterMode -ceq 'daisyrose') 'Expected adapterMode=daisyrose.'
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$heldout.captureProjector.request.serverPath)) 'HeldoutPair must emit serverPath.'
+    Assert-True ($heldout.captureProjector.request.serverSha256 -cmatch '^[0-9a-f]{64}$') 'HeldoutPair must emit serverSha256.'
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$heldout.captureProjector.request.daisyRoseAdapterPath)) 'HeldoutPair daisyrose must emit daisyRoseAdapterPath.'
+    Assert-True ($heldout.captureProjector.request.bonsaiMmprojPath -like '*6ed5e12bf84b7a63069882c91dd9e9218647d17b*Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf') 'Expected shared Bonsai mmproj cache path.'
+    Assert-True ($null -eq $heldout.captureProjector.request.PSObject.Properties['bonsaiServerPath']) 'Non-trial HeldoutPair must omit bonsaiServerPath.'
+    Assert-True ($null -eq $heldout.captureProjector.request.PSObject.Properties['zwz2ServerPath']) 'HeldoutPair must not emit legacy zwz2ServerPath.'
+    Assert-True ($null -eq $heldout.captureProjector.request.PSObject.Properties['adapterPath']) 'HeldoutPair must not emit legacy adapterPath.'
+    Assert-True ($null -eq $heldout.captureProjector.request.PSObject.Properties['zwz2ServerSha256']) 'HeldoutPair must not emit legacy zwz2ServerSha256.'
     Assert-True (-not [string]::IsNullOrWhiteSpace([string]$heldout.captureProjector.request.responsesOutputPath)) 'Expected responsesOutputPath.'
     Assert-True (-not [string]::IsNullOrWhiteSpace([string]$heldout.captureProjector.request.evidenceOutputPath)) 'Expected evidenceOutputPath.'
     Assert-True (-not [string]::IsNullOrWhiteSpace([string]$heldout.captureProjector.request.outputPath)) 'Expected outputPath.'
 
+    $heldoutSplit = (& $zwz2Script -Mode HeldoutPair -SourceBuildTrial -Zwz2ServerPath 'C:\External\Build\zwz2-server.exe' `
+        -BonsaiServerPath 'C:\External\Build\bonsai-server.exe' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($heldoutSplit.captureProjector.request.sourceBuildTrial -eq $true) 'Expected sourceBuildTrial=true.'
+    Assert-True ($heldoutSplit.captureProjector.request.serverPath -like '*zwz2-server*prism-inference-server.exe') 'Expected staged ZwZ2 candidate serverPath.'
+    Assert-True ($heldoutSplit.captureProjector.request.bonsaiServerPath -like '*bonsai-server*prism-inference-server.exe') 'Expected staged split bonsaiServerPath.'
+    Assert-True ($heldoutSplit.captureProjector.request.bonsaiServerSha256 -cmatch '^[0-9a-f]{64}$') 'Expected bonsaiServerSha256.'
+
+    Assert-Throws -Message 'Reject -BonsaiServerPath on non-trial HeldoutPair' -ExpectedPattern '-SourceBuildTrial' -Action {
+        [void](& $zwz2Script -Mode HeldoutPair -BonsaiServerPath 'C:\External\Build\bonsai-server.exe' -PrintRequestOnly)
+    }
+
+    $saltHex = 'ab' * 32
+    $prep = (& $zwz2Script -Mode PrepareReview -CaptureReceiptPath 'C:\External\cap.json' -EvidencePath 'C:\External\ev.json' `
+        -ResponsesPath 'C:\External\resp.json' -BlindSalt $saltHex -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($prep.mode -ceq 'PrepareReview') 'Expected Mode=PrepareReview.'
+    Assert-True ($prep.prepareProjectorReview.command -ceq 'zwz2-screen') 'PrepareReview must target zwz2-screen.'
+    Assert-True ($prep.prepareProjectorReview.request.operation -ceq 'prepare-projector-review') 'Expected prepare-projector-review operation.'
+    Assert-True ($prep.prepareProjectorReview.request.captureReceiptPath -like '*cap.json') 'Expected captureReceiptPath.'
+    Assert-True ($prep.prepareProjectorReview.request.captureReceiptSha256 -cmatch '^[0-9a-f]{64}$') 'Expected captureReceiptSha256.'
+    Assert-True ($prep.prepareProjectorReview.request.evidencePath -like '*ev.json') 'Expected evidencePath.'
+    Assert-True ($prep.prepareProjectorReview.request.responsesPath -like '*resp.json') 'Expected responsesPath.'
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$prep.prepareProjectorReview.request.blindKeyPath)) 'Expected blindKeyPath.'
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$prep.prepareProjectorReview.request.packetOutputPath)) 'Expected packetOutputPath.'
+    Assert-True ($prep.prepareProjectorReview.request.reviewerContextPaths.Count -eq 2) 'Expected 2 reviewerContextPaths.'
+    Assert-True ($prep.prepareProjectorReview.request.blindSalt -ceq $saltHex) 'Expected blindSalt.'
+
+    $applyCmp = (& $zwz2Script -Mode ApplyAndCompare -ExpectedAdapterMode daisyrose `
+        -CaptureReceiptPath 'C:\External\cap.json' -EvidencePath 'C:\External\ev.json' `
+        -BlindKeyPath 'C:\External\key.json' -PacketPath 'C:\External\pkt.json' `
+        -PrimaryReviewPath 'C:\External\r1.json' -SecondaryReviewPath 'C:\External\r2.json' `
+        -ReviewerContextPaths @('C:\External\ctx1.json', 'C:\External\ctx2.json') -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($applyCmp.mode -ceq 'ApplyAndCompare') 'Expected Mode=ApplyAndCompare.'
+    Assert-True ($applyCmp.applyProjectorReview.command -ceq 'zwz2-screen') 'ApplyAndCompare step 1 must target zwz2-screen.'
+    Assert-True ($applyCmp.applyProjectorReview.request.operation -ceq 'apply-projector-review') 'Expected apply-projector-review operation.'
+    Assert-True ($applyCmp.applyProjectorReview.request.captureReceiptSha256 -cmatch '^[0-9a-f]{64}$') 'Expected apply captureReceiptSha256.'
+    Assert-True ($applyCmp.applyProjectorReview.request.evidenceSha256 -cmatch '^[0-9a-f]{64}$') 'Expected apply evidenceSha256.'
+    Assert-True ($applyCmp.applyProjectorReview.request.blindKeySha256 -cmatch '^[0-9a-f]{64}$') 'Expected apply blindKeySha256.'
+    Assert-True ($applyCmp.applyProjectorReview.request.packetSha256 -cmatch '^[0-9a-f]{64}$') 'Expected apply packetSha256.'
+    Assert-True ($applyCmp.applyProjectorReview.request.primaryReviewSha256 -cmatch '^[0-9a-f]{64}$') 'Expected apply primaryReviewSha256.'
+    Assert-True ($applyCmp.applyProjectorReview.request.secondaryReviewSha256 -cmatch '^[0-9a-f]{64}$') 'Expected apply secondaryReviewSha256.'
+    Assert-True ($applyCmp.applyProjectorReview.request.imageQualifications.Count -eq 2) 'Expected 2 imageQualifications.'
+    Assert-True ($applyCmp.applyProjectorReview.request.reviewerContexts.Count -eq 2) 'Expected 2 reviewerContexts.'
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$applyCmp.applyProjectorReview.request.outputPath)) 'Expected scored evidence outputPath.'
+    Assert-True ($applyCmp.compareProjector.command -ceq 'zwz2-screen') 'ApplyAndCompare step 2 must target zwz2-screen.'
+    Assert-True ($applyCmp.compareProjector.request.operation -ceq 'compare-projector') 'Expected compare-projector operation.'
+    Assert-True ($applyCmp.compareProjector.request.mode -ceq 'heldout-pair') 'Expected heldout-pair mode.'
+    Assert-True ($applyCmp.compareProjector.request.expectedAdapterMode -ceq 'daisyrose') 'Expected expectedAdapterMode=daisyrose.'
+    Assert-True ($applyCmp.compareProjector.request.scoredEvidencePath -ceq $applyCmp.applyProjectorReview.request.outputPath) 'Expected scoredEvidencePath to match apply outputPath.'
+    Assert-True ($applyCmp.compareProjector.request.applyReceiptSha256 -cmatch '^[0-9a-f]{64}$') 'Expected applyReceiptSha256.'
+
     $ready = (& $zwz2Script -Mode Readiness -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($ready.readiness.request.u5Alpha.sha256 -cmatch '^[0-9a-f]{64}$') 'Expected U5 Alpha sha256.'
     Assert-True ($ready.readiness.request.u5Bravo.sha256 -cmatch '^[0-9a-f]{64}$') 'Expected U5 Bravo sha256.'
+
+    $readyExt = (& $zwz2Script -Mode Readiness -Track zwz2-projector `
+        -X1DiscoveryReceiptPath 'C:\External\x1-disc.json' `
+        -HeldoutProjectorComparePath 'C:\External\none-cmp.json' `
+        -HeldoutDaisyroseComparePath 'C:\External\daisy-cmp.json' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($readyExt.readiness.request.track -ceq 'zwz2-projector') 'Expected readiness track zwz2-projector.'
+    Assert-True ($readyExt.readiness.request.x1DiscoveryReceipt.receiptPath -like '*x1-disc.json') 'Expected x1DiscoveryReceipt.'
+    Assert-True ($readyExt.readiness.request.x1DiscoveryReceipt.receiptSha256 -cmatch '^[0-9a-f]{64}$') 'Expected x1DiscoveryReceipt sha256.'
+    Assert-True ($readyExt.readiness.request.heldoutProjectorCompare.operation -ceq 'compare-projector' -and $readyExt.readiness.request.heldoutProjectorCompare.mode -ceq 'heldout-pair' -and $readyExt.readiness.request.heldoutProjectorCompare.expectedAdapterMode -ceq 'none') 'Expected heldoutProjectorCompare none payload.'
+    Assert-True ($readyExt.readiness.request.heldoutDaisyroseProjectorCompare.operation -ceq 'compare-projector' -and $readyExt.readiness.request.heldoutDaisyroseProjectorCompare.mode -ceq 'heldout-pair' -and $readyExt.readiness.request.heldoutDaisyroseProjectorCompare.expectedAdapterMode -ceq 'daisyrose') 'Expected heldoutDaisyroseProjectorCompare daisyrose payload.'
+
+    $readyDonor = (& $zwz2Script -Mode Readiness -Track zwz2-donor-lora -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($readyDonor.readiness.request.track -ceq 'zwz2-donor-lora') 'Expected readiness track zwz2-donor-lora.'
 
     Assert-Throws -Message 'Reject EstimatedTotalSeconds > AllowanceSeconds' -ExpectedPattern 'must be within 1\.\.' -Action {
         [void](& $zwz2Script -AllowanceSeconds 300 -EstimatedTotalSeconds 301 -PrintRequestOnly)
