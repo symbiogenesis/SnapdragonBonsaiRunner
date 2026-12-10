@@ -516,15 +516,19 @@ thresholds, required modalities and owner authorization boundaries.
   with repeated `side` misses on `queue-cards` and `sensor-map`
   (`repeatableGap: true`) while passing 3/7 `zwz2-projector` readiness gates
   (`apache2LicenseAndLock`, `u5GraderCalibration`, `x2DiscoveryBaseline`).
-  End-to-end ZwZ2 runtime/CLI/broker/Settings/capture/readiness plumbing and
-  Prism ViT NEON/parallel epilogues are implemented locally; opt-in Apache-2.0
+  End-to-end ZwZ2 runtime/CLI/broker/Settings selector/capture/U5-review/readiness
+  plumbing and Prism ViT NEON RoPE, in-place residual, parallel merger, and
+  epilogue optimizations (`ac9ea75`) are integrated locally; opt-in Apache-2.0
   [ZwZ2 projector support](config/zwz2-mmproj.lock.json)
-  (`--vision-projector zwz2`) keeps `defaultEnabled: false` until
-  (1) Prism `>= 0.1.55` releases via `Invoke-CoordinatedRelease.ps1`,
-  (2) X2 `DiscoveryZwz2` + `compare-projector` and held-out paired captures
-  plus blinded U5 Alpha/Bravo reviews pass both adapter-free and with
-  DaisyRose against released `0.1.55`, (3) X1 resource/throughput acceptance
-  passes, and (4) `zwz2-screen readiness` reports `defaultMayFlip: true`.
+  (`--vision-projector zwz2` and **Settings → Runtime**) keeps
+  `defaultEnabled: false` until
+  (1) X2 `DiscoveryZwz2` + `CompareDiscovery` runs cleanly,
+  (2) Prism `>= 0.1.55` releases via `Invoke-CoordinatedRelease.ps1`,
+  (3) X2 held-out paired captures plus blinded U5 Alpha/Bravo reviews
+  (`PrepareReview` / `ApplyAndCompare`) pass both adapter-free and with
+  DaisyRose against released `0.1.55`, (4) X1 resource/throughput acceptance
+  (`x1DiscoveryReceipt`) passes, and (5) `zwz2-screen readiness` reports
+  `defaultMayFlip: true`.
   [X2 tiled receipt](docs/evidence/zwz2-pq2-x2-tiled-discovery.json) ·
   [X2 untiled receipt](docs/evidence/zwz2-pq2-x2-context4352.json) ·
   [ZwZ2 baseline procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
