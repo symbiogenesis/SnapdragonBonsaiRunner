@@ -94,7 +94,7 @@ fn status(report: Report, data: &Path) -> Option<Status> {
             "runtime" => (Activity::Preparing, "Preparing the runtime…"),
             "ready" => (Activity::Ready, "Starting your local model…"),
             "adapter" => (Activity::Checking, "Preparing model adapter files…"),
-            "mmproj" => (Activity::Checking, "Preparing Bonsai vision encoder files…"),
+            "mmproj" => (Activity::Checking, "Preparing vision projector files…"),
             "daisyrose-lora" => (Activity::Checking, "Preparing DaisyRose adapter files…"),
             "residual-direction" => (
                 Activity::Checking,

@@ -53,6 +53,8 @@ pub(crate) struct Request {
     preparation: Preparation,
     prepared_output: bool,
     pub(crate) portable_update: bool,
+    pub(crate) vision_projector_cli_override: bool,
+    pub(crate) vision_projector_override: Option<bonsai_cpu_policy::VisionProjector>,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -76,6 +78,14 @@ struct RequestedStartup {
     prepared_output: Option<PreparedOutput>,
     #[serde(default)]
     portable_executable: Option<PathBuf>,
+    #[serde(default)]
+    no_mmproj: bool,
+    #[serde(default)]
+    vision_projector: Option<bonsai_cpu_policy::VisionProjector>,
+    #[serde(default)]
+    nariq_variant: Option<bonsai_cpu_policy::NariqVariant>,
+    #[serde(default)]
+    placement: Option<String>,
 }
 
 impl Request {
@@ -126,6 +136,10 @@ impl Request {
             Preparation::Combined
         };
         let portable_update = speech.portable_executable.as_deref() == Some(executable.as_path());
+        let vision_projector_cli_override = speech.vision_projector.is_some()
+            || speech.no_mmproj
+            || speech.nariq_variant.is_some()
+            || speech.placement.as_deref() == Some("vulkan");
         let has_canary_key = speech
             .canary_key_file
             .as_deref()
@@ -155,6 +169,8 @@ impl Request {
             preparation,
             prepared_output: speech.prepared_output == Some(PreparedOutput::AdvertisedV1),
             portable_update,
+            vision_projector_cli_override,
+            vision_projector_override: None,
         })
     }
 }
@@ -278,13 +294,11 @@ fn prepared_configuration(output: &str) -> io::Result<crate::client::Config> {
     crate::finalize_configuration(config, false, false).map_err(io::Error::other)
 }
 
-fn execute(
+fn prepare_stage_payload(
     request: &Request,
     stage: &str,
     broker: Option<&Path>,
-    cancelled: &AtomicBool,
-    progress: &progress::Shared,
-) -> io::Result<crate::client::Config> {
+) -> io::Result<serde_json::Value> {
     let mut payload: serde_json::Value =
         serde_json::from_str(&bounded_text(&request.payload)?).map_err(io::Error::other)?;
     let object = payload
@@ -300,12 +314,31 @@ fn execute(
     if let Some(broker) = broker {
         object.insert("BrokerPath".into(), serde_json::json!(broker));
     }
+    if !request.vision_projector_cli_override
+        && let Some(projector) = request.vision_projector_override
+    {
+        object.insert(
+            "VisionProjector".into(),
+            serde_json::to_value(projector).map_err(io::Error::other)?,
+        );
+    }
     if request.prepared_output {
         object.insert(
             "PreparedOutput".into(),
             serde_json::to_value(PreparedOutput::SelectedV1).map_err(io::Error::other)?,
         );
     }
+    Ok(payload)
+}
+
+fn execute(
+    request: &Request,
+    stage: &str,
+    broker: Option<&Path>,
+    cancelled: &AtomicBool,
+    progress: &progress::Shared,
+) -> io::Result<crate::client::Config> {
+    let payload = prepare_stage_payload(request, stage, broker)?;
     let path = request.working.join(format!("chat-prepare-{stage}.json"));
     bonsai_windows_credentials::validate_external_path(&path)?;
     let file = fs::OpenOptions::new()
@@ -773,6 +806,8 @@ mod tests {
             preparation: Preparation::Staged,
             prepared_output: false,
             portable_update: false,
+            vision_projector_cli_override: false,
+            vision_projector_override: None,
         };
         let (outgoing, incoming) = mpsc::sync_channel(2);
         let (release, gate) = mpsc::channel();
@@ -827,6 +862,8 @@ mod tests {
             preparation: Preparation::Staged,
             prepared_output: false,
             portable_update: false,
+            vision_projector_cli_override: false,
+            vision_projector_override: None,
         };
         for (cancelled, staged, speech) in [
             (false, true, true),
@@ -1271,5 +1308,54 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
 
         fs::remove_dir_all(&root)
+    }
+
+    #[test]
+    fn startup_request_detects_vision_projector_cli_overrides_and_syncs_preference() -> io::Result<()>
+    {
+        let directory = scratch("vision-override")?;
+        let tool = directory.join("tool.exe");
+        let payload_path = directory.join("startup.json");
+        fs::write(&tool, [])?;
+
+        let parse_with = |body: serde_json::Value| -> io::Result<Request> {
+            fs::write(&payload_path, body.to_string())?;
+            let arguments = vec![
+                OsString::from("--startup-tool"),
+                tool.clone().into_os_string(),
+                OsString::from("--startup-request"),
+                payload_path.clone().into_os_string(),
+                OsString::from("--startup-data-directory"),
+                directory.clone().into_os_string(),
+            ];
+            Request::parse(&arguments)
+        };
+
+        let mut plain = parse_with(serde_json::json!({}))?;
+        assert!(!plain.vision_projector_cli_override);
+        plain.vision_projector_override = Some(bonsai_cpu_policy::VisionProjector::Zwz2);
+        let stage_payload = prepare_stage_payload(&plain, "model", None)?;
+        assert_eq!(stage_payload["VisionProjector"], "zwz2");
+
+        for override_payload in [
+            serde_json::json!({"VisionProjector": "bonsai"}),
+            serde_json::json!({"NoMmproj": true}),
+            serde_json::json!({"NariqVariant": "2.5bpw"}),
+            serde_json::json!({"Placement": "vulkan"}),
+        ] {
+            let mut overridden = parse_with(override_payload.clone())?;
+            assert!(
+                overridden.vision_projector_cli_override,
+                "expected override for {override_payload}"
+            );
+            overridden.vision_projector_override = Some(bonsai_cpu_policy::VisionProjector::Zwz2);
+            let payload = prepare_stage_payload(&overridden, "model", None)?;
+            assert_eq!(
+                payload.get("VisionProjector"),
+                override_payload.get("VisionProjector")
+            );
+        }
+
+        fs::remove_dir_all(&directory)
     }
 }

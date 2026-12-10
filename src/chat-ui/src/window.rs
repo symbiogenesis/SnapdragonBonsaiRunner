@@ -175,6 +175,13 @@ fn initial_theme_check() -> Instant {
         .unwrap_or_else(Instant::now)
 }
 
+fn config_has_vision_projector_cli_override(config: &Config) -> bool {
+    config.vision_projector.is_some()
+        || config.no_mmproj
+        || config.nariq_variant.is_some()
+        || config.placement == Some(client::Placement::Vulkan)
+}
+
 fn runtime_description(config: &Config) -> String {
     let workers = config.native_row_workers;
     if let Some(variant) = config.nariq_variant {
@@ -240,6 +247,10 @@ struct State {
     awaiting_first_token: bool,
     vision_available: bool,
     vision_projector: Option<bonsai_cpu_policy::VisionProjector>,
+    configured_vision_projector: Option<bonsai_cpu_policy::VisionProjector>,
+    vision_projector_cli_override: bool,
+    pending_vision_projector_reload: bool,
+    zwz2_supported: bool,
     preview: bool,
     input: String,
     input_revision: u64,
@@ -404,6 +415,7 @@ impl State {
         if let Some(config) = config {
             state.model = ModelLifecycle::Preparing;
             state.preview = false;
+            state.vision_projector_cli_override = config_has_vision_projector_cli_override(config);
             state.apply_model_config(config);
             state.apply_speech_flags(config);
         }
@@ -439,6 +451,10 @@ impl State {
             awaiting_first_token: false,
             vision_available: false,
             vision_projector: None,
+            configured_vision_projector: None,
+            vision_projector_cli_override: false,
+            pending_vision_projector_reload: false,
+            zwz2_supported: bonsai_cpu_policy::chat_startup::pinned_prism_version_supports_v0_1_55(),
             preview: true,
             input: String::new(),
             input_revision: 0,
@@ -604,6 +620,7 @@ impl State {
             env!("CARGO_PKG_VERSION"),
             request.data.display()
         ));
+        state.vision_projector_cli_override = request.vision_projector_cli_override;
         state.setup.request = Some(request.clone());
         state.startup_request = Some(request);
         state.set_status(
@@ -642,12 +659,19 @@ impl State {
         if let Some(image) = self.markdown_image.as_deref() {
             self.configure_markdown_once(ctx, image);
         }
-        if let Some(config) = self.pending_config.take()
-            && let Err(error) = self.attach_configuration(config, false)
-        {
-            self.fail_startup(&error);
+        if let Some(mut config) = self.pending_config.take() {
+            if !self.vision_projector_cli_override {
+                config.vision_projector = self.resolved_preferred_vision_projector();
+            }
+            if let Err(error) = self.attach_configuration(config, false) {
+                self.fail_startup(&error);
+            }
         }
-        if let Some(request) = self.startup_request.take() {
+        if let Some(mut request) = self.startup_request.take() {
+            if !self.vision_projector_cli_override {
+                request.vision_projector_override = self.resolved_preferred_vision_projector();
+                self.setup.request = Some(request.clone());
+            }
             match crate::startup::Session::start(request) {
                 Ok(session) => self.startup = Some(session),
                 Err(error) => self.fail_startup(&error),
@@ -798,6 +822,7 @@ impl State {
     fn apply_model_config(&mut self, config: &Config) {
         self.markdown_image = Some(config.broker.clone());
         self.runtime_description = runtime_description(config);
+        self.configured_vision_projector = config.vision_projector;
         self.weight_packing = match config.bonsai25_variant {
             Some(client::Bonsai25Variant::Pq2) => context_capacity::WeightPacking::Bonsai25Pq2,
             Some(client::Bonsai25Variant::Ptq1) => context_capacity::WeightPacking::Bonsai25Ptq1,
@@ -1380,6 +1405,115 @@ impl State {
         }
     }
 
+    fn effective_default_vision_projector(&self) -> bonsai_cpu_policy::VisionProjector {
+        bonsai_cpu_policy::chat_startup::effective_default_vision_projector(self.zwz2_supported)
+            .unwrap_or(bonsai_cpu_policy::VisionProjector::Bonsai)
+    }
+
+    fn resolved_preferred_vision_projector(&self) -> Option<bonsai_cpu_policy::VisionProjector> {
+        match self.appearance.vision_projector_preference {
+            Some(bonsai_cpu_policy::VisionProjector::Zwz2) if !self.zwz2_supported => None,
+            other => other,
+        }
+    }
+
+    fn active_or_configured_vision_projector(&self) -> bonsai_cpu_policy::VisionProjector {
+        if matches!(
+            self.model,
+            ModelLifecycle::Ready
+                | ModelLifecycle::Generating
+                | ModelLifecycle::StoppingGeneration
+        ) && self.vision_available
+        {
+            self.vision_projector.unwrap_or_else(|| {
+                self.configured_vision_projector
+                    .unwrap_or_else(|| self.effective_default_vision_projector())
+            })
+        } else {
+            self.configured_vision_projector
+                .unwrap_or_else(|| self.effective_default_vision_projector())
+        }
+    }
+
+    fn vision_projector_reload_needed(&self) -> bool {
+        if self.preview
+            || self.vision_projector_cli_override
+            || !matches!(
+                self.model,
+                ModelLifecycle::Ready | ModelLifecycle::Stopped | ModelLifecycle::Retryable
+            )
+            || self.updates_installing()
+            || self.startup.is_some()
+            || self.startup_request.is_some()
+        {
+            return false;
+        }
+        let preferred = self.resolved_preferred_vision_projector();
+        if matches!(self.model, ModelLifecycle::Ready) && !self.vision_available {
+            return preferred != self.configured_vision_projector;
+        }
+        let target = preferred.unwrap_or_else(|| self.effective_default_vision_projector());
+        target != self.active_or_configured_vision_projector()
+    }
+
+    fn reload_for_vision_projector(&mut self) {
+        if !self.vision_projector_reload_needed() {
+            return;
+        }
+        if self.model == ModelLifecycle::Ready {
+            if self.commands.send(Command::StopModel).is_err() {
+                self.fail("The model worker stopped. Close and restart the app.");
+                return;
+            }
+            self.stop_speech();
+            self.pending_vision_projector_reload = true;
+            self.model = ModelLifecycle::StoppingModel;
+            self.set_status(
+                "Stopping the local model to apply vision projector change…",
+                false,
+            );
+        } else {
+            self.finish_vision_projector_reload();
+        }
+    }
+
+    fn finish_vision_projector_reload(&mut self) {
+        if self.preview || self.updates_installing() {
+            return;
+        }
+        let desired = self.resolved_preferred_vision_projector();
+        if let Some(mut request) = self.setup.request.clone()
+            && self.startup.is_none()
+            && self.startup_request.is_none()
+        {
+            self.stop_speech();
+            let _sent = self.commands.send(Command::Shutdown);
+            if let Some(worker) = self.worker.take() {
+                let _joined = worker.join();
+            }
+            let (commands, _incoming) = mpsc::channel();
+            let (_events, incoming_events) = client::event_channel();
+            self.commands = commands;
+            self.events = incoming_events;
+            self.drained_events.clear();
+            self.reset_model_capabilities();
+            self.restore_history = !self.committed.is_empty();
+            if !self.vision_projector_cli_override {
+                request.vision_projector_override = desired;
+            }
+            self.setup.request = Some(request.clone());
+            self.setup.error = None;
+            self.setup.progress = None;
+            self.setup.pausing = false;
+            self.alerts.clear_dismissed(error_ui::AlertKind::Setup);
+            self.startup_request = Some(request);
+            self.model = ModelLifecycle::Preparing;
+            self.set_status("Reloading the local model…", false);
+            return;
+        }
+        self.retry();
+    }
+
     fn retry(&mut self) {
         if !self.model.can_reload()
             || self
@@ -1388,6 +1522,19 @@ impl State {
                 .is_some_and(updates::Updates::installing)
         {
             return;
+        }
+        let desired = self.resolved_preferred_vision_projector();
+        if !self.vision_projector_cli_override && desired != self.configured_vision_projector {
+            if self.setup.request.is_some() && self.startup.is_none() && self.startup_request.is_none()
+            {
+                self.finish_vision_projector_reload();
+                return;
+            }
+            if self.commands.send(Command::SetVisionProjector(desired)).is_err() {
+                self.fail("The model worker stopped. Close and restart the app.");
+                return;
+            }
+            self.configured_vision_projector = desired;
         }
         if self.commands.send(Command::Retry).is_err() {
             self.fail("The model worker stopped. Close and restart the app.");
@@ -1608,6 +1755,7 @@ impl State {
         self.context_tokens = None;
         self.vision_available = false;
         self.vision_projector = None;
+        self.pending_vision_projector_reload = false;
         self.awaiting_first_token = false;
         self.model = ModelLifecycle::Unavailable;
         self.transcript.remove_empty_response();
@@ -1827,18 +1975,21 @@ impl State {
             Event::SearchConversations(_) => unreachable!("Search is routed before model events"),
             Event::Starting => {
                 self.awaiting_first_token = false;
+                self.pending_vision_projector_reload = false;
                 self.reset_model_capabilities();
                 self.model = ModelLifecycle::Preparing;
                 self.set_status("Preparing your local model…", false);
             }
             Event::Restarting => {
                 self.awaiting_first_token = false;
+                self.pending_vision_projector_reload = false;
                 self.reset_model_capabilities();
                 self.model = ModelLifecycle::Restarting;
                 self.set_status("Restarting the local model…", false);
             }
             Event::Retryable(message) => {
                 self.awaiting_first_token = false;
+                self.pending_vision_projector_reload = false;
                 self.fail(&message);
                 self.model = ModelLifecycle::Retryable;
                 self.recovery_flush_now = true;
@@ -2093,6 +2244,11 @@ impl State {
     fn stopped_model(&mut self) {
         self.reset_model_capabilities();
         self.model = ModelLifecycle::Stopped;
+        if self.pending_vision_projector_reload {
+            self.pending_vision_projector_reload = false;
+            self.finish_vision_projector_reload();
+            return;
+        }
         self.set_status("Local model stopped.", false);
         self.focus_composer = true;
     }
@@ -2969,12 +3125,97 @@ impl State {
         })
     }
 
-    fn runtime_controls(&self, ui: &mut egui::Ui) {
+    fn runtime_controls(&mut self, ui: &mut egui::Ui) {
         ui.heading("Runtime");
         ui.label(&self.runtime_description);
         if let Some(vision_label) = self.vision_projector_status_label() {
             ui.label(RichText::new(vision_label).small().weak());
         }
+        ui.add_space(10.0);
+        ui.label(controls::strong_text(ui, "Vision projector", 14.0));
+        ui.add_space(6.0);
+        let trough_fill = if appearance::is_high_contrast(ui.visuals()) {
+            ui.visuals().panel_fill
+        } else if ui.visuals().dark_mode {
+            ui.visuals().window_fill
+        } else {
+            ui.visuals().faint_bg_color
+        };
+        let high_contrast = appearance::is_high_contrast(ui.visuals());
+        let displayed_pref = self.resolved_preferred_vision_projector();
+        let mut changed = false;
+        egui::Frame::new()
+            .fill(trough_fill)
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .corner_radius(10)
+            .inner_margin(egui::Margin::same(3))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.horizontal_wrapped(|ui| {
+                    for (option, label, enabled) in [
+                        (None, "Follow default", true),
+                        (
+                            Some(bonsai_cpu_policy::VisionProjector::Bonsai),
+                            "Bonsai 2.5 Q8_0",
+                            true,
+                        ),
+                        (
+                            Some(bonsai_cpu_policy::VisionProjector::Zwz2),
+                            "ZwZ2 Q8_0 (Apache-2.0)",
+                            self.zwz2_supported,
+                        ),
+                    ] {
+                        let selected = displayed_pref == option;
+                        let text = if enabled {
+                            controls::choice_text(ui, label, selected)
+                        } else {
+                            RichText::new(label).color(ui.visuals().weak_text_color())
+                        };
+                        let response = ui
+                            .add_enabled(
+                                enabled,
+                                controls::choice_button_atoms(text, selected)
+                                    .frame_when_inactive(selected || high_contrast)
+                                    .min_size(egui::vec2(78.0, 34.0)),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if response.clicked()
+                            && self.appearance.vision_projector_preference != option
+                        {
+                            self.appearance.vision_projector_preference = option;
+                            changed = true;
+                        }
+                    }
+                });
+            });
+        if changed {
+            self.appearance_changed(ui.ctx());
+        }
+        if self.vision_projector_cli_override {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Explicit launch option takes precedence over device preference for this session.",
+                )
+                .small()
+                .weak(),
+            );
+        }
+        if !self.zwz2_supported {
+            ui.add_space(4.0);
+            ui.label(RichText::new("Requires Prism >= 0.1.55").small().weak());
+        }
+        if self.vision_projector_reload_needed() {
+            ui.add_space(8.0);
+            if ui
+                .add(controls::action_button("Reload model to apply"))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                self.reload_for_vision_projector();
+            }
+        }
+        ui.add_space(8.0);
         ui.label(
             RichText::new("Development build. Full-context, sustained-performance and output-quality qualification remain pending.")
                 .small()
@@ -3991,6 +4232,7 @@ pub(super) fn run(config: Config) -> io::Result<()> {
         let mut state = State::create(commands, incoming_events, None, microphone);
         state.model = ModelLifecycle::Preparing;
         state.preview = false;
+        state.vision_projector_cli_override = config_has_vision_projector_cli_override(&config);
         state.apply_model_config(&config);
         state.pending_config = Some(config);
         attach_stores(&mut state, cc);
@@ -4636,6 +4878,105 @@ mod startup_tests {
         );
 
         drop(state);
+        fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[test]
+    fn vision_projector_reload_syncs_preference_across_ready_stopped_and_cli_override()
+    -> io::Result<()> {
+        use bonsai_cpu_policy::VisionProjector;
+
+        // 1. Direct/worker-only lifecycle: Ready -> StopModel -> ModelStopped -> SetVisionProjector + Retry.
+        let (commands, incoming) = mpsc::channel();
+        let (_events, incoming_events) = client::event_channel();
+        let mut state = State::create(commands, incoming_events, None, None);
+        state.preview = false;
+        state.zwz2_supported = true;
+        state.model = ModelLifecycle::Ready;
+        state.vision_available = true;
+        state.vision_projector = Some(VisionProjector::Bonsai);
+
+        assert!(!state.vision_projector_reload_needed());
+        state.appearance.vision_projector_preference = Some(VisionProjector::Zwz2);
+        assert!(state.vision_projector_reload_needed());
+
+        // CLI override suppresses reload trigger while keeping preference intact.
+        state.vision_projector_cli_override = true;
+        assert!(!state.vision_projector_reload_needed());
+        state.vision_projector_cli_override = false;
+        assert!(state.vision_projector_reload_needed());
+
+        // Trigger reload while Ready -> sends StopModel and awaits ModelStopped.
+        state.reload_for_vision_projector();
+        assert_eq!(state.model, ModelLifecycle::StoppingModel);
+        assert!(state.pending_vision_projector_reload);
+        assert!(matches!(incoming.try_recv(), Ok(Command::StopModel)));
+
+        state.model_event(Event::ModelStopped);
+        assert!(!state.pending_vision_projector_reload);
+        assert_eq!(state.model, ModelLifecycle::Restarting);
+        assert_eq!(state.configured_vision_projector, Some(VisionProjector::Zwz2));
+        assert!(matches!(
+            incoming.try_recv(),
+            Ok(Command::SetVisionProjector(Some(VisionProjector::Zwz2)))
+        ));
+        assert!(matches!(incoming.try_recv(), Ok(Command::Retry)));
+
+        // 2. Retryable state: Retry model syncs changed preference before Command::Retry.
+        state.model = ModelLifecycle::Retryable;
+        state.appearance.vision_projector_preference = None;
+        assert!(state.vision_projector_reload_needed());
+        state.retry();
+        assert_eq!(state.configured_vision_projector, None);
+        assert!(matches!(
+            incoming.try_recv(),
+            Ok(Command::SetVisionProjector(None))
+        ));
+        assert!(matches!(incoming.try_recv(), Ok(Command::Retry)));
+
+        // 3. Preview mode and < 0.1.55 never trigger ZwZ2 reload.
+        state.model = ModelLifecycle::Stopped;
+        state.zwz2_supported = false;
+        state.appearance.vision_projector_preference = Some(VisionProjector::Zwz2);
+        assert!(!state.vision_projector_reload_needed());
+        state.zwz2_supported = true;
+        state.preview = true;
+        assert!(!state.vision_projector_reload_needed());
+
+        // 4. Launcher startup flow: Ready reload stops worker and queues startup_request with new override.
+        let (request, directory) = fixture()?;
+        let (commands, incoming_startup) = mpsc::channel();
+        let (events, incoming_events) = client::event_channel();
+        let mut startup_state = State::pending_startup(commands, incoming_events, request);
+        startup_state.startup_request.take();
+        startup_state.zwz2_supported = true;
+        startup_state.worker = Some(thread_for_fixture(incoming_startup, events)?);
+        startup_state.model = ModelLifecycle::Ready;
+        startup_state.vision_available = true;
+        startup_state.vision_projector = Some(VisionProjector::Bonsai);
+        startup_state.committed.push(client::Message {
+            role: "user",
+            content: "Preserve me".into(),
+            reasoning_content: None,
+            images: std::sync::Arc::default(),
+        });
+        startup_state.appearance.vision_projector_preference = Some(VisionProjector::Zwz2);
+        assert!(startup_state.vision_projector_reload_needed());
+
+        startup_state.reload_for_vision_projector();
+        assert_eq!(startup_state.model, ModelLifecycle::StoppingModel);
+        startup_state.model_event(Event::ModelStopped);
+        assert_eq!(startup_state.model, ModelLifecycle::Preparing);
+        assert!(startup_state.restore_history);
+        assert_eq!(
+            startup_state
+                .startup_request
+                .as_ref()
+                .and_then(|req| req.vision_projector_override),
+            Some(VisionProjector::Zwz2)
+        );
+        drop(startup_state);
         fs::remove_dir_all(&directory)?;
         Ok(())
     }

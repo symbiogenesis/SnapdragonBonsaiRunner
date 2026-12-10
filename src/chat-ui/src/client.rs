@@ -594,6 +594,7 @@ pub(crate) enum Command {
     Stop,
     StopModel,
     Retry,
+    SetVisionProjector(Option<bonsai_cpu_policy::VisionProjector>),
     Shutdown,
 }
 
@@ -909,7 +910,7 @@ struct ResponseOptions {
     clippy::needless_pass_by_value,
     reason = "The background thread owns its configuration and channels until the broker is stopped"
 )]
-pub(crate) fn run(config: Config, commands: Receiver<Command>, events: EventSender) {
+pub(crate) fn run(mut config: Config, commands: Receiver<Command>, events: EventSender) {
     // Only committed turns live here, outside an individual owned broker's
     // lifetime. Explicit retries preserve them without replaying a failed turn.
     let mut history = Vec::new();
@@ -942,7 +943,8 @@ pub(crate) fn run(config: Config, commands: Receiver<Command>, events: EventSend
                     "Not enough free memory. Bonsai needs 15.5 GiB available. Free some RAM, then select Retry model.".to_owned(),
                     &attempt_config.evidence,
                 );
-                if !wait_for_retry(
+                if !wait_for_retry_with_projector(
+                    &mut config.vision_projector,
                     &commands,
                     &events,
                     &mut history,
@@ -961,7 +963,13 @@ pub(crate) fn run(config: Config, commands: Receiver<Command>, events: EventSend
             Err(Failure::ModelStopped) => {
                 // Explicit model teardown (for example before installing an
                 // application update) parks cleanly until Retry or Shutdown.
-                if !wait_for_retry(&commands, &events, &mut history, &Event::ModelStopped) {
+                if !wait_for_retry_with_projector(
+                    &mut config.vision_projector,
+                    &commands,
+                    &events,
+                    &mut history,
+                    &Event::ModelStopped,
+                ) {
                     return;
                 }
             }
@@ -985,7 +993,8 @@ pub(crate) fn run(config: Config, commands: Receiver<Command>, events: EventSend
                 // can be offered, including on startup and transport failures.
                 let guidance =
                     attach_broker_log_evidence(retry_guidance(&message), &attempt_config.evidence);
-                if !wait_for_retry(
+                if !wait_for_retry_with_projector(
+                    &mut config.vision_projector,
                     &commands,
                     &events,
                     &mut history,
@@ -1035,7 +1044,19 @@ fn native_runtime_guidance(data: &Path) -> String {
     )
 }
 
+#[cfg(test)]
 fn wait_for_retry(
+    commands: &Receiver<Command>,
+    events: &EventSender,
+    history: &mut Vec<Message>,
+    notice: &Event,
+) -> bool {
+    let mut ignored = None;
+    wait_for_retry_with_projector(&mut ignored, commands, events, history, notice)
+}
+
+fn wait_for_retry_with_projector(
+    vision_projector: &mut Option<bonsai_cpu_policy::VisionProjector>,
     commands: &Receiver<Command>,
     events: &EventSender,
     history: &mut Vec<Message>,
@@ -1047,6 +1068,7 @@ fn wait_for_retry(
     loop {
         match commands.recv_timeout(POLL) {
             Ok(Command::Retry) => return true,
+            Ok(Command::SetVisionProjector(projector)) => *vision_projector = projector,
             Ok(Command::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
                 return false;
             }
@@ -1396,7 +1418,7 @@ fn serve_broker(
                     commands,
                 )?;
             }
-            Ok(Command::Retry) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(Command::Retry | Command::SetVisionProjector(_)) | Err(RecvTimeoutError::Timeout) => {}
         }
     }
 }
@@ -2405,7 +2427,12 @@ fn check_startup_commands(commands: &Receiver<Command>, history: &mut Vec<Messag
             Ok(Command::StopModel) => return Err(Failure::ModelStopped),
             Ok(Command::NewChat) => history.clear(),
             Ok(Command::RestoreChat(restored)) => *history = restored,
-            Ok(Command::Stop | Command::Send { .. } | Command::Retry) => {}
+            Ok(
+                Command::Stop
+                | Command::Send { .. }
+                | Command::Retry
+                | Command::SetVisionProjector(_),
+            ) => {}
             Err(TryRecvError::Empty) => return Ok(()),
         }
     }
@@ -2420,7 +2447,11 @@ fn check_commands(commands: &Receiver<Command>) -> Result<()> {
             Ok(Command::StopModel) => return Err(Failure::ModelStopped),
             Ok(Command::Stop) => return Err(Failure::Stopped),
             Ok(
-                Command::Send { .. } | Command::NewChat | Command::RestoreChat(_) | Command::Retry,
+                Command::Send { .. }
+                | Command::NewChat
+                | Command::RestoreChat(_)
+                | Command::Retry
+                | Command::SetVisionProjector(_),
             ) => {}
             Err(TryRecvError::Empty) => return Ok(()),
         }
@@ -4477,6 +4508,42 @@ mod tests {
             &mut history,
             &Event::Retryable("Select Retry model.".to_owned())
         ));
+    }
+
+    #[test]
+    fn wait_for_retry_updates_vision_projector_before_retry() {
+        let (commands, incoming) = std::sync::mpsc::channel();
+        let (events, _notifications) = crate::client::event_channel();
+        let mut history = Vec::new();
+        let mut projector = None;
+
+        assert!(
+            commands
+                .send(Command::SetVisionProjector(Some(
+                    bonsai_cpu_policy::VisionProjector::Zwz2
+                )))
+                .is_ok()
+        );
+        assert!(commands.send(Command::Retry).is_ok());
+        assert!(super::wait_for_retry_with_projector(
+            &mut projector,
+            &incoming,
+            &events,
+            &mut history,
+            &Event::ModelStopped,
+        ));
+        assert_eq!(projector, Some(bonsai_cpu_policy::VisionProjector::Zwz2));
+
+        assert!(commands.send(Command::SetVisionProjector(None)).is_ok());
+        assert!(commands.send(Command::Retry).is_ok());
+        assert!(super::wait_for_retry_with_projector(
+            &mut projector,
+            &incoming,
+            &events,
+            &mut history,
+            &Event::ModelStopped,
+        ));
+        assert_eq!(projector, None);
     }
 
     #[test]
