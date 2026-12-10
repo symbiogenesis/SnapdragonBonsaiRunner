@@ -118,6 +118,34 @@ reference for acquisition planning. Bonsai 3's packed types, shard sizes and
 X1/X2 working set require its own artifacts and measurements. See the
 [reviewed GGUF file list](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/tree/06c1bf24df22f0045948928730f4ac8169a81f30).
 
+### Local Qwen 4 BF16 ternary-basis cache
+
+For local Bonsai-style Hadamard ternary (`PQ2_0` or `PTQ1_0`) quantization
+research if Bonsai 3 is never released, the lossless `BF16` representation from
+Apache-2.0 [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/3260a77d6f04ad2a5b227b1915b6a1d148140fad)
+at pinned revision `3260a77d6f04ad2a5b227b1915b6a1d148140fad` is cached locally at
+`%LOCALAPPDATA%\SnapdragonBonsai\models\3260a77d6f04ad2a5b227b1915b6a1d148140fad\`.
+
+Starting from `BF16` avoids compounding pre-quantization error prior to
+1.58–2.0 bpw ternary quantization and preserves exact source precision for
+retained non-ternary tensors (norms, MoE routers, Gated DeltaNet
+`ssm_alpha`/`ssm_beta`, gated residuals) and the standalone 20.5B per-layer
+n-gram table in shard 3, alongside precomputed importance statistics
+(`imatrix_unsloth.gguf_file`) and the lossless vision projector
+(`mmproj-BF16.gguf`). This cache is kept separate from the Bonsai 2.5 lock
+(`28a7093cc25bc151cc2b284c5570f12ce343fdcf`) and is not wired into Runner's
+default serving profile or runtime lock.
+
+| File | Role | Bytes | SHA-256 |
+| --- | --- | --- | --- |
+| `Qwen4-35B-A3B-BF16-00001-of-00003.gguf` | BF16 weights shard 1/3 | `36,113,704,416` | `395c2816afa6350a6ad980d892c562912962d59c3057bde68c186536ead23bf1` |
+| `Qwen4-35B-A3B-BF16-00002-of-00003.gguf` | BF16 weights shard 2/3 | `35,736,365,888` | `abb6e4ca93dbed61788cddb2d27e2c9d1f8b75997a86637c54a234b05d79bbb4` |
+| `Qwen4-35B-A3B-BF16-00003-of-00003.gguf` | BF16 per-layer n-gram table shard 3/3 | `40,960,917,696` | `44bd68cdb9d018921156a0f8616163ca89876c37f61152f8ecb88f6496d11dc9` |
+| `imatrix_unsloth.gguf_file` | Precomputed importance matrix | `389,173,984` | `47db5944ed3727c94f750061785bdb5949f34e77e8e5ecc715f313d9e5e96694` |
+| `mmproj-BF16.gguf` | Lossless BF16 vision projector | `902,822,144` | `db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e` |
+| `LICENSE` | Apache-2.0 license text | `11,544` | — |
+| `README.md` | Upstream model card | `16,223` | — |
+
 ## Conditional future Bonsai MoE design
 
 Use the published reference for source-only preparation and model-free
