@@ -454,7 +454,8 @@ impl State {
             configured_vision_projector: None,
             vision_projector_cli_override: false,
             pending_vision_projector_reload: false,
-            zwz2_supported: bonsai_cpu_policy::chat_startup::pinned_prism_version_supports_v0_1_55(),
+            zwz2_supported: bonsai_cpu_policy::chat_startup::pinned_prism_version_supports_v0_1_55(
+            ),
             preview: true,
             input: String::new(),
             input_revision: 0,
@@ -1420,9 +1421,7 @@ impl State {
     fn active_or_configured_vision_projector(&self) -> bonsai_cpu_policy::VisionProjector {
         if matches!(
             self.model,
-            ModelLifecycle::Ready
-                | ModelLifecycle::Generating
-                | ModelLifecycle::StoppingGeneration
+            ModelLifecycle::Ready | ModelLifecycle::Generating | ModelLifecycle::StoppingGeneration
         ) && self.vision_available
         {
             self.vision_projector.unwrap_or_else(|| {
@@ -1525,12 +1524,18 @@ impl State {
         }
         let desired = self.resolved_preferred_vision_projector();
         if !self.vision_projector_cli_override && desired != self.configured_vision_projector {
-            if self.setup.request.is_some() && self.startup.is_none() && self.startup_request.is_none()
+            if self.setup.request.is_some()
+                && self.startup.is_none()
+                && self.startup_request.is_none()
             {
                 self.finish_vision_projector_reload();
                 return;
             }
-            if self.commands.send(Command::SetVisionProjector(desired)).is_err() {
+            if self
+                .commands
+                .send(Command::SetVisionProjector(desired))
+                .is_err()
+            {
                 self.fail("The model worker stopped. Close and restart the app.");
                 return;
             }
@@ -4916,7 +4921,10 @@ mod startup_tests {
         state.model_event(Event::ModelStopped);
         assert!(!state.pending_vision_projector_reload);
         assert_eq!(state.model, ModelLifecycle::Restarting);
-        assert_eq!(state.configured_vision_projector, Some(VisionProjector::Zwz2));
+        assert_eq!(
+            state.configured_vision_projector,
+            Some(VisionProjector::Zwz2)
+        );
         assert!(matches!(
             incoming.try_recv(),
             Ok(Command::SetVisionProjector(Some(VisionProjector::Zwz2)))

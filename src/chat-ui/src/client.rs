@@ -1418,7 +1418,8 @@ fn serve_broker(
                     commands,
                 )?;
             }
-            Ok(Command::Retry | Command::SetVisionProjector(_)) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(Command::Retry | Command::SetVisionProjector(_))
+            | Err(RecvTimeoutError::Timeout) => {}
         }
     }
 }

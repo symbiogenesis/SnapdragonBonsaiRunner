@@ -726,7 +726,10 @@ fn runtime_vision_projector_selector_respects_prism_gate_cli_override_and_reload
     open_settings(&mut chat);
     select_page(&mut chat, "Application");
 
-    assert!(chat.query_by_label("Vision projector: Bonsai 2.5 Q8_0").is_some());
+    assert!(
+        chat.query_by_label("Vision projector: Bonsai 2.5 Q8_0")
+            .is_some()
+    );
     assert!(chat.query_by_label("Requires Prism >= 0.1.55").is_some());
     assert!(
         chat.get_by_role_and_label(egui::Role::Button, "ZwZ2 Q8_0 (Apache-2.0)")

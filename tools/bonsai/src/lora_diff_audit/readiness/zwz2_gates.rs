@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use super::{
     BaseModelProfile, BlindKeyEntry, BlindKeyFile, BlindResponseEntry, BlindReviewItem,
     BlindReviewPacket, DrG2AppliedReviewReceipt, DrG2Evidence, DrG2PromotionReview,
-    MAX_DR_G2_EVIDENCE_BYTES, MAX_DR_G2_RESPONSES_BYTES, MultimodalBlindItem,
-    MultimodalPromptPair, ScoredAnswerCompletion, ScoredAnswerStatus, blind_key_integrity_sha256,
+    MAX_DR_G2_EVIDENCE_BYTES, MAX_DR_G2_RESPONSES_BYTES, MultimodalBlindItem, MultimodalPromptPair,
+    ScoredAnswerCompletion, ScoredAnswerStatus, blind_key_integrity_sha256,
     blind_swap_arm_a_is_candidate, deserialize_present_option, read_dr_g2_evidence_with_sha256,
     score_dr_g2_evidence, strict_dr_g2_json, usize_to_f64, validate_distinct_evidence_prompts,
     validate_evidence_header, validate_nonempty_id, verify_dr_g2_digest,
@@ -1256,9 +1256,7 @@ impl ProjectorQualification {
                 (&self.counterbalanced_items, !reversed),
             ] {
                 let pair = items.get(&anchor.id).ok_or("U5 image control omitted.")?;
-                if pair.image_sha256.as_deref()
-                    != anchor.image_present.then_some(control_png_sha)
-                {
+                if pair.image_sha256.as_deref() != anchor.image_present.then_some(control_png_sha) {
                     return Err("U5 image control modality or image digest changed.".into());
                 }
                 let arms = if reverse {
@@ -1423,7 +1421,9 @@ fn validate_projector_capture_for_review(cap: &Value) -> crate::Result<&str> {
     Ok(adapter_mode)
 }
 
-fn validate_raw_projector_evidence(evidence: &DrG2Evidence) -> crate::Result<Vec<crate::zwz2::Case>> {
+fn validate_raw_projector_evidence(
+    evidence: &DrG2Evidence,
+) -> crate::Result<Vec<crate::zwz2::Case>> {
     validate_evidence_header(evidence)?;
     validate_distinct_evidence_prompts(evidence)?;
     if evidence.schema_version != 1
@@ -1610,7 +1610,10 @@ fn verify_projector_packet_and_key(
     }
     let mut key_entries = BTreeMap::new();
     for entry in &key.entries {
-        if key_entries.insert(entry.prompt_id.as_str(), entry).is_some() {
+        if key_entries
+            .insert(entry.prompt_id.as_str(), entry)
+            .is_some()
+        {
             return Err("Duplicate promptId in projector blind key.".into());
         }
     }
@@ -1891,18 +1894,17 @@ fn verify_and_score_projector_reviews(
         }
         let baseline_sha = &pair.baseline.response_sha256;
         let candidate_sha = &pair.candidate.response_sha256;
-        let (base_res, cand_res) =
-            if &first.arm_a.response_sha256 == baseline_sha
-                && &first.arm_b.response_sha256 == candidate_sha
-            {
-                (a_res, b_res)
-            } else if &first.arm_b.response_sha256 == baseline_sha
-                && &first.arm_a.response_sha256 == candidate_sha
-            {
-                (b_res, a_res)
-            } else {
-                return Err("ZwZ2 image decisions disagree with captured response hashes.".into());
-            };
+        let (base_res, cand_res) = if &first.arm_a.response_sha256 == baseline_sha
+            && &first.arm_b.response_sha256 == candidate_sha
+        {
+            (a_res, b_res)
+        } else if &first.arm_b.response_sha256 == baseline_sha
+            && &first.arm_a.response_sha256 == candidate_sha
+        {
+            (b_res, a_res)
+        } else {
+            return Err("ZwZ2 image decisions disagree with captured response hashes.".into());
+        };
         b_scores.push(base_res.0);
         z_scores.push(cand_res.0);
         z_min = z_min.min(cand_res.0);
@@ -1999,7 +2001,9 @@ pub(in super::super) fn prepare_projector_review(request: Value) -> crate::Resul
             || out_path == &req.evidence_path
             || out_path == &req.responses_path
         {
-            return Err("prepare-projector-review output paths must differ from input paths.".into());
+            return Err(
+                "prepare-projector-review output paths must differ from input paths.".into(),
+            );
         }
     }
 
@@ -2135,12 +2139,8 @@ pub(in super::super) fn prepare_projector_review(request: Value) -> crate::Resul
         contract_sha256: evidence.contract_sha256.clone(),
         items,
     };
-    let integrity_sha256 = blind_key_integrity_sha256(
-        1,
-        &evidence.contract_sha256,
-        Some(&blind_salt),
-        &entries,
-    )?;
+    let integrity_sha256 =
+        blind_key_integrity_sha256(1, &evidence.contract_sha256, Some(&blind_salt), &entries)?;
     let key_file = BlindKeyFile {
         schema_version: 1,
         contract_sha256: evidence.contract_sha256,
@@ -2248,7 +2248,9 @@ pub(in super::super) fn apply_projector_review(request: Value) -> crate::Result<
         && let Some(expected_cand) = cap["projectorPairIdentity"]["candidate"]["sha256"].as_str()
         && evidence.candidate_adapter_sha256 != expected_cand
     {
-        return Err("Evidence candidateAdapterSha256 disagrees with ZwZ2 projector capture.".into());
+        return Err(
+            "Evidence candidateAdapterSha256 disagrees with ZwZ2 projector capture.".into(),
+        );
     }
 
     let key: BlindKeyFile = read_verified_typed(
@@ -2865,8 +2867,8 @@ fn verify_x1_discovery_pin(pin_value: Value) -> crate::Result<()> {
         receipt_path: PathBuf,
         receipt_sha256: String,
     }
-    let pin_paths: PinPaths =
-        serde_json::from_value(pin_value.clone()).map_err(|e| crate::cli::bounded_json_error(&e))?;
+    let pin_paths: PinPaths = serde_json::from_value(pin_value.clone())
+        .map_err(|e| crate::cli::bounded_json_error(&e))?;
     let pin: DiscoveryPin =
         serde_json::from_value(pin_value).map_err(|e| crate::cli::bounded_json_error(&e))?;
     let summary = pin.verify()?;
@@ -5098,10 +5100,7 @@ mod tests {
                 image_cases: win_cases,
             },
         )?;
-        assert_eq!(
-            none_fx.apply_receipt["status"],
-            "projector-review-applied"
-        );
+        assert_eq!(none_fx.apply_receipt["status"], "projector-review-applied");
         assert_eq!(none_fx.apply_receipt["visualMedianMargin"], 4.0);
         assert_eq!(
             none_fx.apply_receipt["groundingLosses"],
@@ -5109,7 +5108,9 @@ mod tests {
         );
         assert_eq!(none_fx.apply_receipt["minCandidateScore"], 4.0);
         assert_eq!(
-            none_fx.apply_receipt["factResults"].as_array().map(Vec::len),
+            none_fx.apply_receipt["factResults"]
+                .as_array()
+                .map(Vec::len),
             Some(3)
         );
         let none_cmp = compare_projector_with_lock(none_fx.compare_request.clone(), &lock_0_1_55)?;
@@ -5160,14 +5161,8 @@ mod tests {
             &lock_0_1_55,
         )?;
         assert_eq!(ready["defaultMayFlip"], true);
-        assert_eq!(
-            ready["gates"]["heldoutProjectorWin"]["status"],
-            "passed"
-        );
-        assert_eq!(
-            ready["gates"]["daisyRoseComposition"]["status"],
-            "passed"
-        );
+        assert_eq!(ready["gates"]["heldoutProjectorWin"]["status"], "passed");
+        assert_eq!(ready["gates"]["daisyRoseComposition"]["status"], "passed");
         assert_eq!(
             ready["gates"]["x1AndX2ResourceAcceptance"]["status"],
             "passed"
@@ -5326,8 +5321,7 @@ mod tests {
         // 9. prepare-projector-review rejects textParityMatched: false capture.
         let mut bad_cap = none_fx.capture_doc.clone();
         bad_cap["textParityMatched"] = json!(false);
-        let (bad_cap_path, bad_cap_sha) =
-            write_pinned(&none_fx.dir, "bad-cap.json", &bad_cap)?;
+        let (bad_cap_path, bad_cap_sha) = write_pinned(&none_fx.dir, "bad-cap.json", &bad_cap)?;
         assert!(
             crate::lora_diff_audit::zwz2_screen(json!({
                 "schemaVersion": 1,
@@ -5345,14 +5339,18 @@ mod tests {
             }))
             .is_err()
         );
-        let _ = (none_fx.apply_receipt_path, none_fx.apply_receipt_sha, none_fx.responses);
+        let _ = (
+            none_fx.apply_receipt_path,
+            none_fx.apply_receipt_sha,
+            none_fx.responses,
+        );
 
         fs::remove_dir_all(&dir).map_err(|e| e.to_string())
     }
 
     #[test]
-    fn readiness_gate7_verifies_x1_discovery_receipt_and_rejects_x2_masquerade()
-    -> crate::Result<()> {
+    fn readiness_gate7_verifies_x1_discovery_receipt_and_rejects_x2_masquerade() -> crate::Result<()>
+    {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .nth(2)

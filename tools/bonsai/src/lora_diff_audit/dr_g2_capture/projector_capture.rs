@@ -1133,7 +1133,9 @@ mod tests {
         let split_default_validated =
             validate_capture_projector_request(split_trial_locked_default)?;
         assert_eq!(
-            split_default_validated.expected_baseline_server_sha256.as_deref(),
+            split_default_validated
+                .expected_baseline_server_sha256
+                .as_deref(),
             Some(locked_sha.as_str())
         );
         assert_eq!(
@@ -1155,7 +1157,10 @@ mod tests {
                 .as_deref(),
             Some(custom_baseline_sha.as_str())
         );
-        assert_eq!(split_explicit_validated.expected_baseline_server_bytes, None);
+        assert_eq!(
+            split_explicit_validated.expected_baseline_server_bytes,
+            None
+        );
 
         let mut split_trial_bad_sha = base.clone();
         split_trial_bad_sha["sourceBuildTrial"] = json!(true);

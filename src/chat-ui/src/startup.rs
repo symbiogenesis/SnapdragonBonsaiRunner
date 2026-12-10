@@ -1311,8 +1311,8 @@ mod tests {
     }
 
     #[test]
-    fn startup_request_detects_vision_projector_cli_overrides_and_syncs_preference() -> io::Result<()>
-    {
+    fn startup_request_detects_vision_projector_cli_overrides_and_syncs_preference()
+    -> io::Result<()> {
         let directory = scratch("vision-override")?;
         let tool = directory.join("tool.exe");
         let payload_path = directory.join("startup.json");
