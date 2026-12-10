@@ -4592,4 +4592,848 @@ mod tests {
         assert_eq!(per_case.len(), 3);
         Ok(())
     }
+
+    struct RawProjectorPipelineFixture {
+        dir: PathBuf,
+        capture_path: PathBuf,
+        capture_sha: String,
+        capture_doc: Value,
+        evidence_path: PathBuf,
+        evidence_sha: String,
+        responses_path: PathBuf,
+        prepared: Value,
+        key_doc: Value,
+        responses: Value,
+        qual_pins: Vec<Value>,
+        primary: Value,
+        secondary: Value,
+        primary_path: PathBuf,
+        primary_sha: String,
+        secondary_path: PathBuf,
+        secondary_sha: String,
+        scored_path: PathBuf,
+        apply_receipt_path: PathBuf,
+        apply_receipt_sha: String,
+        apply_receipt: Value,
+        compare_request: Value,
+    }
+
+    fn stage_u5_alpha_bravo(root: &Path, dir: &Path) -> crate::Result<(Vec<Value>, [Value; 2])> {
+        let mut pins = Vec::with_capacity(2);
+        let mut docs = Vec::with_capacity(2);
+        for name in ["zwz2-u5-alpha.json", "zwz2-u5-bravo.json"] {
+            let bytes =
+                fs::read(root.join("docs/evidence").join(name)).map_err(|e| e.to_string())?;
+            let dest = dir.join(name);
+            fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+            let doc: Value = strict_dr_g2_json(&bytes)?;
+            docs.push(doc);
+            pins.push(json!({ "path": dest, "sha256": crate::identity::sha256(&bytes) }));
+        }
+        let [alpha, bravo]: [Value; 2] = docs
+            .try_into()
+            .map_err(|_| "Expected two U5 qualification docs.".to_owned())?;
+        Ok((pins, [alpha, bravo]))
+    }
+
+    fn build_raw_projector_pipeline_fixture(
+        root: &Path,
+        root_dir: &Path,
+        spec: PairFixtureSpec<'_>,
+    ) -> crate::Result<RawProjectorPipelineFixture> {
+        let dir = root_dir.join(spec.subdir);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let bonsai_proj =
+            bonsai_cpu_policy::vision_projector_artifact(&dir, VisionProjector::Bonsai)?;
+        let zwz2_proj = bonsai_cpu_policy::vision_projector_artifact(&dir, VisionProjector::Zwz2)?;
+        let (candidate_adapter_sha, candidate_max_rank, candidate_target_count) =
+            if spec.adapter_mode == "daisyrose" {
+                let lock = bonsai_cpu_policy::DaisyRoseLoraLock::compiled()?;
+                (lock.sha256, Some(lock.max_rank), Some(lock.target_count))
+            } else {
+                (zwz2_proj.sha256.clone(), None, None)
+            };
+        let plan = crate::lora_diff_audit::run(json!({
+            "schemaVersion": 1,
+            "operation": "dr-g2-plan",
+            "screenConfig": {
+                "baseModel": "bonsai-2.5-pq2",
+                "includeMultimodalChecks": true,
+                "visionPrimary": true,
+                "candidateAdapterSha256": candidate_adapter_sha,
+                "candidateMaxRank": candidate_max_rank,
+                "candidateTargetCount": candidate_target_count,
+                "scaleGrid": [0.0, 1.0],
+            }
+        }))?;
+        let heldout_cases = crate::zwz2::cases("heldout")?;
+        let mut mm_pairs = Vec::with_capacity(heldout_cases.len());
+        let mut mm_decisions: BTreeMap<String, (&str, &str)> = BTreeMap::new();
+        let mut responses = json!({});
+        for (case, img_spec) in heldout_cases.iter().zip(spec.image_cases.iter()) {
+            let make_answer = |correct: bool, tag: &str| -> crate::Result<String> {
+                if correct {
+                    let mut answer = json!(case.expected_answer);
+                    answer["grounding"] = json!(format!("Synthetic {tag} explanation."));
+                    serde_json::to_string(&answer).map_err(|e| e.to_string())
+                } else {
+                    Ok(format!("Synthetic {tag} incorrect answer."))
+                }
+            };
+            let base_text = make_answer(img_spec.baseline_correct, "baseline")?;
+            let cand_text = make_answer(img_spec.candidate_correct, "candidate")?;
+            let arm = |scale: f64, answer: &str| {
+                json!({
+                    "scale": scale,
+                    "responseSha256": crate::identity::sha256(answer.as_bytes()),
+                    "score": 0.0,
+                    "humanReviewed": false,
+                    "reviewerId": "",
+                    "visualGroundingPreserved": false,
+                })
+            };
+            mm_pairs.push(json!({
+                "promptId": case.prompt_id,
+                "promptSha256": case.prompt_sha256(),
+                "category": case.category,
+                "imageSha256": case.image_sha256,
+                "baseline": arm(0.0, &base_text),
+                "candidate": arm(1.0, &cand_text),
+                "answerCompletion": { "baseline": "complete", "candidate": "complete" },
+            }));
+            responses[&case.prompt_id] = json!({
+                "promptText": case.prompt_text,
+                "baselineText": base_text,
+                "candidateText": cand_text,
+            });
+            mm_decisions.insert(
+                case.prompt_id.clone(),
+                (img_spec.baseline_decision, img_spec.candidate_decision),
+            );
+        }
+        let mut raw_evidence = json!({
+            "schemaVersion": 1,
+            "baseModel": "bonsai-2.5-pq2",
+            "includeMultimodalChecks": true,
+            "visionPrimary": true,
+            "contractSha256": plan["contractSha256"],
+            "baseModelSha256": plan["contract"]["baseModelSha256"],
+            "orcaAdapterSha256": null,
+            "orcaScale": 0.0,
+            "candidateAdapterSha256": candidate_adapter_sha,
+            "scaleGrid": [0.0, 1.0],
+            "selectedScale": 1.0,
+            "trainingPromptSha256s": [],
+            "thinkingOnPrompts": [],
+            "thinkingOffPrompts": [],
+            "multimodalPrompts": mm_pairs,
+            "zeroScaleControls": [],
+        });
+        if let Some(rank) = candidate_max_rank {
+            raw_evidence["candidateMaxRank"] = json!(rank);
+        }
+        if let Some(count) = candidate_target_count {
+            raw_evidence["candidateTargetCount"] = json!(count);
+        }
+        let (evidence_path, evidence_sha) = write_pinned(&dir, "raw-evidence.json", &raw_evidence)?;
+        let (responses_path, responses_sha) = write_pinned(&dir, "responses.json", &responses)?;
+
+        let helper_sha = "11".repeat(32);
+        let source_server_sha = "cd".repeat(32);
+        let (server_sha, server_bytes, revision, _) =
+            parse_prism_lock_server(spec.prism_lock_json)?;
+        let power = bonsai_cpu_policy::power::observed_snapshot(Some(true), false, Some(80));
+        let is_trial = spec.server_pin_scope == "source-built-trial";
+        let mut capture_doc = json!({
+            "schemaVersion": 1,
+            "operation": "capture-projector",
+            "status": "capture-completed",
+            "completed": true,
+            "budgetExceeded": false,
+            "ownerDeadlineExceeded": false,
+            "lingeringServerCount": 0,
+            "scratchRemoved": true,
+            "ownerPowerBefore": power,
+            "ownerPowerAfter": power,
+            "hostIdentity": {
+                "status": "observed",
+                "source": crate::host_cpu::HOST_IDENTITY_SOURCE,
+                "processor_name": "Snapdragon(R) X2 Elite Extreme - X2E94100 - Qualcomm Oryon(TM) CPU",
+            },
+            "helperIdentity": { "sha256": helper_sha, "bytes": 1024 },
+            "modelIdentity": {
+                "sha256": Bonsai25Variant::Pq2.sha256(),
+                "bytes": Bonsai25Variant::Pq2.weight_bytes(),
+            },
+            "projectorPairIdentity": {
+                "baseline": {
+                    "variant": "bonsai",
+                    "sha256": bonsai_proj.sha256,
+                    "bytes": bonsai_proj.bytes,
+                    "matchedExpectedSha256": true,
+                },
+                "candidate": {
+                    "variant": "zwz2",
+                    "sha256": zwz2_proj.sha256,
+                    "bytes": zwz2_proj.bytes,
+                    "matchedExpectedSha256": true,
+                },
+            },
+            "serverLaunchSettings": {
+                "baseline": { "seed": "42", "contextTokens": "4352" },
+                "candidate": { "seed": "42", "contextTokens": "4352" },
+            },
+            "adapterMode": spec.adapter_mode,
+            "textParityMatched": spec.text_parity_matched,
+            "textParityControl": { "matched": spec.text_parity_matched },
+            "serverPinScope": spec.server_pin_scope,
+            "serverIdentity": {
+                "sha256": if is_trial { source_server_sha.clone() } else { server_sha },
+                "bytes": if is_trial { 10_000_000 } else { server_bytes },
+                "matchedExpectedSha256": true,
+            },
+            "expectedPrismRevision": if is_trial { Value::Null } else { json!(revision) },
+            "promotionEligible": spec.promotion_eligible_in_cap,
+            "evidenceSha256": evidence_sha,
+            "responsesSha256": responses_sha,
+            "contractSha256": plan["contractSha256"],
+        });
+        if spec.adapter_mode == "daisyrose" {
+            let lock = bonsai_cpu_policy::DaisyRoseLoraLock::compiled()?;
+            capture_doc["adapterIdentity"] = json!({
+                "sha256": lock.sha256,
+                "bytes": lock.bytes,
+                "scale": 1.0,
+            });
+        }
+        let (capture_path, capture_sha) =
+            write_pinned(&dir, "capture-projector.json", &capture_doc)?;
+
+        let key_path = dir.join("blind-key.json");
+        let packet_path = dir.join("packet.json");
+        let ctx_paths = [
+            dir.join("ctx-packet-order.json"),
+            dir.join("ctx-reversed.json"),
+        ];
+        let prepared = crate::lora_diff_audit::zwz2_screen(json!({
+            "schemaVersion": 1,
+            "operation": "prepare-projector-review",
+            "captureReceiptPath": capture_path,
+            "captureReceiptSha256": capture_sha,
+            "evidencePath": evidence_path,
+            "responsesPath": responses_path,
+            "blindKeyPath": key_path,
+            "packetOutputPath": packet_path,
+            "reviewerContextPaths": ctx_paths,
+        }))?;
+        assert_eq!(prepared["operation"], "prepare-projector-review");
+        assert_eq!(
+            prepared["reviewerContexts"][0]["orientation"],
+            "packet-order"
+        );
+        assert_eq!(
+            prepared["reviewerContexts"][1]["orientation"],
+            "reversed-packet-order"
+        );
+
+        let key_doc: Value = strict_dr_g2_json(&fs::read(&key_path).map_err(|e| e.to_string())?)?;
+        let key_entries = key_doc["entries"]
+            .as_array()
+            .ok_or("Missing projector blind key entries.")?;
+        let (qual_pins, [alpha_doc, bravo_doc]) = stage_u5_alpha_bravo(root, &dir)?;
+
+        let mut primary = json!({
+            "schemaVersion": 1,
+            "reviewMethod": U5_VISION_METHOD,
+            "reviewerId": alpha_doc["reviewerId"],
+            "modelId": alpha_doc["modelId"],
+            "modelVersion": alpha_doc["modelVersion"],
+            "orientation": "packet-order",
+            "independentContextSha256": "1a".repeat(32),
+            "packetSha256": prepared["packetSha256"],
+            "deliveredContextSha256": prepared["reviewerContexts"][0]["sha256"],
+            "qualificationSha256": qual_pins[0]["sha256"],
+            "context": alpha_doc["context"],
+            "items": {},
+        });
+        let mut secondary = json!({
+            "schemaVersion": 1,
+            "reviewMethod": U5_VISION_METHOD,
+            "reviewerId": bravo_doc["reviewerId"],
+            "modelId": bravo_doc["modelId"],
+            "modelVersion": bravo_doc["modelVersion"],
+            "orientation": "reversed-packet-order",
+            "independentContextSha256": "2b".repeat(32),
+            "packetSha256": prepared["packetSha256"],
+            "deliveredContextSha256": prepared["reviewerContexts"][1]["sha256"],
+            "qualificationSha256": qual_pins[1]["sha256"],
+            "context": bravo_doc["context"],
+            "items": {},
+        });
+        let judgment = |answer: &str, decision: &str| {
+            json!({
+                "responseSha256": crate::identity::sha256(answer.as_bytes()),
+                "decision": decision,
+                "passage": answer,
+                "observation": "Synthetic judge observation for projector review pipeline test.",
+            })
+        };
+        for entry in key_entries {
+            let prompt_id = entry["promptId"].as_str().ok_or("Missing promptId.")?;
+            let (base_dec, cand_dec) = mm_decisions
+                .get(prompt_id)
+                .copied()
+                .ok_or("Missing multimodal decision.")?;
+            let resp = &responses[prompt_id];
+            let for_role = |role: &str| -> crate::Result<Value> {
+                let (field, dec) = if role == "baseline" {
+                    ("baselineText", base_dec)
+                } else {
+                    ("candidateText", cand_dec)
+                };
+                Ok(judgment(
+                    resp[field].as_str().ok_or("Missing answer text.")?,
+                    dec,
+                ))
+            };
+            let arm_a = for_role(entry["armARole"].as_str().ok_or("Missing armARole.")?)?;
+            let arm_b = for_role(entry["armBRole"].as_str().ok_or("Missing armBRole.")?)?;
+            primary["items"][prompt_id] = json!({
+                "imageSha256": entry["imageSha256"],
+                "armA": arm_a,
+                "armB": arm_b,
+            });
+            secondary["items"][prompt_id] = json!({
+                "imageSha256": entry["imageSha256"],
+                "armA": arm_b,
+                "armB": arm_a,
+            });
+        }
+        let (primary_path, primary_sha) = write_pinned(&dir, "primary-review.json", &primary)?;
+        let (secondary_path, secondary_sha) =
+            write_pinned(&dir, "secondary-review.json", &secondary)?;
+        let scored_path = dir.join("scored-projector.json");
+        let apply_receipt = crate::lora_diff_audit::zwz2_screen(json!({
+            "schemaVersion": 1,
+            "operation": "apply-projector-review",
+            "captureReceiptPath": capture_path,
+            "captureReceiptSha256": capture_sha,
+            "evidencePath": evidence_path,
+            "evidenceSha256": evidence_sha,
+            "blindKeyPath": key_path,
+            "blindKeySha256": prepared["blindKeySha256"],
+            "packetPath": packet_path,
+            "packetSha256": prepared["packetSha256"],
+            "primaryReviewPath": primary_path,
+            "primaryReviewSha256": primary_sha,
+            "secondaryReviewPath": secondary_path,
+            "secondaryReviewSha256": secondary_sha,
+            "imageQualifications": qual_pins,
+            "reviewerContexts": [
+                {
+                    "path": prepared["reviewerContexts"][0]["path"],
+                    "sha256": prepared["reviewerContexts"][0]["sha256"],
+                },
+                {
+                    "path": prepared["reviewerContexts"][1]["path"],
+                    "sha256": prepared["reviewerContexts"][1]["sha256"],
+                },
+            ],
+            "outputPath": scored_path,
+        }))?;
+        let (apply_receipt_path, apply_receipt_sha) =
+            write_pinned(&dir, "apply-projector-receipt.json", &apply_receipt)?;
+        let mut compare_request = json!({
+            "schemaVersion": 1,
+            "operation": "compare-projector",
+            "mode": "heldout-pair",
+            "expectedAdapterMode": spec.adapter_mode,
+            "captureReceiptPath": capture_path,
+            "captureReceiptSha256": capture_sha,
+            "helperSha256": helper_sha,
+            "scoredEvidencePath": scored_path,
+            "applyReceiptPath": apply_receipt_path,
+            "applyReceiptSha256": apply_receipt_sha,
+        });
+        if is_trial {
+            compare_request["sourceBuildServerSha256"] = json!(source_server_sha);
+        }
+        Ok(RawProjectorPipelineFixture {
+            dir,
+            capture_path,
+            capture_sha,
+            capture_doc,
+            evidence_path,
+            evidence_sha,
+            responses_path,
+            prepared,
+            key_doc,
+            responses,
+            qual_pins,
+            primary,
+            secondary,
+            primary_path,
+            primary_sha,
+            secondary_path,
+            secondary_sha,
+            scored_path,
+            apply_receipt_path,
+            apply_receipt_sha,
+            apply_receipt,
+            compare_request,
+        })
+    }
+
+    fn stage_completed_x1_discovery(root: &Path, dir: &Path) -> crate::Result<Value> {
+        use super::super::super::dr_g2_capture::{DiscoveryProfile, VisionMemoryStage};
+        let bytes = fs::read(root.join("docs/evidence/zwz2-pq2-x2-discovery.json"))
+            .map_err(|e| e.to_string())?;
+        let owner: Value = strict_dr_g2_json(&bytes)?;
+        let mut receipt = owner["discovery"].clone();
+        receipt
+            .as_object_mut()
+            .ok_or("Missing discovery object.")?
+            .remove("error");
+        let (server_sha, server_bytes, revision) =
+            super::super::capture_admission::locked_server()?;
+        let family = SnapdragonFamily::XElite;
+        let profile = DiscoveryProfile::SingleImageTiled {
+            prefill_row_workers: SnapdragonFamily::default_native_row_worker_budget(Some(family)).1,
+        };
+        receipt["hostIdentity"]["processor_name"] =
+            json!("Snapdragon(R) X Elite - X1E78100 - Qualcomm Oryon(TM) CPU");
+        receipt["deviceModel"] = json!(family.device_model());
+        receipt["schemaVersion"] = json!(3);
+        receipt["profile"] = json!("single-image-tiled");
+        receipt["serverIdentity"] = json!({ "sha256": server_sha, "bytes": server_bytes });
+        receipt["expectedPrismRevision"] = json!(revision);
+        receipt["serverLaunchSettings"] = profile.launch_settings()?;
+        receipt["lingeringServerCount"] = json!(0);
+        receipt["serverStopError"] = Value::Null;
+        receipt["memoryBeforeIntake"] =
+            profile.memory_admission(25_000_000_000, VisionMemoryStage::Selection)?;
+        receipt["memoryAdmission"] =
+            profile.memory_admission(25_000_000_000, VisionMemoryStage::BeforeSpawn)?;
+        let cases = crate::zwz2::cases("discovery")?;
+        let power = bonsai_cpu_policy::power::unknown_snapshot();
+        let rows: Vec<Value> = cases
+            .iter()
+            .map(|case| -> crate::Result<Value> {
+                let mut fields = case.expected_answer.clone();
+                fields.insert("grounding".into(), "Both regions were compared.".into());
+                let answer = json!(fields).to_string();
+                let facts = case
+                    .missed_facts(&answer)
+                    .ok_or("Invalid discovery answer.")?;
+                let arm = |arm_idx: u64| {
+                    json!({
+                        "arm": arm_idx,
+                        "answerStatus": "complete",
+                        "finishReason": "stop",
+                        "answer": answer,
+                        "responseSha256": crate::identity::sha256(answer.as_bytes()),
+                        "missedFacts": facts,
+                        "completionTokens": 40,
+                        "powerBefore": power,
+                        "powerAfter": power,
+                        "wallMilliseconds": 1_000 * arm_idx,
+                    })
+                };
+                Ok(json!({
+                    "promptId": case.prompt_id,
+                    "promptSha256": case.prompt_sha256(),
+                    "category": case.category,
+                    "imageSha256": case.image_sha256,
+                    "maxCompletionTokens": zwz2_discovery::COMPLETION_CAP,
+                    "attempts": [arm(1), arm(2)],
+                    "repeatedMissedFacts": facts,
+                }))
+            })
+            .collect::<crate::Result<Vec<_>>>()?;
+        receipt["cases"] = json!(rows);
+        receipt["resolvedCases"] = json!(cases.len());
+        receipt["repeatableGap"] = json!(false);
+        receipt["status"] = json!("no-repeatable-gap");
+        let (path, sha) = write_pinned(dir, "x1-discovery.json", &receipt)?;
+        Ok(json!({
+            "receiptPath": path,
+            "receiptSha256": sha,
+            "helperSha256": owner["prebuiltHelperSha256"],
+        }))
+    }
+
+    #[test]
+    fn projector_review_pipeline_closes_capture_to_heldout_pair_and_rejects_tamper()
+    -> crate::Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .ok_or("Missing repo root.")?;
+        let dir = temp_dir("projector-review-pipeline")?;
+        let lock_0_1_55 = simulated_prism_lock_0_1_55()?;
+        let win_cases = [PairImageCase {
+            baseline_correct: false,
+            baseline_decision: "ungrounded",
+            candidate_correct: true,
+            candidate_decision: "grounded",
+        }; 3];
+        let tie_cases = [PairImageCase {
+            baseline_correct: true,
+            baseline_decision: "grounded",
+            candidate_correct: true,
+            candidate_decision: "grounded",
+        }; 3];
+
+        // 1. End-to-end none mode: prepare -> apply -> compare-projector heldout-pair.
+        let none_fx = build_raw_projector_pipeline_fixture(
+            root,
+            &dir,
+            PairFixtureSpec {
+                subdir: "none-pass",
+                adapter_mode: "none",
+                server_pin_scope: "compiled-prism-lock",
+                prism_lock_json: &lock_0_1_55,
+                promotion_eligible_in_cap: true,
+                text_parity_matched: true,
+                image_cases: win_cases,
+            },
+        )?;
+        assert_eq!(
+            none_fx.apply_receipt["status"],
+            "projector-review-applied"
+        );
+        assert_eq!(none_fx.apply_receipt["visualMedianMargin"], 4.0);
+        assert_eq!(
+            none_fx.apply_receipt["groundingLosses"],
+            json!({ "bonsai": 3, "zwz2": 0 })
+        );
+        assert_eq!(none_fx.apply_receipt["minCandidateScore"], 4.0);
+        assert_eq!(
+            none_fx.apply_receipt["factResults"].as_array().map(Vec::len),
+            Some(3)
+        );
+        let none_cmp = compare_projector_with_lock(none_fx.compare_request.clone(), &lock_0_1_55)?;
+        assert_eq!(none_cmp["passed"], true);
+        assert_eq!(none_cmp["visualPassed"], true);
+        assert_eq!(none_cmp["visualMedianMargin"], 4.0);
+        assert_eq!(
+            none_cmp["groundingLosses"],
+            json!({ "bonsai": 3, "zwz2": 0 })
+        );
+
+        // 2. End-to-end daisyrose mode (tie passes).
+        let daisy_fx = build_raw_projector_pipeline_fixture(
+            root,
+            &dir,
+            PairFixtureSpec {
+                subdir: "daisy-pass",
+                adapter_mode: "daisyrose",
+                server_pin_scope: "compiled-prism-lock",
+                prism_lock_json: &lock_0_1_55,
+                promotion_eligible_in_cap: true,
+                text_parity_matched: true,
+                image_cases: tie_cases,
+            },
+        )?;
+        let daisy_cmp =
+            compare_projector_with_lock(daisy_fx.compare_request.clone(), &lock_0_1_55)?;
+        assert_eq!(daisy_cmp["adapterMode"], "daisyrose");
+        assert_eq!(daisy_cmp["visualMedianMargin"], 0.0);
+        assert_eq!(daisy_cmp["visualPassed"], true);
+        assert_eq!(daisy_cmp["passed"], true);
+
+        // 3. Full 7-gate readiness passes coherently with new pipeline + X1 discovery pin.
+        let x2_pin = stage_completed_x2_discovery(root, &dir)?;
+        let x1_pin = stage_completed_x1_discovery(root, &dir)?;
+        let ready = readiness_with_prism_lock(
+            json!({
+                "schemaVersion": 1,
+                "operation": "readiness",
+                "track": "zwz2-projector",
+                "u5Alpha": none_fx.qual_pins[0],
+                "u5Bravo": none_fx.qual_pins[1],
+                "discoveryReceipt": x2_pin,
+                "heldoutProjectorCompare": none_fx.compare_request,
+                "heldoutDaisyroseProjectorCompare": daisy_fx.compare_request,
+                "x1DiscoveryReceipt": x1_pin,
+            }),
+            &lock_0_1_55,
+        )?;
+        assert_eq!(ready["defaultMayFlip"], true);
+        assert_eq!(
+            ready["gates"]["heldoutProjectorWin"]["status"],
+            "passed"
+        );
+        assert_eq!(
+            ready["gates"]["daisyRoseComposition"]["status"],
+            "passed"
+        );
+        assert_eq!(
+            ready["gates"]["x1AndX2ResourceAcceptance"]["status"],
+            "passed"
+        );
+
+        // 4. Reject grounding disagreement between primary and secondary reviews.
+        let case_id = none_fx.key_doc["entries"][0]["promptId"]
+            .as_str()
+            .ok_or("Missing first promptId.")?;
+        let mut disagree_sec = none_fx.secondary.clone();
+        let current_dec = disagree_sec["items"][case_id]["armB"]["decision"]
+            .as_str()
+            .ok_or("Missing armB decision.")?;
+        disagree_sec["items"][case_id]["armB"]["decision"] = json!(if current_dec == "grounded" {
+            "partial"
+        } else {
+            "grounded"
+        });
+        let (disagree_path, disagree_sha) =
+            write_pinned(&none_fx.dir, "disagree-sec.json", &disagree_sec)?;
+        let disagree_out = none_fx.dir.join("disagree-scored.json");
+        assert!(
+            crate::lora_diff_audit::zwz2_screen(json!({
+                "schemaVersion": 1,
+                "operation": "apply-projector-review",
+                "captureReceiptPath": none_fx.capture_path,
+                "captureReceiptSha256": none_fx.capture_sha,
+                "evidencePath": none_fx.evidence_path,
+                "evidenceSha256": none_fx.evidence_sha,
+                "blindKeyPath": none_fx.dir.join("blind-key.json"),
+                "blindKeySha256": none_fx.prepared["blindKeySha256"],
+                "packetPath": none_fx.dir.join("packet.json"),
+                "packetSha256": none_fx.prepared["packetSha256"],
+                "primaryReviewPath": none_fx.primary_path,
+                "primaryReviewSha256": none_fx.primary_sha,
+                "secondaryReviewPath": disagree_path,
+                "secondaryReviewSha256": disagree_sha,
+                "imageQualifications": none_fx.qual_pins,
+                "reviewerContexts": [
+                    {
+                        "path": none_fx.prepared["reviewerContexts"][0]["path"],
+                        "sha256": none_fx.prepared["reviewerContexts"][0]["sha256"],
+                    },
+                    {
+                        "path": none_fx.prepared["reviewerContexts"][1]["path"],
+                        "sha256": none_fx.prepared["reviewerContexts"][1]["sha256"],
+                    },
+                ],
+                "outputPath": disagree_out,
+            }))
+            .is_err()
+        );
+        assert!(!disagree_out.exists());
+
+        // 5. Reject abstention in review.
+        let mut abstain_pri = none_fx.primary.clone();
+        abstain_pri["items"][case_id]["armA"]["decision"] = json!("abstain");
+        let mut abstain_sec = none_fx.secondary.clone();
+        abstain_sec["items"][case_id]["armB"]["decision"] = json!("abstain");
+        let (ab_p_path, ab_p_sha) = write_pinned(&none_fx.dir, "abstain-pri.json", &abstain_pri)?;
+        let (ab_s_path, ab_s_sha) = write_pinned(&none_fx.dir, "abstain-sec.json", &abstain_sec)?;
+        let abstain_out = none_fx.dir.join("abstain-scored.json");
+        assert!(
+            crate::lora_diff_audit::zwz2_screen(json!({
+                "schemaVersion": 1,
+                "operation": "apply-projector-review",
+                "captureReceiptPath": none_fx.capture_path,
+                "captureReceiptSha256": none_fx.capture_sha,
+                "evidencePath": none_fx.evidence_path,
+                "evidenceSha256": none_fx.evidence_sha,
+                "blindKeyPath": none_fx.dir.join("blind-key.json"),
+                "blindKeySha256": none_fx.prepared["blindKeySha256"],
+                "packetPath": none_fx.dir.join("packet.json"),
+                "packetSha256": none_fx.prepared["packetSha256"],
+                "primaryReviewPath": ab_p_path,
+                "primaryReviewSha256": ab_p_sha,
+                "secondaryReviewPath": ab_s_path,
+                "secondaryReviewSha256": ab_s_sha,
+                "imageQualifications": none_fx.qual_pins,
+                "reviewerContexts": [
+                    {
+                        "path": none_fx.prepared["reviewerContexts"][0]["path"],
+                        "sha256": none_fx.prepared["reviewerContexts"][0]["sha256"],
+                    },
+                    {
+                        "path": none_fx.prepared["reviewerContexts"][1]["path"],
+                        "sha256": none_fx.prepared["reviewerContexts"][1]["sha256"],
+                    },
+                ],
+                "outputPath": abstain_out,
+            }))
+            .is_err()
+        );
+        assert!(!abstain_out.exists());
+
+        // 6. Reject tampered reviewer context even if pin SHA-256 matches tampered bytes.
+        let ctx0_path_str = none_fx.prepared["reviewerContexts"][0]["path"]
+            .as_str()
+            .ok_or("Missing context 0 path.")?;
+        let mut tampered_ctx: Value =
+            strict_dr_g2_json(&fs::read(ctx0_path_str).map_err(|e| e.to_string())?)?;
+        tampered_ctx["cases"][0]["answers"]["armA"]["text"] = json!("tampered answer");
+        let (tampered_ctx_path, tampered_ctx_sha) =
+            write_pinned(&none_fx.dir, "tampered-ctx0.json", &tampered_ctx)?;
+        let tampered_ctx_out = none_fx.dir.join("tampered-ctx-scored.json");
+        assert!(
+            crate::lora_diff_audit::zwz2_screen(json!({
+                "schemaVersion": 1,
+                "operation": "apply-projector-review",
+                "captureReceiptPath": none_fx.capture_path,
+                "captureReceiptSha256": none_fx.capture_sha,
+                "evidencePath": none_fx.evidence_path,
+                "evidenceSha256": none_fx.evidence_sha,
+                "blindKeyPath": none_fx.dir.join("blind-key.json"),
+                "blindKeySha256": none_fx.prepared["blindKeySha256"],
+                "packetPath": none_fx.dir.join("packet.json"),
+                "packetSha256": none_fx.prepared["packetSha256"],
+                "primaryReviewPath": none_fx.primary_path,
+                "primaryReviewSha256": none_fx.primary_sha,
+                "secondaryReviewPath": none_fx.secondary_path,
+                "secondaryReviewSha256": none_fx.secondary_sha,
+                "imageQualifications": none_fx.qual_pins,
+                "reviewerContexts": [
+                    { "path": tampered_ctx_path, "sha256": tampered_ctx_sha },
+                    {
+                        "path": none_fx.prepared["reviewerContexts"][1]["path"],
+                        "sha256": none_fx.prepared["reviewerContexts"][1]["sha256"],
+                    },
+                ],
+                "outputPath": tampered_ctx_out,
+            }))
+            .is_err()
+        );
+
+        // 7. Reject tampered apply receipt (forged visualMedianMargin with matching applyReceiptSha256).
+        let mut forged_apply = none_fx.apply_receipt.clone();
+        forged_apply["visualMedianMargin"] = json!(9.9);
+        let (forged_apply_path, forged_apply_sha) =
+            write_pinned(&none_fx.dir, "forged-apply.json", &forged_apply)?;
+        let mut forged_cmp = none_fx.compare_request.clone();
+        forged_cmp["applyReceiptPath"] = json!(forged_apply_path);
+        forged_cmp["applyReceiptSha256"] = json!(forged_apply_sha);
+        assert!(compare_projector_with_lock(forged_cmp, &lock_0_1_55).is_err());
+
+        // 8. Reject tampered scored evidence on disk.
+        let mut tampered_scored: Value =
+            strict_dr_g2_json(&fs::read(&none_fx.scored_path).map_err(|e| e.to_string())?)?;
+        tampered_scored["multimodalPrompts"][0]["candidate"]["score"] = json!(1.0);
+        fs::write(
+            &none_fx.scored_path,
+            serde_json::to_vec_pretty(&tampered_scored).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(compare_projector_with_lock(none_fx.compare_request, &lock_0_1_55).is_err());
+
+        // 9. prepare-projector-review rejects textParityMatched: false capture.
+        let mut bad_cap = none_fx.capture_doc.clone();
+        bad_cap["textParityMatched"] = json!(false);
+        let (bad_cap_path, bad_cap_sha) =
+            write_pinned(&none_fx.dir, "bad-cap.json", &bad_cap)?;
+        assert!(
+            crate::lora_diff_audit::zwz2_screen(json!({
+                "schemaVersion": 1,
+                "operation": "prepare-projector-review",
+                "captureReceiptPath": bad_cap_path,
+                "captureReceiptSha256": bad_cap_sha,
+                "evidencePath": none_fx.evidence_path,
+                "responsesPath": none_fx.responses_path,
+                "blindKeyPath": none_fx.dir.join("bad-key.json"),
+                "packetOutputPath": none_fx.dir.join("bad-packet.json"),
+                "reviewerContextPaths": [
+                    none_fx.dir.join("bad-ctx0.json"),
+                    none_fx.dir.join("bad-ctx1.json"),
+                ],
+            }))
+            .is_err()
+        );
+        let _ = (none_fx.apply_receipt_path, none_fx.apply_receipt_sha, none_fx.responses);
+
+        fs::remove_dir_all(&dir).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn readiness_gate7_verifies_x1_discovery_receipt_and_rejects_x2_masquerade()
+    -> crate::Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .ok_or("Missing repo root.")?;
+        let dir = temp_dir("gate7-x1")?;
+        let x1_pin = stage_completed_x1_discovery(root, &dir)?;
+        let x2_pin = stage_completed_x2_discovery(root, &dir)?;
+
+        let passed = readiness(json!({
+            "schemaVersion": 1,
+            "operation": "readiness",
+            "track": "zwz2-projector",
+            "x1DiscoveryReceipt": x1_pin,
+        }))?;
+        assert_eq!(
+            passed["gates"]["x1AndX2ResourceAcceptance"]["status"],
+            "passed"
+        );
+        assert_eq!(
+            passed["gates"]["x1AndX2ResourceAcceptance"]["detail"],
+            "X1 and X2 resource acceptance verified from pinned X1 discovery receipt."
+        );
+
+        // X2 receipt masquerading as X1 must fail Gate 7 even if x1Verified is true.
+        let masquerade = readiness(json!({
+            "schemaVersion": 1,
+            "operation": "readiness",
+            "track": "zwz2-projector",
+            "x1Verified": true,
+            "x1DiscoveryReceipt": x2_pin,
+        }))?;
+        assert_eq!(
+            masquerade["gates"]["x1AndX2ResourceAcceptance"]["status"],
+            "failed"
+        );
+
+        // X1 receipt with unknown power endpoints must fail Gate 7.
+        let x1_path_str = x1_pin["receiptPath"].as_str().ok_or("Missing x1 path.")?;
+        let mut unknown_power_doc: Value =
+            strict_dr_g2_json(&fs::read(x1_path_str).map_err(|e| e.to_string())?)?;
+        let unknown_power = bonsai_cpu_policy::power::unknown_snapshot();
+        unknown_power_doc["ownerPowerBefore"] = unknown_power.clone();
+        unknown_power_doc["ownerPowerAfter"] = unknown_power;
+        let (bad_pow_path, bad_pow_sha) =
+            write_pinned(&dir, "x1-unknown-power.json", &unknown_power_doc)?;
+        let bad_power_res = readiness(json!({
+            "schemaVersion": 1,
+            "operation": "readiness",
+            "track": "zwz2-projector",
+            "x1DiscoveryReceipt": {
+                "receiptPath": bad_pow_path,
+                "receiptSha256": bad_pow_sha,
+                "helperSha256": x1_pin["helperSha256"],
+            },
+        }))?;
+        assert_eq!(
+            bad_power_res["gates"]["x1AndX2ResourceAcceptance"]["status"],
+            "failed"
+        );
+
+        // X1 receipt with lingeringServerCount != 0 must fail Gate 7.
+        let mut lingering_doc: Value =
+            strict_dr_g2_json(&fs::read(x1_path_str).map_err(|e| e.to_string())?)?;
+        lingering_doc["lingeringServerCount"] = json!(1);
+        let (bad_ling_path, bad_ling_sha) =
+            write_pinned(&dir, "x1-lingering.json", &lingering_doc)?;
+        let bad_ling_res = readiness(json!({
+            "schemaVersion": 1,
+            "operation": "readiness",
+            "track": "zwz2-projector",
+            "x1DiscoveryReceipt": {
+                "receiptPath": bad_ling_path,
+                "receiptSha256": bad_ling_sha,
+                "helperSha256": x1_pin["helperSha256"],
+            },
+        }))?;
+        assert_eq!(
+            bad_ling_res["gates"]["x1AndX2ResourceAcceptance"]["status"],
+            "failed"
+        );
+
+        fs::remove_dir_all(&dir).map_err(|e| e.to_string())
+    }
 }
