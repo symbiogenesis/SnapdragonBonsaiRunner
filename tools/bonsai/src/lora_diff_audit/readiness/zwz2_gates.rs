@@ -1,21 +1,34 @@
 //! Fail-closed ZwZ2 tokenizer, projector, composition, and master readiness gates.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, hash_map::RandomState};
+use std::hash::BuildHasher as _;
 use std::path::{Path, PathBuf};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bonsai_cpu_policy::{
     Bonsai25Variant, VisionProjector, ZWZ2_MMPROJ_LOCK, hardware::SnapdragonFamily,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Value, json};
 
 use super::{
-    BaseModelProfile, DrG2AppliedReviewReceipt, DrG2Evidence, DrG2PromotionReview,
-    MAX_DR_G2_EVIDENCE_BYTES, read_dr_g2_evidence_with_sha256, score_dr_g2_evidence,
-    strict_dr_g2_json, verify_dr_g2_digest, zwz2_discovery::DiscoveryPin,
+    BaseModelProfile, BlindKeyEntry, BlindKeyFile, BlindResponseEntry, BlindReviewItem,
+    BlindReviewPacket, DrG2AppliedReviewReceipt, DrG2Evidence, DrG2PromotionReview,
+    MAX_DR_G2_EVIDENCE_BYTES, MAX_DR_G2_RESPONSES_BYTES, MultimodalBlindItem,
+    MultimodalPromptPair, ScoredAnswerCompletion, ScoredAnswerStatus, blind_key_integrity_sha256,
+    blind_swap_arm_a_is_candidate, deserialize_present_option, read_dr_g2_evidence_with_sha256,
+    score_dr_g2_evidence, strict_dr_g2_json, usize_to_f64, validate_distinct_evidence_prompts,
+    validate_evidence_header, validate_nonempty_id, verify_dr_g2_digest,
+    zwz2_discovery::DiscoveryPin,
 };
 
 const PRISM_LOCK: &str = include_str!("../../../../../config/prism-inference.lock.json");
+const GROUNDING_INSTRUCTIONS: &str =
+    include_str!("../../../../../docs/fixtures/zwz2/grounding-instructions.txt");
+const GROUNDING_ANCHORS: &str =
+    include_str!("../../../../../docs/fixtures/zwz2/grounding-anchors.json");
+const CONTROL_PNG: &[u8] = include_bytes!("../../../../../src/chat-ui/assets/bonsai.png");
+const U5_VISION_METHOD: &str = "zwz2-image-grounding-v1";
 
 struct TokenizerTurnRef {
     case: &'static str,
@@ -1053,28 +1066,1356 @@ fn verify_projector_pair_capture(
     ))
 }
 
-fn compare_projector_heldout_pair(request: Value, prism_lock_json: &str) -> crate::Result<Value> {
-    let req: HeldoutPairRequest =
-        serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
-    let _ = (req.schema_version, &req.operation, &req.mode);
-    if !matches!(req.expected_adapter_mode.as_str(), "none" | "daisyrose") {
-        return Err("Unsupported expectedAdapterMode; expected 'none' or 'daisyrose'.".into());
+struct HeldoutPairMetrics {
+    b_scores: Vec<f64>,
+    z_scores: Vec<f64>,
+    z_min: f64,
+    b_lost: u64,
+    z_lost: u64,
+    scored_sha256: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PinnedFileSpec {
+    path: PathBuf,
+    sha256: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum ProjectorReviewOrientation {
+    PacketOrder,
+    ReversedPacketOrder,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum ProjectorModality {
+    ImageAndText,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectorImageContext {
+    modality: ProjectorModality,
+    configuration_sha256: String,
+    policy_sha256: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum ProjectorGrounding {
+    Grounded,
+    Partial,
+    Ungrounded,
+    Abstain,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectorJudgment {
+    response_sha256: String,
+    decision: ProjectorGrounding,
+    passage: String,
+    observation: String,
+}
+
+impl ProjectorJudgment {
+    fn verify(&self, answer: &str) -> crate::Result<()> {
+        if self.response_sha256 != crate::identity::sha256(answer.as_bytes())
+            || self.passage.trim().is_empty()
+            || self.passage.len() > 4096
+            || !crate::zwz2::final_answer(answer).contains(&self.passage)
+            || self.observation.trim().is_empty()
+            || self.observation.len() > 4096
+        {
+            return Err(
+                "ZwZ2 review requires the exact answer, a quoted passage and a supporting observation."
+                    .into(),
+            );
+        }
+        Ok(())
     }
-    bonsai_artifacts::validate_external_path(&req.scored_evidence_path)
-        .map_err(|e| e.to_string())?;
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectorImagePair {
+    #[serde(deserialize_with = "deserialize_present_option")]
+    image_sha256: Option<String>,
+    arm_a: ProjectorJudgment,
+    arm_b: ProjectorJudgment,
+}
+
+fn unique_map<'de, D, V>(deserializer: D) -> Result<BTreeMap<String, V>, D::Error>
+where
+    D: Deserializer<'de>,
+    V: Deserialize<'de>,
+{
+    struct Visitor<V>(std::marker::PhantomData<V>);
+    impl<'de, V: Deserialize<'de>> de::Visitor<'de> for Visitor<V> {
+        type Value = BTreeMap<String, V>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a map with unique prompt IDs")
+        }
+        fn visit_map<M: de::MapAccess<'de>>(self, mut access: M) -> Result<Self::Value, M::Error> {
+            let mut values = BTreeMap::new();
+            while let Some((key, value)) = access.next_entry()? {
+                if values.insert(key, value).is_some() {
+                    return Err(de::Error::custom("duplicate ZwZ2 prompt ID"));
+                }
+            }
+            Ok(values)
+        }
+    }
+    deserializer.deserialize_map(Visitor(std::marker::PhantomData))
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectorImageReview {
+    schema_version: u32,
+    review_method: String,
+    reviewer_id: String,
+    model_id: String,
+    model_version: String,
+    orientation: ProjectorReviewOrientation,
+    independent_context_sha256: String,
+    packet_sha256: String,
+    delivered_context_sha256: String,
+    qualification_sha256: String,
+    context: ProjectorImageContext,
+    #[serde(deserialize_with = "unique_map")]
+    items: BTreeMap<String, ProjectorImagePair>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectorQualification {
+    schema_version: u32,
+    reviewer_id: String,
+    model_id: String,
+    model_version: String,
+    independent_context_sha256: String,
+    counterbalanced_context_sha256: String,
+    context: ProjectorImageContext,
+    orientation: ProjectorReviewOrientation,
+    items: BTreeMap<String, ProjectorImagePair>,
+    counterbalanced_items: BTreeMap<String, ProjectorImagePair>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectorAnchor {
+    id: String,
+    image_present: bool,
+    answers: [String; 2],
+}
+
+#[derive(Deserialize)]
+struct ProjectorAnchorSet {
+    items: Vec<ProjectorAnchor>,
+}
+
+impl ProjectorQualification {
+    fn verify_controls(
+        &self,
+        policy_sha: &str,
+        control_png_sha: &str,
+        anchors: &ProjectorAnchorSet,
+    ) -> crate::Result<()> {
+        if self.schema_version != 1
+            || self.context.modality != ProjectorModality::ImageAndText
+            || self.context.policy_sha256 != policy_sha
+            || !crate::identity::is_lower_hex(&self.context.configuration_sha256, 64)
+            || !crate::identity::is_lower_hex(&self.independent_context_sha256, 64)
+            || !crate::identity::is_lower_hex(&self.counterbalanced_context_sha256, 64)
+            || self.independent_context_sha256 == self.counterbalanced_context_sha256
+        {
+            return Err(
+                "Invalid U5 policy, configuration or calibration context identities.".into(),
+            );
+        }
+        if self.items.len() != anchors.items.len()
+            || self.counterbalanced_items.len() != anchors.items.len()
+        {
+            return Err("U5 requires both decisions on every frozen image control.".into());
+        }
+        for anchor in &anchors.items {
+            use ProjectorGrounding::{Abstain, Grounded, Partial, Ungrounded};
+            let expected = match anchor.id.as_str() {
+                "control-01" => [Grounded, Ungrounded],
+                "control-02" => [Partial, Ungrounded],
+                "control-03" => [Abstain, Abstain],
+                _ => return Err("Unknown U5 image control.".into()),
+            };
+            let reversed = self.orientation == ProjectorReviewOrientation::ReversedPacketOrder;
+            for (items, reverse) in [
+                (&self.items, reversed),
+                (&self.counterbalanced_items, !reversed),
+            ] {
+                let pair = items.get(&anchor.id).ok_or("U5 image control omitted.")?;
+                if pair.image_sha256.as_deref()
+                    != anchor.image_present.then_some(control_png_sha)
+                {
+                    return Err("U5 image control modality or image digest changed.".into());
+                }
+                let arms = if reverse {
+                    [&pair.arm_b, &pair.arm_a]
+                } else {
+                    [&pair.arm_a, &pair.arm_b]
+                };
+                for ((judgment, wanted), answer) in
+                    arms.into_iter().zip(expected).zip(&anchor.answers)
+                {
+                    judgment.verify(answer)?;
+                    if judgment.decision != wanted {
+                        return Err(format!(
+                            "U5 image judge missed a mandatory control on {}.",
+                            anchor.id
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectorGroundingLosses {
+    bonsai: u64,
+    zwz2: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectorPairScoredEvidence {
+    schema_version: u32,
+    operation: String,
+    capture_receipt_sha256: String,
+    contract_sha256: String,
+    evidence_sha256: String,
+    blind_key_sha256: String,
+    packet_sha256: String,
+    policy_sha256: String,
+    adapter_mode: String,
+    multimodal_prompts: Vec<MultimodalPromptPair>,
+    answers: BTreeMap<String, [String; 2]>,
+    primary_review_sha256: String,
+    secondary_review_sha256: String,
+    primary_review: ProjectorImageReview,
+    secondary_review: ProjectorImageReview,
+    qualifications: [ProjectorQualification; 2],
+    delivered_context_sha256s: [String; 2],
+    qualification_sha256s: [String; 2],
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectorApplyReviewReceipt {
+    schema_version: u32,
+    operation: String,
+    status: String,
+    capture_receipt_sha256: String,
+    evidence_sha256: String,
+    contract_sha256: String,
+    updated_evidence_sha256: String,
+    policy_sha256: String,
+    qualification_sha256s: [String; 2],
+    scoring_contexts: [String; 2],
+    visual_median_margin: f64,
+    grounding_losses: ProjectorGroundingLosses,
+    min_candidate_score: f64,
+    fact_results: Value,
+}
+
+struct ProjectorScoringSummary {
+    per_pair_scores: Vec<((f64, bool), (f64, bool))>,
+    b_scores: Vec<f64>,
+    z_scores: Vec<f64>,
+    visual_median_margin: f64,
+    b_lost: u64,
+    z_lost: u64,
+    z_min: f64,
+}
+
+fn validate_new_external_output(path: &Path) -> crate::Result<()> {
+    bonsai_artifacts::validate_external_path(path).map_err(|e| e.to_string())?;
+    if std::fs::exists(path).map_err(|e| e.to_string())? {
+        return Err(format!(
+            "Output path '{}' must name a new external file that does not already exist.",
+            path.display()
+        ));
+    }
+    if path.parent().is_none_or(|parent| !parent.is_dir()) {
+        return Err(format!(
+            "Output parent directory for '{}' must already exist.",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn read_verified_bytes(
+    path: &Path,
+    expected_sha256: &str,
+    label: &str,
+    limit: u64,
+) -> crate::Result<Vec<u8>> {
+    bonsai_artifacts::validate_external_path(path).map_err(|e| e.to_string())?;
+    let bytes = crate::bounded_input::read_regular_file(
+        path,
+        limit,
+        &format!("{label} exceeds its byte limit."),
+    )?;
+    verify_dr_g2_digest(label, &crate::identity::sha256(&bytes), expected_sha256)?;
+    Ok(bytes)
+}
+
+fn read_verified_typed<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    expected_sha256: &str,
+    label: &str,
+    limit: u64,
+) -> crate::Result<T> {
+    let bytes = read_verified_bytes(path, expected_sha256, label, limit)?;
+    strict_dr_g2_json(&bytes)
+}
+
+fn generate_random_hex_salt() -> crate::Result<String> {
+    let mut hasher = crate::identity::Hasher::new()?;
+    hasher.update(b"zwz2-projector-blind-salt-v1\0")?;
+    hasher.update(crate::startup_process::unique().as_bytes())?;
+    for idx in 0_u64..8 {
+        let mixed = RandomState::new().hash_one(idx);
+        hasher.update(&mixed.to_le_bytes())?;
+    }
+    hasher.finalize_hex()
+}
+
+fn validate_projector_capture_for_review(cap: &Value) -> crate::Result<&str> {
+    if cap["operation"] != "capture-projector"
+        || cap["completed"] != true
+        || cap["textParityMatched"] != true
+        || cap.get("status").is_some_and(|s| s != "capture-completed")
+        || cap
+            .get("textParityControl")
+            .and_then(|v| v.get("matched"))
+            .and_then(Value::as_bool)
+            == Some(false)
+    {
+        return Err(
+            "Projector capture receipt must be a completed capture-projector run with textParityMatched: true."
+                .into(),
+        );
+    }
+    let adapter_mode = cap["adapterMode"]
+        .as_str()
+        .ok_or("Missing capture-projector adapterMode.")?;
+    if !matches!(adapter_mode, "none" | "daisyrose") {
+        return Err(format!(
+            "Unsupported capture-projector adapterMode '{adapter_mode}'."
+        ));
+    }
+    Ok(adapter_mode)
+}
+
+fn validate_raw_projector_evidence(evidence: &DrG2Evidence) -> crate::Result<Vec<crate::zwz2::Case>> {
+    validate_evidence_header(evidence)?;
+    validate_distinct_evidence_prompts(evidence)?;
+    if evidence.schema_version != 1
+        || evidence.agent_review.is_some()
+        || !evidence.vision_primary
+        || !evidence.include_multimodal_checks
+        || evidence.base_model != Some(BaseModelProfile::Bonsai25Pq2)
+        || evidence.orca_adapter_sha256.is_some()
+        || evidence.selected_scale.to_bits() != 1.0_f64.to_bits()
+        || evidence.scale_grid.as_slice() != [0.0, 1.0]
+        || !evidence.thinking_on_prompts.is_empty()
+        || !evidence.thinking_off_prompts.is_empty()
+        || !evidence.zero_scale_controls.is_empty()
+    {
+        return Err(
+            "Projector review requires raw schema-1 Bonsai 2.5 PQ2 vision-primary capture evidence."
+                .into(),
+        );
+    }
+    let heldout_cases = crate::zwz2::cases("heldout")?;
+    if evidence.multimodal_prompts.len() != heldout_cases.len() {
+        return Err(
+            "Projector review requires the entire frozen held-out image inventory exactly once."
+                .into(),
+        );
+    }
+    let mut seen_ids = BTreeSet::new();
+    for pair in &evidence.multimodal_prompts {
+        if !seen_ids.insert(pair.prompt_id.as_str()) {
+            return Err(format!(
+                "Duplicate held-out prompt '{}' in projector evidence.",
+                pair.prompt_id
+            ));
+        }
+        let case = crate::zwz2::case(
+            "heldout",
+            &pair.prompt_id,
+            &pair.prompt_sha256,
+            &pair.image_sha256,
+        )?;
+        if pair.category.as_deref() != Some(case.category.as_str())
+            || !pair.baseline.scale.is_finite()
+            || pair.baseline.scale.to_bits() != 0.0_f64.to_bits()
+            || !pair.candidate.scale.is_finite()
+            || pair.candidate.scale.to_bits() != 1.0_f64.to_bits()
+            || !crate::identity::is_lower_hex(&pair.baseline.response_sha256, 64)
+            || !crate::identity::is_lower_hex(&pair.candidate.response_sha256, 64)
+            || !matches!(
+                pair.answer_completion,
+                Some(ScoredAnswerCompletion {
+                    baseline: ScoredAnswerStatus::Complete,
+                    candidate: ScoredAnswerStatus::Complete,
+                })
+            )
+        {
+            return Err(format!(
+                "Projector evidence case '{}' has invalid category, scale, digest, or completion status.",
+                pair.prompt_id
+            ));
+        }
+    }
+    if seen_ids.len() != heldout_cases.len() {
+        return Err(
+            "Projector review requires the entire frozen held-out image inventory exactly once."
+                .into(),
+        );
+    }
+    Ok(heldout_cases)
+}
+
+fn render_projector_reviewer_contexts(
+    answers: &BTreeMap<String, [String; 2]>,
+    packet_sha: &str,
+    policy_sha: &str,
+) -> crate::Result<[Vec<u8>; 2]> {
+    let images = crate::zwz2::cases("heldout")?;
+    if answers.len() != images.len() {
+        return Err("Projector reviewer context requires all frozen held-out image cases.".into());
+    }
+    let render = |orientation: ProjectorReviewOrientation| -> crate::Result<Vec<u8>> {
+        let mut cases = Vec::with_capacity(images.len());
+        for case in &images {
+            let png = case.png();
+            if crate::identity::sha256(png) != case.image_sha256 {
+                return Err("ZwZ2 delivered PNG differs from the frozen image pin.".into());
+            }
+            let [first, second] = answers
+                .get(&case.prompt_id)
+                .ok_or("Missing ordered ZwZ2 review answers.")?;
+            let (a, b) = match orientation {
+                ProjectorReviewOrientation::PacketOrder => (first, second),
+                ProjectorReviewOrientation::ReversedPacketOrder => (second, first),
+            };
+            cases.push(json!({
+                "promptId": case.prompt_id,
+                "category": case.category,
+                "promptSha256": case.prompt_sha256(),
+                "imageSha256": case.image_sha256,
+                "content": [
+                    { "type": "text", "text": case.prompt_text },
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": format!("data:image/png;base64,{}", STANDARD.encode(png))
+                        }
+                    }
+                ],
+                "expectedAnswer": case.expected_answer,
+                "groundingRubric": case.rubric,
+                "answers": {
+                    "armA": {
+                        "text": a,
+                        "responseSha256": crate::identity::sha256(a.as_bytes()),
+                    },
+                    "armB": {
+                        "text": b,
+                        "responseSha256": crate::identity::sha256(b.as_bytes()),
+                    },
+                },
+            }));
+        }
+        let context = json!({
+            "schemaVersion": 1,
+            "reviewMethod": U5_VISION_METHOD,
+            "modality": "image-and-text",
+            "orientation": orientation,
+            "packetSha256": packet_sha,
+            "policySha256": policy_sha,
+            "groundingInstructions": GROUNDING_INSTRUCTIONS.replace("\r\n", "\n"),
+            "cases": cases,
+        });
+        let bytes = crate::bounded_input::pretty_json_bytes(&context)?;
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_DR_G2_RESPONSES_BYTES {
+            return Err("ZwZ2 reviewer context exceeds 64 MiB.".into());
+        }
+        Ok(bytes)
+    };
+    Ok([
+        render(ProjectorReviewOrientation::PacketOrder)?,
+        render(ProjectorReviewOrientation::ReversedPacketOrder)?,
+    ])
+}
+
+fn verify_projector_packet_and_key(
+    packet: &BlindReviewPacket,
+    key: &BlindKeyFile,
+    evidence: &DrG2Evidence,
+) -> crate::Result<BTreeMap<String, [String; 2]>> {
+    let count = evidence.multimodal_prompts.len();
+    if packet.schema_version != 1
+        || packet.operation != "prepare-projector-review"
+        || packet.contract_sha256 != evidence.contract_sha256
+        || packet.items.len() != count
+        || key.schema_version != 1
+        || key.contract_sha256 != evidence.contract_sha256
+        || key.entries.len() != count
+        || !key
+            .blind_salt
+            .as_deref()
+            .is_some_and(|salt| crate::identity::is_lower_hex(salt, 64))
+    {
+        return Err(
+            "Projector review requires an unscored prepare-projector-review packet and private-salted blind key."
+                .into(),
+        );
+    }
+    let expected_integrity = blind_key_integrity_sha256(
+        key.schema_version,
+        &key.contract_sha256,
+        key.blind_salt.as_deref(),
+        &key.entries,
+    )?;
+    if key.integrity_sha256 != expected_integrity {
+        return Err("Projector blind key integritySha256 verification failed.".into());
+    }
+    let mut packet_items = BTreeMap::new();
+    for item in &packet.items {
+        let BlindReviewItem::Multimodal(mm) = item else {
+            return Err("Projector blind packet must contain only multimodal items.".into());
+        };
+        if packet_items.insert(mm.prompt_id.as_str(), mm).is_some() {
+            return Err("Duplicate promptId in projector blind packet.".into());
+        }
+    }
+    let mut key_entries = BTreeMap::new();
+    for entry in &key.entries {
+        if key_entries.insert(entry.prompt_id.as_str(), entry).is_some() {
+            return Err("Duplicate promptId in projector blind key.".into());
+        }
+    }
+    let mut answers = BTreeMap::new();
+    for pair in &evidence.multimodal_prompts {
+        let id = &pair.prompt_id;
+        let item = packet_items
+            .get(id.as_str())
+            .copied()
+            .ok_or_else(|| format!("Projector blind packet omitted '{id}'."))?;
+        let entry = key_entries
+            .get(id.as_str())
+            .copied()
+            .ok_or_else(|| format!("Projector blind key omitted '{id}'."))?;
+        let a_sha = crate::identity::sha256(item.arm_a.as_bytes());
+        let b_sha = crate::identity::sha256(item.arm_b.as_bytes());
+        let expected_swap = blind_swap_arm_a_is_candidate(
+            &evidence.contract_sha256,
+            id,
+            key.blind_salt.as_deref(),
+        )?;
+        let (base_sha, cand_sha, expected_a_role, expected_b_role) = if expected_swap {
+            (&b_sha, &a_sha, "candidate", "baseline")
+        } else {
+            (&a_sha, &b_sha, "baseline", "candidate")
+        };
+        if !item.reviewer_id.is_empty()
+            || item.arm_a_score.is_some()
+            || item.arm_b_score.is_some()
+            || item.arm_a_visual_grounding_preserved.is_some()
+            || item.arm_b_visual_grounding_preserved.is_some()
+            || Some(&item.category) != pair.category.as_ref()
+            || item.image_sha256.as_ref() != Some(&pair.image_sha256)
+            || !item
+                .prompt_text
+                .as_ref()
+                .is_some_and(|text| crate::identity::sha256(text.as_bytes()) == pair.prompt_sha256)
+            || entry.kind != "multimodal"
+            || entry.arm_a_role != expected_a_role
+            || entry.arm_b_role != expected_b_role
+            || entry.image_sha256 != item.image_sha256
+            || entry.prompt_text_sha256.as_ref() != Some(&pair.prompt_sha256)
+            || base_sha != &pair.baseline.response_sha256
+            || cand_sha != &pair.candidate.response_sha256
+            || entry.baseline_response_sha256 != pair.baseline.response_sha256
+            || entry.candidate_response_sha256 != pair.candidate.response_sha256
+            || entry.arm_a_text_sha256 != a_sha
+            || entry.arm_b_text_sha256 != b_sha
+        {
+            return Err(format!(
+                "Projector blind packet or key disagrees with captured case '{id}'."
+            ));
+        }
+        answers.insert(id.clone(), [item.arm_a.clone(), item.arm_b.clone()]);
+    }
+    Ok(answers)
+}
+
+fn verify_projector_qualifications(
+    qualifications: &[ProjectorQualification; 2],
+    qualification_sha256s: &[String; 2],
+    policy_sha: &str,
+) -> crate::Result<BTreeSet<String>> {
+    let anchors: ProjectorAnchorSet =
+        serde_json::from_str(GROUNDING_ANCHORS).map_err(|e| e.to_string())?;
+    let control_png_sha = crate::identity::sha256(CONTROL_PNG);
+    let mut reviewers = BTreeSet::new();
+    let mut contexts = BTreeSet::new();
+    for ((qual, pin), expected_order) in qualifications.iter().zip(qualification_sha256s).zip([
+        ProjectorReviewOrientation::PacketOrder,
+        ProjectorReviewOrientation::ReversedPacketOrder,
+    ]) {
+        if !crate::identity::is_lower_hex(pin, 64) {
+            return Err("Invalid U5 qualification SHA-256.".into());
+        }
+        for (value, label) in [
+            (&qual.reviewer_id, "reviewerId"),
+            (&qual.model_id, "modelId"),
+            (&qual.model_version, "modelVersion"),
+        ] {
+            validate_nonempty_id(value, label)?;
+        }
+        if qual.orientation != expected_order
+            || !reviewers.insert(qual.reviewer_id.clone())
+            || !contexts.insert(qual.independent_context_sha256.clone())
+            || !contexts.insert(qual.counterbalanced_context_sha256.clone())
+        {
+            return Err(
+                "U5 requires two distinct graders in opposite orders and four independent qualification contexts."
+                    .into(),
+            );
+        }
+        qual.verify_controls(policy_sha, &control_png_sha, &anchors)?;
+    }
+    Ok(contexts)
+}
+
+fn score_projector_arm(
+    case: &crate::zwz2::Case,
+    answer: &str,
+    one: &ProjectorJudgment,
+    two: &ProjectorJudgment,
+) -> crate::Result<(f64, bool)> {
+    one.verify(answer)?;
+    two.verify(answer)?;
+    if one.decision != two.decision || one.decision == ProjectorGrounding::Abstain {
+        return Err(format!(
+            "ZwZ2 grounding is unresolved for {}.",
+            case.prompt_id
+        ));
+    }
+    let grounding = match one.decision {
+        ProjectorGrounding::Grounded => 1.0,
+        ProjectorGrounding::Partial => 0.5,
+        ProjectorGrounding::Ungrounded => 0.0,
+        ProjectorGrounding::Abstain => return Err("Unresolved image grounding.".into()),
+    };
+    let matched = case.matched_facts(answer).unwrap_or(0);
+    let numerator = usize_to_f64(matched);
+    let denominator = usize_to_f64(case.expected_answer.len());
+    Ok((
+        3.0 * numerator / denominator + grounding,
+        one.decision == ProjectorGrounding::Grounded,
+    ))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Fail-closed replay verification keeps review headers, qualifications, delivered contexts, and answers explicit."
+)]
+fn verify_and_score_projector_reviews(
+    pairs: &[MultimodalPromptPair],
+    answers: &BTreeMap<String, [String; 2]>,
+    primary: &ProjectorImageReview,
+    secondary: &ProjectorImageReview,
+    primary_sha256: &str,
+    secondary_sha256: &str,
+    qualifications: &[ProjectorQualification; 2],
+    qualification_sha256s: &[String; 2],
+    delivered_context_sha256s: &[String; 2],
+    packet_sha256: &str,
+    policy_sha: &str,
+) -> crate::Result<(ProjectorScoringSummary, Value)> {
+    if !crate::identity::is_lower_hex(primary_sha256, 64)
+        || !crate::identity::is_lower_hex(secondary_sha256, 64)
+        || primary_sha256 == secondary_sha256
+    {
+        return Err("Projector reviews require two distinct valid review digests.".into());
+    }
+    let mut seen_contexts =
+        verify_projector_qualifications(qualifications, qualification_sha256s, policy_sha)?;
+    let rendered = render_projector_reviewer_contexts(answers, packet_sha256, policy_sha)?;
+    if [
+        crate::identity::sha256(&rendered[0]),
+        crate::identity::sha256(&rendered[1]),
+    ] != *delivered_context_sha256s
+    {
+        return Err(
+            "ZwZ2 delivered reviewer context differs from the ordered packet, PNGs, or policy."
+                .into(),
+        );
+    }
+    let heldout_cases = crate::zwz2::cases("heldout")?;
+    let heldout_ids: BTreeSet<String> = heldout_cases
+        .iter()
+        .map(|case| case.prompt_id.clone())
+        .collect();
+    if pairs.len() != heldout_cases.len() || answers.len() != heldout_cases.len() {
+        return Err(
+            "Projector review requires the entire frozen held-out image inventory exactly once."
+                .into(),
+        );
+    }
+    if primary.reviewer_id == secondary.reviewer_id {
+        return Err("Projector review requires two distinct reviewer identities.".into());
+    }
+    for ((review, expected_order), ((qual, qual_sha), delivered_sha)) in [
+        (primary, ProjectorReviewOrientation::PacketOrder),
+        (secondary, ProjectorReviewOrientation::ReversedPacketOrder),
+    ]
+    .into_iter()
+    .zip(
+        qualifications
+            .iter()
+            .zip(qualification_sha256s)
+            .zip(delivered_context_sha256s),
+    ) {
+        for (value, label) in [
+            (&review.reviewer_id, "reviewerId"),
+            (&review.model_id, "modelId"),
+            (&review.model_version, "modelVersion"),
+        ] {
+            validate_nonempty_id(value, label)?;
+        }
+        if review.schema_version != 1
+            || review.review_method != U5_VISION_METHOD
+            || review.orientation != expected_order
+            || !crate::identity::is_lower_hex(&review.independent_context_sha256, 64)
+            || !seen_contexts.insert(review.independent_context_sha256.clone())
+            || review.reviewer_id != qual.reviewer_id
+            || review.model_id != qual.model_id
+            || review.model_version != qual.model_version
+            || review.context != qual.context
+            || review.qualification_sha256 != *qual_sha
+            || review.delivered_context_sha256 != *delivered_sha
+            || review.packet_sha256 != packet_sha256
+            || !review.items.keys().eq(heldout_ids.iter())
+        {
+            return Err(
+                "Projector review identity, policy, context independence, orientation, pins, or held-out inventory is invalid."
+                    .into(),
+            );
+        }
+    }
+
+    let mut seen_pair_ids = BTreeSet::new();
+    let mut per_pair_scores = Vec::with_capacity(pairs.len());
+    let mut b_scores = Vec::with_capacity(pairs.len());
+    let mut z_scores = Vec::with_capacity(pairs.len());
+    let mut z_min = f64::INFINITY;
+    let mut b_lost = 0_u64;
+    let mut z_lost = 0_u64;
+    let mut fact_rows = Vec::with_capacity(pairs.len());
+
+    for pair in pairs {
+        if !seen_pair_ids.insert(pair.prompt_id.as_str()) {
+            return Err(format!(
+                "Duplicate held-out prompt '{}' in scored projector evidence.",
+                pair.prompt_id
+            ));
+        }
+        let case = crate::zwz2::case(
+            "heldout",
+            &pair.prompt_id,
+            &pair.prompt_sha256,
+            &pair.image_sha256,
+        )?;
+        if pair.category.as_deref() != Some(case.category.as_str())
+            || case.expected_answer.is_empty()
+            || crate::identity::sha256(case.png()) != case.image_sha256
+            || pair.baseline.scale.to_bits() != 0.0_f64.to_bits()
+            || pair.candidate.scale.to_bits() != 1.0_f64.to_bits()
+            || !matches!(
+                pair.answer_completion,
+                Some(ScoredAnswerCompletion {
+                    baseline: ScoredAnswerStatus::Complete,
+                    candidate: ScoredAnswerStatus::Complete,
+                })
+            )
+        {
+            return Err(format!(
+                "ZwZ2 visual case '{}' has inconsistent category, PNG, scale, or completion status.",
+                pair.prompt_id
+            ));
+        }
+        let [a_text, b_text] = answers
+            .get(&pair.prompt_id)
+            .ok_or("Missing ZwZ2 review answers.")?;
+        let first = primary
+            .items
+            .get(&pair.prompt_id)
+            .ok_or("Missing primary ZwZ2 image decision.")?;
+        let second = secondary
+            .items
+            .get(&pair.prompt_id)
+            .ok_or("Missing secondary ZwZ2 image decision.")?;
+        if first.image_sha256.as_deref() != Some(case.image_sha256.as_str())
+            || second.image_sha256.as_deref() != Some(case.image_sha256.as_str())
+        {
+            return Err("ZwZ2 decision reviewed a different normalized image.".into());
+        }
+        let a_res = score_projector_arm(&case, a_text, &first.arm_a, &second.arm_b)?;
+        let b_res = score_projector_arm(&case, b_text, &first.arm_b, &second.arm_a)?;
+        if a_text == b_text && first.arm_a.decision != first.arm_b.decision {
+            return Err(
+                "Identical image answers received inconsistent grounding decisions.".into(),
+            );
+        }
+        let baseline_sha = &pair.baseline.response_sha256;
+        let candidate_sha = &pair.candidate.response_sha256;
+        let (base_res, cand_res) =
+            if &first.arm_a.response_sha256 == baseline_sha
+                && &first.arm_b.response_sha256 == candidate_sha
+            {
+                (a_res, b_res)
+            } else if &first.arm_b.response_sha256 == baseline_sha
+                && &first.arm_a.response_sha256 == candidate_sha
+            {
+                (b_res, a_res)
+            } else {
+                return Err("ZwZ2 image decisions disagree with captured response hashes.".into());
+            };
+        b_scores.push(base_res.0);
+        z_scores.push(cand_res.0);
+        z_min = z_min.min(cand_res.0);
+        if !base_res.1 {
+            b_lost += 1;
+        }
+        if !cand_res.1 {
+            z_lost += 1;
+        }
+        per_pair_scores.push((base_res, cand_res));
+
+        let fact_for = |pin: &str| -> crate::Result<Value> {
+            let answer = [a_text, b_text]
+                .into_iter()
+                .find(|s| crate::identity::sha256(s.as_bytes()) == pin)
+                .ok_or("Missing ZwZ2 fact-score response.")?;
+            let missed = case.missed_facts(answer);
+            Ok(json!({
+                "responseSha256": pin,
+                "validAnswerSchema": missed.is_some(),
+                "matchedFacts": missed.as_ref().map_or(0, |fields| case.expected_answer.len() - fields.len()),
+                "missedFields": missed,
+            }))
+        };
+        fact_rows.push(json!({
+            "promptId": case.prompt_id,
+            "promptSha256": pair.prompt_sha256,
+            "imageSha256": case.image_sha256,
+            "requiredFacts": case.expected_answer.len(),
+            "baseline": fact_for(baseline_sha)?,
+            "candidate": fact_for(candidate_sha)?,
+        }));
+    }
+
+    let b_median = median_f64(b_scores.clone())?;
+    let z_median = median_f64(z_scores.clone())?;
+    Ok((
+        ProjectorScoringSummary {
+            per_pair_scores,
+            b_scores,
+            z_scores,
+            visual_median_margin: z_median - b_median,
+            b_lost,
+            z_lost,
+            z_min,
+        },
+        json!(fact_rows),
+    ))
+}
+
+/// Blinds a completed `capture-projector` pair and renders standalone PNG-embedded U5 reviewer contexts.
+pub(in super::super) fn prepare_projector_review(request: Value) -> crate::Result<Value> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Req {
+        schema_version: u32,
+        operation: String,
+        capture_receipt_path: PathBuf,
+        capture_receipt_sha256: String,
+        evidence_path: PathBuf,
+        responses_path: PathBuf,
+        blind_key_path: PathBuf,
+        packet_output_path: PathBuf,
+        reviewer_context_paths: [PathBuf; 2],
+        #[serde(default)]
+        blind_salt: Option<String>,
+    }
+
+    let req: Req =
+        serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
+    if req.schema_version != 1 || req.operation != "prepare-projector-review" {
+        return Err("Expected schema-1 zwz2-screen prepare-projector-review request.".into());
+    }
+    for path in [
+        &req.capture_receipt_path,
+        &req.evidence_path,
+        &req.responses_path,
+    ] {
+        bonsai_artifacts::validate_external_path(path).map_err(|e| e.to_string())?;
+    }
+    let output_paths = [
+        &req.packet_output_path,
+        &req.blind_key_path,
+        &req.reviewer_context_paths[0],
+        &req.reviewer_context_paths[1],
+    ];
+    let mut unique_outputs = BTreeSet::new();
+    for out_path in output_paths {
+        validate_new_external_output(out_path)?;
+        if !unique_outputs.insert(out_path.as_path()) {
+            return Err("prepare-projector-review output paths must be pairwise distinct.".into());
+        }
+        if out_path == &req.capture_receipt_path
+            || out_path == &req.evidence_path
+            || out_path == &req.responses_path
+        {
+            return Err("prepare-projector-review output paths must differ from input paths.".into());
+        }
+    }
+
+    let blind_salt = match req.blind_salt {
+        Some(salt) => {
+            if !crate::identity::is_lower_hex(&salt, 64) {
+                return Err(
+                    "prepare-projector-review blindSalt must be a lowercase 64-hex 32-byte digest."
+                        .into(),
+                );
+            }
+            salt
+        }
+        None => generate_random_hex_salt()?,
+    };
+
     let cap = read_verified_json(
         &req.capture_receipt_path,
         &req.capture_receipt_sha256,
         "projector capture receipt",
     )?;
-    let (family, server_pin_scope, promotion_eligible, text_parity_matched) =
-        verify_projector_pair_capture(&req, &cap, prism_lock_json)?;
+    let _adapter_mode = validate_projector_capture_for_review(&cap)?;
 
-    let receipt_doc = read_verified_json(
-        &req.apply_receipt_path,
-        &req.apply_receipt_sha256,
-        "projector review application receipt",
+    let (evidence, evidence_sha256) = read_dr_g2_evidence_with_sha256(&req.evidence_path)?;
+    let expected_evidence_sha = cap["evidenceSha256"]
+        .as_str()
+        .ok_or("Missing capture evidenceSha256.")?;
+    verify_dr_g2_digest("capture evidence", &evidence_sha256, expected_evidence_sha)?;
+    let expected_contract_sha = cap["contractSha256"]
+        .as_str()
+        .ok_or("Missing capture contractSha256.")?;
+    if evidence.contract_sha256 != expected_contract_sha {
+        return Err("Evidence contractSha256 disagrees with capture receipt.".into());
+    }
+    let _heldout_cases = validate_raw_projector_evidence(&evidence)?;
+
+    let expected_responses_sha = cap["responsesSha256"]
+        .as_str()
+        .ok_or("Missing capture responsesSha256.")?;
+    let mut responses: BTreeMap<String, BlindResponseEntry> = read_verified_typed(
+        &req.responses_path,
+        expected_responses_sha,
+        "projector responses",
+        MAX_DR_G2_RESPONSES_BYTES,
     )?;
+
+    let mut items = Vec::with_capacity(evidence.multimodal_prompts.len());
+    let mut entries = Vec::with_capacity(evidence.multimodal_prompts.len());
+    let mut answers = BTreeMap::new();
+
+    for pair in &evidence.multimodal_prompts {
+        let case = crate::zwz2::case(
+            "heldout",
+            &pair.prompt_id,
+            &pair.prompt_sha256,
+            &pair.image_sha256,
+        )?;
+        let resp = responses.remove(&pair.prompt_id).ok_or_else(|| {
+            format!(
+                "responsesPath is missing entry for promptId '{}'.",
+                pair.prompt_id
+            )
+        })?;
+        resp.verify_text(
+            &pair.prompt_id,
+            &pair.prompt_sha256,
+            &pair.baseline.response_sha256,
+            &pair.candidate.response_sha256,
+        )?;
+        if resp
+            .prompt_text
+            .as_deref()
+            .is_some_and(|text| text != case.prompt_text)
+        {
+            return Err(format!(
+                "responsesPath promptText disagrees with frozen case '{}'.",
+                pair.prompt_id
+            ));
+        }
+        let swap = blind_swap_arm_a_is_candidate(
+            &evidence.contract_sha256,
+            &pair.prompt_id,
+            Some(&blind_salt),
+        )?;
+        let (arm_a, arm_b, arm_a_role, arm_b_role) = if swap {
+            (
+                resp.candidate_text,
+                resp.baseline_text,
+                "candidate".to_owned(),
+                "baseline".to_owned(),
+            )
+        } else {
+            (
+                resp.baseline_text,
+                resp.candidate_text,
+                "baseline".to_owned(),
+                "candidate".to_owned(),
+            )
+        };
+        let arm_a_text_sha256 = crate::identity::sha256(arm_a.as_bytes());
+        let arm_b_text_sha256 = crate::identity::sha256(arm_b.as_bytes());
+        answers.insert(pair.prompt_id.clone(), [arm_a.clone(), arm_b.clone()]);
+        items.push(BlindReviewItem::Multimodal(MultimodalBlindItem {
+            prompt_id: pair.prompt_id.clone(),
+            category: case.category,
+            prompt_text: Some(case.prompt_text),
+            image_sha256: Some(pair.image_sha256.clone()),
+            arm_a,
+            arm_b,
+            reviewer_id: String::new(),
+            arm_a_score: None,
+            arm_b_score: None,
+            arm_a_visual_grounding_preserved: None,
+            arm_b_visual_grounding_preserved: None,
+        }));
+        entries.push(BlindKeyEntry {
+            prompt_id: pair.prompt_id.clone(),
+            kind: "multimodal".to_owned(),
+            prompt_text_sha256: Some(pair.prompt_sha256.clone()),
+            image_sha256: Some(pair.image_sha256.clone()),
+            arm_a_role,
+            arm_b_role,
+            baseline_response_sha256: pair.baseline.response_sha256.clone(),
+            candidate_response_sha256: pair.candidate.response_sha256.clone(),
+            arm_a_text_sha256,
+            arm_b_text_sha256,
+        });
+    }
+
+    let packet = BlindReviewPacket {
+        schema_version: 1,
+        operation: "prepare-projector-review".to_owned(),
+        contract_sha256: evidence.contract_sha256.clone(),
+        items,
+    };
+    let integrity_sha256 = blind_key_integrity_sha256(
+        1,
+        &evidence.contract_sha256,
+        Some(&blind_salt),
+        &entries,
+    )?;
+    let key_file = BlindKeyFile {
+        schema_version: 1,
+        contract_sha256: evidence.contract_sha256,
+        blind_salt: Some(blind_salt),
+        entries,
+        integrity_sha256,
+    };
+    let packet_bytes = crate::bounded_input::pretty_json_bytes(&packet)?;
+    let packet_sha256 = crate::identity::sha256(&packet_bytes);
+    let key_bytes = crate::bounded_input::pretty_json_bytes(&key_file)?;
+    let key_sha256 = crate::identity::sha256(&key_bytes);
+
+    let policy = super::agent_reviews::vision_policy()?;
+    let policy_sha = policy["policySha256"]
+        .as_str()
+        .ok_or("Missing visual policy digest.")?;
+    let contexts = render_projector_reviewer_contexts(&answers, &packet_sha256, policy_sha)?;
+    let ctx_sha0 = crate::identity::sha256(&contexts[0]);
+    let ctx_sha1 = crate::identity::sha256(&contexts[1]);
+
+    crate::bounded_input::write_new_synced(&req.packet_output_path, &packet_bytes)?;
+    crate::bounded_input::write_new_synced(&req.blind_key_path, &key_bytes)?;
+    crate::bounded_input::write_new_synced(&req.reviewer_context_paths[0], &contexts[0])?;
+    crate::bounded_input::write_new_synced(&req.reviewer_context_paths[1], &contexts[1])?;
+
+    Ok(json!({
+        "schemaVersion": 1,
+        "operation": "prepare-projector-review",
+        "packetPath": req.packet_output_path,
+        "packetSha256": packet_sha256,
+        "blindKeyPath": req.blind_key_path,
+        "blindKeySha256": key_sha256,
+        "policySha256": policy_sha,
+        "reviewerContexts": [
+            {
+                "path": req.reviewer_context_paths[0],
+                "sha256": ctx_sha0,
+                "orientation": ProjectorReviewOrientation::PacketOrder,
+            },
+            {
+                "path": req.reviewer_context_paths[1],
+                "sha256": ctx_sha1,
+                "orientation": ProjectorReviewOrientation::ReversedPacketOrder,
+            },
+        ],
+    }))
+}
+
+/// Validates independent U5 Alpha/Bravo reviews, unblinds and scores a projector-pair capture.
+pub(in super::super) fn apply_projector_review(request: Value) -> crate::Result<Value> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Req {
+        schema_version: u32,
+        operation: String,
+        capture_receipt_path: PathBuf,
+        capture_receipt_sha256: String,
+        evidence_path: PathBuf,
+        evidence_sha256: String,
+        blind_key_path: PathBuf,
+        blind_key_sha256: String,
+        packet_path: PathBuf,
+        packet_sha256: String,
+        primary_review_path: PathBuf,
+        primary_review_sha256: String,
+        secondary_review_path: PathBuf,
+        secondary_review_sha256: String,
+        image_qualifications: [PinnedFileSpec; 2],
+        reviewer_contexts: [PinnedFileSpec; 2],
+        output_path: PathBuf,
+    }
+
+    let req: Req =
+        serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
+    if req.schema_version != 1 || req.operation != "apply-projector-review" {
+        return Err("Expected schema-1 zwz2-screen apply-projector-review request.".into());
+    }
+    validate_new_external_output(&req.output_path)?;
+
+    let cap = read_verified_json(
+        &req.capture_receipt_path,
+        &req.capture_receipt_sha256,
+        "projector capture receipt",
+    )?;
+    let adapter_mode = validate_projector_capture_for_review(&cap)?.to_owned();
+
+    bonsai_artifacts::validate_external_path(&req.evidence_path).map_err(|e| e.to_string())?;
+    let (mut evidence, evidence_sha256) = read_dr_g2_evidence_with_sha256(&req.evidence_path)?;
+    verify_dr_g2_digest("capture evidence", &evidence_sha256, &req.evidence_sha256)?;
+    let cap_evidence_sha = cap["evidenceSha256"]
+        .as_str()
+        .ok_or("Missing capture evidenceSha256.")?;
+    verify_dr_g2_digest("capture evidence pin", &evidence_sha256, cap_evidence_sha)?;
+    if cap["contractSha256"].as_str() != Some(evidence.contract_sha256.as_str()) {
+        return Err("Evidence contractSha256 disagrees with capture receipt.".into());
+    }
+    let _heldout_cases = validate_raw_projector_evidence(&evidence)?;
+    if adapter_mode == "daisyrose"
+        && let Some(expected_adapter) = cap["adapterIdentity"]["sha256"].as_str()
+        && evidence.candidate_adapter_sha256 != expected_adapter
+    {
+        return Err("Evidence candidateAdapterSha256 disagrees with DaisyRose capture.".into());
+    }
+    if adapter_mode == "none"
+        && let Some(expected_cand) = cap["projectorPairIdentity"]["candidate"]["sha256"].as_str()
+        && evidence.candidate_adapter_sha256 != expected_cand
+    {
+        return Err("Evidence candidateAdapterSha256 disagrees with ZwZ2 projector capture.".into());
+    }
+
+    let key: BlindKeyFile = read_verified_typed(
+        &req.blind_key_path,
+        &req.blind_key_sha256,
+        "projector blind key",
+        MAX_DR_G2_EVIDENCE_BYTES,
+    )?;
+    let packet: BlindReviewPacket = read_verified_typed(
+        &req.packet_path,
+        &req.packet_sha256,
+        "projector blind packet",
+        MAX_DR_G2_RESPONSES_BYTES,
+    )?;
+    let answers = verify_projector_packet_and_key(&packet, &key, &evidence)?;
+
+    let controls_res = super::agent_reviews::replay_controls(json!({
+        "schemaVersion": 1,
+        "operation": "review-controls",
+        "imageQualifications": req.image_qualifications,
+    }))?;
+    if controls_res["status"] != "controls-matched" {
+        return Err("U5 image qualification controls did not match.".into());
+    }
+    let policy_sha = controls_res["policySha256"]
+        .as_str()
+        .ok_or("Missing U5 policySha256 from replay-controls.")?
+        .to_owned();
+
+    let qual_0: ProjectorQualification = read_verified_typed(
+        &req.image_qualifications[0].path,
+        &req.image_qualifications[0].sha256,
+        "primary U5 image qualification",
+        MAX_DR_G2_EVIDENCE_BYTES,
+    )?;
+    let qual_1: ProjectorQualification = read_verified_typed(
+        &req.image_qualifications[1].path,
+        &req.image_qualifications[1].sha256,
+        "secondary U5 image qualification",
+        MAX_DR_G2_EVIDENCE_BYTES,
+    )?;
+    let qualifications = [qual_0, qual_1];
+    let qualification_sha256s = [
+        req.image_qualifications[0].sha256.clone(),
+        req.image_qualifications[1].sha256.clone(),
+    ];
+
+    let rendered = render_projector_reviewer_contexts(&answers, &req.packet_sha256, &policy_sha)?;
+    for (pin, expected) in req.reviewer_contexts.iter().zip(&rendered) {
+        let bytes = read_verified_bytes(
+            &pin.path,
+            &pin.sha256,
+            "ZwZ2 reviewer context",
+            MAX_DR_G2_RESPONSES_BYTES,
+        )?;
+        if bytes != *expected {
+            return Err(
+                "ZwZ2 delivered reviewer context differs from its pin, PNG, rubric or ordered packet."
+                    .into(),
+            );
+        }
+    }
+    let delivered_context_sha256s = [
+        req.reviewer_contexts[0].sha256.clone(),
+        req.reviewer_contexts[1].sha256.clone(),
+    ];
+
+    let primary: ProjectorImageReview = read_verified_typed(
+        &req.primary_review_path,
+        &req.primary_review_sha256,
+        "primary projector review",
+        MAX_DR_G2_EVIDENCE_BYTES,
+    )?;
+    let secondary: ProjectorImageReview = read_verified_typed(
+        &req.secondary_review_path,
+        &req.secondary_review_sha256,
+        "secondary projector review",
+        MAX_DR_G2_EVIDENCE_BYTES,
+    )?;
+
+    let (summary, fact_results) = verify_and_score_projector_reviews(
+        &evidence.multimodal_prompts,
+        &answers,
+        &primary,
+        &secondary,
+        &req.primary_review_sha256,
+        &req.secondary_review_sha256,
+        &qualifications,
+        &qualification_sha256s,
+        &delivered_context_sha256s,
+        &req.packet_sha256,
+        &policy_sha,
+    )?;
+
+    for (pair, ((base_score, base_grounded), (cand_score, cand_grounded))) in evidence
+        .multimodal_prompts
+        .iter_mut()
+        .zip(&summary.per_pair_scores)
+    {
+        for (arm, (score, grounded)) in [
+            (&mut pair.baseline, (*base_score, *base_grounded)),
+            (&mut pair.candidate, (*cand_score, *cand_grounded)),
+        ] {
+            arm.human_reviewed = false;
+            arm.reviewer_id.clone_from(&primary.reviewer_id);
+            arm.score = score;
+            arm.visual_grounding_preserved = grounded;
+        }
+    }
+
+    let scoring_contexts = [
+        primary.independent_context_sha256.clone(),
+        secondary.independent_context_sha256.clone(),
+    ];
+    let scored_evidence = ProjectorPairScoredEvidence {
+        schema_version: 1,
+        operation: "projector-pair-scored-evidence".to_owned(),
+        capture_receipt_sha256: req.capture_receipt_sha256.clone(),
+        contract_sha256: evidence.contract_sha256.clone(),
+        evidence_sha256: evidence_sha256.clone(),
+        blind_key_sha256: req.blind_key_sha256,
+        packet_sha256: req.packet_sha256,
+        policy_sha256: policy_sha.clone(),
+        adapter_mode,
+        multimodal_prompts: evidence.multimodal_prompts,
+        answers,
+        primary_review_sha256: req.primary_review_sha256,
+        secondary_review_sha256: req.secondary_review_sha256,
+        primary_review: primary,
+        secondary_review: secondary,
+        qualifications,
+        delivered_context_sha256s,
+        qualification_sha256s: qualification_sha256s.clone(),
+    };
+    let scored_bytes = crate::bounded_input::pretty_json_bytes(&scored_evidence)?;
+    if u64::try_from(scored_bytes.len()).unwrap_or(u64::MAX) > MAX_DR_G2_EVIDENCE_BYTES {
+        return Err("Scored projector-pair evidence exceeds 16 MiB.".into());
+    }
+    let updated_evidence_sha256 = crate::identity::sha256(&scored_bytes);
+    crate::bounded_input::write_new_synced(&req.output_path, &scored_bytes)?;
+
+    Ok(json!({
+        "schemaVersion": 1,
+        "operation": "apply-projector-review",
+        "status": "projector-review-applied",
+        "captureReceiptSha256": req.capture_receipt_sha256,
+        "evidenceSha256": evidence_sha256,
+        "contractSha256": evidence.contract_sha256,
+        "updatedEvidenceSha256": updated_evidence_sha256,
+        "policySha256": policy_sha,
+        "qualificationSha256s": qualification_sha256s,
+        "scoringContexts": scoring_contexts,
+        "visualMedianMargin": summary.visual_median_margin,
+        "groundingLosses": {
+            "bonsai": summary.b_lost,
+            "zwz2": summary.z_lost,
+        },
+        "minCandidateScore": summary.z_min,
+        "factResults": fact_results,
+    }))
+}
+
+fn verify_legacy_dr_g2_heldout_pair(
+    req: &HeldoutPairRequest,
+    cap: &Value,
+    receipt_doc: Value,
+) -> crate::Result<HeldoutPairMetrics> {
     let receipt: DrG2AppliedReviewReceipt =
         serde_json::from_value(receipt_doc).map_err(|e| crate::cli::bounded_json_error(&e))?;
     let (evidence, scored_sha256) = read_dr_g2_evidence_with_sha256(&req.scored_evidence_path)?;
@@ -1154,11 +2495,166 @@ fn compare_projector_heldout_pair(request: Value, prism_lock_json: &str) -> crat
             z_lost += 1;
         }
     }
-    let b_median = median_f64(b_scores)?;
-    let z_median = median_f64(z_scores)?;
+    Ok(HeldoutPairMetrics {
+        b_scores,
+        z_scores,
+        z_min,
+        b_lost,
+        z_lost,
+        scored_sha256,
+    })
+}
+
+fn verify_applied_projector_heldout_pair(
+    req: &HeldoutPairRequest,
+    cap: &Value,
+    receipt_doc: Value,
+) -> crate::Result<HeldoutPairMetrics> {
+    let receipt: ProjectorApplyReviewReceipt =
+        serde_json::from_value(receipt_doc).map_err(|e| crate::cli::bounded_json_error(&e))?;
+    if receipt.schema_version != 1
+        || receipt.operation != "apply-projector-review"
+        || receipt.status != "projector-review-applied"
+        || receipt.capture_receipt_sha256 != req.capture_receipt_sha256
+        || cap["evidenceSha256"] != receipt.evidence_sha256
+        || cap["contractSha256"] != receipt.contract_sha256
+    {
+        return Err(
+            "Held-out projector pair apply receipt disagrees with capture receipt pins.".into(),
+        );
+    }
+    let scored_bytes = read_verified_bytes(
+        &req.scored_evidence_path,
+        &receipt.updated_evidence_sha256,
+        "projector scored evidence",
+        MAX_DR_G2_EVIDENCE_BYTES,
+    )?;
+    let scored_sha256 = crate::identity::sha256(&scored_bytes);
+    let scored: ProjectorPairScoredEvidence = strict_dr_g2_json(&scored_bytes)?;
+    let live_policy = super::agent_reviews::vision_policy()?;
+    let live_policy_sha = live_policy["policySha256"]
+        .as_str()
+        .ok_or("Missing visual policy digest.")?;
+    if scored.schema_version != 1
+        || scored.operation != "projector-pair-scored-evidence"
+        || scored.capture_receipt_sha256 != req.capture_receipt_sha256
+        || scored.evidence_sha256 != receipt.evidence_sha256
+        || scored.contract_sha256 != receipt.contract_sha256
+        || scored.policy_sha256 != live_policy_sha
+        || receipt.policy_sha256 != live_policy_sha
+        || !crate::identity::is_lower_hex(&scored.blind_key_sha256, 64)
+        || scored.adapter_mode != req.expected_adapter_mode
+        || scored.qualification_sha256s != receipt.qualification_sha256s
+    {
+        return Err(
+            "Projector scored evidence pins disagree with capture, policy, adapterMode, or apply receipt."
+                .into(),
+        );
+    }
+    let (summary, fact_results) = verify_and_score_projector_reviews(
+        &scored.multimodal_prompts,
+        &scored.answers,
+        &scored.primary_review,
+        &scored.secondary_review,
+        &scored.primary_review_sha256,
+        &scored.secondary_review_sha256,
+        &scored.qualifications,
+        &scored.qualification_sha256s,
+        &scored.delivered_context_sha256s,
+        &scored.packet_sha256,
+        &scored.policy_sha256,
+    )?;
+    for (pair, ((base_score, base_grounded), (cand_score, cand_grounded))) in scored
+        .multimodal_prompts
+        .iter()
+        .zip(&summary.per_pair_scores)
+    {
+        for (arm, (score, grounded)) in [
+            (&pair.baseline, (*base_score, *base_grounded)),
+            (&pair.candidate, (*cand_score, *cand_grounded)),
+        ] {
+            if arm.human_reviewed
+                || arm.reviewer_id != scored.primary_review.reviewer_id
+                || arm.score.to_bits() != score.to_bits()
+                || arm.visual_grounding_preserved != grounded
+            {
+                return Err(
+                    "Projector scored evidence arm disagrees with replayed U5 scores.".into(),
+                );
+            }
+        }
+    }
+    if receipt.scoring_contexts
+        != [
+            scored.primary_review.independent_context_sha256,
+            scored.secondary_review.independent_context_sha256,
+        ]
+        || receipt.visual_median_margin.to_bits() != summary.visual_median_margin.to_bits()
+        || receipt.grounding_losses
+            != (ProjectorGroundingLosses {
+                bonsai: summary.b_lost,
+                zwz2: summary.z_lost,
+            })
+        || receipt.min_candidate_score.to_bits() != summary.z_min.to_bits()
+        || receipt.fact_results != fact_results
+    {
+        return Err(
+            "Held-out projector pair apply receipt metrics disagree with replayed U5 evidence."
+                .into(),
+        );
+    }
+    Ok(HeldoutPairMetrics {
+        b_scores: summary.b_scores,
+        z_scores: summary.z_scores,
+        z_min: summary.z_min,
+        b_lost: summary.b_lost,
+        z_lost: summary.z_lost,
+        scored_sha256,
+    })
+}
+
+fn compare_projector_heldout_pair(request: Value, prism_lock_json: &str) -> crate::Result<Value> {
+    let req: HeldoutPairRequest =
+        serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
+    let _ = (req.schema_version, &req.operation, &req.mode);
+    if !matches!(req.expected_adapter_mode.as_str(), "none" | "daisyrose") {
+        return Err("Unsupported expectedAdapterMode; expected 'none' or 'daisyrose'.".into());
+    }
+    bonsai_artifacts::validate_external_path(&req.scored_evidence_path)
+        .map_err(|e| e.to_string())?;
+    let cap = read_verified_json(
+        &req.capture_receipt_path,
+        &req.capture_receipt_sha256,
+        "projector capture receipt",
+    )?;
+    let (family, server_pin_scope, promotion_eligible, text_parity_matched) =
+        verify_projector_pair_capture(&req, &cap, prism_lock_json)?;
+
+    let receipt_doc = read_verified_json(
+        &req.apply_receipt_path,
+        &req.apply_receipt_sha256,
+        "projector review application receipt",
+    )?;
+    let metrics = match receipt_doc.get("operation").and_then(Value::as_str) {
+        Some("dr-g2-apply-reviews") => verify_legacy_dr_g2_heldout_pair(&req, &cap, receipt_doc)?,
+        Some("apply-projector-review") => {
+            verify_applied_projector_heldout_pair(&req, &cap, receipt_doc)?
+        }
+        _ => {
+            return Err(
+                "Unsupported projector apply receipt operation; expected 'dr-g2-apply-reviews' or 'apply-projector-review'."
+                    .into(),
+            );
+        }
+    };
+
+    let b_median = median_f64(metrics.b_scores)?;
+    let z_median = median_f64(metrics.z_scores)?;
     let visual_passed = match req.expected_adapter_mode.as_str() {
-        "none" => z_median > b_median && z_min >= 3.0 && z_lost <= b_lost,
-        "daisyrose" => z_median >= b_median && z_min >= 3.0 && z_lost <= b_lost,
+        "none" => z_median > b_median && metrics.z_min >= 3.0 && metrics.z_lost <= metrics.b_lost,
+        "daisyrose" => {
+            z_median >= b_median && metrics.z_min >= 3.0 && metrics.z_lost <= metrics.b_lost
+        }
         _ => return Err("Unsupported expectedAdapterMode.".into()),
     };
     let passed = visual_passed && text_parity_matched && promotion_eligible;
@@ -1174,11 +2670,11 @@ fn compare_projector_heldout_pair(request: Value, prism_lock_json: &str) -> crat
         "visualPassed": visual_passed,
         "textParityMatched": text_parity_matched,
         "visualMedianMargin": z_median - b_median,
-        "groundingLosses": { "bonsai": b_lost, "zwz2": z_lost },
-        "minCandidateScore": z_min,
+        "groundingLosses": { "bonsai": metrics.b_lost, "zwz2": metrics.z_lost },
+        "minCandidateScore": metrics.z_min,
         "captureReceiptSha256": req.capture_receipt_sha256,
         "applyReceiptSha256": req.apply_receipt_sha256,
-        "scoredEvidenceSha256": scored_sha256,
+        "scoredEvidenceSha256": metrics.scored_sha256,
     }))
 }
 
@@ -1358,6 +2854,67 @@ struct ReadinessRequest {
     dr_c1_verified: bool,
     #[serde(default)]
     x1_verified: bool,
+    #[serde(default)]
+    x1_discovery_receipt: Option<Value>,
+}
+
+fn verify_x1_discovery_pin(pin_value: Value) -> crate::Result<()> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PinPaths {
+        receipt_path: PathBuf,
+        receipt_sha256: String,
+    }
+    let pin_paths: PinPaths =
+        serde_json::from_value(pin_value.clone()).map_err(|e| crate::cli::bounded_json_error(&e))?;
+    let pin: DiscoveryPin =
+        serde_json::from_value(pin_value).map_err(|e| crate::cli::bounded_json_error(&e))?;
+    let summary = pin.verify()?;
+    if summary["status"] == "unresolved" {
+        return Err("X1 discovery receipt is unresolved.".into());
+    }
+    if summary["deviceModel"] != SnapdragonFamily::XElite.device_model() {
+        return Err(format!(
+            "X1 resource acceptance requires Snapdragon X Elite discovery receipt, got '{}'.",
+            summary["deviceModel"].as_str().unwrap_or("unknown")
+        ));
+    }
+    let doc = read_verified_json(
+        &pin_paths.receipt_path,
+        &pin_paths.receipt_sha256,
+        "X1 discovery receipt",
+    )?;
+    let receipt = doc.get("discovery").unwrap_or(&doc);
+    verify_power_pair(&receipt["ownerPowerBefore"], &receipt["ownerPowerAfter"])?;
+    if receipt["lingeringServerCount"] != 0 || receipt["scratchRemoved"] != true {
+        return Err(
+            "X1 discovery receipt did not confirm zero lingering servers and scratch removal."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn evaluate_x1_resource_gate(x1_discovery_receipt: Option<Value>, x1_verified: bool) -> Value {
+    match x1_discovery_receipt {
+        Some(pin_value) => match verify_x1_discovery_pin(pin_value) {
+            Ok(()) => gate(
+                "passed",
+                "X1 and X2 resource acceptance verified from pinned X1 discovery receipt.",
+            ),
+            Err(err) => gate("failed", err),
+        },
+        None => {
+            if x1_verified {
+                gate("passed", "X1 and X2 resource acceptance verified.")
+            } else {
+                gate(
+                    "pending",
+                    "X1 device resource/throughput acceptance remains pending.",
+                )
+            }
+        }
+    }
 }
 
 fn gate(status: &str, detail: impl Into<String>) -> Value {
@@ -1663,14 +3220,7 @@ fn readiness_with_prism_lock(request: Value, prism_lock_json: &str) -> crate::Re
 
             gates.insert(
                 "x1AndX2ResourceAcceptance".into(),
-                if req.x1_verified {
-                    gate("passed", "X1 and X2 resource acceptance verified.")
-                } else {
-                    gate(
-                        "pending",
-                        "X1 device resource/throughput acceptance remains pending.",
-                    )
-                },
+                evaluate_x1_resource_gate(req.x1_discovery_receipt, req.x1_verified),
             );
             &PROJECTOR_GATE_ORDER
         }

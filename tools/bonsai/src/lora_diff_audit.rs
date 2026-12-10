@@ -34,6 +34,8 @@ pub fn zwz2_screen(request: serde_json::Value) -> crate::Result<serde_json::Valu
         Some("compare") => readiness::zwz2_compare::run(request),
         Some("review-controls") => readiness::replay_controls(request),
         Some("replay-tokenizer") => readiness::zwz2_gates::replay_tokenizer(request),
+        Some("prepare-projector-review") => readiness::zwz2_gates::prepare_projector_review(request),
+        Some("apply-projector-review") => readiness::zwz2_gates::apply_projector_review(request),
         Some("compare-projector") => readiness::zwz2_gates::compare_projector(request),
         Some("compare-composition") => readiness::zwz2_gates::compare_composition(request),
         Some("readiness") => readiness::zwz2_gates::readiness(request),
