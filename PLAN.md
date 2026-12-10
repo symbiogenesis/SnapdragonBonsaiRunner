@@ -507,21 +507,26 @@ thresholds, required modalities and owner authorization boundaries.
   Qualify suffix/projector coexistence on the pinned Prism release, projector
   suppression on older suffix runtimes and text-only profiles, composer loading,
   draft staging during model preparation and encrypted attachment persistence.
-  Collect the adapter-free ZwZ2 baseline during X1/X2 projector qualification
-  when the complete six requests fit time and memory. X1 has no responses.
-  On X2 the 4,352-token profile admitted the projector and completed five
-  requests before the work cutoff. The repeated queue `side` miss named
-  the correct card by its printed label. The complete baseline verdict is
-  open. Use the observed 115.6–116.9 seconds per completed request when
-  budgeting future projector qualification. Keep both X2 trials closed and
-  reserve the held-out cases for the adapter comparison. The
-  requested `single-image-tiled` profile was blocked at `3` ms in the worktree
-  because `bonsai-tools.exe` resided inside a Git checkout, leaving tiled X2
-  speedup unmeasured until run from an externally staged binary. Opt-in
-  Apache-2.0 [ZwZ2 projector support](config/zwz2-mmproj.lock.json)
-  (`--vision-projector zwz2`) keeps `defaultEnabled: false` until released Prism
-  `>= 0.1.55` ships and `zwz2-screen readiness` reports `defaultMayFlip: true`.
-  [X2 projector receipt](docs/evidence/zwz2-pq2-x2-context4352.json) ·
+  Collect the adapter-free ZwZ2 baseline on X1 when the complete six requests
+  fit time and memory (`DiscoveryBonsai` then `DiscoveryZwz2` in separate
+  single-arm trials, since six X2 `single-image-tiled` requests took
+  91.7–109.1 seconds each / 678.16 seconds total on Arm 1 before stopping
+  cleanly ahead of Arm 2). X1 has no responses. On X2, the complete
+  six-request `single-image-tiled` plain-PQ2 Bonsai baseline completed cleanly
+  with repeated `side` misses on `queue-cards` and `sensor-map`
+  (`repeatableGap: true`) while passing 3/7 `zwz2-projector` readiness gates
+  (`apache2LicenseAndLock`, `u5GraderCalibration`, `x2DiscoveryBaseline`).
+  End-to-end ZwZ2 runtime/CLI/broker/Settings/capture/readiness plumbing and
+  Prism ViT NEON/parallel epilogues are implemented locally; opt-in Apache-2.0
+  [ZwZ2 projector support](config/zwz2-mmproj.lock.json)
+  (`--vision-projector zwz2`) keeps `defaultEnabled: false` until
+  (1) Prism `>= 0.1.55` releases via `Invoke-CoordinatedRelease.ps1`,
+  (2) X2 `DiscoveryZwz2` + `compare-projector` and held-out paired captures
+  plus blinded U5 Alpha/Bravo reviews pass both adapter-free and with
+  DaisyRose against released `0.1.55`, (3) X1 resource/throughput acceptance
+  passes, and (4) `zwz2-screen readiness` reports `defaultMayFlip: true`.
+  [X2 tiled receipt](docs/evidence/zwz2-pq2-x2-tiled-discovery.json) ·
+  [X2 untiled receipt](docs/evidence/zwz2-pq2-x2-context4352.json) ·
   [ZwZ2 baseline procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
 - [ ] Qualify full selected context/output, long histories, speech, offline
   restart, memory pressure and recovery. Independently exercise requested

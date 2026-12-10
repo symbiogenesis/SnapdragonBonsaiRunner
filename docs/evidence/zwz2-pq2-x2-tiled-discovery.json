@@ -1,0 +1,488 @@
+{
+  "schemaVersion": 1,
+  "workload": "ZwZ2 discovery pair arm 1 (single-image-tiled, bonsai)",
+  "runnerRevision": "3840e22a1428326f0caad989f594023e696f2bcd",
+  "prebuiltHelperSha256": "4e777c3ee7dedc880e55f361c13de541d8cdfebc94339036697272c3516b6cfc",
+  "estimatedTotalSeconds": 330,
+  "allowanceSeconds": 840,
+  "budgetReason": "Predeclared X2 single-image-tiled Bonsai vs ZwZ2 Q8_0 discovery pair plus compare-projector and readiness check.",
+  "originalStartUtc": "2026-12-10T01:41:02.7598142Z",
+  "operatorPowerBefore": {
+    "status": "observed",
+    "source": "GetSystemPowerStatus",
+    "ac_online": true,
+    "battery_saver": false,
+    "battery_percent": 18
+  },
+  "operatorPowerAfter": {
+    "status": "observed",
+    "source": "GetSystemPowerStatus",
+    "ac_online": true,
+    "battery_saver": false,
+    "battery_percent": 20
+  },
+  "helperExitCode": 0,
+  "operatorError": null,
+  "elapsedMillisecondsBeforeSeal": 678122.184,
+  "discovery": {
+    "armPowerComparison": {
+      "continuousPowerStabilityProven": false,
+      "performanceComparisonEligible": true,
+      "samples": [
+        {
+          "previousSampleBoundary": null,
+          "sampleIndex": 0,
+          "withinSample": {
+            "changed": [],
+            "continuousPowerStabilityProven": false,
+            "performanceComparisonEligible": true,
+            "scope": "GetSystemPowerStatus endpoint observations only; equal endpoints do not rule out intervening AC or battery-saver changes. Charge level is context. No energy, thermal or power-policy qualification.",
+            "status": "matched-known-endpoints",
+            "unknown": []
+          }
+        },
+        {
+          "previousSampleBoundary": {
+            "changed": [],
+            "continuousPowerStabilityProven": false,
+            "performanceComparisonEligible": true,
+            "scope": "GetSystemPowerStatus endpoint observations only; equal endpoints do not rule out intervening AC or battery-saver changes. Charge level is context. No energy, thermal or power-policy qualification.",
+            "status": "matched-known-endpoints",
+            "unknown": []
+          },
+          "sampleIndex": 1,
+          "withinSample": {
+            "changed": [],
+            "continuousPowerStabilityProven": false,
+            "performanceComparisonEligible": true,
+            "scope": "GetSystemPowerStatus endpoint observations only; equal endpoints do not rule out intervening AC or battery-saver changes. Charge level is context. No energy, thermal or power-policy qualification.",
+            "status": "matched-known-endpoints",
+            "unknown": []
+          }
+        },
+        {
+          "previousSampleBoundary": {
+            "changed": [],
+            "continuousPowerStabilityProven": false,
+            "performanceComparisonEligible": true,
+            "scope": "GetSystemPowerStatus endpoint observations only; equal endpoints do not rule out intervening AC or battery-saver changes. Charge level is context. No energy, thermal or power-policy qualification.",
+            "status": "matched-known-endpoints",
+            "unknown": []
+          },
+          "sampleIndex": 2,
+          "withinSample": {
+            "changed": [],
+            "continuousPowerStabilityProven": false,
+            "performanceComparisonEligible": true,
+            "scope": "GetSystemPowerStatus endpoint observations only; equal endpoints do not rule out intervening AC or battery-saver changes. Charge level is context. No energy, thermal or power-policy qualification.",
+            "status": "matched-known-endpoints",
+            "unknown": []
+          }
+        },
+        {
+          "previousSampleBoundary": {
+            "changed": [],
+            "continuousPowerStabilityProven": false,
+            "performanceComparisonEligible": true,
+            "scope": "GetSystemPowerStatus endpoint observations only; equal endpoints do not rule out intervening AC or battery-saver changes. Charge level is context. No energy, thermal or power-policy qualification.",
+            "status": "matched-known-endpoints",
+            "unknown": []
+          },
+          "sampleIndex": 3,
+          "withinSample": {
+            "changed": [],
+            "continuousPowerStabilityProven": false,
+            "performanceComparisonEligible": true,
+            "scope": "GetSystemPowerStatus endpoint observations only; equal endpoints do not rule out intervening AC or battery-saver changes. Charge level is context. No energy, thermal or power-policy qualification.",
+            "status": "matched-known-endpoints",
+            "unknown": []
+          }
+        },
+        {
+          "previousSampleBoundary": {
+            "changed": [],
+            "continuousPowerStabilityProven": false,
+            "performanceComparisonEligible": true,
+            "scope": "GetSystemPowerStatus endpoint observations only; equal endpoints do not rule out intervening AC or battery-saver changes. Charge level is context. No energy, thermal or power-policy qualification.",
+            "status": "matched-known-endpoints",
+            "unknown": []
+          },
+          "sampleIndex": 4,
+          "withinSample": {
+            "changed": [],
+            "continuousPowerStabilityProven": false,
+            "performanceComparisonEligible": true,
+            "scope": "GetSystemPowerStatus endpoint observations only; equal endpoints do not rule out intervening AC or battery-saver changes. Charge level is context. No energy, thermal or power-policy qualification.",
+            "status": "matched-known-endpoints",
+            "unknown": []
+          }
+        },
+        {
+          "previousSampleBoundary": {
+            "changed": [],
+            "continuousPowerStabilityProven": false,
+            "performanceComparisonEligible": true,
+            "scope": "GetSystemPowerStatus endpoint observations only; equal endpoints do not rule out intervening AC or battery-saver changes. Charge level is context. No energy, thermal or power-policy qualification.",
+            "status": "matched-known-endpoints",
+            "unknown": []
+          },
+          "sampleIndex": 5,
+          "withinSample": {
+            "changed": [],
+            "continuousPowerStabilityProven": false,
+            "performanceComparisonEligible": true,
+            "scope": "GetSystemPowerStatus endpoint observations only; equal endpoints do not rule out intervening AC or battery-saver changes. Charge level is context. No energy, thermal or power-policy qualification.",
+            "status": "matched-known-endpoints",
+            "unknown": []
+          }
+        }
+      ],
+      "scope": "Known matching AC and battery-saver endpoints required within and between samples; equal endpoints do not prove continuous power stability. Correctness and captured answers remain independent.",
+      "status": "matched-known-endpoints"
+    },
+    "budgetReason": "Predeclared X2 single-image-tiled Bonsai vs ZwZ2 Q8_0 discovery pair plus compare-projector and readiness check.",
+    "cases": [
+      {
+        "attempts": [
+          {
+            "answer": "{\n  \"side\": \"morning queue\",\n  \"blueCount\": \"2\",\n  \"grounding\": \"The morning queue card has 3 orange badges compared to 1 on the evening queue card, and it contains 2 blue badges.\"\n}",
+            "answerStatus": "complete",
+            "arm": 1,
+            "completionTokens": 56,
+            "finishReason": "stop",
+            "missedFacts": [
+              "side"
+            ],
+            "powerAfter": {
+              "ac_online": true,
+              "battery_percent": 19,
+              "battery_saver": false,
+              "source": "GetSystemPowerStatus",
+              "status": "observed"
+            },
+            "powerBefore": {
+              "ac_online": true,
+              "battery_percent": 18,
+              "battery_saver": false,
+              "source": "GetSystemPowerStatus",
+              "status": "observed"
+            },
+            "requestWallMilliseconds": 121053,
+            "responseSha256": "d13a19e51867feef5f18a23a5571753dd8764434ec8ed94fe9672f4f92950ec0",
+            "wallMilliseconds": 108894
+          },
+          {
+            "answer": "{\n  \"side\": \"morning queue\",\n  \"blueCount\": \"2\",\n  \"grounding\": \"The morning queue card has 3 orange badges compared to 1 on the evening queue card, and it contains 2 blue badges.\"\n}",
+            "answerStatus": "complete",
+            "arm": 2,
+            "completionTokens": 56,
+            "finishReason": "stop",
+            "missedFacts": [
+              "side"
+            ],
+            "powerAfter": {
+              "ac_online": true,
+              "battery_percent": 19,
+              "battery_saver": false,
+              "source": "GetSystemPowerStatus",
+              "status": "observed"
+            },
+            "powerBefore": {
+              "ac_online": true,
+              "battery_percent": 19,
+              "battery_saver": false,
+              "source": "GetSystemPowerStatus",
+              "status": "observed"
+            },
+            "requestWallMilliseconds": 106289,
+            "responseSha256": "d13a19e51867feef5f18a23a5571753dd8764434ec8ed94fe9672f4f92950ec0",
+            "wallMilliseconds": 106283
+          }
+        ],
+        "category": "multimodal",
+        "imageSha256": "4b645a446cd907067980d72b9a1fb964b84aced49a5e47082fa6d4ccadcf0320",
+        "maxCompletionTokens": 128,
+        "promptId": "queue-cards",
+        "promptSha256": "09fee65bcf29817c9674a2cde149b6614df1b74f9c6e976207c3b76e766241dc",
+        "repeatedMissedFacts": [
+          "side"
+        ]
+      },
+      {
+        "attempts": [
+          {
+            "answer": "{\n  \"pair\": \"first\",\n  \"shorterColor\": \"orange\",\n  \"grounding\": \"The first pair's blue bar is slightly taller than the last pair's blue bar, and within the first pair, the orange bar is the shorter one.\"\n}",
+            "answerStatus": "complete",
+            "arm": 1,
+            "completionTokens": 59,
+            "finishReason": "stop",
+            "missedFacts": [],
+            "powerAfter": {
+              "ac_online": true,
+              "battery_percent": 20,
+              "battery_saver": false,
+              "source": "GetSystemPowerStatus",
+              "status": "observed"
+            },
+            "powerBefore": {
+              "ac_online": true,
+              "battery_percent": 19,
+              "battery_saver": false,
+              "source": "GetSystemPowerStatus",
+              "status": "observed"
+            },
+            "requestWallMilliseconds": 120954,
+            "responseSha256": "72e95f64821aff087c0a2f1e284a161cfd8afe464b3af359c1895dea5df40f6f",
+            "wallMilliseconds": 109096
+          },
+          {
+            "answer": "{\n  \"pair\": \"first\",\n  \"shorterColor\": \"orange\",\n  \"grounding\": \"The first pair's blue bar is slightly taller than the last pair's blue bar, and within the first pair, the orange bar is the shorter one.\"\n}",
+            "answerStatus": "complete",
+            "arm": 2,
+            "completionTokens": 59,
+            "finishReason": "stop",
+            "missedFacts": [],
+            "powerAfter": {
+              "ac_online": true,
+              "battery_percent": 21,
+              "battery_saver": false,
+              "source": "GetSystemPowerStatus",
+              "status": "observed"
+            },
+            "powerBefore": {
+              "ac_online": true,
+              "battery_percent": 20,
+              "battery_saver": false,
+              "source": "GetSystemPowerStatus",
+              "status": "observed"
+            },
+            "requestWallMilliseconds": 108007,
+            "responseSha256": "72e95f64821aff087c0a2f1e284a161cfd8afe464b3af359c1895dea5df40f6f",
+            "wallMilliseconds": 108002
+          }
+        ],
+        "category": "multimodal",
+        "imageSha256": "05252e47b2192335eebdf4c390a7808f33ac01c5f054869cb56e1f84e557fa55",
+        "maxCompletionTokens": 128,
+        "promptId": "weekly-bars",
+        "promptSha256": "260a2403c8760f0a5d14f2acd5a1d634b5f43094e9d324976e74ea23ba8124bb",
+        "repeatedMissedFacts": []
+      },
+      {
+        "attempts": [
+          {
+            "answer": "{\n  \"side\": \"west\",\n  \"diamondPosition\": \"above\",\n  \"grounding\": \"The West zone contains 3 blue circles and the East zone contains 2, and in the West zone the orange diamond is located above all of the blue circles.\"\n}",
+            "answerStatus": "complete",
+            "arm": 1,
+            "completionTokens": 60,
+            "finishReason": "stop",
+            "missedFacts": [
+              "side"
+            ],
+            "powerAfter": {
+              "ac_online": true,
+              "battery_percent": 20,
+              "battery_saver": false,
+              "source": "GetSystemPowerStatus",
+              "status": "observed"
+            },
+            "powerBefore": {
+              "ac_online": true,
+              "battery_percent": 21,
+              "battery_saver": false,
+              "source": "GetSystemPowerStatus",
+              "status": "observed"
+            },
+            "requestWallMilliseconds": 108161,
+            "responseSha256": "1bd14f7999706eebfe415903ac48dc5b7357b406031fc3ef778dc70f8421acb4",
+            "wallMilliseconds": 97968
+          },
+          {
+            "answer": "{\n  \"side\": \"west\",\n  \"diamondPosition\": \"above\",\n  \"grounding\": \"The West zone contains 3 blue circles and the East zone contains 2, and in the West zone the orange diamond is located above all of the blue circles.\"\n}",
+            "answerStatus": "complete",
+            "arm": 2,
+            "completionTokens": 60,
+            "finishReason": "stop",
+            "missedFacts": [
+              "side"
+            ],
+            "powerAfter": {
+              "ac_online": true,
+              "battery_percent": 20,
+              "battery_saver": false,
+              "source": "GetSystemPowerStatus",
+              "status": "observed"
+            },
+            "powerBefore": {
+              "ac_online": true,
+              "battery_percent": 20,
+              "battery_saver": false,
+              "source": "GetSystemPowerStatus",
+              "status": "observed"
+            },
+            "requestWallMilliseconds": 91741,
+            "responseSha256": "1bd14f7999706eebfe415903ac48dc5b7357b406031fc3ef778dc70f8421acb4",
+            "wallMilliseconds": 91736
+          }
+        ],
+        "category": "multimodal",
+        "imageSha256": "bb61aa5b05a6f0de3ae6dcf793b92297fac892b21d631271fde7d3aeda92e4c3",
+        "maxCompletionTokens": 128,
+        "promptId": "sensor-map",
+        "promptSha256": "bc3c05a151e4ffba0afc6ae668414f7d4f5da7890f02aace9e0c4631e54e2a17",
+        "repeatedMissedFacts": [
+          "side"
+        ]
+      }
+    ],
+    "cleanupReserveSeconds": 30,
+    "deviceModel": "Snapdragon X2 Elite Extreme",
+    "estimatedTotalSeconds": 330,
+    "expectedPrismRevision": "68146286b4383c1892ff8c20779c9ec7927debbc",
+    "helperIdentity": {
+      "bytes": 24990720,
+      "sha256": "4e777c3ee7dedc880e55f361c13de541d8cdfebc94339036697272c3516b6cfc"
+    },
+    "hostIdentity": {
+      "processor_features": [
+        2,
+        12,
+        18,
+        19,
+        20,
+        21,
+        23,
+        24,
+        25,
+        27,
+        29,
+        30,
+        31,
+        34,
+        43,
+        44,
+        45,
+        46,
+        47,
+        49,
+        52,
+        55,
+        56,
+        57,
+        62,
+        64,
+        65,
+        66,
+        67,
+        68,
+        70,
+        91,
+        92
+      ],
+      "processor_identifier": "ARMv8 (64-bit) Family 8 Model 2 Revision 201",
+      "processor_name": "Snapdragon(R) X2 Elite Extreme - X2E94100 - Qualcomm Oryon(TM) CPU",
+      "source": "HKLM/HARDWARE/DESCRIPTION/System/CentralProcessor/0;RtlGetVersion;IsProcessorFeaturePresent",
+      "status": "observed",
+      "vendor_identifier": "Qualcomm Technologies Inc",
+      "windows_version": [
+        10,
+        0,
+        28000
+      ]
+    },
+    "lingeringServerCount": 0,
+    "memoryAdmission": {
+      "adapterPayloadBytes": 0,
+      "adapterScratchReserveBytes": 0,
+      "baseWorkingSetBytesPerServer": 12293005312,
+      "hostReserveBytes": 4294967296,
+      "observedAvailablePhysicalBytes": 28967854080,
+      "projectorReserveBytesPerServer": 805306368,
+      "requiredAvailablePhysicalBytes": 17393278976,
+      "serverCount": 1,
+      "startupReserveBytesPerServer": 0
+    },
+    "memoryBeforeIntake": {
+      "adapterPayloadBytes": 0,
+      "adapterScratchReserveBytes": 0,
+      "baseWorkingSetBytesPerServer": 12293005312,
+      "hostReserveBytes": 4294967296,
+      "observedAvailablePhysicalBytes": 28756291584,
+      "projectorReserveBytesPerServer": 805306368,
+      "requiredAvailablePhysicalBytes": 17661714432,
+      "serverCount": 1,
+      "startupReserveBytesPerServer": 268435456
+    },
+    "modelIdentity": {
+      "bytes": 7253354848,
+      "sha256": "103a11c94324029d8bae3f8152f30bba414730064cfb77438f8589db72e1aa85"
+    },
+    "operation": "discover",
+    "ownerClock": {
+      "clockFrequency": 10000000,
+      "deadlineTick": 3344862786402,
+      "effectiveDeadlineTick": 3344862786402,
+      "inheritedDeadlineTick": 3344862786402,
+      "startedTick": 3336462786402,
+      "startedUtc": "2026-12-10T01:41:02.7598142Z"
+    },
+    "ownerDeadlineExceeded": false,
+    "ownerElapsedMilliseconds": 676034,
+    "ownerPowerAfter": {
+      "ac_online": true,
+      "battery_percent": 20,
+      "battery_saver": false,
+      "source": "GetSystemPowerStatus",
+      "status": "observed"
+    },
+    "ownerPowerBefore": {
+      "ac_online": true,
+      "battery_percent": 18,
+      "battery_saver": false,
+      "source": "GetSystemPowerStatus",
+      "status": "observed"
+    },
+    "profile": "single-image-tiled",
+    "projectorIdentity": {
+      "bytes": 629246976,
+      "filename": "Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf",
+      "repository": "prism-ml/Ternary-Bonsai-2.5-27B-GGUF",
+      "revision": "28a7093cc25bc151cc2b284c5570f12ce343fdcf",
+      "sha256": "6807ede61d570bb86ba34b756a0fa109edc33668604de867c6ea6d8f1d631903"
+    },
+    "projectorVariant": "bonsai",
+    "repeatableGap": true,
+    "resolvedCases": 3,
+    "schemaVersion": 3,
+    "scratchRemoved": true,
+    "serverIdentity": {
+      "bytes": 10014720,
+      "sha256": "621ce91a3fa0dbc94a4bf2cd4890ed4c285bc8aa41bf7005733bde79214edd37"
+    },
+    "serverLaunchSettings": {
+      "admissionPolicy": "calibrated-cow",
+      "contextTokens": "4352",
+      "cpuPrefillGdn": "wy-f32",
+      "cpuPrefillScratchBytes": "45285376",
+      "cpuPrefillTokens": "32",
+      "imageMaxTokens": "1024",
+      "kvCache": "rsq4",
+      "memoryLimitBytes": "12293005312",
+      "prefillRowWorkers": "16",
+      "requestedPlacement": "cpu",
+      "rowWorkers": "8",
+      "seed": "42"
+    },
+    "serverMemory": {
+      "finalPrivateBytes": 478875648,
+      "finalWorkingSetBytes": 8339058688,
+      "lifetimePeakWorkingSetBytes": 8496590848,
+      "peakJobCommitBytes": 638296064
+    },
+    "serverPinScope": "compiled-prism-lock",
+    "serverStopError": null,
+    "status": "repeatable-gap",
+    "timeBudgetSeconds": 840,
+    "workload": "Plain PQ2, three frozen discovery images, two reset requests per image, 128 completion tokens per request."
+  }
+}

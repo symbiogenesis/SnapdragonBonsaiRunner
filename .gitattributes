@@ -2,6 +2,7 @@
 docs/evidence/zwz2-u5-*.json text eol=lf
 # The X2 discovery replay consumes the pinned owner receipt byte-for-byte.
 docs/evidence/zwz2-pq2-x2-context4352.json text eol=lf
+docs/evidence/zwz2-pq2-x2-tiled-discovery.json text eol=lf
 # The native PQ2 tokenizer replay consumes the pinned owner receipt byte-for-byte.
 docs/evidence/zwz2-pq2-tokenizer.json text eol=lf
 docs/evidence/zwz2-pq2-tokenizer.json text eol=lf
