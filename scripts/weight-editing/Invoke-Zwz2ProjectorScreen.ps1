@@ -135,7 +135,7 @@ function Copy-FileToExternalStage {
         throw "$Label source file was not found: '$sourceFull'."
     }
     $destFull = [System.IO.Path]::GetFullPath((Join-Path -Path $StageRoot -ChildPath $RelativeDestination))
-    $destParent = Split-Path -LiteralPath $destFull -Parent
+    $destParent = [System.IO.Path]::GetDirectoryName($destFull)
     if (-not (Test-Path -LiteralPath $destParent -PathType Container)) {
         [void](New-Item -Path $destParent -ItemType Directory -Force)
     }
@@ -149,7 +149,7 @@ function Write-Utf8NoBomJson {
         [Parameter(Mandatory)]$Data
     )
     $full = [System.IO.Path]::GetFullPath($Path)
-    $parent = Split-Path -LiteralPath $full -Parent
+    $parent = [System.IO.Path]::GetDirectoryName($full)
     if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
         [void](New-Item -Path $parent -ItemType Directory -Force)
     }
