@@ -751,9 +751,9 @@ inference, quality and low-rank transfer remain unmeasured.
      `operation: "capture-projector"` (`adapterMode`, `profile`,
      `responsesOutputPath`, `evidenceOutputPath`, `outputPath`), or run the
      external-staging PowerShell wrapper
-     `scripts/weight-editing/Invoke-Zwz2ProjectorScreen.ps1` (`-Mode
-     DiscoveryBonsai | DiscoveryZwz2 | DiscoveryPair | CompareDiscovery |
-     HeldoutPair | PrepareReview | ApplyAndCompare | Readiness`, using
+     `scripts/weight-editing/Invoke-Zwz2ProjectorScreen.ps1` (`-Mode` values
+     `DiscoveryBonsai`, `DiscoveryZwz2`, `DiscoveryPair`, `CompareDiscovery`,
+     `HeldoutPair`, `PrepareReview`, `ApplyAndCompare`, or `Readiness`, using
      `-SourceBuildTrial` / `-CandidateSourceBuildTrial` when Arm 2 uses a
      source-built `>= 0.1.55` server while Arm 1 uses the locked `0.1.54`
      server).
