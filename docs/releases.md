@@ -180,6 +180,12 @@ Keep Runner `main` at the reserved preparation commit through publication and
 verification. To clear a stuck local `main` reservation when no release run is
 active, use `-AbandonReservation`.
 
+Releasing Prism `>= 0.1.55` alongside Runner satisfies `prismRuntimeSupport`
+(`minPrismVersion: "0.1.55"` in [zwz2-mmproj.lock.json](../config/zwz2-mmproj.lock.json))
+for ZwZ2 Q8_0 projector promotion qualification; keep `defaultEnabled: false`
+until the [ZwZ2 projector readiness gates](daisyrose-composition.md#zwz2-vision-donor-screen)
+report `defaultMayFlip: true`.
+
 ### Runner publication gates
 
 Foundation validates formatting, analyzers, docs, and test suites on exact

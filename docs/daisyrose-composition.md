@@ -752,12 +752,21 @@ inference, quality and low-rank transfer remain unmeasured.
      `responsesOutputPath`, `evidenceOutputPath`, `outputPath`), or run the
      external-staging PowerShell wrapper
      `scripts/weight-editing/Invoke-Zwz2ProjectorScreen.ps1` (`-Mode
-     DiscoveryBonsai | DiscoveryZwz2 | DiscoveryPair | HeldoutPair | Readiness`,
-     using `-SourceBuildTrial` / `-CandidateSourceBuildTrial` when Arm 2 uses a
+     DiscoveryBonsai | DiscoveryZwz2 | DiscoveryPair | CompareDiscovery |
+     HeldoutPair | PrepareReview | ApplyAndCompare | Readiness`, using
+     `-SourceBuildTrial` / `-CandidateSourceBuildTrial` when Arm 2 uses a
      source-built `>= 0.1.55` server while Arm 1 uses the locked `0.1.54`
      server).
-   - Compare discovery receipts (`mode: "discovery-screen"`), paired held-out
-     projector captures (`mode: "heldout-pair"`), or full promotion packets
+   - Generate salt-randomized blinded packets and a private integrity-hashed
+     key for U5 Alpha/Bravo image-capable reviewers from a `capture-projector`
+     receipt/responses bundle with `operation: "prepare-projector-review"`
+     (wrapped by `-Mode PrepareReview`), then validate and apply the two
+     independent reversed-order reviews against the private key and run
+     `compare-projector` with `operation: "apply-projector-review"` (wrapped by
+     `-Mode ApplyAndCompare`).
+   - Compare discovery receipts (`mode: "discovery-screen"`, wrapped by
+     `-Mode CompareDiscovery`), paired held-out projector captures
+     (`mode: "heldout-pair"`), or full promotion packets
      (`mode: "heldout-promotion"`) with `operation: "compare-projector"`.
    [Capture and review inputs](../tools/bonsai/README.md#packaged-use) ·
    [Shared gates](#shared-acceptance-gates-dr-g2-dr-c1-dr-c2)
@@ -793,11 +802,40 @@ inference, quality and low-rank transfer remain unmeasured.
    6. `daisyRoseComposition`: passing DaisyRose + ZwZ2 composition preservation
       (`compare-composition` / composed `daisyrose` held-out comparison).
    7. `x1AndX2ResourceAcceptance`: verified X1 and X2 device
-      resource/throughput acceptance.
+      resource/throughput acceptance (supplying `x1DiscoveryReceipt` alongside
+      the X2 `discoveryReceipt` pin in `readiness` and extended
+      `Invoke-Zwz2ProjectorScreen.ps1 -Mode Readiness`).
 
    Keep `defaultEnabled: false` in `config/zwz2-mmproj.lock.json` (and any
    candidate default) until `readiness` reports `defaultMayFlip: true`.
    [Validation and retention](validation.md#evidence-retention)
+
+#### Prism `0.1.55` Release & ZwZ2 Default-Flip Runbook
+
+After local X2 discovery completes, execute the promotion sequence in exact
+order:
+
+1. **Release Prism `0.1.55` and Runner together**: Run
+   [`Invoke-CoordinatedRelease.ps1`](../scripts/release/Invoke-CoordinatedRelease.ps1)
+   from reviewed `main` in both `prism-inference` and Runner so
+   `config/prism-inference.lock.json` pins `>= 0.1.55` and satisfies
+   `prismRuntimeSupport` ([release guide](releases.md#release-prism-crates-and-runner-together)).
+2. **Capture X2 `HeldoutPair` and score blinded U5 reviews**: Against the
+   released `0.1.55` server, run `Invoke-Zwz2ProjectorScreen.ps1 -Mode
+   HeldoutPair` for both `-AdapterMode none` and `-AdapterMode daisyrose`, run
+   `-Mode PrepareReview` (`prepare-projector-review`), collect independent
+   blinded U5 Alpha and Bravo reviews with reversed arm order and exact
+   normalized PNG inputs, and run `-Mode ApplyAndCompare`
+   (`apply-projector-review` + `compare-projector`).
+3. **Capture X1 discovery**: On the target Snapdragon X1 device, run
+   `Invoke-Zwz2ProjectorScreen.ps1` (`-Mode DiscoveryBonsai` / `-Mode
+   DiscoveryZwz2`, or `-Mode DiscoveryPair`, optionally followed by `-Mode
+   CompareDiscovery`) to seal the X1 discovery/resource evidence.
+4. **Verify readiness and flip default**: Run extended `-Mode Readiness`
+   (`zwz2-screen` `operation: "readiness"`) with the U5 calibration controls,
+   X2 `discoveryReceipt`, `x1DiscoveryReceipt`, and both `ApplyAndCompare`
+   comparisons; once `defaultMayFlip: true`, set `"defaultEnabled": true` in
+   [`config/zwz2-mmproj.lock.json`](../config/zwz2-mmproj.lock.json).
 
 ## GGUF multi-rank adapter contract
 

@@ -272,6 +272,7 @@ Installed upgrade/rollback acceptance is independent of portable updates.
 | Preferences | Window geometry, appearance/sidebar and encrypted voice profile persist independently of conversation saving. Writes coalesce off the event loop and join on close. Preview opens none of these stores; response choices remain per conversation. |
 | Appearance | System/Light/Dark, with Windows high contrast taking precedence; 14–24-point reading text and 640–1,040-point reading width. Default/minimum window: 1,080×780 / 480×480 points. Sidebar: 216–340 points; below 900 points it becomes a modal drawer. Manual width survives layout changes. |
 | Settings | Native modal with immediate changes and explicit conversation/device scope. Response opens first; narrow/short layouts wrap navigation. Done/Close/Escape restores composer focus. Open selectors consume Escape first; background Send/Find/Stop stay blocked while generation may continue. |
+| Runtime | **Settings → Runtime** (on the Application page) surfaces active runtime status and a device-wide vision projector preference selector (`Follow default`, `Bonsai 2.5 Q8_0`, `ZwZ2 Q8_0 (Apache-2.0)`), persisted separately from conversation saving and disabled in `--preview`. Changing the selector shows **Reload model to apply** to perform confirmed model teardown, verify/provision the selected projector, and reload the broker session without sending or altering drafts. Explicit `--vision-projector` and `--no-mmproj` launch options (plus text-only NariQ or Vulkan placement) take precedence over the saved UI preference; when the compiled Prism lock is `< 0.1.55` (`minPrismVersion` in `config/zwz2-mmproj.lock.json`), `ZwZ2 Q8_0 (Apache-2.0)` stays fail-closed/locked with an inline disclosure. |
 | Response controls | Per-conversation settings lock during generation. The composer popup exposes Thinking/Extra effort; advanced reply/adapter controls live in Settings. [Application controls](development-guide.md#conversations-and-response-settings) own defaults and actions. |
 | Stop/retry | No generation elapsed-time cutoff. Response Stop freezes queued updates, wakes network/backpressure waits and resets the warm native session through authenticated `/reset`. Explicit model teardown (`StopModel`, such as before installing an update) parks cleanly until `Reload model` or shutdown. Retry and reload require acknowledged teardown, fresh credentials and diagnostics, and repeated artifact, identity and memory admission. Completed turns and newer drafts remain available. Completion winning the Stop race must leave transcript and history consistent. |
 | Rejections | Only the exact [broker recovery errors](broker-policy.md#native-client-completion-and-recovery) retain readiness and restore input. Other disconnects require explicit Retry and identify no token/memory cause. |
@@ -564,9 +565,10 @@ talkers, budgets, service lifetime and external-service requirements (including
 `consistent_voice: true` and complete-WAV fallback). The [ASR](../tools/canary-asr/README.md)
 and [Qwen](../tools/qwen-tts/README.md) READMEs define companion protocols.
 Service failure exposes setup guidance without substituting a recognizer or
-Windows voice. Image and video keyframe context uses the verified Bonsai 2.5
-projector with `Input modalities: text, image`. On Prism `0.1.50` and later,
-suffix speculation can run with the projector when memory admits both.
+Windows voice. Image and video keyframe context uses the verified active vision
+projector (`Bonsai 2.5 Q8_0` by default, or opt-in `ZwZ2 Q8_0 (Apache-2.0)` on
+Prism `0.1.55+`) with `Input modalities: text, image`. On Prism `0.1.50` and
+later, suffix speculation can run with the projector when memory admits both.
 `--no-mmproj`, NariQ and explicit Vulkan placement select text-only operation.
 The profile generates text responses.
 
