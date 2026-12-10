@@ -12,6 +12,8 @@ use super::{CLEANUP_RESERVE_SECONDS, MAX_TIME_BUDGET_SECONDS, MIN_TIME_BUDGET_SE
 pub(super) const REQUESTS: u32 = 6;
 const X2_RECEIPT: &[u8] =
     include_bytes!("../../../../../docs/evidence/zwz2-pq2-x2-context4352.json");
+const X2_TILED_RECEIPT: &[u8] =
+    include_bytes!("../../../../../docs/evidence/zwz2-pq2-x2-tiled-discovery.json");
 
 pub(super) struct TimingReference {
     receipt: Value,
@@ -20,8 +22,8 @@ pub(super) struct TimingReference {
 }
 
 impl TimingReference {
-    pub(super) fn x2() -> crate::Result<Self> {
-        let mut record: Value = serde_json::from_slice(X2_RECEIPT)
+    fn load_receipt(bytes: &[u8]) -> crate::Result<Self> {
+        let mut record: Value = serde_json::from_slice(bytes)
             .map_err(|error| crate::cli::bounded_json_error(&error))?;
         let receipt = record["discovery"].take();
         let mut completed = 0;
@@ -52,6 +54,14 @@ impl TimingReference {
             completed,
             longest,
         })
+    }
+
+    pub(super) fn x2() -> crate::Result<Self> {
+        Self::load_receipt(X2_RECEIPT)
+    }
+
+    pub(super) fn x2_tiled() -> crate::Result<Self> {
+        Self::load_receipt(X2_TILED_RECEIPT)
     }
 
     #[cfg(any(windows, test))]
@@ -132,11 +142,15 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
                 .into(),
         );
     }
-    let reference = TimingReference::x2()?;
+    let (reference, receipt_bytes) = if profile == "single-image-tiled" {
+        (TimingReference::x2_tiled()?, X2_TILED_RECEIPT)
+    } else {
+        (TimingReference::x2()?, X2_RECEIPT)
+    };
     let (pace, pace_source) = match (profile, plan.measured_pace_milliseconds) {
         ("single-image", None) => (reference.longest, "x2-reference-single-image"),
         ("single-image-tiled", Some(millis)) => (Duration::from_millis(millis), "measured-tiled"),
-        ("single-image-tiled", None) => (reference.longest, "unmeasured-tiled"),
+        ("single-image-tiled", None) => (reference.longest, "x2-reference-single-image-tiled"),
         _ => return Err("Invalid discovery plan profile configuration.".into()),
     };
     let reserve = CLEANUP_RESERVE_SECONDS.min(budget / 3);
@@ -153,7 +167,7 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
         "profile": profile,
         "paceSource": pace_source,
         "measuredPaceMilliseconds": plan.measured_pace_milliseconds,
-        "receiptSha256": crate::identity::sha256(X2_RECEIPT),
+        "receiptSha256": crate::identity::sha256(receipt_bytes),
         "processor": receipt["hostIdentity"]["processor_name"],
         "serverSha256": receipt["serverIdentity"]["sha256"],
         "modelSha256": receipt["modelIdentity"]["sha256"],
@@ -255,10 +269,16 @@ mod tests {
             "profile": "single-image-tiled",
         }))?;
         assert_eq!(unmeasured["profile"], "single-image-tiled");
-        assert_eq!(unmeasured["paceSource"], "unmeasured-tiled");
+        assert_eq!(unmeasured["paceSource"], "x2-reference-single-image-tiled");
+        assert_eq!(
+            unmeasured["receiptSha256"],
+            "bd2c395548610d2499dece964c9d0b111d6d854cb888210e65b231f9acb84de4"
+        );
+        assert_eq!(unmeasured["observedCompletions"], 6);
+        assert_eq!(unmeasured["longestObservedCompletionMilliseconds"], 109_096);
         assert_eq!(unmeasured["measuredPaceMilliseconds"], Value::Null);
-        assert_eq!(unmeasured["estimatedCompletionMilliseconds"], 701_220);
-        assert_eq!(unmeasured["estimatedTotalSeconds"], 787);
+        assert_eq!(unmeasured["estimatedCompletionMilliseconds"], 654_576);
+        assert_eq!(unmeasured["estimatedTotalSeconds"], 740);
         assert_eq!(unmeasured["estimateFits"], true);
 
         let measured = plan(json!({

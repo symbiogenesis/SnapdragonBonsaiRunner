@@ -7,21 +7,27 @@ External-staging qualification adapter for ZwZ2 projector discovery, paired held
 Stages prebuilt bonsai-tools.exe, any source-built server binaries, and U5 control receipts in a temporary
 directory outside any .git checkout so validate_external_path never blocks, captures monotonic/UTC owner
 clocks and GetSystemPowerStatus snapshots across outer and per-arm boundaries, and drives `bonsai-tools zwz2-screen`
-for DiscoveryBonsai, DiscoveryZwz2, DiscoveryPair, HeldoutPair, or Readiness without invoking Cargo or Python.
+for DiscoveryBonsai, DiscoveryZwz2, DiscoveryPair, CompareDiscovery, HeldoutPair, PrepareReview, ApplyAndCompare, or Readiness without invoking Cargo or Python.
 .EXAMPLE
 ./scripts/weight-editing/Invoke-Zwz2ProjectorScreen.ps1 -Mode Readiness -PrintRequestOnly
 #>
 [CmdletBinding()]
 [OutputType([string])]
 param(
-    [ValidateSet('DiscoveryBonsai', 'DiscoveryZwz2', 'DiscoveryPair', 'HeldoutPair', 'Readiness')]
+    [ValidateSet('DiscoveryBonsai', 'DiscoveryZwz2', 'DiscoveryPair', 'CompareDiscovery', 'HeldoutPair', 'PrepareReview', 'ApplyAndCompare', 'Readiness')]
     [string]$Mode = 'DiscoveryPair',
+
+    [ValidateSet('zwz2-projector', 'zwz2-donor-lora')]
+    [string]$Track = 'zwz2-projector',
 
     [ValidateSet('single-image-tiled', 'single-image')]
     [string]$Profile = 'single-image-tiled',
 
     [ValidateSet('none', 'daisyrose')]
     [string]$AdapterMode = 'none',
+
+    [ValidateSet('none', 'daisyrose')]
+    [string]$ExpectedAdapterMode = 'none',
 
     [ValidateRange(30, 900)]
     [int]$AllowanceSeconds = 840,
@@ -49,6 +55,34 @@ param(
     [string]$BonsaiDiscoveryReceiptPath,
 
     [string]$Zwz2DiscoveryReceiptPath,
+
+    [string]$X1DiscoveryReceiptPath,
+
+    [string]$CaptureReceiptPath,
+
+    [string]$EvidencePath,
+
+    [string]$ResponsesPath,
+
+    [string]$BlindKeyPath,
+
+    [string]$PacketPath,
+
+    [string]$BlindSalt,
+
+    [string]$PrimaryReviewPath,
+
+    [string]$SecondaryReviewPath,
+
+    [string[]]$ReviewerContextPaths = @(),
+
+    [string]$ScoredEvidencePath,
+
+    [string]$ApplyReceiptPath,
+
+    [string]$HeldoutProjectorComparePath,
+
+    [string]$HeldoutDaisyroseComparePath,
 
     [string]$U5AlphaPath,
 
@@ -156,6 +190,83 @@ function Write-Utf8NoBomJson {
     $json = $Data | ConvertTo-Json -Depth 32
     [System.IO.File]::WriteAllText($full, $json, [System.Text.UTF8Encoding]::new($false))
     return (Get-FileIdentity -Path $full -Label 'Output JSON')
+}
+
+function Resolve-StagedInputFile {
+    param(
+        [Parameter(Mandatory)][string]$SourcePath,
+        [Parameter(Mandatory)][string]$StageRoot,
+        [Parameter(Mandatory)][string]$StageName,
+        [string]$Label = 'Input file'
+    )
+    $full = [System.IO.Path]::GetFullPath($SourcePath)
+    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+        throw "$Label was not found: '$full'."
+    }
+    if (Test-HasGitAncestor -Path $full) {
+        return (Copy-FileToExternalStage -SourcePath $full -StageRoot $StageRoot -RelativeDestination $StageName -Label $Label)
+    }
+    return (Get-FileIdentity -Path $full -Label $Label)
+}
+
+function Resolve-PreviewFileDigest {
+    param([string]$Path, [string]$FallbackDigest)
+    if (-not [string]::IsNullOrWhiteSpace($Path) -and (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    return $FallbackDigest
+}
+
+function Resolve-PreviewStagedPath {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$StageRoot,
+        [Parameter(Mandatory)][string]$StageName
+    )
+    $full = [System.IO.Path]::GetFullPath($Path)
+    if (Test-HasGitAncestor -Path $full) {
+        return (Join-Path -Path $StageRoot -ChildPath $StageName)
+    }
+    return $full
+}
+
+function Resolve-HeldoutComparePayload {
+    param(
+        [Parameter(Mandatory)][string]$SourcePath,
+        [Parameter(Mandatory)][string]$StageRoot,
+        [Parameter(Mandatory)][string]$StagePrefix,
+        [Parameter(Mandatory)][string]$Label
+    )
+    $full = [System.IO.Path]::GetFullPath($SourcePath)
+    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+        throw "$Label was not found: '$full'."
+    }
+    $doc = Get-Content -LiteralPath $full -Raw -Encoding UTF8 | ConvertFrom-Json -Depth 64
+    if ($null -eq $doc) {
+        throw "$Label '$full' did not parse as JSON."
+    }
+    $payload = if ($doc.PSObject.Properties['compareProjectorRequest'] -and $null -ne $doc.compareProjectorRequest) {
+        $doc.compareProjectorRequest
+    } elseif ($doc.PSObject.Properties['compareProjector'] -and $null -ne $doc.compareProjector -and $doc.compareProjector.PSObject.Properties['request']) {
+        $doc.compareProjector.request
+    } else {
+        $doc
+    }
+    if (-not $payload.PSObject.Properties['operation'] -or [string]$payload.operation -cne 'compare-projector') {
+        throw "$Label '$full' must contain a compare-projector request payload."
+    }
+    $clone = [ordered]@{}
+    foreach ($prop in $payload.PSObject.Properties) {
+        $clone[$prop.Name] = $prop.Value
+    }
+    foreach ($pathKey in @('captureReceiptPath', 'scoredEvidencePath', 'applyReceiptPath')) {
+        if ($clone.Contains($pathKey) -and -not [string]::IsNullOrWhiteSpace([string]$clone[$pathKey])) {
+            $staged = Resolve-StagedInputFile -SourcePath ([string]$clone[$pathKey]) -StageRoot $StageRoot `
+                -StageName "$StagePrefix-$pathKey.json" -Label "$Label ($pathKey)"
+            $clone[$pathKey] = $staged.path
+        }
+    }
+    return $clone
 }
 
 function Invoke-StagedZwz2Screen {
@@ -362,6 +473,7 @@ if (Test-HasGitAncestor -Path $stageRoot) {
 $effectiveDataDir = Resolve-EffectiveDataDirectory -ExplicitDataDirectory $DataDirectory -AllowTemplate:$PrintRequestOnly
 $lockedServerPath = Join-Path -Path $effectiveDataDir -ChildPath ("inference\$($prismLock.commit)\$($prismLock.target)\prism-inference-server.exe")
 $pq2ModelPath = Join-Path -Path $effectiveDataDir -ChildPath ("models\$($bonsaiLock.revision)\$($bonsaiLock.variants.pq2.filename)")
+# bonsai25_mmproj_artifact in src/cpu-policy/src/bonsai25.rs preserves this shared cache path (sharedWithSwiftMmproj: true).
 $bonsaiMmprojPath = Join-Path -Path $effectiveDataDir -ChildPath 'mmproj\6ed5e12bf84b7a63069882c91dd9e9218647d17b\Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf'
 $zwz2MmprojPath = Join-Path -Path $effectiveDataDir -ChildPath ("mmproj\$($zwz2MmprojLock.revision)\$($zwz2MmprojLock.filename)")
 $daisyRoseAdapterPath = Join-Path -Path $effectiveDataDir -ChildPath ("adapters\$($daisyRoseLock.sha256)\daisyrose-npu-r16-drw1.gguf")
@@ -378,13 +490,59 @@ $defaultReceiptName = switch ($Mode) {
     'DiscoveryBonsai' { 'zwz2-discovery-bonsai.json' }
     'DiscoveryZwz2' { 'zwz2-discovery-zwz2.json' }
     'DiscoveryPair' { 'zwz2-discovery-pair-summary.json' }
+    'CompareDiscovery' { 'zwz2-compare-discovery.json' }
     'HeldoutPair' { 'zwz2-heldout-pair-capture.json' }
+    'PrepareReview' { 'zwz2-prepare-review.json' }
+    'ApplyAndCompare' { 'zwz2-apply-and-compare.json' }
     'Readiness' { 'zwz2-readiness.json' }
 }
 $effectiveReceiptPath = if (-not [string]::IsNullOrWhiteSpace($OutputReceiptPath)) {
     [System.IO.Path]::GetFullPath($OutputReceiptPath)
 } else {
     Join-Path -Path $effectiveOutputDir -ChildPath $defaultReceiptName
+}
+
+$effectiveExpectedAdapterMode = if ($PSBoundParameters.ContainsKey('ExpectedAdapterMode')) {
+    $ExpectedAdapterMode
+} elseif ($PSBoundParameters.ContainsKey('AdapterMode')) {
+    $AdapterMode
+} else {
+    'none'
+}
+$defaultBonsaiTiledDiscoveryPath = Join-Path -Path $repoRoot -ChildPath 'docs/evidence/zwz2-pq2-x2-tiled-discovery.json'
+if (-not [string]::IsNullOrWhiteSpace($BlindSalt) -and $BlindSalt -cnotmatch '^[0-9a-f]{64}$') {
+    throw '-BlindSalt must be a lowercase 64-hex SHA-256/salt string.'
+}
+if ($ReviewerContextPaths.Count -gt 0 -and $ReviewerContextPaths.Count -ne 2) {
+    throw '-ReviewerContextPaths requires exactly two paths.'
+}
+$effectiveReviewerContextPaths = if ($ReviewerContextPaths.Count -eq 2) {
+    @($ReviewerContextPaths | ForEach-Object { [System.IO.Path]::GetFullPath($_) })
+} else {
+    @(
+        (Join-Path -Path $effectiveOutputDir -ChildPath 'reviewer-context-primary.json'),
+        (Join-Path -Path $effectiveOutputDir -ChildPath 'reviewer-context-secondary.json')
+    )
+}
+$effectiveBlindKeyPath = if (-not [string]::IsNullOrWhiteSpace($BlindKeyPath)) {
+    [System.IO.Path]::GetFullPath($BlindKeyPath)
+} else {
+    Join-Path -Path $effectiveOutputDir -ChildPath 'heldout-pair-blind-key.json'
+}
+$effectivePacketPath = if (-not [string]::IsNullOrWhiteSpace($PacketPath)) {
+    [System.IO.Path]::GetFullPath($PacketPath)
+} else {
+    Join-Path -Path $effectiveOutputDir -ChildPath 'heldout-pair-blind-packet.json'
+}
+$effectiveScoredEvidencePath = if (-not [string]::IsNullOrWhiteSpace($ScoredEvidencePath)) {
+    [System.IO.Path]::GetFullPath($ScoredEvidencePath)
+} else {
+    Join-Path -Path $effectiveOutputDir -ChildPath 'heldout-pair-scored-evidence.json'
+}
+$effectiveApplyReceiptPath = if (-not [string]::IsNullOrWhiteSpace($ApplyReceiptPath)) {
+    [System.IO.Path]::GetFullPath($ApplyReceiptPath)
+} else {
+    Join-Path -Path $effectiveOutputDir -ChildPath 'heldout-pair-apply-receipt.json'
 }
 
 $defaultAlphaSource = if (-not [string]::IsNullOrWhiteSpace($U5AlphaPath)) {
@@ -474,6 +632,8 @@ if ($PrintRequestOnly) {
     $helperShaPreview = 'c' * 64
     $bonsaiReceiptPreviewPath = if (-not [string]::IsNullOrWhiteSpace($BonsaiDiscoveryReceiptPath)) {
         [System.IO.Path]::GetFullPath($BonsaiDiscoveryReceiptPath)
+    } elseif ($Mode -ceq 'CompareDiscovery') {
+        $defaultBonsaiTiledDiscoveryPath
     } else {
         Join-Path -Path $effectiveOutputDir -ChildPath 'discovery-bonsai.json'
     }
@@ -483,9 +643,24 @@ if ($PrintRequestOnly) {
         Join-Path -Path $effectiveOutputDir -ChildPath 'discovery-zwz2.json'
     }
 
+    $bonsaiComparePreviewPath = if ($Mode -ceq 'CompareDiscovery') {
+        Resolve-PreviewStagedPath -Path $bonsaiReceiptPreviewPath -StageRoot $stageRoot -StageName 'discovery-bonsai-receipt.json'
+    } else {
+        $bonsaiReceiptPreviewPath
+    }
+    $zwz2ComparePreviewPath = if ($Mode -ceq 'CompareDiscovery') {
+        Resolve-PreviewStagedPath -Path $zwz2ReceiptPreviewPath -StageRoot $stageRoot -StageName 'discovery-zwz2-receipt.json'
+    } else {
+        $zwz2ReceiptPreviewPath
+    }
+    $bonsaiPinPreview = [ordered]@{
+        receiptPath   = $bonsaiComparePreviewPath
+        receiptSha256 = (Resolve-PreviewFileDigest -Path $bonsaiReceiptPreviewPath -FallbackDigest ('d' * 64))
+        helperSha256  = $helperShaPreview
+    }
     $zwz2PinPreview = [ordered]@{
-        receiptPath   = $zwz2ReceiptPreviewPath
-        receiptSha256 = 'e' * 64
+        receiptPath   = $zwz2ComparePreviewPath
+        receiptSha256 = (Resolve-PreviewFileDigest -Path $zwz2ReceiptPreviewPath -FallbackDigest ('e' * 64))
         helperSha256  = $helperShaPreview
     }
     if ($zwz2IsTrialPreview) {
@@ -496,14 +671,14 @@ if ($PrintRequestOnly) {
         schemaVersion = 1
         operation     = 'compare-projector'
         mode          = 'discovery-screen'
-        bonsai        = [ordered]@{
-            receiptPath   = $bonsaiReceiptPreviewPath
-            receiptSha256 = 'd' * 64
-            helperSha256  = $helperShaPreview
-        }
+        bonsai        = $bonsaiPinPreview
         zwz2          = $zwz2PinPreview
     }
 
+    if ($Mode -ceq 'HeldoutPair' -and -not $zwz2IsTrialPreview -and -not [string]::IsNullOrWhiteSpace($BonsaiServerPath)) {
+        throw '-BonsaiServerPath in HeldoutPair requires -SourceBuildTrial / -Zwz2ServerPath.'
+    }
+    $heldoutServerShaPreview = if ($zwz2IsTrialPreview) { $zwz2ServerShaPreview } else { $lockedServerSha256 }
     $heldoutReq = [ordered]@{
         schemaVersion         = 1
         operation             = 'capture-projector'
@@ -512,8 +687,8 @@ if ($PrintRequestOnly) {
         modelPath             = $pq2ModelPath
         bonsaiMmprojPath      = $bonsaiMmprojPath
         zwz2MmprojPath        = $zwz2MmprojPath
-        bonsaiServerPath      = $stagedBonsaiServerPreview
-        zwz2ServerPath        = $stagedZwz2ServerPreview
+        serverPath            = $stagedZwz2ServerPreview
+        serverSha256          = $heldoutServerShaPreview
         estimatedTotalSeconds = $EstimatedTotalSeconds
         timeBudgetSeconds     = $AllowanceSeconds
         budgetReason          = $BudgetReason
@@ -526,34 +701,185 @@ if ($PrintRequestOnly) {
         outputPath            = $effectiveReceiptPath
     }
     if ($AdapterMode -ceq 'daisyrose') {
-        $heldoutReq['adapterPath'] = $daisyRoseAdapterPath
+        $heldoutReq['daisyRoseAdapterPath'] = $daisyRoseAdapterPath
     }
     if ($zwz2IsTrialPreview) {
         $heldoutReq['sourceBuildTrial'] = $true
-        $heldoutReq['zwz2ServerSha256'] = $zwz2ServerShaPreview
+        if (-not [string]::IsNullOrWhiteSpace($BonsaiServerPath)) {
+            $heldoutReq['bonsaiServerPath'] = $stagedBonsaiServerPreview
+            $heldoutReq['bonsaiServerSha256'] = (Resolve-PreviewFileDigest -Path $BonsaiServerPath -FallbackDigest $lockedServerSha256)
+        }
     }
 
+    $capPreviewSource = if (-not [string]::IsNullOrWhiteSpace($CaptureReceiptPath)) {
+        [System.IO.Path]::GetFullPath($CaptureReceiptPath)
+    } else {
+        Join-Path -Path $effectiveOutputDir -ChildPath 'zwz2-heldout-pair-capture.json'
+    }
+    $evPreviewSource = if (-not [string]::IsNullOrWhiteSpace($EvidencePath)) {
+        [System.IO.Path]::GetFullPath($EvidencePath)
+    } else {
+        Join-Path -Path $effectiveOutputDir -ChildPath 'heldout-pair-evidence.json'
+    }
+    $respPreviewSource = if (-not [string]::IsNullOrWhiteSpace($ResponsesPath)) {
+        [System.IO.Path]::GetFullPath($ResponsesPath)
+    } else {
+        Join-Path -Path $effectiveOutputDir -ChildPath 'heldout-pair-responses.json'
+    }
+    $primPreviewSource = if (-not [string]::IsNullOrWhiteSpace($PrimaryReviewPath)) {
+        [System.IO.Path]::GetFullPath($PrimaryReviewPath)
+    } else {
+        Join-Path -Path $effectiveOutputDir -ChildPath 'review-primary.json'
+    }
+    $secPreviewSource = if (-not [string]::IsNullOrWhiteSpace($SecondaryReviewPath)) {
+        [System.IO.Path]::GetFullPath($SecondaryReviewPath)
+    } else {
+        Join-Path -Path $effectiveOutputDir -ChildPath 'review-secondary.json'
+    }
+
+    $capPreviewStaged = Resolve-PreviewStagedPath -Path $capPreviewSource -StageRoot $stageRoot -StageName 'capture-receipt.json'
+    $evPreviewStaged = Resolve-PreviewStagedPath -Path $evPreviewSource -StageRoot $stageRoot -StageName 'evidence.json'
+    $respPreviewStaged = Resolve-PreviewStagedPath -Path $respPreviewSource -StageRoot $stageRoot -StageName 'responses.json'
+    $blindKeyPreviewStaged = Resolve-PreviewStagedPath -Path $effectiveBlindKeyPath -StageRoot $stageRoot -StageName 'blind-key.json'
+    $packetPreviewStaged = Resolve-PreviewStagedPath -Path $effectivePacketPath -StageRoot $stageRoot -StageName 'blind-packet.json'
+    $primPreviewStaged = Resolve-PreviewStagedPath -Path $primPreviewSource -StageRoot $stageRoot -StageName 'review-primary.json'
+    $secPreviewStaged = Resolve-PreviewStagedPath -Path $secPreviewSource -StageRoot $stageRoot -StageName 'review-secondary.json'
+    $ctx0PreviewStaged = Resolve-PreviewStagedPath -Path $effectiveReviewerContextPaths[0] -StageRoot $stageRoot -StageName 'reviewer-context-primary.json'
+    $ctx1PreviewStaged = Resolve-PreviewStagedPath -Path $effectiveReviewerContextPaths[1] -StageRoot $stageRoot -StageName 'reviewer-context-secondary.json'
+
+    $capShaPreview = Resolve-PreviewFileDigest -Path $capPreviewSource -FallbackDigest ('1' * 64)
+    $evShaPreview = Resolve-PreviewFileDigest -Path $evPreviewSource -FallbackDigest ('2' * 64)
+    $blindKeyShaPreview = Resolve-PreviewFileDigest -Path $effectiveBlindKeyPath -FallbackDigest ('3' * 64)
+    $packetShaPreview = Resolve-PreviewFileDigest -Path $effectivePacketPath -FallbackDigest ('4' * 64)
+    $primShaPreview = Resolve-PreviewFileDigest -Path $primPreviewSource -FallbackDigest ('5' * 64)
+    $secShaPreview = Resolve-PreviewFileDigest -Path $secPreviewSource -FallbackDigest ('6' * 64)
+    $ctx0ShaPreview = Resolve-PreviewFileDigest -Path $effectiveReviewerContextPaths[0] -FallbackDigest ('7' * 64)
+    $ctx1ShaPreview = Resolve-PreviewFileDigest -Path $effectiveReviewerContextPaths[1] -FallbackDigest ('8' * 64)
+    $applyShaPreview = Resolve-PreviewFileDigest -Path $effectiveApplyReceiptPath -FallbackDigest ('9' * 64)
+
+    $prepareReviewReq = [ordered]@{
+        schemaVersion        = 1
+        operation            = 'prepare-projector-review'
+        captureReceiptPath   = $capPreviewStaged
+        captureReceiptSha256 = $capShaPreview
+        evidencePath         = $evPreviewStaged
+        responsesPath        = $respPreviewStaged
+        blindKeyPath         = $effectiveBlindKeyPath
+        packetOutputPath     = $effectivePacketPath
+        reviewerContextPaths = $effectiveReviewerContextPaths
+    }
+    if (-not [string]::IsNullOrWhiteSpace($BlindSalt)) {
+        $prepareReviewReq['blindSalt'] = $BlindSalt
+    }
+
+    $applyReviewReq = [ordered]@{
+        schemaVersion       = 1
+        operation           = 'apply-projector-review'
+        captureReceiptPath  = $capPreviewStaged
+        captureReceiptSha256 = $capShaPreview
+        evidencePath        = $evPreviewStaged
+        evidenceSha256      = $evShaPreview
+        blindKeyPath        = $blindKeyPreviewStaged
+        blindKeySha256      = $blindKeyShaPreview
+        packetPath          = $packetPreviewStaged
+        packetSha256        = $packetShaPreview
+        primaryReviewPath   = $primPreviewStaged
+        primaryReviewSha256 = $primShaPreview
+        secondaryReviewPath = $secPreviewStaged
+        secondaryReviewSha256 = $secShaPreview
+        imageQualifications = @(
+            [ordered]@{ path = $stagedAlphaPreview; sha256 = $alphaShaPreview },
+            [ordered]@{ path = $stagedBravoPreview; sha256 = $bravoShaPreview }
+        )
+        reviewerContexts    = @(
+            [ordered]@{ path = $ctx0PreviewStaged; sha256 = $ctx0ShaPreview },
+            [ordered]@{ path = $ctx1PreviewStaged; sha256 = $ctx1ShaPreview }
+        )
+        outputPath          = $effectiveScoredEvidencePath
+    }
+
+    $compareHeldoutReq = [ordered]@{
+        schemaVersion        = 1
+        operation            = 'compare-projector'
+        mode                 = 'heldout-pair'
+        expectedAdapterMode  = $effectiveExpectedAdapterMode
+        captureReceiptPath   = $capPreviewStaged
+        captureReceiptSha256 = $capShaPreview
+        helperSha256         = $helperShaPreview
+        scoredEvidencePath   = $effectiveScoredEvidencePath
+        applyReceiptPath     = $effectiveApplyReceiptPath
+        applyReceiptSha256   = $applyShaPreview
+    }
+    if ($zwz2IsTrialPreview) {
+        $compareHeldoutReq['sourceBuildServerSha256'] = $zwz2ServerShaPreview
+    }
+
+    $effectiveReadinessTrack = if ($Mode -ceq 'Readiness') { $Track } else { 'zwz2-projector' }
     $readinessReq = [ordered]@{
         schemaVersion = 1
         operation     = 'readiness'
-        track         = 'zwz2-projector'
+        track         = $effectiveReadinessTrack
         u5Alpha       = [ordered]@{ path = $stagedAlphaPreview; sha256 = $alphaShaPreview }
         u5Bravo       = [ordered]@{ path = $stagedBravoPreview; sha256 = $bravoShaPreview }
     }
     if ($Mode -ceq 'DiscoveryPair' -or -not [string]::IsNullOrWhiteSpace($BonsaiDiscoveryReceiptPath)) {
-        $readinessReq['discoveryReceipt'] = [ordered]@{
-            receiptPath   = $bonsaiReceiptPreviewPath
-            receiptSha256 = 'd' * 64
-            helperSha256  = $helperShaPreview
-        }
+        $readinessReq['discoveryReceipt'] = $bonsaiPinPreview
     } elseif (-not [string]::IsNullOrWhiteSpace($Zwz2DiscoveryReceiptPath)) {
         $readinessReq['discoveryReceipt'] = $zwz2PinPreview
+    }
+    if (-not [string]::IsNullOrWhiteSpace($X1DiscoveryReceiptPath)) {
+        $x1Full = [System.IO.Path]::GetFullPath($X1DiscoveryReceiptPath)
+        $x1Staged = Resolve-PreviewStagedPath -Path $x1Full -StageRoot $stageRoot -StageName 'discovery-x1-receipt.json'
+        $readinessReq['x1DiscoveryReceipt'] = [ordered]@{
+            receiptPath   = $x1Staged
+            receiptSha256 = (Resolve-PreviewFileDigest -Path $x1Full -FallbackDigest ('f' * 64))
+            helperSha256  = $helperShaPreview
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($HeldoutProjectorComparePath)) {
+        $noneCompareFull = [System.IO.Path]::GetFullPath($HeldoutProjectorComparePath)
+        if (Test-Path -LiteralPath $noneCompareFull -PathType Leaf) {
+            $readinessReq['heldoutProjectorCompare'] = Resolve-HeldoutComparePayload -SourcePath $noneCompareFull -StageRoot $stageRoot -StagePrefix 'heldout-none' -Label 'HeldoutProjectorComparePath'
+        } else {
+            $readinessReq['heldoutProjectorCompare'] = [ordered]@{
+                schemaVersion        = 1
+                operation            = 'compare-projector'
+                mode                 = 'heldout-pair'
+                expectedAdapterMode  = 'none'
+                captureReceiptPath   = $capPreviewStaged
+                captureReceiptSha256 = $capShaPreview
+                helperSha256         = $helperShaPreview
+                scoredEvidencePath   = $effectiveScoredEvidencePath
+                applyReceiptPath     = $effectiveApplyReceiptPath
+                applyReceiptSha256   = $applyShaPreview
+            }
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($HeldoutDaisyroseComparePath)) {
+        $daisyCompareFull = [System.IO.Path]::GetFullPath($HeldoutDaisyroseComparePath)
+        if (Test-Path -LiteralPath $daisyCompareFull -PathType Leaf) {
+            $readinessReq['heldoutDaisyroseProjectorCompare'] = Resolve-HeldoutComparePayload -SourcePath $daisyCompareFull -StageRoot $stageRoot -StagePrefix 'heldout-daisyrose' -Label 'HeldoutDaisyroseComparePath'
+        } else {
+            $readinessReq['heldoutDaisyroseProjectorCompare'] = [ordered]@{
+                schemaVersion        = 1
+                operation            = 'compare-projector'
+                mode                 = 'heldout-pair'
+                expectedAdapterMode  = 'daisyrose'
+                captureReceiptPath   = $capPreviewStaged
+                captureReceiptSha256 = $capShaPreview
+                helperSha256         = $helperShaPreview
+                scoredEvidencePath   = $effectiveScoredEvidencePath
+                applyReceiptPath     = $effectiveApplyReceiptPath
+                applyReceiptSha256   = $applyShaPreview
+            }
+        }
     }
 
     $preview = [ordered]@{
         schemaVersion    = 1
         printRequestOnly = $true
         mode             = $Mode
+        track            = $effectiveReadinessTrack
         profile          = $Profile
         adapterMode      = $AdapterMode
         stagingDirectory = $stageRoot
@@ -583,8 +909,18 @@ if ($PrintRequestOnly) {
             $preview['compareProjector'] = [ordered]@{ command = 'zwz2-screen'; request = $compareDiscoveryReq }
             $preview['readiness'] = [ordered]@{ command = 'zwz2-screen'; request = $readinessReq }
         }
+        'CompareDiscovery' {
+            $preview['compareProjector'] = [ordered]@{ command = 'zwz2-screen'; request = $compareDiscoveryReq }
+        }
         'HeldoutPair' {
             $preview['captureProjector'] = [ordered]@{ command = 'zwz2-screen'; request = $heldoutReq }
+        }
+        'PrepareReview' {
+            $preview['prepareProjectorReview'] = [ordered]@{ command = 'zwz2-screen'; request = $prepareReviewReq }
+        }
+        'ApplyAndCompare' {
+            $preview['applyProjectorReview'] = [ordered]@{ command = 'zwz2-screen'; request = $applyReviewReq }
+            $preview['compareProjector'] = [ordered]@{ command = 'zwz2-screen'; request = $compareHeldoutReq }
         }
         'Readiness' {
             $preview['readiness'] = [ordered]@{ command = 'zwz2-screen'; request = $readinessReq }
@@ -919,11 +1255,48 @@ try {
             $resultSummary['summaryReceiptPath'] = $written.path
             $resultSummary['summaryReceiptSha256'] = $written.sha256
         }
+        'CompareDiscovery' {
+            if ([string]::IsNullOrWhiteSpace($Zwz2DiscoveryReceiptPath)) {
+                throw '-Zwz2DiscoveryReceiptPath is required for -Mode CompareDiscovery.'
+            }
+            $bonsaiSourcePath = if (-not [string]::IsNullOrWhiteSpace($BonsaiDiscoveryReceiptPath)) {
+                $BonsaiDiscoveryReceiptPath
+            } else {
+                $defaultBonsaiTiledDiscoveryPath
+            }
+            $bonsaiResolved = Get-DiscoveryPinFromReceiptFile -ReceiptPath $bonsaiSourcePath `
+                -StageRoot $stageRoot -StageName 'discovery-bonsai-receipt.json'
+            $zwz2Resolved = Get-DiscoveryPinFromReceiptFile -ReceiptPath $Zwz2DiscoveryReceiptPath `
+                -StageRoot $stageRoot -StageName 'discovery-zwz2-receipt.json'
+            $compareReq = [ordered]@{
+                schemaVersion = 1
+                operation     = 'compare-projector'
+                mode          = 'discovery-screen'
+                bonsai        = $bonsaiResolved.pin
+                zwz2          = $zwz2Resolved.pin
+            }
+            $cmpRun = Invoke-StagedZwz2Screen -ExePath $stagedTool.path -StageRoot $stageRoot -RequestName 'compare-projector-discovery' -Request $compareReq
+            if ($cmpRun.exitCode -ne 0) {
+                throw "compare-projector (discovery-screen) failed (exit $($cmpRun.exitCode)): $($cmpRun.stderrText)"
+            }
+            $written = Write-Utf8NoBomJson -Path $effectiveReceiptPath -Data $cmpRun.response
+            $resultSummary = [ordered]@{
+                schemaVersion      = 1
+                mode               = $Mode
+                stagedHelperSha256 = $stagedTool.sha256
+                receiptPath        = $written.path
+                receiptSha256      = $written.sha256
+                compareProjector   = $cmpRun.response
+            }
+        }
         'HeldoutPair' {
             $pairSrv = if (-not [string]::IsNullOrWhiteSpace($Zwz2ServerPath) -or $SourceBuildTrial) {
                 $zwz2Srv = & $resolveZwz2Server
                 [pscustomobject]@{ path = $zwz2Srv.identity.path; sha256 = $zwz2Srv.identity.sha256; sourceBuildTrial = $zwz2Srv.sourceBuildTrial }
             } else {
+                if (-not [string]::IsNullOrWhiteSpace($BonsaiServerPath)) {
+                    throw '-BonsaiServerPath in HeldoutPair requires -SourceBuildTrial / -Zwz2ServerPath.'
+                }
                 $bonsaiSrv = & $resolveBonsaiServer
                 [pscustomobject]@{ path = $bonsaiSrv.path; sha256 = $lockedServerSha256; sourceBuildTrial = $false }
             }
@@ -955,6 +1328,11 @@ try {
             if ($pairSrv.sourceBuildTrial) {
                 $req['sourceBuildTrial'] = $true
                 $req['serverSha256'] = $pairSrv.sha256
+                if (-not [string]::IsNullOrWhiteSpace($BonsaiServerPath)) {
+                    $bonsaiSplitSrv = & $resolveBonsaiServer
+                    $req['bonsaiServerPath'] = $bonsaiSplitSrv.path
+                    $req['bonsaiServerSha256'] = $bonsaiSplitSrv.sha256
+                }
             } else {
                 $req['serverSha256'] = $lockedServerSha256
             }
@@ -977,12 +1355,176 @@ try {
                 captureReceipt      = $run.response
             }
         }
+        'PrepareReview' {
+            foreach ($reqParam in @(
+                @{ Name = '-CaptureReceiptPath'; Value = $CaptureReceiptPath },
+                @{ Name = '-EvidencePath'; Value = $EvidencePath },
+                @{ Name = '-ResponsesPath'; Value = $ResponsesPath }
+            )) {
+                if ([string]::IsNullOrWhiteSpace($reqParam.Value)) {
+                    throw "$($reqParam.Name) is required for -Mode PrepareReview."
+                }
+            }
+            foreach ($outCheck in @($effectiveBlindKeyPath, $effectivePacketPath, $effectiveReviewerContextPaths[0], $effectiveReviewerContextPaths[1])) {
+                if (Test-HasGitAncestor -Path $outCheck) {
+                    throw "PrepareReview output path '$outCheck' must be outside any .git checkout."
+                }
+            }
+            $capFile = Resolve-StagedInputFile -SourcePath $CaptureReceiptPath -StageRoot $stageRoot -StageName 'capture-receipt.json' -Label 'Capture receipt'
+            $evFile = Resolve-StagedInputFile -SourcePath $EvidencePath -StageRoot $stageRoot -StageName 'evidence.json' -Label 'Projector evidence'
+            $respFile = Resolve-StagedInputFile -SourcePath $ResponsesPath -StageRoot $stageRoot -StageName 'responses.json' -Label 'Projector responses'
+            $prepReq = [ordered]@{
+                schemaVersion        = 1
+                operation            = 'prepare-projector-review'
+                captureReceiptPath   = $capFile.path
+                captureReceiptSha256 = $capFile.sha256
+                evidencePath         = $evFile.path
+                responsesPath        = $respFile.path
+                blindKeyPath         = $effectiveBlindKeyPath
+                packetOutputPath     = $effectivePacketPath
+                reviewerContextPaths = $effectiveReviewerContextPaths
+            }
+            if (-not [string]::IsNullOrWhiteSpace($BlindSalt)) {
+                $prepReq['blindSalt'] = $BlindSalt
+            }
+            $prepRun = Invoke-StagedZwz2Screen -ExePath $stagedTool.path -StageRoot $stageRoot -RequestName 'prepare-projector-review' -Request $prepReq
+            if ($prepRun.exitCode -ne 0) {
+                throw "prepare-projector-review failed (exit $($prepRun.exitCode)): $($prepRun.stderrText)"
+            }
+            $written = Write-Utf8NoBomJson -Path $effectiveReceiptPath -Data $prepRun.response
+            $resultSummary = [ordered]@{
+                schemaVersion        = 1
+                mode                 = $Mode
+                stagedHelperSha256   = $stagedTool.sha256
+                receiptPath          = $written.path
+                receiptSha256        = $written.sha256
+                blindKeyPath         = $effectiveBlindKeyPath
+                packetOutputPath     = $effectivePacketPath
+                reviewerContextPaths = $effectiveReviewerContextPaths
+                prepareReview        = $prepRun.response
+            }
+        }
+        'ApplyAndCompare' {
+            foreach ($reqParam in @(
+                @{ Name = '-CaptureReceiptPath'; Value = $CaptureReceiptPath },
+                @{ Name = '-EvidencePath'; Value = $EvidencePath },
+                @{ Name = '-BlindKeyPath'; Value = $BlindKeyPath },
+                @{ Name = '-PacketPath'; Value = $PacketPath },
+                @{ Name = '-PrimaryReviewPath'; Value = $PrimaryReviewPath },
+                @{ Name = '-SecondaryReviewPath'; Value = $SecondaryReviewPath }
+            )) {
+                if ([string]::IsNullOrWhiteSpace($reqParam.Value)) {
+                    throw "$($reqParam.Name) is required for -Mode ApplyAndCompare."
+                }
+            }
+            foreach ($outCheck in @($effectiveScoredEvidencePath, $effectiveApplyReceiptPath)) {
+                if (Test-HasGitAncestor -Path $outCheck) {
+                    throw "ApplyAndCompare output path '$outCheck' must be outside any .git checkout."
+                }
+            }
+            $capFile = Resolve-StagedInputFile -SourcePath $CaptureReceiptPath -StageRoot $stageRoot -StageName 'capture-receipt.json' -Label 'Capture receipt'
+            $evFile = Resolve-StagedInputFile -SourcePath $EvidencePath -StageRoot $stageRoot -StageName 'evidence.json' -Label 'Projector evidence'
+            $keyFile = Resolve-StagedInputFile -SourcePath $BlindKeyPath -StageRoot $stageRoot -StageName 'blind-key.json' -Label 'Blind key'
+            $pktFile = Resolve-StagedInputFile -SourcePath $PacketPath -StageRoot $stageRoot -StageName 'blind-packet.json' -Label 'Blind packet'
+            $primFile = Resolve-StagedInputFile -SourcePath $PrimaryReviewPath -StageRoot $stageRoot -StageName 'review-primary.json' -Label 'Primary review'
+            $secFile = Resolve-StagedInputFile -SourcePath $SecondaryReviewPath -StageRoot $stageRoot -StageName 'review-secondary.json' -Label 'Secondary review'
+            $ctx0File = Resolve-StagedInputFile -SourcePath $effectiveReviewerContextPaths[0] -StageRoot $stageRoot -StageName 'reviewer-context-primary.json' -Label 'Primary reviewer context'
+            $ctx1File = Resolve-StagedInputFile -SourcePath $effectiveReviewerContextPaths[1] -StageRoot $stageRoot -StageName 'reviewer-context-secondary.json' -Label 'Secondary reviewer context'
+            $u5 = & $stageU5
+
+            $capDoc = Get-Content -LiteralPath $capFile.path -Raw -Encoding UTF8 | ConvertFrom-Json -Depth 64
+            $capHelperSha = if ($capDoc.PSObject.Properties['helperIdentity'] -and $null -ne $capDoc.helperIdentity -and -not [string]::IsNullOrWhiteSpace([string]$capDoc.helperIdentity.sha256)) {
+                [string]$capDoc.helperIdentity.sha256
+            } else {
+                throw "Capture receipt '$($capFile.path)' is missing helperIdentity.sha256."
+            }
+            $capPinScope = if ($capDoc.PSObject.Properties['serverPinScope']) { [string]$capDoc.serverPinScope } else { '' }
+            $capSourceServerSha = if ($capPinScope -ceq 'source-built-trial') {
+                if ($capDoc.PSObject.Properties['serverIdentity'] -and $null -ne $capDoc.serverIdentity -and -not [string]::IsNullOrWhiteSpace([string]$capDoc.serverIdentity.sha256)) {
+                    [string]$capDoc.serverIdentity.sha256
+                } else {
+                    throw "Source-built capture receipt '$($capFile.path)' is missing serverIdentity.sha256."
+                }
+            } else {
+                $null
+            }
+
+            $applyReq = [ordered]@{
+                schemaVersion         = 1
+                operation             = 'apply-projector-review'
+                captureReceiptPath    = $capFile.path
+                captureReceiptSha256  = $capFile.sha256
+                evidencePath          = $evFile.path
+                evidenceSha256        = $evFile.sha256
+                blindKeyPath          = $keyFile.path
+                blindKeySha256        = $keyFile.sha256
+                packetPath            = $pktFile.path
+                packetSha256          = $pktFile.sha256
+                primaryReviewPath     = $primFile.path
+                primaryReviewSha256   = $primFile.sha256
+                secondaryReviewPath   = $secFile.path
+                secondaryReviewSha256 = $secFile.sha256
+                imageQualifications   = @(
+                    [ordered]@{ path = $u5.alpha.path; sha256 = $u5.alpha.sha256 },
+                    [ordered]@{ path = $u5.bravo.path; sha256 = $u5.bravo.sha256 }
+                )
+                reviewerContexts      = @(
+                    [ordered]@{ path = $ctx0File.path; sha256 = $ctx0File.sha256 },
+                    [ordered]@{ path = $ctx1File.path; sha256 = $ctx1File.sha256 }
+                )
+                outputPath            = $effectiveScoredEvidencePath
+            }
+            $applyRun = Invoke-StagedZwz2Screen -ExePath $stagedTool.path -StageRoot $stageRoot -RequestName 'apply-projector-review' -Request $applyReq
+            if ($applyRun.exitCode -ne 0) {
+                throw "apply-projector-review failed (exit $($applyRun.exitCode)): $($applyRun.stderrText)"
+            }
+            if ($null -eq $applyRun.response -or -not $applyRun.response.PSObject.Properties['status'] -or [string]$applyRun.response.status -cne 'projector-review-applied') {
+                throw "apply-projector-review did not report status 'projector-review-applied'."
+            }
+            $applyWritten = Write-Utf8NoBomJson -Path $effectiveApplyReceiptPath -Data $applyRun.response
+
+            $compareReq = [ordered]@{
+                schemaVersion        = 1
+                operation            = 'compare-projector'
+                mode                 = 'heldout-pair'
+                expectedAdapterMode  = $effectiveExpectedAdapterMode
+                captureReceiptPath   = $capFile.path
+                captureReceiptSha256 = $capFile.sha256
+                helperSha256         = $capHelperSha
+                scoredEvidencePath   = $effectiveScoredEvidencePath
+                applyReceiptPath     = $applyWritten.path
+                applyReceiptSha256   = $applyWritten.sha256
+            }
+            if (-not [string]::IsNullOrWhiteSpace($capSourceServerSha)) {
+                $compareReq['sourceBuildServerSha256'] = $capSourceServerSha
+            }
+            $cmpRun = Invoke-StagedZwz2Screen -ExePath $stagedTool.path -StageRoot $stageRoot -RequestName 'compare-projector-heldout-pair' -Request $compareReq
+            if ($cmpRun.exitCode -ne 0) {
+                throw "compare-projector (heldout-pair) failed (exit $($cmpRun.exitCode)): $($cmpRun.stderrText)"
+            }
+            $summaryPayload = [ordered]@{
+                schemaVersion           = 1
+                mode                    = $Mode
+                expectedAdapterMode     = $effectiveExpectedAdapterMode
+                stagedHelperSha256      = $stagedTool.sha256
+                scoredEvidencePath      = $effectiveScoredEvidencePath
+                applyReceiptPath        = $applyWritten.path
+                applyReceiptSha256      = $applyWritten.sha256
+                applyProjectorReview    = $applyRun.response
+                compareProjectorRequest = $compareReq
+                compareProjector        = $cmpRun.response
+            }
+            $summaryWritten = Write-Utf8NoBomJson -Path $effectiveReceiptPath -Data $summaryPayload
+            $summaryPayload['receiptPath'] = $summaryWritten.path
+            $summaryPayload['receiptSha256'] = $summaryWritten.sha256
+            $resultSummary = $summaryPayload
+        }
         'Readiness' {
             $u5 = & $stageU5
             $req = [ordered]@{
                 schemaVersion = 1
                 operation     = 'readiness'
-                track         = 'zwz2-projector'
+                track         = $Track
                 u5Alpha       = [ordered]@{ path = $u5.alpha.path; sha256 = $u5.alpha.sha256 }
                 u5Bravo       = [ordered]@{ path = $u5.bravo.path; sha256 = $u5.bravo.sha256 }
             }
@@ -995,6 +1537,19 @@ try {
                     -StageRoot $stageRoot -StageName 'discovery-zwz2-receipt.json'
                 $req['discoveryReceipt'] = $resolvedDisc.pin
             }
+            if (-not [string]::IsNullOrWhiteSpace($X1DiscoveryReceiptPath)) {
+                $resolvedX1 = Get-DiscoveryPinFromReceiptFile -ReceiptPath $X1DiscoveryReceiptPath `
+                    -StageRoot $stageRoot -StageName 'discovery-x1-receipt.json'
+                $req['x1DiscoveryReceipt'] = $resolvedX1.pin
+            }
+            if (-not [string]::IsNullOrWhiteSpace($HeldoutProjectorComparePath)) {
+                $req['heldoutProjectorCompare'] = Resolve-HeldoutComparePayload -SourcePath $HeldoutProjectorComparePath `
+                    -StageRoot $stageRoot -StagePrefix 'heldout-none' -Label 'HeldoutProjectorComparePath'
+            }
+            if (-not [string]::IsNullOrWhiteSpace($HeldoutDaisyroseComparePath)) {
+                $req['heldoutDaisyroseProjectorCompare'] = Resolve-HeldoutComparePayload -SourcePath $HeldoutDaisyroseComparePath `
+                    -StageRoot $stageRoot -StagePrefix 'heldout-daisyrose' -Label 'HeldoutDaisyroseComparePath'
+            }
             $run = Invoke-StagedZwz2Screen -ExePath $stagedTool.path -StageRoot $stageRoot -RequestName 'readiness' -Request $req
             if ($run.exitCode -ne 0) {
                 throw "zwz2-screen readiness failed (exit $($run.exitCode)): $($run.stderrText)"
@@ -1003,6 +1558,7 @@ try {
             $resultSummary = [ordered]@{
                 schemaVersion      = 1
                 mode               = $Mode
+                track              = $Track
                 stagedHelperSha256 = $stagedTool.sha256
                 receiptPath        = $written.path
                 receiptSha256      = $written.sha256
