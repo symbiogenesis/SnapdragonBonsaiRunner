@@ -430,6 +430,43 @@ fn settings_modal_owns_shortcuts_on_the_first_frame_it_opens() {
 }
 
 #[test]
+fn voice_settings_toggle_speech_edits_independently_without_changing_the_draft() -> io::Result<()> {
+    let mut chat = harness([1180.0, 860.0], false);
+    let (mut request, directory) = startup_tests::fixture_with_broker(false)?;
+    request.asr_edit_preference = Some(true);
+    request.tts_edit_preference = Some(true);
+    chat.state_mut().app.setup.request = Some(request);
+    let draft = chat.state().app.input.clone();
+    open_settings(&mut chat);
+    select_page(&mut chat, "Voice");
+    let asr = "Use smaller transcription model with recovery";
+    let tts = "Use VoiceDesign edit for read aloud";
+    for (label, original_asr, original_tts) in [
+        (asr, true, false),
+        (tts, true, true),
+        (asr, false, true),
+        (tts, false, false),
+    ] {
+        chat.get_by_role_and_label(egui::Role::CheckBox, label)
+            .scroll_to_me();
+        chat.run();
+        chat.get_by_role_and_label(egui::Role::CheckBox, label)
+            .click();
+        chat.run();
+        let prefs = chat.state().app.appearance;
+        assert_eq!(prefs.original_asr, original_asr);
+        assert_eq!(prefs.original_tts, original_tts);
+        assert_eq!(chat.state().app.input, draft);
+        assert!(chat.state().commands.try_recv().is_err());
+    }
+    chat.state_mut().app.preview = true;
+    chat.run();
+    assert!(chat.query_by_label(asr).is_none());
+    assert!(chat.query_by_label(tts).is_none());
+    std::fs::remove_dir_all(directory)
+}
+
+#[test]
 fn settings_response_scope_stays_with_its_conversation_and_voice_is_shared() {
     let mut chat = harness([1180.0, 860.0], false);
     let original = chat.state().app.active_conversation;

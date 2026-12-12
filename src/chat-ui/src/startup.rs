@@ -55,6 +55,9 @@ pub(crate) struct Request {
     pub(crate) portable_update: bool,
     pub(crate) vision_projector_cli_override: bool,
     pub(crate) vision_projector_override: Option<bonsai_cpu_policy::VisionProjector>,
+    // None keeps the service under explicit launch or external ownership.
+    pub(crate) asr_edit_preference: Option<bool>,
+    pub(crate) tts_edit_preference: Option<bool>,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -68,6 +71,14 @@ struct RequestedStartup {
     tts_key_file: Option<String>,
     #[serde(default)]
     no_tts: bool,
+    #[serde(default)]
+    tts_quantization: Option<String>,
+    #[serde(default)]
+    no_tts_weight_edit: bool,
+    #[serde(default)]
+    asr_weight_edit: Option<bool>,
+    #[serde(default)]
+    no_asr_weight_edit: bool,
     #[serde(default)]
     no_speech_models: bool,
     #[serde(default)]
@@ -89,6 +100,11 @@ struct RequestedStartup {
 }
 
 impl Request {
+    pub(crate) fn select_speech_edits(&mut self, asr: bool, tts: bool) {
+        self.asr_edit_preference = self.asr_edit_preference.map(|_| asr);
+        self.tts_edit_preference = self.tts_edit_preference.map(|_| tts);
+    }
+
     pub(crate) fn update_tool(&self) -> &Path {
         &self.executable
     }
@@ -152,6 +168,22 @@ impl Request {
             !speech.speech_models_only && (!speech.no_speech_models || has_canary_key);
         let tts_configured = !speech.speech_models_only
             && ((!speech.no_speech_models && !speech.no_tts) || has_tts_key);
+        let managed = preparation == Preparation::Staged && !speech.no_speech_models;
+        let asr_edit_preference = (managed
+            && canary_configured
+            && !has_canary_key
+            && speech.asr_weight_edit.is_none()
+            && !speech.no_asr_weight_edit)
+            .then_some(true);
+        let tts_edit_preference = (managed
+            && tts_configured
+            && !has_tts_key
+            && !speech.no_tts_weight_edit
+            && speech
+                .tts_quantization
+                .as_deref()
+                .is_none_or(|q| q.eq_ignore_ascii_case("Q8_0")))
+        .then_some(true);
         let working = request
             .parent()
             .ok_or_else(|| io::Error::other("Startup request needs an external parent directory."))?
@@ -171,6 +203,8 @@ impl Request {
             portable_update,
             vision_projector_cli_override,
             vision_projector_override: None,
+            asr_edit_preference,
+            tts_edit_preference,
         })
     }
 }
@@ -313,6 +347,14 @@ fn prepare_stage_payload(
     }
     if let Some(broker) = broker {
         object.insert("BrokerPath".into(), serde_json::json!(broker));
+    }
+    if stage != "model" {
+        if request.asr_edit_preference == Some(false) {
+            object.insert("NoAsrWeightEdit".into(), true.into());
+        }
+        if request.tts_edit_preference == Some(false) {
+            object.insert("NoTtsWeightEdit".into(), true.into());
+        }
     }
     if !request.vision_projector_cli_override
         && let Some(projector) = request.vision_projector_override
@@ -808,6 +850,8 @@ mod tests {
             portable_update: false,
             vision_projector_cli_override: false,
             vision_projector_override: None,
+            asr_edit_preference: Some(true),
+            tts_edit_preference: Some(true),
         };
         let (outgoing, incoming) = mpsc::sync_channel(2);
         let (release, gate) = mpsc::channel();
@@ -864,6 +908,8 @@ mod tests {
             portable_update: false,
             vision_projector_cli_override: false,
             vision_projector_override: None,
+            asr_edit_preference: Some(true),
+            tts_edit_preference: Some(true),
         };
         for (cancelled, staged, speech) in [
             (false, true, true),
@@ -1308,6 +1354,61 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
 
         fs::remove_dir_all(&root)
+    }
+
+    #[test]
+    fn speech_edit_preferences_follow_owned_setup_and_preserve_launch_overrides() -> io::Result<()>
+    {
+        let directory = scratch("speech-weight-edits")?;
+        let tool = directory.join("tool.exe");
+        let payload = directory.join("startup.json");
+        fs::write(&tool, [])?;
+        let parse = |body: serde_json::Value| -> io::Result<Request> {
+            fs::write(&payload, serde_json::to_vec(&body)?)?;
+            Request::parse(&[
+                "--startup-tool".into(),
+                tool.clone().into_os_string(),
+                "--startup-request".into(),
+                payload.clone().into_os_string(),
+                "--startup-data-directory".into(),
+                directory.clone().into_os_string(),
+            ])
+        };
+        let mut request = parse(serde_json::json!({"PreparationStage": "all"}))?;
+        assert_eq!(request.asr_edit_preference, Some(true));
+        assert_eq!(request.tts_edit_preference, Some(true));
+        for (asr, tts) in [(true, true), (false, true), (true, false), (false, false)] {
+            request.select_speech_edits(asr, tts);
+            for stage in ["model", "speech"] {
+                let prepared = prepare_stage_payload(&request, stage, None)?;
+                assert_eq!(
+                    prepared.get("NoAsrWeightEdit"),
+                    (stage == "speech" && !asr).then_some(&serde_json::Value::Bool(true))
+                );
+                assert_eq!(
+                    prepared.get("NoTtsWeightEdit"),
+                    (stage == "speech" && !tts).then_some(&serde_json::Value::Bool(true))
+                );
+            }
+        }
+        for body in [
+            serde_json::json!({}),
+            serde_json::json!({"PreparationStage":"all", "NoSpeechModels":true}),
+            serde_json::json!({"PreparationStage":"all", "CanaryKeyFile":"asr.key", "TtsKeyFile":"tts.key"}),
+            serde_json::json!({"PreparationStage":"all", "AsrWeightEdit":true, "TtsQuantization":"Q4_K_M"}),
+            serde_json::json!({"PreparationStage":"all", "AsrWeightEdit":false, "NoTts":true}),
+            serde_json::json!({"PreparationStage":"all", "NoAsrWeightEdit":true, "NoTtsWeightEdit":true}),
+        ] {
+            let mut fixed = parse(body.clone())?;
+            fixed.select_speech_edits(false, false);
+            assert!(fixed.asr_edit_preference.is_none());
+            assert!(fixed.tts_edit_preference.is_none());
+            let prepared = prepare_stage_payload(&fixed, "speech", None)?;
+            for name in ["AsrWeightEdit", "NoAsrWeightEdit", "NoTtsWeightEdit"] {
+                assert_eq!(prepared.get(name), body.get(name));
+            }
+        }
+        fs::remove_dir_all(directory)
     }
 
     #[test]

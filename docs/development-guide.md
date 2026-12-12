@@ -671,6 +671,13 @@ The native Diagnostics view records the selected recognizer. Use `--no-asr-weigh
 to restore the original Q8_0 ASR profile. Held-out transcription, latency
 and process-memory comparisons remain pending.
 
+In **Settings → Voice → Speech models**, turn either weight edit off to
+restore the original speech model. The choices persist on this device,
+independent of conversation saving. They apply on the next launch or
+speech setup retry. Explicit launch choices take precedence. External
+services and Q4_K_M synthesis are unaffected. The settings page and
+Diagnostics show which speech models setup selected, including Q8_0 fallback.
+
 TTS automatically reserves two logical CPUs, with at least one inference thread;
 `bonsai-tools chat --tts-threads 1` through `256` selects an explicit budget and zero restores
 automatic sizing. More threads do not imply better throughput. Q8_0 remains the

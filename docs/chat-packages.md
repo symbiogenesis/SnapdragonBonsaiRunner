@@ -195,6 +195,10 @@ preparation, credentials, Jobs and retry policy. Progress, Pause setup and Retry
 setup are available in the window; speech retry stays separate. No microphone
 activates at installation or launch.
 
+Use **Settings → Voice → Speech models** for separate device preferences
+for transcription and read aloud. Changes apply when speech setup next
+runs. Explicit launch choices override the corresponding preference.
+
 The Q8_0 TTS companion includes the frozen VoiceDesign-to-Base adapter.
 Set `NoTtsWeightEdit: true` in installed launch options to restore the
 original Q8_0 Base talker on the next app launch.

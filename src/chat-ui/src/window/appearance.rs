@@ -118,6 +118,10 @@ pub(super) struct Preferences {
     pub(super) sidebar_visible: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) vision_projector_preference: Option<bonsai_cpu_policy::VisionProjector>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) original_asr: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) original_tts: bool,
 }
 
 impl Default for Preferences {
@@ -129,6 +133,8 @@ impl Default for Preferences {
             sidebar_width: 256.0,
             sidebar_visible: true,
             vision_projector_preference: None,
+            original_asr: false,
+            original_tts: false,
         }
     }
 }
@@ -624,6 +630,8 @@ mod tests {
             sidebar_width: 216.0,
             sidebar_visible: false,
             vision_projector_preference: Some(bonsai_cpu_policy::VisionProjector::Zwz2),
+            original_asr: true,
+            original_tts: true,
         };
         store.queue(latest)?;
         drop(store);
@@ -929,6 +937,7 @@ mod tests {
         assert_eq!(loaded.text_size, 18);
         assert_eq!(loaded.reading_width, 840);
         assert_eq!(loaded.vision_projector_preference, None);
+        assert!(!loaded.original_asr && !loaded.original_tts);
 
         for projector in [
             Some(bonsai_cpu_policy::VisionProjector::Bonsai),
