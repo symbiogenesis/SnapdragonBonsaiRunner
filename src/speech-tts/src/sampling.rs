@@ -392,13 +392,7 @@ impl SamplerScratch {
     }
 }
 
-fn top_k_mask_with_scratch(logits: &mut [f32], top_k: i32, tmp: &mut Vec<f32>) {
-    if logits
-        .iter()
-        .any(|&logit| !logit.is_finite() && logit != f32::NEG_INFINITY)
-    {
-        return;
-    }
+fn mask_validated_top_k(logits: &mut [f32], top_k: i32, tmp: &mut Vec<f32>) {
     if let Ok(k) = usize::try_from(top_k)
         && k > 0
         && k < logits.len()
@@ -422,32 +416,19 @@ fn top_k_mask_with_scratch(logits: &mut [f32], top_k: i32, tmp: &mut Vec<f32>) {
     reason = "Sampler policy is private to the speech crate and captured-observation replay."
 )]
 pub(super) fn top_k_mask(logits: &mut [f32], top_k: i32) {
-    let mut tmp = Vec::new();
-    top_k_mask_with_scratch(logits, top_k, &mut tmp);
+    if greedy_argmax(logits).is_some() {
+        mask_validated_top_k(logits, top_k, &mut Vec::new());
+    }
 }
 
-fn top_p_mask_with_temperature_into(
+fn mask_validated_top_p(
     logits: &mut [f32],
+    max_logit: f32,
     top_p: f32,
     temperature: f32,
     sorted_buf: &mut Vec<TokenWeight>,
 ) {
-    if !(top_p > 0.0 && top_p < 1.0)
-        || !(temperature.is_finite() && temperature > 0.0)
-        || logits.is_empty()
-    {
-        return;
-    }
-    let mut max_logit = f32::NEG_INFINITY;
-    for &logit in logits.iter() {
-        if !logit.is_finite() && logit != f32::NEG_INFINITY {
-            return;
-        }
-        if logit > max_logit {
-            max_logit = logit;
-        }
-    }
-    if !max_logit.is_finite() {
+    if !(top_p > 0.0 && top_p < 1.0) || !(temperature.is_finite() && temperature > 0.0) {
         return;
     }
     let max_f64 = f64::from(max_logit);
@@ -496,8 +477,10 @@ fn top_p_mask_with_temperature_into(
 
 #[cfg(test)]
 fn top_p_mask_with_temperature(logits: &mut [f32], top_p: f32, temperature: f32) {
-    let mut sorted_buf = Vec::new();
-    top_p_mask_with_temperature_into(logits, top_p, temperature, &mut sorted_buf);
+    if let Some(best) = greedy_argmax(logits) {
+        let max_logit = logits[best];
+        mask_validated_top_p(logits, max_logit, top_p, temperature, &mut Vec::new());
+    }
 }
 
 /// Apply the pinned top-p nucleus mask in place at unit temperature (`0.0 < top_p < 1.0`).
@@ -585,42 +568,39 @@ fn sample_top_k_p_inner(
         || params.temperature < 0.0
         || !params.repetition_penalty.is_finite()
         || params.repetition_penalty <= 0.0
-        || logits
+    {
+        return None;
+    }
+    // Only a penalty can mutate logits before the validating argmax. Reject
+    // invalid input first, then let argmax catch any overflow in the penalty.
+    if !history.is_empty()
+        && (logits
             .iter()
             .any(|&logit| !logit.is_finite() && logit != f32::NEG_INFINITY)
+            || !repetition_penalty(logits, history, params.repetition_penalty, seen))
     {
         return None;
     }
-    if !repetition_penalty(logits, history, params.repetition_penalty, seen) {
-        return None;
-    }
-    if logits
-        .iter()
-        .any(|&logit| !logit.is_finite() && logit != f32::NEG_INFINITY)
-    {
-        return None;
-    }
+    let choice = greedy_argmax(logits)?;
     if params.temperature == 0.0 {
-        let choice = greedy_argmax(logits)?;
         if let Some(dump) = dump_u_out {
             *dump = -1.0;
         }
         return Some(choice);
     }
-    top_k_mask_with_scratch(logits, params.top_k, top_k_buf);
-    top_p_mask_with_temperature_into(logits, params.top_p, params.temperature, distribution);
-
-    let mut max_val = f32::NEG_INFINITY;
-    for &logit in logits.iter() {
-        if !logit.is_finite() && logit != f32::NEG_INFINITY {
-            return None;
-        }
-        if logit > max_val {
-            max_val = logit;
-        }
-    }
-    if !max_val.is_finite() {
-        return None;
+    // Top-k preserves every maximum. Top-p can drop the original winner
+    // on a tie (including rounded weights), so rescan only if it was masked.
+    mask_validated_top_k(logits, params.top_k, top_k_buf);
+    let mut max_val = logits[choice];
+    mask_validated_top_p(
+        logits,
+        max_val,
+        params.top_p,
+        params.temperature,
+        distribution,
+    );
+    if !logits[choice].is_finite() {
+        max_val = logits[greedy_argmax(logits)?];
     }
     let max_f64 = f64::from(max_val);
     let temp_f64 = f64::from(params.temperature);
@@ -868,6 +848,67 @@ mod tests {
                 sample_top_k_p_with_scratch(&mut single, without_top_p, &[], &mut scratch, None),
                 Some(1)
             );
+        }
+    }
+
+    #[test]
+    fn sampler_keeps_top_k_ties_and_rechecks_the_winner_after_masking() {
+        let params = SampleTopKPParams {
+            temperature: 1.0,
+            top_k: 50,
+            top_p: 1.0,
+            repetition_penalty: 1.0,
+            seed: 7,
+            philox_subseq: 11,
+        };
+        let mut scratch = SamplerScratch::new(2048);
+        let mut logits = [-1.0; 2048];
+        logits[100..151].fill(0.0);
+        let mut draw = -1.0;
+        let choice =
+            sample_top_k_p_with_scratch(&mut logits, params, &[], &mut scratch, Some(&mut draw));
+        let expected_draw = crate::philox::uniform(params.seed, params.philox_subseq, 0);
+        assert_eq!(draw.to_bits(), expected_draw.to_bits());
+        let expected = (1_u8..=51).find(|&i| f64::from(i) >= f64::from(expected_draw) * 51.0);
+        assert_eq!(choice, expected.map(|i| 99 + usize::from(i)));
+        assert_eq!(scratch.distribution.len(), 51);
+        assert_eq!(logits[100..151], [0.0; 51]);
+
+        // Distinct logits round to equal f64 exp weights. Stable insertion
+        // order retains the first token and masks the original argmax.
+        let mut tied = [0.0, f32::from_bits(1)];
+        let nucleus = SampleTopKPParams {
+            top_p: 0.1,
+            ..params
+        };
+        assert_eq!(
+            sample_top_k_p_with_scratch(&mut tied, nucleus, &[], &mut scratch, None),
+            Some(0)
+        );
+        assert_eq!(tied, [0.0, f32::NEG_INFINITY]);
+    }
+
+    #[test]
+    fn sampler_rejects_invalid_logits_before_and_after_repetition() {
+        let params = SampleTopKPParams {
+            temperature: 0.9,
+            top_k: 1,
+            top_p: 0.9,
+            repetition_penalty: 0.5,
+            seed: 7,
+            philox_subseq: 0,
+        };
+        let mut draw = -1.0;
+        for (mut logits, expected) in [
+            ([2.0, f32::INFINITY], [2.0, f32::INFINITY]),
+            ([f32::MAX, 2.0], [f32::INFINITY, 2.0]),
+        ] {
+            assert_eq!(
+                sample_top_k_p(&mut logits, params, &[0], &mut [0; 2], Some(&mut draw)),
+                None
+            );
+            assert_eq!(logits, expected);
+            assert_eq!(draw, -1.0);
         }
     }
 
