@@ -36,6 +36,11 @@ const HASH_BUFFER_BYTES: usize = 1024 * 1024;
 pub const MAX_COMPACTED_FFN_PLAN_BYTES: u64 = 4 * 1024 * 1024;
 /// Largest frozen FFN compensation JSON accepted by the native Prism loader.
 pub const MAX_FFN_COMPENSATION_BYTES: u64 = 8 * 1024 * 1024;
+/// A set of 2..=64 independent FFN recoveries. Individual bounds still apply.
+pub const MAX_FFN_RECOVERY_SET_BYTES: u64 = 256 * 1024 * 1024;
+
+#[cfg(feature = "archive")]
+pub mod ffn_recovery;
 
 fn verification_buffer(bytes: u64) -> Vec<u8> {
     vec![
