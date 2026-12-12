@@ -596,23 +596,36 @@ fn verify_original_prism_plan(state: &Path, plan: &ReleasePlan) -> Result<()> {
         || original.runner_sha2 != plan.runner_sha2
         || original.requires_prism_runtime != plan.requires_prism_runtime
         || original.include_prism_runtime != plan.include_prism_runtime
+        || effective_prism_mode(&original) != effective_prism_mode(plan)
+        || original.skip_prism_crates != plan.skip_prism_crates
     {
         return Err("Inherited Prism identities differ from the original release plan.".into());
     }
     Ok(())
 }
 
-fn verify_reused_prism(prism: &ReleaseSource<'_>, version: &str) -> Result<()> {
-    let commit = prism
-        .recorded_commit()?
-        .ok_or("The original Prism operation has no recorded commit.")?;
+fn published_prism_commit(prism: &ReleaseSource<'_>, plan: &ReleasePlan) -> Result<String> {
+    if effective_prism_mode(plan) == PrismStageMode::BuildAndPublish {
+        prism
+            .recorded_commit()?
+            .ok_or_else(|| "The original Prism operation has no recorded commit.".into())
+    } else {
+        Ok(prism.base_commit.into())
+    }
+}
+
+fn verify_reused_prism(prism: &ReleaseSource<'_>, plan: &ReleasePlan) -> Result<()> {
+    let commit = published_prism_commit(prism, plan)?;
     let remote = prism.remote_refs()?;
     if remote.tag_commit.as_deref() != Some(&commit) {
         return Err("The original Prism release tag does not bind the recorded commit.".into());
     }
     prism.check_local_tag(Some(&commit))?;
     prism.check_remote(&remote, Some(&commit))?;
-    github::verify_published_prism(prism.root, &commit, version, prism.state_dir)
+    if effective_prism_mode(plan) == PrismStageMode::BuildAndPublish && !plan.skip_prism_crates {
+        github::verify_published_prism(prism.root, &commit, &plan.prism_version, prism.state_dir)?;
+    }
+    Ok(())
 }
 
 fn read_input(root: &Path, name: &str) -> Result<String> {
@@ -797,26 +810,13 @@ fn deploy(
         .unwrap_or(&plan.runner_base_commit);
     thread::scope(|scope| {
         let prism_preflight = scope.spawn(|| {
-            if plan.reuse_prism_from.is_some() {
-                verify_reused_prism(prism, &plan.prism_version)
+            if plan.reuse_prism_from.is_some() || mode == PrismStageMode::ReusePublishedRelease {
+                verify_reused_prism(prism, plan)
             } else {
-                match mode {
-                    PrismStageMode::AlreadyPinned => Ok(()),
-                    PrismStageMode::ReusePublishedRelease => {
-                        // An existing publication belongs to the reviewed HEAD.
-                        // There is no coordinator-created Prism preparation commit.
-                        prism.check_local_tag(Some(prism.base_commit))?;
-                        let remote = prism.remote_refs()?;
-                        if remote.tag_commit.as_deref() != Some(prism.base_commit) {
-                            return Err(format!(
-                                "Published Prism tag {} changed since preview.",
-                                prism.tag
-                            ));
-                        }
-                        prism.check_remote(&remote, Some(prism.base_commit))
-                    }
-                    PrismStageMode::BuildAndPublish => prism.preflight(&[]),
+                if mode == PrismStageMode::BuildAndPublish {
+                    prism.preflight(&[])?;
                 }
+                Ok(())
             }
         });
         let runner_preflight = scope.spawn(|| {
@@ -1373,9 +1373,7 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     prism.check_main(&prism_head)?;
     if plan.reuse_prism_from.is_some() {
         verify_original_prism_plan(&prism_state, &plan)?;
-        let recorded = prism
-            .recorded_commit()?
-            .ok_or("The original Prism operation has no recorded commit.")?;
+        let recorded = published_prism_commit(&prism, &plan)?;
         prism.check_local_tag(Some(&recorded))?;
     }
     if reuse.is_some() {
@@ -1423,12 +1421,23 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
             &plan.runner_base_commit
         };
         runner_source::verify_inventory(runner.root, inventory_commit, &name, !prism_only)?;
+        if effective_prism_mode(&plan) == PrismStageMode::AlreadyPinned
+            && !prism_is_already_pinned(prism.base_commit, &plan.prism_version, runner.root)?
+        {
+            return Err("The reviewed Runner source no longer pins the planned Prism runtime. Preview a new operation.".into());
+        }
     }
     if include_prism_runtime && plan.reuse_prism_from.is_some() && !plan.include_prism_runtime {
         return Err("Use -IncludePrismRuntime when planning the original Prism operation.".into());
     }
     let mut plan_updated = false;
     if existing && skip_prism_crates && !plan.skip_prism_crates {
+        if plan.reuse_prism_from.is_some() || prism.recorded_commit()?.is_some() {
+            return Err(
+                "Cannot remove Prism crate publication from a prepared or inherited operation."
+                    .into(),
+            );
+        }
         plan.skip_prism_crates = true;
         plan_updated = true;
     }
@@ -1763,6 +1772,23 @@ mod tests {
         reused.runner_version = "0.3.21".into();
         verify_original_prism_plan(scratch.path(), &reused)?;
         assert!(!should_run_runner_crates_stage(&reused));
+        reused.skip_prism_crates = true;
+        assert!(verify_original_prism_plan(scratch.path(), &reused).is_err());
+        reused.skip_prism_crates = false;
+        reused.prism_mode = Some(PrismStageMode::ReusePublishedRelease);
+        assert!(verify_original_prism_plan(scratch.path(), &reused).is_err());
+        let prism = ReleaseSource {
+            root: scratch.path(),
+            state_dir: scratch.path(),
+            base_commit: &original.prism_base_commit,
+            kind: "prism",
+            tag: "v0.1.50".into(),
+            operation: "original",
+        };
+        assert_eq!(
+            published_prism_commit(&prism, &reused)?,
+            original.prism_base_commit
+        );
         Ok(())
     }
 
