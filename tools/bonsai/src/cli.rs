@@ -181,6 +181,7 @@ fn chat_options(arguments: &[OsString]) -> crate::Result<Map<String, Value>> {
             "--tts-quantization" => ("TtsQuantization", false, false),
             "--tts-threads" => ("TtsThreads", false, true),
             "--no-tts-weight-edit" => ("NoTtsWeightEdit", true, false),
+            "--tts-weight-edit" => ("TtsWeightEdit", true, false),
             "--no-asr-weight-edit" => ("NoAsrWeightEdit", true, false),
             "--asr-weight-edit" => ("AsrWeightEdit", true, false),
             "--native-row-workers" => ("NativeRowWorkers", false, true),
@@ -724,6 +725,18 @@ mod tests {
         assert_eq!(request["options"]["NoMmproj"], true);
         assert_eq!(request["options"]["NoDaisyRoseLora"], true);
         assert_eq!(request["options"]["NoSpeechModels"], true);
+        for (flag, key) in [
+            ("--asr-weight-edit", "AsrWeightEdit"),
+            ("--no-asr-weight-edit", "NoAsrWeightEdit"),
+            ("--tts-weight-edit", "TtsWeightEdit"),
+            ("--no-tts-weight-edit", "NoTtsWeightEdit"),
+        ] {
+            let mut speech = prefix.clone();
+            speech.push(flag.into());
+            assert_eq!(installed_chat(&speech)?["options"][key], true);
+            speech.push(flag.into());
+            assert!(installed_chat(&speech).is_err());
+        }
         let adapter = root.join("user data/adapters/daisyrose.gguf");
         let mut explicit = prefix.clone();
         explicit.extend(["--daisyrose-lora".into(), adapter.clone().into_os_string()]);

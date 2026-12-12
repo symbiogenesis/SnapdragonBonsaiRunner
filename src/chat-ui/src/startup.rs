@@ -58,6 +58,7 @@ pub(crate) struct Request {
     // None keeps the service under explicit launch or external ownership.
     pub(crate) asr_edit_preference: Option<bool>,
     pub(crate) tts_edit_preference: Option<bool>,
+    explicit_asr_edit: bool,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -75,6 +76,8 @@ struct RequestedStartup {
     tts_quantization: Option<String>,
     #[serde(default)]
     no_tts_weight_edit: bool,
+    #[serde(default)]
+    tts_weight_edit: Option<bool>,
     #[serde(default)]
     asr_weight_edit: Option<bool>,
     #[serde(default)]
@@ -103,6 +106,10 @@ impl Request {
     pub(crate) fn select_speech_edits(&mut self, asr: bool, tts: bool) {
         self.asr_edit_preference = self.asr_edit_preference.map(|_| asr);
         self.tts_edit_preference = self.tts_edit_preference.map(|_| tts);
+    }
+
+    pub(crate) fn expects_asr_edit(&self) -> bool {
+        self.explicit_asr_edit || self.asr_edit_preference == Some(true)
     }
 
     pub(crate) fn update_tool(&self) -> &Path {
@@ -179,6 +186,7 @@ impl Request {
             && tts_configured
             && !has_tts_key
             && !speech.no_tts_weight_edit
+            && speech.tts_weight_edit.is_none()
             && speech
                 .tts_quantization
                 .as_deref()
@@ -205,6 +213,7 @@ impl Request {
             vision_projector_override: None,
             asr_edit_preference,
             tts_edit_preference,
+            explicit_asr_edit: managed && !has_canary_key && speech.asr_weight_edit == Some(true),
         })
     }
 }
@@ -611,11 +620,15 @@ impl Session {
     }
 
     pub(crate) fn start(request: Request) -> io::Result<Self> {
-        Self::start_mode(request, None)
+        Self::start_mode(request, None, None)
     }
 
-    pub(crate) fn start_speech(request: Request, broker: PathBuf) -> io::Result<Self> {
-        Self::start_mode(request, Some(broker))
+    pub(crate) fn start_speech(
+        request: Request,
+        broker: PathBuf,
+        previous: Option<crate::speech::Session>,
+    ) -> io::Result<Self> {
+        Self::start_mode(request, Some(broker), previous)
     }
 
     fn create_unique_working_dir(
@@ -638,7 +651,11 @@ impl Session {
         }
     }
 
-    fn start_mode(mut request: Request, broker: Option<PathBuf>) -> io::Result<Self> {
+    fn start_mode(
+        mut request: Request,
+        broker: Option<PathBuf>,
+        previous: Option<crate::speech::Session>,
+    ) -> io::Result<Self> {
         // Exactly two results can be produced. Neither send can block teardown
         // when the window closes before consuming the model handoff.
         let (outgoing, incoming) = mpsc::sync_channel(2);
@@ -649,6 +666,15 @@ impl Session {
         let worker = thread::Builder::new()
             .name("bonsai-chat-prepare".into())
             .spawn(move || {
+                // Warm services can hold model and credential handles. Release
+                // these on the preparation worker before attempting a repair.
+                if let Some(mut previous) = previous
+                    && let Err(error) = previous.shutdown()
+                {
+                    let _sent =
+                        outgoing.send(Ok(Progress::Speech(Err(unconfirmed_cleanup(error)))));
+                    return;
+                }
                 let attempt = (|| {
                     static STARTUP_SEQUENCE: std::sync::atomic::AtomicU64 =
                         std::sync::atomic::AtomicU64::new(0);
@@ -852,6 +878,7 @@ mod tests {
             vision_projector_override: None,
             asr_edit_preference: Some(true),
             tts_edit_preference: Some(true),
+            explicit_asr_edit: false,
         };
         let (outgoing, incoming) = mpsc::sync_channel(2);
         let (release, gate) = mpsc::channel();
@@ -910,6 +937,7 @@ mod tests {
             vision_projector_override: None,
             asr_edit_preference: Some(true),
             tts_edit_preference: Some(true),
+            explicit_asr_edit: false,
         };
         for (cancelled, staged, speech) in [
             (false, true, true),
@@ -1379,6 +1407,7 @@ mod tests {
         assert_eq!(request.tts_edit_preference, Some(true));
         for (asr, tts) in [(true, true), (false, true), (true, false), (false, false)] {
             request.select_speech_edits(asr, tts);
+            assert_eq!(request.expects_asr_edit(), asr);
             for stage in ["model", "speech"] {
                 let prepared = prepare_stage_payload(&request, stage, None)?;
                 assert_eq!(
@@ -1397,14 +1426,25 @@ mod tests {
             serde_json::json!({"PreparationStage":"all", "CanaryKeyFile":"asr.key", "TtsKeyFile":"tts.key"}),
             serde_json::json!({"PreparationStage":"all", "AsrWeightEdit":true, "TtsQuantization":"Q4_K_M"}),
             serde_json::json!({"PreparationStage":"all", "AsrWeightEdit":false, "NoTts":true}),
+            serde_json::json!({"PreparationStage":"all", "AsrWeightEdit":true, "TtsWeightEdit":true}),
+            serde_json::json!({"PreparationStage":"all", "AsrWeightEdit":false, "TtsWeightEdit":false}),
             serde_json::json!({"PreparationStage":"all", "NoAsrWeightEdit":true, "NoTtsWeightEdit":true}),
         ] {
             let mut fixed = parse(body.clone())?;
             fixed.select_speech_edits(false, false);
             assert!(fixed.asr_edit_preference.is_none());
             assert!(fixed.tts_edit_preference.is_none());
+            assert_eq!(
+                fixed.expects_asr_edit(),
+                body["AsrWeightEdit"].as_bool() == Some(true)
+            );
             let prepared = prepare_stage_payload(&fixed, "speech", None)?;
-            for name in ["AsrWeightEdit", "NoAsrWeightEdit", "NoTtsWeightEdit"] {
+            for name in [
+                "AsrWeightEdit",
+                "NoAsrWeightEdit",
+                "TtsWeightEdit",
+                "NoTtsWeightEdit",
+            ] {
                 assert_eq!(prepared.get(name), body.get(name));
             }
         }

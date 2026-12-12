@@ -65,6 +65,9 @@ impl State {
             return;
         };
         ui.label(controls::strong_text(ui, "Speech models", 15.0));
+        if self.startup.is_some() && self.setup.broker.is_some() {
+            ui.label("Preparing speech models… You can keep chatting.");
+        }
         for selection in self.speech_models.into_iter().flatten() {
             ui.label(selection);
         }
@@ -91,10 +94,18 @@ impl State {
                 self.appearance_changed(ui.ctx());
             }
             ui.label(RichText::new(
-                "Device settings apply at the next launch or speech setup retry. Turn off to restore the original model. Quality evaluation is pending.",
+                "Apply changes now or at the next launch. Turn off either edit to restore the original model. Quality evaluation is pending.",
             ).small().weak());
         } else {
             ui.label("Launch options control the speech models for this session.");
+        }
+        if let Some(label) = self.speech_edit_action()
+            && ui
+                .add_enabled(self.can_retry_speech_setup(), egui::Button::new(label))
+                .on_disabled_hover_text("Wait for speech, setup or updates to finish.")
+                .clicked()
+        {
+            self.retry_speech_setup();
         }
     }
 
