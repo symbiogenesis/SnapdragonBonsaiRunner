@@ -1298,6 +1298,7 @@ fn deserialize_content<'de, D: Deserializer<'de>>(
         ) -> Result<Self::Value, A::Error> {
             let mut parts = Vec::new();
             let mut has_image = false;
+            let mut text_bytes = 0;
             while let Some(Object(part)) =
                 sequence.next_element_seed(BoundedElement::<Object<RawContentPart<'de>>> {
                     within_limit: parts.len() < MAX_CONTENT_PARTS,
@@ -1312,6 +1313,7 @@ fn deserialize_content<'de, D: Deserializer<'de>>(
                         if part.image_url.is_some() {
                             return Err(de::Error::custom("unexpected image_url on text part"));
                         }
+                        text_bytes += text.len();
                         parts.push(ContentPart::Text { text });
                     }
                     "image_url" => {
@@ -1335,16 +1337,23 @@ fn deserialize_content<'de, D: Deserializer<'de>>(
             if parts.is_empty() {
                 return Err(de::Error::custom("empty content parts"));
             }
-            if !has_image {
-                let mut combined = String::new();
-                for part in parts {
-                    if let ContentPart::Text { text } = part {
-                        combined.push_str(&text);
-                    }
-                }
-                return Ok(MessageContent::Text(Cow::Owned(combined)));
+            if has_image {
+                return Ok(MessageContent::Parts(parts));
             }
-            Ok(MessageContent::Parts(parts))
+            // Keep the borrowed wire slice or already decoded string intact.
+            // A real join needs just one allocation, even for uneven parts.
+            if parts.len() == 1
+                && let Some(ContentPart::Text { text }) = parts.pop()
+            {
+                return Ok(MessageContent::Text(text));
+            }
+            let mut combined = String::with_capacity(text_bytes);
+            for part in parts {
+                if let ContentPart::Text { text } = part {
+                    combined.push_str(&text);
+                }
+            }
+            Ok(MessageContent::Text(Cow::Owned(combined)))
         }
     }
 
@@ -1820,6 +1829,34 @@ mod tests {
         assert_eq!(
             chat.messages[1].content,
             MessageContent::Text(Cow::Borrowed("line\n雪"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn text_parts_reuse_single_strings_and_reserve_only_the_joined_length()
+    -> Result<(), serde_json::Error> {
+        let large = "x".repeat(64 * 1024);
+        let body = format!(
+            r#"{{"messages":[
+                {{"role":"user","content":[{{"type":"text","text":"{large}"}}]}},
+                {{"role":"assistant","content":[{{"type":"text","text":"a\nb"}}]}},
+                {{"role":"user","content":[{{"type":"text","text":"{large}"}},{{"type":"text","text":"\u96ea"}}]}}
+            ]}}"#
+        );
+        let Object(chat): Object<ClientChat<'_>> = serde_json::from_slice(body.as_bytes())?;
+        assert_matches!(
+            &chat.messages[0].content,
+            MessageContent::Text(Cow::Borrowed(text)) if *text == large
+        );
+        assert_matches!(
+            &chat.messages[1].content,
+            MessageContent::Text(Cow::Owned(text)) if text == "a\nb"
+        );
+        assert_matches!(
+            &chat.messages[2].content,
+            MessageContent::Text(Cow::Owned(text))
+                if text == &format!("{large}雪") && text.capacity() == text.len()
         );
         Ok(())
     }
