@@ -993,7 +993,8 @@ fn tokenize_c_style<F: FnMut(Range<usize>, SyntaxToken)>(
                 lang,
                 CStyleLang::C | CStyleLang::Cpp | CStyleLang::CSharp | CStyleLang::Wgsl
             )
-            && bytes[..i].iter().all(|&c| matches!(c, b' ' | b'\t'))
+            // Stop at the previous nonblank instead of rescanning the indent for every '#'.
+            && bytes[..i].iter().rev().all(|&c| matches!(c, b' ' | b'\t'))
         {
             let mut j = i + 1;
             while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
@@ -1511,6 +1512,7 @@ fn tokenize_yaml<F: FnMut(Range<usize>, SyntaxToken)>(line: &str, out: &mut Emit
         out.push_to(bytes.len(), SyntaxToken::Keyword);
         return;
     }
+    let separator = |at: usize| matches!(&bytes[at..], [b':'] | [b':', b' ' | b'\t', ..]);
     let mut after_colon = false;
     while out.pos < bytes.len() {
         let i = out.pos;
@@ -1527,7 +1529,7 @@ fn tokenize_yaml<F: FnMut(Range<usize>, SyntaxToken)>(line: &str, out: &mut Emit
             out.push_to(bytes.len(), SyntaxToken::Comment);
             return;
         }
-        if b == b':' && bytes.get(i + 1).is_none_or(|&c| matches!(c, b' ' | b'\t')) {
+        if separator(i) {
             after_colon = true;
             out.push_to(i + 1, SyntaxToken::Plain);
             continue;
@@ -1549,17 +1551,20 @@ fn tokenize_yaml<F: FnMut(Range<usize>, SyntaxToken)>(line: &str, out: &mut Emit
             );
             continue;
         }
-        if !after_colon
-            && (is_ident_start_byte(b) || b.is_ascii_alphanumeric())
-            && let Some(colon_rel) = line[i..].find(':')
-            && line[i..i + colon_rel]
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b' '))
-            && bytes
-                .get(i + colon_rel + 1)
-                .is_none_or(|&c| matches!(c, b' ' | b'\t'))
-        {
-            out.push_to(i + colon_rel, SyntaxToken::Type);
+        if !after_colon && is_ident_continue_byte(b) {
+            // Every suffix of this run ends at the same potential key separator.
+            let mut end = i + 1;
+            while end < bytes.len()
+                && (is_ident_continue_byte(bytes[end]) || matches!(bytes[end], b'-' | b'.' | b' '))
+            {
+                end += 1;
+            }
+            let token = if separator(end) {
+                SyntaxToken::Type
+            } else {
+                SyntaxToken::Plain
+            };
+            out.push_to(end, token);
             continue;
         }
         if after_colon
@@ -1660,14 +1665,14 @@ fn tokenize_markup<F: FnMut(Range<usize>, SyntaxToken)>(
             continue;
         }
         if b == b'&'
-            && let Some(semi) = line[i..].find(';')
-            && semi > 1
-            && semi <= 12
-            && line[i + 1..i + semi]
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'#')
+            && let Some(len) = bytes[i + 1..]
+                .iter()
+                .take(12)
+                .position(|&c| !c.is_ascii_alphanumeric() && c != b'#')
+            && len > 0
+            && bytes[i + 1 + len] == b';'
         {
-            out.push_to(i + semi + 1, SyntaxToken::Number);
+            out.push_to(i + len + 2, SyntaxToken::Number);
             continue;
         }
         out.push_to(scan_char_end(line, i), SyntaxToken::Plain);

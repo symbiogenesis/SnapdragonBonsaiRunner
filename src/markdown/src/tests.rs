@@ -952,6 +952,56 @@ fn wire_bounds_svg_dimensions_span_budget_and_plain_fallback_align() {
 }
 
 #[test]
+fn syntax_highlighter_consumes_long_runs_and_respects_delimiter_boundaries() {
+    use super::syntax::{Language, LexerState, tokenize_line};
+    use bonsai_markdown_wire::SyntaxToken::{self, Attribute, Comment, Number, Plain, Type};
+
+    fn highlights(lang: Language, line: &str) -> Vec<(&str, SyntaxToken)> {
+        let mut tokens = Vec::new();
+        let mut covered = 0;
+        tokenize_line(lang, &mut LexerState::default(), line, |range, token| {
+            assert_eq!(range.start, covered);
+            covered = range.end;
+            if token != Plain {
+                tokens.push((&line[range], token));
+            }
+        });
+        assert_eq!(covered, line.len());
+        tokens
+    }
+
+    let word = "a".repeat(65_536);
+    let mut calls = 0;
+    tokenize_line(
+        Language::Yaml,
+        &mut LexerState::default(),
+        &word,
+        |range, token| {
+            calls += 1;
+            assert_eq!((range, token), (0..word.len(), Plain));
+        },
+    );
+    assert_eq!(calls, 1);
+    assert_eq!(
+        highlights(Language::Yaml, "bad:key/界1_a.b-c d:\ttrue # note"),
+        [("1_a.b-c d", Type), ("true", Number), ("# note", Comment)]
+    );
+    assert_eq!(highlights(Language::Yaml, "key:"), [("key", Type)]);
+    assert_eq!(
+        highlights(
+            Language::Markup,
+            "&;&bad!;&界;&12345678901;&123456789012;&&#42;"
+        ),
+        [("&12345678901;", Number), ("&#42;", Number)]
+    );
+    let directives = format!("{}# define{}", " ".repeat(65_536), "#".repeat(65_536));
+    assert_eq!(
+        highlights(Language::from_info(Some("cpp")), &directives),
+        [("# define", Attribute)]
+    );
+}
+
+#[test]
 fn syntax_highlighter_covers_languages_multiline_state_unicode_and_span_budget() -> io::Result<()> {
     use super::syntax::{Language, LexerState, sanitize_language, tokenize_line};
     use bonsai_markdown_wire::SyntaxToken;
