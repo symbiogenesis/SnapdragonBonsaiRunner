@@ -1069,6 +1069,14 @@ workers. Unstaged fixes cannot conceal a broken commit.
 The wrapper clears the caller's Git repository context before running native
 checks so linked-worktree hooks can exercise temporary Git test repositories.
 
+Before publishing Prism for a coordinated Runner release, the coordinator
+checks the committed Runner workspace version, README, Foundation handoff,
+Windows Release dispatch and Source checks contracts in the same snapshot
+used for native inventory verification. The push guard repeats those offline
+checks on a reserved Runner main tip and matches the workspace version to the
+reserved tag, including on version-only diffs. No additional checkout or
+hosted request is needed.
+
 If the native-boundary check finds stale fingerprints in a valid inventory, it
 generates a refresh from that exact tip. The hook applies the refresh to the
 working-tree manifest when `HEAD` matches the rejected tip and the manifest is

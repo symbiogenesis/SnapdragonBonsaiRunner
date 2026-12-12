@@ -155,7 +155,7 @@ pub(in super::super) fn check_outgoing_main<'a>(
     advertised_base: &str,
     candidate: &str,
     related_tag_updates: impl Iterator<Item = (&'a str, &'a str)>,
-) -> Result<()> {
+) -> Result<Option<String>> {
     check_advertised_base(
         std::env::var_os(EXPECTED_BASE_ENV).as_deref(),
         advertised_base,
@@ -168,7 +168,7 @@ fn check_reserved_main<'a>(
     common_dir: &Path,
     candidate: &str,
     mut related_tag_updates: impl Iterator<Item = (&'a str, &'a str)>,
-) -> Result<()> {
+) -> Result<Option<String>> {
     if let Some(reserved) = read_reservation(&common_dir.join("coordinated-releases"))? {
         let tag_ref = format!("refs/tags/{}", reserved.tag);
         if reserved.commit != candidate
@@ -179,8 +179,9 @@ fn check_reserved_main<'a>(
                 reserved.operation, reserved.commit
             ));
         }
+        return Ok(Some(reserved.tag));
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(any(windows, test))]
@@ -436,7 +437,10 @@ mod tests {
         #[cfg(windows)]
         {
             assert!(check_reserved_main(&scratch.0, BASE, std::iter::empty()).is_err());
-            check_reserved_main(&scratch.0, CANDIDATE, std::iter::empty())?;
+            assert_eq!(
+                check_reserved_main(&scratch.0, CANDIDATE, std::iter::empty())?,
+                Some(reservation.tag.clone())
+            );
             assert!(
                 check_reserved_main(
                     &scratch.0,
@@ -445,11 +449,14 @@ mod tests {
                 )
                 .is_err()
             );
-            check_reserved_main(
-                &scratch.0,
-                CANDIDATE,
-                std::iter::once(("refs/tags/v0.3.16", CANDIDATE)),
-            )?;
+            assert_eq!(
+                check_reserved_main(
+                    &scratch.0,
+                    CANDIDATE,
+                    std::iter::once(("refs/tags/v0.3.16", CANDIDATE)),
+                )?,
+                Some(reservation.tag.clone())
+            );
         }
         let wrong = Reservation {
             commit: BASE.into(),
@@ -461,6 +468,11 @@ mod tests {
             ..wrong
         };
         clear(state, &reservation)?;
+        #[cfg(windows)]
+        assert_eq!(
+            check_reserved_main(&scratch.0, CANDIDATE, std::iter::empty())?,
+            None
+        );
         require_owner(state, None)
     }
 

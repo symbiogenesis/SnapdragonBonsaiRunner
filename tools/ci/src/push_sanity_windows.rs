@@ -2604,7 +2604,7 @@ pub(super) fn check(
         let cache_target = std::env::var_os("BONSAI_PUSH_CARGO_TARGET_DIR")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
-        if let Some(main) = updates
+        let reserved_tag = if let Some(main) = updates
             .iter()
             .find(|update| update.remote_ref == "refs/heads/main")
         {
@@ -2618,31 +2618,33 @@ pub(super) fn check(
                 &main.remote_oid,
                 &main.local_oid,
                 main_related_updates(updates),
-            )?;
-        }
+            )?
+        } else {
+            None
+        };
         let commits = work.outgoing_tips(root, updates, cache_target.is_some())?;
         let count = commits.len();
         for (number, (commit, tip)) in commits.into_iter().enumerate() {
-            if let Some(target_dir) = cache_target.as_ref() {
-                let _cache_lock = work.lock_source_cache(target_dir)?;
+            let (source, _cache_lock) = if let Some(target_dir) = cache_target.as_ref() {
+                let lock = work.lock_source_cache(target_dir)?;
                 let stable_source = PushCheckSession::stable_source_dir(target_dir)?;
                 let blobs = match tip.blobs {
                     Some(blobs) => blobs,
                     None => work.commit_tree_blobs(root, &commit)?,
                 };
                 work.sync_commit(root, &commit, number, target_dir, &stable_source, &blobs)?;
-                work.checks(
-                    root,
-                    policy,
-                    &commit,
-                    &tip.bases,
-                    &stable_source,
-                    &tip.paths,
-                )?;
+                (stable_source, Some(lock))
             } else {
-                let staged = work.snapshot(root, &commit, number)?;
-                work.checks(root, policy, &commit, &tip.bases, &staged, &tip.paths)?;
+                (work.snapshot(root, &commit, number)?, None)
+            };
+            if let Some(tag) = reserved_tag.as_deref() {
+                // A reservation permits only the exact main commit and its
+                // matching tag. Check that tip even for a version-only diff.
+                super::super::release_validate::verify_release_source(&source, tag).map_err(
+                    |error| format!("Push blocked: reserved Runner {tag} at {commit}: {error}"),
+                )?;
             }
+            work.checks(root, policy, &commit, &tip.bases, &source, &tip.paths)?;
         }
         super::super::coordinated_release::promotion::check_outgoing_audit()?;
         let noun = if count == 1 { "commit" } else { "commits" };
