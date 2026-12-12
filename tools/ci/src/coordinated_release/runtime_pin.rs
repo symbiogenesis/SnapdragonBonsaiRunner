@@ -111,6 +111,7 @@ impl RuntimePin {
 }
 
 pub(in super::super) struct VerifiedRuntimePin {
+    pub(in super::super) version: String,
     pub(in super::super) asset_filename: String,
     pub(in super::super) asset_bytes: u64,
     pub(in super::super) asset_sha256: String,
@@ -132,7 +133,12 @@ pub(in super::super) fn verify_lock_bytes(
             pin.version, pin.commit
         ));
     }
-    Ok(VerifiedRuntimePin {
+    Ok(verified_pin(pin))
+}
+
+fn verified_pin(pin: RuntimePin) -> VerifiedRuntimePin {
+    VerifiedRuntimePin {
+        version: pin.version,
         asset_filename: pin.asset.filename,
         asset_bytes: pin.asset.bytes,
         asset_sha256: pin.asset.sha256,
@@ -140,16 +146,16 @@ pub(in super::super) fn verify_lock_bytes(
         source_url: pin.source.url,
         source_bytes: pin.source.bytes,
         source_sha256: pin.source.sha256,
-    })
+    }
 }
 
-pub(in super::super) fn runtime_source_revision(root: &Path) -> Result<String> {
+pub(in super::super) fn local_runtime_pin(root: &Path) -> Result<VerifiedRuntimePin> {
     let bytes = read_bounded(
         &root.join(LOCK),
         MAX_METADATA,
         "Prism runtime lock is oversized.",
     )?;
-    Ok(RuntimePin::decode(&bytes)?.commit)
+    RuntimePin::decode(&bytes).map(verified_pin)
 }
 
 fn committed_pin(root: &Path, revision: &str) -> Result<RuntimePin> {
@@ -396,7 +402,7 @@ mod tests {
             serde_json::to_vec(&lock).map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;
-        let revision = runtime_source_revision(root)?;
+        let revision = local_runtime_pin(root)?.source_commit;
         git(&["add", "--", LOCK])?;
         git(&[
             "-c",
@@ -416,7 +422,7 @@ mod tests {
             serde_json::to_vec(&lock).map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;
-        assert!(runtime_source_revision(root).is_err());
+        assert!(local_runtime_pin(root).is_err());
         assert_eq!(committed_pin(root, head.trim())?.commit, revision);
         let error = verify_prism_runtime(root, root, head.trim(), &pin.version, &"e".repeat(40))
             .err()

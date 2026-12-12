@@ -20,7 +20,7 @@ use crate::Result;
 #[path = "runtime_pin.rs"]
 mod runtime_pin;
 pub(super) use runtime_pin::{
-    LOCK as RUNTIME_LOCK, VerifiedRuntimePin, runtime_source_revision, verify_lock_bytes,
+    LOCK as RUNTIME_LOCK, VerifiedRuntimePin, local_runtime_pin, verify_lock_bytes,
     verify_prism_runtime,
 };
 

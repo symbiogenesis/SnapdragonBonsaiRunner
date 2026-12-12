@@ -198,6 +198,22 @@ struct RemoteRefs {
 }
 
 impl RemoteRefs {
+    fn read(root: &Path, tag: &str) -> Result<Self> {
+        let tag_ref = format!("refs/tags/{tag}");
+        let peeled_ref = format!("{tag_ref}^{{}}");
+        let output = git(
+            root,
+            &[
+                "ls-remote",
+                "origin",
+                "refs/heads/main",
+                &tag_ref,
+                &peeled_ref,
+            ],
+        )?;
+        Self::parse(&output, &tag_ref, &peeled_ref)
+    }
+
     fn parse(output: &str, tag_ref: &str, peeled_ref: &str) -> Result<Self> {
         let (mut main, mut tag, mut peeled) = (None, None, None);
         for line in output.lines() {
@@ -296,19 +312,7 @@ impl ReleaseSource<'_> {
     }
 
     fn remote_refs(&self) -> Result<RemoteRefs> {
-        let tag_ref = format!("refs/tags/{}", self.tag);
-        let peeled_ref = format!("{tag_ref}^{{}}");
-        let output = git(
-            self.root,
-            &[
-                "ls-remote",
-                "origin",
-                "refs/heads/main",
-                &tag_ref,
-                &peeled_ref,
-            ],
-        )?;
-        RemoteRefs::parse(&output, &tag_ref, &peeled_ref)
+        RemoteRefs::read(self.root, &self.tag)
     }
 
     fn check_remote(&self, remote: &RemoteRefs, commit: Option<&str>) -> Result<()> {
@@ -605,7 +609,7 @@ fn read_input(root: &Path, name: &str) -> Result<String> {
 fn audit_runner_locks(root: &Path, prism: &Path) -> Result<()> {
     let runner_lock = read_input(root, "Cargo.lock")?;
     let sdk_lock = read_input(root, "tools/hexagon/sdk-reader/Cargo.lock")?;
-    let revision = github::runtime_source_revision(root)?;
+    let revision = github::local_runtime_pin(root)?.source_commit;
     let prism_lock = git(prism, &["show", &format!("{revision}:Cargo.lock")]).or_else(|_| {
         capture(
             prism,
@@ -647,34 +651,18 @@ fn default_operation_name(runner: &Path) -> Result<String> {
     Ok(format!("release-v{}", version.replace('.', "-")))
 }
 
-fn read_lock_commit(runner: &Path) -> Result<Option<(String, String)>> {
-    let Some(lock_text) = read_optional(&runner.join(github::RUNTIME_LOCK))? else {
-        return Ok(None);
-    };
-    let doc: serde_json::Value = serde_json::from_str(&lock_text).map_err(|e| e.to_string())?;
-    let Some(commit) = doc["commit"].as_str() else {
-        return Ok(None);
-    };
-    let Some(version) = doc["version"].as_str() else {
-        return Ok(None);
-    };
-    Ok(Some((commit.to_owned(), version.to_owned())))
+pub(in crate::command) fn verify_runner_pins(root: &Path) -> Result<()> {
+    let pin = github::local_runtime_pin(root)?;
+    prism_runtime::verify_reference_pin(root, &pin)?;
+    manifests::verify_prism_git_pins(root, &pin.source_commit)
 }
 
-fn prism_is_already_pinned(prism_head: &str, runner: &Path) -> Result<bool> {
-    let Some((lock_commit, _)) = read_lock_commit(runner)? else {
-        return Ok(false);
-    };
-    if lock_commit != prism_head {
-        return Ok(false);
-    }
-    let Ok(pins_commit) = github::runtime_source_revision(runner) else {
-        return Ok(false);
-    };
-    if pins_commit != prism_head {
-        return Ok(false);
-    }
-    Ok(manifests::runner_prism_git_rev_uniform(runner)?.as_deref() == Some(prism_head))
+fn prism_is_already_pinned(prism_head: &str, version: &str, runner: &Path) -> Result<bool> {
+    let pin = github::local_runtime_pin(runner)?;
+    Ok(pin.source_commit == prism_head
+        && pin.version == version
+        && prism_runtime::verify_reference_pin(runner, &pin).is_ok()
+        && manifests::verify_prism_git_pins(runner, prism_head).is_ok())
 }
 
 fn detect_prism_plan(
@@ -687,13 +675,13 @@ fn detect_prism_plan(
     skip_prism_crates: bool,
     no_wait: bool,
 ) -> Result<ReleasePlan> {
-    if prism_is_already_pinned(&prism_head, runner)? {
-        let prism_version = manifests::current_prism_version(prism)?;
+    let current_version = manifests::current_prism_version(prism)?;
+    if prism_is_already_pinned(&prism_head, &current_version, runner)? {
         let runner_version = manifests::next_runner_version(runner)?;
         return Ok(ReleasePlan {
             prism_base_commit: prism_head,
             runner_base_commit: runner_head,
-            prism_version,
+            prism_version: current_version,
             runner_version,
             crates: Vec::new(),
             runner_crates: Vec::new(),
@@ -706,7 +694,6 @@ fn detect_prism_plan(
             no_wait,
         });
     }
-    let current_version = manifests::current_prism_version(prism)?;
     if prism_runtime::try_reuse_published_lock(prism, &prism_head, &current_version, prism_state)? {
         let runner_version = manifests::next_runner_version(runner)?;
         return Ok(ReleasePlan {
@@ -752,10 +739,24 @@ fn deploy(
         let prism_preflight = scope.spawn(|| {
             if plan.reuse_prism_from.is_some() {
                 verify_reused_prism(prism, &plan.prism_version)
-            } else if mode == PrismStageMode::AlreadyPinned {
-                Ok(())
             } else {
-                prism.preflight()
+                match mode {
+                    PrismStageMode::AlreadyPinned => Ok(()),
+                    PrismStageMode::ReusePublishedRelease => {
+                        // An existing publication belongs to the reviewed HEAD.
+                        // There is no coordinator-created Prism preparation commit.
+                        prism.check_local_tag(Some(prism.base_commit))?;
+                        let remote = prism.remote_refs()?;
+                        if remote.tag_commit.as_deref() != Some(prism.base_commit) {
+                            return Err(format!(
+                                "Published Prism tag {} changed since preview.",
+                                prism.tag
+                            ));
+                        }
+                        prism.check_remote(&remote, Some(prism.base_commit))
+                    }
+                    PrismStageMode::BuildAndPublish => prism.preflight(),
+                }
             }
         });
         let runner_preflight = scope.spawn(|| runner.preflight());
@@ -828,17 +829,13 @@ fn deploy(
             plan.skip_prism_crates,
         )?;
     } else if mode == PrismStageMode::ReusePublishedRelease {
-        if !prism_runtime::try_reuse_published_lock(
+        prism_runtime::fetch_and_verify_published_lock(
             prism.root,
             prism.base_commit,
             &plan.prism_version,
             prism.state_dir,
-        )? {
-            return Err(format!(
-                "Published Prism lock receipt for v{} at {} could not be verified.",
-                plan.prism_version, prism.base_commit
-            ));
-        }
+            true,
+        )?;
     }
     if prism_only {
         return Ok(format!(
@@ -884,6 +881,7 @@ fn deploy(
             Ok(files)
         },
         |root| {
+            verify_runner_pins(root)?;
             audit_runner_locks(root, prism.root)?;
             if prism_revision.is_some() || candidate_app.is_some() {
                 run(
@@ -1299,7 +1297,12 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     }
     if action.is_none() {
         if run_preflight {
-            preflight::run(prism.root, runner.root, plan.reuse_prism_from.is_none())?;
+            preflight::run(
+                prism.root,
+                runner.root,
+                plan.reuse_prism_from.is_none()
+                    && effective_prism_mode(&plan) == PrismStageMode::BuildAndPublish,
+            )?;
         }
         return Ok(summary);
     }

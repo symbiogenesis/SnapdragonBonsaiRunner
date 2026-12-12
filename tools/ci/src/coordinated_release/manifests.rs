@@ -759,44 +759,26 @@ fn edit_git_rev_pins(
     Ok(())
 }
 
-pub(super) fn runner_prism_git_rev_uniform(runner: &Path) -> Result<Option<String>, String> {
+pub(super) fn verify_prism_git_pins(runner: &Path, revision: &str) -> Result<(), String> {
     let source = read_manifest_source(&runner.join(ROOT_MANIFEST))?;
     let document = parse_manifest(&source, ROOT_MANIFEST)?;
     let root = document.get_ref();
-    let Some(workspace_deps) =
-        table(root, "workspace").and_then(|section| table(section, "dependencies"))
-    else {
-        return Ok(None);
-    };
-    let mut observed: Option<String> = None;
-    for crate_name in RUNNER_PRISM_CRATES {
-        let Some(settings) = workspace_deps
-            .get(crate_name)
-            .and_then(|item| item.get_ref().as_table())
-        else {
-            return Ok(None);
-        };
-        let Some(git_url) = settings.get("git").and_then(|git| git.get_ref().as_str()) else {
-            return Ok(None);
-        };
-        if !git_url.contains("symbiogenesis/prism-inference") {
-            return Ok(None);
-        }
-        let Some(rev) = settings.get("rev").and_then(|rev| rev.get_ref().as_str()) else {
-            return Ok(None);
-        };
-        if !super::is_lower_hex(rev, 40) {
-            return Ok(None);
-        }
-        if let Some(prev) = &observed {
-            if prev != rev {
-                return Ok(None);
+    for (section, name) in [("workspace", "dependencies"), ("patch", "crates-io")] {
+        let group = table(root, section).and_then(|section| table(section, name));
+        for package in RUNNER_PRISM_CRATES {
+            let entry = group.and_then(|group| table(group, package));
+            let field = |key: &str| entry?.get(key)?.get_ref().as_str();
+            if field("git") != Some("https://github.com/symbiogenesis/prism-inference")
+                || field("rev") != Some(revision)
+                || field("package").is_some_and(|actual| actual != package)
+            {
+                return Err(format!(
+                    "{ROOT_MANIFEST}: [{section}.{name}] {package} must pin Prism {revision}."
+                ));
             }
-        } else {
-            observed = Some(rev.to_owned());
         }
     }
-    Ok(observed)
+    Ok(())
 }
 
 pub(super) fn edit_runner_prism_pins(
@@ -1118,6 +1100,30 @@ mod tests {
             rewrite(prism_toml.to_owned(), edits)?,
             "[workspace.dependencies]\nbonsai-windows-credentials = \"=0.1.14\"\n"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn prism_reuse_requires_all_workspace_and_patch_revisions() -> Result<(), String> {
+        let scratch = crate::impact::workspace::ScratchDir::new("PrismPins")?;
+        let revision = "a".repeat(40);
+        let pins = RUNNER_PRISM_CRATES.map(|name| format!(
+            "{name} = {{ git = \"https://github.com/symbiogenesis/prism-inference\", rev = \"{revision}\" }}\n"
+        )).concat();
+        let check = |deps: &str, patches: &str| {
+            fs::write(
+                scratch.path().join(ROOT_MANIFEST),
+                format!("[workspace.dependencies]\n{deps}\n[patch.crates-io]\n{patches}"),
+            )
+            .map_err(|e| e.to_string())?;
+            verify_prism_git_pins(scratch.path(), &revision)
+        };
+        check(&pins, &pins)?;
+        let stale = pins.replacen(&revision, &"b".repeat(40), 1);
+        assert!(check(&pins, &stale).is_err());
+        assert!(check(&stale, &pins).is_err());
+        assert!(check(&pins, "").is_err());
+        assert!(check(&pins, &pins.replace("inference", "inference-copy")).is_err());
         Ok(())
     }
 

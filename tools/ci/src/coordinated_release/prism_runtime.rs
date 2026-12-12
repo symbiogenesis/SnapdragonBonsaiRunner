@@ -143,7 +143,7 @@ fn verify_inference_lock_report(stdout: &str) -> Result<()> {
     Ok(())
 }
 
-fn fetch_and_verify_published_lock(
+pub(super) fn fetch_and_verify_published_lock(
     prism_root: &Path,
     revision: &str,
     version: &str,
@@ -151,8 +151,10 @@ fn fetch_and_verify_published_lock(
     allow_final_release: bool,
 ) -> Result<VerifiedRuntimePin> {
     let lock_state_path = state.join(RUNTIME_LOCK_STATE);
-    if let Some(existing) = read_optional(&lock_state_path)? {
-        return verify_lock_bytes(existing.as_bytes(), version, revision);
+    if let Some(existing) = read_optional(&lock_state_path)?
+        && let Ok(pin) = verify_lock_bytes(existing.as_bytes(), version, revision)
+    {
+        return Ok(pin);
     }
     let tag = format!("v{version}");
     require_release_tag(prism_root, PRISM_REPOSITORY, &tag, revision)?;
@@ -227,16 +229,15 @@ pub(super) fn try_reuse_published_lock(
     version: &str,
     state: &Path,
 ) -> Result<bool> {
-    if verify_source_identity(revision, version).is_err() {
+    verify_source_identity(revision, version)?;
+    // A missing tag or a previous release at another SHA is normal. An API,
+    // asset, or verification failure on the exact tag must never bump Prism.
+    let refs = super::RemoteRefs::read(prism_root, &format!("v{version}"))?;
+    if refs.tag_commit.as_deref() != Some(revision) {
         return Ok(false);
     }
-    let lock_state_path = state.join(RUNTIME_LOCK_STATE);
-    if let Some(existing) = read_optional(&lock_state_path)?
-        && verify_lock_bytes(existing.as_bytes(), version, revision).is_ok()
-    {
-        return Ok(true);
-    }
-    Ok(fetch_and_verify_published_lock(prism_root, revision, version, state, true).is_ok())
+    fetch_and_verify_published_lock(prism_root, revision, version, state, true)?;
+    Ok(true)
 }
 
 pub(super) fn publish_and_stage(
@@ -301,6 +302,31 @@ pub(super) fn verify_staged_runtime_lock(
     verify_lock_bytes(&lock_bytes, expected_version, expected_commit)
 }
 
+fn source_pin(pin: &VerifiedRuntimePin) -> Value {
+    serde_json::json!({
+        "commit": pin.source_commit,
+        "url": pin.source_url,
+        "bytes": pin.source_bytes,
+        "sha256": pin.source_sha256,
+    })
+}
+
+pub(super) fn verify_reference_pin(root: &Path, pin: &VerifiedRuntimePin) -> Result<()> {
+    let bytes = read_bounded(
+        &root.join(PINS_PATH),
+        MAX_PINS_BYTES,
+        "Native reference pins oversized.",
+    )?;
+    let document: Value =
+        serde_json::from_slice(&bytes).map_err(|error| format!("{PINS_PATH}: {error}"))?;
+    if document["schemaVersion"] != 1 || document["rustSource"] != source_pin(pin) {
+        return Err(format!(
+            "{PINS_PATH}: rustSource differs from {RUNTIME_LOCK}."
+        ));
+    }
+    Ok(())
+}
+
 fn update_pins_text(original: &str, pin: &VerifiedRuntimePin) -> Result<String> {
     let mut document: Value =
         serde_json::from_str(original).map_err(|error| format!("{PINS_PATH}: {error}"))?;
@@ -310,15 +336,7 @@ fn update_pins_text(original: &str, pin: &VerifiedRuntimePin) -> Result<String> 
     if object.get("schemaVersion").and_then(Value::as_u64) != Some(1) {
         return Err(format!("{PINS_PATH} must have schemaVersion 1."));
     }
-    object.insert(
-        "rustSource".into(),
-        serde_json::json!({
-            "commit": pin.source_commit,
-            "url": pin.source_url,
-            "bytes": pin.source_bytes,
-            "sha256": pin.source_sha256,
-        }),
-    );
+    object.insert("rustSource".into(), source_pin(pin));
     let mut formatted =
         serde_json::to_string_pretty(&document).map_err(|error| error.to_string())?;
     if original.ends_with('\n') {
@@ -412,6 +430,7 @@ mod tests {
             "}\r\n",
         );
         let pin = VerifiedRuntimePin {
+            version: "0.1.50".into(),
             asset_filename: "prism-inference-0.1.50-aarch64-pc-windows-msvc.zip".into(),
             asset_bytes: 1234,
             asset_sha256: "b".repeat(64),
@@ -527,6 +546,11 @@ mod tests {
         .map_err(|e| e.to_string())?;
         assert_eq!(pins["rustSource"]["commit"], commit);
         assert_eq!(pins["rustSource"]["bytes"], 8192);
+        verify_reference_pin(&worktree, &verified)?;
+        let mut changed = pins;
+        changed["rustSource"]["bytes"] = serde_json::json!(8191);
+        fs::write(worktree.join(PINS_PATH), changed.to_string()).map_err(|e| e.to_string())?;
+        assert!(verify_reference_pin(&worktree, &verified).is_err());
         Ok(())
     }
 
