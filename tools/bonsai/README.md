@@ -65,7 +65,17 @@ projection, benign quantile thresholds `tau_{l,j}`, optional CAST detector gates
 and optional Adaptive Withdrawal metadata, then atomically writes and self-verifies
 `SB2STR02`), and `inspect` (audits an existing `SB2STR02` artifact's header, layer
 mask, direction orthonormality, and SHA-256 without inference). All numerical
-steps run in native Rust with zero Python.
+steps run in native Rust.
+
+On Windows, `steering-extract` also accepts `operation: "activate-steering"`
+with `dataDirectory`, optional `primaryPath` and a nested `extract` object.
+Use the extraction fields including `captureEvidence`, omitting `operation`,
+`outputPath` and `exportV1Path` inside that object. This command extracts to
+temporary storage and selects the verified v2 bundle for the next launch of
+the captured PQ2 or PTQ1 base. Omitting the primary selects no adapter.
+An existing selection or opt-out survives unless `replaceExisting` is true.
+Inspect `activation.activated` in the result. Ordinary `extract` still only
+writes the requested files.
 
 `adapter-edit` edits the existing approved adapter's floating-point weights,
 retaining all 129 sites, the rank-one B directions, embedding and alpha. A request

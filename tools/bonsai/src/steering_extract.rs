@@ -69,8 +69,74 @@ fn f64_ceil_to_usize(value: f64) -> usize {
 enum Request {
     Capture(Value),
     Extract(Box<ExtractRequest>),
+    #[cfg(windows)]
+    ActivateSteering(Box<ActivateSteering>),
     Inspect(Box<InspectRequest>),
     Plan(Box<PlanRequest>),
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ActivateSteering {
+    #[serde(default = "default_schema_version")]
+    schema_version: u32,
+    data_directory: PathBuf,
+    primary_path: Option<PathBuf>,
+    #[serde(default)]
+    replace_existing: bool,
+    extract: Value,
+}
+
+/// Keep ordinary extraction side-effect free with respect to Chat. This
+/// operation replays receipt-bound inputs into private staging, then installs
+/// only the exact v2 bytes for the representation which produced the captures.
+#[cfg(windows)]
+fn activate_steering(mut request: ActivateSteering) -> crate::Result<Value> {
+    use bonsai_cpu_policy::Bonsai25Variant;
+
+    if request.schema_version != SCHEMA_VERSION {
+        return Err("activate-steering requires schemaVersion 1.".into());
+    }
+    let fields = request
+        .extract
+        .as_object_mut()
+        .ok_or("Expected an extract object.")?;
+    if fields.contains_key("outputPath") || fields.contains_key("exportV1Path") {
+        return Err("activate-steering owns the v2 output and cannot export v1.".into());
+    }
+    let scratch = crate::bounded_input::ScratchDir::new("Bonsai-Steering")?;
+    let staged = scratch.join("steering.sb2str02");
+    fields.insert("outputPath".into(), json!(staged));
+    let recipe: ExtractRequest =
+        serde_json::from_value(request.extract).map_err(|error| error.to_string())?;
+    let evidence = recipe
+        .capture_evidence
+        .as_ref()
+        .ok_or("Activation requires captureEvidence.")?;
+    let variant = [Bonsai25Variant::Pq2, Bonsai25Variant::Ptq1]
+        .into_iter()
+        .find(|variant| variant.sha256() == evidence.model_sha256)
+        .ok_or("Steering activation requires a locked Bonsai 2.5 capture.")?;
+    let result = extract(&recipe)?;
+    if result["dim"] != BONSAI_25_DIM || result["numLayers"] != BONSAI_25_NUM_LAYERS {
+        return Err("Steering capture geometry does not match Bonsai 2.5.".into());
+    }
+    let activation = crate::adapter_stack::activate_steering(
+        &request.data_directory,
+        &staged,
+        result["sha256"]
+            .as_str()
+            .ok_or("Missing steering digest.")?,
+        request.primary_path.as_deref(),
+        variant,
+        request.replace_existing,
+    )?;
+    Ok(json!({
+        "schemaVersion": SCHEMA_VERSION, "operation": "activate-steering",
+        "bonsai25Variant": variant, "extraction": result, "activation": activation,
+        "behaviorQualified": false, "performanceQualified": false
+    }))
 }
 
 const fn default_schema_version() -> u32 {
@@ -2018,7 +2084,7 @@ fn plan(req: &PlanRequest) -> crate::Result<Value> {
     }))
 }
 
-/// Executes `bonsai-tools steering-extract` (`extract`, `inspect`, or `plan`).
+/// Execute steering capture, extraction, local activation, inspection or planning.
 ///
 /// # Errors
 /// Rejects malformed JSON schemas, unsafe or missing paths, corrupted `SB2CAP01`/`SB2STR02`/`v1`
@@ -2038,6 +2104,8 @@ pub fn run(request: Value) -> crate::Result<Value> {
             }
         }
         Request::Extract(req) => extract(&req),
+        #[cfg(windows)]
+        Request::ActivateSteering(req) => activate_steering(*req),
         Request::Inspect(req) => inspect(&req),
         Request::Plan(req) => plan(&req),
     }
@@ -2081,21 +2149,18 @@ mod tests {
         v
     }
 
-    #[test]
-    fn extraction_binds_disjoint_captures_to_pinned_producer_receipts() -> crate::Result<()> {
-        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SteerEvidence")?;
+    fn capture_fixture(scratch: &Path, model: &str, dim: u32, layers: u32) -> crate::Result<Value> {
         let checker = "a".repeat(64);
-        let model = "b".repeat(64);
-        let output = scratch.join("bundle");
         let mut request = json!({
-            "operation": "extract", "outputPath": output,
             "captureEvidence": {
                 "modelSha256": model, "checkerSha256": checker,
                 "graphIdentity": "frozen-graph", "backend": "neon", "rowWorkers": 4
             }
         });
-        for (role, row) in [("positive", [2.0, 1.0]), ("negative", [0.0, 1.0])] {
-            let bytes = build_sb2cap01_bytes(2, 1, &[0], &[vec![row.to_vec()]])?;
+        for (role, signal) in [("positive", 2.0), ("negative", 0.0)] {
+            let mut row = basis_vector(usize::try_from(dim).map_err(|_| "dim")?, 1, 1.0);
+            row[0] = signal;
+            let bytes = build_sb2cap01_bytes(dim, layers, &[0], &[vec![row]])?;
             let path = scratch.join(role);
             let summary_path = scratch.join(format!("{role}.json"));
             let summary = json!({
@@ -2108,7 +2173,7 @@ mod tests {
                 },
                 "capture": {
                     "event": "residual-capture", "identity": "frozen-graph", "model_sha256": model,
-                    "sha256": crate::identity::sha256(&bytes), "bytes": bytes.len(), "dim": 2,
+                    "sha256": crate::identity::sha256(&bytes), "bytes": bytes.len(), "dim": dim,
                     "layers": [0], "tokenCount": 1, "promptTokenCount": 1
                 }
             }).to_string();
@@ -2120,6 +2185,62 @@ mod tests {
                 "promptTokensSha256": crate::identity::sha256(role.as_bytes())
             }]);
         }
+        Ok(request)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn activate_steering_binds_model_and_generated_bytes_without_replacing_preferences()
+    -> crate::Result<()> {
+        use bonsai_cpu_policy::{Bonsai25Variant, chat_startup::weight_edits};
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SteerInstall")?;
+        let variant = Bonsai25Variant::Ptq1;
+        let recipe = capture_fixture(
+            scratch.path(),
+            variant.sha256(),
+            BONSAI_25_DIM,
+            BONSAI_25_NUM_LAYERS,
+        )?;
+        let request = json!({
+            "operation":"activate-steering", "dataDirectory":scratch.path(), "extract":recipe
+        });
+        let settings = weight_edits::selection_path(scratch.path(), variant);
+        let mut crossed = request.clone();
+        crossed["extract"]["captureEvidence"]["modelSha256"] = json!(Bonsai25Variant::Pq2.sha256());
+        assert!(run(crossed).is_err());
+        let mut unbound = request.clone();
+        unbound["extract"]["captureEvidence"] = Value::Null;
+        assert!(run(unbound).is_err());
+        assert!(!settings.exists());
+        let result = run(request.clone())?;
+        assert_eq!(result["activation"]["activated"], true);
+        let protected = std::fs::read(&settings).map_err(|e| e.to_string())?;
+        let clear = bonsai_windows_credentials::unprotect_private_data(&protected)
+            .map_err(|e| e.to_string())?;
+        let stack = weight_edits::decode(&clear, variant)?.ok_or("No installed steering.")?;
+        let pin = stack.steering.ok_or("Missing steering pin.")?;
+        assert_eq!(result["extraction"]["sha256"], pin.sha256);
+        let cached = pin.path(scratch.path(), weight_edits::Role::Steering)?;
+        assert_eq!(
+            crate::identity::sha256(&std::fs::read(cached).map_err(|e| e.to_string())?),
+            pin.sha256
+        );
+        assert_eq!(run(request)?["activation"]["activated"], false);
+        assert_eq!(
+            std::fs::read(settings).map_err(|e| e.to_string())?,
+            protected
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn extraction_binds_disjoint_captures_to_pinned_producer_receipts() -> crate::Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SteerEvidence")?;
+        let model = "b".repeat(64);
+        let output = scratch.join("bundle");
+        let mut request = capture_fixture(scratch.path(), &model, 2, 1)?;
+        request["operation"] = json!("extract");
+        request["outputPath"] = json!(output);
         let receipt = run(request.clone())?;
         assert_eq!(
             receipt["captureInventory"]["producer"]["modelSha256"],

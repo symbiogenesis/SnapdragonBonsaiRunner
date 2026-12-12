@@ -38,7 +38,7 @@ struct ReceiptPin {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct CaptureEvidence {
-    model_sha256: String,
+    pub(super) model_sha256: String,
     checker_sha256: String,
     graph_identity: String,
     backend: String,
