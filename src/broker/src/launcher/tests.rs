@@ -707,6 +707,68 @@ fn daisyrose_active_cache_aliases_preserve_explicit_pin() -> std::io::Result<()>
 }
 
 #[test]
+fn automatic_quarter_edit_uses_a_separate_cache_and_yields_to_rollback() -> std::io::Result<()> {
+    use bonsai_cpu_policy::Bonsai25Variant;
+    use bonsai_cpu_policy::chat_startup::weight_edits::{self, Pin, Role};
+    let dir = crate::test_util::TempDir::new("Bonsai-W2-Defaults")?;
+    let data = dir.path();
+    let mut args = arguments();
+    args[3] = data.as_os_str().to_owned();
+    args.extend(["--profile", "native-chat", "--bonsai-2-5", "pq2"].map(OsString::from));
+    let variant = Bonsai25Variant::Pq2;
+    let parent = bonsai_cpu_policy::DaisyRoseLoraArtifact::local_install_destination(data)
+        .map_err(std::io::Error::other)?;
+    std::fs::create_dir_all(
+        parent
+            .path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("parent"))?,
+    )?;
+    std::fs::write(&parent.path, b"unverified parent")?;
+    let pin = Pin {
+        bytes: 100,
+        sha256: "c".repeat(64),
+    };
+    let path = pin
+        .path(data, Role::Adapter)
+        .map_err(std::io::Error::other)?;
+    let receipt = weight_edits::automatic_daisyrose_path(data);
+    let clear =
+        weight_edits::encode_automatic_daisyrose(pin.clone()).map_err(std::io::Error::other)?;
+    std::fs::write(
+        &receipt,
+        bonsai_windows_credentials::protect_private_data(&clear)?,
+    )?;
+    let config =
+        LaunchConfig::parse(args).map_err(|err| std::io::Error::other(format!("{err:?}")))?;
+    let resolve = || {
+        config
+            .resolve_daisyrose_selection()
+            .map_err(|err| std::io::Error::other(format!("{err:?}")))
+    };
+    let selected = resolve()?.ok_or_else(|| std::io::Error::other("No candidate"))?;
+    assert!(
+        matches!(&selected, super::DaisyRoseSelection::Generated { candidate, .. }
+        if candidate.path == path && candidate.sha256 == pin.sha256)
+    );
+    assert!(matches!(
+        LaunchConfig::verify_daisyrose_selection(&selected),
+        Ok(None)
+    ));
+    std::fs::write(
+        weight_edits::selection_path(data, variant),
+        bonsai_windows_credentials::protect_private_data(
+            &weight_edits::encode(variant, None).map_err(std::io::Error::other)?,
+        )?,
+    )?;
+    assert!(matches!(
+        resolve()?,
+        Some(super::DaisyRoseSelection::Pinned { .. })
+    ));
+    Ok(())
+}
+
+#[test]
 fn daisyrose_pinned_verification_recovers_optional_local_copy() -> std::io::Result<()> {
     let dir = crate::test_util::TempDir::new("Bonsai-daisyrose-verify")?;
     let gguf_path = dir.path().join("daisy-test.gguf");
