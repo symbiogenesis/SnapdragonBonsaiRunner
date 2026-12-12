@@ -670,6 +670,32 @@ The earlier `74596ba` verdict applies only to that earlier revision. No
 runtime pin, precision default, performance claim or accelerator promotion has
 changed.
 
+#### Integrated PQ2 decode and prefill candidate
+
+Prism `8062e9fbaa82906a6d62c740c1b24c20a3eb8cc5` combines four source lanes
+from `8d1b49f3e76206308787e513381c560b362a4c8f`. The [comparison procedure](../tools/cpu-bundle/README.md#current-source-preparation-and-capture)
+identifies the matching collector. Runner retains its released 0.1.54 pin.
+
+- PQ2 decode interleaves four SDOT rows. The two middle masked digits contribute
+  multiples of 16 and 4, so two successive arithmetic shifts by two preserve the
+  signed integer sum exactly. I8MM prefill pairs packed rows once per half before
+  extracting the four digit planes. Q8_0 and PQ2 load eight half scales directly
+  into conversion lanes and check both signs of infinity and NaN.
+- Packed K4/V4 scans use four byte planes of the original centroid bits.
+  A 64-coordinate rotation tile combines six ordered butterfly stages before
+  storing the intermediate row. Paired three- and four-bit value scans stream
+  strips for one to three heads and retain shared strips for larger groups.
+- Provisional temporal GDN combines two query and two next-key reductions while
+  tracking intermediate overflow. The 128-wide decode path keeps the scale pairs
+  in NEON and checks all eight query outputs before group publication.
+- CPU decode can overwrite an initialized private logits row, saving a zero fill
+  of 993,280 bytes on a same-size Swift step. Shared snapshots stay immutable.
+  Activation and logit checks reduce unsigned magnitudes over at most 1,024
+  floats at a time. Swift sampling applies sparse history adjustments to wide
+  selections too. For k above 128 the working set holds at most min(2k, vocabulary)
+  candidates and sorts only k by descending logit and ascending ID. The native
+  small heap retains its separate tie behavior. Zero keeps unsorted input order.
+
 ### Prepared packed-KV queries and CPU preparation reuse
 
 - Prepare each immutable rotated query before scanning keys, moving query/

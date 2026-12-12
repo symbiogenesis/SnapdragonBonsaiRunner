@@ -2202,9 +2202,11 @@ backend's existing acceptance sequence govern when to run them.
   while admitting only the final integrated source. Include scalar-bit and
   failure/retry controls, scoped PQ2 and Q8 maxima,
   packed-KV scans/rotation/normalization/softmax, temporal GDN deltas,
-  LoRA prefill and ordered sampling. Prepare an admitted external or
-  stdin request for the next independently authorized workload, and collect
-  strict native/fallback Release analysis and the named integrated regressions.
+  LoRA prefill and ordered sampling. Include the [integrated PQ2 decode and prefill candidate](docs/cpu-kernels.md#integrated-pq2-decode-and-prefill-candidate).
+  Collect strict native Release Clippy on the corrected combined source, hosted
+  controls, and independent fallback execution. Cover SDOT and I8MM, Q8_0
+  scale lanes, K4/V4 strips and rotations, provisional GDN, finite windows,
+  private vocabulary row reuse and wide top-k selection.
   Remaining gates include production Release linking, feature-disabled execution parity,
   scratch and generated-code review, full-model state/logit/adapter/cancellation
   parity, and matched-power X1/X2 complete-request comparisons. Keep adapter-free

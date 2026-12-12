@@ -5,6 +5,8 @@ work and links to the acceptance contracts.
 
 ## 2026-12-12
 
+- Integrated [Prism CPU inference changes](cpu-kernels.md#integrated-pq2-decode-and-prefill-candidate) at `8062e9f` and used stdin for the combined checks. All 55 selected ARM64 tests passed. Native lint acceptance, model and performance qualification remain open.
+
 - Enabled automatic local PQ2 quarter-density DaisyRose preparation, a separate protected cache and verified parent fallback, including the source launcher build and persistent rollback.
 - Added `prepare-daisyrose` with byte replay, per-writer gains, sensitivity-bound size reductions and activation that respects existing selections.
 - Added pinned FFN omission and recovery activation and verified every mixed-plan site against the frozen selection. Multi-site recovery still requires Prism 0.1.55 or later.
