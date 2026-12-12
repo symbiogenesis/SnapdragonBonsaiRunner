@@ -332,9 +332,8 @@ pub(in super::super) fn verify_prism_runtime(
     )?;
     let receipt_name = format!("prism-inference-{version}-{TARGET}.receipt.json");
     let published_receipt = release.verify_bundle(&pin, &receipt_name)?;
-    let receipt = capture(
+    let receipt = super::read_github(
         prism_root,
-        "gh",
         &[
             "release",
             "download",

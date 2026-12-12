@@ -28,15 +28,14 @@ pub(super) const PRISM_REPOSITORY: &str = "symbiogenesis/prism-inference";
 const EVENT: &str = "workflow_dispatch";
 const READBACK_ATTEMPTS: usize = 12;
 const VISIBILITY_INTERVAL: Duration = Duration::from_secs(5);
-const RUN_INTERVAL: Duration = Duration::from_secs(20);
+const RUN_INTERVAL: Duration = Duration::from_secs(10);
 const MANIFEST: &str = "release-manifest.json";
 const CHECKSUMS: &str = "SHA256SUMS.txt";
 const EXECUTABLE_SMOKE: &str = "passed-inspect-extract-verify-without-model";
 
 pub(super) fn show_existing_main_runs(root: &Path, repository: &str, head: &str) -> Result<String> {
-    let remote = capture(
+    let remote = read_github(
         root,
-        "gh",
         &[
             "api",
             &format!("repos/{repository}/git/ref/heads/main"),
@@ -57,9 +56,8 @@ pub(super) fn show_existing_main_runs(root: &Path, repository: &str, head: &str)
         return Ok(remote.to_owned());
     }
     let route = format!("repos/{repository}/actions/runs?branch=main&head_sha={head}&per_page=100");
-    let runs = capture(
+    let runs = read_github(
         root,
-        "gh",
         &[
             "api",
             "--paginate",
@@ -210,17 +208,9 @@ impl Workflow<'_> {
 
     fn run_by_id(&self, id: u64) -> Result<Option<Run>> {
         let run: Run = self.api(&format!("actions/runs/{id}"))?;
-        run.verify_identity(self.repository, self.file, self.revision, EVENT)?;
-        if run.id != id {
-            return Err("GitHub returned a different dispatch run identity.".into());
-        }
-        if run.display_title.as_deref() != Some(self.title.as_str()) {
-            return Ok(None);
-        }
-        Ok(Some(run))
+        self.admit_run_by_id(id, run)
     }
 
-    #[cfg(test)]
     fn admit_run_by_id(&self, id: u64, run: Run) -> Result<Option<Run>> {
         run.verify_identity(self.repository, self.file, self.revision, EVENT)?;
         if run.id != id {
@@ -332,7 +322,7 @@ impl Workflow<'_> {
 
 pub(super) fn api<T: DeserializeOwned>(root: &Path, repository: &str, route: &str) -> Result<T> {
     let endpoint = format!("repos/{repository}/{route}");
-    let output = capture(root, "gh", &["api", "--hostname", "github.com", &endpoint])?;
+    let output = read_github(root, &["api", "--hostname", "github.com", &endpoint])?;
     serde_json::from_str(&output).map_err(|error| format!("GitHub {route}: {error}"))
 }
 
@@ -345,6 +335,42 @@ fn http_status(error: &str) -> Option<u16> {
     (status.len() == 3).then_some(status)?.parse().ok()
 }
 
+// Retry only idempotent reads. Dispatch writes have their own durable intent
+// and must use readback, even when the POST fails with a transport error.
+fn read_github(root: &Path, args: &[&str]) -> Result<String> {
+    retry_transient(|| capture(root, "gh", args), thread::sleep)
+}
+
+fn retry_transient<T>(
+    mut read: impl FnMut() -> Result<T>,
+    mut delay: impl FnMut(Duration),
+) -> Result<T> {
+    for seconds in [1, 2, 4] {
+        let error = match read() {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        let transient = match http_status(&error) {
+            Some(status) => matches!(status, 408 | 500 | 502 | 503 | 504),
+            None => [
+                "connection reset",
+                "unexpected EOF",
+                "TLS handshake timeout",
+                "i/o timeout",
+                "temporarily unavailable",
+                "forcibly closed by the remote host",
+            ]
+            .iter()
+            .any(|cause| error.contains(cause)),
+        };
+        if !transient {
+            return Err(error);
+        }
+        delay(Duration::from_secs(seconds));
+    }
+    read()
+}
+
 fn retry_read<T>(
     retry_missing: bool,
     mut read: impl FnMut() -> Result<Option<T>>,
@@ -352,7 +378,7 @@ fn retry_read<T>(
     for _ in 1..READBACK_ATTEMPTS {
         match read() {
             Ok(None) if retry_missing => (),
-            Err(error) if matches!(http_status(&error), Some(404 | 500 | 502 | 503 | 504)) => (),
+            Err(error) if http_status(&error) == Some(404) => (),
             result => return result,
         }
         thread::sleep(VISIBILITY_INTERVAL);
@@ -420,6 +446,7 @@ impl Release<'_> {
     fn wait_for_prerequisites(&self) -> Result<()> {
         let revision = self.workflow.revision;
         let mut missing = [0; WORKFLOWS.len()];
+        let mut last_seen = [None; WORKFLOWS.len()];
         let [foundation, source] = WORKFLOWS;
         let latest = |workflow| {
             let response = self.workflow.api(&main_push_route(workflow, revision))?;
@@ -428,14 +455,28 @@ impl Release<'_> {
         loop {
             let mut ready = true;
             let (foundation_run, source_run) = parallel(|| latest(foundation), || latest(source))?;
-            for ((workflow, run), missing) in WORKFLOWS
+            for (((workflow, run), missing), previous) in WORKFLOWS
                 .into_iter()
                 .zip([foundation_run, source_run])
                 .zip(&mut missing)
+                .zip(&mut last_seen)
             {
                 if let Some(run) = run {
                     *missing = 0;
-                    ready &= run.succeeded()?;
+                    let success = run.succeeded().map_err(|error| format!(
+                        "{workflow}: {error} Inspect with gh run view {} --repo {REPOSITORY} --log-failed. Resolve the failed prerequisite before resuming.",
+                        run.id,
+                    ))?;
+                    let current = (run.id, run.run_attempt, success);
+                    if *previous != Some(current) {
+                        let status = if success { "passed" } else { "pending" };
+                        note(&format!(
+                            "{workflow} {status} (attempt {}) https://github.com/{REPOSITORY}/actions/runs/{}",
+                            run.run_attempt, run.id
+                        ))?;
+                        *previous = Some(current);
+                    }
+                    ready &= success;
                 } else {
                     *missing += 1;
                     if *missing == READBACK_ATTEMPTS {
@@ -468,9 +509,8 @@ impl Release<'_> {
     fn release_object(&self) -> Result<Option<Value>> {
         let endpoint = format!("repos/{REPOSITORY}/releases?per_page=100");
         let selector = format!(r#".[] | select(.tag_name == "{}") | .id"#, self.tag);
-        let output = capture(
+        let output = read_github(
             self.workflow.root,
-            "gh",
             &[
                 "api",
                 "--hostname",
@@ -506,9 +546,8 @@ impl Release<'_> {
                 "Runner release metadata asset {name} is oversized."
             ));
         }
-        let output = capture(
+        let output = read_github(
             self.workflow.root,
-            "gh",
             &[
                 "release",
                 "download",
@@ -1084,6 +1123,41 @@ mod tests {
             http_status("gh api failed: dial tcp: connection reset"),
             None
         );
+        Ok(())
+    }
+
+    #[test]
+    fn read_backoff_is_bounded_and_does_not_retry_auth_or_identity_errors() -> Result<()> {
+        let mut delays = Vec::new();
+        let mut results = [
+            Err("gh: Bad Gateway (HTTP 502)".to_owned()),
+            Err("gh: TLS handshake timeout".to_owned()),
+            Ok(42),
+        ]
+        .into_iter();
+        let value = retry_transient(
+            || results.next().ok_or("extra request")?,
+            |delay| delays.push(delay),
+        )?;
+        assert_eq!(value, 42);
+        assert_eq!(delays, [1, 2].map(Duration::from_secs));
+        for (message, attempts) in [
+            ("gh: Service Unavailable (HTTP 503)", 4),
+            ("gh: Forbidden (HTTP 403)", 1),
+            ("gh: Too Many Requests (HTTP 429)", 1),
+            ("GitHub returned a different dispatch run identity.", 1),
+        ] {
+            let mut calls = 0;
+            let result = retry_transient(
+                || {
+                    calls += 1;
+                    Err::<(), _>(message.to_owned())
+                },
+                |_| {},
+            );
+            assert_eq!(result, Err(message.to_owned()));
+            assert_eq!(calls, attempts);
+        }
         Ok(())
     }
 
