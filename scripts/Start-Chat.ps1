@@ -46,6 +46,9 @@ param(
     [string]$Bonsai25,
     [string]$DaisyRoseLora,
     [switch]$NoDaisyRoseLora,
+    [string[]]$ExtraLora,
+    [string]$CompactedFfnPlan,
+    [string]$FfnCompensation,
     [switch]$NoTtsWeightEdit,
     [switch]$NoAsrWeightEdit,
     [switch]$AsrWeightEdit,
@@ -182,6 +185,9 @@ try {
     if ($Bonsai25) { $launchArguments.AddRange([string[]]@('--bonsai-2-5', $Bonsai25.ToLowerInvariant())) }
     if ($DaisyRoseLora) { $launchArguments.AddRange([string[]]@('--daisyrose-lora', $DaisyRoseLora)) }
     if ($NoDaisyRoseLora) { $launchArguments.Add('--no-daisyrose-lora') }
+    foreach ($adapter in $ExtraLora) { $launchArguments.AddRange([string[]]@('--extra-lora', $adapter)) }
+    if ($CompactedFfnPlan) { $launchArguments.AddRange([string[]]@('--compacted-ffn-plan', $CompactedFfnPlan)) }
+    if ($FfnCompensation) { $launchArguments.AddRange([string[]]@('--ffn-compensation', $FfnCompensation)) }
     if ($NoTtsWeightEdit) { $launchArguments.Add('--no-tts-weight-edit') }
     if ($NoAsrWeightEdit) { $launchArguments.Add('--no-asr-weight-edit') }
     if ($AsrWeightEdit) { $launchArguments.Add('--asr-weight-edit') }

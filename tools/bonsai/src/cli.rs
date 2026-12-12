@@ -160,6 +160,7 @@ fn repository() -> crate::Result<PathBuf> {
 
 fn chat_options(arguments: &[OsString]) -> crate::Result<Map<String, Value>> {
     let mut request = Map::new();
+    let mut extras = Vec::new();
     let mut values = arguments.iter();
     while let Some(option) = values.next() {
         let option = option.to_str().ok_or("Chat options must be Unicode.")?;
@@ -202,6 +203,9 @@ fn chat_options(arguments: &[OsString]) -> crate::Result<Map<String, Value>> {
             "--bonsai-2-5" => ("Bonsai25Variant", false, false),
             "--daisyrose-lora" => ("DaisyRoseLora", false, false),
             "--no-daisyrose-lora" => ("NoDaisyRoseLora", true, false),
+            "--extra-lora" => ("ExtraLoras", false, false),
+            "--compacted-ffn-plan" => ("CompactedFfnPlan", false, false),
+            "--ffn-compensation" => ("FfnCompensation", false, false),
             "--residual-direction" => ("ResidualDirection", false, false),
             "--no-residual-direction" => ("NoResidualDirection", true, false),
             "--no-mmproj" => ("NoMmproj", true, false),
@@ -228,9 +232,17 @@ fn chat_options(arguments: &[OsString]) -> crate::Result<Map<String, Value>> {
                 Value::from(text)
             }
         };
-        if request.insert(key.into(), value).is_some() {
+        if key == "ExtraLoras" {
+            if extras.len() >= bonsai_cpu_policy::chat_startup::MAX_EXTRA_LORAS {
+                return Err("At most three --extra-lora paths are supported.".into());
+            }
+            extras.push(value);
+        } else if request.insert(key.into(), value).is_some() {
             return Err(format!("Repeated or conflicting chat option: {option}"));
         }
+    }
+    if !extras.is_empty() {
+        request.insert("ExtraLoras".into(), Value::Array(extras));
     }
     if request.contains_key("NariqVariant") && request.contains_key("Bonsai25Variant") {
         return Err(
@@ -568,6 +580,36 @@ pub fn adapter_stack(arguments: &[OsString]) -> crate::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weight_edit_flags_reach_source_and_installed_chat_in_slot_order() -> crate::Result<()> {
+        let root = std::env::temp_dir().join("Edited model");
+        let mut args = vec![
+            "--data-directory".into(), root.clone().into_os_string(),
+            "--no-daisyrose-lora".into(),
+            "--compacted-ffn-plan".into(), root.join("plan.json").into_os_string(),
+            "--ffn-compensation".into(), root.join("recovery.json").into_os_string(),
+            "--residual-direction".into(), root.join("style.sb2str02").into_os_string(),
+        ];
+        let extras = ["b.gguf", "c.gguf", "a.gguf"].map(|name| root.join(name));
+        for path in &extras {
+            args.extend(["--extra-lora".into(), path.clone().into_os_string()]);
+        }
+        let source = Value::Object(chat_options(&args)?);
+        assert_eq!(installed_chat_options(&args)?, source);
+        assert_eq!(source["ExtraLoras"], serde_json::json!(extras));
+        assert_eq!(source["NoDaisyRoseLora"], true);
+        assert_eq!(source["CompactedFfnPlan"], serde_json::json!(root.join("plan.json")));
+        assert_eq!(source["FfnCompensation"], serde_json::json!(root.join("recovery.json")));
+        assert_eq!(source["ResidualDirection"], serde_json::json!(root.join("style.sb2str02")));
+        for flag in ["--extra-lora", "--compacted-ffn-plan", "--ffn-compensation"] {
+            assert!(chat_options(&[flag.into()]).is_err());
+            let mut bad = args.clone();
+            bad.extend([flag.into(), root.join("other").into_os_string()]);
+            assert!(installed_chat_options(&bad).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn installed_chat_preserves_options_and_rejects_source_overrides() -> crate::Result<()> {
