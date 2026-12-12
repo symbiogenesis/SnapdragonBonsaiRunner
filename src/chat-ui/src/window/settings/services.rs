@@ -13,6 +13,10 @@ impl State {
         settings_card(ui, |ui| {
             self.recovery_dirty |= voice_profile(ui, &mut self.voice_profile, self.speaking);
         });
+        if !self.preview && self.setup.request.is_some() {
+            ui.add_space(8.0);
+            settings_card(ui, |ui| self.speech_model_preferences(ui));
+        }
         ui.add_space(8.0);
         settings_card(ui, |ui| {
             ui.label(controls::strong_text(
@@ -53,6 +57,44 @@ impl State {
                     ui.collapsing("Details", |ui| super::super::error_ui::details(ui, error));
                 }
             });
+        }
+    }
+
+    fn speech_model_preferences(&mut self, ui: &mut egui::Ui) {
+        let Some(request) = &self.setup.request else {
+            return;
+        };
+        ui.label(controls::strong_text(ui, "Speech models", 15.0));
+        for selection in self.speech_models.into_iter().flatten() {
+            ui.label(selection);
+        }
+        let asr = request.asr_edit_preference.is_some();
+        let tts = request.tts_edit_preference.is_some();
+        if asr || tts {
+            ui.add_space(6.0);
+            let mut changed = false;
+            if asr {
+                changed |= speech_edit(
+                    ui,
+                    "Use smaller transcription model with recovery",
+                    &mut self.appearance.original_asr,
+                );
+            }
+            if tts {
+                changed |= speech_edit(
+                    ui,
+                    "Use VoiceDesign edit for read aloud",
+                    &mut self.appearance.original_tts,
+                );
+            }
+            if changed {
+                self.appearance_changed(ui.ctx());
+            }
+            ui.label(RichText::new(
+                "Device settings apply at the next launch or speech setup retry. Turn off to restore the original model. Quality evaluation is pending.",
+            ).small().weak());
+        } else {
+            ui.label("Launch options control the speech models for this session.");
         }
     }
 
@@ -110,6 +152,13 @@ impl State {
                 });
             });
     }
+}
+
+fn speech_edit(ui: &mut egui::Ui, label: &str, original: &mut bool) -> bool {
+    let mut enabled = !*original;
+    let changed = ui.checkbox(&mut enabled, label).changed();
+    *original = !enabled;
+    changed
 }
 
 fn voice_profile(ui: &mut egui::Ui, profile: &mut String, speaking: bool) -> bool {

@@ -230,7 +230,11 @@ impl LaunchOperations for Recorder {
         self.events
             .push(Event::Models(model.into(), request.speech_models_only));
         Ok(json!({
-            "CanaryModelPath": self.root.join("canary.gguf"),
+            "CanaryModelPath": self.root.join(if request.use_asr_weight_edit() {
+                "asr-decoder-mixed-q0-r1.gguf"
+            } else {
+                "Qwen3-ASR-1.7B-Q8_0.gguf"
+            }),
             "TtsModelPath": self.root.join("talker.gguf"),
             "TtsCodecPath": self.root.join("codec.gguf"),
             "TtsVoiceModelPath": self.root.join("voice.gguf"),
@@ -885,15 +889,61 @@ fn deferred_preparation_never_rebuilds_running_chat_and_keeps_backend_policy() -
 }
 
 #[test]
-fn recognition_weight_edit_requires_an_unambiguous_explicit_selection() -> crate::Result<()> {
+fn recognition_weight_edit_defaults_on_and_preserves_explicit_rollback() -> crate::Result<()> {
+    for (choice, disable, edited) in [
+        (None, false, true),
+        (None, true, false),
+        (Some(false), false, false),
+        (Some(true), false, true),
+    ] {
+        let mut fixture = fixture("asr-weight-edit")?;
+        let _cleanup = crate::fs_guard::TempDirGuard::new(fixture.root.clone());
+        if let Some(enabled) = choice {
+            fixture.request["AsrWeightEdit"] = json!(enabled);
+        }
+        fixture.request["NoAsrWeightEdit"] = json!(disable);
+        fixture.request["PreparationStage"] = json!("speech");
+        fixture.request["PreparedOutput"] = json!(PreparedOutput::SelectedV1);
+        let request = plan(fixture.request)?.request;
+        let serialized = serde_json::to_value(request).map_err(|error| error.to_string())?;
+        assert_eq!(
+            serialized.get("AsrWeightEdit"),
+            choice.map(Value::Bool).as_ref()
+        );
+        let prepared = prepare_backend(
+            plan(serialized)?,
+            &mut Recorder::new(fixture.root.clone()),
+            &fixture.working,
+        )?;
+        let response: PreparedResponse =
+            serde_json::from_value(prepared).map_err(|error| error.to_string())?;
+        let config = response.configuration_v1;
+        let expected = fixture.root.join(if edited {
+            "asr-decoder-mixed-q0-r1.gguf"
+        } else {
+            "Qwen3-ASR-1.7B-Q8_0.gguf"
+        });
+        assert_eq!(
+            config
+                .canary
+                .as_ref()
+                .and_then(|asr| asr.owned.as_ref())
+                .map(|owned| &owned.model),
+            Some(&expected)
+        );
+        let args = legacy_arguments(&config)?;
+        assert!(
+            args.array_windows::<2>()
+                .any(|[name, path]| name == "--canary-model" && Path::new(path) == expected)
+        );
+    }
     let mut fixture = fixture("asr-weight-edit")?;
-    assert!(!plan(fixture.request.clone())?.request.asr_weight_edit);
-    fixture.request["NoAsrWeightEdit"] = json!(true);
-    assert!(!plan(fixture.request.clone())?.request.asr_weight_edit);
-    fixture.request["AsrWeightEdit"] = json!(true);
+    let _cleanup = crate::fs_guard::TempDirGuard::new(fixture.root.clone());
+    fixture.request["AsrWeightEdit"] = Value::Null;
     assert!(plan(fixture.request.clone()).is_err());
-    fixture.request["NoAsrWeightEdit"] = json!(false);
-    assert!(plan(fixture.request)?.request.asr_weight_edit);
+    fixture.request["NoAsrWeightEdit"] = json!(true);
+    fixture.request["AsrWeightEdit"] = json!(true);
+    assert!(plan(fixture.request).is_err());
     Ok(())
 }
 

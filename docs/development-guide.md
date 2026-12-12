@@ -659,8 +659,8 @@ selected context and memory admission with a 4 GiB host reserve; speech failure
 preserves text chat and answers.
 [Streaming resources](streaming-resources.md) owns queue, segmentation and playback bounds.
 
-App-owned transcription defaults to the Q8_0 reference. Use `--asr-weight-edit`
-to select the 169-projection mixed decoder and its rank-one recovery factors.
+App-owned transcription defaults to the 169-projection mixed decoder and
+its rank-one recovery factors. Use `--asr-weight-edit` to select it explicitly.
 First setup for the mixed decoder can download 3,504,861,120 bytes
 of ASR source weights and writes a 1,463,747,552-byte GGUF. Successful setup
 releases its newly downloaded donor, leaving the Q8_0 reference available
@@ -670,6 +670,13 @@ donor transfer prevents derivation, setup selects the verified Q8_0 reference.
 The native Diagnostics view records the selected recognizer. Use `--no-asr-weight-edit`
 to restore the original Q8_0 ASR profile. Held-out transcription, latency
 and process-memory comparisons remain pending.
+
+In **Settings → Voice → Speech models**, turn either weight edit off to
+restore the original speech model. The choices persist on this device,
+independent of conversation saving. They apply on the next launch or
+speech setup retry. Explicit launch choices take precedence. External
+services and Q4_K_M synthesis are unaffected. The settings page and
+Diagnostics show which speech models setup selected, including Q8_0 fallback.
 
 TTS automatically reserves two logical CPUs, with at least one inference thread;
 `bonsai-tools chat --tts-threads 1` through `256` selects an explicit budget and zero restores

@@ -59,6 +59,28 @@ pub(super) fn provision(reference_plan: &Value, output: &Path, working: &Path) -
         .map_err(|error| error.to_string())?;
     let reference: Pin = serde_json::from_slice(bonsai_artifacts::asr_edit_capture::MODEL_LOCK)
         .map_err(|error| error.to_string())?;
+    provision_pinned(
+        reference_plan,
+        output,
+        working,
+        &reference,
+        &Pin {
+            bytes: DONOR_BYTES,
+            sha256: DONOR_SHA256.into(),
+        },
+        &frozen,
+    )
+}
+
+fn provision_pinned(
+    reference_plan: &Value,
+    output: &Path,
+    working: &Path,
+    reference: &Pin,
+    donor: &Pin,
+    frozen: &Pin,
+) -> Result<bool> {
+    use crate::startup_download::RepairActivity;
     let reference_path = Path::new(
         reference_plan["Path"]
             .as_str()
@@ -107,45 +129,43 @@ pub(super) fn provision(reference_plan: &Value, output: &Path, working: &Path) -
         installed_donor
     };
     bonsai_artifacts::validate_external_path(&donor_path).map_err(|error| error.to_string())?;
-    let fresh_donor = staged && !fs::exists(&donor_path).map_err(|error| error.to_string())?;
     // The verified reference can serve immediately when derivation cannot
     // fit. Reserve the output plus any missing donor bytes before transferring.
-    let donor_bytes = if crate::startup_download::verify_length(&donor_path, DONOR_BYTES).is_ok() {
+    let donor_bytes = if crate::startup_download::verify_length(&donor_path, donor.bytes).is_ok() {
         0
     } else {
         match fs::symlink_metadata(donor_path.with_added_extension("partial")) {
             Ok(metadata) if metadata.is_file() && !bonsai_artifacts::is_redirect(&metadata) => {
-                DONOR_BYTES.saturating_sub(metadata.len().min(DONOR_BYTES))
+                donor.bytes.saturating_sub(metadata.len())
             }
-            _ => DONOR_BYTES,
+            _ => donor.bytes,
         }
     };
-    if crate::startup_download::require_download_disk(output, frozen.bytes + donor_bytes, 0)
-        .is_err()
-    {
+    let required = frozen
+        .bytes
+        .checked_add(donor_bytes)
+        .ok_or("ASR staging size overflow.")?;
+    if crate::startup_download::require_download_disk(output, required, 0).is_err() {
         crate::startup_cancel::checkpoint()?;
         return Ok(false);
     }
-    let mut transferring = false;
+    let mut activity = None;
     let acquired = if staged {
         crate::startup_download::receive_repair_observed_with_timeout(
             &format!("{directory_uri}/{DONOR_FILENAME}"),
             &donor_path,
-            DONOR_BYTES,
-            DONOR_SHA256,
+            donor.bytes,
+            &donor.sha256,
             working,
             std::time::Duration::from_secs(300),
             &mut |phase| {
-                transferring = matches!(
-                    phase,
-                    crate::startup_download::RepairActivity::Downloading { .. }
-                );
+                activity = Some(phase);
                 Ok(())
             },
             |_, _| {},
             |_| Ok(()),
         )
-    } else if crate::startup_download::cached_file_matches(&donor_path, DONOR_BYTES, DONOR_SHA256)?
+    } else if crate::startup_download::cached_file_matches(&donor_path, donor.bytes, &donor.sha256)?
     {
         Ok(())
     } else {
@@ -154,36 +174,38 @@ pub(super) fn provision(reference_plan: &Value, output: &Path, working: &Path) -
     };
     if let Err(error) = acquired {
         crate::startup_cancel::checkpoint()?;
-        if transferring {
+        // A bad or interrupted optional download must never reach the decoder
+        // builder. The independently verified Q8 recognizer is ready to use.
+        if matches!(
+            activity,
+            Some(RepairActivity::Downloading { .. } | RepairActivity::VerifyingDownloaded)
+        ) {
             return Ok(false);
         }
         return Err(error);
     }
-    if crate::startup_download::require_download_disk(output, frozen.bytes, 0).is_err() {
-        crate::startup_cancel::checkpoint()?;
-        return Ok(false);
+    let fits = crate::startup_download::require_download_disk(output, frozen.bytes, 0).is_ok();
+    if fits {
+        prepare_pinned(
+            &PrepareRequest {
+                schema_version: 1,
+                reference_gguf_path: reference_path.to_owned(),
+                donor_gguf_path: donor_path.clone(),
+                output_path: output.to_owned(),
+                sites: None,
+            },
+            reference,
+            donor,
+            Some(frozen),
+        )?;
     }
-    prepare_pinned(
-        &PrepareRequest {
-            schema_version: 1,
-            reference_gguf_path: reference_path.to_owned(),
-            donor_gguf_path: donor_path.clone(),
-            output_path: output.to_owned(),
-            sites: None,
-        },
-        &reference,
-        &Pin {
-            bytes: DONOR_BYTES,
-            sha256: DONOR_SHA256.into(),
-        },
-        Some(&frozen),
-    )?;
-    if fresh_donor {
-        // Only this operation's completed staging download is disposable.
-        // A sharing conflict may leave it cached; the decoder is already ready.
-        let _removed = fs::remove_file(&donor_path);
+    if activity == Some(RepairActivity::Publishing) {
+        // A cache hit never grants cleanup ownership. Reclaim only a donor
+        // published by this operation, including when space ran out meanwhile.
+        let _removed = crate::startup_download::remove_owned_partial(&donor_path);
     }
-    Ok(true)
+    crate::startup_cancel::checkpoint()?;
+    Ok(fits)
 }
 
 struct Input {
@@ -510,6 +532,87 @@ mod tests {
     use super::*;
     use crate::bounded_input::ScratchDir;
     use crate::speech_lora::{check_asr_retained_payloads, tests::build_synthetic_gguf};
+
+    #[test]
+    fn mixed_asr_provisioning_recovers_and_preserves_donors() -> Result<()> {
+        let root = ScratchDir::new("asr-mixed-install")?;
+        let attn = "dec.blocks.0.attn.q.weight";
+        let enc = "enc.blocks.0.attn.q.weight";
+        let q8 = [1; 272];
+        let q4 = [2; 144];
+        let reference = build_synthetic_gguf(
+            "qwen3_asr",
+            &[(attn, &[256, 1], 8, &q8), (enc, &[256, 1], 8, &q8)],
+        );
+        let donor = build_synthetic_gguf(
+            "qwen3_asr",
+            &[(attn, &[256, 1], 12, &q4), (enc, &[256, 1], 12, &q4)],
+        );
+        let mixed = build_synthetic_gguf(
+            "qwen3_asr",
+            &[(attn, &[256, 1], 12, &q4), (enc, &[256, 1], 8, &q8)],
+        );
+        let pin = |bytes: &[u8]| -> Result<Pin> {
+            Ok(Pin {
+                bytes: u64::try_from(bytes.len()).map_err(|error| error.to_string())?,
+                sha256: crate::identity::sha256(bytes),
+            })
+        };
+        let reference_path = root.join("reference.gguf");
+        let output = root.join("installed.gguf");
+        let installed = root.join(DONOR_FILENAME);
+        let intake = root.join("asr-edit-intake");
+        let staged = intake.join(DONOR_FILENAME);
+        let work = root.join("work");
+        let plan =
+            json!({"Path": reference_path, "Uri":"https://example.invalid/asr/reference.gguf"});
+        let provision = || {
+            provision_pinned(
+                &plan,
+                &output,
+                &work,
+                &pin(&reference)?,
+                &pin(&donor)?,
+                &pin(&mixed)?,
+            )
+        };
+        let save = |path: &Path, bytes: &[u8]| fs::write(path, bytes).map_err(|e| e.to_string());
+        let read = |path: &Path| fs::read(path).map_err(|e| e.to_string());
+        save(&reference_path, &reference)?;
+        let mut corrupt = donor.clone();
+        corrupt[0] ^= 1;
+        save(&installed, &corrupt)?;
+        assert!(!provision()?);
+        assert_eq!(read(&installed)?, corrupt);
+        assert_eq!(read(&reference_path)?, reference);
+        assert!(!output.exists());
+        save(&installed, &donor)?;
+        assert!(provision()?);
+        assert_eq!(read(&installed)?, donor);
+        assert_eq!(read(&output)?, mixed);
+
+        // A verified decoder remains usable without the source pair.
+        fs::remove_file(&installed).map_err(|error| error.to_string())?;
+        fs::remove_file(&reference_path).map_err(|error| error.to_string())?;
+        assert!(provision()?);
+        save(&reference_path, &reference)?;
+        fs::create_dir(&intake).map_err(|error| error.to_string())?;
+        // A completed partial is published in this invocation and reclaimed.
+        save(&output, b"damaged")?;
+        let partial = staged.with_added_extension("partial");
+        save(&partial, &donor)?;
+        assert!(provision()?);
+        assert_eq!(read(&output)?, mixed);
+        assert!(!partial.exists() && !staged.exists());
+        // A previously staged donor must remain after a cache hit.
+        save(&staged, &donor)?;
+        save(&output, b"damaged")?;
+        assert!(provision()?);
+        assert_eq!(read(&staged)?, donor);
+        assert_eq!(read(&output)?, mixed);
+        assert_eq!(read(&reference_path)?, reference);
+        Ok(())
+    }
 
     #[test]
     fn prepare_asr_base_transplants_only_pinned_decoder_projections() -> Result<()> {

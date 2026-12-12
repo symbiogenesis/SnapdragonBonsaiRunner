@@ -187,10 +187,13 @@ impl State {
         if !self.can_retry_speech_setup() {
             return;
         }
-        let (Some(request), Some(broker)) = (self.setup.request.clone(), self.setup.broker.clone())
+        let (Some(mut request), Some(broker)) =
+            (self.setup.request.clone(), self.setup.broker.clone())
         else {
             return;
         };
+        request.select_speech_edits(!self.appearance.original_asr, !self.appearance.original_tts);
+        self.setup.request = Some(request.clone());
         match crate::startup::Session::start_speech(request, broker) {
             Ok(session) => {
                 self.startup = Some(session);

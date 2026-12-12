@@ -195,13 +195,21 @@ preparation, credentials, Jobs and retry policy. Progress, Pause setup and Retry
 setup are available in the window; speech retry stays separate. No microphone
 activates at installation or launch.
 
+Use **Settings → Voice → Speech models** for separate device preferences
+for transcription and read aloud. Changes apply when speech setup next
+runs. Explicit launch choices override the corresponding preference.
+
 The Q8_0 TTS companion includes the frozen VoiceDesign-to-Base adapter.
 Set `NoTtsWeightEdit: true` in installed launch options to restore the
 original Q8_0 Base talker on the next app launch.
 
-ASR defaults to the locked Q8_0 recognizer. Set `AsrWeightEdit: true`
-to select the mixed decoder and its embedded rank-one recovery factors.
-Set `NoAsrWeightEdit: true` to select the original Q8_0 recognizer at next launch.
+ASR defaults to the mixed decoder and its embedded rank-one recovery factors.
+First setup can download 3.50 GB and temporarily use 4.97 GB of disk for ASR.
+If disk space or donor transfer prevents setup, the verified Q8_0 recognizer
+remains available. Set `NoAsrWeightEdit: true` or `AsrWeightEdit: false` to use
+the original Q8_0 recognizer at next launch and skip the extra download.
+Use `AsrWeightEdit: true` to explicitly select the mixed decoder.
+Held-out recognition and listening results are pending.
 
 [Runtime selection](development-guide.md#runtime-selection) owns worker, cache and
 representation defaults. Omit `NativeEngine` or set it to `true`. A request with

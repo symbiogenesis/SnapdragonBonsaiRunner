@@ -373,6 +373,14 @@ End-to-end word error, latency and process memory still need all three capture a
 
 #### Capture a frozen ASR recovery candidate
 
+Chat now requests the frozen mixed decoder with recovery by default. The
+original Q8_0 model remains selectable in **Settings → Voice → Speech models**
+and with `--no-asr-weight-edit`. Setup can use the original recognizer when
+it cannot acquire the donor or reserve enough space. Check the selected
+model in Settings before diagnosing the installed path. Keep qualification
+on the three explicit arms below. Default selection supplies no accuracy
+or performance verdict.
+
 The frozen English screen uses two LibriSpeech `test-clean` recordings,
 `1089-134686-0001` and `1221-135766-0002`. They contain 106,000 and
 77,200 mono samples at 16 kHz, or 11.45 seconds per arm. The recordings come

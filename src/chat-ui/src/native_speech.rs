@@ -87,6 +87,12 @@ pub(crate) struct Launch {
 }
 
 impl Launch {
+    pub(crate) fn uses_voice_design_edit(&self) -> bool {
+        self.voice_model.is_some()
+            && !self.no_weight_edit
+            && self.quantization.as_deref().unwrap_or("Q8_0") == "Q8_0"
+    }
+
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
         if self
             .quantization
@@ -164,7 +170,7 @@ impl Launch {
                 OsString::from("--voice-model"),
                 voice_model.clone().into_os_string(),
             ]);
-            if !self.no_weight_edit && self.quantization.as_deref().unwrap_or("Q8_0") == "Q8_0" {
+            if self.uses_voice_design_edit() {
                 arguments.push("--voice-design-edit".into());
             }
         }

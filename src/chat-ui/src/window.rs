@@ -362,6 +362,7 @@ struct State {
     tts_configured: bool,
     canary_managed: bool,
     tts_managed: bool,
+    speech_models: [Option<&'static str>; 2],
     speech_status: String,
     // Only observed failures enter the shared error panel; progress stays local.
     speech_notice: bool,
@@ -567,6 +568,7 @@ impl State {
             tts_configured: false,
             canary_managed: false,
             tts_managed: false,
+            speech_models: [None; 2],
             speech_status: "Select Microphone or a response's speaker button for setup.".to_owned(),
             speech_notice: false,
             voice_profile: DEFAULT_VOICE.to_owned(),
@@ -671,8 +673,10 @@ impl State {
         if let Some(mut request) = self.startup_request.take() {
             if !self.vision_projector_cli_override {
                 request.vision_projector_override = self.resolved_preferred_vision_projector();
-                self.setup.request = Some(request.clone());
             }
+            request
+                .select_speech_edits(!self.appearance.original_asr, !self.appearance.original_tts);
+            self.setup.request = Some(request.clone());
             match crate::startup::Session::start(request) {
                 Ok(session) => self.startup = Some(session),
                 Err(error) => self.fail_startup(&error),
@@ -743,6 +747,7 @@ impl State {
     }
 
     fn fail_speech_preparation(&mut self, error: &io::Error) {
+        self.speech_models = [None; 2];
         self.speech_checked = true;
         self.setup.speech_error = Some(error.to_string());
         self.alerts
@@ -841,31 +846,40 @@ impl State {
     }
 
     fn apply_speech_flags(&mut self, config: &Config) {
-        if let Some(owned) = config
+        let asr = config
             .canary
             .as_ref()
-            .and_then(|service| service.launch.as_ref())
-        {
-            match owned.model.file_name().and_then(std::ffi::OsStr::to_str) {
-                Some("Qwen3-ASR-1.7B-Q8_0.gguf") => {
-                    self.record("Transcription selected the original Q8_0 recognizer.")
-                }
-                Some("asr-decoder-mixed-q0-r1.gguf") => self.record(
-                    "Transcription selected the mixed decoder with its rank-one recovery edit.",
-                ),
-                _ => {}
+            .and_then(|service| service.launch.as_ref());
+        let tts = config
+            .qwen_tts
+            .as_ref()
+            .and_then(|service| service.launch.as_ref());
+        let recognizer = asr.and_then(|owned| match owned.model.file_name()?.to_str()? {
+            "Qwen3-ASR-1.7B-Q8_0.gguf" => {
+                Some("Transcription selected the original Q8_0 recognizer.")
             }
+            "asr-decoder-mixed-q0-r1.gguf" => {
+                Some("Transcription selected the mixed decoder with its rank-one recovery edit.")
+            }
+            _ => None,
+        });
+        let talker = tts.map(|owned| {
+            if owned.uses_voice_design_edit() {
+                "Read aloud selected Q8_0 with the VoiceDesign edit."
+            } else if owned.quantization.as_deref() == Some("Q4_K_M") {
+                "Read aloud selected the Q4_K_M voice model."
+            } else {
+                "Read aloud selected the original Q8_0 voice model."
+            }
+        });
+        self.speech_models = [recognizer, talker];
+        for selection in self.speech_models.into_iter().flatten() {
+            self.record(selection);
         }
         self.canary_configured = config.canary.is_some();
         self.tts_configured = config.qwen_tts.is_some();
-        self.canary_managed = config
-            .canary
-            .as_ref()
-            .is_some_and(|speech| speech.launch.is_some());
-        self.tts_managed = config
-            .qwen_tts
-            .as_ref()
-            .is_some_and(|speech| speech.launch.is_some());
+        self.canary_managed = asr.is_some();
+        self.tts_managed = tts.is_some();
     }
 
     fn attach_speech_configuration(&mut self, config: &Config) {

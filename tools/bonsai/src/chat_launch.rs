@@ -85,8 +85,12 @@ struct Request {
     tts_threads: u16,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     no_tts_weight_edit: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    asr_weight_edit: bool,
+    #[serde(
+        default,
+        deserialize_with = "requested_choice",
+        skip_serializing_if = "Option::is_none"
+    )]
+    asr_weight_edit: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     no_asr_weight_edit: bool,
     #[serde(default, rename = "DaisyRoseLora")]
@@ -315,6 +319,12 @@ where
 }
 
 impl Request {
+    // Keep omission distinct from an explicit choice through the early UI
+    // handoff. Only an omitted choice can follow a saved device preference.
+    const fn use_asr_weight_edit(&self) -> bool {
+        !self.no_asr_weight_edit && !matches!(self.asr_weight_edit, Some(false))
+    }
+
     const fn effective_bonsai25_variant(&self) -> Option<bonsai_cpu_policy::Bonsai25Variant> {
         if let Some(variant) = self.bonsai25_variant {
             Some(variant)
@@ -901,7 +911,7 @@ fn prepare_for_host_with_capabilities(
     if request.tts_threads > 256 {
         return Err("TtsThreads must be between zero and 256.".into());
     }
-    if request.asr_weight_edit && request.no_asr_weight_edit {
+    if request.asr_weight_edit == Some(true) && request.no_asr_weight_edit {
         return Err("AsrWeightEdit cannot be combined with NoAsrWeightEdit.".into());
     }
     if [
@@ -1224,7 +1234,7 @@ impl LaunchOperations for NativeLaunchOperations {
             &request.data_directory,
             model,
             &request.tts_quantization,
-            request.asr_weight_edit,
+            request.use_asr_weight_edit(),
             working,
         )
     }
