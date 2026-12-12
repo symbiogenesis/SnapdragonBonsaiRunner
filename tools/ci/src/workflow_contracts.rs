@@ -255,15 +255,11 @@ impl Concurrency {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-struct Matrix {
-    #[serde(default)]
-    include: Vec<BTreeMap<String, YamlScalar>>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
 struct Strategy {
+    #[serde(default, rename = "fail-fast")]
+    fail_fast: Option<bool>,
     #[serde(default)]
-    matrix: Option<Matrix>,
+    matrix: Option<BTreeMap<String, Value>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1338,6 +1334,40 @@ const RELEASE_PACKAGE_CONDITION: &str = "${{ always() && needs.validate.result =
 const RELEASE_PUBLISH_CONDITION: &str =
     "${{ always() && needs.validate.result == 'success' && needs.package.result == 'success' }}";
 
+fn require_release_download(
+    job: &Job,
+    condition: &str,
+    key: &str,
+    value: &str,
+    path: &str,
+) -> Result<()> {
+    let mut downloads = job.steps.iter().filter(|step| {
+        step.uses_prefix("actions/download-artifact@")
+            && step.if_cond.as_ref().and_then(YamlScalar::as_str) == Some(condition)
+    });
+    let (Some(step), None) = (downloads.next(), downloads.next()) else {
+        return Err(format!(
+            "Release needs exactly one artifact download for {condition}."
+        ));
+    };
+    let foundation = key == "artifact-ids";
+    require(
+        step.with_str(key) == Some(value)
+            && step.with_str("path") == Some(path)
+            && if foundation {
+                step.with.len() == 4
+                    && step.with_str("run-id")
+                        == Some("${{ needs.validate.outputs.foundation_run_id }}")
+                    && step.with_str("github-token") == Some("${{ github.token }}")
+            } else {
+                step.with.len() == 2
+            },
+        format!(
+            "Release download does not match the validated artifact selection for {condition}."
+        ),
+    )
+}
+
 fn check_release_dispatch_workflow(workflow: &Workflow) -> Result<()> {
     let triggers = workflow.on.as_ref().ok_or("Release missing triggers.")?;
     let dispatch = triggers
@@ -1478,7 +1508,8 @@ fn check_release_dispatch_workflow(workflow: &Workflow) -> Result<()> {
                    "tag=$($identity.tag)" >> $env:GITHUB_OUTPUT
                    "version=$($identity.version)" >> $env:GITHUB_OUTPUT
                    "foundation_run_id=$($prereqs.foundation_run_id)" >> $env:GITHUB_OUTPUT
-                   "reuse_foundation_builds=$reuse" >> $env:GITHUB_OUTPUT"#,
+                   "reuse_foundation_builds=$reuse" >> $env:GITHUB_OUTPUT
+                   "prerequisites=$prereqsRaw" >> $env:GITHUB_OUTPUT"#,
             ][..],
         ),
     ] {
@@ -1522,53 +1553,72 @@ fn check_release_dispatch_workflow(workflow: &Workflow) -> Result<()> {
             "reuse_foundation_builds",
             "${{ steps.release.outputs.reuse_foundation_builds }}",
         ),
+        (
+            "prerequisites",
+            "${{ steps.release.outputs.prerequisites }}",
+        ),
     ] {
         require(
-            validate.outputs.len() == 5
+            validate.outputs.len() == 6
                 && validate.outputs.get(name).map(String::as_str) == Some(value),
             format!("Release validation missing required output `{name}`."),
         )?;
     }
-    for (job, count) in [(&jobs["package"], 2), (&jobs["publish"], 1)] {
-        let downloads = job.steps.iter().filter(|step| {
-            step.uses_prefix("actions/download-artifact@")
-                && (step.with_str("pattern") == Some("release-build-*")
-                    || step.with_str("name")
+    let strategy = jobs["build"]
+        .strategy
+        .as_ref()
+        .ok_or("Missing Release strategy.")?;
+    require(
+        strategy.fail_fast == Some(false)
+            && strategy.matrix.as_ref().is_some_and(|matrix| {
+                matrix.len() == 1
+                    && matrix.get("include").and_then(Value::as_str)
                         == Some(
-                            "bonsai-tools-windows-arm64-${{ needs.validate.outputs.revision }}",
-                        ))
-        });
-        let (mut foundation, mut fallback) = (0, 0);
-        for step in downloads {
-            match step.if_cond.as_ref().and_then(YamlScalar::as_str) {
-                Some("needs.validate.outputs.reuse_foundation_builds == 'true'") => {
-                    require(
-                        step.with_str("run-id")
-                            == Some("${{ needs.validate.outputs.foundation_run_id }}"),
-                        "Release Foundation download must use the validated Foundation run.",
-                    )?;
-                    foundation += 1;
-                }
-                Some(RELEASE_BUILD_CONDITION) => {
-                    require(
-                        !step.with.contains_key("run-id"),
-                        "Release fallback download must use the current run.",
-                    )?;
-                    fallback += 1;
-                }
-                _ => {
-                    return Err(
-                        "Release artifact download missing its exact reuse/fallback gate.".into(),
-                    );
-                }
-            }
-        }
+                            "${{ fromJSON(needs.validate.outputs.prerequisites).fallback_builds }}",
+                        )
+            }),
+        "Release may build only the validated subset of missing production lanes.",
+    )?;
+    let package = &jobs["package"];
+    let publish = &jobs["publish"];
+    require_release_download(
+        package,
+        "fromJSON(needs.validate.outputs.prerequisites).foundation_build_ids != ''",
+        "artifact-ids",
+        "${{ fromJSON(needs.validate.outputs.prerequisites).foundation_build_ids }}",
+        "${{ runner.temp }}/${{ fromJSON(needs.validate.outputs.prerequisites).foundation_directory }}",
+    )?;
+    require_release_download(
+        package,
+        RELEASE_BUILD_CONDITION,
+        "pattern",
+        "${{ fromJSON(needs.validate.outputs.prerequisites).fallback_pattern }}",
+        "${{ runner.temp }}/${{ fromJSON(needs.validate.outputs.prerequisites).fallback_directory }}",
+    )?;
+    for (job, count) in [(package, 4), (publish, 3)] {
         require(
-            foundation == count && fallback == count,
-            "Release must retain both Foundation and fallback download arms.",
+            job.steps
+                .iter()
+                .filter(|step| step.uses_prefix("actions/download-artifact@"))
+                .count()
+                == count,
+            "Unexpected Release download inventory.",
+        )?;
+        require_release_download(
+            job,
+            "fromJSON(needs.validate.outputs.prerequisites).foundation_tools_id != ''",
+            "artifact-ids",
+            "${{ fromJSON(needs.validate.outputs.prerequisites).foundation_tools_id }}",
+            "${{ runner.temp }}/Bonsai-CheckedTools",
+        )?;
+        require_release_download(
+            job,
+            "fromJSON(needs.validate.outputs.prerequisites).foundation_tools_id == ''",
+            "name",
+            "bonsai-tools-windows-arm64-${{ needs.validate.outputs.revision }}",
+            "${{ runner.temp }}/Bonsai-CheckedTools",
         )?;
     }
-    let publish = &jobs["publish"];
     let recheck = publish
         .steps
         .iter()
@@ -1576,10 +1626,12 @@ fn check_release_dispatch_workflow(workflow: &Workflow) -> Result<()> {
             step.if_cond.is_none()
                 && step.env.get("RELEASE_REVISION").and_then(YamlScalar::as_str)
                     == Some("${{ needs.validate.outputs.revision }}")
+                && step.env.get("EXPECTED_PREREQUISITES").and_then(YamlScalar::as_str)
+                    == Some("${{ needs.validate.outputs.prerequisites }}")
                 && step.run.as_deref().is_some_and(|script| {
                     script.lines().any(|line| {
                         line.trim()
-                            == "& $env:BONSAI_CI_PATH release-prerequisites --revision $env:RELEASE_REVISION"
+                            == "& $env:BONSAI_CI_PATH release-prerequisites --revision $env:RELEASE_REVISION --expected-json $env:EXPECTED_PREREQUISITES"
                     }) && script.contains("$ErrorActionPreference = 'Stop'")
                         && script.contains("$PSNativeCommandUseErrorActionPreference = $true")
                 })
@@ -1600,8 +1652,11 @@ fn check_release_dispatch_workflow(workflow: &Workflow) -> Result<()> {
         })
         .ok_or("Release publication must use the explicit prerelease input.")?;
     require(
-        recheck < publication,
-        "Release prerequisites must be rechecked before publication.",
+        recheck < publication
+            && publish.steps[recheck..]
+                .iter()
+                .all(|step| !step.uses_prefix("actions/download-artifact@")),
+        "Release prerequisites must be rechecked after downloads and before publication.",
     )
 }
 
@@ -1916,6 +1971,48 @@ fn check_model_acceptance_owner(
             .iter()
             .any(|step| step.uses_prefix("actions/checkout@") || step.contains_in_run("cargo ")),
         "Original owner clocks must cover prebuilt intake, verification, execution and retention.",
+    )
+}
+
+fn check_asr_matrix(job: &Job) -> Result<()> {
+    const PROFILES: &str = r#"${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-speech-asr') && '["Foundation","Native"]' || '["Foundation"]') }}"#;
+    let strategy = job.strategy.as_ref().ok_or("Missing ASR strategy.")?;
+    let matrix = strategy.matrix.as_ref().ok_or("Missing ASR matrix.")?;
+    require(
+        !job.has_continue_on_error()
+            && strategy.fail_fast == Some(false)
+            && matrix.len() == 1
+            && matrix.get("profile").and_then(Value::as_str) == Some(PROFILES),
+        "ASR must run all-feature checks and an independent production build on affected pushes.",
+    )?;
+    let [checkout, check, stage, upload] = job.steps.as_slice() else {
+        return Err(
+            "ASR must check out, check or build, then export only the production service.".into(),
+        );
+    };
+    require(
+        checkout.uses_prefix("actions/checkout@")
+            && checkout.if_cond.is_none()
+            && check.uses_exact("$/.github/actions/check-rust")
+            && check.if_cond.is_none()
+            && check.with.len() == 4
+            && check.with_str("lane") == Some("asr")
+            && check.with_str("affected") == Some("${{ needs.changes.outputs.packages }}")
+            && check.with_str("profile") == Some("${{ matrix.profile }}")
+            && check.with_str("build-only")
+                == Some("${{ matrix.profile == 'Native' && 'true' || 'false' }}")
+            && [stage, upload].iter().all(|step| {
+                step.if_cond.as_ref().and_then(YamlScalar::as_str)
+                    == Some("matrix.profile == 'Native'")
+            })
+            && stage.contains_in_run(
+                "stage_release_lane.ps1') -Lane 'asr' -Executable 'bonsai-speech-asr.exe'",
+            )
+            && stage.contains_in_run("-Revision $env:GITHUB_SHA")
+            && upload.uses_prefix("actions/upload-artifact@")
+            && upload.with_str("name") == Some("release-build-asr")
+            && upload.with_str("if-no-files-found") == Some("error"),
+        "Only the Native ASR build may export the production service. All-feature checks must still run.",
     )
 }
 
@@ -2320,11 +2417,11 @@ pub(in crate::command) fn verify_foundation_handoff(
             !job.any_step_field_contains("bonsai-tools"),
             format!("{job_name} cannot contain `bonsai-tools`."),
         )?;
-        require(
-            job.strategy.is_none(),
-            format!("{job_name} cannot define `strategy`."),
-        )?;
         if job_name == "speech-tts" {
+            require(
+                job.strategy.is_none(),
+                format!("{job_name} cannot define `strategy`."),
+            )?;
             for forbidden in ["build-only", "profile"] {
                 require(
                     !job.steps
@@ -2334,37 +2431,7 @@ pub(in crate::command) fn verify_foundation_handoff(
                 )?;
             }
         } else {
-            for forbidden in ["build-only", "profile"] {
-                require(
-                    !primary_check_rust.with.contains_key(forbidden),
-                    format!("primary speech check-rust cannot contain `{forbidden}`."),
-                )?;
-            }
-            if let Some(release_step) = job
-                .steps
-                .iter()
-                .find(|step| step.with.contains_key("build-only"))
-            {
-                require(
-                    release_step.if_cond.as_ref().is_some_and(|cond| {
-                        cond.contains(
-                            "github.event_name == 'push' && github.ref == 'refs/heads/main'",
-                        )
-                    }) && release_step.with_str("profile") == Some("Native")
-                        && release_step.with_str("build-only") == Some("true")
-                        && job.steps.iter().any(|step| {
-                            step.uses_prefix("actions/upload-artifact@")
-                                && step.with_str("name") == Some("release-build-asr")
-                        }),
-                    "speech release export condition/inputs mismatch.",
-                )?;
-                require(
-                    !job.steps
-                        .iter()
-                        .any(|step| step.with_str("github-release") == Some("true")),
-                    "speech release export in Foundation cannot set `github-release: 'true'`.",
-                )?;
-            }
+            check_asr_matrix(job)?;
         }
     }
     require(
@@ -2392,27 +2459,6 @@ pub(in crate::command) fn verify_foundation_handoff(
     let release_build = release_jobs
         .get("build")
         .ok_or("release missing build job")?;
-    let matrix_include = release_build
-        .strategy
-        .as_ref()
-        .and_then(|s| s.matrix.as_ref())
-        .map(|m| m.include.as_slice())
-        .unwrap_or(&[]);
-    require(
-        matrix_include.iter().any(|entry| {
-            entry.get("lane").and_then(YamlScalar::as_str) == Some("maintenance")
-                && entry.get("check_lane").and_then(YamlScalar::as_str) == Some("tools")
-        }),
-        "release build matrix missing maintenance->tools check_lane mapping.",
-    )?;
-    require(
-        matrix_include.iter().any(|entry| {
-            entry.get("lane").and_then(YamlScalar::as_str) == Some("asr")
-                && entry.get("executable").and_then(YamlScalar::as_str)
-                    == Some("bonsai-speech-asr.exe")
-        }),
-        "release build matrix missing asr executable mapping.",
-    )?;
     require(
         release_build.steps.iter().any(|step| {
             step.uses_exact("$/.github/actions/check-rust")
@@ -2441,17 +2487,6 @@ pub(in crate::command) fn verify_foundation_handoff(
     let validate_job = release_jobs
         .get("validate")
         .ok_or("release missing validate job")?;
-    let package_job = release_jobs
-        .get("package")
-        .ok_or("release missing package job")?;
-    require(
-        package_job.steps.iter().any(|step| {
-            step.if_cond.as_ref().is_some_and(|cond| {
-                cond.contains("needs.validate.outputs.reuse_foundation_builds == 'true'")
-            })
-        }),
-        "release package missing guarded foundation reuse condition",
-    )?;
     if has_shared_tools_package {
         for fragment in [
             tools_package_script,
@@ -3060,8 +3095,18 @@ mod tests {
                 "        run-id: ${{ github.run_id }}",
             ),
             (
-                "        if: needs.validate.outputs.reuse_foundation_builds == 'true'",
+                "        if: fromJSON(needs.validate.outputs.prerequisites).foundation_build_ids != ''",
                 "        if: true",
+            ),
+            (".fallback_builds }}", ".foundation_build_ids }}"),
+            (".foundation_build_ids }}", ".foundation_tools_id }}"),
+            (".foundation_directory }}", ".fallback_directory }}"),
+            (".fallback_pattern }}", ".foundation_directory }}"),
+            (".foundation_tools_id == ''", ".foundation_tools_id != ''"),
+            (" --expected-json $env:EXPECTED_PREREQUISITES", ""),
+            (
+                "EXPECTED_PREREQUISITES: ${{ needs.validate.outputs.prerequisites }}",
+                "EXPECTED_PREREQUISITES: ''",
             ),
             (
                 RELEASE_PACKAGE_CONDITION,
@@ -3100,6 +3145,29 @@ mod tests {
                 .ok_or("Release test fixture missing required dispatch input.")?;
             input.required = None;
             assert!(check_release_dispatch_workflow(&mutated).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn foundation_asr_matrix_rejects_lost_checks_or_mixed_exports() -> Result<()> {
+        let root = crate::command::test_workspace_root();
+        let raw = read_normalized(&root, ".github/workflows/foundation.yml")?;
+        for (old, new) in [
+            (r#"["Foundation","Native"]"#, r#"["Native"]"#),
+            ("fail-fast: false", "fail-fast: true"),
+            (
+                "          profile: ${{ matrix.profile }}",
+                "          profile: Native",
+            ),
+            ("matrix.profile == 'Native' && 'true'", "true && 'true'"),
+            ("if: matrix.profile == 'Native'", "if: true"),
+            ("name: release-build-asr", "name: release-build-tts"),
+        ] {
+            let mutated = raw.replace(old, new);
+            assert_ne!(mutated, raw, "mutation had no effect for {old}");
+            let workflow: Workflow = parse_yaml(&mutated, "mutated ASR matrix")?;
+            assert!(check_asr_matrix(&workflow.jobs["speech"]).is_err(), "{old}");
         }
         Ok(())
     }

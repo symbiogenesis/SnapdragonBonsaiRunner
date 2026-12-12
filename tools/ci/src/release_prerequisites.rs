@@ -1,6 +1,6 @@
 //! Exact-source prerequisites for production-only release builds.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -9,13 +9,43 @@ use crate::Result;
 
 pub(super) const REPOSITORY: &str = "symbiogenesis/SnapdragonBonsaiRunner";
 pub(super) const WORKFLOWS: [&str; 2] = ["foundation.yml", "source-checks.yml"];
-const USAGE: &str = "Usage: bonsai-ci release-prerequisites --revision SHA [--json]";
-const REQUIRED_RELEASE_BUILD_ARTIFACTS: [&str; 5] = [
-    "release-build-maintenance",
-    "release-build-core",
-    "release-build-ui",
-    "release-build-asr",
-    "release-build-tts",
+const USAGE: &str =
+    "Usage: bonsai-ci release-prerequisites --revision SHA [--json | --expected-json REPORT]";
+
+#[derive(Clone, Copy, Serialize)]
+struct Build {
+    lane: &'static str,
+    check_lane: &'static str,
+    executable: &'static str,
+}
+
+// Only reviewed constants may reach the build matrix and download paths.
+const BUILDS: [Build; 5] = [
+    Build {
+        lane: "maintenance",
+        check_lane: "tools",
+        executable: "bonsai-tools.exe",
+    },
+    Build {
+        lane: "core",
+        check_lane: "core",
+        executable: "bonsai-broker.exe",
+    },
+    Build {
+        lane: "ui",
+        check_lane: "ui",
+        executable: "bonsai-chat.exe",
+    },
+    Build {
+        lane: "asr",
+        check_lane: "asr",
+        executable: "bonsai-speech-asr.exe",
+    },
+    Build {
+        lane: "tts",
+        check_lane: "tts",
+        executable: "bonsai-speech-tts.exe",
+    },
 ];
 
 #[derive(Deserialize)]
@@ -360,27 +390,93 @@ fn fetch_run_artifacts(
     Err("Prerequisite artifact inventory exceeds supported pagination.".into())
 }
 
-fn match_release_artifacts(artifacts: &[Artifact], revision: &str) -> Result<Vec<String>> {
-    let tools_artifact = format!("bonsai-tools-windows-arm64-{revision}");
-    let mut matched = Vec::new();
-    for name in REQUIRED_RELEASE_BUILD_ARTIFACTS
+fn available_id(artifacts: &[Artifact], name: &str) -> Result<Option<u64>> {
+    let mut available = artifacts
         .iter()
-        .copied()
-        .chain(std::iter::once(tools_artifact.as_str()))
-    {
-        let mut available = artifacts
-            .iter()
-            .filter(|artifact| artifact.name == name && !artifact.expired);
-        if available.next().is_some() {
-            if available.next().is_some() {
-                return Err(format!(
-                    "Duplicate available prerequisite artifact: {name}."
-                ));
+        .filter(|item| item.name == name && !item.expired);
+    let id = available.next().map(|item| item.id);
+    if available.next().is_some() {
+        return Err(format!(
+            "Duplicate available prerequisite artifact: {name}."
+        ));
+    }
+    Ok(id)
+}
+
+// download-artifact v8 extracts a singleton directly into the supplied path.
+// Multi-artifact downloads create a separate subdirectory for each name.
+fn input_directory(lanes: &[&str]) -> String {
+    match lanes {
+        [lane] => format!("release-inputs/release-build-{lane}"),
+        _ => "release-inputs".into(),
+    }
+}
+
+#[derive(Serialize)]
+struct BuildPlan {
+    artifacts: Vec<String>,
+    foundation_build_ids: String,
+    foundation_tools_id: String,
+    foundation_directory: String,
+    fallback_builds: Vec<Build>,
+    fallback_directory: String,
+    fallback_pattern: String,
+    reuse_foundation_builds: bool,
+}
+
+fn build_plan(artifacts: &[Artifact], revision: &str) -> Result<BuildPlan> {
+    let tools_name = format!("bonsai-tools-windows-arm64-{revision}");
+    let tools_id = available_id(artifacts, &tools_name)?;
+    let mut matched = Vec::new();
+    let mut reused = Vec::new();
+    let mut ids = Vec::new();
+    let mut fallback = Vec::new();
+    let mut fallback_builds = Vec::new();
+    let mut foundation_tools_id = String::new();
+    for build in BUILDS {
+        let name = format!("release-build-{}", build.lane);
+        let id = available_id(artifacts, &name)?;
+        // Keep the launcher, notices and the CLI that produced them together.
+        if let Some(id) = id.filter(|_| build.lane != "maintenance" || tools_id.is_some()) {
+            reused.push(build.lane);
+            ids.push(id.to_string());
+            matched.push(name);
+            if build.lane == "maintenance" {
+                foundation_tools_id = tools_id
+                    .ok_or("Missing checked maintenance CLI.")?
+                    .to_string();
             }
-            matched.push(name.to_owned());
+        } else {
+            fallback.push(build.lane);
+            fallback_builds.push(build);
         }
     }
-    Ok(matched)
+    if !foundation_tools_id.is_empty() {
+        matched.push(tools_name);
+    }
+    // A rerun can leave other lane names in the same workflow's inventory.
+    let fallback_pattern = match fallback.as_slice() {
+        [] => String::new(),
+        [lane] => format!("release-build-{lane}"),
+        _ => format!("release-build-{{{}}}", fallback.join(",")),
+    };
+    Ok(BuildPlan {
+        artifacts: matched,
+        foundation_build_ids: ids.join(","),
+        foundation_tools_id,
+        foundation_directory: input_directory(&reused),
+        fallback_builds,
+        fallback_directory: input_directory(&fallback),
+        fallback_pattern,
+        reuse_foundation_builds: fallback.is_empty(),
+    })
+}
+
+fn require_same_report(current: &str, expected: &str) -> Result<()> {
+    if current != expected {
+        return Err("Release prerequisite attempts or selected artifacts changed after validation. Revalidate the same release before publishing.".into());
+    }
+    Ok(())
 }
 
 pub(super) fn run(arguments: &[OsString]) -> Result<String> {
@@ -388,6 +484,7 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
     cursor.skip_command()?;
     let mut revision: Option<&str> = None;
     let mut json_output = false;
+    let mut expected = None;
     while let Some(flag) = cursor.next_flag()? {
         match flag {
             "--revision" => {
@@ -396,7 +493,10 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
                 }
                 revision = Some(cursor.next_str()?);
             }
-            "--json" => json_output = true,
+            "--json" if expected.is_none() && !json_output => json_output = true,
+            "--expected-json" if expected.is_none() && !json_output => {
+                expected = Some(cursor.next_str()?)
+            }
             _ => return Err(USAGE.into()),
         }
     }
@@ -413,7 +513,11 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
         .ok()
         .filter(|token| !token.is_empty())
         .ok_or("Release prerequisite lookup requires an Actions read token.")?;
-    check_workflows_with_api(revision, &token, json_output)
+    let report = check_workflows_with_api(revision, &token, json_output || expected.is_some())?;
+    if let Some(expected) = expected {
+        require_same_report(&report, expected)?;
+    }
+    Ok(report)
 }
 
 #[cfg(feature = "github-api")]
@@ -452,20 +556,16 @@ fn check_workflows_json(
     let (foundation_run, _) = check_workflow_run(foundation, revision, fetch)?;
     let (source_run, _) = check_workflow_run(source, revision, fetch)?;
     let artifacts = fetch_run_artifacts(foundation_run.id, fetch)?;
-    let matched = match_release_artifacts(&artifacts, revision)?;
+    let plan = build_plan(&artifacts, revision)?;
     // The latest attempt can change while the other workflow and artifacts are read.
     require_current_run(foundation, revision, &foundation_run, fetch)?;
     require_current_run(source, revision, &source_run, fetch)?;
-    let reuse_foundation_builds = matched.len() == REQUIRED_RELEASE_BUILD_ARTIFACTS.len() + 1;
-    let report = serde_json::json!({
-        "revision": revision,
-        "foundation_run_id": foundation_run.id,
-        "foundation_run_attempt": foundation_run.run_attempt,
-        "source_checks_run_id": source_run.id,
-        "source_checks_run_attempt": source_run.run_attempt,
-        "reuse_foundation_builds": reuse_foundation_builds,
-        "artifacts": matched,
-    });
+    let mut report = serde_json::to_value(plan).map_err(|error| error.to_string())?;
+    report["revision"] = revision.into();
+    report["foundation_run_id"] = foundation_run.id.into();
+    report["foundation_run_attempt"] = foundation_run.run_attempt.into();
+    report["source_checks_run_id"] = source_run.id.into();
+    report["source_checks_run_attempt"] = source_run.run_attempt.into();
     serde_json::to_string(&report).map_err(|error| error.to_string())
 }
 
@@ -670,6 +770,88 @@ mod tests {
     }
 
     #[test]
+    fn release_prerequisites_partition_every_artifact_subset_and_pair_maintenance() -> Result<()> {
+        let revision = "a".repeat(40);
+        let lanes = ["maintenance", "core", "ui", "asr", "tts"];
+        let mut names: Vec<_> = lanes
+            .iter()
+            .map(|lane| format!("release-build-{lane}"))
+            .collect();
+        names.push(format!("bonsai-tools-windows-arm64-{revision}"));
+        let inventory = names
+            .into_iter()
+            .zip(1_u64..)
+            .map(|(name, id)| Artifact {
+                id,
+                name,
+                expired: false,
+            })
+            .collect::<Vec<_>>();
+        for mask in 0_u32..64 {
+            let available = inventory
+                .iter()
+                .rev()
+                .filter(|item| (mask & (1 << (item.id - 1))) != 0)
+                .map(|item| Artifact {
+                    id: item.id,
+                    name: item.name.clone(),
+                    expired: false,
+                })
+                .collect::<Vec<_>>();
+            let plan = build_plan(&available, &revision)?;
+            let maintenance = mask & 33 == 33;
+            let mut reused = Vec::new();
+            let mut missing = Vec::new();
+            let mut ids = Vec::new();
+            for (index, &lane) in lanes.iter().enumerate() {
+                if mask & (1 << index) != 0 && (index != 0 || maintenance) {
+                    reused.push(lane);
+                    ids.push((index + 1).to_string());
+                } else {
+                    missing.push(lane);
+                }
+            }
+            assert_eq!(plan.reuse_foundation_builds, mask == 63);
+            assert_eq!(plan.foundation_build_ids, ids.join(","));
+            assert_eq!(plan.foundation_tools_id, if maintenance { "6" } else { "" });
+            assert_eq!(
+                plan.fallback_builds
+                    .iter()
+                    .map(|row| row.lane)
+                    .collect::<Vec<_>>(),
+                missing
+            );
+            for (subset, path) in [
+                (&reused, &plan.foundation_directory),
+                (&missing, &plan.fallback_directory),
+            ] {
+                let expected = if subset.len() == 1 {
+                    format!("release-inputs/release-build-{}", subset[0])
+                } else {
+                    "release-inputs".into()
+                };
+                assert_eq!(path, &expected);
+            }
+        }
+        let none = build_plan(&[], &revision)?;
+        assert_eq!(
+            none.fallback_pattern,
+            "release-build-{maintenance,core,ui,asr,tts}"
+        );
+        assert_eq!(
+            serde_json::to_value(none.fallback_builds).map_err(|error| error.to_string())?,
+            json!([
+                {"lane":"maintenance","check_lane":"tools","executable":"bonsai-tools.exe"},
+                {"lane":"core","check_lane":"core","executable":"bonsai-broker.exe"},
+                {"lane":"ui","check_lane":"ui","executable":"bonsai-chat.exe"},
+                {"lane":"asr","check_lane":"asr","executable":"bonsai-speech-asr.exe"},
+                {"lane":"tts","check_lane":"tts","executable":"bonsai-speech-tts.exe"}
+            ])
+        );
+        Ok(())
+    }
+
+    #[test]
     fn release_prerequisites_json_admits_only_unambiguous_current_foundation_artifacts()
     -> Result<()> {
         let revision = "a".repeat(40);
@@ -729,6 +911,21 @@ mod tests {
         assert_eq!(full["source_checks_run_id"], 7);
         assert_eq!(full["source_checks_run_attempt"], 2);
         assert_eq!(full["artifacts"].as_array().map(Vec::len), Some(6));
+        assert_eq!(full["foundation_build_ids"], "1,2,3,4,5");
+        assert_eq!(full["foundation_tools_id"], "6");
+        assert_eq!(full["fallback_builds"], json!([]));
+        let original = full.to_string();
+        require_same_report(&original, &original)?;
+        for (field, value) in [
+            ("source_checks_run_attempt", json!(3)),
+            ("foundation_run_attempt", json!(3)),
+            ("foundation_build_ids", json!("1,2,3,9,5")),
+            ("foundation_tools_id", json!("7")),
+        ] {
+            let mut changed = full.clone();
+            changed[field] = value;
+            assert!(require_same_report(&changed.to_string(), &original).is_err());
+        }
 
         for workflow in WORKFLOWS {
             let result = run_json(full_inventory.clone(), Some(workflow));
@@ -750,10 +947,22 @@ mod tests {
         all_artifacts[4]["expired"] = json!(true);
         let expired = run_json(json!({"total_count":6,"artifacts":all_artifacts}), None)?;
         assert_eq!(expired["reuse_foundation_builds"], false);
+        assert_eq!(expired["foundation_build_ids"], "1,2,3,4");
+        assert_eq!(expired["fallback_pattern"], "release-build-tts");
+        assert_eq!(
+            expired["fallback_directory"],
+            "release-inputs/release-build-tts"
+        );
 
         all_artifacts.pop();
         let missing = run_json(json!({"total_count":5,"artifacts":all_artifacts}), None)?;
         assert_eq!(missing["reuse_foundation_builds"], false);
+        assert_eq!(missing["foundation_build_ids"], "2,3,4");
+        assert_eq!(missing["foundation_tools_id"], "");
+        assert_eq!(
+            missing["fallback_pattern"],
+            "release-build-{maintenance,tts}"
+        );
         Ok(())
     }
 }
