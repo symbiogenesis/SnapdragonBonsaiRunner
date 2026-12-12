@@ -40,7 +40,6 @@ mod wire;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::{
     borrow::Cow,
-    cell::RefCell,
     collections::VecDeque,
     fmt,
     marker::PhantomData,
@@ -96,37 +95,6 @@ impl ValidatedImageCache {
     #[cfg(test)]
     fn len(&self) -> usize {
         self.0.lock().map(|order| order.len()).unwrap_or(0)
-    }
-}
-
-thread_local! {
-    static ACTIVE_IMAGE_CACHE: RefCell<Option<Arc<ValidatedImageCache>>> =
-        const { RefCell::new(None) };
-}
-
-struct ActiveImageCacheGuard {
-    previous: Option<Arc<ValidatedImageCache>>,
-}
-
-impl ActiveImageCacheGuard {
-    fn enter(cache: &Arc<ValidatedImageCache>) -> Self {
-        let previous = ACTIVE_IMAGE_CACHE.with(|slot| {
-            slot.try_borrow_mut()
-                .ok()
-                .and_then(|mut guard| guard.replace(Arc::clone(cache)))
-        });
-        Self { previous }
-    }
-}
-
-impl Drop for ActiveImageCacheGuard {
-    fn drop(&mut self) {
-        let previous = self.previous.take();
-        ACTIVE_IMAGE_CACHE.with(|slot| {
-            if let Ok(mut guard) = slot.try_borrow_mut() {
-                *guard = previous;
-            }
-        });
     }
 }
 
@@ -614,10 +582,8 @@ impl AuthorizedHead {
         self.check_body_size(body)?;
         // Deserialize directly: maps/Value would silently erase duplicate keys.
         // Parser error strings can include private values; never propagate them.
-        let Object(chat): Object<ClientChat<'_>> = {
-            let _guard = ActiveImageCacheGuard::enter(&self.image_cache);
-            serde_json::from_slice(body).map_err(|_| Rejection::ChatSchema)?
-        };
+        let Object(chat): Object<ClientChat<'_>> =
+            serde_json::from_slice(body).map_err(|_| Rejection::ChatSchema)?;
         self.prepare_chat(&chat)
     }
 
@@ -634,7 +600,9 @@ impl AuthorizedHead {
     }
 
     fn prepare_chat(self, chat: &ClientChat<'_>) -> Result<PendingChat, Rejection> {
-        if !valid_history(&chat.messages) || !valid_multimodal(&chat.messages, self.vision) {
+        if !valid_history(&chat.messages)
+            || !valid_multimodal(&chat.messages, self.vision, &self.image_cache)
+        {
             return Err(Rejection::ChatSchema);
         }
         if chat.messages.iter().any(|message| {
@@ -1241,13 +1209,11 @@ fn validate_image_data_url(url: &str) -> bool {
         .is_some_and(|(bytes, pad)| validate_image_data_url_body(bytes, pad))
 }
 
-fn validate_image_data_url_cached(url: &str, cache: Option<&ValidatedImageCache>) -> bool {
+fn validate_image_data_url_cached(url: &str, cache: &ValidatedImageCache) -> bool {
     let Some((bytes, pad)) = validate_image_data_url_parts(url) else {
         return false;
     };
-    if let Some(cache) = cache
-        && let Some(digest) = image_url_sha256(url)
-    {
+    if let Some(digest) = image_url_sha256(url) {
         if cache.contains_and_touch(&digest) {
             return true;
         }
@@ -1258,15 +1224,6 @@ fn validate_image_data_url_cached(url: &str, cache: Option<&ValidatedImageCache>
         return true;
     }
     validate_image_data_url_body(bytes, pad)
-}
-
-fn validate_image_data_url_in_active_scope(url: &str) -> bool {
-    let cache = ACTIVE_IMAGE_CACHE.with(|slot| {
-        slot.try_borrow()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(Arc::clone))
-    });
-    validate_image_data_url_cached(url, cache.as_deref())
 }
 
 fn deserialize_content<'de, D: Deserializer<'de>>(
@@ -1323,9 +1280,6 @@ fn deserialize_content<'de, D: Deserializer<'de>>(
                         let Some(Object(RawImageUrl { url })) = part.image_url else {
                             return Err(de::Error::custom("missing image_url field"));
                         };
-                        if !validate_image_data_url_in_active_scope(&url) {
-                            return Err(de::Error::custom("unsupported image data URL"));
-                        }
                         has_image = true;
                         parts.push(ContentPart::ImageUrl {
                             image_url: ImageUrl { url },
@@ -1488,7 +1442,7 @@ fn valid_history(messages: &[Message<'_>]) -> bool {
         })
 }
 
-fn valid_multimodal(messages: &[Message<'_>], vision: bool) -> bool {
+fn valid_multimodal(messages: &[Message<'_>], vision: bool, cache: &ValidatedImageCache) -> bool {
     let mut total_images = 0usize;
     for message in messages {
         if let MessageContent::Parts(parts) = &message.content {
@@ -1496,9 +1450,12 @@ fn valid_multimodal(messages: &[Message<'_>], vision: bool) -> bool {
                 return false;
             }
             for part in parts {
-                if matches!(part, ContentPart::ImageUrl { .. }) {
-                    total_images = total_images.saturating_add(1);
-                    if total_images > MAX_REQUEST_IMAGES {
+                if let ContentPart::ImageUrl { image_url } = part {
+                    // Bound hashing and cache traffic by the request image limit.
+                    total_images += 1;
+                    if total_images > MAX_REQUEST_IMAGES
+                        || !validate_image_data_url_cached(&image_url.url, cache)
+                    {
                         return false;
                     }
                 }
@@ -2238,6 +2195,19 @@ mod tests {
         policy
             .check_head(&head(valid_turn2.len())?)?
             .prepare(valid_turn2)?;
+        // A distinct, valid image beyond the limit must not enter the cache.
+        let repeated = r#"{"type":"image_url","image_url":{"url":"data:image/png;base64,eA=="}},"#;
+        let excess = format!(
+            r#"{{"messages":[{{"role":"user","content":[{}{{"type":"image_url","image_url":{{"url":"data:image/png;base64,AAAA"}}}}]}}]}}"#,
+            repeated.repeat(super::MAX_REQUEST_IMAGES)
+        );
+        assert_eq!(
+            policy
+                .check_head(&head(excess.len())?)?
+                .prepare(excess.as_bytes())
+                .err(),
+            Some(Rejection::ChatSchema)
+        );
         assert_eq!(
             policy
                 .check_head(&head(invalid_turn.len())?)?
