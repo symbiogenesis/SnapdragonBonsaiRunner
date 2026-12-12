@@ -550,7 +550,9 @@ pub fn adapter_stack(arguments: &[OsString]) -> crate::Result<Value> {
                         json_flag = true;
                     }
                     other => {
-                        return Err(format!("Unknown adapter-stack {subcommand} option: {other}"));
+                        return Err(format!(
+                            "Unknown adapter-stack {subcommand} option: {other}"
+                        ));
                     }
                 }
             }
