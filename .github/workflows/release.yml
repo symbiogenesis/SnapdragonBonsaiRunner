@@ -38,6 +38,7 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       foundation_run_id: ${{ steps.release.outputs.foundation_run_id }}
       reuse_foundation_builds: ${{ steps.release.outputs.reuse_foundation_builds }}
+      prerequisites: ${{ steps.release.outputs.prerequisites }}
     steps:
       - name: Require canonical version and bind dispatch to exact current main
         id: target
@@ -104,12 +105,13 @@ jobs:
           $prereqs = $prereqsRaw | ConvertFrom-Json
           $identity = $identityRaw | ConvertFrom-Json
           $reuse = if ($prereqs.reuse_foundation_builds) { 'true' } else { 'false' }
-          Write-Host "Resolved release $($identity.tag) from workspace version $($identity.version) (reuse_foundation_builds=$reuse, foundation_run_id=$($prereqs.foundation_run_id))."
+          Write-Host "Resolved $($identity.tag) from Foundation run $($prereqs.foundation_run_id) attempt $($prereqs.foundation_run_attempt). Rebuilding $($prereqs.fallback_builds.Count) of 5 production lanes."
           "revision=$($env:RELEASE_REVISION)" >> $env:GITHUB_OUTPUT
           "tag=$($identity.tag)" >> $env:GITHUB_OUTPUT
           "version=$($identity.version)" >> $env:GITHUB_OUTPUT
           "foundation_run_id=$($prereqs.foundation_run_id)" >> $env:GITHUB_OUTPUT
           "reuse_foundation_builds=$reuse" >> $env:GITHUB_OUTPUT
+          "prerequisites=$prereqsRaw" >> $env:GITHUB_OUTPUT
 
   build:
     needs: validate
@@ -119,22 +121,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - lane: maintenance
-            check_lane: tools
-            executable: bonsai-tools.exe
-          - lane: core
-            check_lane: core
-            executable: bonsai-broker.exe
-          - lane: ui
-            check_lane: ui
-            executable: bonsai-chat.exe
-          - lane: asr
-            check_lane: asr
-            executable: bonsai-speech-asr.exe
-          - lane: tts
-            check_lane: tts
-            executable: bonsai-speech-tts.exe
+        include: ${{ fromJSON(needs.validate.outputs.prerequisites).fallback_builds }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -202,29 +189,29 @@ jobs:
           ref: ${{ needs.validate.outputs.revision }}
           persist-credentials: false
       - name: Download release inputs from exact Foundation run
-        if: needs.validate.outputs.reuse_foundation_builds == 'true'
+        if: fromJSON(needs.validate.outputs.prerequisites).foundation_build_ids != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: release-build-*
+          artifact-ids: ${{ fromJSON(needs.validate.outputs.prerequisites).foundation_build_ids }}
           run-id: ${{ needs.validate.outputs.foundation_run_id }}
           github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/release-inputs
+          path: ${{ runner.temp }}/${{ fromJSON(needs.validate.outputs.prerequisites).foundation_directory }}
       - name: Download release inputs from fallback build job
         if: needs.validate.outputs.reuse_foundation_builds != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: release-build-*
-          path: ${{ runner.temp }}/release-inputs
+          pattern: ${{ fromJSON(needs.validate.outputs.prerequisites).fallback_pattern }}
+          path: ${{ runner.temp }}/${{ fromJSON(needs.validate.outputs.prerequisites).fallback_directory }}
       - name: Download maintenance CLI from exact Foundation run
-        if: needs.validate.outputs.reuse_foundation_builds == 'true'
+        if: fromJSON(needs.validate.outputs.prerequisites).foundation_tools_id != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: bonsai-tools-windows-arm64-${{ needs.validate.outputs.revision }}
+          artifact-ids: ${{ fromJSON(needs.validate.outputs.prerequisites).foundation_tools_id }}
           run-id: ${{ needs.validate.outputs.foundation_run_id }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/Bonsai-CheckedTools
       - name: Download maintenance CLI from fallback build job
-        if: needs.validate.outputs.reuse_foundation_builds != 'true'
+        if: fromJSON(needs.validate.outputs.prerequisites).foundation_tools_id == ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: bonsai-tools-windows-arm64-${{ needs.validate.outputs.revision }}
@@ -300,29 +287,20 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: $/.github/actions/ci-tool
-      - name: Recheck exact-source CI prerequisites before publication
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          RELEASE_REVISION: ${{ needs.validate.outputs.revision }}
-        working-directory: ${{ runner.temp }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          & $env:BONSAI_CI_PATH release-prerequisites --revision $env:RELEASE_REVISION
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-release-assets
           path: ${{ runner.temp }}/release-assets
       - name: Download maintenance CLI from exact Foundation run
-        if: needs.validate.outputs.reuse_foundation_builds == 'true'
+        if: fromJSON(needs.validate.outputs.prerequisites).foundation_tools_id != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: bonsai-tools-windows-arm64-${{ needs.validate.outputs.revision }}
+          artifact-ids: ${{ fromJSON(needs.validate.outputs.prerequisites).foundation_tools_id }}
           run-id: ${{ needs.validate.outputs.foundation_run_id }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/Bonsai-CheckedTools
       - name: Download maintenance CLI from fallback build job
-        if: needs.validate.outputs.reuse_foundation_builds != 'true'
+        if: fromJSON(needs.validate.outputs.prerequisites).foundation_tools_id == ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: bonsai-tools-windows-arm64-${{ needs.validate.outputs.revision }}
@@ -341,6 +319,16 @@ jobs:
             SchemaVersion = 3
             Revision = $env:RELEASE_REVISION
           } 'Source-bound maintenance CLI revision or digest differs.'
+      - name: Recheck the exact CI attempts and artifact IDs after download
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_REVISION: ${{ needs.validate.outputs.revision }}
+          EXPECTED_PREREQUISITES: ${{ needs.validate.outputs.prerequisites }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          & $env:BONSAI_CI_PATH release-prerequisites --revision $env:RELEASE_REVISION --expected-json $env:EXPECTED_PREREQUISITES
       - name: Verify assets, create a draft, tag on green, upload and publish this exact source
         working-directory: ${{ runner.temp }}
         env:

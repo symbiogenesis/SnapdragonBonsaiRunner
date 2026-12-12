@@ -83,12 +83,19 @@ prerequisite completions do not dispatch releases. `-NoWait` stops waiting
 only after confirming dispatch, preserving the reservation while the run is
 active; resume the same operation with `-Publish` to verify publication.
 Historical automatically triggered releases remain verifiable, not a path for
-new dispatches. Foundation
-owns formatting, Clippy, documentation and tests. Release's five build-only lanes
-link with the same non-incremental production `[profile.release]` codegen;
-packaging and publication reuse the same-run maintenance tools.
-`build (maintenance)` collects third-party notices using its freshly built
-`bonsai-tools.exe`. `Foundation`'s `release-integration` verifies PowerShell
+new dispatches. Foundation owns formatting, Clippy, documentation and tests.
+
+`release-prerequisites --revision SHA --json` selects production artifacts by
+ID from the successful Foundation push. The fallback matrix links only missing
+or expired lanes with the same non-incremental production `[profile.release]`
+codegen. The launcher, notices and maintenance CLI come from one producer.
+A missing maintenance artifact or CLI rebuilds that pair. Duplicate available
+names or IDs fail validation. Packaging verifies all five build manifests and
+the CLI even when the inputs come from both runs. After downloads, publication
+uses `--expected-json` with the original report and stops if a prerequisite run,
+attempt or selected artifact ID changed.
+
+`Foundation`'s `release-integration` verifies PowerShell
 syntax and the pinned Qwen reference runtime's server plan against the same-run
 CLI bundle; `checked-tools` owns the Rust release, cleanup, notice, asset and
 process controls. `Release` retains package validation and smoke checks as
