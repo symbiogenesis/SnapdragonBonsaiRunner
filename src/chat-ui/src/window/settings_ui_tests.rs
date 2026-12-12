@@ -436,6 +436,7 @@ fn voice_settings_toggle_speech_edits_independently_without_changing_the_draft()
     request.asr_edit_preference = Some(true);
     request.tts_edit_preference = Some(true);
     chat.state_mut().app.setup.request = Some(request);
+    chat.state_mut().app.setup.broker = Some(directory.join("broker.exe"));
     let draft = chat.state().app.input.clone();
     open_settings(&mut chat);
     select_page(&mut chat, "Voice");
@@ -456,6 +457,11 @@ fn voice_settings_toggle_speech_edits_independently_without_changing_the_draft()
         let prefs = chat.state().app.appearance;
         assert_eq!(prefs.original_asr, original_asr);
         assert_eq!(prefs.original_tts, original_tts);
+        assert_eq!(
+            chat.query_by_role_and_label(egui::Role::Button, "Apply speech changes")
+                .is_some(),
+            original_asr || original_tts
+        );
         assert_eq!(chat.state().app.input, draft);
         assert!(chat.state().commands.try_recv().is_err());
     }

@@ -11,6 +11,7 @@ pub(super) struct Setup {
     pub(super) progress: Option<SetupStatus>,
     pub(super) error: Option<String>,
     pub(super) speech_error: Option<String>,
+    pub(super) asr_fallback: bool,
     pub(super) pausing: bool,
 }
 
@@ -21,6 +22,26 @@ fn cleanup_known(error: &str) -> bool {
 impl Setup {
     pub(super) fn speech_cleanup_known(&self) -> bool {
         self.speech_error.as_deref().is_none_or(cleanup_known)
+    }
+
+    pub(super) fn recognizer_label(&mut self, model: Option<&str>) -> Option<&'static str> {
+        self.asr_fallback = model == Some("Qwen3-ASR-1.7B-Q8_0.gguf")
+            && self
+                .request
+                .as_ref()
+                .is_some_and(crate::startup::Request::expects_asr_edit);
+        match model? {
+            "Qwen3-ASR-1.7B-Q8_0.gguf" if self.asr_fallback => Some(
+                "The smaller transcription model was unavailable. Using the original Q8_0 recognizer.",
+            ),
+            "Qwen3-ASR-1.7B-Q8_0.gguf" => {
+                Some("Transcription selected the original Q8_0 recognizer.")
+            }
+            "asr-decoder-mixed-q0-r1.gguf" => {
+                Some("Transcription selected the mixed decoder with its rank-one recovery edit.")
+            }
+            _ => None,
+        }
     }
 }
 
@@ -170,20 +191,53 @@ impl State {
         );
     }
 
+    pub(super) fn speech_edit_action(&self) -> Option<&'static str> {
+        let request = self.setup.request.as_ref()?;
+        if self.setup.speech_error.is_some() || self.setup.broker.is_none() {
+            return None;
+        }
+        // The request tracks enabled edits, while saved choices are opt-outs.
+        // An explicit launch override has no preference and stays fixed.
+        if request.asr_edit_preference == Some(self.appearance.original_asr)
+            || request.tts_edit_preference == Some(self.appearance.original_tts)
+        {
+            return Some("Apply speech changes");
+        }
+        self.setup.asr_fallback.then_some("Retry smaller model")
+    }
+
     pub(super) fn can_retry_speech_setup(&self) -> bool {
         self.startup.is_none()
             && self.startup_request.is_none()
+            && !self.speaking
+            && !self.streaming_active
+            && !self.listening
+            && !self.dictation_requested
+            && !self.transcription_active()
+            && self.audio_import.is_none()
+            && self.pending_voice_transcript.is_none()
             && !self
                 .updates
                 .as_ref()
                 .is_some_and(super::updates::Updates::installing)
-            && self.setup.speech_error.is_some()
+            && (self.setup.speech_error.is_some() || self.speech_edit_action().is_some())
             && self.setup.speech_cleanup_known()
             && self.setup.request.is_some()
             && self.setup.broker.is_some()
     }
 
     pub(super) fn retry_speech_setup(&mut self) {
+        self.retry_speech_setup_with(crate::startup::Session::start_speech);
+    }
+
+    fn retry_speech_setup_with(
+        &mut self,
+        start: impl FnOnce(
+            crate::startup::Request,
+            PathBuf,
+            Option<crate::speech::Session>,
+        ) -> io::Result<crate::startup::Session>,
+    ) {
         if !self.can_retry_speech_setup() {
             return;
         }
@@ -194,7 +248,15 @@ impl State {
         };
         request.select_speech_edits(!self.appearance.original_asr, !self.appearance.original_tts);
         self.setup.request = Some(request.clone());
-        match crate::startup::Session::start_speech(request, broker) {
+        // Neither an old capability event nor a new recording can race the
+        // replacement. Text and the current conversation remain attached.
+        self.speech_input = false;
+        self.audio_file_input = false;
+        self.speech_output = false;
+        self.streaming_suppressed = true;
+        self.speech_models = [None; 2];
+        self.setup.asr_fallback = false;
+        match start(request, broker, self.speech.take()) {
             Ok(session) => {
                 self.startup = Some(session);
                 self.setup.speech_error = None;
@@ -315,6 +377,78 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speech_edit_apply_releases_idle_services_and_preserves_chat() -> io::Result<()> {
+        let (mut request, directory) = super::super::startup_tests::fixture_with_broker(false)?;
+        request.asr_edit_preference = Some(true);
+        request.tts_edit_preference = Some(true);
+        let (commands, incoming) = std::sync::mpsc::channel();
+        let (_events, events) = crate::client::event_channel();
+        let (session, old_commands) = crate::speech::Session::fixture()?;
+        let mut state = State::initial_state(commands, events, None, Some(session));
+        state.preview = false;
+        state.input = "Preserve my draft".into();
+        state.model = ModelLifecycle::Generating;
+        state.speech_checked = true;
+        state.speech_input = true;
+        state.audio_file_input = true;
+        state.speech_output = true;
+        state.setup.request = Some(request);
+        state.setup.broker = Some(directory.join("broker.exe"));
+        assert!(state.speech_edit_action().is_none());
+        let q8 = Some("Qwen3-ASR-1.7B-Q8_0.gguf");
+        assert!(
+            state
+                .setup
+                .recognizer_label(q8)
+                .is_some_and(|label| label.contains("unavailable"))
+        );
+        assert_eq!(state.speech_edit_action(), Some("Retry smaller model"));
+        state.appearance.original_asr = true;
+        assert_eq!(state.speech_edit_action(), Some("Apply speech changes"));
+        state.speaking = true;
+        assert!(!state.can_retry_speech_setup());
+        state.speaking = false;
+        state.dictation_requested = true;
+        assert!(!state.can_retry_speech_setup());
+        state.dictation_requested = false;
+        assert!(state.can_retry_speech_setup());
+        let (preparation, result) = crate::startup::Session::fixture();
+        state.retry_speech_setup_with(|request, broker, previous| {
+            assert_eq!(broker, directory.join("broker.exe"));
+            assert_eq!(request.asr_edit_preference, Some(false));
+            assert_eq!(request.tts_edit_preference, Some(true));
+            let mut previous = previous.ok_or_else(|| io::Error::other("Missing old worker"))?;
+            previous.shutdown()?;
+            Ok(preparation)
+        });
+        assert!(matches!(
+            old_commands.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        ));
+        assert!(state.startup.is_some() && state.speech.is_none());
+        assert!(!state.speech_checked && !state.speech_output);
+        assert!(!state.speech_input && !state.audio_file_input);
+        assert!(!state.can_retry_speech_setup());
+        assert!(
+            state
+                .setup
+                .recognizer_label(q8)
+                .is_some_and(|label| !label.contains("unavailable"))
+        );
+        result
+            .send(Ok(crate::startup::Progress::Speech(Err(io::Error::other(
+                "Synthetic setup failure",
+            )))))
+            .map_err(|_| io::Error::other("Missing preparation receiver"))?;
+        state.poll_startup(&egui::Context::default());
+        assert!(state.setup.speech_error.is_some() && state.can_retry_speech_setup());
+        assert_eq!(state.model, ModelLifecycle::Generating);
+        assert_eq!(state.input, "Preserve my draft");
+        assert!(incoming.try_recv().is_err());
+        std::fs::remove_dir_all(directory)
+    }
 
     #[test]
     #[expect(

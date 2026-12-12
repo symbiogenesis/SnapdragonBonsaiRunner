@@ -854,15 +854,9 @@ impl State {
             .qwen_tts
             .as_ref()
             .and_then(|service| service.launch.as_ref());
-        let recognizer = asr.and_then(|owned| match owned.model.file_name()?.to_str()? {
-            "Qwen3-ASR-1.7B-Q8_0.gguf" => {
-                Some("Transcription selected the original Q8_0 recognizer.")
-            }
-            "asr-decoder-mixed-q0-r1.gguf" => {
-                Some("Transcription selected the mixed decoder with its rank-one recovery edit.")
-            }
-            _ => None,
-        });
+        let recognizer = self
+            .setup
+            .recognizer_label(asr.and_then(|owned| owned.model.file_name()?.to_str()));
         let talker = tts.map(|owned| {
             if owned.uses_voice_design_edit() {
                 "Read aloud selected Q8_0 with the VoiceDesign edit."

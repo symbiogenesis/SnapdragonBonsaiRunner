@@ -205,12 +205,21 @@ impl Session {
             .store(generation.unwrap_or(NO_INPUT), Ordering::Release);
     }
 
+    /// Join the worker and its warm services before replacing the speech session.
+    pub(crate) fn shutdown(&mut self) -> io::Result<()> {
+        if let Some(worker) = self.worker.take() {
+            self.set_input_generation(None);
+            let _sent = self.commands.send(Command::Shutdown);
+            worker
+                .join()
+                .map_err(|_| io::Error::other("The speech worker stopped unexpectedly."))?;
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn stop_for_test(&mut self) {
-        let _sent = self.commands.send(Command::Shutdown);
-        if let Some(worker) = self.worker.take() {
-            let _joined = worker.join();
-        }
+        let _joined = self.shutdown();
     }
 
     #[cfg(test)]
@@ -250,11 +259,7 @@ impl BoundedQueueHold {
 }
 impl Drop for Session {
     fn drop(&mut self) {
-        self.set_input_generation(None);
-        let _sent = self.commands.send(Command::Shutdown);
-        if let Some(worker) = self.worker.take() {
-            let _joined = worker.join();
-        }
+        let _joined = self.shutdown();
     }
 }
 
