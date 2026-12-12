@@ -1,6 +1,6 @@
 //! Borrowed SSE framing and JSON deltas, separate from completed reply storage.
 
-use super::{Completion, Failure, MAX_EVENT, Result};
+use super::{Completion, Failure, MAX_EVENT, Result, Text};
 use serde::{
     Deserialize, Deserializer,
     de::{IgnoredAny, MapAccess, SeqAccess, Visitor},
@@ -132,12 +132,6 @@ fn drain_frames<S: LendingFrames + ?Sized>(
     }
     Ok(())
 }
-
-// The transparent wrapper makes Serde's borrowed-Cow string visitor apply
-// inside Option as well: unescaped strings borrow; JSON escapes own decoding.
-#[derive(Deserialize)]
-#[serde(transparent)]
-struct Text<'a>(#[serde(borrow)] Cow<'a, str>);
 
 #[derive(Deserialize)]
 struct Chunk<'a> {

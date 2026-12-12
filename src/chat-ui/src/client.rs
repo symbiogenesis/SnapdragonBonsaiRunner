@@ -674,21 +674,31 @@ pub(crate) struct Message {
     pub(crate) images: Arc<[Arc<str>]>,
 }
 
+// Apply Serde's borrowed-Cow string visitor inside Option and Vec as well.
+// Unescaped JSON strings borrow their input until we build the final owners.
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct Text<'a>(#[serde(borrow)] Cow<'a, str>);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredMessage<'a> {
+    #[serde(borrow)]
+    role: Cow<'a, str>,
+    #[serde(borrow)]
+    content: Cow<'a, str>,
+    #[serde(borrow)]
+    reasoning_content: Option<Text<'a>>,
+    #[serde(default, borrow)]
+    images: Vec<Text<'a>>,
+}
+
 impl<'de> Deserialize<'de> for Message {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct StoredMessage {
-            role: String,
-            content: String,
-            reasoning_content: Option<String>,
-            #[serde(default)]
-            images: Vec<String>,
-        }
         let stored = StoredMessage::deserialize(deserializer)?;
-        let role = match stored.role.as_str() {
+        let role = match stored.role.as_ref() {
             "user" => "user",
             "assistant" => "assistant",
             _ => return Err(serde::de::Error::custom("Unsupported conversation role.")),
@@ -703,12 +713,11 @@ impl<'de> Deserialize<'de> for Message {
                 "Conversation message exceeds maximum attached image count.",
             ));
         }
-        let images: Vec<Arc<str>> = stored.images.into_iter().map(Arc::from).collect();
         Ok(Self {
             role,
             content: stored.content.into(),
-            reasoning_content: stored.reasoning_content.map(Into::into),
-            images: images.into(),
+            reasoning_content: stored.reasoning_content.map(|text| text.0.into()),
+            images: stored.images.into_iter().map(|text| text.0.into()).collect(),
         })
     }
 }
@@ -5250,6 +5259,32 @@ mod tests {
                 {"type": "text", "text": "[Context: Vision]\nInspect details.\n\nCheck screenshot"}
             ])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn stored_message_borrows_unescaped_payloads_and_decodes_escapes() -> serde_json::Result<()> {
+        use std::borrow::Cow;
+
+        let bytes = br#"{
+            "role":"user","content":"describe","reasoning_content":"why",
+            "images":["data:image/png;base64,AAAA","a\nb"]
+        }"#;
+        let stored: super::StoredMessage<'_> = serde_json::from_slice(bytes)?;
+        assert!(matches!(stored.role, Cow::Borrowed("user")));
+        assert!(matches!(stored.content, Cow::Borrowed("describe")));
+        assert!(matches!(
+            stored.reasoning_content,
+            Some(super::Text(Cow::Borrowed("why")))
+        ));
+        assert!(matches!(
+            stored.images[0].0,
+            Cow::Borrowed("data:image/png;base64,AAAA")
+        ));
+        assert!(matches!(stored.images[1].0, Cow::Owned(_)));
+        let message: Message = serde_json::from_slice(bytes)?;
+        assert_eq!(message.images[1].as_ref(), "a\nb");
+        assert_eq!(message.reasoning_content.as_deref(), Some("why"));
         Ok(())
     }
 
