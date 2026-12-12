@@ -506,7 +506,11 @@ pub fn adapter_stack(arguments: &[OsString]) -> crate::Result<Value> {
                         data_dir = Some(take_unicode_value(flag, &mut iter)?.to_owned());
                     }
                     "--bonsai-2-5" | "--primary-scale-bits" => {
-                        let key = if flag == "--bonsai-2-5" { "bonsai25Variant" } else { "primaryScaleBits" };
+                        let key = if flag == "--bonsai-2-5" {
+                            "bonsai25Variant"
+                        } else {
+                            "primaryScaleBits"
+                        };
                         let value = take_unicode_value(flag, &mut iter)?;
                         if request.insert(key.into(), Value::from(value)).is_some() {
                             return Err(format!("Repeated {flag} option."));
@@ -592,11 +596,15 @@ mod tests {
     fn weight_edit_flags_reach_source_and_installed_chat_in_slot_order() -> crate::Result<()> {
         let root = std::env::temp_dir().join("Edited model");
         let mut args = vec![
-            "--data-directory".into(), root.clone().into_os_string(),
+            "--data-directory".into(),
+            root.clone().into_os_string(),
             "--no-daisyrose-lora".into(),
-            "--compacted-ffn-plan".into(), root.join("plan.json").into_os_string(),
-            "--ffn-compensation".into(), root.join("recovery.json").into_os_string(),
-            "--residual-direction".into(), root.join("style.sb2str02").into_os_string(),
+            "--compacted-ffn-plan".into(),
+            root.join("plan.json").into_os_string(),
+            "--ffn-compensation".into(),
+            root.join("recovery.json").into_os_string(),
+            "--residual-direction".into(),
+            root.join("style.sb2str02").into_os_string(),
         ];
         let extras = ["b.gguf", "c.gguf", "a.gguf"].map(|name| root.join(name));
         for path in &extras {
@@ -606,9 +614,18 @@ mod tests {
         assert_eq!(installed_chat_options(&args)?, source);
         assert_eq!(source["ExtraLoras"], serde_json::json!(extras));
         assert_eq!(source["NoDaisyRoseLora"], true);
-        assert_eq!(source["CompactedFfnPlan"], serde_json::json!(root.join("plan.json")));
-        assert_eq!(source["FfnCompensation"], serde_json::json!(root.join("recovery.json")));
-        assert_eq!(source["ResidualDirection"], serde_json::json!(root.join("style.sb2str02")));
+        assert_eq!(
+            source["CompactedFfnPlan"],
+            serde_json::json!(root.join("plan.json"))
+        );
+        assert_eq!(
+            source["FfnCompensation"],
+            serde_json::json!(root.join("recovery.json"))
+        );
+        assert_eq!(
+            source["ResidualDirection"],
+            serde_json::json!(root.join("style.sb2str02"))
+        );
         for flag in ["--extra-lora", "--compacted-ffn-plan", "--ffn-compensation"] {
             assert!(chat_options(&[flag.into()]).is_err());
             let mut bad = args.clone();

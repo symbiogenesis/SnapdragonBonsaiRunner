@@ -3742,7 +3742,6 @@ mod tests {
         let retained = a["nonzero"].as_u64().ok_or("Missing retained A support.")?;
         let total = a["elements"].as_u64().ok_or("Missing A element count.")?;
         assert!(retained > 0 && retained <= total / 4);
-        println!("{receipt}");
         Ok(())
     }
 

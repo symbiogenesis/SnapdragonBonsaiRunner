@@ -834,7 +834,10 @@ impl LaunchConfig {
             configuration.weight_representation = WeightRepresentation::Bonsai25(resolved);
         }
         if configuration.select_installed_edits()? {
-            configuration.validate_selection_with_flags(residual_cli_supported, hexagon_poll_cli_supported)?;
+            configuration.validate_selection_with_flags(
+                residual_cli_supported,
+                hexagon_poll_cli_supported,
+            )?;
         }
         if let Some(cache_dir) = &configuration.hexagon_arena_cache {
             validate_hexagon_arena_cache_dir(cache_dir)?;

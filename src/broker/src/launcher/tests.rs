@@ -137,25 +137,43 @@ fn installed_weight_edits_follow_base_and_yield_to_explicit_choices() -> std::io
     args[3] = data.as_os_str().to_owned();
     args.extend(["--profile", "native-chat", "--bonsai-2-5", "pq2"].map(OsString::from));
     let pq2 = Bonsai25Variant::Pq2;
-    let pin = |digit: &str| Pin { bytes: 100, sha256: digit.repeat(64) };
+    let pin = |digit: &str| Pin {
+        bytes: 100,
+        sha256: digit.repeat(64),
+    };
     let stack = Stack {
-        primary: None, extras: vec![pin("b"), pin("a")],
-        plan: Some(pin("c")), recovery: None, steering: Some(pin("d")),
+        primary: None,
+        extras: vec![pin("b"), pin("a")],
+        plan: Some(pin("c")),
+        recovery: None,
+        steering: Some(pin("d")),
     };
     let path = weight_edits::selection_path(data, pq2);
     let bytes = weight_edits::encode(pq2, Some(stack.clone())).map_err(std::io::Error::other)?;
-    std::fs::write(&path, bonsai_windows_credentials::protect_private_data(&bytes)?)?;
-    let parse = |args| LaunchConfig::parse(args).map_err(|err| std::io::Error::other(format!("{err:?}")));
+    std::fs::write(
+        &path,
+        bonsai_windows_credentials::protect_private_data(&bytes)?,
+    )?;
+    let parse =
+        |args| LaunchConfig::parse(args).map_err(|err| std::io::Error::other(format!("{err:?}")));
     let config = parse(args.clone())?;
     assert!(config.no_daisyrose_lora);
-    assert_eq!(config.extra_loras[0], pin("b").path(data, Role::Adapter).map_err(std::io::Error::other)?);
+    assert_eq!(
+        config.extra_loras[0],
+        pin("b")
+            .path(data, Role::Adapter)
+            .map_err(std::io::Error::other)?
+    );
     assert_eq!(config.installed_edits, Some(stack));
     let mut ptq1 = args.clone();
     ptq1.pop();
     ptq1.push("ptq1".into());
     assert!(parse(ptq1)?.installed_edits.is_none());
     std::fs::write(path, b"corrupt")?;
-    assert!(matches!(LaunchConfig::parse(args.clone()), Err(LaunchError::Adapter)));
+    assert!(matches!(
+        LaunchConfig::parse(args.clone()),
+        Err(LaunchError::Adapter)
+    ));
     for flag in ["--no-daisyrose-lora", "--no-residual-direction"] {
         let mut bypass = args.clone();
         bypass.push(flag.into());

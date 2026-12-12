@@ -143,7 +143,8 @@ impl State {
     }
 
     fn weight_edit_actions(&mut self, ui: &mut egui::Ui) {
-        let available = self.daisyrose_available || !self.extra_adapters.is_empty()
+        let available = self.daisyrose_available
+            || !self.extra_adapters.is_empty()
             || self.residual_projection.readiness.available;
         if !available && !self.compacted_ffn_active {
             return;
@@ -165,10 +166,19 @@ impl State {
                     }
                 });
             });
-            ui.label(RichText::new("These controls affect this conversation only.").small().weak());
+            ui.label(
+                RichText::new("These controls affect this conversation only.")
+                    .small()
+                    .weak(),
+            );
         }
         if self.compacted_ffn_active {
-            ui.label(RichText::new("FFN compaction stays active until you relaunch without the compacted plan.").small());
+            ui.label(
+                RichText::new(
+                    "FFN compaction stays active until you relaunch without the compacted plan.",
+                )
+                .small(),
+            );
         }
     }
 }
@@ -299,11 +309,9 @@ fn daisyrose_preferences(
     ui.add_space(8.0);
     ui.label(controls::strong_text(ui, "DaisyRose multi-rank LoRA", 15.0));
     ui.label(
-        RichText::new(
-            "The primary adapter changes the model’s responses. Set its strength below.",
-        )
-        .small()
-        .weak(),
+        RichText::new("The primary adapter changes the model’s responses. Set its strength below.")
+            .small()
+            .weak(),
     );
     ui.add_space(8.0);
     let mut changed = ui

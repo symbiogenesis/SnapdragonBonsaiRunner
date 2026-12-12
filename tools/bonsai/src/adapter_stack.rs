@@ -1622,7 +1622,12 @@ fn verify_stack_for_launcher(
 ) -> (Vec<bonsai_artifacts::VerifiedMultiRankAdapter>, Vec<String>) {
     let mut guards = Vec::new();
     let mut reasons = Vec::new();
+    let mut identities = BTreeSet::new();
     for (index, adapter) in adapters.iter().enumerate() {
+        if !identities.insert(&adapter.sha256) {
+            reasons.push(format!("Adapter {index} repeats an earlier slot's digest."));
+            continue;
+        }
         if adapter
             .targets
             .iter()
@@ -1736,8 +1741,14 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
         .as_deref()
         .map(summarize_compacted_ffn)
         .transpose()?;
-    let variant = compacted_ffn.as_ref().map(|plan| plan.representation.variant());
-    if req.bonsai25_variant.zip(variant).is_some_and(|(a, b)| a != b) {
+    let variant = compacted_ffn
+        .as_ref()
+        .map(|plan| plan.representation.variant());
+    if req
+        .bonsai25_variant
+        .zip(variant)
+        .is_some_and(|(a, b)| a != b)
+    {
         return Err("Compacted FFN plan targets a different model.".into());
     }
     let ffn_compensation = req
@@ -1837,7 +1848,10 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
             recommended_flags.push(extra.display().to_string());
         }
     }
-    if let Some(model) = variant.filter(|_| ffn_flags_eligible).or(req.bonsai25_variant) {
+    if let Some(model) = variant
+        .filter(|_| ffn_flags_eligible)
+        .or(req.bonsai25_variant)
+    {
         recommended_flags.push("--bonsai-2-5".to_owned());
         recommended_flags.push(model.as_str().to_owned());
     }
@@ -2418,6 +2432,10 @@ mod tests {
         assert_eq!(result["requiredChatRequestOverrides"], json!({}));
         let primary = run(json!({"operation":"plan","dataDirectory":data,
             "primaryPath":extra_path,"primaryScaleBits":"3f000000"}))?;
+        let repeated = run(json!({"operation":"plan","dataDirectory":data,
+            "primaryPath":extra_path,"extraPaths":[extra_path]}))?;
+        assert_eq!(repeated["launcherAdapterStackEligible"], false);
+        assert_eq!(repeated["recommendedLauncherFlags"], json!([]));
         assert_eq!(
             primary["requiredChatRequestOverrides"],
             json!({"daisyrose_scale":0.5})

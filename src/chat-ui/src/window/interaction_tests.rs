@@ -708,15 +708,29 @@ fn weight_edit_controls_bypass_and_restore_all_loaded_slots_without_resetting_th
     app.input = "Keep this draft".to_owned();
     app.model = ModelLifecycle::Preparing;
     app.model_event(Event::DaisyRoseAvailable(client::DaisyRoseReadiness {
-        available: true, default_scale_tenths: 10, max_rank: Some(16), sha256_prefix: Some("a".repeat(12)),
+        available: true,
+        default_scale_tenths: 10,
+        max_rank: Some(16),
+        sha256_prefix: Some("a".repeat(12)),
     }));
-    app.model_event(Event::ExtraAdaptersAvailable(vec![client::ExtraAdapterReadiness {
-        slot_id: 1, max_rank: 4, fingerprint: "b".repeat(64),
-    }]));
-    app.model_event(Event::ResidualProjectionAvailable(client::ResidualProjectionReadiness {
-        available:true, is_v2:true, default_enabled:true, default_scale_tenths:10,
-        default_norm_preserving:false, threshold_supported:false, sha256_prefix:Some("c".repeat(12)),
-    }));
+    app.model_event(Event::ExtraAdaptersAvailable(vec![
+        client::ExtraAdapterReadiness {
+            slot_id: 1,
+            max_rank: 4,
+            fingerprint: "b".repeat(64),
+        },
+    ]));
+    app.model_event(Event::ResidualProjectionAvailable(
+        client::ResidualProjectionReadiness {
+            available: true,
+            is_v2: true,
+            default_enabled: true,
+            default_scale_tenths: 10,
+            default_norm_preserving: false,
+            threshold_supported: false,
+            sha256_prefix: Some("c".repeat(12)),
+        },
+    ));
     app.model_event(Event::CompactedFfnActive(true));
     app.model_event(Event::Ready);
     app.extra_lora_states[0].scale = 0.7;

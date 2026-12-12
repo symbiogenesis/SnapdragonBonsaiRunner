@@ -26,8 +26,10 @@ impl LaunchConfig {
         let path = weight_edits::selection_path(&self.data, variant);
         match std::fs::symlink_metadata(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Ok(meta) if meta.is_file() && !bonsai_artifacts::is_redirect(&meta)
-                && (1..=MAX_SELECTION_BYTES).contains(&meta.len()) => {}
+            Ok(meta)
+                if meta.is_file()
+                    && !bonsai_artifacts::is_redirect(&meta)
+                    && (1..=MAX_SELECTION_BYTES).contains(&meta.len()) => {}
             _ => return Err(LaunchError::Adapter),
         }
         let mut bytes = Vec::new();
@@ -41,16 +43,40 @@ impl LaunchConfig {
         }
         let clear = bonsai_windows_credentials::unprotect_private_data_zeroizing(&bytes)
             .map_err(|_| LaunchError::Adapter)?;
-        let Some(stack) = weight_edits::decode(&clear, variant).map_err(|_| LaunchError::Adapter)? else {
+        let Some(stack) =
+            weight_edits::decode(&clear, variant).map_err(|_| LaunchError::Adapter)?
+        else {
             return Ok(false);
         };
-        let resolve = |pin: &weight_edits::Pin, role| pin.path(&self.data, role).map_err(|_| LaunchError::Adapter);
-        self.daisyrose_lora = stack.primary.as_ref().map(|p| resolve(p, Role::Adapter)).transpose()?;
+        let resolve = |pin: &weight_edits::Pin, role| {
+            pin.path(&self.data, role).map_err(|_| LaunchError::Adapter)
+        };
+        self.daisyrose_lora = stack
+            .primary
+            .as_ref()
+            .map(|p| resolve(p, Role::Adapter))
+            .transpose()?;
         self.no_daisyrose_lora = self.daisyrose_lora.is_none();
-        self.extra_loras = stack.extras.iter().map(|p| resolve(p, Role::Adapter)).collect::<Result<_, _>>()?;
-        self.compacted_ffn_plan = stack.plan.as_ref().map(|p| resolve(p, Role::Plan)).transpose()?;
-        self.ffn_compensation = stack.recovery.as_ref().map(|p| resolve(p, Role::Recovery)).transpose()?;
-        self.residual_direction = stack.steering.as_ref().map(|p| resolve(p, Role::Steering)).transpose()?;
+        self.extra_loras = stack
+            .extras
+            .iter()
+            .map(|p| resolve(p, Role::Adapter))
+            .collect::<Result<_, _>>()?;
+        self.compacted_ffn_plan = stack
+            .plan
+            .as_ref()
+            .map(|p| resolve(p, Role::Plan))
+            .transpose()?;
+        self.ffn_compensation = stack
+            .recovery
+            .as_ref()
+            .map(|p| resolve(p, Role::Recovery))
+            .transpose()?;
+        self.residual_direction = stack
+            .steering
+            .as_ref()
+            .map(|p| resolve(p, Role::Steering))
+            .transpose()?;
         self.no_residual_direction = self.residual_direction.is_none();
         self.installed_edits = Some(stack);
         Ok(true)
@@ -63,11 +89,22 @@ impl VerifiedLaunchGuards {
             adapter.guard.bytes() == pin.bytes && adapter.guard.sha256() == pin.sha256
         };
         if self.daisyrose.is_some() != stack.primary.is_some()
-            || self.daisyrose.as_ref().zip(stack.primary.as_ref()).is_some_and(|(a, p)| !matches(a, p))
+            || self
+                .daisyrose
+                .as_ref()
+                .zip(stack.primary.as_ref())
+                .is_some_and(|(a, p)| !matches(a, p))
             || self.extra_loras.len() != stack.extras.len()
-            || self.extra_loras.iter().zip(&stack.extras).any(|(a, p)| !matches(a, p))
+            || self
+                .extra_loras
+                .iter()
+                .zip(&stack.extras)
+                .any(|(a, p)| !matches(a, p))
             || self.residual_projection.is_some() != stack.steering.is_some()
-            || self.residual_projection.as_ref().zip(stack.steering.as_ref())
+            || self
+                .residual_projection
+                .as_ref()
+                .zip(stack.steering.as_ref())
                 .is_some_and(|(v, p)| !v.is_v2 || v.bytes != p.bytes || v.sha256 != p.sha256)
         {
             return Err(LaunchError::Adapter);
