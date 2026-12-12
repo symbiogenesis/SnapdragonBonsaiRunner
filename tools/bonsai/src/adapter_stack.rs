@@ -2,6 +2,9 @@
 //! stack planning (`bonsai-tools adapter-stack`).
 #![forbid(unsafe_code)]
 
+#[cfg(windows)]
+mod installed;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
@@ -36,6 +39,10 @@ enum Request {
     Audit(AuditRequest),
     Orthogonalize(OrthogonalizeRequest),
     Plan(PlanRequest),
+    #[cfg(windows)]
+    Activate(PlanRequest),
+    #[cfg(windows)]
+    Deactivate(installed::DeactivateRequest),
 }
 
 #[derive(Deserialize)]
@@ -68,6 +75,8 @@ struct PlanRequest {
     #[serde(default = "default_schema_version")]
     schema_version: u32,
     data_directory: PathBuf,
+    #[serde(default)]
+    bonsai25_variant: Option<bonsai_cpu_policy::Bonsai25Variant>,
     #[serde(default)]
     primary_path: Option<PathBuf>,
     /// Exact F32 scale used by the calibrated primary adapter, not a slider
@@ -1662,6 +1671,10 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
         .as_deref()
         .map(summarize_compacted_ffn)
         .transpose()?;
+    let variant = compacted_ffn.as_ref().map(|plan| plan.representation.variant());
+    if req.bonsai25_variant.zip(variant).is_some_and(|(a, b)| a != b) {
+        return Err("Compacted FFN plan targets a different model.".into());
+    }
     let ffn_compensation = req
         .ffn_compensation_path
         .as_deref()
@@ -1753,11 +1766,13 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
             recommended_flags.push(extra.display().to_string());
         }
     }
-    if let Some((path, plan)) = req.compacted_ffn_path.as_ref().zip(compacted_ffn.as_ref())
+    if let Some(model) = variant.filter(|_| ffn_flags_eligible).or(req.bonsai25_variant) {
+        recommended_flags.push("--bonsai-2-5".to_owned());
+        recommended_flags.push(model.as_str().to_owned());
+    }
+    if let Some(path) = &req.compacted_ffn_path
         && ffn_flags_eligible
     {
-        recommended_flags.push("--bonsai-2-5".to_owned());
-        recommended_flags.push(plan.representation.variant().as_str().to_owned());
         recommended_flags.push("--compacted-ffn-plan".to_owned());
         recommended_flags.push(path.display().to_string());
     }
@@ -1786,6 +1801,7 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
     Ok(json!({
         "schemaVersion": SCHEMA_VERSION,
         "operation": "plan",
+        "bonsai25Variant": variant.or(req.bonsai25_variant),
         "json": req.json,
         "dataDirectory": req.data_directory,
         "primaryAdapter": primary_report,
@@ -1870,6 +1886,10 @@ pub fn run(value: Value) -> Result<Value> {
         Request::Audit(req) => run_audit(&req),
         Request::Orthogonalize(req) => run_orthogonalize(&req),
         Request::Plan(req) => run_plan(&req),
+        #[cfg(windows)]
+        Request::Activate(req) => installed::activate(req),
+        #[cfg(windows)]
+        Request::Deactivate(req) => installed::deactivate(req),
     }
 }
 

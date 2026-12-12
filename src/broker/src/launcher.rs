@@ -6,6 +6,7 @@
 
 mod identity;
 mod startup;
+mod weight_edits;
 
 use identity::{NativeIdentityError, WorkerReadiness};
 use startup::StartupTimer;
@@ -186,6 +187,7 @@ pub struct LaunchConfig {
     v0_1_50_supported: bool,
     residual_direction: Option<PathBuf>,
     no_residual_direction: bool,
+    installed_edits: Option<bonsai_cpu_policy::chat_startup::weight_edits::Stack>,
     weight_representation: WeightRepresentation,
 }
 
@@ -813,6 +815,7 @@ impl LaunchConfig {
             v0_1_50_supported,
             residual_direction,
             no_residual_direction,
+            installed_edits: None,
             weight_representation: if let Some(variant) = nariq_variant {
                 WeightRepresentation::NariQ(variant)
             } else if let Some(variant) = bonsai25_variant {
@@ -829,6 +832,9 @@ impl LaunchConfig {
         if nariq_variant.is_none() && bonsai25_variant.is_none() && native_chat {
             let resolved = configuration.resolve_default_bonsai25_variant(memory);
             configuration.weight_representation = WeightRepresentation::Bonsai25(resolved);
+        }
+        if configuration.select_installed_edits()? {
+            configuration.validate_selection_with_flags(residual_cli_supported, hexagon_poll_cli_supported)?;
         }
         if let Some(cache_dir) = &configuration.hexagon_arena_cache {
             validate_hexagon_arena_cache_dir(cache_dir)?;
@@ -1944,7 +1950,7 @@ impl LaunchConfig {
                     .or_else(|| mmproj.err())
                     .unwrap_or(LaunchError::Artifacts));
             }
-            Ok(VerifiedLaunchGuards {
+            let guards = VerifiedLaunchGuards {
                 native_executable,
                 artifacts: artifacts_result?,
                 daisyrose: daisyrose?,
@@ -1953,7 +1959,11 @@ impl LaunchConfig {
                 ffn_compensation,
                 residual_projection,
                 mmproj: mmproj?,
-            })
+            };
+            if let Some(stack) = &self.installed_edits {
+                guards.confirm_installed_edits(stack)?;
+            }
+            Ok(guards)
         })
     }
 

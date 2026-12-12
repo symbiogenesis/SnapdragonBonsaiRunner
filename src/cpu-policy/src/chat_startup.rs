@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Bonsai25Variant, NariqVariant, hardware::SnapdragonFamily};
 
+pub mod weight_edits;
+
 // Keep CLI parsing, child arguments, and request JSON on the same exact spellings.
 macro_rules! startup_choice {
     ($(#[$ty_attr:meta])* pub enum $name:ident {

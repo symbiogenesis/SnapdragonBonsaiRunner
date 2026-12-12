@@ -485,8 +485,8 @@ pub fn adapter_stack(arguments: &[OsString]) -> crate::Result<Value> {
                 request.insert("json".into(), Value::Bool(true));
             }
         }
-        "plan" => {
-            request.insert("operation".into(), Value::String("plan".into()));
+        "plan" | "activate" | "deactivate" => {
+            request.insert("operation".into(), Value::String(subcommand.into()));
             let mut data_dir: Option<String> = None;
             let mut primary: Option<String> = None;
             let mut extra = Vec::new();
@@ -504,6 +504,13 @@ pub fn adapter_stack(arguments: &[OsString]) -> crate::Result<Value> {
                             return Err("Repeated --data option.".into());
                         }
                         data_dir = Some(take_unicode_value(flag, &mut iter)?.to_owned());
+                    }
+                    "--bonsai-2-5" | "--primary-scale-bits" => {
+                        let key = if flag == "--bonsai-2-5" { "bonsai25Variant" } else { "primaryScaleBits" };
+                        let value = take_unicode_value(flag, &mut iter)?;
+                        if request.insert(key.into(), Value::from(value)).is_some() {
+                            return Err(format!("Repeated {flag} option."));
+                        }
                     }
                     "--primary" => {
                         if primary.is_some() {
@@ -569,7 +576,7 @@ pub fn adapter_stack(arguments: &[OsString]) -> crate::Result<Value> {
         }
         other => {
             return Err(format!(
-                "Unknown adapter-stack subcommand '{other}'; expected audit, orthogonalize, or plan."
+                "Unknown adapter-stack subcommand '{other}'; expected audit, orthogonalize, plan, activate or deactivate."
             ));
         }
     }
