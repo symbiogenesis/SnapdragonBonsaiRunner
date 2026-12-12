@@ -1158,6 +1158,10 @@ candidate compiles the actual planner and CPU-bundle contexts on Linux ARM64.
 Clippy runs before the selected Rust regressions link test executables. The guard
 reports stage and cumulative Cargo times as each
 stage passes, under the same aggregate deadline.
+Edits to portable packaging, publication, their submodules or release
+scripts select both packaging and release tool library tests in one Cargo
+invocation, even when a script selects no Cargo package. These use local
+fixtures for publication, notice collection, manifest checks and recovery.
 Trusted assertions and support come from committed checking policy; adapter
 inputs come from each immutable outgoing snapshot, including non-HEAD/historical
 tips. Candidate fixture scripts cannot replace those assertions. Basic

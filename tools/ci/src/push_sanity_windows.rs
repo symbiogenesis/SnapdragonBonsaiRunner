@@ -1670,7 +1670,12 @@ impl PushCheckSession {
         let (impact_plan, workspace) =
             crate::impact::select_with_workspace(source, paths, false, &impact_config, "pre-push")?;
         let affected: BTreeSet<String> = impact_plan.packages.into_iter().collect();
-        if affected.is_empty() && !plan.workspace_registry && !plan.hexagon_locks {
+        // Release scripts can select the release group with no changed Cargo package.
+        if affected.is_empty()
+            && !plan.workspace_registry
+            && !plan.hexagon_locks
+            && !plan.release_tools
+        {
             return Ok(());
         }
         let toolchain = super::super::push_format::toolchain(source)?;
@@ -1952,6 +1957,7 @@ impl PushCheckSession {
                 }
                 if scope.run_release {
                     tools_args.push("release_package".into());
+                    tools_args.push("release_tool::".into());
                 }
                 self.cargo_stage(
                     source,
@@ -2226,11 +2232,7 @@ fn cargo_check_scope(
         run_hexagon: plan.hexagon_locks
             || (affected.contains("bonsai-tools")
                 && paths.iter().any(|path| is_hexagon_tools_path(path))),
-        run_release: affected.contains("bonsai-tools")
-            && paths.iter().any(|path| {
-                path == "tools/bonsai/src/release_package.rs"
-                    || path.starts_with("scripts/release/")
-            }),
+        run_release: plan.release_tools && workspace.packages.contains_key("bonsai-tools"),
     }
 }
 
@@ -4189,6 +4191,33 @@ mod tests {
         assert!(normal.linux_ci_clippy);
         assert!(normal.ci_tests);
         assert!(normal.run_release);
+        Ok(())
+    }
+
+    #[test]
+    fn push_sanity_cargo_check_scope_covers_release_submodules_and_staging() -> Result<()> {
+        let root = crate::command::test_workspace_root()
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        let workspace = crate::impact::workspace::read(&root)?;
+        for (path, selected) in [
+            ("tools/bonsai/src/release_package.rs", true),
+            ("tools/bonsai/src/release_package/source.rs", true),
+            ("tools/bonsai/src/release_tool.rs", true),
+            ("tools/bonsai/src/release_tool/notices.rs", true),
+            ("tools/bonsai/src/release_tool/publication/driver.rs", true),
+            ("scripts/release/Invoke-CoordinatedRelease.ps1", true),
+            ("scripts/Build-WindowsExecutable.ps1", true),
+            ("tools/ci/stage_release_lane.ps1", true),
+            ("tools/bonsai/src/release_toolbox.rs", false),
+            ("tools/bonsai/src/adapter_stack.rs", false),
+            ("docs/releases.md", false),
+        ] {
+            let paths = [path.to_owned()];
+            let plan = select_checks(&paths);
+            let scope = cargo_check_scope(false, &BTreeSet::new(), &plan, &paths, &workspace);
+            assert_eq!(scope.run_release, selected, "{path}");
+        }
         Ok(())
     }
 

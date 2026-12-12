@@ -63,6 +63,7 @@ struct Selection {
     workspace_registry: bool,
     native_boundary: bool,
     hexagon_locks: bool,
+    release_tools: bool,
     source_fixture: bool,
     foundation_handoff: bool,
     device_concurrency: bool,
@@ -175,6 +176,17 @@ fn select_checks(paths: &[String]) -> Selection {
                 || path.starts_with("tools/bonsai/src/hexagon_policy")
                 || path.starts_with("config/hexagon-")
                 || path.as_str() == "docs/evidence/hexagon-swift-operation-ledger.json"
+        }),
+        release_tools: owned.iter().any(|path| {
+            matches!(
+                path.as_str(),
+                "tools/bonsai/src/release_package.rs"
+                    | "tools/bonsai/src/release_tool.rs"
+                    | "tools/ci/stage_release_lane.ps1"
+                    | "scripts/Build-WindowsExecutable.ps1"
+            ) || path.starts_with("tools/bonsai/src/release_package/")
+                || path.starts_with("tools/bonsai/src/release_tool/")
+                || path.starts_with("scripts/release/")
         }),
         source_fixture: owned.iter().any(|path| {
             [
