@@ -49,6 +49,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 enum Request {
     #[cfg(feature = "linalg")]
+    PrepareDaisyrose(Box<crate::lora_diff_audit::transform::daisyrose::Prepare>),
+    #[cfg(feature = "linalg")]
     #[serde(rename_all = "camelCase")]
     PrepareW2 {
         adapter_path: PathBuf,
@@ -2050,6 +2052,8 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
 pub fn run(request: Value) -> Result<Value> {
     let parsed: Request = serde_json::from_value(request).map_err(|err| err.to_string())?;
     match parsed {
+        #[cfg(feature = "linalg")]
+        Request::PrepareDaisyrose(request) => request.run(),
         #[cfg(feature = "linalg")]
         Request::PrepareW2 {
             adapter_path,
