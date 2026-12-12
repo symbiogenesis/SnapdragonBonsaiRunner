@@ -13,6 +13,18 @@ X2, and four when the host family is unknown. Automatic placement attempts
 [X2 NPU acceleration](hexagon.md) and retains CPU execution if initialization
 is unavailable.
 
+A [locally activated weight stack](chat-packages.md#local-weight-edits)
+takes precedence over adapter discovery for its base and pinned runtime.
+The selection applies to new launches. Explicit adapter, FFN and steering
+options bypass it as a unit. Saved conversation scales can override the
+starting strengths. In **Settings → Response → Advanced response controls**,
+choose **Use loaded defaults** to restore those strengths.
+
+App-owned transcription uses the mixed decoder with rank-one recovery
+when setup succeeds and falls back to the verified Q8_0 recognizer if the
+donor is unavailable. Q8_0 read aloud uses the VoiceDesign edit. Each has
+a separate rollback in **Settings → Voice → Speech models**.
+
 These defaults are not qualified as optimal for laptop use or creative writing.
 Actual-model, performance, full-context/output, quality, isolation and installation
 acceptance remain pending.

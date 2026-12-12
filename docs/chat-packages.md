@@ -181,6 +181,46 @@ it against the compiled lock. Set `NoDaisyRoseLora: true` to disable it or
 that file. The corresponding CLI flags are `--no-daisyrose-lora` and
 `--daisyrose-lora PATH`. The options are mutually exclusive.
 
+### Local weight edits
+
+Use the matching Runner tools to install an edited graph for this Windows
+user. Close Chat first. For example, to make an existing edited PQ2 adapter
+the default in the standard data directory, run
+
+```powershell
+$data = Join-Path $env:LOCALAPPDATA 'SnapdragonBonsai'
+bonsai-tools adapter-stack activate --data $data --bonsai-2-5 pq2 --primary C:\Edits\candidate.gguf
+```
+
+Activation verifies the stack and stores pinned files under `weight-edits`
+alongside a user-protected selection for that base and runtime. On the next
+normal launch the broker checks those pins and applies the selection. Loose
+files never select themselves. A different runtime uses ordinary launch
+defaults until the stack is activated again. Each of `pq2` and `ptq1` has
+its own selection. Use the same data directory when starting Chat.
+
+Include up to three `--extra PATH` arguments, a `--compacted-ffn PATH` plan
+with optional `--ffn-compensation PATH`, or a `--steering PATH` SB2STR02
+bundle in the same activation. Omitting the primary leaves slot zero
+empty. The selected artifacts must already exist and match the model.
+Activation checks compatibility and integrity. It cannot predict answer
+quality or speed.
+
+An explicit adapter, FFN or steering launch choice bypasses the entire saved
+selection for that launch. Use `--no-daisyrose-lora` to bypass a damaged
+selection. In the response controls, **Disable adapters and steering**
+zeros those scales and **Use loaded defaults** restores the loaded settings.
+Changing FFN compaction requires relaunching. To restore automatic discovery
+of the original adapter on the next launch, run
+
+```powershell
+bonsai-tools adapter-stack deactivate --data $data --bonsai-2-5 pq2
+```
+
+Deactivation leaves the cached files intact.
+
+### Automatic preparation
+
 A compiled hosted default must be present when the broker verifies its files.
 If it disappears after setup, a fresh app launch runs setup and repair again.
 If the automatic download fails during setup, use Retry setup to resume or

@@ -822,6 +822,8 @@ and installed-package launches retain native admission. Installed launches use [
 chooses Bonsai 2.5 using cache presence and memory. Setup provisions the pinned
 Prism runtime with the chosen model. Use `--no-daisyrose-lora` to disable
 DaisyRose. An explicit variant, adapter choice and placement survive Retry.
+For a persistent per-model adapter, compacted FFN plan or steering bundle,
+see [local activation and rollback](chat-packages.md#local-weight-edits).
 
 For image and video-keyframe context, setup prepares and verifies the
 [Bonsai 2.5 projector](../config/bonsai-2-5-27b.lock.json). Verified copies

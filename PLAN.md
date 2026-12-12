@@ -1111,8 +1111,10 @@ candidate. Closed device trials stay closed.
 
 Obtain the hosted Tools and native UI results for reduced-rank FFN fit and
 handoff, W1 inventory and creative scoring, DaisyRose import, mixed ASR
-provisioning and persisted adapter defaults. For the pending W2 edit and ASR
-comparison, bind a revision-specific copy of each executable before intake.
+provisioning and persisted adapter defaults. Include integration regressions
+for the launch controls, saved selections, recovery sets and native tokenizer
+on the pinned toolchains. For the pending W2 edit and ASR comparison, bind
+a revision-specific copy of each executable before intake.
 
 #### Primary: cheaper model execution with small weight edits
 
@@ -1203,9 +1205,12 @@ comparison, bind a revision-specific copy of each executable before intake.
   changed-prefix composition. Verify replay and stack planning share frozen
   factor, sign, profile and rank admission; unmaterialized rank-positive plans
   report geometry only and do not recommend serving flags. Verify serving
-  recommendations bind the calibrated one-site composition, exact primary adapter identity
-  and scale, including explicit adapter-free behavior; multi-site or unadmitted
-  extra composition remains ineligible. Measure actual process memory and work.
+  recommendations bind the calibrated sites, exact primary adapter identity
+  and scale, including explicit adapter-free behavior. Qualify schema-3
+  recovery sets from `calibration-manifest compose-recovery` against the next
+  released Prism with multi-site support. Check mixed omission-only sites,
+  the 2–64-site limits, original one-site compatibility and rejection of
+  unadmitted extra composition. Measure actual process memory and work.
 - [ ] **W8.3 — Evaluate learned prompt retention only for a long-prefill hotspot.**
   Use the [TokenGate hybrid reference](docs/research-register.md#small-edits-around-cheaper-execution)
   to scope retained positions, gate bias, pre-/post-gate GDN history, attention
@@ -1248,7 +1253,9 @@ supplies evaluator controls. A new candidate needs its own factors, basis,
 derivation and held-out evidence.
 
 - [ ] **W2 — Qualify the native evaluator that separates weight and kernel effects.**
-  Use the [prepared offline edit replay](docs/weight-space-programming.md#comparison-and-retention)
+  Generate the frozen quarter-density candidate with `weight-edit-eval prepare-w2`
+  and retain the exact support counts and independent replay inputs.
+  Use the [offline edit replay](docs/weight-space-programming.md#comparison-and-retention)
   to bind the exact active PQ2 base, DaisyRose parent and frozen candidate bytes.
   Reuse the pinned verified dense multi-rank loader. Source-level opt-in
   coefficient-sparse `A` execution (`MultiRankExecutionMode::SparseA` in
@@ -1324,7 +1331,7 @@ derivation and held-out evidence.
   separate factor payload, actual RAM and unchanged dense GGUF size. Claim
   accuracy gains only from independent held-out evidence; retain Pareto tradeoffs
   and stop candidates that miss quality or material system-benefit criteria.
-- [ ] **W6 — Integrate only an accepted candidate through a reviewed opt-in.**
+- [ ] **W6 — Qualify local defaults and the packaged adapter composition.**
   Qualify modular multi-slot `MultiRankAdapter` stacking [`id 0..=3`],
   `MultiRankExecutionMode::Auto` opportunistic `SparseA`, `bonsai-tools adapter-stack`
   `audit`/`orthogonalize`/`plan`, and `bonsai-cpu-policy`/`bonsai-broker`/`bonsai-chat`
@@ -1336,6 +1343,10 @@ derivation and held-out evidence.
   stack without a primary adapter. Verify the shared explicit-primary choice
   through packaged launch and Retry for both adapter stacking and compacted FFN;
   duplicate adapter digests cannot occupy separate slots.
+  Exercise [local activation and rollback](docs/chat-packages.md#local-weight-edits)
+  across upgrades, a changed base, invalid pins, explicit launch overrides,
+  saved scales and relaunch. Check packaged defaults independently of the
+  local selection and keep original weights available for rollback.
   Exercise local DR-W1 import and repair in a fresh data folder, first-turn
   primary and extra adapter scales, explicit zero and saved-scale restoration
   when slots are reordered or their factor digests change.
@@ -1355,8 +1366,8 @@ derivation and held-out evidence.
   and extraction, `SB2STR02` multi-direction (1–4) half-space rectification,
   CAST, Adaptive Withdrawal, F64 norm preservation, UI/broker controls and
   packaged CPU and separately Adreno Vulkan backend under the owning contract.
-  Include first-turn application of an explicitly selected v2 steering artifact,
-  its norm-preservation setting and the zero-scale bypass.
+  Include first-turn application of a locally activated or explicitly selected
+  v2 steering artifact, its norm-preservation setting and the zero-scale bypass.
   Verify rendered token sequence pins, receipt schema, count and capture
   identity, schema rejection, profile coexistence and exact state handling.
   Require hosted acceptance and a bounded AC X2 workload
@@ -1384,7 +1395,8 @@ derivation and held-out evidence.
   Use the [four sealed creative groups](docs/daisyrose-composition.md#sealed-creative-writing-tasks)
   and their frozen prose, continuity, task-completion and objective criteria.
   Bind the [sealed 60-group W1 assessment](docs/daisyrose-composition.md#complete-w1-assessment-packet)
-  to the actual runtime-rendered inputs and token IDs. Check overlap with the
+  to the actual runtime-rendered inputs and token IDs using the native
+  `--w1-pq2` renderer and `w1-inventory`. Check overlap with the
   applicable historical training and diagnostic inventories, then capture all
   three arms. Use the independent reviewers' paired prose, continuity and
   task-completion scores against the original dense parent for each edited
@@ -1433,7 +1445,8 @@ derivation and held-out evidence.
   with the locked Q8, smaller-only and smaller-plus-recovery arms. Cover the
   shipped speech service and packaged provisioning, including interrupted
   derivation, corrupt or pre-existing donors, temporary donor cleanup,
-  verification of generated bytes and rollback to the original Q8 path.
+  verification of generated bytes, the new app-owned default, saved opt-outs
+  and automatic fallback to the original Q8 path.
   Schema-2 extraction admission binds independent file digests, the
   locked Q8_0 reference and exact compatible tensor/runtime geometry; the
   three-arm ASR resource screen ties measured resource and power observations

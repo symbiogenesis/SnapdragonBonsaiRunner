@@ -1,7 +1,8 @@
 # Weight-space programming: Bonsai applicability
 
-Weight corrections and adapter compression are conditional research, not active
-Bonsai features. Behavioral corrections start with complete-answer diagnosis and
+Chat can [activate verified local weight edits](chat-packages.md#local-weight-edits).
+Their quality and resource benefits still need qualification.
+Behavioral corrections start with complete-answer diagnosis and
 ordinary prompt/template/sampler controls. Adapter compression instead starts
 with an explicit fidelity and storage objective. Neither a beneficial Bonsai
 behavioral correction nor a matching reasoning-loop defect is established.
@@ -343,8 +344,10 @@ and requests F16 storage. No diagnostic prompt enters selection.
 }
 ```
 
-The integrated attempt stopped at tool intake before the edit. Candidate
-bytes, the retained nonzero count and quality therefore remain unmeasured.
+Use [native W2 preparation](daisyrose-composition.md#zero-retraining-extraction-direct-edit-remediation-and-split-disjointness-discipline)
+to produce the candidate and replay the stored factors. The local integration
+pass stopped during compilation. Candidate bytes, retained nonzero count
+and quality remain unmeasured.
 
 Algebraic replay requires the same target inventory, envelope, alpha and
 factor dtype. Sensitivity-guided replay admits measured rank reductions and
