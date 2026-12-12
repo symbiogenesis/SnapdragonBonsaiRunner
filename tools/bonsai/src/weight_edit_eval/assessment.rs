@@ -26,6 +26,8 @@ pub(super) struct Assessment {
     pub(super) sealed_packet_sha256: String,
     pub(super) execution_settings_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) render_pins: Option<super::w1_inventory::RenderPins>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) goal: Option<Goal>,
     // Keep legacy plans replayable but ineligible for the typed review gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -64,6 +66,9 @@ impl Assessment {
     }
 
     pub(super) fn validate(&self, plan: &PlanRequest, family: ComparisonFamily) -> Result<()> {
+        if let Some(pins) = &self.render_pins {
+            pins.validate(&plan.pins.base_sha256)?;
+        }
         if family != ComparisonFamily::W2WeightEdit
             || plan.ordering_mode != OrderingMode::Counterbalanced
         {

@@ -1201,8 +1201,29 @@ rubric's prose and preservation thresholds. The dense-to-sparse comparison
 continues to measure execution nonregression. Existing plans without the
 creative goal retain their original plan identities and W1 thresholds.
 
-Bind actual runtime-rendered inputs and token IDs and check all applicable
-historical split exclusions before selecting an expansion edit. Held-out
+Before selecting an expansion edit, the custodian can bind all 60 requests to
+the actual runtime render and token IDs. Use the revision-bound
+[`zwz2-tokenizer` reference helper](../tools/native-reference/zwz2-tokenizer/src/w1.rs)
+with `--w1-pq2 <absolute-pq2-gguf> <absolute-packet-directory>` under the
+original owner workload budget and power controls. Its `SwiftChatSession`
+checks the entire model file and uses the pinned template with thinking off
+and 1,024 output tokens reserved. Use only with those settings. No graph or
+answers are needed. The receipt contains task IDs in split order, rendered
+UTF-8 digests, token counts, little-endian u32 token digests, and the
+domain-separated token digests used by Prism site sensitivity.
+
+Add `renderReplay` to the `w1-inventory` request. Set `receipt` to a file pin
+with `path` and `sha256`, and `expectedHelperSha256` to the independently
+recorded helper digest. For historical overlap checks, supply
+`renderReplay.historicalExclusions` as a second file pin for a nonempty
+JSON array of distinct lowercase SHA-256 digests. Include applicable
+historical exact requests, canonical message histories, group IDs, renders,
+token sequences and diagnostic prompt digests. Any intersection rejects
+the inventory. Missing exclusions leave `historicalExclusionsChecked` false.
+Copy the entire resulting `w1Assessment` including `renderPins` to bind the
+replay files into the ordered W2 plan. `renderedInputsVerified` reports
+admission of the pinned receipt. Authentication of its producer, coverage
+of the exclusions and semantic overlap need independent review. Held-out
 capture, independent scoring and system measurements remain open.
 
 ### Active PQ2 review and replacement capture
