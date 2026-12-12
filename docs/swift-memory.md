@@ -2,8 +2,9 @@
 
 Native chat selects [Ternary Bonsai 2.5 27B](model-selection.md#default-native-model-representations)
 PQ2 or PTQ1 by cache and memory. `--bonsai-2-5 pq2|ptq1` selects one explicitly.
-A verified local DaisyRose adapter attaches to the matching PQ2 base at scale
-`1.0`. Native Prism uses `calibrated-cow` Job admission, eight CPU row workers
+With the verified local DaisyRose parent, PQ2 prefers its
+[quarter-density edit](chat-packages.md#local-weight-edits) at scale `1.0`.
+Both store dense F16 factors. Native Prism uses `calibrated-cow` Job admission, eight CPU row workers
 on X1/X2 (four when the host family is unknown) and [X2 NPU placement](hexagon.md)
 when initialization succeeds. The [bounded X2 vetting](evidence/bonsai-2-5-x2-vet.md)
 records separate PQ2/PTQ1 observations and qualification limits.

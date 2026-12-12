@@ -5,6 +5,12 @@ work and links to the acceptance contracts.
 
 ## 2026-12-12
 
+- Enabled automatic local PQ2 quarter-density DaisyRose preparation, a separate protected cache and verified parent fallback, including the source launcher build and persistent rollback.
+- Added `prepare-daisyrose` with byte replay, per-writer gains, sensitivity-bound size reductions and activation that respects existing selections.
+- Added pinned FFN omission and recovery activation and verified every mixed-plan site against the frozen selection. Multi-site recovery still requires Prism 0.1.55 or later.
+- Added local v2 steering activation from producer-bound captures and restored primary, steering and extra adapter settings by artifact identity across conversation changes.
+- Added idle speech reconfiguration, mixed ASR generation fallback and retry, worker cleanup reporting and explicit Q8 synthesis re-enablement.
+- One offline ARM64 integration run at `2698a6d8` used 427.9 of 720 seconds (600 estimated for four cold package builds and 31 focused cases). Formatting, language guard, launcher parsing, whitespace, 10 chat, 3 broker and 2 policy checks passed. The tools build failed with E0425 before its 16 cases ran. Fixed the metadata import and source launcher feature selection afterward without rerunning. AC connected, saver off and 43% at all aggregate, source and four package endpoints. Continuous power unknown. Scratch removed. No model, performance or CI verdict.
 - Added native quarter-density DaisyRose preparation with exact replay, multi-prompt sensitivity reduction that preserves unmeasured sites, and PQ2 rendering and inventory checks for the sealed W1 packet.
 - Added composition of 2–64 pinned FFN recovery replays, mixed omission and recovery planning, broker verification and selective loading in Prism source. Packaged use needs a compatible Prism release.
 - Added per-base local adapter, FFN and v2 steering defaults with protected selection, launch overrides, native scale reset and rollback. See [local weight edits](chat-packages.md#local-weight-edits).

@@ -175,13 +175,31 @@ launches the app. Options cannot override executable paths or request builds. `l
 an explicitly bound `expectedDirectory`, `expectedId` and `expectedManifestSha256`.
 Models/runtime/adapter/speech preparation runs inside the window.
 
-Explicit PQ2 can attach the local DaisyRose adapter after the broker verifies
-it against the compiled lock. Set `NoDaisyRoseLora: true` to disable it or
+PQ2 can attach a verified local DaisyRose edit. Set `NoDaisyRoseLora: true` to disable it or
 `DaisyRoseLora` to an expanded absolute adapter path to require verification of
 that file. The corresponding CLI flags are `--no-daisyrose-lora` and
 `--daisyrose-lora PATH`. The options are mutually exclusive.
 
 ### Local weight edits
+
+On a normal PQ2 launch with the [locked local DR-W1 adapter](daisyrose-composition.md#packaged-dr-c2-qualification),
+Chat prepares the [W2 recipe](weight-space-programming.md#comparison-and-retention)
+once. This keeps the largest quarter of each A-factor row by magnitude.
+The F16 GGUF still stores dense rows, so allow about 67 MB of extra cache
+space and temporary space for generation. Setup replays the edit from the
+original before publishing a separate user-protected cache identity. The
+broker verifies the resulting GGUF before loading it at scale 1.0. While
+the original file is present, a valid cached edit can run without reading
+the original again, even if the original has since been damaged. If the
+edit is unavailable or fails verification, the broker verifies the parent
+before using it. Both automatic choices can yield to memory pressure.
+No adapter download is enabled by this change. Quality and speed remain
+unmeasured for the edited graph.
+
+For one launch, pass `--daisyrose-lora` with the original file to require the
+parent, or `--no-daisyrose-lora` to run without it. A saved selection or
+deactivation takes precedence over the generated cache, including after
+an upgrade. PTQ1 and NariQ never select the PQ2 edit.
 
 Use the matching Runner tools to install an edited graph for this Windows
 user. Close Chat first. For example, to make an existing edited PQ2 adapter
@@ -210,14 +228,23 @@ An explicit adapter, FFN or steering launch choice bypasses the entire saved
 selection for that launch. Use `--no-daisyrose-lora` to bypass a damaged
 selection. In the response controls, **Disable adapters and steering**
 zeros those scales and **Use loaded defaults** restores the loaded settings.
-Changing FFN compaction requires relaunching. To restore automatic discovery
-of the original adapter on the next launch, run
+New conversations use the loaded settings. Chat remembers the primary and
+steering settings by full digest and follows extra adapters across slot
+changes. A different primary or steering artifact gets its own defaults.
+Changing FFN compaction requires relaunching. A saved scale for an unchanged
+primary still applies after activating FFN recovery. Select **Use loaded defaults**
+or start a new conversation to restore the calibrated scale. To restore the original
+adapter and opt out of automatic quarter-density generation, run
 
 ```powershell
 bonsai-tools adapter-stack deactivate --data $data --bonsai-2-5 pq2
 ```
 
-Deactivation leaves the cached files intact.
+Deactivation leaves the cached files intact. To select the quarter-density
+edit again, use [DaisyRose preparation](weight-editing-playbook.md#prepare-a-local-daisyrose-edit)
+with `--replace-existing`. Pinned [FFN replays](../tools/bonsai/README.md#activate-a-replayed-ffn-edit-locally)
+and [steering captures](residual-steering.md#application-cli-broker-policy-and-native-settings-ui)
+can also be installed directly. Each selection describes a whole graph.
 
 ### Automatic preparation
 
@@ -236,17 +263,19 @@ setup are available in the window; speech retry stays separate. No microphone
 activates at installation or launch.
 
 Use **Settings → Voice → Speech models** for separate device preferences
-for transcription and read aloud. Changes apply when speech setup next
-runs. Explicit launch choices override the corresponding preference.
+for transcription and read aloud. Select **Apply speech changes** when
+audio is idle to replace only the speech workers. Changes also apply on the
+next launch. Explicit launch choices override the corresponding preference.
 
 The Q8_0 TTS companion includes the frozen VoiceDesign-to-Base adapter.
-Set `NoTtsWeightEdit: true` in installed launch options to restore the
-original Q8_0 Base talker on the next app launch.
+Set `TtsWeightEdit: true` for the edited Q8_0 Base talker or
+`TtsWeightEdit: false` or `NoTtsWeightEdit: true` for the original.
 
 ASR defaults to the mixed decoder and its embedded rank-one recovery factors.
 First setup can download 3.50 GB and temporarily use 4.97 GB of disk for ASR.
-If disk space or donor transfer prevents setup, the verified Q8_0 recognizer
-remains available. Set `NoAsrWeightEdit: true` or `AsrWeightEdit: false` to use
+If disk space, donor transfer or generation prevents setup, the verified Q8_0
+recognizer remains available. Use **Retry smaller model** to try the mixed
+decoder again. Set `NoAsrWeightEdit: true` or `AsrWeightEdit: false` to use
 the original Q8_0 recognizer at next launch and skip the extra download.
 Use `AsrWeightEdit: true` to explicitly select the mixed decoder.
 Held-out recognition and listening results are pending.

@@ -13,8 +13,9 @@ PowerShell 7.6+. Follow [validation](validation.md) for standards and focused ch
 
 The app uses the [locked native Prism runtime](../config/prism-inference.lock.json)
 and [Ternary Bonsai 2.5 27B](model-selection.md#default-native-model-representations).
-Verified local DaisyRose attaches to the matching PQ2 base at scale `1.0` by
-default. CPU execution defaults to eight row workers on Snapdragon X1 and X2
+With the locked local DaisyRose parent installed, PQ2 prepares and prefers
+the [quarter-density edit](chat-packages.md#local-weight-edits) at scale
+`1.0`. CPU execution defaults to eight row workers on Snapdragon X1 and X2
 (four when the host family is unknown). On supported Snapdragon X2 Elite Extreme
 installations, the runtime enables the experimental resident Hexagon `native-q2`
 path, with CPU fallback
@@ -364,7 +365,7 @@ closes the popup; Enter cannot send the background draft.
 | **Thinking** | Off. Enables reasoning on the next response and every Extra effort pass. |
 | **Extra effort** | Off. Default **Plan -> Draft -> Review** makes at most three sequential calls; **Settings → Response** also offers **RSA Multi-Draft Synthesis** and **Sequential Thinking (External Ledger)** (up to 10 structured steps plus final answer over an external working-state ledger with rejected-idea tombstones, two-stage `RECALL`/`GET` retrieval, and a self-delimiting Markdown block stored in thinking that resumes across turns or when pasted into a message). Stage labels and complete drafts stay visible; a truncated revision does not replace a complete draft. Quality gains remain unproven. |
 | **Reply length** | 4,096 reasoning-inclusive tokens per segment. Advanced controls also offer 512/1,024/2,048, subject to exact context admission and the 64-token reserve, plus per-conversation **Auto-continue long responses** (on by default). |
-| **Adapter strength** | 1.3 for the pinned adapter; advanced controls offer 0–2 in 0.1 steps. Zero disables its correction for that response. Effects on quality remain experimental. |
+| **Adapter strength** | 1.0 for local DaisyRose. Advanced controls offer 0–2 in 0.1 steps. Zero disables its correction for that response. Effects on quality remain experimental. |
 
 **Context:** estimates the next Send, including committed history and reasoning,
 the trimmed draft, approximate framing, selected reply reservation and fixed
@@ -666,15 +667,18 @@ of ASR source weights and writes a 1,463,747,552-byte GGUF. Successful setup
 releases its newly downloaded donor, leaving the Q8_0 reference available
 for rollback. A verified mixed
 GGUF in the cache skips those source downloads. If available space or the
-donor transfer prevents derivation, setup selects the verified Q8_0 reference.
+donor transfer prevents derivation, or if generation fails, setup can use the
+verified Q8_0 reference. A failed derivation also attempts to release its
+newly downloaded donor. A pre-existing donor stays in place.
 The native Diagnostics view records the selected recognizer. Use `--no-asr-weight-edit`
 to restore the original Q8_0 ASR profile. Held-out transcription, latency
 and process-memory comparisons remain pending.
 
 In **Settings → Voice → Speech models**, turn either weight edit off to
 restore the original speech model. The choices persist on this device,
-independent of conversation saving. They apply on the next launch or
-speech setup retry. Explicit launch choices take precedence. External
+independent of conversation saving. Select **Apply speech changes** while
+audio is idle or restart Chat. **Retry smaller model** is available after
+fallback to Q8_0. Explicit launch choices take precedence. External
 services and Q4_K_M synthesis are unaffected. The settings page and
 Diagnostics show which speech models setup selected, including Q8_0 fallback.
 
@@ -682,7 +686,8 @@ TTS automatically reserves two logical CPUs, with at least one inference thread;
 `bonsai-tools chat --tts-threads 1` through `256` selects an explicit budget and zero restores
 automatic sizing. More threads do not imply better throughput. Q8_0 remains the
 default. App-owned Q8_0 speech applies the frozen rank-one VoiceDesign-to-Base
-adapter. Start with `--no-tts-weight-edit` to hear the original Base talker again.
+adapter. Use `--tts-weight-edit` to override a saved opt-out for that launch
+or `--no-tts-weight-edit` to hear the original Base talker again.
 Independent held-out listening is pending. Evaluate smaller Q4_K_M talkers with
 the unchanged Q8 codec explicitly:
 

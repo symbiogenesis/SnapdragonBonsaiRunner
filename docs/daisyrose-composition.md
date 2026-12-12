@@ -188,7 +188,7 @@ shrinkage**:
 
 ### Ternary Bonsai 2.5 27B + DaisyRose-27B composition
 
-The active composition uses `Ternary-Bonsai-2.5-27B-PQ2_0.gguf` and the
+The parent composition uses `Ternary-Bonsai-2.5-27B-PQ2_0.gguf` and the
 locally verified F16 rank-16, 128-target adapter at scale `1.0`. The
 [adapter lock](../config/daisyrose-lora.lock.json) binds the exact PQ2 digest.
 The shared `qwen35` geometry and target shapes admit this candidate for writer
@@ -889,10 +889,10 @@ held-out prompts, power, resources and cleanup. Use the pending gates in
      matching `Ternary-Bonsai-2.5-27B-PQ2_0.gguf`, `defaultEnabled: false`
      pending immutable remote HTTPS `source`), and
      `DaisyRoseLoraArtifact::pinned_for_base_sha256` in
-     [daisyrose.rs](../src/cpu-policy/src/daisyrose.rs) auto-attaches it on the
-     native `Ternary-Bonsai-2.5-27B-PQ2_0` (Orca-free) default when present and
-     verified locally (`pinned_daisyrose_lora_artifact` keeps `Ok(None)` without
-     a remote `source`).
+     [daisyrose.rs](../src/cpu-policy/src/daisyrose.rs) resolves that local
+     parent. Normal PQ2 setup prefers its [W2 derivative](chat-packages.md#local-weight-edits).
+     Use the explicit parent path to reproduce a parent-only result.
+     `pinned_daisyrose_lora_artifact` keeps `Ok(None)` without a remote `source`.
    - **Trials #2–#4 + blinded agent assessment ([bonsai-2-5-x2-vet.md](evidence/bonsai-2-5-x2-vet.md)):**
      On `bonsai-2.5-pq2` Orca-free + `daisyrose-npu-r16-drw1.gguf` (`scale 1.0`,
      `reasoningEffort: "medium"`, `reasoningBudget: 448`), Trial #2 (`886.959 s`,
@@ -1495,12 +1495,13 @@ the package, model, adapter and runtime hashes and effective startup options.
 Start the portable executable with `bundled-chat`, `--data-directory PATH` and
 `--bonsai-2-5 pq2`. For a checked-directory installation, use `installed-chat`
 with the same model and data options.
-Check clean-install standalone PQ2, local verified attachment at scale `1.0`,
-loaded `0.0`, and the disabled path. Seed the locked copy at
+Check clean-install standalone PQ2, explicit parent and automatic quarter-density
+attachment separately at scale `1.0`, loaded `0.0`, and the disabled path.
+Seed the locked copy at
 `PATH/adapters/<adapter-sha256>/daisyrose-npu-r16-drw1.gguf`. Use the
 conversation's DaisyRose scale control for the loaded cases and
-`--no-daisyrose-lora` for the disabled path. With a damaged copy in the
-qualification data directory, check that automatic attachment permits standalone
+`--no-daisyrose-lora` for the disabled path. With a damaged parent and no
+valid derivative in the qualification directory, check that automatic attachment permits standalone
 PQ2 and launching with `--daisyrose-lora ADAPTER_PATH` fails. Restore the locked
 bytes and verify the new owner reports the exact adapter digest and rank.
 Use [the portable package contract](chat-packages.md) for package identity and
@@ -1518,8 +1519,9 @@ bonsai-tools provision --json ($request | ConvertTo-Json -Compress)
 Use expanded absolute paths and an existing destination data directory.
 The installer verifies the supplied copy, then installs or repairs the
 SHA-keyed cache by checking the staged bytes before atomic publication.
-Launching PQ2 picks up that copy at scale 1.0. Use `--no-daisyrose-lora`
-for standalone PQ2.
+Launch with `--daisyrose-lora ADAPTER_PATH` to use that copy at scale 1.0.
+For the automatic arm, check the generated W2 digest, cache reuse and
+regeneration after corruption. Use `--no-daisyrose-lora` for standalone PQ2.
 
 When an approved immutable HTTPS source is available, exercise its candidate
 lock explicitly with `bonsai-tools provision` and `operation: "daisyrose-lora"`.

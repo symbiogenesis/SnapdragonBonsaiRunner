@@ -2,11 +2,12 @@
 
 Chat uses the verified template and the [pinned Rust Prism runtime](../config/prism-inference.lock.json)
 with thinking off by default. [Bonsai 2.5 selection](model-selection.md#default-native-model-representations)
-picks PQ2 or PTQ1 by cached weights and memory. The matching PQ2 base can attach
-verified local DaisyRose at scale `1.0`. For an offline install, place
-`daisyrose-npu-r16-drw1.gguf` in the data directory's `adapters` folder.
-The SHA-keyed cache takes precedence when both copies exist. An explicit
-`--daisyrose-lora PATH` to the same verified bytes on PQ2 uses the same scale.
+picks PQ2 or PTQ1 by cached weights and memory. On PQ2, Chat prepares the
+[quarter-density DaisyRose edit](chat-packages.md#local-weight-edits) at
+scale `1.0` from a verified local `daisyrose-npu-r16-drw1.gguf`. Place the
+original in the data directory's `adapters` folder. The SHA-keyed cache takes
+precedence when both copies exist. Use `--daisyrose-lora PATH` with the
+original file to select it at the same scale.
 Use `--no-daisyrose-lora` for standalone PQ2 or set `daisyrose_scale` to zero
 for a single request. Chat uses eight CPU row workers on X1 and
 X2, and four when the host family is unknown. Automatic placement attempts
@@ -22,8 +23,9 @@ choose **Use loaded defaults** to restore those strengths.
 
 App-owned transcription uses the mixed decoder with rank-one recovery
 when setup succeeds and falls back to the verified Q8_0 recognizer if the
-donor is unavailable. Q8_0 read aloud uses the VoiceDesign edit. Each has
-a separate rollback in **Settings → Voice → Speech models**.
+donor is unavailable or generation fails. Q8_0 read aloud uses the VoiceDesign
+edit. Each has a separate rollback in **Settings → Voice → Speech models**.
+Apply changes while audio is idle.
 
 These defaults are not qualified as optimal for laptop use or creative writing.
 Actual-model, performance, full-context/output, quality, isolation and installation

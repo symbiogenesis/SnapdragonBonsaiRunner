@@ -112,6 +112,36 @@ slots. Bonsai remembers these choices with the adapter fingerprint when the
 launch order changes. The broker applies the same defaults for API requests
 that omit the `lora` list.
 
+#### Prepare a local DaisyRose edit
+
+For ordinary use, PQ2 setup builds the quarter-density edit from the locked
+local parent. To keep a separately replayable GGUF or choose a different
+recipe, close Chat and run the matching maintenance tool. Use a fresh output
+path in an existing external folder.
+
+```powershell
+$data = Join-Path $env:LOCALAPPDATA 'SnapdragonBonsai'
+bonsai-tools weight-edit-eval prepare-daisyrose --data $data --output C:\Edits\quarter.gguf
+```
+
+The command looks up the exact DR-W1 parent. Use `--parent PATH` for
+another copy of those same bytes. It regenerates the canonical GGUF and
+matches the published file before selecting it for PQ2. Check
+`activation.activated`. A prior local selection or opt-out survives unless
+`--replace-existing` is supplied. That flag replaces the whole selection.
+For an offline candidate only, use `--no-activate`.
+
+For a diagnosed writer, pass `--edit-config` with a JSON object containing
+`siteGains` keyed by exact GGUF writer names. Each multiplier must be positive
+and at most 100. This selects a custom edit instead of the frozen quarter
+recipe. For measured rank reductions use `--reallocate-config` with the
+[sensitivity evidence and budget](../tools/bonsai/README.md). This mode
+preserves unmeasured sites and requires both factor payload and GGUF byte
+reductions. See [activation and rollback](chat-packages.md#local-weight-edits)
+for installation details.
+
+#### Compare frozen candidates
+
 Separating weight-edit quality effects from sparse kernel execution requires three
 frozen controls at identical base, scale, sampler, context, and prompts:
 

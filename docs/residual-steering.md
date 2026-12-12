@@ -189,12 +189,21 @@ The same `SB2STR02` extraction pipeline covers both surgical refusal relief and
   (`-ResidualDirection` / `-NoResidualDirection`). Passing `--residual-direction`
   against a pinned Prism runtime `< 0.1.42` is rejected fail-closed at startup;
   `v2` (`SB2STR02`) artifacts and `v1` half-space `threshold` controls require
-  Prism `v0.1.49+`. Runner pins `v0.1.53`.
+  Prism `v0.1.49+`. Runner pins `v0.1.54`.
   An explicitly supplied and verified `SB2STR02` bundle starts enabled in new
   conversations at scale 1.0, using its recorded norm-preservation setting.
   To run a loaded-zero control, set the per-turn scale to zero. To launch
   without the bundle, omit the explicit path and use `--no-residual-direction`.
   [Runtime lock](../config/prism-inference.lock.json)
+- **Local v2 default**. Run `bonsai-tools steering-extract --request C:\Edits\activate.json`
+  with `operation` set to `activate-steering`, an existing `dataDirectory`,
+  optional `primaryPath` and a nested `extract` recipe with `captureEvidence`.
+  Omit the nested operation and output paths. The tool selects the base from
+  the producer receipts, regenerates the 5,120-wide, 64-layer bundle in
+  temporary storage and installs the replayed digest as a
+  [local weight edit](chat-packages.md#local-weight-edits). The first turn of
+  a new conversation uses the bundle's norm setting. A prior selection or
+  deactivation survives unless `replaceExisting` is true.
 - **Broker policy (`bonsai-cpu-policy::residual_projection` & `bonsai-broker`):**
   [swift-lora.direction.json](../config/swift-lora.direction.json) keeps
   `defaultEnabled: false` (`Bonsai 2.5`) and `defaultEnabledNariq: false` (`NariQ`),

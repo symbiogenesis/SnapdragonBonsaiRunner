@@ -344,10 +344,11 @@ and requests F16 storage. No diagnostic prompt enters selection.
 }
 ```
 
-Use [native W2 preparation](daisyrose-composition.md#zero-retraining-extraction-direct-edit-remediation-and-split-disjointness-discipline)
-to produce the candidate and replay the stored factors. The local integration
-pass stopped during compilation. Candidate bytes, retained nonzero count
-and quality remain unmeasured.
+Normal PQ2 setup can produce this [local default](chat-packages.md#local-weight-edits)
+from a verified DR-W1 parent. Use [native preparation](weight-editing-playbook.md#prepare-a-local-daisyrose-edit)
+to retain a named candidate and its factor counts. Use explicit paths for
+the original and edited comparison arms so automatic discovery cannot change
+the control. Qualification of the real candidate and its behavior is pending.
 
 Algebraic replay requires the same target inventory, envelope, alpha and
 factor dtype. Sensitivity-guided replay admits measured rank reductions and

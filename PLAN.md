@@ -1113,8 +1113,8 @@ Obtain the hosted Tools and native UI results for reduced-rank FFN fit and
 handoff, W1 inventory and creative scoring, DaisyRose import, mixed ASR
 provisioning and persisted adapter defaults. Include integration regressions
 for the launch controls, saved selections, recovery sets and native tokenizer
-on the pinned toolchains. For the pending W2 edit and ASR comparison, bind
-a revision-specific copy of each executable before intake.
+on the pinned toolchains. For the full 128-target W2 replay and ASR comparison,
+bind a revision-specific copy of each executable before intake.
 
 #### Primary: cheaper model execution with small weight edits
 
@@ -1167,8 +1167,9 @@ a revision-specific copy of each executable before intake.
   digest and representation-specific packed geometry. Verify matching
   representation aliases and telemetry through `ffn_plan`, `ffn_surrogate`,
   `weight_patch` and `ffn_probe`, with schema-2 PQ2/PTQ1 and adapter binding.
-  Verify manifest-bound fitting, replay of every compensated
-  F32 output and the resulting one-site serving plan in the owning lanes.
+  Verify manifest-bound fitting, replay of every compensated F32 output
+  and first launch after `activate-recovery` or `activate-omission` in the
+  owning lanes. Check calibrated primary scale against restored chat overrides.
   Qualify handoff with independently pinned capture bytes, selected site/rank
   and controls, reconstructed student prefix policy and actual F32 replay error
   before plan export. Validate the complete physical layer inventory and
@@ -1208,7 +1209,8 @@ a revision-specific copy of each executable before intake.
   recommendations bind the calibrated sites, exact primary adapter identity
   and scale, including explicit adapter-free behavior. Qualify schema-3
   recovery sets from `calibration-manifest compose-recovery` against the next
-  released Prism with multi-site support. Check mixed omission-only sites,
+  released Prism with multi-site support. Check the activated plan against
+  every pinned sensitivity site, including mixed omission-only sites,
   the 2–64-site limits, original one-site compatibility and rejection of
   unadmitted extra composition. Measure actual process memory and work.
 - [ ] **W8.3 — Evaluate learned prompt retention only for a long-prefill hotspot.**
@@ -1253,8 +1255,9 @@ supplies evaluator controls. A new candidate needs its own factors, basis,
 derivation and held-out evidence.
 
 - [ ] **W2 — Qualify the native evaluator that separates weight and kernel effects.**
-  Generate the frozen quarter-density candidate with `weight-edit-eval prepare-w2`
-  and retain the exact support counts and independent replay inputs.
+  Reproduce the automatic quarter-density candidate from the locked 128-target
+  parent with `weight-edit-eval prepare-w2`. Compare exact bytes and retain
+  support counts and independent replay inputs.
   Use the [offline edit replay](docs/weight-space-programming.md#comparison-and-retention)
   to bind the exact active PQ2 base, DaisyRose parent and frozen candidate bytes.
   Reuse the pinned verified dense multi-rank loader. Source-level opt-in
@@ -1347,9 +1350,10 @@ derivation and held-out evidence.
   across upgrades, a changed base, invalid pins, explicit launch overrides,
   saved scales and relaunch. Check packaged defaults independently of the
   local selection and keep original weights available for rollback.
-  Exercise local DR-W1 import and repair in a fresh data folder, first-turn
-  primary and extra adapter scales, explicit zero and saved-scale restoration
-  when slots are reordered or their factor digests change.
+  Exercise DR-W1 import, automatic W2 preparation, protected cache repair,
+  parent fallback and persistent opt-out in a fresh packaged data folder.
+  Verify first-turn primary and extra adapter scales, explicit zero and saved
+  settings across branches, background replies and changed factor digests.
   After W3/W5 and standard-profile gates, bind the accepted artifact and profile
   to the reviewed packaged runtime.
   Bind derivation and sparse arithmetic, invalidate state/prefixes on changes,
@@ -1366,8 +1370,9 @@ derivation and held-out evidence.
   and extraction, `SB2STR02` multi-direction (1–4) half-space rectification,
   CAST, Adaptive Withdrawal, F64 norm preservation, UI/broker controls and
   packaged CPU and separately Adreno Vulkan backend under the owning contract.
-  Include first-turn application of a locally activated or explicitly selected
-  v2 steering artifact, its norm-preservation setting and the zero-scale bypass.
+  Verify the `activate-steering` handoff from pinned captures, explicit
+  selection, first-turn norm preservation, zero-scale bypass and restoration
+  after a direction digest change.
   Verify rendered token sequence pins, receipt schema, count and capture
   identity, schema rejection, profile coexistence and exact state handling.
   Require hosted acceptance and a bounded AC X2 workload
@@ -1389,7 +1394,7 @@ derivation and held-out evidence.
   capture and reserve all unmeasured sites; verify rejection of ambiguous
   observations, exact producer shape and common Fisher control, parent identity
   before decoding and derivation in exported metadata. Obtain live 27B and
-  hosted verdicts. Follow the
+  hosted verdicts for `prepare-daisyrose --reallocate-config`. Follow the
   [paired edit evaluation](docs/daisyrose-composition.md#zero-retraining-extraction-direct-edit-remediation-and-split-disjointness-discipline).
 - [ ] **Expand DaisyRose's creative-writing capability with new weight edits.**
   Use the [four sealed creative groups](docs/daisyrose-composition.md#sealed-creative-writing-tasks)
@@ -1401,6 +1406,7 @@ derivation and held-out evidence.
   three arms. Use the independent reviewers' paired prose, continuity and
   task-completion scores against the original dense parent for each edited
   execution and retain the dense-to-sparse execution comparison.
+  Bind any diagnostic `siteGains` recipe before unsealing held-out prompts.
   Verify W1/W8 admission of the three creative dimensions.
   Apply Q1's independent blinded agent rubric and objective answer checks,
   including the existing capability-preservation cases, before advancing edits.
@@ -1437,16 +1443,17 @@ derivation and held-out evidence.
   Qualify its source regression and the producer, and obtain actual
   held-out clips and the qualified independent audio reviews under the
   [gate decision protocol](docs/validation.md#mechanical-and-agent-decidable-gates).
-  The Q8 app-owned voice path now selects these frozen factors. Include the
-  original Base rollback in packaged acceptance. Hosted CI, actual-device
+  Include explicit Q8 TTS re-enablement after saved opt-out, idle worker
+  shutdown, live reapplication and original Base rollback in packaged acceptance.
+  Hosted CI, actual-device
   audio capture and qualified audio review remain open.
 - [ ] **Qualify the smaller ASR decoder and its frozen rank-one recovery adapter.**
   Use the [two-reader LibriSpeech test-clean workload](docs/weight-editing-playbook.md#capture-a-frozen-asr-recovery-candidate)
   with the locked Q8, smaller-only and smaller-plus-recovery arms. Cover the
   shipped speech service and packaged provisioning, including interrupted
   derivation, corrupt or pre-existing donors, temporary donor cleanup,
-  verification of generated bytes, the new app-owned default, saved opt-outs
-  and automatic fallback to the original Q8 path.
+  verification of generated bytes, saved opt-outs, automatic Q8 fallback
+  and idle retry of the smaller model without changing the chat session.
   Schema-2 extraction admission binds independent file digests, the
   locked Q8_0 reference and exact compatible tensor/runtime geometry; the
   three-arm ASR resource screen ties measured resource and power observations
@@ -1513,7 +1520,8 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   fit/held-out prompts disjoint, then re-verify and score the selected edit.
 - [ ] **DR-C1 — Qualify multi-rank execution on active profiles.** Bind the
   exact active PQ2 writer basis and A-factor transforms to the 128 selected
-  targets and parent factor identities. Verify loaded-zero/absent identity,
+  targets and parent factor identities. Select DR-W1 explicitly to isolate
+  it from the derived local W2 edit. Verify loaded-zero/absent identity,
   finite nonzero application at the configured scale, scalar/NEON/tiled
   logits, complete rollback, identity changes, and Hexagon FFN fusion or
   supported fallback. Qualify Adreno and composite separately and include
@@ -1531,7 +1539,7 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   Use the separate `bonsai25-pq2-daisyrose-row4` owner dispatch for the
   [verified broker service](docs/validation.md#verified-daisyrose-broker-service).
 - [ ] **DR-C2 — Qualify packaged DaisyRose and provisioning.** Verify the PQ2
-  base-SHA match, local verified attachment, disable/scale, missing/corrupt
+  base-SHA match, independent parent and derivative pins, disable/scale, missing/corrupt
   adapter recovery, clean-install base behavior and independent X1/X2
   throughput, memory and quality. Verify immutable HTTPS hosting, pinned bytes,
   rejection of inconsistent GGUF metadata before cache replacement, recovery

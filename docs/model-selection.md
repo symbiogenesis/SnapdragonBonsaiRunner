@@ -293,10 +293,11 @@ repository at revision `28a7093cc25bc151cc2b284c5570f12ce343fdcf`.
 Use `--bonsai-2-5 pq2|ptq1` to select an exact native representation. Automatic
 selection reuses a single cached variant. When both or neither are cached,
 memory-constrained hosts select PTQ1 and other hosts select PQ2. Native PQ2
-can attach the locally verified `daisyrose-npu-r16-drw1.gguf` at its configured
-scale, initially `1.0`. The broker starts standalone when the local-only copy
-is absent or fails verification. It leaves rejected bytes in place so a verified
-copy can be supplied before the next launch. An explicit `--daisyrose-lora`
+prefers the [local quarter-density edit](chat-packages.md#local-weight-edits)
+derived from the verified `daisyrose-npu-r16-drw1.gguf` at scale `1.0`.
+Automatic discovery falls back to the verified original, then standalone PQ2.
+It leaves rejected parent bytes in place so a verified copy can be supplied
+before the next launch. An explicit `--daisyrose-lora`
 selection requires verification to complete startup. Explicit extra-adapter or
 compacted-FFN launches must choose `--daisyrose-lora` or
 `--no-daisyrose-lora` so changes in cache availability or memory admission

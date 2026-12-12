@@ -17,9 +17,10 @@ Runner also supports:
   pinned `mmproj-Q8_0` multimodal projector for image and video attachments.
 - An optional, stackable
   [DaisyRose-27B](https://huggingface.co/RadixArk/DaisyRose-27B) NPU-friendly
-  multi-rank LoRA adapter that preserves Hexagon NPU FFN fusion when locally
-  verified (clean installs run standalone Bonsai 2.5 until remote hosting is
-  enabled or a local copy is provided).
+  multi-rank LoRA adapter. With the verified local adapter installed, PQ2
+  setup prepares a [quarter-density edit](docs/chat-packages.md#local-weight-edits)
+  and uses it by default. Clean installs without the adapter run standalone
+  Bonsai 2.5. The original adapter stays available for rollback.
 
 Prompts and conversations stay on your device.
 

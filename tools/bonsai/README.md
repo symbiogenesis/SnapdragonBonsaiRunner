@@ -98,6 +98,16 @@ the GGUF byte length unchanged. Native sparse execution is separately required
 for memory or arithmetic savings. Neither retained weight energy nor a factual
 smoke establishes broad quality or an inference-speed improvement.
 
+`weight-edit-eval prepare-daisyrose --output PATH` prepares the
+[local PQ2 edit](../../docs/weight-editing-playbook.md#prepare-a-local-daisyrose-edit)
+from DR-W1 and verifies the resulting GGUF by replay. Use `--data PATH` to
+choose the installed data folder or `--parent PATH` to name another copy
+of the locked input. The default recipe keeps the largest quarter of each
+A row. For a custom recipe, supply one inline JSON object with `--edit-config`
+or `--reallocate-config`. The latter requires pinned sensitivity evidence
+and a smaller result. Use `--no-activate` to produce only the file. Windows
+activation preserves an earlier choice unless you specify `--replace-existing`.
+
 `lora-diff-audit` runs Gate 1 (`DR1`), spectral-denoising audit/export (`DR-A1`/
 `DR-E1`), `DR-W1` algebraic/activation-guided multi-rank editing, `DR-Alt` donor
 auditing/PEFT import, and `DR-G2` adapter verification, capture, blinding, and
@@ -142,6 +152,7 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   `"b"`, `"both"`, `minCoeffAbs`, `globalGain`, `familyScales`,
   `layerMin`/`layerMax`, `depthGainStart`/`depthGainEnd` with `depthGainCurve`
   in `"linear"`, `"cosine"`, or `"power"` + `depthGainExponent`, `layerGains`,
+  `siteGains` for exact GGUF writer names,
   `minSiteFrobeniusNorm`/`maxSiteFrobeniusNorm`, `lsLoraReferenceAdapterPath` +
   `lsLoraMinCosine`, `cansNeuronScales`, `orthogonalizeAgainstRankOnePath` +
   `orthogonalizeSide`, `orthogonalizeAgainstAdapterPath` +
