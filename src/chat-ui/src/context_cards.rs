@@ -286,6 +286,19 @@ impl MemoryStore {
     }
 
     pub(crate) fn resolve(&self, history: &[Message], draft: &str) -> ResolvedMemory {
+        self.resolve_with_scan(|| {
+            let mut text = String::new();
+            let start = history.len().saturating_sub(SCAN_HISTORY_MESSAGES);
+            for message in &history[start..] {
+                text.push_str(&message.content);
+                text.push('\n');
+            }
+            text.push_str(draft);
+            fold_unicode_case(&text)
+        })
+    }
+
+    fn resolve_with_scan(&self, scan: impl FnOnce() -> String) -> ResolvedMemory {
         if self.persistent_instructions.is_empty() && self.cards.is_empty() {
             return ResolvedMemory::default();
         }
@@ -319,14 +332,9 @@ impl MemoryStore {
             }
         }
 
-        let mut scan_raw = String::new();
-        let start = history.len().saturating_sub(SCAN_HISTORY_MESSAGES);
-        for message in &history[start..] {
-            scan_raw.push_str(message.content.as_ref());
-            scan_raw.push('\n');
-        }
-        scan_raw.push_str(draft);
-        let scan_lower = fold_unicode_case(&scan_raw);
+        // Draft edits refresh this estimate. Only keyword triggers need to
+        // copy and fold the draft and recent history, once per resolution.
+        let scan_lower = std::cell::LazyCell::new(scan);
 
         // Pinned cards evaluate before triggered cards in stable `id` order so
         // KV/GDN prefixes stay unchanged across conversational turns.
@@ -432,6 +440,35 @@ mod tests {
             serde_json::from_value::<MemoryStore>(serde_json::to_value(&store)?)?,
             store
         );
+        Ok(())
+    }
+
+    #[test]
+    fn only_keyword_cards_scan_history_and_share_one_scan() -> Result<(), &'static str> {
+        let mut store = MemoryStore {
+            persistent_instructions: "Keep it short.".into(),
+            ..MemoryStore::default()
+        };
+        store.add_card("Pinned", "key", "Always.", true)?;
+        store.add_card("Disabled", "key", "Never.", false)?;
+        store.cards[1].enabled = false;
+        let calls = std::cell::Cell::new(0);
+        let scan = || {
+            calls.set(calls.get() + 1);
+            "key".to_owned()
+        };
+        let fixed = store.resolve_with_scan(scan);
+        assert!(fixed.instructions_included);
+        assert_eq!(fixed.reports[0].decision, CardDecision::IncludedPinned);
+        assert_eq!(fixed.reports[1].decision, CardDecision::SkippedDisabled);
+        assert_eq!(calls.get(), 0);
+
+        store.add_card("First", "other, key", "One.", false)?;
+        store.add_card("Second", "key", "Two.", false)?;
+        let matched = store.resolve_with_scan(scan);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(matched, store.resolve(&[user_msg("KEY")], ""));
+        assert_eq!(matched, store.resolve(&[], "KEY"));
         Ok(())
     }
 
