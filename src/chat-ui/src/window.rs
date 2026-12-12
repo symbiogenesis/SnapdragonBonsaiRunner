@@ -315,7 +315,8 @@ struct State {
     daisyrose_available: bool,
     daisyrose_default_scale_tenths: u8,
     daisyrose_max_rank: Option<u16>,
-    daisyrose_sha256_prefix: Option<String>,
+    daisyrose_fingerprint: Option<String>,
+    weight_edit_identities: workspace::WeightEditIdentities,
     daisyrose_customized: bool,
     extra_adapters: Vec<client::ExtraAdapterReadiness>,
     extra_lora_states: Vec<client::ExtraLoraSlotState>,
@@ -521,7 +522,8 @@ impl State {
             daisyrose_available: false,
             daisyrose_default_scale_tenths: 0,
             daisyrose_max_rank: None,
-            daisyrose_sha256_prefix: None,
+            daisyrose_fingerprint: None,
+            weight_edit_identities: workspace::WeightEditIdentities::default(),
             daisyrose_customized: false,
             extra_adapters: Vec::new(),
             extra_lora_states: Vec::new(),
@@ -616,7 +618,7 @@ impl State {
         state.model = ModelLifecycle::Preparing;
         state.daisyrose_available = false;
         state.daisyrose_max_rank = None;
-        state.daisyrose_sha256_prefix = None;
+        state.daisyrose_fingerprint = None;
         state.residual_projection.readiness = client::ResidualProjectionReadiness::default();
         state.record(&format!(
             "Bonsai {}. Data directory: {}",
@@ -808,13 +810,13 @@ impl State {
         self.apply_model_config(&config);
         self.daisyrose_default_scale_tenths = 0;
         self.daisyrose_max_rank = None;
-        self.daisyrose_sha256_prefix = None;
+        self.daisyrose_fingerprint = None;
         self.residual_projection.readiness.default_enabled = false;
         self.residual_projection.readiness.default_scale_tenths = 10;
         self.residual_projection.readiness.default_norm_preserving =
             client::DEFAULT_RESIDUAL_PROJECTION_NORM_PRESERVING;
         self.residual_projection.readiness.threshold_supported = false;
-        self.residual_projection.readiness.sha256_prefix = None;
+        self.residual_projection.readiness.fingerprint = None;
         if !speech_pending {
             self.attach_speech_configuration(&config);
         }
@@ -836,7 +838,7 @@ impl State {
         };
         self.daisyrose_available = config.daisyrose_lora.is_some();
         self.daisyrose_max_rank = None;
-        self.daisyrose_sha256_prefix = None;
+        self.daisyrose_fingerprint = None;
         self.extra_adapters.clear();
         self.compacted_ffn_active = false;
         self.residual_projection.readiness = client::ResidualProjectionReadiness {
@@ -966,7 +968,7 @@ impl State {
         self.daisyrose_available = false;
         self.daisyrose_default_scale_tenths = 0;
         self.daisyrose_max_rank = None;
-        self.daisyrose_sha256_prefix = None;
+        self.daisyrose_fingerprint = None;
         self.residual_projection.readiness = client::ResidualProjectionReadiness::default();
     }
 
@@ -2043,11 +2045,11 @@ impl State {
                 } else {
                     None
                 };
-                self.daisyrose_sha256_prefix = if readiness.available {
+                self.daisyrose_fingerprint = if readiness.available {
                     readiness
-                        .sha256_prefix
+                        .fingerprint
                         .as_deref()
-                        .and_then(client::valid_daisyrose_sha256_prefix)
+                        .and_then(client::valid_daisyrose_fingerprint)
                 } else {
                     None
                 };
@@ -2061,6 +2063,7 @@ impl State {
                     self.daisyrose_enabled = true;
                     self.daisyrose_scale = readiness.default_scale();
                 }
+                self.bind_weight_edit_settings();
             }
             Event::ExtraAdaptersAvailable(adapters) => {
                 self.extra_adapters = adapters;
@@ -2072,14 +2075,14 @@ impl State {
             Event::ResidualProjectionAvailable(readiness) => {
                 let normalized_sha = if readiness.available {
                     readiness
-                        .sha256_prefix
+                        .fingerprint
                         .as_deref()
-                        .and_then(client::valid_daisyrose_sha256_prefix)
+                        .and_then(client::valid_daisyrose_fingerprint)
                 } else {
                     None
                 };
                 self.residual_projection.readiness = client::ResidualProjectionReadiness {
-                    sha256_prefix: normalized_sha,
+                    fingerprint: normalized_sha,
                     ..readiness
                 };
                 if self.residual_projection.readiness.available
@@ -2095,6 +2098,7 @@ impl State {
                     self.residual_projection.norm_preserving =
                         self.residual_projection.readiness.default_norm_preserving;
                 }
+                self.bind_weight_edit_settings();
             }
             Event::CognitiveControlsAvailable(available) => {
                 self.cognitive_controls_available = available;

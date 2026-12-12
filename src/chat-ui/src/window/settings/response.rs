@@ -109,7 +109,7 @@ impl State {
                         self.daisyrose_available,
                         self.daisyrose_default_scale_tenths,
                         self.daisyrose_max_rank,
-                        self.daisyrose_sha256_prefix.as_deref(),
+                        self.daisyrose_fingerprint.as_deref(),
                         &mut self.daisyrose_enabled,
                         &mut self.daisyrose_scale,
                         !self.model.is_generating(),
@@ -281,8 +281,8 @@ fn reply_preferences(
     before_budget != *output_budget || before_continue != *auto_continue
 }
 
-fn loaded_daisyrose_summary(max_rank: Option<u16>, sha256_prefix: Option<&str>) -> Option<String> {
-    match (max_rank, sha256_prefix) {
+fn loaded_daisyrose_summary(max_rank: Option<u16>, fingerprint: Option<&str>) -> Option<String> {
+    match (max_rank, fingerprint.and_then(|sha| sha.get(..12))) {
         (Some(rank), Some(prefix)) => Some(format!("Loaded: rank \u{2264}{rank} · {prefix}")),
         (Some(rank), None) => Some(format!("Loaded: rank \u{2264}{rank}")),
         (None, Some(prefix)) => Some(format!("Loaded: {prefix}")),
@@ -299,7 +299,7 @@ fn daisyrose_preferences(
     available: bool,
     default_scale_tenths: u8,
     max_rank: Option<u16>,
-    sha256_prefix: Option<&str>,
+    fingerprint: Option<&str>,
     enabled: &mut bool,
     scale: &mut f32,
     editable: bool,
@@ -350,7 +350,7 @@ fn daisyrose_preferences(
         std::borrow::Cow::Borrowed("Enable DaisyRose above to adjust its scale.")
     };
     ui.label(RichText::new(help.as_ref()).small().weak());
-    if available && let Some(summary) = loaded_daisyrose_summary(max_rank, sha256_prefix) {
+    if available && let Some(summary) = loaded_daisyrose_summary(max_rank, fingerprint) {
         ui.label(RichText::new(summary).small().weak());
     }
     changed
@@ -717,7 +717,13 @@ fn residual_projection_preferences(
         ))
     };
     ui.label(RichText::new(help.as_ref()).small().weak());
-    if available && let Some(prefix) = state.readiness.sha256_prefix.as_deref() {
+    if available
+        && let Some(prefix) = state
+            .readiness
+            .fingerprint
+            .as_deref()
+            .and_then(|sha| sha.get(..12))
+    {
         ui.label(
             RichText::new(format!("Verified direction: {prefix}"))
                 .small()

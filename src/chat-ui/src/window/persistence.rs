@@ -126,6 +126,8 @@ struct OwnedSnapshot {
     output_budget: usize,
     daisyrose_enabled: bool,
     daisyrose_scale: f32,
+    #[serde(skip_serializing_if = "super::workspace::WeightEditIdentities::is_empty")]
+    weight_edit_identities: super::workspace::WeightEditIdentities,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     extra_lora_states: Vec<client::ExtraLoraSlotState>,
     residual_projection_enabled: bool,
@@ -159,6 +161,7 @@ impl OwnedSnapshot {
             output_budget: saved.output_budget,
             daisyrose_enabled: saved.daisyrose_enabled,
             daisyrose_scale: saved.daisyrose_scale,
+            weight_edit_identities: saved.weight_edit_identities.clone(),
             extra_lora_states: saved.extra_lora_states.clone(),
             residual_projection_enabled: saved.residual_projection_enabled,
             residual_projection_scale: saved.residual_projection_scale,
@@ -467,6 +470,7 @@ impl State {
                 output_budget: self.output_budget,
                 daisyrose_enabled: self.daisyrose_enabled,
                 daisyrose_scale: self.daisyrose_scale,
+                weight_edit_identities: self.weight_edit_identities.clone(),
                 extra_lora_states: self.extra_lora_states.clone(),
                 residual_projection_enabled: self.residual_projection.enabled,
                 residual_projection_scale: self.residual_projection.scale,
@@ -871,6 +875,7 @@ fn valid_snapshot(saved: &ConversationSnapshot) -> bool {
                         .all(|prior| prior.slot_id != entry.slot_id)
             });
     client::valid_daisyrose_scale(saved.daisyrose_scale)
+        && saved.weight_edit_identities.valid()
         && valid_extra_loras
         && client::valid_residual_projection_scale(saved.residual_projection_scale)
         && client::valid_residual_projection_layer_band(
@@ -1341,6 +1346,11 @@ fn salvage_snapshot(
         _legacy_abliteration_scale: None,
         daisyrose_enabled,
         daisyrose_scale,
+        weight_edit_identities: object
+            .get("weight_edit_identities")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .filter(super::workspace::WeightEditIdentities::valid)
+            .unwrap_or_default(),
         extra_lora_states,
         residual_projection_enabled,
         residual_projection_scale,

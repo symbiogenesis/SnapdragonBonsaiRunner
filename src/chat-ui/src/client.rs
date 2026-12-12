@@ -208,15 +208,8 @@ pub(crate) fn valid_residual_projection_threshold(threshold: f32) -> bool {
 }
 
 /// Normalize a DaisyRose `SHA-256` fingerprint to its leading 12 lowercase hex characters.
-pub(crate) fn valid_daisyrose_sha256_prefix(raw: &str) -> Option<String> {
-    if raw.len() < 12
-        || !raw
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return None;
-    }
-    Some(raw[..12].to_owned())
+pub(crate) fn valid_daisyrose_fingerprint(raw: &str) -> Option<String> {
+    ExtraAdapterReadiness::valid_fingerprint(raw).then(|| raw.to_owned())
 }
 
 /// Broker-reported DaisyRose multi-rank `LoRA` readiness, default scale, and verified identity.
@@ -225,7 +218,7 @@ pub(crate) struct DaisyRoseReadiness {
     pub(crate) available: bool,
     pub(crate) default_scale_tenths: u8,
     pub(crate) max_rank: Option<u16>,
-    pub(crate) sha256_prefix: Option<String>,
+    pub(crate) fingerprint: Option<String>,
 }
 
 /// Broker-reported readiness metadata for one extra stacked `MultiRankLora` slot (`id >= 1`).
@@ -320,7 +313,7 @@ pub(crate) struct ResidualProjectionReadiness {
     pub(crate) default_scale_tenths: u8,
     pub(crate) default_norm_preserving: bool,
     pub(crate) threshold_supported: bool,
-    pub(crate) sha256_prefix: Option<String>,
+    pub(crate) fingerprint: Option<String>,
 }
 
 impl Default for ResidualProjectionReadiness {
@@ -332,7 +325,7 @@ impl Default for ResidualProjectionReadiness {
             default_scale_tenths: 10,
             default_norm_preserving: DEFAULT_RESIDUAL_PROJECTION_NORM_PRESERVING,
             threshold_supported: false,
-            sha256_prefix: None,
+            fingerprint: None,
         }
     }
 }
@@ -1810,7 +1803,7 @@ fn daisyrose_adapter(output: &[u8]) -> Result<Option<DaisyRoseReadiness>> {
                     && let Some(tenths) = parse_scale_tenths(scale)
                 {
                     let mut max_rank = None;
-                    let mut sha256_prefix = None;
+                    let mut fingerprint = None;
                     for part in parts {
                         if let Some(rank_str) = part.strip_prefix("rank ")
                             && max_rank.is_none()
@@ -1819,11 +1812,11 @@ fn daisyrose_adapter(output: &[u8]) -> Result<Option<DaisyRoseReadiness>> {
                         {
                             max_rank = Some(rank);
                         } else if let Some(sha_str) = part.strip_prefix("sha256 ")
-                            && sha256_prefix.is_none()
+                            && fingerprint.is_none()
                             && sha_str.len() <= 64
-                            && let Some(prefix) = valid_daisyrose_sha256_prefix(sha_str)
+                            && let Some(prefix) = valid_daisyrose_fingerprint(sha_str)
                         {
-                            sha256_prefix = Some(prefix);
+                            fingerprint = Some(prefix);
                         } else {
                             return Err(Failure::Message(
                                 "The broker reported an unsupported DaisyRose adapter status.",
@@ -1834,7 +1827,7 @@ fn daisyrose_adapter(output: &[u8]) -> Result<Option<DaisyRoseReadiness>> {
                         available: true,
                         default_scale_tenths: tenths,
                         max_rank,
-                        sha256_prefix,
+                        fingerprint,
                     });
                 }
             }
@@ -1891,7 +1884,7 @@ fn residual_projection_status(output: &[u8]) -> Result<Option<ResidualProjection
             };
             let mut is_v2 = None;
             let mut threshold_supported = None;
-            let mut sha256_prefix = None;
+            let mut fingerprint = None;
             for part in parts {
                 if let Some(format_str) = part.strip_prefix("format ")
                     && is_v2.is_none()
@@ -1907,11 +1900,11 @@ fn residual_projection_status(output: &[u8]) -> Result<Option<ResidualProjection
                 {
                     threshold_supported = Some(supported);
                 } else if let Some(sha_str) = part.strip_prefix("sha256 ")
-                    && sha256_prefix.is_none()
+                    && fingerprint.is_none()
                     && sha_str.len() <= 64
-                    && let Some(prefix) = valid_daisyrose_sha256_prefix(sha_str)
+                    && let Some(prefix) = valid_daisyrose_fingerprint(sha_str)
                 {
-                    sha256_prefix = Some(prefix);
+                    fingerprint = Some(prefix);
                 } else {
                     return Err(ERR);
                 }
@@ -1928,7 +1921,7 @@ fn residual_projection_status(output: &[u8]) -> Result<Option<ResidualProjection
                 default_scale_tenths: tenths,
                 default_norm_preserving,
                 threshold_supported,
-                sha256_prefix,
+                fingerprint,
             })
         },
     )
@@ -4911,7 +4904,7 @@ mod tests {
                 available: false,
                 default_scale_tenths: 0,
                 max_rank: None,
-                sha256_prefix: None,
+                fingerprint: None,
             }))
         );
         for (text, tenths) in [("0.0", 0), ("1.0", 10), ("1.3", 13), ("2.0", 20)] {
@@ -4923,7 +4916,7 @@ mod tests {
                     available: true,
                     default_scale_tenths: tenths,
                     max_rank: None,
-                    sha256_prefix: None,
+                    fingerprint: None,
                 }))
             );
         }
@@ -4937,7 +4930,7 @@ mod tests {
                 available: true,
                 default_scale_tenths: 10,
                 max_rank: Some(16),
-                sha256_prefix: Some("1b850494b875".to_owned()),
+                fingerprint: Some(full_sha),
             }))
         );
         assert_eq!(
@@ -4946,7 +4939,7 @@ mod tests {
                 available: true,
                 default_scale_tenths: 0,
                 max_rank: Some(32),
-                sha256_prefix: None,
+                fingerprint: None,
             }))
         );
         assert_eq!(daisyrose_adapter(b"Context tokens: 8192\n"), Ok(None));
@@ -5009,7 +5002,7 @@ mod tests {
                 default_scale_tenths: 10,
                 default_norm_preserving: true,
                 threshold_supported: false,
-                sha256_prefix: Some("9f3201aa4b1c".to_owned()),
+                fingerprint: Some(full_sha.clone()),
             }))
         );
         assert_eq!(
@@ -5023,7 +5016,7 @@ mod tests {
                 default_scale_tenths: 13,
                 default_norm_preserving: false,
                 threshold_supported: false,
-                sha256_prefix: None,
+                fingerprint: None,
             }))
         );
         assert_eq!(
@@ -5040,7 +5033,7 @@ mod tests {
                 default_scale_tenths: 10,
                 default_norm_preserving: true,
                 threshold_supported: true,
-                sha256_prefix: Some("9f3201aa4b1c".to_owned()),
+                fingerprint: Some(full_sha.clone()),
             }))
         );
         assert_eq!(
@@ -5057,7 +5050,7 @@ mod tests {
                 default_scale_tenths: 10,
                 default_norm_preserving: true,
                 threshold_supported: false,
-                sha256_prefix: Some("9f3201aa4b1c".to_owned()),
+                fingerprint: Some(full_sha),
             }))
         );
         assert_eq!(
@@ -5071,7 +5064,7 @@ mod tests {
                 default_scale_tenths: 10,
                 default_norm_preserving: true,
                 threshold_supported: false,
-                sha256_prefix: None,
+                fingerprint: None,
             }))
         );
         assert_eq!(

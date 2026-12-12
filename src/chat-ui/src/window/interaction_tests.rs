@@ -564,7 +564,7 @@ fn daisyrose_promoted_readiness_enables_fresh_and_new_conversations_without_clob
             available: true,
             default_scale_tenths: 10,
             max_rank: Some(16),
-            sha256_prefix: Some("1b850494b875".to_owned()),
+            fingerprint: Some("1b850494b875".to_owned()),
         }));
     chat.state_mut().app.model_event(Event::Ready);
     chat.run();
@@ -572,7 +572,7 @@ fn daisyrose_promoted_readiness_enables_fresh_and_new_conversations_without_clob
     assert!(chat.state().app.daisyrose_available);
     assert_eq!(chat.state().app.daisyrose_max_rank, Some(16));
     assert_eq!(
-        chat.state().app.daisyrose_sha256_prefix.as_deref(),
+        chat.state().app.daisyrose_fingerprint.as_deref(),
         Some("1b850494b875")
     );
     assert!(chat.state().app.daisyrose_enabled);
@@ -627,7 +627,7 @@ fn daisyrose_promoted_readiness_enables_fresh_and_new_conversations_without_clob
     ));
     assert!(!chat.state().app.daisyrose_available);
     assert_eq!(chat.state().app.daisyrose_max_rank, None);
-    assert_eq!(chat.state().app.daisyrose_sha256_prefix, None);
+    assert_eq!(chat.state().app.daisyrose_fingerprint, None);
     chat.state_mut().app.model_event(Event::Starting);
     chat.state_mut().app.model_event(Event::DaisyRoseAvailable(
         client::DaisyRoseReadiness::default(),
@@ -635,7 +635,7 @@ fn daisyrose_promoted_readiness_enables_fresh_and_new_conversations_without_clob
     chat.state_mut().app.model_event(Event::Ready);
     assert!(!chat.state().app.daisyrose_available);
     assert_eq!(chat.state().app.daisyrose_max_rank, None);
-    assert_eq!(chat.state().app.daisyrose_sha256_prefix, None);
+    assert_eq!(chat.state().app.daisyrose_fingerprint, None);
     assert!((chat.state().app.effective_daisyrose_scale() - 0.0).abs() < f32::EPSILON);
     chat.state_mut().app.new_chat();
     assert!(!chat.state().app.daisyrose_enabled);
@@ -649,19 +649,19 @@ fn daisyrose_promoted_readiness_enables_fresh_and_new_conversations_without_clob
             available: true,
             default_scale_tenths: 10,
             max_rank: Some(16),
-            sha256_prefix: Some("1b850494b875".to_owned()),
+            fingerprint: Some("1b850494b875".to_owned()),
         }));
     chat.state_mut().app.model_event(Event::Ready);
     assert_eq!(chat.state().app.daisyrose_max_rank, Some(16));
     assert_eq!(
-        chat.state().app.daisyrose_sha256_prefix.as_deref(),
+        chat.state().app.daisyrose_fingerprint.as_deref(),
         Some("1b850494b875")
     );
     chat.state_mut().app.model = ModelLifecycle::StoppingModel;
     chat.state_mut().app.model_event(Event::ModelStopped);
     assert!(!chat.state().app.daisyrose_available);
     assert_eq!(chat.state().app.daisyrose_max_rank, None);
-    assert_eq!(chat.state().app.daisyrose_sha256_prefix, None);
+    assert_eq!(chat.state().app.daisyrose_fingerprint, None);
 
     // Restoring a saved or legacy conversation before promoted readiness preserves disabled state,
     // while new conversations still initialize to the promoted default.
@@ -711,7 +711,7 @@ fn weight_edit_controls_bypass_and_restore_all_loaded_slots_without_resetting_th
         available: true,
         default_scale_tenths: 10,
         max_rank: Some(16),
-        sha256_prefix: Some("a".repeat(12)),
+        fingerprint: Some("a".repeat(12)),
     }));
     app.model_event(Event::ExtraAdaptersAvailable(vec![
         client::ExtraAdapterReadiness {
@@ -728,7 +728,7 @@ fn weight_edit_controls_bypass_and_restore_all_loaded_slots_without_resetting_th
             default_scale_tenths: 10,
             default_norm_preserving: false,
             threshold_supported: false,
-            sha256_prefix: Some("c".repeat(12)),
+            fingerprint: Some("c".repeat(12)),
         },
     ));
     app.model_event(Event::CompactedFfnActive(true));
@@ -750,6 +750,70 @@ fn weight_edit_controls_bypass_and_restore_all_loaded_slots_without_resetting_th
     assert!(steering.layer_min.is_none() && steering.layer_max.is_none());
     assert!(app.compacted_ffn_active);
     assert_eq!(app.input, "Keep this draft");
+}
+
+#[test]
+fn saved_weight_edit_settings_follow_the_full_loaded_identity_and_branch() -> io::Result<()> {
+    let primary = |last| {
+        Event::DaisyRoseAvailable(client::DaisyRoseReadiness {
+            available: true,
+            default_scale_tenths: 10,
+            max_rank: Some(16),
+            fingerprint: Some(format!("{}{last}", "a".repeat(63))),
+        })
+    };
+    let steering = |last| {
+        Event::ResidualProjectionAvailable(client::ResidualProjectionReadiness {
+            available: true,
+            is_v2: true,
+            default_enabled: true,
+            default_scale_tenths: 10,
+            default_norm_preserving: true,
+            threshold_supported: false,
+            fingerprint: Some(format!("{}{last}", "b".repeat(63))),
+        })
+    };
+    let extra = || {
+        Event::ExtraAdaptersAvailable(vec![client::ExtraAdapterReadiness {
+            slot_id: 1,
+            max_rank: 4,
+            fingerprint: "c".repeat(64),
+        }])
+    };
+    let mut original = Fixture::new(false).app;
+    original.model = ModelLifecycle::Preparing;
+    original.model_event(primary(1));
+    original.model_event(steering(1));
+    original.model_event(extra());
+    original.model_event(Event::Ready);
+    original.daisyrose_scale = 0.5;
+    original.extra_lora_states[0].enabled = false;
+    original.residual_projection.layer_min = Some(4);
+    original.residual_projection.layer_max = Some(8);
+    original.residual_projection.norm_preserving = false;
+    assert!(original.branch_history(0, "Copy"));
+    assert_eq!(original.effective_extra_loras()[0].scale, 0.0);
+    let saved = original.workspace_bytes()?;
+    for (p, s) in [(1, 1), (2, 1), (1, 2)] {
+        let mut restored = Fixture::new(false).app;
+        restored.model = ModelLifecycle::Preparing;
+        restored.restore_workspace(&saved)?;
+        restored.model_event(primary(p));
+        restored.model_event(steering(s));
+        restored.model_event(extra());
+        restored.model_event(Event::Ready);
+        assert_eq!(
+            restored.effective_daisyrose_scale(),
+            if p == 1 { 0.5 } else { 1.0 }
+        );
+        assert_eq!(restored.effective_extra_loras()[0].scale, 0.0);
+        assert_eq!(
+            restored.residual_projection.layer_min,
+            (s == 1).then_some(4)
+        );
+        assert_eq!(restored.residual_projection.norm_preserving, s == 2);
+    }
+    Ok(())
 }
 
 #[test]
@@ -824,7 +888,7 @@ fn orca_residual_projection_settings_default_off_and_reach_next_turn() {
                 default_scale_tenths: 10,
                 default_norm_preserving: true,
                 threshold_supported: false,
-                sha256_prefix: Some("9f3201aa4b1c".to_owned()),
+                fingerprint: Some("9f3201aa4b1c".to_owned()),
             },
         ));
     chat.state_mut().app.model_event(Event::Ready);
