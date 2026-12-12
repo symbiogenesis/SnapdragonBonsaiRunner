@@ -885,7 +885,9 @@ It never starts a model or runs an additional calibration workload.
    and `tickFrequency` from the nested offline requests. Each replay retains
    its own reviewed manifest, fitting plan, geometry, control and byte pins.
    Use one common source and identical ordered cases, splits, held-out
-   packet, token sequences and capture indices across layers.
+   packet, token sequences and capture indices across layers. All fits must
+   select the same physical layers and omitted groups, including omission-only
+   layers. A lower effective recovery rank must match the exported factors.
 3. The tool replays each pair of captures, requires every development
    screen to pass, rechecks the exact compacted plan and publishes a new
    schema-3 set only on success. The set embeds 2–64 original schema-2

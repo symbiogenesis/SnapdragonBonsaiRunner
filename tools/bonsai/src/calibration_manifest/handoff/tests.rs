@@ -182,6 +182,15 @@ fn compose_recovery_replays_each_site_and_binds_the_exact_mixed_plan() -> crate:
     let mut reversed = compose.clone();
     reversed["replays"] = json!([replays[1], replays[0]]);
     assert!(run(reversed).is_err());
+    let mut substituted = compose.clone();
+    let mut altered = plan.clone();
+    altered["sites"][1]["omittedGroups"] = json!([7]);
+    substituted["compactedPlanSha256"] = json!(write(&plan_path, &altered)?);
+    assert!(run(substituted).is_err_and(|error| error.contains("physical inventory")));
+    write(&plan_path, &plan)?;
+    let mut inconsistent = compose.clone();
+    inconsistent["replays"][1]["selectedSites"][0]["recoveryRank"] = json!(2);
+    assert!(run(inconsistent).is_err_and(|error| error.contains("physical inventory")));
     assert!(!output_path.exists());
     let receipt = run(compose.clone())?;
     assert_eq!(receipt["status"], "independent-site-replays-verified");

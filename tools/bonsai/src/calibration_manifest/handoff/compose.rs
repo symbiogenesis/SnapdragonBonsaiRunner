@@ -24,6 +24,45 @@ struct Verified {
     bytes: Vec<u8>,
 }
 
+// Artifact geometry covers only positive ranks. A changed omission-only
+// layer would otherwise survive a recomputed plan pin and every site replay.
+fn verify_inventory(plan_bytes: &[u8], replays: &[Value]) -> crate::Result<()> {
+    let plan = super::decode(plan_bytes)?;
+    if plan["schemaVersion"] != 1 {
+        return Err("FFN composition requires a schema-1 serving plan.".into());
+    }
+    let evaluated = crate::ffn_plan::run(plan)?;
+    let serving = evaluated["sites"]
+        .as_array()
+        .ok_or("Missing FFN serving sites.")?;
+    let mut common = None;
+    for replay in replays {
+        let selected = super::physical_sites(
+            replay["selectedSites"]
+                .as_array()
+                .ok_or("Missing FFN replay selection.")?,
+        )?;
+        // The fitter can emit fewer independent directions than requested.
+        // The final factor check still requires the exact exported rank.
+        if common.as_ref().is_some_and(|sites| sites != &selected)
+            || replay["planRepresentation"] != evaluated["weightRepresentation"]
+            || selected.len() != serving.len()
+            || selected.iter().zip(serving).any(|(fit, actual)| {
+                fit["layer"] != actual["layer"]
+                    || fit["omittedGroups"] != actual["omittedGroups"]
+                    || (fit["recoveryRank"] == 0) != (actual["recoveryRank"] == 0)
+                    || fit["recoveryRank"].as_u64() < actual["recoveryRank"].as_u64()
+            })
+        {
+            return Err(
+                "FFN composition changes the physical inventory of the frozen fit plans.".into(),
+            );
+        }
+        common = Some(selected);
+    }
+    Ok(())
+}
+
 fn replay_site(request: Value, cohort: &mut Option<String>) -> crate::Result<Verified> {
     let check: Handoff = serde_json::from_value(request.clone())
         .map_err(|_| "Invalid FFN recovery set replay request.")?;
@@ -113,6 +152,7 @@ pub(in crate::calibration_manifest) fn compose_recovery(value: Value) -> crate::
     if sha256(&plan_bytes) != request.compacted_plan_sha256 {
         return Err("FFN composition plan differs from its independent pin.".into());
     }
+    verify_inventory(&plan_bytes, &request.replays)?;
     let mut cohort = None;
     let mut verified = Vec::new();
     let mut total = 0_u64;
