@@ -16,7 +16,7 @@ mod compose;
 #[cfg(windows)]
 mod supervise;
 #[cfg(windows)]
-pub(super) use activate::activate_recovery;
+pub(super) use activate::{activate_omission, activate_recovery};
 pub(super) use compose::compose_recovery;
 
 #[derive(Deserialize)]

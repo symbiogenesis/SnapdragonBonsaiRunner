@@ -929,6 +929,16 @@ Use [local rollback](../../docs/chat-packages.md#local-weight-edits) to
 restore ordinary discovery. Activation leaves the packaged model and runtime
 unchanged and confers no quality, memory or performance verdict.
 
+For an adapter-free omission-only selection, run `ffn-plan` on the reviewed
+schema-2 sensitivity request first. Freeze both `selectionInputSha256` and
+`frozenSelectionSha256` from that receipt. To install the selected profile,
+pass a schema-1 request to the same `calibration-manifest` command with
+`operation` set to `activate-omission`, the two pins, `dataDirectory` and
+`sensitivityPath` pointing to the original sensitivity request (up to 16 MiB).
+The tool reruns selection, checks both identities and installs only the
+physical omissions in a minimal schema-1 plan. Empty selections and any
+positive recovery rank are rejected. The same `replaceExisting` rules apply.
+
 ## Bonsai 2.5 teacher-forced comparison
 
 `bonsai-tools teacher-forced-compare` compares retained full-vocabulary

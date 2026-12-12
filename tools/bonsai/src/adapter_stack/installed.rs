@@ -128,24 +128,21 @@ pub(crate) fn activate_steering(
     activate_pinned(req, &[("steering", expected_sha256)], replace_existing)
 }
 
-pub(crate) fn activate_recovery(
+pub(crate) fn activate_ffn(
     data: &Path,
     primary: Option<&Path>,
     compacted: (&Path, &str),
-    recovery: (&Path, &str),
+    recovery: Option<(&Path, &str)>,
     replace_existing: bool,
 ) -> Result<Value> {
     let mut req = plan(data, primary);
     req.compacted_ffn_path = Some(compacted.0.to_owned());
-    req.ffn_compensation_path = Some(recovery.0.to_owned());
-    activate_pinned(
-        req,
-        &[
-            ("compactedFfn", compacted.1),
-            ("ffnCompensation", recovery.1),
-        ],
-        replace_existing,
-    )
+    let mut pins = vec![("compactedFfn", compacted.1)];
+    if let Some((path, pin)) = recovery {
+        req.ffn_compensation_path = Some(path.to_owned());
+        pins.push(("ffnCompensation", pin));
+    }
+    activate_pinned(req, &pins, replace_existing)
 }
 
 pub(super) fn activate(req: PlanRequest) -> Result<Value> {

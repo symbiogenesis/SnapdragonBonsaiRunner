@@ -31,6 +31,73 @@ fn write(path: &Path, value: &Value) -> crate::Result<String> {
     Ok(sha256(&bytes))
 }
 
+#[cfg(windows)]
+#[test]
+fn sensitivity_omission_activates_only_frozen_rank_zero_sites() -> crate::Result<()> {
+    use bonsai_cpu_policy::chat_startup::weight_edits::{Pin, Role};
+    let scratch = crate::bounded_input::ScratchDir::new("W8-omission")?;
+    let input_path = scratch.join("sites.json");
+    let request_path = scratch.join("activate.json");
+    let site = |layer, groups: &[u32]| {
+        json!({
+            "layer":layer,"role":"ffn","magnitudeScore":1.0,"branchMagnitude":1.0,
+            "logitDeltaL2":0.1,"residualDrift":0.1,
+            "candidates":[{"omittedGroups":groups,"recoveryRank":0,"expectedKlLoss":0.0}]
+        })
+    };
+    let mut sensitivity = json!({
+        "schemaVersion":2,"weightRepresentation":"Bonsai-2.5-PTQ1_0","maxRecoveryFactorBytes":0,
+        "fitPromptSha256s":["a".repeat(64)],"devPromptSha256s":["b".repeat(64)],
+        "heldoutPromptSha256s":["c".repeat(64)],"sites":[site(7,&[0,2]),site(1,&[])]
+    });
+    let receipt = crate::ffn_plan::run(sensitivity.clone())?;
+    let mut request = json!({
+        "schemaVersion":1,"operation":"activate-omission","dataDirectory":scratch.path(),
+        "sensitivityPath":input_path,"selectionInputSha256":receipt["selectionInputSha256"],
+        "frozenSelectionSha256":receipt["frozenSelectionSha256"]
+    });
+    write(&input_path, &sensitivity)?;
+    write(&request_path, &request)?;
+    let installed = run(crate::cli::request(
+        "calibration-manifest",
+        &["--request".into(), request_path.into_os_string()],
+    )?)?;
+    assert_eq!(installed["activation"]["activated"], true);
+    assert_eq!(installed["activation"]["bonsai25Variant"], "ptq1");
+    assert_eq!(installed["siteCount"], 1);
+    let stack = &installed["activation"]["stack"];
+    assert!(stack["recovery"].is_null() && stack["primary"].is_null());
+    let pin: Pin = serde_json::from_value(stack["plan"].clone()).map_err(|e| e.to_string())?;
+    assert_eq!(installed["compactedPlanSha256"], pin.sha256);
+    let bytes = std::fs::read(pin.path(scratch.path(), Role::Plan)?).map_err(|e| e.to_string())?;
+    assert_eq!(
+        super::decode(&bytes)?,
+        json!({
+            "schemaVersion":1,"weightRepresentation":"current-repacked-PTQ1_0",
+            "sites":[{"layer":7,"omittedGroups":[0,2],"recoveryRank":0}]
+        })
+    );
+    assert_eq!(
+        run(request.clone())?["activation"]["reason"],
+        "selection-exists"
+    );
+    request["replaceExisting"] = json!(true);
+    let mut forged = request.clone();
+    forged["frozenSelectionSha256"] = json!("0".repeat(64));
+    assert!(run(forged).is_err());
+    sensitivity["heldoutPromptSha256s"] = json!(["d".repeat(64)]);
+    write(&input_path, &sensitivity)?;
+    assert!(run(request.clone()).is_err());
+    sensitivity["sites"][0]["candidates"][0]["recoveryRank"] = json!(1);
+    sensitivity["maxRecoveryFactorBytes"] = json!(40960);
+    write(&input_path, &sensitivity)?;
+    let ranked = crate::ffn_plan::run(sensitivity)?;
+    request["selectionInputSha256"] = ranked["selectionInputSha256"].clone();
+    request["frozenSelectionSha256"] = ranked["frozenSelectionSha256"].clone();
+    assert!(run(request).is_err_and(|err| err.contains("zero recovery ranks")));
+    Ok(())
+}
+
 fn vector(first: f32) -> Vec<f32> {
     let mut row = vec![0.0; 5120];
     row[0] = first;

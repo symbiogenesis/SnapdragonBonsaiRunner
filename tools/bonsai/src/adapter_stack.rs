@@ -5,7 +5,7 @@
 #[cfg(windows)]
 mod installed;
 #[cfg(windows)]
-pub(crate) use installed::{activate_primary, activate_recovery, activate_steering};
+pub(crate) use installed::{activate_ffn, activate_primary, activate_steering};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
