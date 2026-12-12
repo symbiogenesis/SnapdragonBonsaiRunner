@@ -170,6 +170,8 @@ fn build_with(plan: &Plan, mut execute: impl FnMut(&str, Value) -> Result<Value>
             "--package",
             "bonsai-tools",
             "--no-default-features",
+            "--features",
+            "linalg",
             "--bin",
             "bonsai-launcher",
             "--target",
@@ -541,6 +543,9 @@ mod tests {
                         .array_windows::<2>()
                         .any(|pair| pair[0] == "--config" && pair[1] == config)
                         && arguments.iter().any(|arg| arg == "--no-default-features")
+                        && arguments
+                            .array_windows::<2>()
+                            .any(|pair| pair[0] == "--features" && pair[1] == "linalg")
                         && arguments.array_windows::<2>().any(|pair| {
                             pair[0] == "--target" && pair[1] == "aarch64-pc-windows-msvc"
                         })
