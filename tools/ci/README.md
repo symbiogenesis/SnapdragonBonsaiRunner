@@ -1116,7 +1116,8 @@ read-only pre-Cargo checks concurrently: workspace formatting, full-tree
 Markdown, target-cache pruning and a single supervised PowerShell process for
 owned-language, PowerShell-syntax, workflow-startup/syntax and static
 cache-closure checks. Candidate-executing adapter scripts only run after
-formatting passes. Within that PowerShell batch, each trusted script runs in a
+all four checks pass. The guard reports every failed parallel check together.
+Within that PowerShell batch, each trusted script runs in a
 child scope and rejects a failed call before starting another. Source-language
 scanning filters whole files with the existing expressions before entering
 per-line diagnostics; PowerShell AST checks and multiline Rust resolution checks

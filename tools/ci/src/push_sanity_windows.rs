@@ -63,6 +63,17 @@ fn format_elapsed(duration: Duration) -> String {
     format!("{:.1}s", duration.as_secs_f64())
 }
 
+fn pre_cargo_result(results: [Result<()>; 4]) -> Result<()> {
+    // The four workers have already finished. Keep every failed diagnostic in
+    // a stable order so fixing one does not reveal another on the next push.
+    let errors: Vec<_> = results.into_iter().filter_map(Result::err).collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
 fn format_command(program: &str, arguments: &[OsString]) -> String {
     let mut text = program.to_owned();
     for arg in arguments {
@@ -680,10 +691,7 @@ impl PushCheckSession {
                     prune_result,
                 )
             });
-        format_result?;
-        markdown_result?;
-        scripts_result?;
-        prune_result?;
+        pre_cargo_result([format_result, markdown_result, scripts_result, prune_result])?;
         #[cfg(not(test))]
         if prune_dir.is_some() {
             self.pruned_target_cache = true;
@@ -2812,6 +2820,23 @@ mod tests {
             .err()
             .ok_or("Added native source must require an inventory change.")?;
         assert!(failure.contains("source set changed"), "{failure}");
+        Ok(())
+    }
+
+    #[test]
+    fn push_sanity_reports_parallel_failures_together_without_allowing_empty_errors() -> Result<()>
+    {
+        pre_cargo_result([Ok(()), Ok(()), Ok(()), Ok(())])?;
+        assert_eq!(
+            pre_cargo_result([
+                Err("format".into()),
+                Ok(()),
+                Err("workflow startup".into()),
+                Err("cache".into()),
+            ]),
+            Err("format\nworkflow startup\ncache".into())
+        );
+        assert!(pre_cargo_result([Ok(()), Err(String::new()), Ok(()), Ok(())]).is_err());
         Ok(())
     }
 
