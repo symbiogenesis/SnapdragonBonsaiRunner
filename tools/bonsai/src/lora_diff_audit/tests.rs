@@ -2462,6 +2462,57 @@ fn verify_edit_replay_reproduces_pinned_rank_reduction_and_site_removal() -> cra
 }
 
 #[test]
+fn pinned_sensitivity_set_protects_each_prompts_most_sensitive_sites() -> crate::Result<()> {
+    let scratch = ScratchDir::new("Bonsai-Sensitivity-Pruning")?;
+    let parent = "aa".repeat(32);
+    let pin = |name: &str, prompt: &str, fisher: f64, gaps: &[f64]| -> crate::Result<Value> {
+        let path = scratch.join(name);
+        let sites: Vec<_> = gaps
+            .iter()
+            .enumerate()
+            .map(|(index, gap)| {
+                json!({
+                    "target":format!("blk.{index}.ffn_down.weight"),
+                    "reasoningKlGap":gap,
+                    "softmaxFisherWeight":fisher
+                })
+            })
+            .collect();
+        let bytes = serde_json::to_vec(&json!({
+            "expectedInputSha256":parent,"diagnosticPromptSha256s":[prompt.repeat(32)],"siteSensitivities":sites
+        })).map_err(|e| e.to_string())?;
+        fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+        Ok(json!({"path":path,"expectedSha256":crate::identity::sha256(&bytes)}))
+    };
+    let creative = pin("creative.json", "01", 0.25, &[1.0, 0.5])?;
+    let reasoning = pin("reasoning.json", "02", 0.5, &[0.25, 0.4])?;
+    let resolve = |pins: Value| -> crate::Result<Value> {
+        let mut config: super::reallocate::ReallocateRanksConfig = serde_json::from_value(json!({
+            "expectedInputSha256":parent, "preserveUnmeasured":true,"requireSmaller":true,"sensitivityCapturePins":pins
+        })).map_err(|error|error.to_string())?;
+        config.consume_capture()?;
+        config.validate_replay()?;
+        serde_json::to_value(config).map_err(|error| error.to_string())
+    };
+    let combined = resolve(json!([creative, reasoning]))?;
+    assert_eq!(combined, resolve(json!([reasoning, creative]))?);
+    assert_eq!(combined["siteSensitivities"][0]["reasoningKlGap"], 1.0);
+    assert_eq!(combined["siteSensitivities"][1]["reasoningKlGap"], 0.4);
+    assert_eq!(
+        combined["diagnosticPromptSha256s"],
+        json!(["01".repeat(32), "02".repeat(32)])
+    );
+    assert!(!combined.to_string().contains("creative.json"));
+    assert!(resolve(json!([creative, creative])).is_err());
+    let partial = pin("partial.json", "03", 0.5, &[1.0])?;
+    assert!(resolve(json!([creative, partial])).is_err());
+    assert!(resolve(json!([partial, creative])).is_err());
+    fs::write(scratch.join("creative.json"), b"{}").map_err(|e| e.to_string())?;
+    assert!(resolve(json!([creative, reasoning])).is_err());
+    Ok(())
+}
+
+#[test]
 fn pinned_sensitivity_capture_rejects_mutation_and_ambiguous_measurements() -> crate::Result<()> {
     let scratch = ScratchDir::new("Bonsai-SensitivityCapturePin")?;
     let capture_path = scratch.join("capture.json");

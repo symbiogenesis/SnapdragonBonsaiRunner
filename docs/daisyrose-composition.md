@@ -1128,6 +1128,19 @@ digest. The last two identities also bind the GGUF provenance metadata.
 Inline `sensitivityCapture` or unpinned measurements remain available for
 exploratory work but do not prove original capture-byte identity.
 
+To protect sites used by different prompts, give `reallocate-ranks` an array
+of 2 to 64 `{path, expectedSha256}` pins as `reallocateConfig.sensitivityCapturePins`
+in place of the single pin. Keep `preserveUnmeasured` and `requireSmaller`
+enabled. Each original Prism file must measure the same site inventory for
+the same parent on a distinct diagnostic token stream, within 48 MiB total.
+Use matched collector profiles for every stream. The allocator takes each
+site's maximum Fisher-weighted KL across streams, so a small change on one
+prompt cannot hide a large drift on another. It preserves unmeasured sites,
+binds the sorted capture pins to `sensitivityCaptureSha256` and includes all
+diagnostic token hashes in the receipt. Replay with the same set of original
+pins in `verify-edit-replay`. This ranks potential losses to the parent.
+It cannot establish a creative gain.
+
 For creative edits, use a diagnosed quality loss to select the smallest factor
 change. Set `foldPatchConfig.expectedInputSha256` or
 `realignConfig.expectedInputSha256` to the locked parent SHA-256 for an
