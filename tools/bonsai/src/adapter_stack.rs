@@ -4,6 +4,8 @@
 
 #[cfg(windows)]
 mod installed;
+#[cfg(windows)]
+pub(crate) use installed::{activate_primary, activate_recovery, activate_steering};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -2440,6 +2442,54 @@ mod tests {
             primary["requiredChatRequestOverrides"],
             json!({"daisyrose_scale":0.5})
         );
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn generated_primary_pins_output_and_preserves_prior_selection_or_opt_out() -> Result<()> {
+        use bonsai_cpu_policy::{Bonsai25Variant, chat_startup::weight_edits};
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-GeneratedPrimary")?;
+        let data = scratch.path();
+        let primary = data.join("primary.gguf");
+        let digest = write_test_adapter(
+            &primary,
+            ExportDtype::F16,
+            1.0,
+            &[ExportTensorPair {
+                gguf_base_name: "blk.0.ffn_down.weight".into(),
+                in_features: 17_408,
+                out_features: 5_120,
+                rank: 1,
+                lora_a_f32: vec![0.5; 17_408],
+                lora_b_f32: vec![0.5; 5_120],
+            }],
+        )?;
+        let path = weight_edits::selection_path(data, Bonsai25Variant::Pq2);
+        let read = || fs::read(&path).map_err(|err| err.to_string());
+        assert!(activate_primary(data, &primary, &"0".repeat(64), false).is_err());
+        assert!(!path.exists());
+        let installed = activate_primary(data, &primary, &digest, false)?;
+        assert_eq!(installed["activated"], true);
+        assert_eq!(installed["stack"]["primary"]["sha256"], digest);
+        let saved = read()?;
+        let repeated = activate_primary(data, &primary, &digest, false)?;
+        assert_eq!(repeated["activated"], false);
+        assert_eq!(repeated["reason"], "selection-exists");
+        assert_eq!(read()?, saved);
+        run(json!({"operation":"deactivate","dataDirectory":data}))?;
+        let cleared = read()?;
+        assert_eq!(
+            activate_primary(data, &primary, &digest, false)?["activated"],
+            false
+        );
+        assert!(activate_primary(data, &primary, &"0".repeat(64), true).is_err());
+        assert_eq!(read()?, cleared);
+        assert_eq!(
+            activate_primary(data, &primary, &digest, true)?["activated"],
+            true
+        );
+        assert_ne!(read()?, cleared);
         Ok(())
     }
 
