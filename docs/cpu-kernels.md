@@ -670,6 +670,58 @@ The earlier `74596ba` verdict applies only to that earlier revision. No
 runtime pin, precision default, performance claim or accelerator promotion has
 changed.
 
+#### Integrated PQ2 decode and prefill candidate
+
+Prism `8062e9fbaa82906a6d62c740c1b24c20a3eb8cc5` combines four source lanes
+from `8d1b49f3e76206308787e513381c560b362a4c8f`. The [comparison procedure](../tools/cpu-bundle/README.md#current-source-preparation-and-capture)
+identifies the matching collector. Runner retains its released 0.1.54 pin.
+
+- PQ2 decode interleaves four SDOT rows. The two middle masked digits contribute
+  multiples of 16 and 4, so two successive arithmetic shifts by two preserve the
+  signed integer sum exactly. I8MM prefill pairs packed rows once per half before
+  extracting the four digit planes. Q8_0 and PQ2 load eight half scales directly
+  into conversion lanes and check both signs of infinity and NaN.
+- Packed K4/V4 scans use four byte planes of the original centroid bits.
+  A 64-coordinate rotation tile combines six ordered butterfly stages before
+  storing the intermediate row. Paired three- and four-bit value scans stream
+  strips for one to three heads and retain shared strips for larger groups.
+- Provisional temporal GDN combines two query and two next-key reductions while
+  tracking intermediate overflow. The 128-wide decode path keeps the scale pairs
+  in NEON and checks all eight query outputs before group publication.
+- CPU decode can overwrite an initialized private logits row, saving a zero fill
+  of 993,280 bytes on a same-size Swift step. Shared snapshots stay immutable.
+  Activation and logit checks reduce unsigned magnitudes over at most 1,024
+  floats at a time. Swift sampling applies sparse history adjustments to wide
+  selections too. For k above 128 the working set holds at most min(2k, vocabulary)
+  candidates and sorts only k by descending logit and ascending ID. The native
+  small heap retains its separate tie behavior. Zero keeps unsorted input order.
+
+On 2026-12-12 the single integration workload took 417.43 seconds through
+scratch cleanup and final power observation. The 600-second allowance
+(480–540 estimated for cold compilation, linking, checks, cleanup and reporting)
+also covered recording the result. The verified prebuilt Rust supervisor and
+power helper identified in the preceding record were used with stdin requests.
+Cargo used pinned `nightly-2026-11-09-aarch64-pc-windows-msvc`, locked offline,
+four jobs and the explicit native target. Only ARM64 was installed.
+
+| Integrated check | Result | Charge before / after |
+| --- | --- | --- |
+| Formatting changed Rust files | Passed | 53% / 53% |
+| Release Clippy, both packages, all targets, parallel rows, warnings denied | Exit 101 at `4276d91` on one test's empty-vector assertion. Corrected in `8062e9f` without replay | 53% / 54% |
+| Same strict analysis with default features disabled and no parallel rows | Passed at `8062e9f` | 54% / 54% |
+| NEON helper `i8mm_prefill_parity`, filter `pq2_i8mm_` | 2 passed | 54% / 55% |
+| `prism-inference` and `bonsai-neon-dot` libraries with `prism-inference/parallel-rows` | 32 runtime and 21 helper cases passed, zero failed or ignored | 55% / 57% |
+| Pinned format check, both source-language guards and both source whitespace checks | Passed | 57% / 57% |
+
+The focused cases included ordered and scalar parity, malformed scales, overflow
+and signed zeros, checkpoint cancellation, immutable logits, seeded selection
+and wide full-sort controls. Capability-gated tests can return early. The run
+did not trace individual instructions. AC was connected and energy saver off
+at every observed endpoint (aggregate 53% to 57%). Continuous stability is
+unknown. The dedicated temporary target was removed and Cargo's shared build
+cache retained. No model, benchmark, complete suite or CI ran. Native lint
+acceptance on corrected source and matched X1/X2 request timing remain open.
+
 ### Prepared packed-KV queries and CPU preparation reuse
 
 - Prepare each immutable rotated query before scanning keys, moving query/

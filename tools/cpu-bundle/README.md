@@ -94,6 +94,15 @@ changes, not any individual optimization. Run the exact checked-build phases
 and retain the independent provenance under the procedure above before device
 capture. Explicit PTQ1 and DaisyRose adapter requests require separate gates.
 
+For the [integrated PQ2 decode and prefill candidate](../../docs/cpu-kernels.md#integrated-pq2-decode-and-prefill-candidate),
+review `8d1b49f3e76206308787e513381c560b362a4c8f` against
+`8062e9fbaa82906a6d62c740c1b24c20a3eb8cc5`. Both carry the three collector
+files reviewed at `77ce1af2` and share the root and NEON manifests, lockfile,
+compiler pin and native-hash sources. Apply the same checked-build procedure
+and adapter-free PQ2, K4/V4, four-worker, 16-token prefill controls to both
+arms on each family. Attribute wide top-k separately with a sampler that
+actually requests more than 128 candidates.
+
 ## Current-source offline admission
 
 Pass a JSON request on stdin to `bonsai-tools cpu-evaluation --request -`:
