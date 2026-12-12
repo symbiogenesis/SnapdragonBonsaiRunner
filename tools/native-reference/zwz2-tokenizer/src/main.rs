@@ -20,6 +20,8 @@ use bonsai_prism_runtime::{
 use serde_json::{Value, json};
 use tokenizers::Tokenizer;
 
+mod w1;
+
 const TEMPLATE_SHA: &str = "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041";
 const DONOR_SHA: &str = "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523";
 const COMPARISON_SHA: &str = "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3";
@@ -341,6 +343,11 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let mut result = json!({"schemaVersion":1,"templateSha256":TEMPLATE_SHA,"powerBefore":power()});
     let outcome = match args.as_slice() {
+        [mode, path, directory] if mode == "--w1-pq2" => {
+            result["operation"] = json!("w1-pq2-tokenizer");
+            w1::prepare(Path::new(path), Path::new(directory), &mut result)
+                .map_err(|_| "W1 input verification or native rendering failed.".into())
+        }
         [mode, path] if mode == "--pq2" => {
             result["operation"] = json!("zwz2-pq2-tokenizer");
             native_pq2(Path::new(path), &mut result)

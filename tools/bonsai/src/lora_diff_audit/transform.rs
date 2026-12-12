@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 
 use super::gguf_adapter::{
     ExportDtype, ExportTensorPair, VerifyPolicy, WrittenAdapter, classify_families, hash_lora_gguf,
-    read_lora_gguf_pairs_with_dims, read_lora_gguf_verified_pairs_with_dims,
-    read_rank_one_a_directions_with_dims, read_rank_one_b_directions_with_dims,
-    sort_pairs_canonically, swift_base_dims_map, verify_lora_gguf_exact_with_dims,
-    verify_lora_gguf_with_dims, write_lora_gguf,
+    read_lora_gguf_pairs_with_dims, read_lora_gguf_pairs_with_identity,
+    read_lora_gguf_verified_pairs_with_dims, read_rank_one_a_directions_with_dims,
+    read_rank_one_b_directions_with_dims, sort_pairs_canonically, swift_base_dims_map,
+    verify_lora_gguf_exact_with_dims, verify_lora_gguf_with_dims, write_lora_gguf,
 };
 use super::readiness::BaseModelProfile;
 use super::safetensors::swift_tensor_inventory;
@@ -1099,15 +1099,96 @@ pub(super) fn run_edit_adapter_with_dims(
     run_edit(request, base_dims, EditOutput::Publish(output_path))
 }
 
+fn locked_daisyrose() -> crate::Result<DaisyRoseLoraLock> {
+    let source = parse_daisyrose_lora_lock(DAISYROSE_LOCK)?;
+    if source.base_model_sha256 != bonsai_cpu_policy::Bonsai25Variant::Pq2.sha256() {
+        return Err("The compiled DaisyRose lock must bind the Bonsai 2.5 PQ2 base.".into());
+    }
+    Ok(source)
+}
+
+/// Prepare the frozen W2 arm using the same edit and replay paths as independent verification.
+pub(crate) fn prepare_w2(adapter: &Path, output: &Path) -> crate::Result<Value> {
+    prepare_w2_with_dims(
+        adapter,
+        output,
+        &locked_daisyrose()?,
+        &swift_base_dims_map(),
+    )
+}
+
+fn prepare_w2_with_dims(
+    adapter: &Path,
+    output: &Path,
+    source: &DaisyRoseLoraLock,
+    dims: &BTreeMap<String, (usize, usize, &'static str)>,
+) -> crate::Result<Value> {
+    let recipe = json!({
+        "expectedInputSha256":source.sha256,
+        "diagnosticPromptSha256s":[],
+        "pruneKeepNumerator":1,
+        "pruneKeepDenominator":4,
+        "pruneTarget":"a",
+        "exportDtype":"f16"
+    });
+    let mut request: Request = serde_json::from_value(json!({
+        "schemaVersion":1,
+        "operation":"edit-adapter",
+        "adapterPath":adapter,
+        "outputPath":output,
+        "editConfig":recipe
+    }))
+    .map_err(|error| error.to_string())?;
+    super::validate_request(&request)?;
+    let published = run_edit_adapter_with_dims(&request, dims)?;
+    request.operation = Operation::VerifyEditReplay;
+    request.output_path = None;
+    request.base_model = Some(BaseModelProfile::Bonsai25Pq2);
+    request.edit_replay = Some(EditReplay {
+        candidate_path: output.to_owned(),
+        candidate_sha256: published["sha256"]
+            .as_str()
+            .ok_or("Missing edited adapter SHA-256.")?
+            .to_owned(),
+        candidate_bytes: published["bytes"]
+            .as_u64()
+            .ok_or("Missing edited adapter byte count.")?,
+    });
+    validate_edit_replay(&request)?;
+    let replay = run_edit(
+        &request,
+        dims,
+        EditOutput::Replay {
+            candidate: request.edit_replay.as_ref().ok_or("Missing W2 replay.")?,
+            source,
+        },
+    )?;
+    Ok(json!({
+        "schemaVersion":1,
+        "operation":"prepare-w2",
+        "status":"published-and-replayed",
+        "editConfig":recipe,
+        "pins":{
+            "baseSha256":source.base_model_sha256,
+            "parentSha256":source.sha256,
+            "candidateSha256":replay["sha256"]
+        },
+        "inputBytes":source.bytes,
+        "candidateBytes":replay["bytes"],
+        "factorPayloadBytes":replay["factorPayloadBytes"],
+        "storedFactors":replay["verification"]["storedFactors"],
+        "prunedCoeffCount":replay["prunedCoeffCount"],
+        "targetCount":replay["pairCount"],
+        "qualityEvaluated":false
+    }))
+}
+
 pub(super) fn run_edit_replay(request: &Request) -> crate::Result<Value> {
     let candidate = request
         .edit_replay
         .as_ref()
         .ok_or("verify-edit-replay requires editReplay.")?;
-    let source = parse_daisyrose_lora_lock(DAISYROSE_LOCK)?;
-    if source.base_model_sha256 != bonsai_cpu_policy::Bonsai25Variant::Pq2.sha256() {
-        return Err("The compiled DaisyRose lock must bind the Bonsai 2.5 PQ2 base.".into());
-    }
+    let source = locked_daisyrose()?;
     let output = EditOutput::Replay {
         candidate,
         source: &source,
@@ -1140,7 +1221,12 @@ fn run_edit(
     validate_edit_config(config)?;
 
     let loaded = match &output {
-        EditOutput::Publish(_) => read_lora_gguf_pairs_with_dims(adapter_path, base_dims)?,
+        EditOutput::Publish(_) => read_lora_gguf_pairs_with_identity(
+            adapter_path,
+            base_dims,
+            None,
+            config.expected_input_sha256.as_deref(),
+        )?,
         EditOutput::Replay { source, .. } => read_lora_gguf_verified_pairs_with_dims(
             adapter_path,
             base_dims,
@@ -1741,6 +1827,45 @@ mod tests {
     }
 
     #[test]
+    fn prepare_w2_uses_locked_parent_and_replays_stored_quarter_density() -> crate::Result<()> {
+        let scratch = ScratchDir::new("w2-locked")?;
+        let dims = toy_dims_three();
+        let original_path = scratch.join("original.gguf");
+        let candidate_path = scratch.join("candidate.gguf");
+        let mut pair = make_basis_pair("blk.0.ffn_down.weight", 8, 6, 2);
+        pair.lora_a_f32.fill(-1.0);
+        let original = write_lora_gguf(&original_path, ExportDtype::F16, 2.0, &[], &[pair])?;
+        let mut source = DaisyRoseLoraLock {
+            bytes: original.bytes,
+            sha256: "aa".repeat(32),
+            envelope: "residual-writers".into(),
+            max_rank: 2,
+            target_count: 1,
+            ..locked_daisyrose()?
+        };
+        let prepare = |source: &DaisyRoseLoraLock| {
+            prepare_w2_with_dims(&original_path, &candidate_path, source, &dims)
+        };
+        assert!(prepare(&source).is_err());
+        assert!(!candidate_path.exists());
+        source.sha256 = original.sha256;
+        let result = prepare(&source)?;
+        assert_eq!(result["status"], "published-and-replayed");
+        assert_eq!(result["prunedCoeffCount"], 12);
+        assert_eq!(result["storedFactors"]["a"]["nonzero"], 4);
+        assert_eq!(result["storedFactors"]["b"]["nonzero"], 2);
+        let loaded = read_lora_gguf_pairs_with_dims(&candidate_path, &dims)?;
+        assert_eq!(result["pins"]["candidateSha256"], loaded.sha256);
+        assert_eq!(result["candidateBytes"], loaded.bytes);
+        for row in loaded.pairs[0].lora_a_f32.chunks_exact(8) {
+            assert_eq!(row, &[-1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        }
+        assert!(prepare(&source).is_err());
+        assert!(!result.to_string().contains("candidate.gguf"));
+        Ok(())
+    }
+
+    #[test]
     fn verify_edit_replay_binds_locked_input_recipe_and_frozen_candidate() -> crate::Result<()> {
         let scratch = ScratchDir::new("edit-replay")?;
         let dims = toy_dims_three();
@@ -1791,6 +1916,13 @@ mod tests {
         let original_candidate =
             std::fs::read(&candidate_path).map_err(|error| error.to_string())?;
         let result = replay(&request)?;
+        assert_eq!(
+            result["verification"]["storedFactors"],
+            json!({
+                "a":{"elements":16, "nonzero":8},
+                "b":{"elements":12, "nonzero":2}
+            })
+        );
         assert_eq!(result["inputSha256"], source.sha256);
         assert_eq!(result["inputBytes"], source.bytes);
         assert_eq!(result["sha256"], frozen["sha256"]);
@@ -1901,7 +2033,7 @@ mod tests {
             json!({"expectedInputSha256": "99".repeat(32)}),
             &dims,
         );
-        assert!(matches!(mismatch, Err(err) if err.contains("input SHA-256 differs")));
+        assert!(matches!(mismatch, Err(err) if err.contains("SHA-256 differs")));
         let malformed = run_toy_edit(
             &input,
             &rejected_output,

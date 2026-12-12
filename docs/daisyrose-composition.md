@@ -1072,6 +1072,29 @@ Forbidden targets excluded by `verify-adapter` (`requireNpuFriendly: true`,
    held-out splits stay strictly disjoint, re-verify with `verify-adapter`, and
    re-score on an untouched held-out `DR-G2` split.
 
+To build the [frozen W2 control](weight-space-programming.md#comparison-and-retention)
+from the active parent, run a revision-bound `bonsai-tools` with the `linalg`
+feature. Use absolute paths and a new destination in an existing external
+directory.
+
+```powershell
+& $tools weight-edit-eval --json (@{
+    operation = 'prepare-w2'
+    adapterPath = $parent
+    outputPath = $candidate
+} | ConvertTo-Json -Compress)
+```
+
+The native operation checks the compiled DaisyRose digest before decoding
+the parent, keeps the largest quarter by absolute value per A row, writes
+F16 and replays the edit against the resulting file. The receipt supplies
+`pins` for the W2 plan, the exact `editConfig` for independent replay with
+`verify-edit-replay`, and the actual stored nonzero counts for both factors.
+Keep parent and candidate separate. Only a successful
+`published-and-replayed` receipt binds the output. This edit leaves dense
+factor dimensions unchanged. Its quality and sparse execution cost require
+the three-arm evaluation.
+
 For a smaller adapter, compare the locked parent at `1.0` with one candidate at
 `1.0` after a selected rank reduction or target deletion. Bind the exact parent
 with `editConfig.expectedInputSha256` for a targeted algebraic reduction, or
@@ -1104,6 +1127,19 @@ chosen ranks, source diagnostic digests, fit input digest and pinned capture
 digest. The last two identities also bind the GGUF provenance metadata.
 Inline `sensitivityCapture` or unpinned measurements remain available for
 exploratory work but do not prove original capture-byte identity.
+
+To protect sites used by different prompts, give `reallocate-ranks` an array
+of 2 to 64 `{path, expectedSha256}` pins as `reallocateConfig.sensitivityCapturePins`
+in place of the single pin. Keep `preserveUnmeasured` and `requireSmaller`
+enabled. Each original Prism file must measure the same site inventory for
+the same parent on a distinct diagnostic token stream, within 48 MiB total.
+Use matched collector profiles for every stream. The allocator takes each
+site's maximum Fisher-weighted KL across streams, so a small change on one
+prompt cannot hide a large drift on another. It preserves unmeasured sites,
+binds the sorted capture pins to `sensitivityCaptureSha256` and includes all
+diagnostic token hashes in the receipt. Replay with the same set of original
+pins in `verify-edit-replay`. This ranks potential losses to the parent.
+It cannot establish a creative gain.
 
 For creative edits, use a diagnosed quality loss to select the smallest factor
 change. Set `foldPatchConfig.expectedInputSha256` or
@@ -1178,8 +1214,29 @@ rubric's prose and preservation thresholds. The dense-to-sparse comparison
 continues to measure execution nonregression. Existing plans without the
 creative goal retain their original plan identities and W1 thresholds.
 
-Bind actual runtime-rendered inputs and token IDs and check all applicable
-historical split exclusions before selecting an expansion edit. Held-out
+Before selecting an expansion edit, the custodian can bind all 60 requests to
+the actual runtime render and token IDs. Use the revision-bound
+[`zwz2-tokenizer` reference helper](../tools/native-reference/zwz2-tokenizer/src/w1.rs)
+with `--w1-pq2 <absolute-pq2-gguf> <absolute-packet-directory>` under the
+original owner workload budget and power controls. Its `SwiftChatSession`
+checks the entire model file and uses the pinned template with thinking off
+and 1,024 output tokens reserved. Use only with those settings. No graph or
+answers are needed. The receipt contains task IDs in split order, rendered
+UTF-8 digests, token counts, little-endian u32 token digests, and the
+domain-separated token digests used by Prism site sensitivity.
+
+Add `renderReplay` to the `w1-inventory` request. Set `receipt` to a file pin
+with `path` and `sha256`, and `expectedHelperSha256` to the independently
+recorded helper digest. For historical overlap checks, supply
+`renderReplay.historicalExclusions` as a second file pin for a nonempty
+JSON array of distinct lowercase SHA-256 digests. Include applicable
+historical exact requests, canonical message histories, group IDs, renders,
+token sequences and diagnostic prompt digests. Any intersection rejects
+the inventory. Missing exclusions leave `historicalExclusionsChecked` false.
+Copy the entire resulting `w1Assessment` including `renderPins` to bind the
+replay files into the ordered W2 plan. `renderedInputsVerified` reports
+admission of the pinned receipt. Authentication of its producer, coverage
+of the exclusions and semantic overlap need independent review. Held-out
 capture, independent scoring and system measurements remain open.
 
 ### Active PQ2 review and replacement capture

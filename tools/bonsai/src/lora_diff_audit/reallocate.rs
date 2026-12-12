@@ -122,6 +122,84 @@ pub(super) struct SensitivityCapturePin {
     expected_sha256: String,
 }
 
+impl SensitivityCapturePin {
+    fn load(&self, remaining: &mut u64) -> crate::Result<ProducerSensitivityCapture> {
+        if !crate::identity::is_lower_hex(&self.expected_sha256, 64) {
+            return Err("Expected a lowercase sensitivity capture SHA-256 pin.".into());
+        }
+        bonsai_artifacts::validate_external_path(&self.path).map_err(|error| error.to_string())?;
+        let bytes = crate::bounded_input::read_regular_file(
+            &self.path,
+            *remaining,
+            "Site sensitivity captures exceed 48 MiB in aggregate.",
+        )?;
+        *remaining -= u64::try_from(bytes.len()).map_err(|e| e.to_string())?;
+        if crate::identity::sha256(&bytes) != self.expected_sha256 {
+            return Err(
+                "Site sensitivity capture differs from its independent SHA-256 pin.".into(),
+            );
+        }
+        crate::bounded_input::read_json_bytes(&bytes)
+    }
+}
+
+// Retain the strongest observed preservation signal for each site. A low
+// sensitivity on one prompt must not erase high sensitivity on another.
+fn combine_pins(
+    mut pins: Vec<SensitivityCapturePin>,
+    parent: &str,
+) -> crate::Result<(SensitivityCapture, String)> {
+    if !(2..=64).contains(&pins.len()) {
+        return Err("sensitivityCapturePins requires 2 to 64 independent captures.".into());
+    }
+    pins.sort_by(|a, b| a.expected_sha256.cmp(&b.expected_sha256));
+    let mut hash = crate::identity::Hasher::new()?;
+    hash.update(b"bonsai-sensitivity-max-fisher-kl-v1\0")?;
+    let mut remaining = MAX_SENSITIVITY_CAPTURE_BYTES;
+    let mut prompts = BTreeSet::new();
+    let mut maxima = BTreeMap::<String, (f64, SiteSensitivityInput)>::new();
+    for (index, pin) in pins.into_iter().enumerate() {
+        let capture = pin.load(&mut remaining)?.into_capture()?;
+        hash.update(pin.expected_sha256.as_bytes())?;
+        if capture.expected_input_sha256 != parent
+            || !prompts.insert(capture.diagnostic_prompt_sha256s[0].clone())
+        {
+            return Err(
+                "Every sensitivity capture requires the same parent and a distinct token stream."
+                    .into(),
+            );
+        }
+        let mut measured = BTreeSet::new();
+        for site in capture.site_sensitivities {
+            if !measured.insert(site.target.clone())
+                || (index != 0 && !maxima.contains_key(&site.target))
+            {
+                return Err(
+                    "All sensitivity captures must measure the same distinct sites.".into(),
+                );
+            }
+            let utility = evaluate_site_sensitivity(&site, 1.0)?.weighted_utility;
+            if maxima
+                .get(&site.target)
+                .is_none_or(|(best, _)| *best < utility)
+            {
+                maxima.insert(site.target.clone(), (utility, site));
+            }
+        }
+        if measured.len() != maxima.len() {
+            return Err("Incomplete sensitivity site inventory.".into());
+        }
+    }
+    Ok((
+        SensitivityCapture {
+            expected_input_sha256: parent.to_owned(),
+            diagnostic_prompt_sha256s: prompts.into_iter().collect(),
+            site_sensitivities: maxima.into_values().map(|(_, site)| site).collect(),
+        },
+        hash.finalize_hex()?,
+    ))
+}
+
 /// Request configuration for `reallocate-ranks`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -139,6 +217,8 @@ pub(super) struct ReallocateRanksConfig {
     pub(super) site_sensitivities: Vec<SiteSensitivityInput>,
     pub(super) sensitivity_capture: Option<SensitivityCapture>,
     pub(super) sensitivity_capture_pin: Option<SensitivityCapturePin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) sensitivity_capture_pins: Option<Vec<SensitivityCapturePin>>,
     #[serde(skip)]
     capture_sha256: Option<String>,
 }
@@ -152,7 +232,23 @@ impl ReallocateRanksConfig {
     }
 
     pub(super) fn consume_capture(&mut self) -> crate::Result<()> {
-        let capture = if let Some(pin) = self.sensitivity_capture_pin.take() {
+        let capture = if let Some(pins) = self.sensitivity_capture_pins.take() {
+            if self.sensitivity_capture_pin.is_some()
+                || self.sensitivity_capture.is_some()
+                || !self.site_sensitivities.is_empty()
+                || !self.preserve_unmeasured
+                || !self.require_smaller
+            {
+                return Err("sensitivityCapturePins is exclusive and requires preserveUnmeasured and requireSmaller.".into());
+            }
+            let parent = self
+                .expected_input_sha256
+                .as_deref()
+                .ok_or("Missing expectedInputSha256.")?;
+            let (capture, digest) = combine_pins(pins, parent)?;
+            self.capture_sha256 = Some(digest);
+            Some(capture)
+        } else if let Some(pin) = self.sensitivity_capture_pin.take() {
             if self.sensitivity_capture.is_some()
                 || !self.site_sensitivities.is_empty()
                 || self.expected_input_sha256.is_none()
@@ -160,24 +256,9 @@ impl ReallocateRanksConfig {
             {
                 return Err("sensitivityCapturePin requires an independent parent digest and is the exclusive measurement source.".into());
             }
-            bonsai_artifacts::validate_external_path(&pin.path)
-                .map_err(|error| error.to_string())?;
-            let bytes = crate::bounded_input::read_regular_file(
-                &pin.path,
-                MAX_SENSITIVITY_CAPTURE_BYTES,
-                "Site sensitivity capture exceeds 48 MiB.",
-            )?;
-            let mut hasher = crate::identity::Hasher::new()?;
-            hasher.update(&bytes)?;
-            let sha256 = hasher.finalize_hex()?;
-            if sha256 != pin.expected_sha256 {
-                return Err(
-                    "Site sensitivity capture differs from its independent SHA-256 pin.".into(),
-                );
-            }
-            let capture: ProducerSensitivityCapture =
-                crate::bounded_input::read_json_bytes(&bytes)?;
-            self.capture_sha256 = Some(sha256);
+            let mut remaining = MAX_SENSITIVITY_CAPTURE_BYTES;
+            let capture = pin.load(&mut remaining)?;
+            self.capture_sha256 = Some(pin.expected_sha256);
             Some(capture.into_capture()?)
         } else {
             self.sensitivity_capture.take()
@@ -897,6 +978,7 @@ pub(super) fn run_reallocation(
         "fitInputSha256": fit_input_sha256,
         "sensitivityCaptureSha256": config.capture_sha256,
         "sourceGgufFileBytes": loaded.bytes,
+        "sensitivityAggregation": if config.capture_sha256.is_some() && config.diagnostic_prompt_sha256s.len()>1 { Some("max-fisher-kl-v1") } else { None },
         "sha256": written.sha256,
         "ggufFileBytes": written.bytes,
         "factorPayloadBytes": total_factor_bytes,

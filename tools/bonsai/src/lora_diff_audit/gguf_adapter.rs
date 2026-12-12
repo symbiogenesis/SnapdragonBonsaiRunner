@@ -678,16 +678,24 @@ impl FamilyVerifyAccum {
     }
 }
 
+#[derive(Default)]
+struct FactorSupport {
+    elements: u64,
+    nonzero: u64,
+}
+
 fn verify_and_sum_tensor(
     file: &mut File,
     abs_offset: u64,
     byte_len: u64,
     dtype: FloatDtype,
+    support: &mut FactorSupport,
     checkpoint: &mut (impl FnMut() -> crate::Result<()> + ?Sized),
 ) -> crate::Result<f64> {
     file.seek(SeekFrom::Start(abs_offset))
         .map_err(|e| e.to_string())?;
     let width = dtype.byte_width();
+    support.elements += byte_len / u64::try_from(width).map_err(|e| e.to_string())?;
     let chunk_cap = STREAM_CHUNK_BYTES - (STREAM_CHUNK_BYTES % width);
     let mut buf = vec![0_u8; chunk_cap.min(usize::try_from(byte_len).unwrap_or(chunk_cap))];
     let mut remaining = byte_len;
@@ -701,6 +709,7 @@ fn verify_and_sum_tensor(
             .map_err(|e| e.to_string())?;
         for elem in buf[..take].chunks_exact(width) {
             let v = decode_scalar_f32(dtype, elem)?;
+            support.nonzero += u64::from(v != 0.0);
             let vf = f64::from(v);
             energy += vf * vf;
         }
@@ -1374,6 +1383,8 @@ fn verify_lora_gguf_inner(
     let mut max_rank = 0_usize;
     let mut total_payload_bytes = 0_u64;
     let mut projected_f16_payload_bytes = 0_u64;
+    let mut a_support = FactorSupport::default();
+    let mut b_support = FactorSupport::default();
 
     for (base_name, (maybe_a, maybe_b)) in &parsed.by_base {
         let (Some(a), Some(b)) = (maybe_a, maybe_b) else {
@@ -1386,6 +1397,7 @@ fn verify_lora_gguf_inner(
             parsed.data_start + a.offset,
             a.byte_len,
             a.dtype,
+            &mut a_support,
             checkpoint,
         )?;
         let e_b = verify_and_sum_tensor(
@@ -1393,6 +1405,7 @@ fn verify_lora_gguf_inner(
             parsed.data_start + b.offset,
             b.byte_len,
             b.dtype,
+            &mut b_support,
             checkpoint,
         )?;
         let pair_bytes = a.byte_len + b.byte_len;
@@ -1487,6 +1500,10 @@ fn verify_lora_gguf_inner(
         "preservesHexagonFfnChains": preserves_hexagon_ffn_chains,
         "excludesGroupedSsmOut": excludes_grouped_ssm_out,
         "totalPayloadBytes": total_payload_bytes,
+        "storedFactors": {
+            "a": {"elements": a_support.elements, "nonzero": a_support.nonzero},
+            "b": {"elements": b_support.elements, "nonzero": b_support.nonzero},
+        },
         "projectedF16PayloadBytes": projected_f16_payload_bytes,
         "projectedF16PayloadMiB": bytes_to_mib(projected_f16_payload_bytes),
         "byFamily": family_json,
