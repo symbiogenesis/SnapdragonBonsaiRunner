@@ -696,6 +696,32 @@ identifies the matching collector. Runner retains its released 0.1.54 pin.
   candidates and sorts only k by descending logit and ascending ID. The native
   small heap retains its separate tie behavior. Zero keeps unsorted input order.
 
+On 2026-12-12 the single integration workload took 417.43 seconds through
+scratch cleanup and final power observation. The 600-second allowance
+(480–540 estimated for cold compilation, linking, checks, cleanup and reporting)
+also covered recording the result. The verified prebuilt Rust supervisor and
+power helper identified in the preceding record were used with stdin requests.
+Cargo used pinned `nightly-2026-11-09-aarch64-pc-windows-msvc`, locked offline,
+four jobs and the explicit native target. Only ARM64 was installed.
+
+| Integrated check | Result | Charge before / after |
+| --- | --- | --- |
+| Formatting changed Rust files | Passed | 53% / 53% |
+| Release Clippy, both packages, all targets, parallel rows, warnings denied | Exit 101 at `4276d91` on one test's empty-vector assertion. Corrected in `8062e9f` without replay | 53% / 54% |
+| Same strict analysis with default features disabled and no parallel rows | Passed at `8062e9f` | 54% / 54% |
+| NEON helper `i8mm_prefill_parity`, filter `pq2_i8mm_` | 2 passed | 54% / 55% |
+| `prism-inference` and `bonsai-neon-dot` libraries with `prism-inference/parallel-rows` | 32 runtime and 21 helper cases passed, zero failed or ignored | 55% / 57% |
+| Pinned format check, both source-language guards and both source whitespace checks | Passed | 57% / 57% |
+
+The focused cases included ordered and scalar parity, malformed scales, overflow
+and signed zeros, checkpoint cancellation, immutable logits, seeded selection
+and wide full-sort controls. Capability-gated tests can return early. The run
+did not trace individual instructions. AC was connected and energy saver off
+at every observed endpoint (aggregate 53% to 57%). Continuous stability is
+unknown. The dedicated temporary target was removed and Cargo's shared build
+cache retained. No model, benchmark, complete suite or CI ran. Native lint
+acceptance on corrected source and matched X1/X2 request timing remain open.
+
 ### Prepared packed-KV queries and CPU preparation reuse
 
 - Prepare each immutable rotated query before scanning keys, moving query/
