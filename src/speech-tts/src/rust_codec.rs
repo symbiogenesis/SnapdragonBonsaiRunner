@@ -2377,16 +2377,21 @@ impl Encoder {
                 .forward_parallel(&samples[..frames], frames, self.threads)?;
         for stage in &self.stages {
             cancel()?;
-            let residual = hidden.clone();
-            elu_in_place_parallel(&mut hidden, self.threads);
-            (hidden, _) = stage
-                .first
-                .forward_parallel(&hidden, frames, self.threads)?;
+            // Keep the original residual. Apply ELU to the convolution's
+            // padded input instead of copying the entire clip twice.
+            let residual = hidden;
+            (hidden, _) = stage.first.forward_parallel_with_activation(
+                &residual,
+                frames,
+                self.threads,
+                Some(elu_in_place_parallel),
+            )?;
             elu_in_place_parallel(&mut hidden, self.threads);
             (hidden, _) = stage
                 .second
                 .forward_parallel(&hidden, frames, self.threads)?;
             add_in_place_parallel(&mut hidden, &residual, self.threads);
+            drop(residual);
             elu_in_place_parallel(&mut hidden, self.threads);
             (hidden, frames) = stage.down.forward_parallel(&hidden, frames, self.threads)?;
         }
@@ -4508,6 +4513,49 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn seanet_elu_in_convolution_storage_matches_separate_activation() -> std::io::Result<()> {
+        use crate::codec::{CausalConv1d, PadMode};
+
+        let frames = 1025;
+        let residual: Vec<f32> = (0..frames * 5)
+            .map(|i| f32::from(i16::try_from(i % 17).unwrap_or(0) - 8) * 0.125)
+            .collect();
+        for (kernel, stride, padding) in [
+            (3, 1, PadMode::Constant),
+            (4, 2, PadMode::Replicate),
+            (1, 1, PadMode::Constant),
+        ] {
+            let conv = CausalConv1d::from_oc_ic_k(
+                3,
+                5,
+                kernel,
+                1,
+                stride,
+                padding,
+                vec![0.125; 15 * kernel],
+                None,
+            )?;
+            for threads in [1, 4] {
+                let mut activated = residual.clone();
+                super::elu_in_place_parallel(&mut activated, threads);
+                let (expected, count) = conv.forward_parallel(&activated, frames, threads)?;
+                let (actual, got) = conv.forward_parallel_with_activation(
+                    &residual,
+                    frames,
+                    threads,
+                    Some(super::elu_in_place_parallel),
+                )?;
+                assert_eq!(got, count);
+                assert_eq!(actual.len(), expected.len());
+                for (a, b) in actual.iter().zip(&expected) {
+                    assert_eq!(a.to_bits(), b.to_bits());
+                }
+            }
+        }
         Ok(())
     }
 

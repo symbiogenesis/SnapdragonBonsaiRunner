@@ -3531,6 +3531,16 @@ impl CausalConv1d {
         frames: usize,
         threads: usize,
     ) -> io::Result<(Vec<f32>, usize)> {
+        self.forward_parallel_with_activation(input, frames, threads, None)
+    }
+
+    pub(crate) fn forward_parallel_with_activation(
+        &self,
+        input: &[f32],
+        frames: usize,
+        threads: usize,
+        activate: Option<fn(&mut [f32], usize)>,
+    ) -> io::Result<(Vec<f32>, usize)> {
         let expected = self
             .out_c
             .checked_mul(self.in_c)
@@ -3555,25 +3565,28 @@ impl CausalConv1d {
         let out_frames = (frames + pad_left - k_eff).div_ceil(self.stride) + 1;
         let ideal_len = (out_frames - 1) * self.stride + k_eff - pad_left;
         let extra_pad = ideal_len.saturating_sub(frames);
-        if pad_left == 0 && extra_pad == 0 {
+        if pad_left == 0 && extra_pad == 0 && activate.is_none() {
             let mut out = Vec::new();
             self.compute_frames_into(input, out_frames, self.stride, threads, None, &mut out);
             return Ok((out, out_frames));
         }
         let padded_len = pad_left + frames + extra_pad;
 
-        let mut padded = vec![0.0_f32; padded_len * self.in_c];
-        if self.pad_mode == PadMode::Replicate {
-            for t in 0..pad_left {
-                padded[t * self.in_c..(t + 1) * self.in_c].copy_from_slice(&input[..self.in_c]);
-            }
+        let mut padded = Vec::with_capacity(padded_len * self.in_c);
+        padded.resize(pad_left * self.in_c, 0.0);
+        padded.extend_from_slice(input);
+        if let Some(activate) = activate {
+            activate(&mut padded[pad_left * self.in_c..], threads);
         }
-        padded[pad_left * self.in_c..(pad_left + frames) * self.in_c].copy_from_slice(input);
-        if self.pad_mode == PadMode::Replicate && extra_pad > 0 {
-            let last = &input[(frames - 1) * self.in_c..frames * self.in_c];
-            for t in 0..extra_pad {
-                let dst = (pad_left + frames + t) * self.in_c;
-                padded[dst..dst + self.in_c].copy_from_slice(last);
+        padded.resize(padded_len * self.in_c, 0.0);
+        if self.pad_mode == PadMode::Replicate {
+            let (left, rest) = padded.split_at_mut(pad_left * self.in_c);
+            let (body, right) = rest.split_at_mut(input.len());
+            for frame in left.chunks_exact_mut(self.in_c) {
+                frame.copy_from_slice(&body[..self.in_c]);
+            }
+            for frame in right.chunks_exact_mut(self.in_c) {
+                frame.copy_from_slice(&body[body.len() - self.in_c..]);
             }
         }
 
