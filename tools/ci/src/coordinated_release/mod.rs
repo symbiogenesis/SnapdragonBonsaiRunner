@@ -457,7 +457,13 @@ impl ReleaseSource<'_> {
         }
     }
 
-    fn push(&self, commit: &str, expected_base: &str, audit: Option<&str>) -> Result<()> {
+    fn push(
+        &self,
+        commit: &str,
+        expected_base: &str,
+        audit: Option<&str>,
+        refetch: bool,
+    ) -> Result<()> {
         let remote = self.remote_refs()?;
         self.check_remote(&remote, Some(commit))?;
         self.check_local_tag(Some(commit))?;
@@ -487,13 +493,8 @@ impl ReleaseSource<'_> {
         if head != commit {
             run(self.root, "git", &["merge", "--ff-only", commit])?;
         }
-        if self.kind == "runner" {
-            // The tracked hook can rebuild its committed checker offline after the lock changes.
-            run(
-                self.root,
-                "cargo",
-                &["fetch", "--locked", "--target", "aarch64-pc-windows-msvc"],
-            )?;
+        if refetch {
+            fetch_locked(self.root)?;
         }
         #[cfg(windows)]
         if self.kind == "prism" {
@@ -870,7 +871,12 @@ fn deploy(
         kind: runner.kind,
     };
     let runner = &runner_release_source;
-    if plan.reuse_prism_from.is_none() && mode == PrismStageMode::BuildAndPublish {
+    let prepare = || {
+        (!prism_only)
+            .then(|| prepare_runner(prism, runner, plan))
+            .transpose()
+    };
+    let prepared = if plan.reuse_prism_from.is_none() && mode == PrismStageMode::BuildAndPublish {
         let commit = prism.prepare(
             |root| manifests::edit_prism(root, plan),
             |root| {
@@ -887,32 +893,57 @@ fn deploy(
                 Ok(())
             },
         )?;
-        prism.push(&commit, prism.base_commit, None)?;
+        prism.push(&commit, prism.base_commit, None, false)?;
         prism_runtime::publish_and_stage(
             prism.root,
-            runner.root,
             &commit,
             &plan.prism_version,
             prism.operation,
             prism.state_dir,
             plan.skip_prism_crates,
-        )?;
-    } else if mode == PrismStageMode::ReusePublishedRelease {
-        prism_runtime::fetch_and_verify_published_lock(
-            prism.root,
-            prism.base_commit,
-            &plan.prism_version,
-            prism.state_dir,
-            true,
-        )?;
-    }
-    if prism_only {
+            prepare,
+        )?
+    } else {
+        if mode == PrismStageMode::ReusePublishedRelease {
+            prism_runtime::fetch_and_verify_published_lock(
+                prism.root,
+                prism.base_commit,
+                &plan.prism_version,
+                prism.state_dir,
+                true,
+            )?;
+        }
+        prepare()?
+    };
+    let Some(prepared) = prepared else {
         return Ok(format!(
             "Published and verified Prism {}. The Runner stage requires the matching published Prism runtime.",
             plan.prism_version
         ));
-    }
-    let prism_revision = match mode {
+    };
+    publish_runner(runner, plan, prepared, push_base)
+}
+
+struct PreparedRunner {
+    commit: String,
+    candidate_app: Option<u64>,
+    resuming: bool,
+}
+
+fn fetch_locked(root: &Path) -> Result<()> {
+    run(
+        root,
+        "cargo",
+        &["fetch", "--locked", "--target", "aarch64-pc-windows-msvc"],
+    )
+}
+
+fn prepare_runner(
+    prism: &ReleaseSource<'_>,
+    runner: &ReleaseSource<'_>,
+    plan: &ReleasePlan,
+) -> Result<PreparedRunner> {
+    let prism_revision = match effective_prism_mode(plan) {
         PrismStageMode::AlreadyPinned => None,
         PrismStageMode::ReusePublishedRelease => Some(prism.base_commit.to_owned()),
         PrismStageMode::BuildAndPublish => Some(
@@ -921,7 +952,8 @@ fn deploy(
                 .ok_or("Missing prepared Prism source.")?,
         ),
     };
-    if runner.recorded_commit()?.is_none() {
+    let resuming = runner.recorded_commit()?.is_some();
+    if !resuming {
         let current = validate_checkout(runner.root, RUNNER)?;
         if current != runner.base_commit {
             return Err("Runner main advanced while publishing Prism. Review the new source with -RefreshRunnerSource before preparing Runner.".into());
@@ -935,6 +967,8 @@ fn deploy(
         }
     }
     let candidate_app = promotion::configured_app(runner.root)?;
+    // The immutable push hook rebuilds its checker offline. Warm Cargo once
+    // per preparation, including a resumed push after local cache eviction.
     let commit = runner.prepare(
         |root| {
             let mut files = manifests::edit_runner(root, plan)?;
@@ -951,14 +985,10 @@ fn deploy(
         },
         |root| {
             verify_runner_pins(root)?;
-            audit_runner_locks(root, prism.root)?;
-            if prism_revision.is_some() || candidate_app.is_some() {
-                run(
-                    root,
-                    "cargo",
-                    &["fetch", "--locked", "--target", "aarch64-pc-windows-msvc"],
-                )?;
-            }
+            github::parallel(
+                || audit_runner_locks(root, prism.root),
+                || fetch_locked(root),
+            )?;
             if prism_revision.is_some() {
                 preflight::run_broker_capability_tests(root, Some(&runner.root.join("target")))?;
             }
@@ -974,6 +1004,24 @@ fn deploy(
             revision,
         )?;
     }
+    Ok(PreparedRunner {
+        commit,
+        candidate_app,
+        resuming,
+    })
+}
+
+fn publish_runner(
+    runner: &ReleaseSource<'_>,
+    plan: &ReleasePlan,
+    prepared: PreparedRunner,
+    push_base: &str,
+) -> Result<String> {
+    let PreparedRunner {
+        commit,
+        candidate_app,
+        resuming,
+    } = prepared;
     let promotion_state = common_dir(runner.root)?.join("coordinated-releases");
     let reservation = promotion::Reservation {
         operation: runner.operation.into(),
@@ -1004,7 +1052,7 @@ fn deploy(
     } else if remote.main_commit == commit {
         promotion::reserve(&promotion_state, &reservation)?;
     }
-    runner.push(&commit, push_base, audit.as_deref())?;
+    runner.push(&commit, push_base, audit.as_deref(), resuming)?;
     let handoff = github::release_runner(
         runner.root,
         &commit,
@@ -1355,7 +1403,8 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     if runner_crates_commit.is_none() || runner_head != plan.runner_base_commit {
         runner.check_main(&runner_head)?;
     }
-    // A prepared operation already passed the Prism stage.
+    // A prepared operation has the verified bundle. Crate publication may
+    // still need to be resumed and verified before the Runner push.
     let runner_prepared = runner.recorded_commit()?;
     if let Some(reservation) = reservation
         && (runner_prepared.as_ref() != Some(&reservation.commit) || reservation.tag != runner.tag)

@@ -296,7 +296,11 @@ impl Workflow<'_> {
         }
     }
 
-    pub(super) fn wait(&self, mut run: Run) -> Result<Run> {
+    pub(super) fn wait(&self, run: Run) -> Result<Run> {
+        self.wait_while(run, || true)
+    }
+
+    pub(super) fn wait_while(&self, mut run: Run, active: impl Fn() -> bool) -> Result<Run> {
         let id = run.id;
         let repo = self.repository;
         note(&format!(
@@ -306,10 +310,17 @@ impl Workflow<'_> {
         loop {
             match run.succeeded() {
                 Ok(true) => return Ok(run),
-                Ok(false) => thread::sleep(RUN_INTERVAL),
+                Ok(false) => {
+                    if !active() {
+                        return Err(format!(
+                            "Stopped watching {repo} run {id} after its companion failed. Resume the same operation to recheck it."
+                        ));
+                    }
+                    thread::sleep(RUN_INTERVAL);
+                }
                 Err(error) => {
                     return Err(format!(
-                        "{error} Inspect and recover that run with gh run rerun {id} --failed --repo {repo}."
+                        "{error} Inspect with gh run view {id} --repo {repo} --log-failed. Recover the same run with gh run rerun {id} --failed --repo {repo}."
                     ));
                 }
             }
@@ -994,6 +1005,7 @@ pub(super) fn publish_prism(
     revision: &str,
     version: &str,
     state: &Path,
+    active: impl Fn() -> bool,
 ) -> Result<()> {
     let workflow = prism_workflow(root, revision, version, state)?;
     let run = if let Some(run) = workflow.prior_run()? {
@@ -1007,7 +1019,7 @@ pub(super) fn publish_prism(
             &format!("inputs[version]={version}"),
         ])?
     };
-    let run = workflow.wait(run)?;
+    let run = workflow.wait_while(run, active)?;
     note(&format!(
         "Published Prism {version} crates from {revision} (run {}, attempt {}).",
         run.id, run.run_attempt

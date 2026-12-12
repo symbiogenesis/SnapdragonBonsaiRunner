@@ -6,6 +6,7 @@ use std::fs::File;
 #[cfg(test)]
 use std::io::{BufReader, Read as _};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 #[cfg(test)]
@@ -240,23 +241,56 @@ pub(super) fn try_reuse_published_lock(
     Ok(true)
 }
 
-pub(super) fn publish_and_stage(
+// Runner uses Git pins, so local preparation depends on the verified bundle,
+// but not on crates.io propagation. Keep all Runner pushes behind both results.
+fn prepare_in_parallel<T>(
+    crates: impl FnOnce(&AtomicBool) -> Result<()> + Send,
+    bundle: impl FnOnce(&AtomicBool) -> Result<()>,
+    prepare: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let failed = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let handle =
+            scope.spawn(|| crates(&failed).inspect_err(|_| failed.store(true, Ordering::Release)));
+        let staged = bundle(&failed)
+            .and_then(|()| {
+                if failed.load(Ordering::Acquire) {
+                    return Err("Runner preparation blocked by Prism crate publication.".into());
+                }
+                prepare()
+            })
+            .inspect_err(|_| failed.store(true, Ordering::Release));
+        let published = handle
+            .join()
+            .map_err(|_| "Prism crate publication thread failed unexpectedly.")?;
+        match (published, staged) {
+            (Ok(()), result) => result,
+            (Err(error), Ok(_)) => Err(error),
+            (Err(error), Err(other)) => Err(format!("{error}\n{other}")),
+        }
+    })
+}
+
+pub(super) fn publish_and_stage<T>(
     prism_root: &Path,
-    _runner_root: &Path,
     revision: &str,
     version: &str,
     operation: &str,
     state: &Path,
     skip_prism_crates: bool,
-) -> Result<()> {
+    prepare: impl FnOnce() -> Result<T>,
+) -> Result<T> {
     verify_source_identity(revision, version)?;
-    let _bundle_run = thread::scope(|scope| {
-        let crates_handle = if skip_prism_crates {
-            None
-        } else {
-            Some(scope.spawn(|| github::publish_prism(prism_root, revision, version, state)))
-        };
-        let bundle_result = (|| -> Result<super::super::release_prerequisites::Run> {
+    prepare_in_parallel(
+        |failed| {
+            if skip_prism_crates {
+                return Ok(());
+            }
+            github::publish_prism(prism_root, revision, version, state, || {
+                !failed.load(Ordering::Acquire)
+            })
+        },
+        |failed| {
             let workflow = foundation_bundle_workflow(prism_root, revision, operation, state)?;
             let run = if let Some(run) = workflow.prior_run()? {
                 run
@@ -272,21 +306,15 @@ pub(super) fn publish_and_stage(
                     "inputs[publish_release]=true",
                 ])?
             };
-            workflow.wait(run)
-        })();
-        if let Some(handle) = crates_handle {
-            handle
-                .join()
-                .map_err(|_| "Prism crate publication thread failed unexpectedly.")??;
-        }
-        bundle_result
-    })?;
-
-    let pin = fetch_and_verify_published_lock(prism_root, revision, version, state, false)?;
-    note(&format!(
-        "Published and verified Prism runtime v{version} from {revision} ({} bytes, sha256 {}).",
-        pin.asset_bytes, pin.asset_sha256
-    ))
+            workflow.wait_while(run, || !failed.load(Ordering::Acquire))?;
+            let pin = fetch_and_verify_published_lock(prism_root, revision, version, state, false)?;
+            note(&format!(
+                "Published and verified Prism runtime v{version} from {revision} ({} bytes, sha256 {}).",
+                pin.asset_bytes, pin.asset_sha256
+            ))
+        },
+        prepare,
+    )
 }
 
 pub(super) fn verify_staged_runtime_lock(
@@ -391,6 +419,40 @@ pub(super) fn apply_runner_updates(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verified_bundle_unlocks_preparation_but_crate_failure_blocks_handoff() {
+        let (sent, received) = std::sync::mpsc::channel();
+        let staged = std::cell::Cell::new(false);
+        let result = prepare_in_parallel(
+            move |_| {
+                received
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .map_err(|e| e.to_string())?;
+                Err("upload failed".into())
+            },
+            |_| {
+                staged.set(true);
+                Ok(())
+            },
+            || {
+                assert!(staged.get());
+                sent.send(()).map_err(|e| e.to_string())?;
+                Ok("prepared")
+            },
+        );
+        assert_eq!(result, Err("upload failed".into()));
+        let blocked = prepare_in_parallel(
+            |_| Ok(()),
+            |_| Err("wrong bundle".into()),
+            || Err::<(), _>("must never prepare".into()),
+        );
+        assert_eq!(blocked, Err("wrong bundle".into()));
+        assert_eq!(
+            prepare_in_parallel(|_| Ok(()), |_| Ok(()), || Ok("ready")),
+            Ok("ready")
+        );
+    }
 
     #[test]
     fn deterministic_operation_id_matches_foundation_bundle_constraints() -> Result<()> {
