@@ -83,7 +83,7 @@ pub(super) fn prepare(request: &Request, base: &str) -> Result<()> {
         &pin.sha256,
         data,
         |file| {
-            if !bonsai_artifacts::matches_multi_rank_lora_metadata(
+            if !bonsai_artifacts::lora_adapter::matches_multi_rank_lora_metadata(
                 file,
                 pin.bytes,
                 parent.max_rank,
