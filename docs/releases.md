@@ -98,28 +98,33 @@ Follow push authorization and CI ownership under [AGENTS.md](../AGENTS.md).
 
 ### Release Prism crates and Runner together
 
-From Runner's `main`, with the sibling `prism-inference` checkout also clean and
-on `main`, run PowerShell 7.6 or later:
+Start in Runner's primary checkout with both repositories clean on `main`.
+Use PowerShell 7.6 or later. Preview the plan, review both commits and any
+changes ahead of GitHub, then publish the same operation.
 
 ```powershell
 ./scripts/release/Invoke-CoordinatedRelease.ps1
-./scripts/release/Invoke-CoordinatedRelease.ps1 -Preflight
 ./scripts/release/Invoke-CoordinatedRelease.ps1 -Publish
 ```
 
-`-Operation` is optional: omitting it derives a deterministic name from
-Runner's next version (for example `release-v0-3-35`). Running without
-`-Publish` previews the detected Prism stage mode, selective crate bumps, and
-Runner commit plan. Review all local `main` commits ahead of `origin` in both
-repositories before using `-Publish`.
+For additional local compilation and broker tests, add `-Preflight` to the
+preview. The ordinary preview checks the committed Runner source inventory,
+workspace version, README and release workflow contracts before Prism publication.
+`runner_base` is the reviewed local commit. `runner_remote_base` is the exact
+GitHub commit the push must advance. A single fast-forward includes reviewed
+local changes and the preparation commit. A changed GitHub base blocks that push.
+The optional candidate attestation and the push hook check the same remote base.
+
+The coordinator prints the operation name. By default it selects the reserved
+Runner operation, or derives a name from the next version when there is no
+reservation. Use `-Operation <name>` for a custom name and repeat it on resume.
 
 When a local `main` matches GitHub, the coordinator lists its existing Actions
 runs, latest first, with their status and links. Before changing release source,
 inspect failed jobs with `gh run view RUN_ID --repo OWNER/REPO --log-failed`.
 Check active runs again for their final result.
 
-Prism and Runner cross-repository crates are decoupled from crates.io during
-coordinated releases:
+Both repositories use exact Git pins for shared crates during releases.
 
 - Runner pins shared Prism crates (`bonsai-gguf`, `bonsai-native-hash`,
   `bonsai-neon-dot`, `bonsai-ternary`) to exact Prism Git commits via
@@ -127,55 +132,63 @@ coordinated releases:
 - Prism pins Runner's window helper crates (`bonsai-windows-credentials`,
   `bonsai-windows-process`) to exact Runner Git commits.
 
-During preview and publication, the coordinator auto-detects one of three Prism
+During preview the coordinator selects one of three Prism
 modes from `prism-inference` `HEAD`, `config/prism-inference.lock.json`,
-`tools/native-reference/pins.json`, and Runner `Cargo.toml` Git `rev` pins:
+`tools/native-reference/pins.json`, and Runner `Cargo.toml` Git `rev` pins.
 
-- `already_pinned`: Runner already pins `prism-inference` `HEAD` in its lock,
-  pins, and Git dependencies. Prism CI is skipped completely; only Runner is
-  bumped and pushed.
-- `reuse_published_release`: `prism-inference` `HEAD` already has a verified
+- In `already_pinned` mode, Runner pins `prism-inference` `HEAD` in its lock,
+  full source archive identity, workspace dependencies and crates.io patches.
+  Only Runner is bumped and pushed.
+- In `reuse_published_release` mode, `prism-inference` `HEAD` already has a verified
   GitHub release (`v<version>`) carrying the schema-1 `.lock.json` and bundle
-  `.zip`. Prism CI builds are skipped; the `.lock.json` is verified and
-  applied to Runner directly.
-- `build_and_publish`: `prism-inference` has unreleased commits. The
+  `.zip`. The coordinator skips Prism builds and applies the verified lock
+  to Runner directly. If the exact tag exists but verification fails,
+  the coordinator stops before planning another Prism version.
+- In `build_and_publish` mode, `prism-inference` has unreleased commits. The
   coordinator updates Prism (`prism-inference`, `prism-inference-server`, and
   only helper crates modified since the last Prism release tag), pushes Prism
   `main`, and dispatches `foundation-bundle.yml` (whose `publish` job generates
   and uploads `.lock.json` directly to the GitHub prerelease) in parallel with
-  `publish-crates.yml`. It then reads `.lock.json` from the release without
-  relaying archives through the local machine.
+  `publish-crates.yml`. Runner begins local preparation once the published
+  bundle lock verifies. Cargo fetch and the registry audit run in parallel.
+  The Runner push still requires successful Prism publication, including
+  requested crates. The coordinator reads the lock without relaying the ZIP.
 
-Optional coordinator switches:
+#### Optional coordinator switches
 
-- `-Operation <name>`: override the auto-generated operation name.
-- `-Preflight`: runs bounded (`<= 5` minute) local checks with AC power and
-  Energy Saver reporting (`prism-inference` no-default-features, workspace docs,
-  and `bonsai-broker` `inference::tests::`).
-- `-SkipPrismCrates`: skip dispatching `publish-crates.yml` during
-  `build_and_publish` when publishing only binaries/locks.
-- `-NoWait`: after pushing Runner `main`, still wait for the green exact-source
-  Foundation and Source checks and confirm dispatch of the version-specific
+- `-Preflight` runs bounded local checks (five minutes total) with AC power
+  and Energy Saver reporting. It runs `bonsai-broker` `inference::tests::`
+  and adds Prism no-default-features and workspace docs only for a new build.
+- `-SkipPrismCrates` skips `publish-crates.yml` for a binary-only release.
+  Select it before Prism preparation. An inherited operation preserves its
+  original publication choice.
+- `-NoWait` waits for the green exact-source Foundation and Source checks
+  after pushing Runner `main`, then confirms dispatch of the version-specific
   Windows Release run. If it is still active, exit without waiting for
   publication and retain the operation and `main` reservation. Resume the same
   operation with `-Publish` (without `-NoWait`) to wait for and verify
-  publication; if the run has already succeeded, verify publication and release
-  the reservation.
-- `-PublishRunnerCrates`: legacy opt-in to bump/publish
+  publication. If the run has already succeeded, the coordinator verifies
+  publication and releases the reservation.
+- `-PublishRunnerCrates` opts into the legacy step to bump and publish
   `bonsai-windows-credentials` and `bonsai-windows-process` to crates.io before
   Prism.
-- `-IncludePrismRuntime`: accepted as a backward-compatible no-op; runtime lock
-  verification runs automatically whenever Prism is not `already_pinned`.
+- `-IncludePrismRuntime` remains accepted for compatibility. Runtime lock
+  verification runs automatically whenever Prism needs a new pin.
+
+#### Handoff and recovery
 
 The coordinator refreshes `tools/ci/native-boundary.runner.json` and verifies
 checked-in locks before pushing Runner `main`. Neither Prism nor Runner pushes
-a local Git tag ahead of CI; remote tags are created by CI only on green
-publication.
+a local Git tag ahead of CI. CI creates remote tags during publication.
 
-For interrupted Runner operations or recovery of a Runner patch against an
-already published Prism release, resume with `-Publish` using the same
-operation name (or start a new operation with `-ReusePrismFrom <old-op>`). The
-coordinator reuses the confirmed exact dispatch instead of creating another run.
+After an interruption, inspect the reported run and resolve its failure.
+Resume with `-Publish` and the original operation name. An unnamed `-Publish`
+follows the active reservation even after the local version changed.
+Transient GitHub reads use bounded backoff. An ambiguous dispatch is recovered
+by looking up the original run without submitting another request.
+If Runner changed before preparation, review `-RefreshRunnerSource` on that
+operation. For a separate Runner patch against a previous coordinated Prism
+publication, preview a new operation with `-ReusePrismFrom <old-op>`.
 Keep Runner `main` at the reserved preparation commit through publication and
 verification. To clear a stuck local `main` reservation when no release run is
 active, use `-AbandonReservation`.
@@ -189,14 +202,16 @@ report `defaultMayFlip: true`.
 ### Runner publication gates
 
 Foundation validates formatting, analyzers, docs, and test suites on exact
-main pushes and exports the five production build artifacts
+main pushes. On affected main pushes, production ASR linking runs alongside
+the full ASR checks with an independent cache. Foundation exports selected
+production build artifacts
 (`release-build-{maintenance,core,ui,asr,tts}`) alongside
 `bonsai-tools-windows-arm64-<sha>`. Source checks verifies lockfiles and action
 pins in parallel. Both workflows use the same non-incremental
 `[profile.release]` codegen.
 
-Windows Release (`release.yml`) is **dispatch-only**, not a `workflow_run`
-subscriber. The coordinator waits for both `Foundation` and `Source checks` to
+Windows Release (`release.yml`) is **dispatch-only**.
+The coordinator waits for both `Foundation` and `Source checks` to
 complete green against the exact push of the reserved preparation commit
 (`Prepare runner vMAJOR.MINOR.PATCH`). It then dispatches one run on `main`
 with explicit required `tag` (`vMAJOR.MINOR.PATCH`), `expected_revision` (the
@@ -208,19 +223,22 @@ pushes do not create Windows Release runs. Historical `workflow_run` releases
 can still be verified as existing publications, but are not a dispatch or
 wait path for new releases.
 
-The explicit run performs three gates:
+The explicit run has three gates.
 
 1. `validate` (`ubuntu-24.04-arm`) runs `bonsai-ci release-prerequisites --revision <sha> --json`
    and `release-validate --tag <tag> --expected-revision <sha> --check-remote`.
-   When all 6 Foundation artifacts exist,
-   `reuse_foundation_builds=true` skips all 5 `build` matrix jobs completely;
-   otherwise the 5-lane fallback `build` matrix runs automatically.
+   It records the two run IDs and attempts, then selects each available
+   Foundation artifact by ID. Only missing or expired lanes enter the
+   fallback build matrix. The maintenance CLI and launcher rebuild together
+   if either is missing. When all six inputs are present, the matrix is skipped.
 2. `package` (`windows-11-arm`) downloads the verified maintenance CLI and 5
-   build manifests (from `foundation_run_id` or fallback `build`), verifies their
-   exact revisions and SHA-256 digests, collects `THIRD-PARTY-NOTICES.txt`,
+   build manifests from the selected combination of Foundation and fallback
+   builds, verifies their exact revisions and SHA-256 digests,
+   collects `THIRD-PARTY-NOTICES.txt`,
    assembles portable release assets, and runs executable smoke checks.
-3. `publish` (`windows-11-arm`, unique `contents: write` job) re-checks
-   `release-prerequisites` and runs `bonsai-tools release-tool`, which creates
+3. `publish` (`windows-11-arm`, unique `contents: write` job) rechecks the
+   prerequisite attempts and selected artifact IDs after download. Any change
+   stops publication. It runs `bonsai-tools release-tool`, which creates
    or updates the draft release, uploads assets, creates `refs/tags/v<version>`
    at `sourceRevision` on green right before finalizing the prerelease, and
    verifies canonical readback. Existing finalized releases are never replaced.
@@ -228,7 +246,7 @@ The explicit run performs three gates:
    rejects removal or replacement later in the same attempt. It checks the
    reviewed `main` before each publication mutation.
 
-To recover an interrupted publication, rerun the failed job from the same run:
+To recover an interrupted publication, rerun the failed job from the same run.
 
 ```powershell
 gh run rerun RUN_ID --failed --repo symbiogenesis/SnapdragonBonsaiRunner
