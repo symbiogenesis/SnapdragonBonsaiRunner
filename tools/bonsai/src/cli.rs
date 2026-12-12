@@ -102,6 +102,12 @@ fn json_request_with(
 /// # Errors
 /// Rejects malformed options, non-Unicode inline JSON, unsafe paths, or oversized/non-object JSON.
 pub fn request(command: &str, arguments: &[OsString]) -> crate::Result<Value> {
+    if command == "weight-edit-eval"
+        && let [name, args @ ..] = arguments
+        && name == "prepare-daisyrose"
+    {
+        return prepare_daisyrose(args);
+    }
     if matches!(
         command,
         "calibration-manifest" | "teacher-forced-compare" | "greedy-trajectory-compare"
@@ -348,6 +354,62 @@ fn take_unicode_list<'a>(
         dst.push(item.to_owned());
     }
     Ok(())
+}
+
+fn prepare_daisyrose(arguments: &[OsString]) -> crate::Result<Value> {
+    let mut request = Map::new();
+    request.insert("operation".into(), "prepare-daisyrose".into());
+    let mut iter = arguments.iter().peekable();
+    while let Some(option) = iter.next() {
+        let flag = option
+            .to_str()
+            .ok_or("Expected Unicode DaisyRose options.")?;
+        let (key, value) = match flag {
+            "--data" => (
+                "dataDirectory",
+                Value::from(take_unicode_value(flag, &mut iter)?),
+            ),
+            "--parent" => (
+                "adapterPath",
+                Value::from(take_unicode_value(flag, &mut iter)?),
+            ),
+            "--output" => (
+                "outputPath",
+                Value::from(take_unicode_value(flag, &mut iter)?),
+            ),
+            "--no-activate" => ("noActivate", Value::Bool(true)),
+            "--replace-existing" => ("replaceExisting", Value::Bool(true)),
+            "--edit-config" | "--reallocate-config" => {
+                let key = if flag == "--edit-config" {
+                    "editConfig"
+                } else {
+                    "reallocateConfig"
+                };
+                let raw = take_unicode_value(flag, &mut iter)?;
+                (
+                    key,
+                    decode(
+                        raw.as_bytes(),
+                        MAX_REQUEST_BYTES,
+                        crate::strict_json::decode,
+                    )?,
+                )
+            }
+            _ => return Err(format!("Unknown prepare-daisyrose option {flag}.")),
+        };
+        if request.insert(key.into(), value).is_some() {
+            return Err(format!("Repeated prepare-daisyrose option {flag}."));
+        }
+    }
+    if !request.contains_key("outputPath") {
+        return Err("prepare-daisyrose requires --output with a fresh absolute GGUF path.".into());
+    }
+    if request.contains_key("noActivate") && request.contains_key("replaceExisting")
+        || request.contains_key("editConfig") && request.contains_key("reallocateConfig")
+    {
+        return Err("Conflicting prepare-daisyrose options.".into());
+    }
+    Ok(Value::Object(request))
 }
 
 /// Parses adapter inspection, planning and local activation commands into a
@@ -803,6 +865,43 @@ mod tests {
         );
         let duplicate = r#"{"operation":"evaluate-source-comparison","ownerSha256":"pin","owner\u0053ha256":"other"}"#;
         assert!(request("cpu-evaluation", &["--json".into(), duplicate.into()]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn prepare_daisyrose_cli_selects_frozen_or_custom_recipe_unambiguously() -> crate::Result<()> {
+        let parse = |args: &[&str]| {
+            let mut words = vec![
+                OsString::from("prepare-daisyrose"),
+                "--output".into(),
+                "new.gguf".into(),
+            ];
+            words.extend(args.iter().copied().map(OsString::from));
+            request("weight-edit-eval", &words)
+        };
+        assert_eq!(
+            parse(&[])?,
+            serde_json::json!({"operation":"prepare-daisyrose","outputPath":"new.gguf"})
+        );
+        let config = r#"{"siteGains":{"blk.0.ffn_down.weight":1.5}}"#;
+        let custom = parse(&[
+            "--edit-config",
+            config,
+            "--no-activate",
+            "--parent",
+            "test file.gguf",
+        ])?;
+        assert_eq!(
+            custom["editConfig"]["siteGains"]["blk.0.ffn_down.weight"],
+            1.5
+        );
+        assert_eq!(custom["noActivate"], true);
+        assert_eq!(custom["adapterPath"], "test file.gguf");
+        assert!(parse(&["--no-activate", "--replace-existing"]).is_err());
+        assert!(parse(&["--edit-config", config, "--reallocate-config", "{}"]).is_err());
+        assert!(parse(&["--edit-config", r#"{"siteGains":{},"siteGains":{}}"#]).is_err());
+        assert!(parse(&["--output", "other.gguf"]).is_err());
+        assert!(parse(&["--data"]).is_err());
         Ok(())
     }
 

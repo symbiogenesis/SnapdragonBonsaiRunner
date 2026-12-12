@@ -1,6 +1,8 @@
 //! Offline multi-rank GGUF LoRA chunk merging (`merge-adapters`) and pure-Rust
 //! algebraic direct weight editing (`edit-adapter`).
 
+pub(crate) mod daisyrose;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -90,7 +92,11 @@ pub(super) fn validate_edit_replay(request: &Request) -> crate::Result<()> {
 }
 
 pub(super) enum EditOutput<'a> {
-    Publish(&'a Path),
+    Publish {
+        path: &'a Path,
+        // Prepare operations check the replay contract before publication.
+        source: Option<&'a DaisyRoseLoraLock>,
+    },
     Replay {
         candidate: &'a EditReplay,
         source: &'a DaisyRoseLoraLock,
@@ -1105,7 +1111,14 @@ pub(super) fn run_edit_adapter_with_dims(
         .output_path
         .as_ref()
         .ok_or("edit-adapter requires outputPath.")?;
-    run_edit(request, base_dims, EditOutput::Publish(output_path))
+    run_edit(
+        request,
+        base_dims,
+        EditOutput::Publish {
+            path: output_path,
+            source: None,
+        },
+    )
 }
 
 fn locked_daisyrose() -> crate::Result<DaisyRoseLoraLock> {
@@ -1140,7 +1153,7 @@ fn prepare_w2_with_dims(
         "pruneTarget":"a",
         "exportDtype":"f16"
     });
-    let mut request: Request = serde_json::from_value(json!({
+    let request: Request = serde_json::from_value(json!({
         "schemaVersion":1,
         "operation":"edit-adapter",
         "adapterPath":adapter,
@@ -1148,30 +1161,7 @@ fn prepare_w2_with_dims(
         "editConfig":recipe
     }))
     .map_err(|error| error.to_string())?;
-    super::validate_request(&request)?;
-    let published = run_edit_adapter_with_dims(&request, dims)?;
-    request.operation = Operation::VerifyEditReplay;
-    request.output_path = None;
-    request.base_model = Some(BaseModelProfile::Bonsai25Pq2);
-    request.edit_replay = Some(EditReplay {
-        candidate_path: output.to_owned(),
-        candidate_sha256: published["sha256"]
-            .as_str()
-            .ok_or("Missing edited adapter SHA-256.")?
-            .to_owned(),
-        candidate_bytes: published["bytes"]
-            .as_u64()
-            .ok_or("Missing edited adapter byte count.")?,
-    });
-    validate_edit_replay(&request)?;
-    let replay = run_edit(
-        &request,
-        dims,
-        EditOutput::Replay {
-            candidate: request.edit_replay.as_ref().ok_or("Missing W2 replay.")?,
-            source,
-        },
-    )?;
+    let replay = publish_and_replay(request, source, dims)?;
     Ok(json!({
         "schemaVersion":1,
         "operation":"prepare-w2",
@@ -1192,21 +1182,64 @@ fn prepare_w2_with_dims(
     }))
 }
 
+fn publish_and_replay(
+    mut request: Request,
+    source: &DaisyRoseLoraLock,
+    dims: &BTreeMap<String, (usize, usize, &'static str)>,
+) -> crate::Result<Value> {
+    super::validate_request(&request)?;
+    let output = EditOutput::Publish {
+        path: request
+            .output_path
+            .as_deref()
+            .ok_or("Missing edited adapter output.")?,
+        source: Some(source),
+    };
+    let (published, byte_key) = if request.reallocate_config.is_some() {
+        (
+            super::reallocate::run_reallocation(&request, dims, output)?,
+            "ggufFileBytes",
+        )
+    } else {
+        (run_edit(&request, dims, output)?, "bytes")
+    };
+    request.operation = Operation::VerifyEditReplay;
+    request.base_model = Some(BaseModelProfile::Bonsai25Pq2);
+    request.edit_replay = Some(EditReplay {
+        candidate_path: request
+            .output_path
+            .take()
+            .ok_or("Missing edited adapter output.")?,
+        candidate_sha256: published["sha256"]
+            .as_str()
+            .ok_or("Missing edited adapter SHA-256.")?
+            .to_owned(),
+        candidate_bytes: published[byte_key]
+            .as_u64()
+            .ok_or("Missing edited adapter byte count.")?,
+    });
+    validate_edit_replay(&request)?;
+    replay_with_dims(&request, source, dims)
+}
+
 pub(super) fn run_edit_replay(request: &Request) -> crate::Result<Value> {
+    replay_with_dims(request, &locked_daisyrose()?, &swift_base_dims_map())
+}
+
+fn replay_with_dims(
+    request: &Request,
+    source: &DaisyRoseLoraLock,
+    dims: &BTreeMap<String, (usize, usize, &'static str)>,
+) -> crate::Result<Value> {
     let candidate = request
         .edit_replay
         .as_ref()
         .ok_or("verify-edit-replay requires editReplay.")?;
-    let source = locked_daisyrose()?;
-    let output = EditOutput::Replay {
-        candidate,
-        source: &source,
-    };
-    let dims = swift_base_dims_map();
+    let output = EditOutput::Replay { candidate, source };
     if request.reallocate_config.is_some() {
-        super::reallocate::run_reallocation(request, &dims, output)
+        super::reallocate::run_reallocation(request, dims, output)
     } else {
-        run_edit(request, &dims, output)
+        run_edit(request, dims, output)
     }
 }
 
@@ -1229,14 +1262,18 @@ fn run_edit(
         .ok_or("edit-adapter requires editConfig.")?;
     validate_edit_config(config)?;
 
-    let loaded = match &output {
-        EditOutput::Publish(_) => read_lora_gguf_pairs_with_identity(
+    let source = match &output {
+        EditOutput::Publish { source, .. } => *source,
+        EditOutput::Replay { source, .. } => Some(*source),
+    };
+    let loaded = match source {
+        None => read_lora_gguf_pairs_with_identity(
             adapter_path,
             base_dims,
             None,
             config.expected_input_sha256.as_deref(),
         )?,
-        EditOutput::Replay { source, .. } => read_lora_gguf_verified_pairs_with_dims(
+        Some(source) => read_lora_gguf_verified_pairs_with_dims(
             adapter_path,
             base_dims,
             source.bytes,
@@ -1700,8 +1737,19 @@ fn run_edit(
     let meta_refs: Vec<(&str, &str)> = meta.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
 
     let (expected_env, _, _) = classify_families(&families_used);
+    if let Some(source) = source
+        && (loaded.pairs.len() != source.target_count
+            || final_pairs.len() != source.target_count
+            || loaded.alpha.to_bits() != new_alpha.to_bits()
+            || loaded.dtype != out_dtype
+            || expected_env != source.envelope)
+    {
+        return Err("Frozen candidate must preserve the locked target inventory, envelope, alpha, and factor dtype.".into());
+    }
     let (written, verification) = match output {
-        EditOutput::Publish(output_path) => {
+        EditOutput::Publish {
+            path: output_path, ..
+        } => {
             let written =
                 write_lora_gguf(output_path, out_dtype, new_alpha, &meta_refs, &final_pairs)?;
             let verification = verify_published_adapter(
@@ -1714,15 +1762,7 @@ fn run_edit(
             )?;
             (written, verification)
         }
-        EditOutput::Replay { candidate, source } => {
-            if loaded.pairs.len() != source.target_count
-                || final_pairs.len() != source.target_count
-                || loaded.alpha.to_bits() != new_alpha.to_bits()
-                || loaded.dtype != out_dtype
-                || expected_env != source.envelope
-            {
-                return Err("Frozen candidate must preserve the locked target inventory, envelope, alpha, and factor dtype.".into());
-            }
+        EditOutput::Replay { candidate, .. } => {
             let replayed = hash_lora_gguf(out_dtype, new_alpha, &meta_refs, &final_pairs)?;
             let verification = verify_replayed_adapter(
                 candidate,

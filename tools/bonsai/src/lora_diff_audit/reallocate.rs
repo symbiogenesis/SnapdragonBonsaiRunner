@@ -616,7 +616,14 @@ pub(super) fn run_reallocate_ranks_with_dims(
         .output_path
         .as_ref()
         .ok_or("reallocate-ranks requires outputPath.")?;
-    run_reallocation(request, base_dims, EditOutput::Publish(output_path))
+    run_reallocation(
+        request,
+        base_dims,
+        EditOutput::Publish {
+            path: output_path,
+            source: None,
+        },
+    )
 }
 
 #[expect(
@@ -637,11 +644,15 @@ pub(super) fn run_reallocation(
         .as_ref()
         .ok_or("reallocate-ranks requires reallocateConfig.")?;
     let expected_bytes = match &output {
-        EditOutput::Publish(_) => {
+        EditOutput::Publish { source: None, .. } => {
             validate_reallocate_config(config)?;
             None
         }
-        EditOutput::Replay { source, .. } => {
+        EditOutput::Publish {
+            source: Some(source),
+            ..
+        }
+        | EditOutput::Replay { source, .. } => {
             config.validate_replay()?;
             if config.expected_input_sha256.as_deref() != Some(source.sha256.as_str()) {
                 return Err("Rank reduction replay requires the locked DaisyRose parent.".into());
@@ -937,7 +948,7 @@ pub(super) fn run_reallocation(
 
     let max_file_bytes = config.require_smaller.then_some(loaded.bytes - 1);
     let (written, verification) = match &output {
-        EditOutput::Publish(path) => {
+        EditOutput::Publish { path, .. } => {
             let written = write_lora_gguf_with_limit(
                 path,
                 out_dtype,
@@ -973,7 +984,7 @@ pub(super) fn run_reallocation(
     let mut receipt = json!({
         "schemaVersion": 1,
         "operation": request.operation,
-        "published": matches!(output, EditOutput::Publish(_)),
+        "published": matches!(output, EditOutput::Publish { .. }),
         "sourceAdapterSha256": loaded.sha256,
         "fitInputSha256": fit_input_sha256,
         "sensitivityCaptureSha256": config.capture_sha256,
@@ -999,7 +1010,7 @@ pub(super) fn run_reallocation(
         "verification": verification,
     });
     match output {
-        EditOutput::Publish(path) => {
+        EditOutput::Publish { path, .. } => {
             receipt["sourceAdapterPath"] = json!(adapter_path);
             receipt["outputPath"] = json!(path);
         }
