@@ -948,6 +948,69 @@ fn recognition_weight_edit_defaults_on_and_preserves_explicit_rollback() -> crat
 }
 
 #[test]
+fn synthesis_weight_edit_defaults_on_and_preserves_explicit_rollback() -> crate::Result<()> {
+    for (choice, disable, edited) in [
+        (None, false, true),
+        (None, true, false),
+        (Some(false), false, false),
+        (Some(true), false, true),
+    ] {
+        let mut fixture = fixture("tts-weight-edit")?;
+        let _cleanup = crate::fs_guard::TempDirGuard::new(fixture.root.clone());
+        if let Some(enabled) = choice {
+            fixture.request["TtsWeightEdit"] = json!(enabled);
+        }
+        fixture.request["NoTtsWeightEdit"] = json!(disable);
+        fixture.request["PreparationStage"] = json!("speech");
+        fixture.request["PreparedOutput"] = json!(PreparedOutput::SelectedV1);
+        let request = plan(fixture.request)?.request;
+        let serialized = serde_json::to_value(request).map_err(|error| error.to_string())?;
+        assert_eq!(
+            serialized.get("TtsWeightEdit"),
+            choice.map(Value::Bool).as_ref()
+        );
+        let prepared = prepare_backend(
+            plan(serialized)?,
+            &mut Recorder::new(fixture.root.clone()),
+            &fixture.working,
+        )?;
+        let response: PreparedResponse =
+            serde_json::from_value(prepared).map_err(|error| error.to_string())?;
+        let config = response.configuration_v1;
+        let tts = config
+            .tts
+            .as_ref()
+            .and_then(|tts| tts.owned.as_ref())
+            .ok_or("Missing app-owned talker.")?;
+        assert_eq!(tts.quantization, "Q8_0");
+        assert_eq!(tts.no_weight_edit, !edited);
+        assert_eq!(
+            legacy_arguments(&config)?
+                .iter()
+                .any(|arg| arg == "--no-tts-weight-edit"),
+            !edited
+        );
+    }
+    let mut fixture = fixture("tts-weight-edit")?;
+    let _cleanup = crate::fs_guard::TempDirGuard::new(fixture.root.clone());
+    fixture.request["TtsWeightEdit"] = Value::Null;
+    assert!(plan(fixture.request.clone()).is_err());
+    fixture.request["TtsWeightEdit"] = json!(true);
+    for (name, value) in [
+        ("NoTtsWeightEdit", json!(true)),
+        ("NoTts", json!(true)),
+        ("NoSpeechModels", json!(true)),
+        ("TtsKeyFile", json!(fixture.root.join("external.key"))),
+        ("TtsQuantization", json!("Q4_K_M")),
+    ] {
+        let mut incompatible = fixture.request.clone();
+        incompatible[name] = value;
+        assert!(plan(incompatible).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn packaged_preparation_requires_opt_in_and_matches_legacy_model_and_speech() -> crate::Result<()> {
     for stage in ["model", "speech"] {
         let mut fixture = fixture("typed-preparation")?;

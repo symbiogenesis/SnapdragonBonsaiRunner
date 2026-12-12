@@ -77,6 +77,8 @@ struct RequestedStartup {
     #[serde(default)]
     no_tts_weight_edit: bool,
     #[serde(default)]
+    tts_weight_edit: Option<bool>,
+    #[serde(default)]
     asr_weight_edit: Option<bool>,
     #[serde(default)]
     no_asr_weight_edit: bool,
@@ -184,6 +186,7 @@ impl Request {
             && tts_configured
             && !has_tts_key
             && !speech.no_tts_weight_edit
+            && speech.tts_weight_edit.is_none()
             && speech
                 .tts_quantization
                 .as_deref()
@@ -1423,6 +1426,8 @@ mod tests {
             serde_json::json!({"PreparationStage":"all", "CanaryKeyFile":"asr.key", "TtsKeyFile":"tts.key"}),
             serde_json::json!({"PreparationStage":"all", "AsrWeightEdit":true, "TtsQuantization":"Q4_K_M"}),
             serde_json::json!({"PreparationStage":"all", "AsrWeightEdit":false, "NoTts":true}),
+            serde_json::json!({"PreparationStage":"all", "AsrWeightEdit":true, "TtsWeightEdit":true}),
+            serde_json::json!({"PreparationStage":"all", "AsrWeightEdit":false, "TtsWeightEdit":false}),
             serde_json::json!({"PreparationStage":"all", "NoAsrWeightEdit":true, "NoTtsWeightEdit":true}),
         ] {
             let mut fixed = parse(body.clone())?;
@@ -1434,7 +1439,12 @@ mod tests {
                 body["AsrWeightEdit"].as_bool() == Some(true)
             );
             let prepared = prepare_stage_payload(&fixed, "speech", None)?;
-            for name in ["AsrWeightEdit", "NoAsrWeightEdit", "NoTtsWeightEdit"] {
+            for name in [
+                "AsrWeightEdit",
+                "NoAsrWeightEdit",
+                "TtsWeightEdit",
+                "NoTtsWeightEdit",
+            ] {
                 assert_eq!(prepared.get(name), body.get(name));
             }
         }

@@ -90,6 +90,12 @@ struct Request {
         deserialize_with = "requested_choice",
         skip_serializing_if = "Option::is_none"
     )]
+    tts_weight_edit: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "requested_choice",
+        skip_serializing_if = "Option::is_none"
+    )]
     asr_weight_edit: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     no_asr_weight_edit: bool,
@@ -914,6 +920,9 @@ fn prepare_for_host_with_capabilities(
     if request.asr_weight_edit == Some(true) && request.no_asr_weight_edit {
         return Err("AsrWeightEdit cannot be combined with NoAsrWeightEdit.".into());
     }
+    if request.tts_weight_edit == Some(true) && request.no_tts_weight_edit {
+        return Err("TtsWeightEdit cannot be combined with NoTtsWeightEdit.".into());
+    }
     if [
         request.frontend_port,
         request.backend_port,
@@ -954,6 +963,9 @@ fn prepare_for_host_with_capabilities(
     }
     let own_canary = request.canary_key_file.is_none() && !request.no_speech_models;
     let own_tts = request.tts_key_file.is_none() && !request.no_tts && !request.no_speech_models;
+    if request.tts_weight_edit == Some(true) && (!own_tts || request.tts_quantization != "Q8_0") {
+        return Err("TtsWeightEdit requires app-owned Q8_0 speech synthesis.".into());
+    }
     if !own_tts && (request.tts_quantization != "Q8_0" || request.tts_threads != 0) {
         return Err("TtsQuantization and TtsThreads require automatically owned TTS.".into());
     }
@@ -1559,7 +1571,7 @@ fn prepared_configuration(
             codec: path_field(models, "TtsCodecPath")?,
             voice_model: path_field(models, "TtsVoiceModelPath")?,
             quantization: request.tts_quantization.clone(),
-            no_weight_edit: request.no_tts_weight_edit,
+            no_weight_edit: request.no_tts_weight_edit || request.tts_weight_edit == Some(false),
             threads: (request.tts_threads != 0).then(|| usize::from(request.tts_threads)),
         })
     } else {
