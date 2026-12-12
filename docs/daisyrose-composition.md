@@ -1072,6 +1072,29 @@ Forbidden targets excluded by `verify-adapter` (`requireNpuFriendly: true`,
    held-out splits stay strictly disjoint, re-verify with `verify-adapter`, and
    re-score on an untouched held-out `DR-G2` split.
 
+To build the [frozen W2 control](weight-space-programming.md#comparison-and-retention)
+from the active parent, run a revision-bound `bonsai-tools` with the `linalg`
+feature. Use absolute paths and a new destination in an existing external
+directory.
+
+```powershell
+& $tools weight-edit-eval --json (@{
+    operation = 'prepare-w2'
+    adapterPath = $parent
+    outputPath = $candidate
+} | ConvertTo-Json -Compress)
+```
+
+The native operation checks the compiled DaisyRose digest before decoding
+the parent, keeps the largest quarter by absolute value per A row, writes
+F16 and replays the edit against the resulting file. The receipt supplies
+`pins` for the W2 plan, the exact `editConfig` for independent replay with
+`verify-edit-replay`, and the actual stored nonzero counts for both factors.
+Keep parent and candidate separate. Only a successful
+`published-and-replayed` receipt binds the output. This edit leaves dense
+factor dimensions unchanged. Its quality and sparse execution cost require
+the three-arm evaluation.
+
 For a smaller adapter, compare the locked parent at `1.0` with one candidate at
 `1.0` after a selected rank reduction or target deletion. Bind the exact parent
 with `editConfig.expectedInputSha256` for a targeted algebraic reduction, or

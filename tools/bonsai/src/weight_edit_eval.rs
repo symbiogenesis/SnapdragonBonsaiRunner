@@ -48,6 +48,12 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 enum Request {
+    #[cfg(feature = "linalg")]
+    #[serde(rename_all = "camelCase")]
+    PrepareW2 {
+        adapter_path: PathBuf,
+        output_path: PathBuf,
+    },
     W1Inventory(Box<w1_inventory::Request>),
     ObjectivePolicy(Box<objective_replay::PolicyRequest>),
     ObjectiveReplay(Box<objective_replay::ReplayRequest>),
@@ -2044,6 +2050,11 @@ fn run_score(request: ScoreRequest, mut eligibility_reasons: Vec<String>) -> Res
 pub fn run(request: Value) -> Result<Value> {
     let parsed: Request = serde_json::from_value(request).map_err(|err| err.to_string())?;
     match parsed {
+        #[cfg(feature = "linalg")]
+        Request::PrepareW2 {
+            adapter_path,
+            output_path,
+        } => crate::lora_diff_audit::transform::prepare_w2(&adapter_path, &output_path),
         Request::W1Inventory(request) => w1_inventory::prepare(*request),
         Request::ObjectivePolicy(request) => objective_replay::plan(*request),
         Request::ObjectiveReplay(request) => objective_replay::replay(*request),
@@ -3715,6 +3726,25 @@ fn run_execute_with_runner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "linalg")]
+    #[test]
+    #[ignore = "Requires a locked external DaisyRose parent and a new external candidate path"]
+    fn prepare_w2_cached_parent() -> Result<()> {
+        let receipt = run(json!({
+            "operation":"prepare-w2",
+            "adapterPath":std::env::var("BONSAI_W2_PARENT").map_err(|e| e.to_string())?,
+            "outputPath":std::env::var("BONSAI_W2_OUTPUT").map_err(|e| e.to_string())?
+        }))?;
+        assert_eq!(receipt["status"], "published-and-replayed");
+        assert_eq!(receipt["targetCount"], 128);
+        let a = &receipt["storedFactors"]["a"];
+        let retained = a["nonzero"].as_u64().ok_or("Missing retained A support.")?;
+        let total = a["elements"].as_u64().ok_or("Missing A element count.")?;
+        assert!(retained > 0 && retained <= total / 4);
+        println!("{receipt}");
+        Ok(())
+    }
 
     fn hex_fill(ch: char) -> String {
         std::iter::repeat_n(ch, 64).collect()
