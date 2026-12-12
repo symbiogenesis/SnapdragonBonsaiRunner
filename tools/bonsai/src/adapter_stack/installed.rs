@@ -37,14 +37,34 @@ fn pin(item: &Value) -> Result<Pin> {
     })
 }
 
-fn publish(data: &Path, variant: Bonsai25Variant, clear: &[u8]) -> Result<()> {
+fn publish(
+    data: &Path,
+    variant: Bonsai25Variant,
+    clear: &[u8],
+    replace_existing: bool,
+) -> Result<bool> {
     let path = weight_edits::selection_path(data, variant);
     bonsai_artifacts::validate_external_path(&path).map_err(|err| err.to_string())?;
     let _parents = crate::startup_download::repair_parents(&path)?;
     let _lock = crate::startup_cache::lock_file(&path.with_added_extension("lock"))?;
+    // A protected opt-out, a prior runtime's selection and unreadable settings
+    // are all deliberate boundaries for automatic activation. Only an explicit
+    // replacement may supersede one. Serialize with deactivate and still use
+    // exclusive creation in case another writer does not honor our lock.
+    if !replace_existing && path.try_exists().map_err(|err| err.to_string())? {
+        return Ok(false);
+    }
     let sealed =
         bonsai_windows_credentials::protect_private_data(clear).map_err(|err| err.to_string())?;
-    crate::fs_guard::write_atomic_bytes(&path, &sealed).map_err(|err| err.to_string())
+    if replace_existing {
+        crate::fs_guard::write_atomic_bytes(&path, &sealed).map_err(|err| err.to_string())?;
+        return Ok(true);
+    }
+    match crate::fs_guard::write_new_atomic_bytes(&path, &sealed) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(err) => Err(err.to_string()),
+    }
 }
 
 pub(super) fn deactivate(req: DeactivateRequest) -> Result<Value> {
@@ -57,13 +77,83 @@ pub(super) fn deactivate(req: DeactivateRequest) -> Result<Value> {
         &req.data_directory,
         variant,
         &weight_edits::encode(variant, None)?,
+        true,
     )?;
     Ok(
         json!({"schemaVersion":1, "operation":"deactivate", "bonsai25Variant":variant, "active":false}),
     )
 }
 
-pub(super) fn activate(mut req: PlanRequest) -> Result<Value> {
+fn plan(data: &Path, primary: Option<&Path>) -> PlanRequest {
+    PlanRequest {
+        schema_version: super::SCHEMA_VERSION,
+        data_directory: data.to_owned(),
+        bonsai25_variant: None,
+        primary_path: primary.map(Path::to_owned),
+        primary_scale_bits: None,
+        extra_paths: Vec::new(),
+        compacted_ffn_path: None,
+        ffn_compensation_path: None,
+        steering_path: None,
+        json: true,
+    }
+}
+
+pub(crate) fn activate_primary(
+    data: &Path,
+    primary: &Path,
+    expected_sha256: &str,
+    replace_existing: bool,
+) -> Result<Value> {
+    let mut req = plan(data, Some(primary));
+    req.bonsai25_variant = Some(Bonsai25Variant::Pq2);
+    activate_pinned(
+        req,
+        &[("primaryAdapter", expected_sha256)],
+        replace_existing,
+    )
+}
+
+pub(crate) fn activate_steering(
+    data: &Path,
+    steering: &Path,
+    expected_sha256: &str,
+    primary: Option<&Path>,
+    variant: Bonsai25Variant,
+    replace_existing: bool,
+) -> Result<Value> {
+    let mut req = plan(data, primary);
+    req.bonsai25_variant = Some(variant);
+    req.steering_path = Some(steering.to_owned());
+    activate_pinned(req, &[("steering", expected_sha256)], replace_existing)
+}
+
+pub(crate) fn activate_ffn(
+    data: &Path,
+    primary: Option<&Path>,
+    compacted: (&Path, &str),
+    recovery: Option<(&Path, &str)>,
+    replace_existing: bool,
+) -> Result<Value> {
+    let mut req = plan(data, primary);
+    req.compacted_ffn_path = Some(compacted.0.to_owned());
+    let mut pins = vec![("compactedFfn", compacted.1)];
+    if let Some((path, pin)) = recovery {
+        req.ffn_compensation_path = Some(path.to_owned());
+        pins.push(("ffnCompensation", pin));
+    }
+    activate_pinned(req, &pins, replace_existing)
+}
+
+pub(super) fn activate(req: PlanRequest) -> Result<Value> {
+    activate_pinned(req, &[], true)
+}
+
+fn activate_pinned(
+    mut req: PlanRequest,
+    expected_pins: &[(&str, &str)],
+    replace_existing: bool,
+) -> Result<Value> {
     // Activation means the first turn uses the normal scale. A launch override
     // for a different calibrated scale cannot be represented by this default.
     let expected = if req.primary_path.is_some() {
@@ -80,6 +170,13 @@ pub(super) fn activate(mut req: PlanRequest) -> Result<Value> {
         return Err("Local defaults require primary scale 1.0, or zero without a primary.".into());
     }
     let report = run_plan(&req)?;
+    // A generated artifact can be replaced between publication and planning.
+    // Bind these producer identities before trusting the plan's install pins.
+    for &(name, digest) in expected_pins {
+        if !crate::identity::is_lower_hex(digest, 64) || report[name]["sha256"] != digest {
+            return Err(format!("The {name} artifact changed before activation."));
+        }
+    }
     if report["launcherAdapterStackEligible"] != true
         || (req.compacted_ffn_path.is_some()
             && report["compactedFfn"]["researchLauncherFlagsEligible"] != true)
@@ -118,6 +215,21 @@ pub(super) fn activate(mut req: PlanRequest) -> Result<Value> {
         }
     }
     let clear = weight_edits::encode(variant, Some(stack.clone()))?;
+    let skip = || {
+        json!({
+            "schemaVersion":1,"operation":"activate","activated":false,
+            "bonsai25Variant":variant,"reason":"selection-exists",
+        })
+    };
+    // Avoid copying a large adapter into an unused cache slot. The decision
+    // is checked again under the publication lock after installing the files.
+    if !replace_existing {
+        let path = weight_edits::selection_path(data, variant);
+        bonsai_artifacts::validate_external_path(&path).map_err(|err| err.to_string())?;
+        if path.try_exists().map_err(|err| err.to_string())? {
+            return Ok(skip());
+        }
+    }
     let sources = req
         .primary_path
         .iter()
@@ -144,9 +256,11 @@ pub(super) fn activate(mut req: PlanRequest) -> Result<Value> {
     if guards.len() != stack.pins().count() {
         return Err("Incomplete weight edit installation.".into());
     }
-    publish(data, variant, &clear)?;
+    if !publish(data, variant, &clear, replace_existing)? {
+        return Ok(skip());
+    }
     Ok(json!({
-        "schemaVersion":1, "operation":"activate", "active":true, "bonsai25Variant":variant,
+        "schemaVersion":1, "operation":"activate", "active":true, "activated":true, "bonsai25Variant":variant,
         "baseModelSha256":variant.sha256(), "stack":stack, "memoryLedger":report["memoryLedger"],
         "appliesOnNextLaunch":true, "behaviorQualified":false, "performanceQualified":false
     }))

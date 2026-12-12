@@ -31,6 +31,73 @@ fn write(path: &Path, value: &Value) -> crate::Result<String> {
     Ok(sha256(&bytes))
 }
 
+#[cfg(windows)]
+#[test]
+fn sensitivity_omission_activates_only_frozen_rank_zero_sites() -> crate::Result<()> {
+    use bonsai_cpu_policy::chat_startup::weight_edits::{Pin, Role};
+    let scratch = crate::bounded_input::ScratchDir::new("W8-omission")?;
+    let input_path = scratch.join("sites.json");
+    let request_path = scratch.join("activate.json");
+    let site = |layer, groups: &[u32]| {
+        json!({
+            "layer":layer,"role":"ffn","magnitudeScore":1.0,"branchMagnitude":1.0,
+            "logitDeltaL2":0.1,"residualDrift":0.1,
+            "candidates":[{"omittedGroups":groups,"recoveryRank":0,"expectedKlLoss":0.0}]
+        })
+    };
+    let mut sensitivity = json!({
+        "schemaVersion":2,"weightRepresentation":"Bonsai-2.5-PTQ1_0","maxRecoveryFactorBytes":0,
+        "fitPromptSha256s":["a".repeat(64)],"devPromptSha256s":["b".repeat(64)],
+        "heldoutPromptSha256s":["c".repeat(64)],"sites":[site(7,&[0,2]),site(1,&[])]
+    });
+    let receipt = crate::ffn_plan::run(sensitivity.clone())?;
+    let mut request = json!({
+        "schemaVersion":1,"operation":"activate-omission","dataDirectory":scratch.path(),
+        "sensitivityPath":input_path,"selectionInputSha256":receipt["selectionInputSha256"],
+        "frozenSelectionSha256":receipt["frozenSelectionSha256"]
+    });
+    write(&input_path, &sensitivity)?;
+    write(&request_path, &request)?;
+    let installed = run(crate::cli::request(
+        "calibration-manifest",
+        &["--request".into(), request_path.into_os_string()],
+    )?)?;
+    assert_eq!(installed["activation"]["activated"], true);
+    assert_eq!(installed["activation"]["bonsai25Variant"], "ptq1");
+    assert_eq!(installed["siteCount"], 1);
+    let stack = &installed["activation"]["stack"];
+    assert!(stack["recovery"].is_null() && stack["primary"].is_null());
+    let pin: Pin = serde_json::from_value(stack["plan"].clone()).map_err(|e| e.to_string())?;
+    assert_eq!(installed["compactedPlanSha256"], pin.sha256);
+    let bytes = std::fs::read(pin.path(scratch.path(), Role::Plan)?).map_err(|e| e.to_string())?;
+    assert_eq!(
+        super::decode(&bytes)?,
+        json!({
+            "schemaVersion":1,"weightRepresentation":"current-repacked-PTQ1_0",
+            "sites":[{"layer":7,"omittedGroups":[0,2],"recoveryRank":0}]
+        })
+    );
+    assert_eq!(
+        run(request.clone())?["activation"]["reason"],
+        "selection-exists"
+    );
+    request["replaceExisting"] = json!(true);
+    let mut forged = request.clone();
+    forged["frozenSelectionSha256"] = json!("0".repeat(64));
+    assert!(run(forged).is_err());
+    sensitivity["heldoutPromptSha256s"] = json!(["d".repeat(64)]);
+    write(&input_path, &sensitivity)?;
+    assert!(run(request.clone()).is_err());
+    sensitivity["sites"][0]["candidates"][0]["recoveryRank"] = json!(1);
+    sensitivity["maxRecoveryFactorBytes"] = json!(40960);
+    write(&input_path, &sensitivity)?;
+    let ranked = crate::ffn_plan::run(sensitivity)?;
+    request["selectionInputSha256"] = ranked["selectionInputSha256"].clone();
+    request["frozenSelectionSha256"] = ranked["frozenSelectionSha256"].clone();
+    assert!(run(request).is_err_and(|err| err.contains("zero recovery ranks")));
+    Ok(())
+}
+
 fn vector(first: f32) -> Vec<f32> {
     let mut row = vec![0.0; 5120];
     row[0] = first;
@@ -182,6 +249,15 @@ fn compose_recovery_replays_each_site_and_binds_the_exact_mixed_plan() -> crate:
     let mut reversed = compose.clone();
     reversed["replays"] = json!([replays[1], replays[0]]);
     assert!(run(reversed).is_err());
+    let mut substituted = compose.clone();
+    let mut altered = plan.clone();
+    altered["sites"][1]["omittedGroups"] = json!([7]);
+    substituted["compactedPlanSha256"] = json!(write(&plan_path, &altered)?);
+    assert!(run(substituted).is_err_and(|error| error.contains("physical inventory")));
+    write(&plan_path, &plan)?;
+    let mut inconsistent = compose.clone();
+    inconsistent["replays"][1]["selectedSites"][0]["recoveryRank"] = json!(2);
+    assert!(run(inconsistent).is_err_and(|error| error.contains("physical inventory")));
     assert!(!output_path.exists());
     let receipt = run(compose.clone())?;
     assert_eq!(receipt["status"], "independent-site-replays-verified");
@@ -201,6 +277,28 @@ fn compose_recovery_replays_each_site_and_binds_the_exact_mixed_plan() -> crate:
         report["compactedFfn"]["researchLauncherFlagsEligible"],
         bonsai_cpu_policy::chat_startup::pinned_prism_version_supports_v0_1_55()
     );
+    #[cfg(windows)]
+    {
+        let activation = run(json!({
+            "schemaVersion":1,"operation":"activate-recovery","dataDirectory":scratch.path(),
+            "replay":{"schemaVersion":1,"operation":"compose-recovery","compactedPlanPath":plan_path,
+                "compactedPlanSha256":plan_sha256,"replays":replays}
+        }));
+        if bonsai_cpu_policy::chat_startup::pinned_prism_version_supports_v0_1_55() {
+            let installed = activation?;
+            assert_eq!(installed["activation"]["activated"], true);
+            assert_eq!(
+                installed["activation"]["stack"]["plan"]["sha256"],
+                plan_sha256
+            );
+            assert_eq!(
+                installed["activation"]["stack"]["recovery"]["sha256"],
+                receipt["recoverySetSha256"]
+            );
+        } else {
+            assert!(activation.is_err_and(|err| err.contains("0.1.55")));
+        }
+    }
     // Even a change at an uncorrected site changes the composition.
     plan["sites"][1]["omittedGroups"] = json!([7]);
     write(&plan_path, &plan)?;
@@ -354,6 +452,34 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
         budget["compactedFfn"]["runtimeFactorInventoryMatched"],
         true
     );
+    #[cfg(windows)]
+    {
+        let mut automatic = json!({"schemaVersion":1,"operation":"activate-recovery",
+            "dataDirectory":scratch.path(),"replay":check});
+        assert!(run(automatic.clone()).is_err());
+        automatic["replay"]["compactedPlanOutputPath"] = Value::Null;
+        automatic["replay"]["ownerDeadlineTick"] = json!(1000);
+        assert!(run(automatic.clone()).is_err());
+        automatic["replay"]["ownerDeadlineTick"] = Value::Null;
+        let installed = run(automatic.clone())?;
+        assert_eq!(installed["activation"]["activated"], true);
+        assert_eq!(
+            installed["activation"]["stack"]["plan"]["sha256"],
+            verified["compactedPlanSha256"]
+        );
+        assert_eq!(
+            installed["activation"]["stack"]["recovery"]["sha256"],
+            fitted["artifactSha256"]
+        );
+        assert_eq!(installed["activation"]["appliesOnNextLaunch"], true);
+        assert_eq!(run(automatic)?["activation"]["reason"], "selection-exists");
+        assert!(
+            std::fs::read_dir(scratch.path())
+                .map_err(|e| e.to_string())?
+                .all(|entry| entry
+                    .is_ok_and(|item| !item.file_name().to_string_lossy().starts_with(".ffn-")))
+        );
+    }
     let stack_request = json!({"operation":"plan","dataDirectory":scratch.path(),
         "compactedFfnPath":plan_path,"ffnCompensationPath":recovery_path});
     let mut orphan = stack_request.clone();
@@ -481,6 +607,19 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
     assert_eq!(rejected["developmentScreen"]["passed"], false);
     assert!(rejected["compactedPlanSha256"].is_null());
     assert!(!rejected_path.exists());
+    #[cfg(windows)]
+    {
+        use bonsai_cpu_policy::{Bonsai25Variant, chat_startup::weight_edits};
+        let path = weight_edits::selection_path(scratch.path(), Bonsai25Variant::Pq2);
+        let saved = std::fs::read(&path).map_err(|e| e.to_string())?;
+        let mut automatic = json!({"schemaVersion":1,"operation":"activate-recovery",
+            "dataDirectory":scratch.path(),"replaceExisting":true,"replay":check});
+        automatic["replay"]["compactedPlanOutputPath"] = Value::Null;
+        let losing = run(automatic)?;
+        assert_eq!(losing["replay"], rejected);
+        assert_eq!(losing["activation"]["activated"], false);
+        assert_eq!(std::fs::read(path).map_err(|e| e.to_string())?, saved);
+    }
     replay["rows"][0]["compensatedBranch"][1] = json!(1.0);
     check["captureFileSha256"] = json!(write(&capture_path, &replay)?);
     assert!(matches!(run(check),Err(e) if e.contains("source-order F32")));

@@ -10,9 +10,13 @@ use serde_json::{Value, json};
 use super::{Hasher, Plan, Request};
 use crate::identity::{is_lower_hex, sha256};
 
+#[cfg(windows)]
+mod activate;
 mod compose;
 #[cfg(windows)]
 mod supervise;
+#[cfg(windows)]
+pub(super) use activate::{activate_omission, activate_recovery};
 pub(super) use compose::compose_recovery;
 
 #[derive(Deserialize)]
@@ -265,25 +269,16 @@ fn check_probe_request(req: &ProbeCheck, manifest: &Plan) -> crate::Result<Value
     )
 }
 
-fn verify_selection(
-    manifest: &Plan,
-    selected_sites: &[Value],
-    rank: u64,
-    plan_representation: &str,
-) -> crate::Result<String> {
-    let capture = &manifest.capture;
-    let rep = manifest.representation()?;
-    let plan_rep = match rep {
-        "Bonsai-2.5-PQ2_0" => "PQ2_0",
-        "Bonsai-2.5-PTQ1_0" => "current-repacked-PTQ1_0",
-        _ => return Err("Unsupported W8 representation.".into()),
-    };
+fn physical_sites(selected_sites: &[Value]) -> crate::Result<Vec<Value>> {
     if selected_sites.is_empty() || selected_sites.len() > 64 {
         return Err("W8 selection requires 1..=64 unique physical FFN layers.".into());
     }
     let mut layers = BTreeSet::new();
     let mut explicit_sites = Vec::new();
     for site in selected_sites {
+        if site.get("omitted_groups").is_some() {
+            return Err("W8 selection has ambiguous omitted groups.".into());
+        }
         let layer = site["layer"]
             .as_u64()
             .ok_or("Missing selected FFN layer.")?;
@@ -303,6 +298,23 @@ fn verify_selection(
         explicit_sites.push(json!({"layer":layer,"recoveryRank":rank,"omittedGroups":groups}));
     }
     explicit_sites.sort_by_key(|site| site["layer"].as_u64());
+    Ok(explicit_sites)
+}
+
+fn verify_selection(
+    manifest: &Plan,
+    selected_sites: &[Value],
+    rank: u64,
+    plan_representation: &str,
+) -> crate::Result<String> {
+    let capture = &manifest.capture;
+    let rep = manifest.representation()?;
+    let plan_rep = match rep {
+        "Bonsai-2.5-PQ2_0" => "PQ2_0",
+        "Bonsai-2.5-PTQ1_0" => "current-repacked-PTQ1_0",
+        _ => return Err("Unsupported W8 representation.".into()),
+    };
+    let explicit_sites = physical_sites(selected_sites)?;
     let geometry = json!({"schemaVersion":1,"weightRepresentation":plan_representation,"sites":explicit_sites});
     crate::ffn_plan::run(geometry.clone())?;
     let selected = explicit_sites

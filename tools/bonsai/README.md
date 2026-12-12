@@ -895,7 +895,9 @@ It never starts a model or runs an additional calibration workload.
    and `tickFrequency` from the nested offline requests. Each replay retains
    its own reviewed manifest, fitting plan, geometry, control and byte pins.
    Use one common source and identical ordered cases, splits, held-out
-   packet, token sequences and capture indices across layers.
+   packet, token sequences and capture indices across layers. All fits must
+   select the same physical layers and omitted groups, including omission-only
+   layers. A lower effective recovery rank must match the exported factors.
 3. The tool replays each pair of captures, requires every development
    screen to pass, rechecks the exact compacted plan and publishes a new
    schema-3 set only on success. The set embeds 2–64 original schema-2
@@ -912,6 +914,40 @@ It never starts a model or runs an additional calibration workload.
 Changing a rank-zero layer also invalidates the set. No independent-site
 replay proves that earlier edits preserve later hidden inputs. Require
 composed changed-prefix and full-answer controls before promotion.
+
+### Activate a replayed FFN edit locally
+
+On Windows, pass a schema-1 request to
+`bonsai-tools calibration-manifest --request C:\Edits\activate.json`.
+Set `operation` to `activate-recovery`, `dataDirectory` to an existing
+absolute chat data folder and `replay` to the complete offline
+`check-replay` request above. Omit `ownerDeadlineTick`, `tickFrequency`
+and `compactedPlanOutputPath`. For Prism 0.1.55 or newer you can instead
+use the complete `compose-recovery` request without `outputPath`.
+Supply `primaryPath` only for the exact primary adapter calibrated at 1.0.
+The adapter-free profile uses zero.
+
+This operation replays the pinned captures offline. On a passing development
+screen it generates the one-site plan or multi-site recovery set, verifies
+both output identities through the stack planner and installs the pair for
+the next chat launch. The temporary output is removed. The receipt keeps
+the replay diagnostics separate from `activation.activated`. A prior selection
+or opt-out returns `selection-exists`. Use `replaceExisting: true` to replace
+that entire local stack explicitly. A losing single-site screen returns
+`replay-development-rejected` and preserves the selection.
+Use [local rollback](../../docs/chat-packages.md#local-weight-edits) to
+restore ordinary discovery. Activation leaves the packaged model and runtime
+unchanged and confers no quality, memory or performance verdict.
+
+For an adapter-free omission-only selection, run `ffn-plan` on the reviewed
+schema-2 sensitivity request first. Freeze both `selectionInputSha256` and
+`frozenSelectionSha256` from that receipt. To install the selected profile,
+pass a schema-1 request to the same `calibration-manifest` command with
+`operation` set to `activate-omission`, the two pins, `dataDirectory` and
+`sensitivityPath` pointing to the original sensitivity request (up to 16 MiB).
+The tool reruns selection, checks both identities and installs only the
+physical omissions in a minimal schema-1 plan. Empty selections and any
+positive recovery rank are rejected. The same `replaceExisting` rules apply.
 
 ## Bonsai 2.5 teacher-forced comparison
 
