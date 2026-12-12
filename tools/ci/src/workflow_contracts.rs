@@ -258,10 +258,14 @@ impl Concurrency {
 struct Matrix {
     #[serde(default)]
     include: Vec<BTreeMap<String, YamlScalar>>,
+    #[serde(flatten)]
+    axes: BTreeMap<String, Value>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct Strategy {
+    #[serde(default, rename = "fail-fast")]
+    fail_fast: Option<bool>,
     #[serde(default)]
     matrix: Option<Matrix>,
 }
@@ -1919,6 +1923,49 @@ fn check_model_acceptance_owner(
     )
 }
 
+fn check_asr_matrix(job: &Job) -> Result<()> {
+    const PROFILES: &str = r#"${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-speech-asr') && '["Foundation","Native"]' || '["Foundation"]') }}"#;
+    let strategy = job.strategy.as_ref().ok_or("Missing ASR strategy.")?;
+    let matrix = strategy.matrix.as_ref().ok_or("Missing ASR matrix.")?;
+    require(
+        !job.has_continue_on_error()
+            && strategy.fail_fast == Some(false)
+            && matrix.include.is_empty()
+            && matrix.axes.len() == 1
+            && matrix.axes.get("profile").and_then(Value::as_str) == Some(PROFILES),
+        "ASR must run all-feature checks and an independent production build on affected pushes.",
+    )?;
+    let [checkout, check, stage, upload] = job.steps.as_slice() else {
+        return Err(
+            "ASR must check out, check or build, then export only the production service.".into(),
+        );
+    };
+    require(
+        checkout.uses_prefix("actions/checkout@")
+            && checkout.if_cond.is_none()
+            && check.uses_exact("$/.github/actions/check-rust")
+            && check.if_cond.is_none()
+            && check.with.len() == 4
+            && check.with_str("lane") == Some("asr")
+            && check.with_str("affected") == Some("${{ needs.changes.outputs.packages }}")
+            && check.with_str("profile") == Some("${{ matrix.profile }}")
+            && check.with_str("build-only")
+                == Some("${{ matrix.profile == 'Native' && 'true' || 'false' }}")
+            && [stage, upload].iter().all(|step| {
+                step.if_cond.as_ref().and_then(YamlScalar::as_str)
+                    == Some("matrix.profile == 'Native'")
+            })
+            && stage.contains_in_run(
+                "stage_release_lane.ps1') -Lane 'asr' -Executable 'bonsai-speech-asr.exe'",
+            )
+            && stage.contains_in_run("-Revision $env:GITHUB_SHA")
+            && upload.uses_prefix("actions/upload-artifact@")
+            && upload.with_str("name") == Some("release-build-asr")
+            && upload.with_str("if-no-files-found") == Some("error"),
+        "Only the Native ASR build may export the production service. All-feature checks must still run.",
+    )
+}
+
 /// Verify Foundation orchestration, handoff, release, and lane contracts.
 pub(in crate::command) fn verify_foundation_handoff(
     root: &Path,
@@ -2320,11 +2367,11 @@ pub(in crate::command) fn verify_foundation_handoff(
             !job.any_step_field_contains("bonsai-tools"),
             format!("{job_name} cannot contain `bonsai-tools`."),
         )?;
-        require(
-            job.strategy.is_none(),
-            format!("{job_name} cannot define `strategy`."),
-        )?;
         if job_name == "speech-tts" {
+            require(
+                job.strategy.is_none(),
+                format!("{job_name} cannot define `strategy`."),
+            )?;
             for forbidden in ["build-only", "profile"] {
                 require(
                     !job.steps
@@ -2334,37 +2381,7 @@ pub(in crate::command) fn verify_foundation_handoff(
                 )?;
             }
         } else {
-            for forbidden in ["build-only", "profile"] {
-                require(
-                    !primary_check_rust.with.contains_key(forbidden),
-                    format!("primary speech check-rust cannot contain `{forbidden}`."),
-                )?;
-            }
-            if let Some(release_step) = job
-                .steps
-                .iter()
-                .find(|step| step.with.contains_key("build-only"))
-            {
-                require(
-                    release_step.if_cond.as_ref().is_some_and(|cond| {
-                        cond.contains(
-                            "github.event_name == 'push' && github.ref == 'refs/heads/main'",
-                        )
-                    }) && release_step.with_str("profile") == Some("Native")
-                        && release_step.with_str("build-only") == Some("true")
-                        && job.steps.iter().any(|step| {
-                            step.uses_prefix("actions/upload-artifact@")
-                                && step.with_str("name") == Some("release-build-asr")
-                        }),
-                    "speech release export condition/inputs mismatch.",
-                )?;
-                require(
-                    !job.steps
-                        .iter()
-                        .any(|step| step.with_str("github-release") == Some("true")),
-                    "speech release export in Foundation cannot set `github-release: 'true'`.",
-                )?;
-            }
+            check_asr_matrix(job)?;
         }
     }
     require(
@@ -3100,6 +3117,29 @@ mod tests {
                 .ok_or("Release test fixture missing required dispatch input.")?;
             input.required = None;
             assert!(check_release_dispatch_workflow(&mutated).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn foundation_asr_matrix_rejects_lost_checks_or_mixed_exports() -> Result<()> {
+        let root = crate::command::test_workspace_root();
+        let raw = read_normalized(&root, ".github/workflows/foundation.yml")?;
+        for (old, new) in [
+            (r#"["Foundation","Native"]"#, r#"["Native"]"#),
+            ("fail-fast: false", "fail-fast: true"),
+            (
+                "          profile: ${{ matrix.profile }}",
+                "          profile: Native",
+            ),
+            ("matrix.profile == 'Native' && 'true'", "true && 'true'"),
+            ("if: matrix.profile == 'Native'", "if: true"),
+            ("name: release-build-asr", "name: release-build-tts"),
+        ] {
+            let mutated = raw.replace(old, new);
+            assert_ne!(mutated, raw, "mutation had no effect for {old}");
+            let workflow: Workflow = parse_yaml(&mutated, "mutated ASR matrix")?;
+            assert!(check_asr_matrix(&workflow.jobs["speech"]).is_err(), "{old}");
         }
         Ok(())
     }

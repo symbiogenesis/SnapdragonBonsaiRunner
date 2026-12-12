@@ -42,8 +42,10 @@ result independently.
 Each production package has one owning lane. Foundation's ASR lane uses
 `--all-features` for its analyzer, documentation, test and build phases. This
 covers the Rust service, qualification executable and replay executable.
-Release uses the registered `Native` profile to link the Rust service with
-`rust-service`. S2 still requires separate actual-model and device acceptance.
+Affected main pushes also link the production service with `rust-service` in a
+parallel `Native` matrix job. Each job restores its own cache on a separate
+runner. Only `Native` stages the ASR release artifact. Both jobs must pass
+when selected. S2 still requires separate actual-model and device acceptance.
 
 The production build and the Rust checks have separate immutable Cargo cache
 suffixes. Each job can start from its own prior compiler outputs. All selected
