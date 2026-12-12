@@ -8,7 +8,12 @@ use super::super::native_boundary;
 use crate::Result;
 use crate::impact::workspace::ScratchDir;
 
-pub(super) fn verify_inventory(root: &Path, commit: &str, operation: &str) -> Result<()> {
+pub(super) fn verify_inventory(
+    root: &Path,
+    commit: &str,
+    operation: &str,
+    check_release: bool,
+) -> Result<()> {
     let verify = || {
         let scratch = ScratchDir::new("Bonsai-ReleaseBoundary")?;
         let index = scratch.path().join("index");
@@ -39,12 +44,22 @@ pub(super) fn verify_inventory(root: &Path, commit: &str, operation: &str) -> Re
             "--all",
             "--ignore-skip-worktree-bits",
         ])?;
-        native_boundary::verify_in_tree(&source)
+        native_boundary::verify_in_tree(&source).map_err(|error| {
+            format!(
+                "Native boundary check failed: {error}\n\
+                 Review tools/ci/native-boundary.runner.json against Runner main and commit the correction."
+            )
+        })?;
+        if check_release {
+            // Reuse this checkout before any Prism publication. The prepared
+            // Runner tag is checked separately on the reserved outgoing tip.
+            super::super::release_validate::verify_release_source(&source, "")?;
+        }
+        Ok::<_, String>(())
     };
     verify().map_err(|error| {
         format!(
-            "Runner source {commit} failed the native boundary check for operation {operation}: {error}\n\
-             Review tools/ci/native-boundary.runner.json against Runner main and commit the correction. \
+            "Runner source {commit} failed preflight for operation {operation}: {error}\n\
              Preview a new operation, or use -RefreshRunnerSource on this operation if Prism publication has already started."
         )
     })
@@ -129,14 +144,26 @@ mod tests {
             serde_json::to_vec(&manifest)?,
         )?;
         fs::write(root.join(".gitattributes"), b"workflow.yml text eol=crlf\n")?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace.package]\nversion = \"0.3.0\"\n",
+        )?;
         let workflow = root.join("workflow.yml");
         fs::write(&workflow, expected)?;
         let reviewed = commit()?;
         fs::write(&workflow, b"unreviewed build edge\r\n")?;
         let stale = commit()?;
-        verify_inventory(root, &reviewed, "test-release")?;
+        verify_inventory(root, &reviewed, "test-release", false)?;
+        fs::write(root.join("README.md"), "Uncommitted release preparation")?;
+        let error = verify_inventory(root, &reviewed, "test-release", true)
+            .err()
+            .ok_or("Missing committed Runner release inputs passed preflight.")?;
+        assert!(
+            error.contains("test-release") && error.contains("README"),
+            "{error}"
+        );
         fs::write(workflow, expected)?;
-        let error = verify_inventory(root, &stale, "test-release")
+        let error = verify_inventory(root, &stale, "test-release", true)
             .err()
             .ok_or("The stale committed edge passed using working-tree bytes.")?;
         assert!(error.contains("Native boundary identity changed: workflow.yml"));

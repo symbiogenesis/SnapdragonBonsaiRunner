@@ -1251,7 +1251,7 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         }
         runner.check_local_tag(None)?;
         manifests::verify_runner_source(runner.root, &plan)?;
-        runner_source::verify_inventory(runner.root, &runner_head, &name)?;
+        runner_source::verify_inventory(runner.root, &runner_head, &name, true)?;
         plan.runner_base_commit = runner_head;
         let summary = serde_json::to_string_pretty(&plan).map_err(|error| error.to_string())?;
         write_state(&plan_file, summary.as_bytes())?;
@@ -1271,7 +1271,7 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         } else {
             &plan.runner_base_commit
         };
-        runner_source::verify_inventory(runner.root, inventory_commit, &name)?;
+        runner_source::verify_inventory(runner.root, inventory_commit, &name, !prism_only)?;
     }
     if include_prism_runtime && plan.reuse_prism_from.is_some() && !plan.include_prism_runtime {
         return Err("Use -IncludePrismRuntime when planning the original Prism operation.".into());
