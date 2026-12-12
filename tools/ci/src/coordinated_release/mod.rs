@@ -651,6 +651,35 @@ fn default_operation_name(runner: &Path) -> Result<String> {
     Ok(format!("release-v{}", version.replace('.', "-")))
 }
 
+fn select_operation(
+    runner: &Path,
+    explicit: Option<&str>,
+    reserved: Option<&promotion::Reservation>,
+) -> Result<String> {
+    // Preparing Runner advances its workspace version. Deriving the name again
+    // would start the next patch instead of following the original dispatch.
+    match (explicit, reserved) {
+        (Some(name), _) => Ok(name.into()),
+        (None, Some(reservation)) => Ok(reservation.operation.clone()),
+        (None, None) => default_operation_name(runner),
+    }
+}
+
+fn has_preparation(runner: &Path, prism: &Path, state: &Path, name: &str) -> Result<bool> {
+    let prefix = format!("refs/coordinated-releases/{name}/");
+    for root in [runner, prism] {
+        if !git(
+            root,
+            &["for-each-ref", "--count=1", "--format=%(refname)", &prefix],
+        )?
+        .is_empty()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(state.join("runner").exists() || state.join("prism").exists())
+}
+
 pub(in crate::command) fn verify_runner_pins(root: &Path) -> Result<()> {
     let pin = github::local_runtime_pin(root)?;
     prism_runtime::verify_reference_pin(root, &pin)?;
@@ -1100,16 +1129,7 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
                 .into(),
         );
     }
-    let name = match explicit_operation.clone() {
-        Some(explicit) => explicit,
-        None => default_operation_name(&runner)?,
-    };
-    if !is_valid_operation_name(&name)
-        || reuse
-            .as_ref()
-            .is_some_and(|old| !is_valid_operation_name(old) || old == &name)
-        || runner == prism
-    {
+    if runner == prism {
         return Err(USAGE.into());
     }
     let prism_only = action == Some("--publish-prism-only");
@@ -1129,9 +1149,27 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         return Err("Run from a normal shell with no Git repository or index override.".into());
     }
     let state_root = common_dir(&runner)?.join("coordinated-releases");
+    let _lock = promotion::lock(&state_root)?;
+    let reservation = promotion::read_reservation(&state_root)?;
+    let name = select_operation(&runner, explicit_operation.as_deref(), reservation.as_ref())?;
+    if !is_valid_operation_name(&name)
+        || reuse
+            .as_ref()
+            .is_some_and(|old| !is_valid_operation_name(old) || old == &name)
+    {
+        return Err(USAGE.into());
+    }
+    promotion::require_owner(&state_root, Some(&name))?;
     let state = operation_state_dir(&state_root, &name);
     fs::create_dir_all(&state).map_err(|error| error.to_string())?;
-    let _lock = promotion::lock(&state_root)?;
+    let plan_file = state.join("plan.json");
+    let stored = read_plan(&plan_file)?;
+    if stored.is_none() && (reservation.is_some() || action == Some("--abandon-reservation")) {
+        return Err(format!(
+            "Cannot recover operation {name} without its original release plan."
+        ));
+    }
+    log(&format!("Coordinated release operation {name}"))?;
     let (prism_head, runner_head) = thread::scope(|scope| {
         let prism_head = scope.spawn(|| validate_checkout(&prism, PRISM));
         let runner_head = validate_checkout(&runner, RUNNER);
@@ -1146,13 +1184,14 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         github::show_existing_main_runs(&prism, PRISM, &prism_head)?;
         github::show_existing_main_runs(&runner, RUNNER, &runner_head)?;
     }
-    let plan_file = state.join("plan.json");
-    let stored = read_plan(&plan_file)?;
     let stale_auto_preview = explicit_operation.is_none()
         && action.is_none()
+        && reservation.is_none()
         && stored.as_ref().is_some_and(|plan| {
-            plan.prism_base_commit != prism_head || plan.runner_base_commit != runner_head
-        });
+            plan.reuse_prism_from.is_none()
+                && (plan.prism_base_commit != prism_head || plan.runner_base_commit != runner_head)
+        })
+        && !has_preparation(&runner, &prism, &state, &name)?;
     let existing = stored.is_some() && !stale_auto_preview;
     let mut plan = match (stored, reuse.as_deref(), stale_auto_preview) {
         (Some(_), Some(_), _) => return Err("ReusePrismFrom requires a new operation name.".into()),
@@ -1262,6 +1301,13 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     }
     // A prepared operation already passed the Prism stage.
     let runner_prepared = runner.recorded_commit()?;
+    if let Some(reservation) = reservation
+        && (runner_prepared.as_ref() != Some(&reservation.commit) || reservation.tag != runner.tag)
+    {
+        return Err(format!(
+            "Operation {name} differs from its reserved Runner source or tag."
+        ));
+    }
     if prism_only && runner_prepared.is_some() {
         return Err("PublishPrismOnly requires an operation before Runner preparation.".into());
     }
@@ -1389,6 +1435,61 @@ mod tests {
         assert_eq!(renewed["runner_crates"][0]["new"], "0.1.14");
         assert_eq!(renewed["runner_crates"][0]["publish"], true);
         assert_eq!(renewed["runner_version"], "0.3.15");
+        Ok(())
+    }
+
+    #[test]
+    fn resume_prefers_the_reserved_operation_even_after_a_version_bump() -> Result<()> {
+        let root = canonical_path(crate::command::test_workspace_root())?;
+        let reservation = promotion::Reservation {
+            operation: "release-prior-patch".into(),
+            tag: "v0.3.14".into(),
+            commit: "a".repeat(40),
+        };
+        assert_eq!(
+            select_operation(&root, None, Some(&reservation))?,
+            reservation.operation
+        );
+        assert_eq!(
+            select_operation(&root, Some("explicit"), Some(&reservation))?,
+            "explicit"
+        );
+        assert_eq!(
+            select_operation(&root, None, None)?,
+            default_operation_name(&root)?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_prepared_prism_ref_protects_the_plan_before_runner_reservation() -> Result<()> {
+        let scratch = crate::impact::workspace::ScratchDir::new("BonsaiResume")?;
+        let root = scratch.path();
+        git(root, &["init"])?;
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-m",
+                "Prism",
+            ],
+        )?;
+        git(
+            root,
+            &[
+                "update-ref",
+                "refs/coordinated-releases/test-one/prism",
+                "HEAD",
+            ],
+        )?;
+        assert!(has_preparation(root, root, root, "test-one")?);
+        assert!(!has_preparation(root, root, root, "test")?);
         Ok(())
     }
 

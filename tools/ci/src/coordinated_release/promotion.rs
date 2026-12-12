@@ -93,7 +93,7 @@ pub(super) fn lock(state: &Path) -> Result<LockGuard> {
     Ok(LockGuard(lock))
 }
 
-fn read_reservation(state: &Path) -> Result<Option<Reservation>> {
+pub(super) fn read_reservation(state: &Path) -> Result<Option<Reservation>> {
     read_optional(&state.join(RESERVATION_FILE))?
         .map(|raw| {
             let reservation: Reservation =
