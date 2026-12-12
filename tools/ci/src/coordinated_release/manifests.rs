@@ -339,7 +339,12 @@ pub(super) fn plan(
         no_wait: false,
     };
     // Validate both sets of edits before the operation can change either repository.
-    prism_updates(prism, &prism_metadata, &plan)?;
+    prism_updates(
+        prism,
+        &prism_metadata,
+        &plan,
+        plan.published_runner_base(None),
+    )?;
     runner_updates(runner, &runner_metadata, &plan)?;
     Ok(plan)
 }
@@ -604,6 +609,7 @@ fn prism_updates(
     root: &Path,
     metadata: &Metadata,
     plan: &ReleasePlan,
+    runner_revision: &str,
 ) -> Result<ManifestUpdates, String> {
     let mut packages = BTreeMap::new();
     let mut workspace_release = None;
@@ -687,7 +693,7 @@ fn prism_updates(
                 root_table,
                 "symbiogenesis/SnapdragonBonsaiRunner",
                 &PRISM_WINDOWS_CRATES,
-                &plan.runner_base_commit,
+                runner_revision,
                 &mut edits,
             )?;
         }
@@ -856,8 +862,13 @@ fn write_updates(root: &Path, updates: ManifestUpdates) -> Result<Vec<String>, S
     Ok(changed)
 }
 
-pub(super) fn edit_prism(root: &Path, plan: &ReleasePlan) -> Result<Vec<String>, String> {
-    write_updates(root, prism_updates(root, &Metadata::read(root)?, plan)?)
+pub(super) fn edit_prism(
+    root: &Path,
+    plan: &ReleasePlan,
+    runner_revision: &str,
+) -> Result<Vec<String>, String> {
+    let updates = prism_updates(root, &Metadata::read(root)?, plan, runner_revision)?;
+    write_updates(root, updates)
 }
 
 pub(super) fn edit_runner(root: &Path, plan: &ReleasePlan) -> Result<Vec<String>, String> {

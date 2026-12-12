@@ -69,6 +69,16 @@ struct ReleasePlan {
     no_wait: bool,
 }
 
+impl ReleasePlan {
+    // Prism builds before Runner publishes its local commits. Its Git dependencies
+    // must use the reviewed public base, including any completed helper push.
+    fn published_runner_base<'a>(&'a self, helper_commit: Option<&'a str>) -> &'a str {
+        helper_commit
+            .or(self.runner_remote_base.as_deref())
+            .unwrap_or(&self.runner_base_commit)
+    }
+}
+
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct RunnerCrateChange {
     pub(super) name: String,
@@ -804,10 +814,7 @@ fn deploy(
     run_preflight: bool,
 ) -> Result<String> {
     let mode = effective_prism_mode(plan);
-    let remote_base = plan
-        .runner_remote_base
-        .as_deref()
-        .unwrap_or(&plan.runner_base_commit);
+    let remote_base = plan.published_runner_base(None);
     thread::scope(|scope| {
         let prism_preflight = scope.spawn(|| {
             if plan.reuse_prism_from.is_some() || mode == PrismStageMode::ReusePublishedRelease {
@@ -861,7 +868,7 @@ fn deploy(
         None
     };
     let effective_runner_base = post_crates_base.as_deref().unwrap_or(runner.base_commit);
-    let push_base = post_crates_base.as_deref().unwrap_or(remote_base);
+    let push_base = plan.published_runner_base(post_crates_base.as_deref());
     let runner_release_source = ReleaseSource {
         root: runner.root,
         state_dir: runner.state_dir,
@@ -878,7 +885,7 @@ fn deploy(
     };
     let prepared = if plan.reuse_prism_from.is_none() && mode == PrismStageMode::BuildAndPublish {
         let commit = prism.prepare(
-            |root| manifests::edit_prism(root, plan),
+            |root| manifests::edit_prism(root, plan, push_base),
             |root| {
                 let lock = read_input(root, "Cargo.lock")?;
                 registry_audit::verify(&[("Prism Cargo.lock", &lock)])?;
@@ -1507,6 +1514,22 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prism_uses_published_runner_source_when_local_main_is_ahead() -> Result<()> {
+        let mut plan: ReleasePlan = serde_json::from_value(serde_json::json!({
+            "prism_base": "a".repeat(40), "runner_base": "b".repeat(40),
+            "prism_version": "0.1.55", "runner_version": "0.3.43", "crates": [],
+        }))
+        .map_err(|error| error.to_string())?;
+        assert_eq!(plan.published_runner_base(None), plan.runner_base_commit);
+        let remote = "c".repeat(40);
+        plan.runner_remote_base = Some(remote.clone());
+        assert_eq!(plan.published_runner_base(None), remote);
+        let pushed = "d".repeat(40);
+        assert_eq!(plan.published_runner_base(Some(&pushed)), pushed);
+        Ok(())
+    }
 
     #[test]
     fn release_plan_retains_legacy_shape_and_records_prism_reuse() -> Result<()> {

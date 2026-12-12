@@ -129,8 +129,10 @@ Both repositories use exact Git pins for shared crates during releases.
 - Runner pins shared Prism crates (`bonsai-gguf`, `bonsai-native-hash`,
   `bonsai-neon-dot`, `bonsai-ternary`) to exact Prism Git commits via
   `Cargo.toml` `[workspace.dependencies]` and `[patch.crates-io]`.
-- Prism pins Runner's window helper crates (`bonsai-windows-credentials`,
-  `bonsai-windows-process`) to exact Runner Git commits.
+- Prism pins Runner's Windows helper crates (`bonsai-windows-credentials`,
+  `bonsai-windows-process`) to the reviewed GitHub base or the commit pushed by
+  the optional Runner crate stage. Local Runner commits travel with the later
+  Runner release push, so Prism can fetch its dependencies before that push.
 
 During preview the coordinator selects one of three Prism
 modes from `prism-inference` `HEAD`, `config/prism-inference.lock.json`,
