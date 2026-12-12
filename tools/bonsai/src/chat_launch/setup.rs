@@ -1,6 +1,8 @@
 //! First-run model artifacts bound to the same immutable policy as the broker.
 
 use super::{Request, external};
+#[cfg(all(windows, feature = "linalg"))]
+mod automatic_edit;
 use bonsai_cpu_policy::DaisyRoseLoraArtifact;
 use serde::Serialize;
 #[cfg(test)]
@@ -186,7 +188,19 @@ pub(super) fn prepare_model_artifacts(request: &Request, working: &Path) -> crat
     crate::startup_cancel::checkpoint()?;
     let selected = select_model_artifact(request)?;
     let daisyrose = selected_hosted_daisyrose(request, &selected.sha256)?;
-    prepare_resolved_model_artifacts(request, working, &selected, daisyrose.as_ref())
+    prepare_resolved_model_artifacts(request, working, &selected, daisyrose.as_ref())?;
+    #[cfg(all(windows, feature = "linalg"))]
+    {
+        crate::startup_cancel::checkpoint()?;
+        // Optional local optimization. The broker independently checks the
+        // cache and can still use the verified unedited parent or base.
+        if automatic_edit::prepare(request, &selected.sha256).is_err() {
+            let _ = std::io::stderr().write_all(
+                b"Could not prepare the local DaisyRose edit. Using normal adapter discovery.\n",
+            );
+        }
+    }
+    crate::startup_cancel::checkpoint()
 }
 
 fn selected_hosted_daisyrose(

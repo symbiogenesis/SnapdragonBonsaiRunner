@@ -200,6 +200,10 @@ pub struct LaunchCheck {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum DaisyRoseSelection {
+    Generated {
+        candidate: Box<bonsai_cpu_policy::DaisyRoseLoraArtifact>,
+        original: Box<bonsai_cpu_policy::DaisyRoseLoraArtifact>,
+    },
     Explicit {
         path: PathBuf,
         base_sha256: &'static str,
@@ -1350,7 +1354,19 @@ impl LaunchConfig {
             base_sha256,
         )
         .map_err(|_| LaunchError::Policy)?;
-        Ok(self.resolve_daisyrose_selection_with(pinned))
+        let selection = self.resolve_daisyrose_selection_with(pinned);
+        if let Some(DaisyRoseSelection::Pinned {
+            artifact,
+            explicitly_passed: false,
+        }) = &selection
+            && let Some(candidate) = self.automatic_daisyrose(artifact)
+        {
+            return Ok(Some(DaisyRoseSelection::Generated {
+                candidate: Box::new(candidate),
+                original: artifact.clone(),
+            }));
+        }
+        Ok(selection)
     }
 
     fn resolve_daisyrose_selection_with(
@@ -1464,6 +1480,19 @@ impl LaunchConfig {
         selection: &DaisyRoseSelection,
     ) -> Result<Option<VerifiedDaisyRose>, LaunchError> {
         match selection {
+            DaisyRoseSelection::Generated {
+                candidate,
+                original,
+            } => match Self::verify_pinned_daisyrose(candidate, false) {
+                Ok(adapter) => Ok(Some(adapter)),
+                Err(LaunchError::Adapter | LaunchError::Path) => {
+                    Self::verify_daisyrose_selection(&DaisyRoseSelection::Pinned {
+                        artifact: original.clone(),
+                        explicitly_passed: false,
+                    })
+                }
+                Err(error) => Err(error),
+            },
             DaisyRoseSelection::Explicit { path, base_sha256 } => {
                 let mut verified = Self::verify_explicit_multi_rank_adapter(path, 0, false)?;
                 let lock = bonsai_cpu_policy::DaisyRoseLoraLock::compiled()

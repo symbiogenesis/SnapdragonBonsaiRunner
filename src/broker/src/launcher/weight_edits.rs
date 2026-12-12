@@ -8,6 +8,52 @@ use bonsai_cpu_policy::chat_startup::weight_edits::{self, MAX_SELECTION_BYTES, R
 use super::{LaunchConfig, LaunchError, VerifiedLaunchGuards};
 
 impl LaunchConfig {
+    /// A local derived edit is optional and sheddable just like its parent.
+    /// Explicit graphs, a saved selection, or a deactivation take precedence.
+    pub(super) fn automatic_daisyrose(
+        &self,
+        parent: &bonsai_cpu_policy::DaisyRoseLoraArtifact,
+    ) -> Option<bonsai_cpu_policy::DaisyRoseLoraArtifact> {
+        let pq2 = bonsai_cpu_policy::Bonsai25Variant::Pq2;
+        if parent.has_remote_source()
+            || !parent.default_enabled
+            || parent.base_model_sha256 != pq2.sha256()
+            || self.residual_direction.is_some()
+            || self.no_residual_direction
+            || weight_edits::selection_path(&self.data, pq2)
+                .try_exists()
+                .ok()?
+        {
+            return None;
+        }
+        let path = weight_edits::automatic_daisyrose_path(&self.data);
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if !meta.is_file()
+            || bonsai_artifacts::is_redirect(&meta)
+            || !(1..=MAX_SELECTION_BYTES).contains(&meta.len())
+        {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        bonsai_artifacts::open_locked_file(&path)
+            .ok()?
+            .take(MAX_SELECTION_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if u64::try_from(bytes.len()).ok()? != meta.len() {
+            return None;
+        }
+        let clear = bonsai_windows_credentials::unprotect_private_data_zeroizing(&bytes).ok()?;
+        let pin = weight_edits::decode_automatic_daisyrose(&clear)?;
+        Some(bonsai_cpu_policy::DaisyRoseLoraArtifact {
+            path: pin.path(&self.data, Role::Adapter).ok()?,
+            filename: "adapter.gguf".into(),
+            bytes: pin.bytes,
+            sha256: pin.sha256,
+            ..parent.clone()
+        })
+    }
+
     pub(super) fn select_installed_edits(&mut self) -> Result<bool, LaunchError> {
         let Some(variant) = self.bonsai25_variant() else {
             return Ok(false);

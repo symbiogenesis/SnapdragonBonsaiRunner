@@ -118,6 +118,62 @@ pub fn selection_path(data: &Path, variant: Bonsai25Variant) -> PathBuf {
     data.join(format!("weight-edits-{}.dpapi", variant.as_str()))
 }
 
+/// A disposable cache of the frozen quarter-density A-factor edit. It is
+/// separate from the user's selected stack, including an explicit opt-out.
+#[must_use]
+pub fn automatic_daisyrose_path(data: &Path) -> PathBuf {
+    data.join("weight-edits-pq2-w2.dpapi")
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AutomaticDaisyRose {
+    recipe: String,
+    prism_version: String,
+    base_sha256: String,
+    parent_sha256: String,
+    candidate: Pin,
+}
+
+impl AutomaticDaisyRose {
+    fn current(candidate: Pin) -> Result<Self, String> {
+        let parent = crate::DaisyRoseLoraLock::compiled()?;
+        let variant = Bonsai25Variant::Pq2;
+        candidate.path(Path::new(""), Role::Adapter)?;
+        if parent.source.is_some()
+            || parent.base_model_sha256 != variant.sha256()
+            || parent.verified_copy_scale_tenths(variant.sha256(), &parent.sha256) == 0
+            || parent.sha256 == candidate.sha256
+            || candidate.bytes > parent.bytes.saturating_add(1024 * 1024)
+        {
+            return Err("Invalid local DaisyRose derivation.".into());
+        }
+        Ok(Self {
+            recipe: "w2-quarter-a-f16-v1".into(),
+            prism_version: pinned_prism_version().ok_or("Missing pinned runtime.")?,
+            base_sha256: parent.base_model_sha256,
+            parent_sha256: parent.sha256,
+            candidate,
+        })
+    }
+}
+
+/// Encode the replayed local edit for user-scoped protection.
+///
+/// # Errors
+/// Rejects invalid pins or an inapplicable parent lock.
+pub fn encode_automatic_daisyrose(candidate: Pin) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(&AutomaticDaisyRose::current(candidate)?).map_err(|err| err.to_string())
+}
+
+/// Recover a cache pin only for the current recipe, parent, base and runtime.
+/// The caller must independently verify the actual GGUF bytes.
+#[must_use]
+pub fn decode_automatic_daisyrose(clear: &[u8]) -> Option<Pin> {
+    let saved: AutomaticDaisyRose = serde_json::from_slice(clear).ok()?;
+    (saved == AutomaticDaisyRose::current(saved.candidate.clone()).ok()?).then_some(saved.candidate)
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Selection {
@@ -168,6 +224,27 @@ pub fn decode(bytes: &[u8], variant: Bonsai25Variant) -> Result<Option<Stack>, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_daisyrose_is_distinct_from_explicit_choices_and_binds_the_recipe()
+    -> Result<(), String> {
+        let pin = Pin {
+            bytes: 4096,
+            sha256: "d".repeat(64),
+        };
+        let raw = encode_automatic_daisyrose(pin.clone())?;
+        assert_eq!(decode_automatic_daisyrose(&raw), Some(pin));
+        let variant = Bonsai25Variant::Pq2;
+        assert!(decode(&raw, variant).is_err());
+        assert!(decode_automatic_daisyrose(&encode(variant, None)?).is_none());
+        for key in ["baseSha256", "parentSha256", "recipe", "prismVersion"] {
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+            value[key] = serde_json::json!("different");
+            assert!(decode_automatic_daisyrose(value.to_string().as_bytes()).is_none());
+        }
+        Ok(())
+    }
 
     #[test]
     fn local_weight_edits_pin_model_runtime_and_unique_immutable_objects() -> Result<(), String> {

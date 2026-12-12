@@ -763,6 +763,18 @@ fn daisyrose_pinned_verification_recovers_optional_local_copy() -> std::io::Resu
 
     let mut local = promoted.clone();
     local.url.clear();
+    let mut generated = local.clone();
+    generated.sha256 = "d".repeat(64);
+    let fallback =
+        LaunchConfig::verify_daisyrose_selection(&super::DaisyRoseSelection::Generated {
+            candidate: Box::new(generated),
+            original: Box::new(local.clone()),
+        })
+        .map_err(|err| std::io::Error::other(format!("{err:?}")))?
+        .ok_or_else(|| std::io::Error::other("Expected original after cache mismatch"))?;
+    assert_eq!(fallback.guard.sha256(), sha256);
+    assert!(fallback.sheddable);
+    drop(fallback);
     for explicit in [false, true] {
         let verified = verify(local.clone(), explicit)
             .map_err(|error| std::io::Error::other(format!("{error:?}")))?
