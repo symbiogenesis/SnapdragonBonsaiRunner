@@ -1360,6 +1360,7 @@ struct CompactedFfnSummary {
     planned_net_savings_bytes: u64,
     representation: crate::ffn_plan::Representation,
     sites: BTreeMap<u32, (Vec<usize>, usize)>,
+    explicit_ordered_plan: bool,
 }
 
 fn summarize_compacted_ffn(path: &Path) -> Result<CompactedFfnSummary> {
@@ -1372,6 +1373,13 @@ fn summarize_compacted_ffn(path: &Path) -> Result<CompactedFfnSummary> {
     // One canonical geometry implementation, including zero-recovery and mixed
     // plans. For a planner *receipt*, do not trust the supplied accounting:
     // reconstruct the explicit plan and compare its recomputed aggregate.
+    let explicit_ordered_plan = val.get("aggregate").is_none()
+        && val["schemaVersion"] == 1
+        && val["sites"].as_array().is_some_and(|sites| {
+            sites
+                .windows(2)
+                .all(|pair| pair[0]["layer"].as_u64() < pair[1]["layer"].as_u64())
+        });
     let evaluated = if let Some(claimed) = val.get("aggregate") {
         if val.get("layers").is_some() {
             return Err("Compacted FFN receipt has an ambiguous layer inventory.".into());
@@ -1470,6 +1478,7 @@ fn summarize_compacted_ffn(path: &Path) -> Result<CompactedFfnSummary> {
         representation: serde_json::from_value(evaluated["weightRepresentation"].clone())
             .map_err(|_| "Invalid canonical FFN representation.")?,
         sites: site_geometry,
+        explicit_ordered_plan,
     })
 }
 
@@ -1478,24 +1487,73 @@ struct FfnCompensationSummary {
     sha256: String,
     factor_payload_bytes: u64,
     geometry: crate::ffn_surrogate::RecoveryGeometry,
+    additional: Vec<crate::ffn_surrogate::RecoveryGeometry>,
+    plan_sha256: Option<String>,
 }
 
 fn summarize_ffn_compensation(path: &Path) -> Result<FfnCompensationSummary> {
-    let (file_bytes, sha256, mut val) = read_json_file_checked(
+    validate_existing_external_path(path, "--ffn-compensation")?;
+    let bytes = crate::bounded_input::read_regular_file(
         path,
-        "--ffn-compensation",
-        bonsai_artifacts::MAX_FFN_COMPENSATION_BYTES,
+        bonsai_artifacts::MAX_FFN_RECOVERY_SET_BYTES,
+        "FFN recovery exceeds its byte bound.",
     )?;
-    let geometry = crate::ffn_surrogate::recovery_geometry(&mut val)?;
-    let factor_payload_bytes =
-        u64::try_from(geometry.rank).map_err(|_| "Recovery rank overflow.")? * 2 * 5_120 * 4;
+    summarize_recovery_bytes(&bytes)
+}
+
+fn summarize_recovery_bytes(bytes: &[u8]) -> Result<FfnCompensationSummary> {
+    let set = bonsai_artifacts::ffn_recovery::classify(bytes)
+        .map_err(|_| "Invalid FFN recovery artifact or set.")?;
+    let plan_sha256 = set.as_ref().map(|s| s.compacted_plan_sha256.to_owned());
+    let payloads = match &set {
+        Some(s) => s
+            .sites
+            .iter()
+            .map(|site| site.artifact.get().as_bytes())
+            .collect(),
+        None => vec![bytes],
+    };
+    let mut sites = Vec::with_capacity(payloads.len());
+    let mut profile = None;
+    let mut factor_payload_bytes = 0;
+    for payload in payloads {
+        let mut value =
+            crate::strict_json::decode(payload).map_err(|_| "Invalid FFN site JSON.")?;
+        let source = (
+            value["source"].clone(),
+            value["omission"]["signIdentity"].clone(),
+        );
+        if profile.as_ref().is_some_and(|expected| expected != &source) {
+            return Err("Inconsistent FFN site source, standard adapter or sign identity.".into());
+        }
+        profile = Some(source);
+        let geometry = crate::ffn_surrogate::recovery_geometry(&mut value)?;
+        factor_payload_bytes +=
+            u64::try_from(geometry.rank).map_err(|_| "Recovery rank overflow.")? * 2 * 5_120 * 4;
+        sites.push(geometry);
+    }
+    let mut sites = sites.into_iter();
 
     Ok(FfnCompensationSummary {
-        file_bytes,
-        sha256,
+        file_bytes: u64::try_from(bytes.len()).map_err(|_| "FFN recovery file too large.")?,
+        sha256: crate::identity::sha256(bytes),
         factor_payload_bytes,
-        geometry,
+        geometry: sites.next().ok_or("Empty FFN recovery inventory.")?,
+        additional: sites.collect(),
+        plan_sha256,
     })
+}
+
+// Reuse the same physical inventory and source checks before exporting the
+// composed recovery and when planning the stack from published files.
+pub(crate) fn verify_composed_ffn(plan_path: &Path, expected: &str, bytes: &[u8]) -> Result<()> {
+    let plan = summarize_compacted_ffn(plan_path)?;
+    let recovery = summarize_recovery_bytes(bytes)?;
+    if plan.sha256 != expected || recovery.plan_sha256.as_deref() != Some(expected) {
+        return Err("FFN composition requires the exact predeclared plan.".into());
+    }
+    match_recovery(Some(&plan), Some(&recovery))?;
+    Ok(())
 }
 
 fn match_recovery(
@@ -1507,20 +1565,27 @@ fn match_recovery(
         (None, Some(_)) => Err("FFN compensation requires a compacted FFN plan.".into()),
         (Some(plan), None) => Ok(plan.planned_recovery_factor_bytes == 0),
         (Some(plan), Some(recovery)) => {
-            let geometry = &recovery.geometry;
-            let single_ranked_site =
-                plan.sites.values().filter(|(_, rank)| *rank != 0).count() == 1;
-            if !single_ranked_site
-                || plan.representation != geometry.representation
-                || plan
-                    .sites
-                    .get(&geometry.layer)
-                    .is_none_or(|(groups, rank)| {
-                        groups != &geometry.omitted_groups || *rank != geometry.rank
+            if recovery
+                .plan_sha256
+                .as_ref()
+                .is_some_and(|digest| digest != &plan.sha256 || !plan.explicit_ordered_plan)
+            {
+                return Err("FFN recovery set requires the exact ordered schema-1 plan.".into());
+            }
+            let mut ranked = plan.sites.iter().filter(|(_, (_, rank))| *rank != 0);
+            for site in std::iter::once(&recovery.geometry).chain(&recovery.additional) {
+                if plan.representation != site.representation
+                    || ranked.next().is_none_or(|(layer, (groups, rank))| {
+                        *layer != site.layer || groups != &site.omitted_groups || *rank != site.rank
                     })
+                {
+                    return Err("Frozen compensation must match each ranked FFN layer, groups, representation and rank.".into());
+                }
+            }
+            if ranked.next().is_some()
                 || plan.planned_recovery_factor_bytes != recovery.factor_payload_bytes
             {
-                return Err("Frozen compensation must match the compacted plan's only nonzero-rank site, groups, representation and rank.".into());
+                return Err("Missing frozen FFN site or incorrect recovery payload cost.".into());
             }
             Ok(true)
         }
@@ -1534,10 +1599,10 @@ fn recovery_composition_matches(
     primary_scale_bits: Option<&str>,
     extra_count: usize,
 ) -> bool {
-    // The fitter observes one omitted site and at most one standard adapter.
-    // It cannot establish the changed-prefix behavior of a larger stack.
+    // Only an explicitly composed set binds a larger physical inventory.
+    // Neither intake path establishes changed-prefix quality.
     let geometry = &recovery.geometry;
-    plan.site_count == 1
+    (plan.site_count == 1 || recovery.plan_sha256.is_some())
         && extra_count == 0
         && geometry.adapter_sha256.as_deref() == primary_sha256
         && primary_scale_bits == Some(geometry.adapter_scale_bits.as_str())
@@ -1686,8 +1751,14 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
                     req.extra_paths.len(),
                 )
             });
-    let ffn_flags_eligible =
-        stack_flags_eligible && ffn_inventory_matched && ffn_composition_matched != Some(false);
+    let recovery_supported = ffn_compensation.as_ref().is_none_or(|recovery| {
+        recovery.plan_sha256.is_none()
+            || bonsai_cpu_policy::chat_startup::pinned_prism_version_supports_v0_1_55()
+    });
+    let ffn_flags_eligible = stack_flags_eligible
+        && recovery_supported
+        && ffn_inventory_matched
+        && ffn_composition_matched != Some(false);
     let steering_inspection = req
         .steering_path
         .as_deref()
@@ -1809,7 +1880,10 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
             "path": req.ffn_compensation_path,
             "fileBytes": c.file_bytes,
             "sha256": c.sha256,
-            "siteCount": 1,
+            "siteCount": 1 + c.additional.len(),
+            "compactedPlanSha256": c.plan_sha256,
+            "pinnedRuntimeSupportsFormat": recovery_supported,
+            "changedPrefixDriftRecoveryQualified": false,
             "factorPayloadBytes": c.factor_payload_bytes,
             "sourceAdapterSha256": c.geometry.adapter_sha256,
             "sourceAdapterScaleBits": c.geometry.adapter_scale_bits,
@@ -2448,6 +2522,8 @@ mod tests {
         let mut recovery = FfnCompensationSummary {
             file_bytes: 1,
             sha256: "b".repeat(64),
+            plan_sha256: None,
+            additional: vec![],
             factor_payload_bytes: 4 * 2 * 5_120 * 4,
             geometry: crate::ffn_surrogate::RecoveryGeometry {
                 representation: crate::ffn_plan::Representation::Pq2,

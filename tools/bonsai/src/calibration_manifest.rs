@@ -415,6 +415,10 @@ pub fn run(request: Value) -> crate::Result<Value> {
         return handoff::plan_fit(request);
     }
     #[cfg(feature = "linalg")]
+    if request["operation"] == "compose-recovery" {
+        return handoff::compose_recovery(request);
+    }
+    #[cfg(feature = "linalg")]
     if request["operation"] == "check-probe" {
         return handoff::check_probe(request);
     }

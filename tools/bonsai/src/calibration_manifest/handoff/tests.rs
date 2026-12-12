@@ -98,6 +98,116 @@ fn packet(manifest: &Value) -> crate::Result<Value> {
     Ok(packet)
 }
 
+fn compensated_packet(mut replay: Value, manifest: &Value, fitted: &Value) -> crate::Result<Value> {
+    replay["schemaVersion"] = json!(3);
+    replay["studentExecution"]["graphIdentity"] = json!("compensated");
+    replay["studentExecution"]["executionProfile"] =
+        json!("experimental-ffn-group-compensation-cpu-scalar-unfused-v1");
+    replay["kind"] = json!("experimental-structured-ffn-compensated-replay-v1");
+    replay["recoveryArtifactSha256"] = fitted["artifactSha256"].clone();
+    replay["factorApplicationArithmetic"] = fitted["factorApplicationArithmetic"].clone();
+    seal_policy(
+        manifest,
+        &mut replay,
+        fitted["artifactSha256"]
+            .as_str()
+            .ok_or("Missing recovery digest.")?,
+    )?;
+    let coefficient = |key: &str| -> crate::Result<f32> {
+        serde_json::from_value(fitted["artifact"]["factors"][key][0][0].clone())
+            .map_err(|e| e.to_string())
+    };
+    let a = coefficient("a")?;
+    let b = coefficient("b")?;
+    for (idx, (input, tokens)) in [(1.0_f32, vec![0]), (2.0, vec![0, 11]), (3.0, vec![3, 11])]
+        .into_iter()
+        .enumerate()
+    {
+        replay["rows"][idx]["studentPrefixSha256"] = json!(prefix_sha256("compensated", &tokens)?);
+        let dot = a * input;
+        replay["rows"][idx]["compensatedBranch"] = json!(vector(10.0 + dot * b));
+    }
+    Ok(replay)
+}
+
+#[test]
+fn compose_recovery_replays_each_site_and_binds_the_exact_mixed_plan() -> crate::Result<()> {
+    let scratch = crate::bounded_input::ScratchDir::new("W8-compose")?;
+    let plan_path = scratch.join("compacted.json");
+    let output_path = scratch.join("set.json");
+    let sites = json!([
+        {"layer":15,"omittedGroups":[2,3],"recoveryRank":1},
+        {"layer":16,"omittedGroups":[4],"recoveryRank":0},
+        {"layer":17,"omittedGroups":[2,3],"recoveryRank":1},
+    ]);
+    let mut plan = json!({"schemaVersion":1,"weightRepresentation":"PQ2_0","sites":sites});
+    let plan_sha256 = write(&plan_path, &plan)?;
+    let mut replays = Vec::new();
+    for layer in [15, 17] {
+        let manifest_path = scratch.join(format!("manifest-{layer}.json"));
+        let capture_path = scratch.join(format!("capture-{layer}.json"));
+        let artifact_path = scratch.join(format!("recovery-{layer}.json"));
+        let replay_path = scratch.join(format!("replay-{layer}.json"));
+        let mut manifest = fixture()?;
+        manifest["capture"]["layer"] = json!(layer);
+        write(&manifest_path, &manifest)?;
+        let manifest_sha = run(manifest.clone())?["manifestSha256"].clone();
+        let mut capture = packet(&manifest)?;
+        capture["site"]["layer"] = json!(layer);
+        let capture_sha = write(&capture_path, &capture)?;
+        let mut fit = json!({"schemaVersion":1,"operation":"plan-fit","manifestPath":manifest_path,
+            "manifestSha256":manifest_sha,"planRepresentation":"PQ2_0","selectedSites":sites,
+            "controls":{"rank":1,"ridge":0.001,"timeBudgetMilliseconds":5000,"method":"reduced-rank-ridge-v1"}});
+        let fit_sha = run(fit.clone())?["fitPlanSha256"].clone();
+        fit["operation"] = json!("fit-capture");
+        fit["fitPlanSha256"] = fit_sha.clone();
+        fit["capturePath"] = json!(capture_path);
+        fit["captureFileSha256"] = json!(capture_sha);
+        fit["outputPath"] = json!(artifact_path);
+        let fitted = run(fit)?;
+        let replay = compensated_packet(capture, &manifest, &fitted)?;
+        replays.push(json!({"schemaVersion":1,"operation":"check-replay",
+            "manifestPath":manifest_path,"manifestSha256":manifest_sha,
+            "capturePath":replay_path,"captureFileSha256":write(&replay_path,&replay)?,
+            "fitPlanSha256":fit_sha,"planRepresentation":"PQ2_0","selectedSites":sites,
+            "uncompensatedCapturePath":capture_path,"uncompensatedCaptureFileSha256":capture_sha,
+            "recoveryArtifactPath":artifact_path,"recoveryArtifactSha256":fitted["artifactSha256"]}));
+    }
+    let compose = json!({"schemaVersion":1,"operation":"compose-recovery",
+        "compactedPlanPath":plan_path,"compactedPlanSha256":plan_sha256,
+        "replays":replays,"outputPath":output_path});
+    let mut invalid = compose.clone();
+    invalid["replays"][1]["captureFileSha256"] = json!("0".repeat(64));
+    assert!(run(invalid).is_err());
+    let mut reversed = compose.clone();
+    reversed["replays"] = json!([replays[1], replays[0]]);
+    assert!(run(reversed).is_err());
+    assert!(!output_path.exists());
+    let receipt = run(compose.clone())?;
+    assert_eq!(receipt["status"], "independent-site-replays-verified");
+    assert_eq!(receipt["changedPrefixDriftRecoveryQualified"], false);
+    assert!(run(compose).is_err());
+    let stack = json!({"operation":"plan","dataDirectory":scratch.path(),
+        "compactedFfnPath":plan_path,"ffnCompensationPath":output_path});
+    let report = crate::adapter_stack::run(stack.clone())?;
+    assert_eq!(
+        report["ffnCompensation"]["sha256"],
+        receipt["recoverySetSha256"]
+    );
+    assert_eq!(report["ffnCompensation"]["siteCount"], 2);
+    assert_eq!(report["ffnCompensation"]["factorPayloadBytes"], 81920);
+    assert_eq!(report["compactedFfn"]["siteCount"], 3);
+    assert_eq!(
+        report["compactedFfn"]["researchLauncherFlagsEligible"],
+        bonsai_cpu_policy::chat_startup::pinned_prism_version_supports_v0_1_55()
+    );
+    // Even a change at an uncorrected site changes the composition.
+    plan["sites"][1]["omittedGroups"] = json!([7]);
+    write(&plan_path, &plan)?;
+    assert!(crate::adapter_stack::run(stack).is_err());
+    Ok(())
+}
+
 #[test]
 fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::Result<()> {
     let scratch = crate::bounded_input::ScratchDir::new("W8-handoff")?;
@@ -204,35 +314,13 @@ fn manifest_bound_fit_and_replay_export_consumable_single_site_plan() -> crate::
         fitted["selectedGeometrySha256"],
         probe["selectedGeometrySha256"]
     );
-    let mut replay = capture;
-    replay["schemaVersion"] = json!(3);
-    replay["studentExecution"]["graphIdentity"] = json!("compensated");
-    replay["studentExecution"]["executionProfile"] =
-        json!("experimental-ffn-group-compensation-cpu-scalar-unfused-v1");
-    replay["kind"] = json!("experimental-structured-ffn-compensated-replay-v1");
-    replay["recoveryArtifactSha256"] = fitted["artifactSha256"].clone();
-    replay["factorApplicationArithmetic"] = fitted["factorApplicationArithmetic"].clone();
-    seal_policy(
-        &manifest,
-        &mut replay,
-        fitted["artifactSha256"]
-            .as_str()
-            .ok_or("Missing recovery digest.")?,
-    )?;
+    let mut replay = compensated_packet(capture, &manifest, &fitted)?;
     let coefficient = |key: &str| -> crate::Result<f32> {
         serde_json::from_value(fitted["artifact"]["factors"][key][0][0].clone())
             .map_err(|e| e.to_string())
     };
     let a = coefficient("a")?;
     let b = coefficient("b")?;
-    for (idx, (input, tokens)) in [(1.0_f32, vec![0]), (2.0, vec![0, 11]), (3.0, vec![3, 11])]
-        .into_iter()
-        .enumerate()
-    {
-        replay["rows"][idx]["studentPrefixSha256"] = json!(prefix_sha256("compensated", &tokens)?);
-        let dot = a * input;
-        replay["rows"][idx]["compensatedBranch"] = json!(vector(10.0 + dot * b));
-    }
     let mut check = json!({"schemaVersion":1,"operation":"check-replay","manifestPath":manifest_path,
         "manifestSha256":identity,"capturePath":capture_path,"captureFileSha256":write(&capture_path,&replay)?,
         "fitPlanSha256":fit_plan_sha,"planRepresentation":"PQ2_0",
