@@ -203,6 +203,8 @@ pub(super) struct EditAdapterConfig {
     pub(super) depth_gain_curve: DepthGainCurve,
     pub(super) depth_gain_exponent: Option<f64>,
     pub(super) layer_gains: BTreeMap<u32, f64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) site_gains: BTreeMap<String, f64>,
     pub(super) min_site_frobenius_norm: Option<f64>,
     pub(super) max_site_frobenius_norm: Option<f64>,
     #[serde(skip_serializing)]
@@ -409,6 +411,13 @@ pub(super) fn validate_edit_config(config: &EditAdapterConfig) -> crate::Result<
             return Err(format!(
                 "editConfig.layerGains[{layer}] must be finite and in [0.0, 100.0]."
             ));
+        }
+    }
+    for (name, &gain) in &config.site_gains {
+        if name.trim().is_empty() || !gain.is_finite() || gain <= 0.0 || gain > 100.0 {
+            return Err(
+                "editConfig.siteGains requires named targets and gains in (0, 100].".into(),
+            );
         }
     }
     if let Some(min_norm) = config.min_site_frobenius_norm
@@ -1381,7 +1390,14 @@ fn run_edit(
             _ => 1.0,
         };
         let layer_gain = config.layer_gains.get(&layer).copied().unwrap_or(1.0);
-        let site_gain = global_gain * fam_gain * depth_gain * layer_gain;
+        // Apply the requested change to one writer independently of its
+        // siblings in the same layer and its family in other layers.
+        let writer_gain = config
+            .site_gains
+            .get(&pair.gguf_base_name)
+            .copied()
+            .unwrap_or(1.0);
+        let site_gain = global_gain * fam_gain * depth_gain * layer_gain * writer_gain;
         if site_gain == 0.0 {
             dropped_sites += 1;
             continue;
@@ -1630,6 +1646,13 @@ fn run_edit(
         });
     }
 
+    if config
+        .site_gains
+        .keys()
+        .any(|name| !targets.contains_key(name.as_str()))
+    {
+        return Err("editConfig.siteGains references a missing or filtered target.".into());
+    }
     if pending.is_empty() {
         return Err("edit-adapter filtered out all target matrices.".into());
     }
@@ -1824,6 +1847,49 @@ mod tests {
         .map_err(|e| e.to_string())?;
         super::super::validate_request(&req)?;
         run_edit_adapter_with_dims(&req, dims)
+    }
+
+    #[test]
+    fn site_gain_changes_only_the_named_writer_and_requires_its_retention() -> crate::Result<()> {
+        let scratch = ScratchDir::new("writer-gain")?;
+        let src = scratch.join("original.gguf");
+        let out = scratch.join("edited.gguf");
+        let target = "blk.21.ffn_down.weight";
+        let dims = toy_dims_three();
+        let pairs: Vec<_> = dims
+            .keys()
+            .map(|name| make_basis_pair(name, 8, 6, 2))
+            .collect();
+        write_lora_gguf(&src, ExportDtype::F16, 2.0, &[], &pairs)?;
+        for config in [
+            json!({"siteGains":{"blk.42.ffn_down.weight":1.5}}),
+            json!({"siteGains":{(target):0}}),
+            json!({"siteGains":{(target):1.5},"layerMin":22}),
+        ] {
+            assert!(run_toy_edit(&src, &out, config, &dims).is_err());
+            assert!(!out.exists());
+        }
+        let receipt = run_toy_edit(&src, &out, json!({"siteGains":{(target):2.25}}), &dims)?;
+        assert_eq!(receipt["targets"][target]["configuredGain"], 2.25);
+        let edited = read_lora_gguf_pairs_with_dims(&out, &dims)?;
+        assert_eq!(edited.pairs.len(), pairs.len());
+        for pair in &edited.pairs {
+            let original = make_basis_pair(&pair.gguf_base_name, 8, 6, 2);
+            let gain = if pair.gguf_base_name == target {
+                1.5
+            } else {
+                1.0
+            };
+            for (before, after) in original
+                .lora_a_f32
+                .iter()
+                .chain(&original.lora_b_f32)
+                .zip(pair.lora_a_f32.iter().chain(&pair.lora_b_f32))
+            {
+                assert_eq!(*after, before * gain);
+            }
+        }
+        Ok(())
     }
 
     #[test]
