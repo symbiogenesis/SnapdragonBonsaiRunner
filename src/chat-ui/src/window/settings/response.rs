@@ -103,6 +103,7 @@ impl State {
                         &mut self.auto_continue,
                         !self.model.is_generating(),
                     );
+                    self.weight_edit_actions(ui);
                     let daisyrose_changed = daisyrose_preferences(
                         ui,
                         self.daisyrose_available,
@@ -137,16 +138,38 @@ impl State {
                         self.enable_thinking,
                         !self.model.is_generating(),
                     );
-                    if self.compacted_ffn_active {
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new("Compacted FFN pruning: active")
-                                .small()
-                                .weak(),
-                        );
-                    }
                 });
         });
+    }
+
+    fn weight_edit_actions(&mut self, ui: &mut egui::Ui) {
+        let available = self.daisyrose_available || !self.extra_adapters.is_empty()
+            || self.residual_projection.readiness.available;
+        if !available && !self.compacted_ffn_active {
+            return;
+        }
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(8.0);
+        ui.label(controls::strong_text(ui, "Weight edits", 15.0));
+        if available {
+            ui.add_enabled_ui(self.model.is_ready(), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Disable adapters and steering").clicked() {
+                        self.bypass_weight_edits();
+                        self.recovery_dirty = true;
+                    }
+                    if ui.button("Use loaded defaults").clicked() {
+                        self.restore_weight_edit_defaults();
+                        self.recovery_dirty = true;
+                    }
+                });
+            });
+            ui.label(RichText::new("These controls affect this conversation only.").small().weak());
+        }
+        if self.compacted_ffn_active {
+            ui.label(RichText::new("FFN compaction stays active until you relaunch without the compacted plan.").small());
+        }
     }
 }
 
@@ -277,7 +300,7 @@ fn daisyrose_preferences(
     ui.label(controls::strong_text(ui, "DaisyRose multi-rank LoRA", 15.0));
     ui.label(
         RichText::new(
-            "Optional stackable NpuFriendly adapter applied alongside the pinned adapter when enabled.",
+            "The primary adapter changes the model’s responses. Set its strength below.",
         )
         .small()
         .weak(),

@@ -346,6 +346,13 @@ impl State {
         self.enable_thinking = false;
         self.streaming_read_aloud = false;
         self.output_budget = 3;
+        self.restore_weight_edit_defaults();
+        self.cognitive = client::CognitiveOptions::default();
+        self.place_composer_cursor(0);
+        self.focus_composer = true;
+    }
+
+    pub(super) fn restore_weight_edit_defaults(&mut self) {
         self.daisyrose_enabled = self.daisyrose_default_enabled();
         self.daisyrose_scale = self.daisyrose_default_scale();
         self.daisyrose_customized = false;
@@ -362,9 +369,22 @@ impl State {
         self.residual_projection.layer_max = None;
         self.residual_projection.threshold = None;
         self.residual_projection.customized = false;
-        self.cognitive = client::CognitiveOptions::default();
-        self.place_composer_cursor(0);
-        self.focus_composer = true;
+    }
+
+    pub(super) fn bypass_weight_edits(&mut self) {
+        if self.daisyrose_available {
+            self.daisyrose_enabled = false;
+            self.daisyrose_customized = true;
+        }
+        if !self.extra_adapters.is_empty() {
+            for slot in &mut self.extra_lora_states {
+                slot.enabled = false;
+            }
+        }
+        if self.residual_projection.readiness.available {
+            self.residual_projection.enabled = false;
+            self.residual_projection.customized = true;
+        }
     }
 
     pub(super) fn load_conversation(&mut self, snapshot: ConversationSnapshot) {

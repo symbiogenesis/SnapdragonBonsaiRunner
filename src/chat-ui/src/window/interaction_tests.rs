@@ -703,6 +703,42 @@ fn daisyrose_promoted_readiness_enables_fresh_and_new_conversations_without_clob
 }
 
 #[test]
+fn weight_edit_controls_bypass_and_restore_all_loaded_slots_without_resetting_the_draft() {
+    let mut app = Fixture::new(false).app;
+    app.input = "Keep this draft".to_owned();
+    app.model = ModelLifecycle::Preparing;
+    app.model_event(Event::DaisyRoseAvailable(client::DaisyRoseReadiness {
+        available: true, default_scale_tenths: 10, max_rank: Some(16), sha256_prefix: Some("a".repeat(12)),
+    }));
+    app.model_event(Event::ExtraAdaptersAvailable(vec![client::ExtraAdapterReadiness {
+        slot_id: 1, max_rank: 4, fingerprint: "b".repeat(64),
+    }]));
+    app.model_event(Event::ResidualProjectionAvailable(client::ResidualProjectionReadiness {
+        available:true, is_v2:true, default_enabled:true, default_scale_tenths:10,
+        default_norm_preserving:false, threshold_supported:false, sha256_prefix:Some("c".repeat(12)),
+    }));
+    app.model_event(Event::CompactedFfnActive(true));
+    app.model_event(Event::Ready);
+    app.extra_lora_states[0].scale = 0.7;
+    app.residual_projection.layer_min = Some(5);
+    app.residual_projection.layer_max = Some(8);
+    app.bypass_weight_edits();
+    assert_eq!(app.effective_daisyrose_scale(), 0.0);
+    assert_eq!(app.effective_extra_loras()[0].scale, 0.0);
+    assert_eq!(app.effective_residual_projection().scale, 0.0);
+    assert_eq!(app.extra_lora_states[0].scale, 0.7);
+    app.restore_weight_edit_defaults();
+    assert_eq!(app.effective_daisyrose_scale(), 1.0);
+    assert_eq!(app.effective_extra_loras()[0].scale, 1.0);
+    let steering = app.effective_residual_projection();
+    assert_eq!(steering.scale, 1.0);
+    assert!(!steering.norm_preserving);
+    assert!(steering.layer_min.is_none() && steering.layer_max.is_none());
+    assert!(app.compacted_ffn_active);
+    assert_eq!(app.input, "Keep this draft");
+}
+
+#[test]
 fn extra_adapter_defaults_follow_verified_weights_and_preserve_saved_opt_out() -> io::Result<()> {
     let adapter = |slot_id, digit: char| client::ExtraAdapterReadiness {
         slot_id,
