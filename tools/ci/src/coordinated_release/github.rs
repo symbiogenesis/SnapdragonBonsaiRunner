@@ -33,7 +33,7 @@ const MANIFEST: &str = "release-manifest.json";
 const CHECKSUMS: &str = "SHA256SUMS.txt";
 const EXECUTABLE_SMOKE: &str = "passed-inspect-extract-verify-without-model";
 
-pub(super) fn show_existing_main_runs(root: &Path, repository: &str, head: &str) -> Result<()> {
+pub(super) fn show_existing_main_runs(root: &Path, repository: &str, head: &str) -> Result<String> {
     let remote = capture(
         root,
         "gh",
@@ -51,9 +51,10 @@ pub(super) fn show_existing_main_runs(root: &Path, repository: &str, head: &str)
         ));
     }
     if remote != head {
-        return super::log(&format!(
+        super::log(&format!(
             "{repository}: local HEAD {head} differs from GitHub main {remote}. Skipping the existing CI lookup for local HEAD."
-        ));
+        ))?;
+        return Ok(remote.to_owned());
     }
     let route = format!("repos/{repository}/actions/runs?branch=main&head_sha={head}&per_page=100");
     let runs = capture(
@@ -76,7 +77,8 @@ pub(super) fn show_existing_main_runs(root: &Path, repository: &str, head: &str)
             "Existing CI for {repository} main at {head} (latest first):\n{}",
             runs.trim_end()
         ))
-    }
+    }?;
+    Ok(remote.to_owned())
 }
 
 pub(super) struct Workflow<'a> {
@@ -347,7 +349,7 @@ fn retry_read<T>(
     read()
 }
 
-fn parallel<T: Send, U: Send>(
+pub(super) fn parallel<T: Send, U: Send>(
     left: impl FnOnce() -> Result<T> + Send,
     right: impl FnOnce() -> Result<U>,
 ) -> Result<(T, U)> {

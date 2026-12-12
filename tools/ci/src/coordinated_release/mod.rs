@@ -45,6 +45,9 @@ struct ReleasePlan {
     prism_base_commit: String,
     #[serde(rename = "runner_base")]
     runner_base_commit: String,
+    // Older plans required the two bases to be identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runner_remote_base: Option<String>,
     prism_version: String,
     runner_version: String,
     crates: Vec<CrateVersionChange>,
@@ -357,14 +360,26 @@ impl ReleaseSource<'_> {
         Ok(())
     }
 
-    fn preflight(&self) -> Result<()> {
+    fn preflight(&self, expected_bases: &[&str]) -> Result<()> {
         if self.kind == "runner" {
             let state = common_dir(self.root)?.join("coordinated-releases");
             promotion::require_owner(&state, Some(self.operation))?;
         }
         let commit = self.recorded_commit()?;
         self.check_local_tag(commit.as_deref())?;
-        self.check_remote(&self.remote_refs()?, commit.as_deref())
+        let remote = self.remote_refs()?;
+        self.check_remote(&remote, commit.as_deref())?;
+        if !expected_bases.is_empty()
+            && remote.tag_commit.is_none()
+            && Some(remote.main_commit.as_str()) != commit.as_deref()
+            && !expected_bases.contains(&remote.main_commit.as_str())
+        {
+            return Err(format!(
+                "Runner main changed to {}. Review the new base with -RefreshRunnerSource before preparing a release.",
+                remote.main_commit
+            ));
+        }
+        Ok(())
     }
 
     fn prepare(
@@ -442,7 +457,7 @@ impl ReleaseSource<'_> {
         }
     }
 
-    fn push(&self, commit: &str, audit: Option<&str>) -> Result<()> {
+    fn push(&self, commit: &str, expected_base: &str, audit: Option<&str>) -> Result<()> {
         let remote = self.remote_refs()?;
         self.check_remote(&remote, Some(commit))?;
         self.check_local_tag(Some(commit))?;
@@ -452,7 +467,7 @@ impl ReleaseSource<'_> {
         {
             return Ok(());
         }
-        if self.kind == "runner" && remote.main_commit != self.base_commit {
+        if self.kind == "runner" && remote.main_commit != expected_base {
             return Err("Remote main differs from the reviewed release base.".into());
         }
         require_clean_checkout(self.root)?;
@@ -494,7 +509,7 @@ impl ReleaseSource<'_> {
         let main = format!("{commit}:refs/heads/main");
         let arguments = ["push", "origin", &main];
         if self.kind == "runner" {
-            promotion::push_main(self.root, self.base_commit, audit, &arguments)?;
+            promotion::push_main(self.root, expected_base, audit, &arguments)?;
         } else {
             run(self.root, "git", &arguments)?;
         }
@@ -710,6 +725,7 @@ fn detect_prism_plan(
         return Ok(ReleasePlan {
             prism_base_commit: prism_head,
             runner_base_commit: runner_head,
+            runner_remote_base: None,
             prism_version: current_version,
             runner_version,
             crates: Vec::new(),
@@ -728,6 +744,7 @@ fn detect_prism_plan(
         return Ok(ReleasePlan {
             prism_base_commit: prism_head,
             runner_base_commit: runner_head,
+            runner_remote_base: None,
             prism_version: current_version,
             runner_version,
             crates: Vec::new(),
@@ -756,6 +773,15 @@ fn detect_prism_plan(
     Ok(plan)
 }
 
+fn reviewed_runner_base(root: &Path, local: &str, remote: &str) -> Result<String> {
+    if !is_lower_hex(remote, 40) || !is_ancestor(root, remote, local)? {
+        return Err(format!(
+            "Runner GitHub main {remote} is not an ancestor of reviewed local main {local}. Integrate remote changes before preview."
+        ));
+    }
+    Ok(remote.to_owned())
+}
+
 fn deploy(
     prism: &ReleaseSource<'_>,
     runner: &ReleaseSource<'_>,
@@ -764,6 +790,10 @@ fn deploy(
     run_preflight: bool,
 ) -> Result<String> {
     let mode = effective_prism_mode(plan);
+    let remote_base = plan
+        .runner_remote_base
+        .as_deref()
+        .unwrap_or(&plan.runner_base_commit);
     thread::scope(|scope| {
         let prism_preflight = scope.spawn(|| {
             if plan.reuse_prism_from.is_some() {
@@ -784,11 +814,19 @@ fn deploy(
                         }
                         prism.check_remote(&remote, Some(prism.base_commit))
                     }
-                    PrismStageMode::BuildAndPublish => prism.preflight(),
+                    PrismStageMode::BuildAndPublish => prism.preflight(&[]),
                 }
             }
         });
-        let runner_preflight = scope.spawn(|| runner.preflight());
+        let runner_preflight = scope.spawn(|| {
+            reviewed_runner_base(runner.root, &plan.runner_base_commit, remote_base)?;
+            if runner.base_commit == plan.runner_base_commit {
+                runner.preflight(&[remote_base])
+            } else {
+                // A recorded helper-crates bump may itself be awaiting push.
+                runner.preflight(&[remote_base, runner.base_commit])
+            }
+        });
         let auth = run(
             runner.root,
             "gh",
@@ -813,6 +851,7 @@ fn deploy(
         runner_crates::run_stage(
             runner.root,
             &plan.runner_base_commit,
+            remote_base,
             runner.operation,
             runner.state_dir,
             &plan.runner_crates,
@@ -821,6 +860,7 @@ fn deploy(
         None
     };
     let effective_runner_base = post_crates_base.as_deref().unwrap_or(runner.base_commit);
+    let push_base = post_crates_base.as_deref().unwrap_or(remote_base);
     let runner_release_source = ReleaseSource {
         root: runner.root,
         state_dir: runner.state_dir,
@@ -847,7 +887,7 @@ fn deploy(
                 Ok(())
             },
         )?;
-        prism.push(&commit, None)?;
+        prism.push(&commit, prism.base_commit, None)?;
         prism_runtime::publish_and_stage(
             prism.root,
             runner.root,
@@ -944,11 +984,11 @@ fn deploy(
     runner.check_remote(&remote, Some(&commit))?;
     let mut audit = None;
     if remote.tag_commit.is_none() {
-        if remote.main_commit == runner.base_commit {
+        if remote.main_commit == push_base {
             promotion::reserve(&promotion_state, &reservation)?;
             if let Some(app) = candidate_app {
                 let staging = promotion::stage_release_candidate(runner.root, &commit)?;
-                let observed = promotion::require_attestation(runner.root, runner.base_commit, &commit, app)
+                let observed = promotion::require_attestation(runner.root, push_base, &commit, app)
                     .map_err(|error| {
                         format!(
                             "{error}\nRunner release candidate {commit} is staged on {staging}. Obtain its owner-operated candidate verdict, then resume the same operation."
@@ -958,11 +998,13 @@ fn deploy(
             }
         } else if remote.main_commit == commit {
             promotion::reserve(&promotion_state, &reservation)?;
+        } else {
+            return Err("Runner remote main changed during release preparation.".into());
         }
     } else if remote.main_commit == commit {
         promotion::reserve(&promotion_state, &reservation)?;
     }
-    runner.push(&commit, audit.as_deref())?;
+    runner.push(&commit, push_base, audit.as_deref())?;
     let handoff = github::release_runner(
         runner.root,
         &commit,
@@ -1180,10 +1222,15 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
             runner_head?,
         ))
     })?;
-    if action != Some("--abandon-reservation") {
-        github::show_existing_main_runs(&prism, PRISM, &prism_head)?;
-        github::show_existing_main_runs(&runner, RUNNER, &runner_head)?;
-    }
+    let runner_remote = if action == Some("--abandon-reservation") {
+        None
+    } else {
+        let (_, remote) = github::parallel(
+            || github::show_existing_main_runs(&prism, PRISM, &prism_head),
+            || github::show_existing_main_runs(&runner, RUNNER, &runner_head),
+        )?;
+        Some(remote)
+    };
     let stale_auto_preview = explicit_operation.is_none()
         && action.is_none()
         && reservation.is_none()
@@ -1208,6 +1255,15 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
             no_wait,
         )?,
     };
+    if !existing || action == Some("--refresh-runner-source") {
+        plan.runner_remote_base = Some(reviewed_runner_base(
+            &runner,
+            &runner_head,
+            runner_remote
+                .as_deref()
+                .ok_or("Missing Runner remote base.")?,
+        )?);
+    }
     if prism_only
         && (plan.reuse_prism_from.is_some()
             || effective_prism_mode(&plan) != PrismStageMode::BuildAndPublish)
@@ -1525,6 +1581,37 @@ mod tests {
     }
 
     #[test]
+    fn reviewed_runner_base_allows_local_commits_but_rejects_remote_advances() -> Result<()> {
+        let scratch = crate::impact::workspace::ScratchDir::new("BonsaiReleaseBase")?;
+        let root = scratch.path();
+        git(root, &["init"])?;
+        let commit = |message: &str| {
+            git(
+                root,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "--allow-empty",
+                    "--no-gpg-sign",
+                    "-m",
+                    message,
+                ],
+            )?;
+            revision(root, "HEAD")
+        };
+        let base = commit("Remote")?;
+        let local = commit("Reviewed")?;
+        assert_eq!(reviewed_runner_base(root, &local, &base)?, base);
+        assert_eq!(reviewed_runner_base(root, &local, &local)?, local);
+        assert!(reviewed_runner_base(root, &base, &local).is_err());
+        assert!(reviewed_runner_base(root, &local, "HEAD").is_err());
+        Ok(())
+    }
+
+    #[test]
     fn remote_snapshot_requires_exact_refs_and_peels_annotated_tags() -> Result<()> {
         let tag = "refs/tags/v1.2.3";
         let peeled = "refs/tags/v1.2.3^{}";
@@ -1591,6 +1678,7 @@ mod tests {
         let original = ReleasePlan {
             prism_base_commit: "a".repeat(40),
             runner_base_commit: "b".repeat(40),
+            runner_remote_base: None,
             prism_version: "0.1.50".into(),
             runner_version: "0.3.20".into(),
             crates: vec![],

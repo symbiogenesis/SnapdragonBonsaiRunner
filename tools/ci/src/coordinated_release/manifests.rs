@@ -325,6 +325,7 @@ pub(super) fn plan(
     let plan = ReleasePlan {
         prism_base_commit,
         runner_base_commit,
+        runner_remote_base: None,
         prism_version,
         runner_version,
         crates,
@@ -1059,6 +1060,7 @@ mod tests {
         let plan = ReleasePlan {
             prism_base_commit: "a".repeat(40),
             runner_base_commit: "b".repeat(40),
+            runner_remote_base: None,
             prism_version: "0.1.50".into(),
             runner_version: "0.3.31".into(),
             crates: vec![CrateVersionChange {

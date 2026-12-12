@@ -348,7 +348,12 @@ fn remote_main_commit(runner_root: &Path) -> Result<String> {
     Ok(sha.to_owned())
 }
 
-fn push_bump_commit(runner_root: &Path, base_commit: &str, commit: &str) -> Result<()> {
+fn push_bump_commit(
+    runner_root: &Path,
+    base_commit: &str,
+    remote_base: &str,
+    commit: &str,
+) -> Result<()> {
     let remote_main = remote_main_commit(runner_root)?;
     if remote_main != commit && revision(runner_root, &format!("{remote_main}^{{commit}}")).is_err()
     {
@@ -365,7 +370,7 @@ fn push_bump_commit(runner_root: &Path, base_commit: &str, commit: &str) -> Resu
         }
         return Ok(());
     }
-    if remote_main != base_commit {
+    if remote_main != remote_base {
         return Err("Runner remote main diverged before pushing Runner crate bumps.".into());
     }
     require_clean_checkout(runner_root)?;
@@ -387,7 +392,7 @@ fn push_bump_commit(runner_root: &Path, base_commit: &str, commit: &str) -> Resu
     let mut audit = None;
     if let Some(app) = promotion::configured_app(runner_root)? {
         let staging = promotion::stage_release_candidate(runner_root, commit)?;
-        let observed = promotion::require_attestation(runner_root, base_commit, commit, app)
+        let observed = promotion::require_attestation(runner_root, remote_base, commit, app)
             .map_err(|error| {
                 format!(
                     "{error}\nRunner crate bump candidate {commit} is staged on {staging}. Obtain its owner-operated candidate verdict, then resume the same operation."
@@ -398,7 +403,7 @@ fn push_bump_commit(runner_root: &Path, base_commit: &str, commit: &str) -> Resu
     let refspec = format!("{commit}:refs/heads/main");
     promotion::push_main(
         runner_root,
-        base_commit,
+        remote_base,
         audit.as_deref(),
         &["push", "origin", &refspec],
     )?;
@@ -444,6 +449,7 @@ fn poll_crates_io_visible(name: &str, version: &str) -> Result<()> {
 pub(super) fn run_stage(
     runner_root: &Path,
     base_commit: &str,
+    remote_base: &str,
     operation: &str,
     state_dir: &Path,
     changes: &[RunnerCrateChange],
@@ -462,7 +468,7 @@ pub(super) fn run_stage(
         base_commit.to_owned()
     } else {
         let commit = prepare_bump_commit(runner_root, base_commit, operation, state_dir, &to_bump)?;
-        push_bump_commit(runner_root, base_commit, &commit)?;
+        push_bump_commit(runner_root, base_commit, remote_base, &commit)?;
         commit
     };
 
