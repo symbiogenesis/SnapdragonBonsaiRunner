@@ -208,7 +208,12 @@ thresholds, required modalities and owner authorization boundaries.
   identities, source, tag object, manifest and asset digests. Match the
   published executable to the owning release run's retained smoke receipt.
   Qualify rejection of ambiguous build artifacts and prerequisite attempts
-  that change during artifact intake.
+  that change during artifact intake. Verify partial Foundation reuse by ID,
+  including a single missing lane and paired maintenance fallback. Check that
+  both ASR jobs contribute to the gate and compare end-to-end hosted times
+  on matched images. Verify that overlapping local Runner preparation cannot
+  advance Runner before requested Prism publication succeeds. Cover a reviewed
+  local fast-forward, a changed remote base and unnamed reservation recovery.
   Exercise resumption after a partial crates.io upload and an existing release
   run without creating replacement publications. Cover same-run recovery from
   partial drafts and ambiguous API responses, verify exact completed releases
