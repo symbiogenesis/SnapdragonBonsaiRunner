@@ -73,61 +73,27 @@ fn trim_end_horizontal(text: &str) -> &str {
     text.trim_end_matches([' ', '\t'])
 }
 
-#[derive(Clone, Copy)]
-struct LineSlice<'a> {
-    content: &'a str,
-    has_terminator: bool,
-}
-
-fn split_normalized_lines(text: &str) -> Vec<LineSlice<'_>> {
-    let bytes = text.as_bytes();
-    let mut lines = Vec::new();
-    let mut start = 0_usize;
-    let mut i = 0_usize;
-    while i < bytes.len() {
-        if bytes[i] == b'\r' {
-            let term_len = if bytes.get(i + 1) == Some(&b'\n') {
-                2
-            } else {
-                1
-            };
-            lines.push(LineSlice {
-                content: &text[start..i],
-                has_terminator: true,
-            });
-            i += term_len;
-            start = i;
-        } else if bytes[i] == b'\n' {
-            lines.push(LineSlice {
-                content: &text[start..i],
-                has_terminator: true,
-            });
-            i += 1;
-            start = i;
-        } else {
-            i += 1;
-        }
+// Borrow one line at a time. Attachments also need to preserve a final line break.
+fn next_line<'a>(text: &mut &'a str) -> Option<(&'a str, bool)> {
+    if text.is_empty() {
+        return None;
     }
-    if start < bytes.len() {
-        lines.push(LineSlice {
-            content: &text[start..],
-            has_terminator: false,
-        });
-    }
-    lines
+    let Some(end) = memchr::memchr2(b'\r', b'\n', text.as_bytes()) else {
+        return Some((trim_end_horizontal(std::mem::take(text)), false));
+    };
+    let (line, rest) = text.split_at(end);
+    *text = rest.strip_prefix("\r\n").unwrap_or(&rest[1..]);
+    Some((trim_end_horizontal(line), true))
 }
 
 /// Losslessly compacts imported text attachments while preserving exact line count,
 /// leading indentation, and presence/absence of a trailing newline.
 pub(crate) fn compact_attachment_text(text: &str) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
-    let lines = split_normalized_lines(text);
+    let mut remaining = text;
     let mut out = String::with_capacity(text.len());
-    for line in lines {
-        out.push_str(trim_end_horizontal(line.content));
-        if line.has_terminator {
+    while let Some((line, terminated)) = next_line(&mut remaining) {
+        out.push_str(line);
+        if terminated {
             out.push('\n');
         }
     }
@@ -311,51 +277,41 @@ fn format_delimiter_row(out: &mut String, delimiters: &[&str]) {
     }
 }
 
-fn try_compact_table(lines: &[&str], start: usize) -> Option<(usize, String)> {
-    let header_line = lines.get(start)?;
-    if header_line.starts_with("    ")
-        || header_line.starts_with('\t')
-        || parse_opening_fence(header_line).is_some()
-    {
+fn try_compact_table(header: &str, remaining: &mut &str) -> Option<String> {
+    if header.starts_with("    ") || header.starts_with('\t') || !header.contains('|') {
         return None;
     }
-    let delimiter_line = lines.get(start + 1)?;
-    if parse_opening_fence(delimiter_line).is_some() {
+    // Commit the lookahead only if the entire table shrinks.
+    let mut rows = *remaining;
+    let (delimiter, _) = next_line(&mut rows)?;
+    if !delimiter.contains('|') || parse_opening_fence(delimiter).is_some() {
         return None;
     }
-    let header_cells = split_table_cells(header_line)?;
-    let delimiters = parse_delimiter_row(delimiter_line, header_cells.len())?;
-
-    let mut body_rows: Vec<Vec<&str>> = Vec::new();
-    let mut end = start + 2;
-    while let Some(&row_line) = lines.get(end) {
-        if row_line.is_empty() || parse_opening_fence(row_line).is_some() {
-            break;
-        }
-        let Some(row_cells) = split_table_cells(row_line) else {
-            break;
-        };
-        body_rows.push(row_cells);
-        end += 1;
-    }
-
-    let original_bytes: usize = lines[start..end]
-        .iter()
-        .map(|line| line.len())
-        .sum::<usize>()
-        .saturating_add(end - start - 1);
-
+    let header_cells = split_table_cells(header)?;
+    let delimiters = parse_delimiter_row(delimiter, header_cells.len())?;
+    let mut original_bytes = header.len() + 1 + delimiter.len();
     let mut compacted = String::with_capacity(original_bytes);
     format_table_data_row(&mut compacted, &header_cells);
     compacted.push('\n');
     format_delimiter_row(&mut compacted, &delimiters);
-    for row_cells in &body_rows {
+
+    let mut lookahead = rows;
+    while let Some((line, _)) = next_line(&mut lookahead) {
+        if !line.contains('|') || parse_opening_fence(line).is_some() {
+            break;
+        }
+        let Some(cells) = split_table_cells(line) else {
+            break;
+        };
+        rows = lookahead;
+        original_bytes += 1 + line.len();
         compacted.push('\n');
-        format_table_data_row(&mut compacted, row_cells);
+        format_table_data_row(&mut compacted, &cells);
     }
 
     if compacted.len() < original_bytes {
-        Some((end, compacted))
+        *remaining = rows;
+        Some(compacted)
     } else {
         None
     }
@@ -389,18 +345,12 @@ pub(crate) fn compact_prompt_text(text: &str) -> String {
     if stripped.is_empty() {
         return String::new();
     }
-    let normalized_lines: Vec<&str> = split_normalized_lines(stripped)
-        .into_iter()
-        .map(|line| trim_end_horizontal(line.content))
-        .collect();
-
+    let mut remaining = stripped;
     let mut out = String::with_capacity(stripped.len());
     let mut fence: Option<CodeFence> = None;
     let mut blank_run = 0_usize;
-    let mut idx = 0_usize;
 
-    while idx < normalized_lines.len() {
-        let line = normalized_lines[idx];
+    while let Some((line, _)) = next_line(&mut remaining) {
         if let Some(open) = fence {
             if !out.is_empty() {
                 out.push('\n');
@@ -410,7 +360,6 @@ pub(crate) fn compact_prompt_text(text: &str) -> String {
                 fence = None;
             }
             blank_run = 0;
-            idx += 1;
             continue;
         }
 
@@ -421,7 +370,6 @@ pub(crate) fn compact_prompt_text(text: &str) -> String {
             out.push_str(line);
             fence = Some(open);
             blank_run = 0;
-            idx += 1;
             continue;
         }
 
@@ -430,30 +378,20 @@ pub(crate) fn compact_prompt_text(text: &str) -> String {
                 out.push('\n');
                 blank_run = 1;
             }
-            idx += 1;
-            continue;
-        }
-
-        if let Some((next_idx, compacted_table)) = try_compact_table(&normalized_lines, idx) {
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str(&compacted_table);
-            blank_run = 0;
-            idx = next_idx;
             continue;
         }
 
         if !out.is_empty() {
             out.push('\n');
         }
-        if let Some(divider) = collapse_divider_line(line) {
+        if let Some(table) = try_compact_table(line, &mut remaining) {
+            out.push_str(&table);
+        } else if let Some(divider) = collapse_divider_line(line) {
             out.push_str(divider);
         } else {
             out.push_str(line);
         }
         blank_run = 0;
-        idx += 1;
     }
 
     if out.len() > text.len() || (!contains_control_tokens(text) && contains_control_tokens(&out)) {
@@ -476,6 +414,22 @@ mod tests {
         assert_eq!(actual.lines().count(), 5);
         assert_eq!(compact_attachment_text("  no newline  "), "  no newline");
         assert!(actual.len() <= input.len());
+    }
+
+    #[test]
+    fn compact_lines_preserve_table_lookahead_and_mixed_terminators() {
+        let text = "x|y\r-| -\r\na|b\nAfter\r|   名   |\r|-------|\n|   値  |\r\nEnd";
+        assert_eq!(
+            compact_prompt_text(text),
+            "x|y\n-| -\na|b\nAfter\n| 名 |\n|---|\n| 値 |\nEnd"
+        );
+        let blank_lines = "\n".repeat(256 * 1024);
+        assert_eq!(compact_attachment_text(&blank_lines), blank_lines);
+        assert_eq!(compact_prompt_text(&format!("a{blank_lines}b")), "a\n\nb");
+        assert_eq!(
+            compact_attachment_text("雪 \r\n\r\r\n\n木  "),
+            "雪\n\n\n\n木"
+        );
     }
 
     #[test]
