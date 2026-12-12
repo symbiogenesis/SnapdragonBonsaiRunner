@@ -441,6 +441,19 @@ impl Service {
         }
         Ok(())
     }
+
+    /// Confirm a warm service and its monitor stopped before a model change.
+    pub(crate) fn shutdown(&mut self) -> io::Result<()> {
+        let Some(monitor) = self.monitor.take() else {
+            return Ok(());
+        };
+        let stopped = self.process.stop(RESOURCE_STOP);
+        let _sent = self.stop_monitor.send(());
+        let joined = monitor
+            .join()
+            .map_err(|_| io::Error::other("The speech monitor stopped unexpectedly."));
+        stopped.and(joined)
+    }
 }
 
 fn monitor_resources(
@@ -484,11 +497,7 @@ const fn admit_memory(available: u64) -> Result<(), Failure> {
 
 impl Drop for Service {
     fn drop(&mut self) {
-        let _stopped = self.process.stop(RESOURCE_STOP);
-        let _sent = self.stop_monitor.send(());
-        if let Some(monitor) = self.monitor.take() {
-            let _joined = monitor.join();
-        }
+        let _stopped = self.shutdown();
     }
 }
 

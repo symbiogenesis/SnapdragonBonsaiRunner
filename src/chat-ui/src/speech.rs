@@ -157,7 +157,7 @@ pub(crate) struct Session {
     pub(crate) commands: Commands,
     pub(crate) events: Receiver<Event>,
     current_input: Arc<AtomicU64>,
-    worker: Option<JoinHandle<()>>,
+    worker: Option<JoinHandle<io::Result<()>>>,
 }
 impl Session {
     #[cfg(test)]
@@ -178,6 +178,7 @@ impl Session {
                         break;
                     }
                 }
+                Ok(())
             })?;
         Ok((
             Self {
@@ -212,7 +213,7 @@ impl Session {
             let _sent = self.commands.send(Command::Shutdown);
             worker
                 .join()
-                .map_err(|_| io::Error::other("The speech worker stopped unexpectedly."))?;
+                .map_err(|_| io::Error::other("The speech worker stopped unexpectedly."))??;
         }
         Ok(())
     }
@@ -284,7 +285,7 @@ pub(crate) fn start(
                 &outgoing,
                 &input,
                 &output,
-            );
+            )
         })?;
     Ok(Session {
         commands: Commands {
@@ -464,7 +465,7 @@ fn run(
     events: &Sender<Event>,
     current_input: &AtomicU64,
     current_output: &Arc<AtomicU64>,
-) {
+) -> io::Result<()> {
     let mut input = canary_config.and_then(Input::new);
     let tts = tts_config
         .and_then(|config| tts::Client::new(config).ok())
@@ -684,7 +685,22 @@ fn run(
             }
         }
     }
+    // Reconfiguration must wait for any synthesis pipeline before stopping
+    // its service. Check every owner even if an earlier stop failed.
+    let active = output.as_mut().and_then(|active| active.service.take());
     drop(output);
+    let mut stopped = Ok(());
+    for mut service in [
+        active,
+        warm.map(|idle| idle.value),
+        input.as_mut().and_then(|input| input.service.take()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        stopped = stopped.and(service.shutdown());
+    }
+    stopped
 }
 
 #[cfg(test)]
@@ -775,6 +791,24 @@ mod tests {
     }
 
     #[test]
+    fn speech_edit_shutdown_reports_worker_cleanup_failure() -> io::Result<()> {
+        let (mut session, _queue) = Session::fixture_bounded();
+        session.worker = Some(std::thread::Builder::new().spawn(|| {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Speech job still active",
+            ))
+        })?);
+        assert!(
+            session
+                .shutdown()
+                .is_err_and(|error| error.kind() == io::ErrorKind::TimedOut)
+        );
+        assert!(session.worker.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn cold_speech_worker_waits_for_commands_and_wakes_for_stop_and_shutdown() -> io::Result<()> {
         let (sender, receiver) = super::command_queue::channel();
         let waiting = receiver.observe_waits()?;
@@ -788,7 +822,7 @@ mod tests {
         let (events, notifications) = mpsc::channel();
         let (complete, finished) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            super::run(
+            let stopped = super::run(
                 None,
                 None,
                 &receiver,
@@ -796,7 +830,7 @@ mod tests {
                 &current_input,
                 &current_output,
             );
-            let _sent = complete.send(());
+            let _sent = complete.send(stopped);
         });
         let guard = Duration::from_secs(2);
         assert!(matches!(
@@ -819,7 +853,7 @@ mod tests {
         ));
         assert_eq!(waiting.recv_timeout(guard).map_err(io::Error::other)?, None);
         commands.send(Command::Shutdown).map_err(io::Error::other)?;
-        finished.recv_timeout(guard).map_err(io::Error::other)?;
+        finished.recv_timeout(guard).map_err(io::Error::other)??;
         worker
             .join()
             .map_err(|_| io::Error::other("Speech fixture worker failed"))?;
