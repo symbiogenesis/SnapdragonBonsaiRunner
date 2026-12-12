@@ -105,7 +105,7 @@ fn activate_steering(mut request: ActivateSteering) -> crate::Result<Value> {
     if fields.contains_key("outputPath") || fields.contains_key("exportV1Path") {
         return Err("activate-steering owns the v2 output and cannot export v1.".into());
     }
-    let scratch = crate::bounded_input::ScratchDir::new("Bonsai-Steering")?;
+    let scratch = crate::fs_guard::TempDirGuard::staging("Steering")?;
     let staged = scratch.join("steering.sb2str02");
     fields.insert("outputPath".into(), json!(staged));
     let recipe: ExtractRequest =

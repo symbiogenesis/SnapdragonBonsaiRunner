@@ -178,13 +178,7 @@ fn stage_output(path: &Path, empty_allowed: bool) -> crate::Result<()> {
 }
 
 fn scratch(label: &str) -> crate::Result<crate::fs_guard::TempDirGuard> {
-    let path = std::env::temp_dir().join(format!(
-        "Bonsai-{label}-{}",
-        crate::startup_process::unique()
-    ));
-    external(&path)?;
-    fs::create_dir(&path).map_err(|error| error.to_string())?;
-    Ok(crate::fs_guard::TempDirGuard::new(path))
+    crate::fs_guard::TempDirGuard::staging(label)
 }
 
 fn execute(

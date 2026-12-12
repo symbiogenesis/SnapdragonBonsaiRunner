@@ -178,6 +178,17 @@ pub(crate) struct TempDirGuard {
 }
 
 impl TempDirGuard {
+    /// Create an exclusively owned staging directory below the user's temporary directory.
+    pub(crate) fn staging(label: &str) -> crate::Result<Self> {
+        let path = std::env::temp_dir().join(format!(
+            "Bonsai-{label}-{}",
+            crate::startup_process::unique()
+        ));
+        bonsai_artifacts::validate_external_path(&path).map_err(|error| error.to_string())?;
+        std::fs::create_dir(&path).map_err(|error| error.to_string())?;
+        Ok(Self::new(path))
+    }
+
     /// Arms a guard that removes `path` when dropped unless disarmed.
     pub(crate) fn new(path: PathBuf) -> Self {
         Self { path, armed: true }
