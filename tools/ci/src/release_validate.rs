@@ -138,6 +138,31 @@ fn ensure_remote_tag_absent(_repository: &str, _tag: &str) -> Result<()> {
     Err("Remote release verification requires github-api support.".into())
 }
 
+/// Run the offline release checks against a materialized source tree, even if
+/// the outgoing diff did not select workflow validation for an ordinary push.
+pub(super) fn verify_release_source(root: &Path, tag: &str) -> Result<()> {
+    local_release_identity(root, tag)?;
+    super::workflow_contracts::verify_foundation_handoff(root, false)?;
+    super::workflow_contracts::verify_source_checks_workflow(root)
+}
+
+fn local_release_identity(root: &Path, tag: &str) -> Result<ReleaseIdentity> {
+    let manifest_bytes = crate::impact::workspace::read_bounded(
+        &root.join("Cargo.toml"),
+        MAX_CARGO_TOML_BYTES,
+        "Cargo.toml exceeds byte bound.",
+    )?;
+    let manifest_text = String::from_utf8(manifest_bytes)
+        .map_err(|error| format!("Cargo.toml is not valid UTF-8: {error}"))?;
+    let identity = resolve_release_identity(&manifest_text, tag)?;
+    let readme_meta = fs::symlink_metadata(root.join("README.md"))
+        .map_err(|_| "Reviewed README must be committed before dispatch.".to_owned())?;
+    if readme_meta.file_type().is_symlink() || !readme_meta.is_file() {
+        return Err("Reviewed README must be committed before dispatch.".into());
+    }
+    Ok(identity)
+}
+
 pub(super) fn run(arguments: &[OsString]) -> Result<String> {
     let mut cursor = super::ArgCursor::new(arguments, USAGE);
     cursor.skip_command()?;
@@ -158,21 +183,7 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
         }
     }
     let root = root.ok_or(USAGE)?;
-    let manifest_bytes = crate::impact::workspace::read_bounded(
-        &root.join("Cargo.toml"),
-        MAX_CARGO_TOML_BYTES,
-        "Cargo.toml exceeds byte bound.",
-    )?;
-    let manifest_text = String::from_utf8(manifest_bytes)
-        .map_err(|error| format!("Cargo.toml is not valid UTF-8: {error}"))?;
-    let identity = resolve_release_identity(&manifest_text, &tag)?;
-
-    let readme = root.join("README.md");
-    let readme_meta = fs::symlink_metadata(&readme)
-        .map_err(|_| "Reviewed README must be committed before dispatch.".to_owned())?;
-    if readme_meta.file_type().is_symlink() || !readme_meta.is_file() {
-        return Err("Reviewed README must be committed before dispatch.".into());
-    }
+    let identity = local_release_identity(&root, &tag)?;
 
     if let Some(revision) = expected_revision.filter(|value| !value.is_empty()) {
         if !crate::impact::workspace::is_lower_hex(&revision, 40) {
@@ -289,6 +300,26 @@ version = \"9.9.9\"
                 "expected rejection for tag='{tag}' manifest={manifest}"
             );
         }
+    }
+
+    #[test]
+    fn release_source_requires_the_reserved_tag_readme_and_workflow_handoff() -> Result<()> {
+        let root = crate::command::test_workspace_root();
+        let identity = local_release_identity(&root, "")?;
+        verify_release_source(&root, &identity.tag)?;
+        let scratch = crate::impact::workspace::ScratchDir::new("Bonsai-ReleaseSource")?;
+        let source = scratch.path();
+        fs::write(source.join("Cargo.toml"), BASE_MANIFEST).map_err(|error| error.to_string())?;
+        for (tag, reason) in [("v0.2.0", "does not match"), ("v0.1.0", "README")] {
+            let error = verify_release_source(source, tag).err().unwrap_or_default();
+            assert!(error.contains(reason), "{error}");
+        }
+        fs::write(source.join("README.md"), "readme\n").map_err(|error| error.to_string())?;
+        let error = verify_release_source(source, "v0.1.0")
+            .err()
+            .unwrap_or_default();
+        assert!(error.contains("foundation.yml"), "{error}");
+        Ok(())
     }
 
     #[test]

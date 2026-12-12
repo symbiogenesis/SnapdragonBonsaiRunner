@@ -1069,6 +1069,15 @@ workers. Unstaged fixes cannot conceal a broken commit.
 The wrapper clears the caller's Git repository context before running native
 checks so linked-worktree hooks can exercise temporary Git test repositories.
 
+Before publishing Prism for a coordinated Runner release, the coordinator
+checks the committed Runner workspace version, README, Foundation handoff,
+Windows Release dispatch and Source checks contracts in the same snapshot
+used for native inventory verification. The push guard repeats those offline
+checks on a reserved Runner main tip, matches the workspace version to the
+reserved tag and verifies the Prism runtime lock against the native reference
+and Cargo Git pins. This also covers version-only diffs without an additional
+checkout or hosted request.
+
 If the native-boundary check finds stale fingerprints in a valid inventory, it
 generates a refresh from that exact tip. The hook applies the refresh to the
 working-tree manifest when `HEAD` matches the rejected tip and the manifest is
@@ -1107,7 +1116,8 @@ read-only pre-Cargo checks concurrently: workspace formatting, full-tree
 Markdown, target-cache pruning and a single supervised PowerShell process for
 owned-language, PowerShell-syntax, workflow-startup/syntax and static
 cache-closure checks. Candidate-executing adapter scripts only run after
-formatting passes. Within that PowerShell batch, each trusted script runs in a
+all four checks pass. The guard reports every failed parallel check together.
+Within that PowerShell batch, each trusted script runs in a
 child scope and rejects a failed call before starting another. Source-language
 scanning filters whole files with the existing expressions before entering
 per-line diagnostics; PowerShell AST checks and multiline Rust resolution checks
@@ -1149,6 +1159,10 @@ candidate compiles the actual planner and CPU-bundle contexts on Linux ARM64.
 Clippy runs before the selected Rust regressions link test executables. The guard
 reports stage and cumulative Cargo times as each
 stage passes, under the same aggregate deadline.
+Edits to portable packaging, publication, their submodules or release
+scripts select both packaging and release tool library tests in one Cargo
+invocation, even when a script selects no Cargo package. These use local
+fixtures for publication, notice collection, manifest checks and recovery.
 Trusted assertions and support come from committed checking policy; adapter
 inputs come from each immutable outgoing snapshot, including non-HEAD/historical
 tips. Candidate fixture scripts cannot replace those assertions. Basic

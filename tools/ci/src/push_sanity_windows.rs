@@ -63,6 +63,17 @@ fn format_elapsed(duration: Duration) -> String {
     format!("{:.1}s", duration.as_secs_f64())
 }
 
+fn pre_cargo_result(results: [Result<()>; 4]) -> Result<()> {
+    // The four workers have already finished. Keep every failed diagnostic in
+    // a stable order so fixing one does not reveal another on the next push.
+    let errors: Vec<_> = results.into_iter().filter_map(Result::err).collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
 fn format_command(program: &str, arguments: &[OsString]) -> String {
     let mut text = program.to_owned();
     for arg in arguments {
@@ -680,10 +691,7 @@ impl PushCheckSession {
                     prune_result,
                 )
             });
-        format_result?;
-        markdown_result?;
-        scripts_result?;
-        prune_result?;
+        pre_cargo_result([format_result, markdown_result, scripts_result, prune_result])?;
         #[cfg(not(test))]
         if prune_dir.is_some() {
             self.pruned_target_cache = true;
@@ -1670,7 +1678,12 @@ impl PushCheckSession {
         let (impact_plan, workspace) =
             crate::impact::select_with_workspace(source, paths, false, &impact_config, "pre-push")?;
         let affected: BTreeSet<String> = impact_plan.packages.into_iter().collect();
-        if affected.is_empty() && !plan.workspace_registry && !plan.hexagon_locks {
+        // Release scripts can select the release group with no changed Cargo package.
+        if affected.is_empty()
+            && !plan.workspace_registry
+            && !plan.hexagon_locks
+            && !plan.release_tools
+        {
             return Ok(());
         }
         let toolchain = super::super::push_format::toolchain(source)?;
@@ -1952,6 +1965,7 @@ impl PushCheckSession {
                 }
                 if scope.run_release {
                     tools_args.push("release_package".into());
+                    tools_args.push("release_tool::".into());
                 }
                 self.cargo_stage(
                     source,
@@ -2226,11 +2240,7 @@ fn cargo_check_scope(
         run_hexagon: plan.hexagon_locks
             || (affected.contains("bonsai-tools")
                 && paths.iter().any(|path| is_hexagon_tools_path(path))),
-        run_release: affected.contains("bonsai-tools")
-            && paths.iter().any(|path| {
-                path == "tools/bonsai/src/release_package.rs"
-                    || path.starts_with("scripts/release/")
-            }),
+        run_release: plan.release_tools && workspace.packages.contains_key("bonsai-tools"),
     }
 }
 
@@ -2604,7 +2614,7 @@ pub(super) fn check(
         let cache_target = std::env::var_os("BONSAI_PUSH_CARGO_TARGET_DIR")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
-        if let Some(main) = updates
+        let reserved_tag = if let Some(main) = updates
             .iter()
             .find(|update| update.remote_ref == "refs/heads/main")
         {
@@ -2618,31 +2628,35 @@ pub(super) fn check(
                 &main.remote_oid,
                 &main.local_oid,
                 main_related_updates(updates),
-            )?;
-        }
+            )?
+        } else {
+            None
+        };
         let commits = work.outgoing_tips(root, updates, cache_target.is_some())?;
         let count = commits.len();
         for (number, (commit, tip)) in commits.into_iter().enumerate() {
-            if let Some(target_dir) = cache_target.as_ref() {
-                let _cache_lock = work.lock_source_cache(target_dir)?;
+            let (source, _cache_lock) = if let Some(target_dir) = cache_target.as_ref() {
+                let lock = work.lock_source_cache(target_dir)?;
                 let stable_source = PushCheckSession::stable_source_dir(target_dir)?;
                 let blobs = match tip.blobs {
                     Some(blobs) => blobs,
                     None => work.commit_tree_blobs(root, &commit)?,
                 };
                 work.sync_commit(root, &commit, number, target_dir, &stable_source, &blobs)?;
-                work.checks(
-                    root,
-                    policy,
-                    &commit,
-                    &tip.bases,
-                    &stable_source,
-                    &tip.paths,
-                )?;
+                (stable_source, Some(lock))
             } else {
-                let staged = work.snapshot(root, &commit, number)?;
-                work.checks(root, policy, &commit, &tip.bases, &staged, &tip.paths)?;
+                (work.snapshot(root, &commit, number)?, None)
+            };
+            if let Some(tag) = reserved_tag.as_deref() {
+                // A reservation permits only the exact main commit and its
+                // matching tag. Check that tip even for a version-only diff.
+                super::super::release_validate::verify_release_source(&source, tag)
+                    .and_then(|()| super::super::coordinated_release::verify_runner_pins(&source))
+                    .map_err(|error| {
+                        format!("Push blocked: reserved Runner {tag} at {commit}: {error}")
+                    })?;
             }
+            work.checks(root, policy, &commit, &tip.bases, &source, &tip.paths)?;
         }
         super::super::coordinated_release::promotion::check_outgoing_audit()?;
         let noun = if count == 1 { "commit" } else { "commits" };
@@ -2806,6 +2820,23 @@ mod tests {
             .err()
             .ok_or("Added native source must require an inventory change.")?;
         assert!(failure.contains("source set changed"), "{failure}");
+        Ok(())
+    }
+
+    #[test]
+    fn push_sanity_reports_parallel_failures_together_without_allowing_empty_errors() -> Result<()>
+    {
+        pre_cargo_result([Ok(()), Ok(()), Ok(()), Ok(())])?;
+        assert_eq!(
+            pre_cargo_result([
+                Err("format".into()),
+                Ok(()),
+                Err("workflow startup".into()),
+                Err("cache".into()),
+            ]),
+            Err("format\nworkflow startup\ncache".into())
+        );
+        assert!(pre_cargo_result([Ok(()), Err(String::new()), Ok(()), Ok(())]).is_err());
         Ok(())
     }
 
@@ -4185,6 +4216,33 @@ mod tests {
         assert!(normal.linux_ci_clippy);
         assert!(normal.ci_tests);
         assert!(normal.run_release);
+        Ok(())
+    }
+
+    #[test]
+    fn push_sanity_cargo_check_scope_covers_release_submodules_and_staging() -> Result<()> {
+        let root = crate::command::test_workspace_root()
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        let workspace = crate::impact::workspace::read(&root)?;
+        for (path, selected) in [
+            ("tools/bonsai/src/release_package.rs", true),
+            ("tools/bonsai/src/release_package/source.rs", true),
+            ("tools/bonsai/src/release_tool.rs", true),
+            ("tools/bonsai/src/release_tool/notices.rs", true),
+            ("tools/bonsai/src/release_tool/publication/driver.rs", true),
+            ("scripts/release/Invoke-CoordinatedRelease.ps1", true),
+            ("scripts/Build-WindowsExecutable.ps1", true),
+            ("tools/ci/stage_release_lane.ps1", true),
+            ("tools/bonsai/src/release_toolbox.rs", false),
+            ("tools/bonsai/src/adapter_stack.rs", false),
+            ("docs/releases.md", false),
+        ] {
+            let paths = [path.to_owned()];
+            let plan = select_checks(&paths);
+            let scope = cargo_check_scope(false, &BTreeSet::new(), &plan, &paths, &workspace);
+            assert_eq!(scope.run_release, selected, "{path}");
+        }
         Ok(())
     }
 
