@@ -1962,7 +1962,7 @@ fn run_plan(req: &PlanRequest) -> Result<Value> {
     }))
 }
 
-/// Executes `bonsai-tools adapter-stack` (`audit`, `orthogonalize`, or `plan`).
+/// Audits, orthogonalizes or plans adapters, or changes the local Windows selection.
 ///
 /// # Errors
 /// Rejects malformed requests, invalid GGUF adapters, out-of-range parameters, path violations,

@@ -350,7 +350,7 @@ fn take_unicode_list<'a>(
     Ok(())
 }
 
-/// Parses `bonsai-tools adapter-stack` subcommands (`audit`, `orthogonalize`, `plan`) into a
+/// Parses adapter inspection, planning and local activation commands into a
 /// typed JSON request object.
 ///
 /// # Errors
@@ -358,7 +358,7 @@ fn take_unicode_list<'a>(
 /// strength values, and missing required options.
 pub fn adapter_stack(arguments: &[OsString]) -> crate::Result<Value> {
     let Some((subcommand, rest)) = arguments.split_first() else {
-        return Err("adapter-stack requires a subcommand: audit, orthogonalize, or plan.".into());
+        return Err("Use adapter-stack audit, orthogonalize, plan, activate or deactivate.".into());
     };
     let subcommand = subcommand
         .to_str()
@@ -495,9 +495,11 @@ pub fn adapter_stack(arguments: &[OsString]) -> crate::Result<Value> {
             let mut steering: Option<String> = None;
             let mut json_flag = false;
             while let Some(arg) = iter.next() {
-                let flag = arg
-                    .to_str()
-                    .ok_or("adapter-stack plan options must be Unicode.")?;
+                let flag = arg.to_str().ok_or("Use Unicode for stack options.")?;
+                let common = matches!(flag, "--data" | "--bonsai-2-5" | "--json");
+                if subcommand == "deactivate" && !common {
+                    return Err("Use only --data, --bonsai-2-5 and --json to deactivate.".into());
+                }
                 match flag {
                     "--data" => {
                         if data_dir.is_some() {
@@ -548,13 +550,13 @@ pub fn adapter_stack(arguments: &[OsString]) -> crate::Result<Value> {
                         json_flag = true;
                     }
                     other => {
-                        return Err(format!("Unknown adapter-stack plan option: {other}"));
+                        return Err(format!("Unknown adapter-stack {subcommand} option: {other}"));
                     }
                 }
             }
             request.insert(
                 "dataDirectory".into(),
-                Value::String(data_dir.ok_or("adapter-stack plan requires --data <dir>.")?),
+                Value::String(data_dir.ok_or("Specify the chat data directory with --data.")?),
             );
             if let Some(p) = primary {
                 request.insert("primaryPath".into(), Value::String(p));
@@ -1137,6 +1139,24 @@ mod tests {
             serde_json::json!(["C:\\e1.gguf", "C:\\e2.gguf"])
         );
         assert_eq!(plan_req["steeringPath"], "C:\\steer.bin");
+
+        let mut args = [
+            "deactivate".into(),
+            "--data".into(),
+            "C:\\data".into(),
+            "--bonsai-2-5".into(),
+            "pq2".into(),
+        ];
+        let clear = request("adapter-stack", &args)?;
+        assert_eq!(clear["operation"], "deactivate");
+        assert_eq!(clear["bonsai25Variant"], "pq2");
+        args[3] = "--primary".into();
+        args[4] = "C:\\p.gguf".into();
+        assert!(request("adapter-stack", &args).is_err());
+        args[0] = "activate".into();
+        let install = request("adapter-stack", &args)?;
+        assert_eq!(install["operation"], "activate");
+        assert_eq!(install["primaryPath"], "C:\\p.gguf");
 
         assert!(request("adapter-stack", &["audit".into()]).is_err());
         assert!(

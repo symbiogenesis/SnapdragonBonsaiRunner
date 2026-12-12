@@ -14,6 +14,8 @@ use crate::Result;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct DeactivateRequest {
+    #[serde(default = "super::default_schema_version")]
+    schema_version: u32,
     data_directory: PathBuf,
     #[serde(default)]
     bonsai25_variant: Option<Bonsai25Variant>,
@@ -46,6 +48,9 @@ fn publish(data: &Path, variant: Bonsai25Variant, clear: &[u8]) -> Result<()> {
 }
 
 pub(super) fn deactivate(req: DeactivateRequest) -> Result<Value> {
+    if req.schema_version != super::SCHEMA_VERSION {
+        return Err("adapter-stack deactivate requires schemaVersion 1.".into());
+    }
     validate_existing_external_path(&req.data_directory, "--data")?;
     let variant = req.bonsai25_variant.unwrap_or(Bonsai25Variant::Pq2);
     publish(
@@ -192,7 +197,11 @@ mod tests {
         fs::write(&source, b"{}").map_err(|err| err.to_string())?;
         assert!(run(activate).is_err());
         assert_eq!(read()?, Some(saved));
-        run(json!({"operation":"deactivate", "dataDirectory":data}))?;
+        let mut clear = json!({"operation":"deactivate", "schemaVersion":2, "dataDirectory":data});
+        assert!(run(clear.clone()).is_err());
+        assert!(read()?.is_some());
+        clear["schemaVersion"] = json!(1);
+        run(clear)?;
         assert!(read()?.is_none());
         assert!(path.is_file());
         Ok(())
