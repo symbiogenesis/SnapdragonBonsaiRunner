@@ -418,6 +418,10 @@ pub fn run(request: Value) -> crate::Result<Value> {
     if request["operation"] == "compose-recovery" {
         return handoff::compose_recovery(request);
     }
+    #[cfg(all(feature = "linalg", windows))]
+    if request["operation"] == "activate-recovery" {
+        return handoff::activate_recovery(request);
+    }
     #[cfg(feature = "linalg")]
     if request["operation"] == "check-probe" {
         return handoff::check_probe(request);

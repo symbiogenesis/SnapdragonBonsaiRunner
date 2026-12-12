@@ -903,6 +903,30 @@ Changing a rank-zero layer also invalidates the set. No independent-site
 replay proves that earlier edits preserve later hidden inputs. Require
 composed changed-prefix and full-answer controls before promotion.
 
+### Activate a replayed FFN edit locally
+
+On Windows, pass a schema-1 request to
+`bonsai-tools calibration-manifest --request C:\Edits\activate.json`.
+Set `operation` to `activate-recovery`, `dataDirectory` to an existing
+absolute chat data folder and `replay` to the complete offline
+`check-replay` request above. Omit `ownerDeadlineTick`, `tickFrequency`
+and `compactedPlanOutputPath`. For Prism 0.1.55 or newer you can instead
+use the complete `compose-recovery` request without `outputPath`.
+Supply `primaryPath` only for the exact primary adapter calibrated at 1.0.
+The adapter-free profile uses zero.
+
+This operation replays the pinned captures offline. On a passing development
+screen it generates the one-site plan or multi-site recovery set, verifies
+both output identities through the stack planner and installs the pair for
+the next chat launch. The temporary output is removed. The receipt keeps
+the replay diagnostics separate from `activation.activated`. A prior selection
+or opt-out returns `selection-exists`. Use `replaceExisting: true` to replace
+that entire local stack explicitly. A losing single-site screen returns
+`replay-development-rejected` and preserves the selection.
+Use [local rollback](../../docs/chat-packages.md#local-weight-edits) to
+restore ordinary discovery. Activation leaves the packaged model and runtime
+unchanged and confers no quality, memory or performance verdict.
+
 ## Bonsai 2.5 teacher-forced comparison
 
 `bonsai-tools teacher-forced-compare` compares retained full-vocabulary

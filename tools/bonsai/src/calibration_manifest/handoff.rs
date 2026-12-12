@@ -10,9 +10,13 @@ use serde_json::{Value, json};
 use super::{Hasher, Plan, Request};
 use crate::identity::{is_lower_hex, sha256};
 
+#[cfg(windows)]
+mod activate;
 mod compose;
 #[cfg(windows)]
 mod supervise;
+#[cfg(windows)]
+pub(super) use activate::activate_recovery;
 pub(super) use compose::compose_recovery;
 
 #[derive(Deserialize)]
