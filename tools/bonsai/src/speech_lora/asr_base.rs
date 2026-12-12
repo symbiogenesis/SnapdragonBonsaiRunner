@@ -185,7 +185,7 @@ fn provision_pinned(
         return Err(error);
     }
     let fits = crate::startup_download::require_download_disk(output, frozen.bytes, 0).is_ok();
-    if fits {
+    let generated = if fits {
         prepare_pinned(
             &PrepareRequest {
                 schema_version: 1,
@@ -197,15 +197,31 @@ fn provision_pinned(
             reference,
             donor,
             Some(frozen),
-        )?;
-    }
+        )
+        .map(|_| true)
+    } else {
+        Ok(false)
+    };
     if activity == Some(RepairActivity::Publishing) {
         // A cache hit never grants cleanup ownership. Reclaim only a donor
-        // published by this operation, including when space ran out meanwhile.
+        // published by this operation, even if decoder generation failed.
         let _removed = crate::startup_download::remove_owned_partial(&donor_path);
     }
     crate::startup_cancel::checkpoint()?;
-    Ok(fits)
+    match generated {
+        Ok(edited) => Ok(edited),
+        Err(derivation) => {
+            // The reference may itself have changed during derivation. Only
+            // fall back after an independent full verification of that file.
+            crate::startup_download::verify(reference_path, reference.bytes, &reference.sha256)
+                .map_err(|error| {
+                    format!(
+                        "ASR edit failed ({derivation}) and Q8_0 verification failed ({error})."
+                    )
+                })?;
+            Ok(false)
+        }
+    }
 }
 
 struct Input {
@@ -600,6 +616,21 @@ mod tests {
         // A completed partial is published in this invocation and reclaimed.
         save(&output, b"damaged")?;
         let partial = staged.with_added_extension("partial");
+        save(&partial, &donor)?;
+        let mut wrong = pin(&mixed)?;
+        wrong.sha256 = "0".repeat(64);
+        assert!(!provision_pinned(
+            &plan,
+            &output,
+            &work,
+            &pin(&reference)?,
+            &pin(&donor)?,
+            &wrong,
+        )?);
+        assert_eq!(read(&output)?, b"damaged");
+        assert_eq!(read(&reference_path)?, reference);
+        assert!(!partial.exists() && !staged.exists());
+        assert!(!output.with_added_extension(MODEL_STAGE_EXTENSION).exists());
         save(&partial, &donor)?;
         assert!(provision()?);
         assert_eq!(read(&output)?, mixed);
