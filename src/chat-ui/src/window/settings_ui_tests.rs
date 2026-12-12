@@ -506,6 +506,7 @@ fn settings_response_scope_stays_with_its_conversation_and_voice_is_shared() {
 #[test]
 fn settings_response_controls_stay_locked_while_a_response_is_generating() {
     let mut chat = harness([1180.0, 860.0], false);
+    chat.state_mut().app.daisyrose_available = true;
     chat.state_mut().app.model = ModelLifecycle::Generating;
     open_settings(&mut chat);
     assert!(
@@ -527,6 +528,16 @@ fn settings_response_controls_stay_locked_while_a_response_is_generating() {
             .accesskit_node()
             .is_disabled()
     );
+    for label in ["Disable adapters and steering", "Use loaded defaults"] {
+        chat.get_by_role_and_label(egui::Role::Button, label)
+            .scroll_to_me();
+        chat.run();
+        assert!(
+            chat.get_by_role_and_label(egui::Role::Button, label)
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
     chat.get_by_role_and_label(egui::Role::Slider, "DaisyRose scale")
         .scroll_to_me();
     chat.run();

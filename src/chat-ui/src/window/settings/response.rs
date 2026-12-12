@@ -154,7 +154,7 @@ impl State {
         ui.add_space(8.0);
         ui.label(controls::strong_text(ui, "Weight edits", 15.0));
         if available {
-            ui.add_enabled_ui(self.model.is_ready(), |ui| {
+            ui.add_enabled_ui(self.model == super::super::ModelLifecycle::Ready, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Disable adapters and steering").clicked() {
                         self.bypass_weight_edits();
