@@ -869,6 +869,40 @@ invocations require the reviewed `-CalibrationManifestSha256` and
   to the corresponding `weight-edit-eval execute` paths. The receipt binds
   both SHA-256 values. Export leaves all other layers in their original profile.
 
+### Compose FFN recovery across layers
+
+Use `bonsai-tools calibration-manifest` with `operation: "compose-recovery"`
+in the offline integration lane. This consumes previously captured files.
+It never starts a model or runs an additional calibration workload.
+
+1. Freeze a schema-1 `ffn-plan` input with sites in ascending physical layer
+   order and the effective ranks of the exported factors. Use zero for a
+   site that only omits groups. Pin this file's SHA-256 independently.
+2. Prepare a schema-1 composition request containing `compactedPlanPath`,
+   `compactedPlanSha256`, a new `outputPath` and `replays`. For every
+   positive rank, in order, include the complete schema-1 `check-replay`
+   request in that array. Omit `compactedPlanOutputPath`, `ownerDeadlineTick`
+   and `tickFrequency` from the nested offline requests. Each replay retains
+   its own reviewed manifest, fitting plan, geometry, control and byte pins.
+   Use one common source and identical ordered cases, splits, held-out
+   packet, token sequences and capture indices across layers.
+3. The tool replays each pair of captures, requires every development
+   screen to pass, rechecks the exact compacted plan and publishes a new
+   schema-3 set only on success. The set embeds 2–64 original schema-2
+   artifacts with SHA-256 pins for the artifact and its compact native replay
+   receipt. Each artifact is limited to 8 MiB and the set to 256 MiB.
+   Retain the composition receipt with the independent replay inputs.
+4. Pass the pinned plan and resulting file to `adapter-stack plan` through
+   `compactedFfnPath` and `ffnCompensationPath`. The planner checks the
+   complete ranked inventory and sums actual factor payload. Prism 0.1.55+
+   is required for a packaged multi-site launch. In the W8 comparison,
+   use the identical plan for omitted and compensated arms, adding the set
+   only to the compensated arm. Leave both options off for the original arm.
+
+Changing a rank-zero layer also invalidates the set. No independent-site
+replay proves that earlier edits preserve later hidden inputs. Require
+composed changed-prefix and full-answer controls before promotion.
+
 ## Bonsai 2.5 teacher-forced comparison
 
 `bonsai-tools teacher-forced-compare` compares retained full-vocabulary

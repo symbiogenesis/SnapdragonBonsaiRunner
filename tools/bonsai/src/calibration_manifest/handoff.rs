@@ -10,8 +10,10 @@ use serde_json::{Value, json};
 use super::{Hasher, Plan, Request};
 use crate::identity::{is_lower_hex, sha256};
 
+mod compose;
 #[cfg(windows)]
 mod supervise;
+pub(super) use compose::compose_recovery;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]

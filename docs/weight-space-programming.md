@@ -676,13 +676,18 @@ The model-free `adapter-stack plan` and compensated replay share frozen
 recovery-artifact admission: the selected representation's locked model,
 activation basis, original Hadamard stride/sign binding, fixed development gates,
 and finite rank-major F32 factors and digests must all match. The stack planner
-also requires the exact layer, omitted groups and effective rank of the planned
-nonzero-rank site. The present runtime consumes one compensation artifact, so a
-plan with multiple nonzero-rank sites or a missing required artifact is not a
-launchable compensated profile. Positive-rank geometry without factors remains
-an accounting-only result; no compacted/compensation flags are recommended for
-it. These checks do not authenticate captures, qualify actual serving memory or
-promote the profile.
+also requires the exact layer, omitted groups and effective rank at every
+nonzero-rank site. Prism 0.1.54 accepts one schema-2 compensation artifact.
+For the next runtime, [compose-recovery](../tools/bonsai/README.md#compose-ffn-recovery-across-layers)
+rechecks 2–64 individual replays and packs their frozen bytes into a schema-3
+set for the same `--ffn-compensation` option. The set binds the entire ordered
+plan, including omission-only sites, and shares one teacher, adapter, scale,
+sign inventory, split and token cohort. The planner withholds multi-site flags
+until the compiled Prism pin reaches 0.1.55. Missing factors leave only a
+geometry estimate. An explicit set enables a changed-prefix experiment.
+It does not establish composed quality, capture authenticity, latency or
+process-memory benefit. Roll back both FFN options together for the original
+graph, then start a fresh session.
 
 The stack planner preserves diagnostic memory and interference accounting for
 unadmitted artifacts, but recommends adapter and FFN launch flags only when

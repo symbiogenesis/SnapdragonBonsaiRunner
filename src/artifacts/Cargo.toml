@@ -13,7 +13,7 @@ doctest = false
 
 [features]
 default = []
-archive = ["dep:serde", "dep:zip"]
+archive = ["dep:serde", "dep:serde_json", "dep:zip"]
 speech-lora = ["dep:serde", "dep:serde_json"]
 speech-quant = ["dep:bonsai-ternary"]
 

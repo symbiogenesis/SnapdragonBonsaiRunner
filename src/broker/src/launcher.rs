@@ -1421,18 +1421,29 @@ impl LaunchConfig {
         {
             return Err(LaunchError::Adapter);
         }
-        let mut bytes =
-            Vec::with_capacity(usize::try_from(metadata.len()).map_err(|_| LaunchError::Adapter)?);
+        let mut bytes = Vec::with_capacity(
+            usize::try_from(metadata.len() + 1).map_err(|_| LaunchError::Adapter)?,
+        );
         std::fs::File::open(path)
             .map_err(|_| LaunchError::Adapter)?
-            .take(limit + 1)
+            .take(metadata.len() + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| LaunchError::Adapter)?;
         let actual_len = u64::try_from(bytes.len()).map_err(|_| LaunchError::Adapter)?;
-        if actual_len != metadata.len()
-            || serde_json::from_slice::<serde_json::Value>(&bytes).is_err()
-        {
+        if actual_len != metadata.len() {
             return Err(LaunchError::Adapter);
+        }
+        if limit == bonsai_artifacts::MAX_FFN_RECOVERY_SET_BYTES {
+            let set = bonsai_artifacts::ffn_recovery::classify(&bytes)
+                .map_err(|_| LaunchError::Adapter)?;
+            if set.is_some()
+                && !bonsai_cpu_policy::chat_startup::pinned_prism_version_supports_v0_1_55()
+            {
+                return Err(LaunchError::NativeRuntime);
+            }
+        } else {
+            serde_json::from_slice::<&serde_json::value::RawValue>(&bytes)
+                .map_err(|_| LaunchError::Adapter)?;
         }
         let digest = bonsai_windows_credentials::Sha256::digest_bytes(&bytes)
             .map_err(|_| LaunchError::Adapter)?;
@@ -1902,7 +1913,7 @@ impl LaunchConfig {
             .map(|path| {
                 Self::verify_compacted_ffn_json_file(
                     path,
-                    bonsai_artifacts::MAX_FFN_COMPENSATION_BYTES,
+                    bonsai_artifacts::MAX_FFN_RECOVERY_SET_BYTES,
                 )
             })
             .transpose()?;
