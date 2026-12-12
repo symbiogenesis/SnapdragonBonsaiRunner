@@ -717,7 +717,11 @@ impl<'de> Deserialize<'de> for Message {
             role,
             content: stored.content.into(),
             reasoning_content: stored.reasoning_content.map(|text| text.0.into()),
-            images: stored.images.into_iter().map(|text| text.0.into()).collect(),
+            images: stored
+                .images
+                .into_iter()
+                .map(|text| text.0.into())
+                .collect(),
         })
     }
 }
