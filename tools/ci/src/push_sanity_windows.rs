@@ -2640,9 +2640,11 @@ pub(super) fn check(
             if let Some(tag) = reserved_tag.as_deref() {
                 // A reservation permits only the exact main commit and its
                 // matching tag. Check that tip even for a version-only diff.
-                super::super::release_validate::verify_release_source(&source, tag).map_err(
-                    |error| format!("Push blocked: reserved Runner {tag} at {commit}: {error}"),
-                )?;
+                super::super::release_validate::verify_release_source(&source, tag)
+                    .and_then(|()| super::super::coordinated_release::verify_runner_pins(&source))
+                    .map_err(|error| {
+                        format!("Push blocked: reserved Runner {tag} at {commit}: {error}")
+                    })?;
             }
             work.checks(root, policy, &commit, &tip.bases, &source, &tip.paths)?;
         }
