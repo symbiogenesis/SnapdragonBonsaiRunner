@@ -2422,113 +2422,67 @@ changes before adoption. Escalate actual trust or license exceptions.
   Qualify hybrid FastRPC completion polling (`--hexagon-poll-ms <0..=500>`)
   in the matched-power X1/X2 workload.
 
-## Survey ideas outside the current laptop backlog
+## Conditional research
 
-- [ ] **F1 — Conditional research.** After a verifier passes its target-distribution
-  and complete-request benefit gates and a compatible published auxiliary
-  exists, screen trained parallel/phrase proposals — including
-  Apache-2.0 [`DSpine`](docs/research-register.md#speculative-decoding-kv-free-context-and-confirmed-low-roi-controls)
-  (`arXiv:2609.36173`, conditional on a compact Bonsai-compatible draft),
-  compact extracted native `Qwen3.8` `draft-mtp` heads,
-  [Test-Time Speculation](docs/research-register.md#speculative-decoding-kv-free-context-and-confirmed-low-roi-controls)
-  (`arXiv:2605.09329`), and [Architectural Sampling](docs/research-register.md#decoding-samplers-and-test-time-scaling)
-  (`arXiv:2610.01687`) — with admitted native resources and full stochastic target
-  verification. After a fixed chain passes its predeclared acceptance and
-  net-work/complete-request benefit limits, consider scheduling, rejected-suffix
-  conditioning or overlap only with required target features and independent hardware
-  capacity under the [research scope](docs/research-register.md#research-catalog).
-- [ ] Consider [learned corpus retrieval and clustered vector indexing](docs/research-register.md#conditional-learned-corpus-retrieval)
-  (including KeyNet/SupportNet routing and native Rust SuperEMeans-style
-  dimension-pruned EMA centroid clustering for IVF/partitioned indexes) only
-  after a frozen retrieval evaluation establishes a relevance gap for the
-  existing non-embedding path and vector search or index construction is a
-  measured bottleneck; qualify passage relevance against independently anchored
-  query/passage labels using Recall@k and nDCG@k at frozen cutoffs, cluster
-  balance and scanned-vector query latency (including dead-cluster revival
-  tuning). Use independent blinded agent relevance/coverage judgments only where
-  fixed labels cannot decide; bind supporting passages, qualify the graders
-  under U5 and retain disagreements, unjudged passages and denominators.
-  [TREC relevance-assessment research](https://arxiv.org/abs/2411.08275)
-  motivates automated ranking-level evaluation, not a guarantee of exact
-  passage-level agreement. Qualify complete-task cost, resource bounds and
-  exact-scan fallback on X1/X2.
-- [ ] After portable-update acceptance, design a separate signed-metadata trust
-  extension using the [tough/TUF reference](docs/research-register.md#reliability-and-distribution-references).
-  Specify publisher key custody/rotation, trust bootstrap, expiry/clock and offline
-  behavior, rollback/freeze rejection and recovery before changing release
-  publication or the installed updater. Current checksums remain within GitHub's
-  trust boundary; this research does not establish signing or authenticity.
+- [ ] **F1 — Screen [trained speculation](docs/research-register.md#speculative-decoding-kv-free-context-and-confirmed-low-roi-controls)**
+  only after the verifier preserves the target distribution, improves complete
+  requests and has a compatible published draft. Admit the full resource cost.
+  Try scheduling or overlap only after a fixed chain saves net work and
+  latency with spare capacity.
+- [ ] **Evaluate [learned retrieval](docs/research-register.md#conditional-learned-corpus-retrieval)**
+  only after frozen labels expose a relevance gap and search or indexing
+  becomes a measured bottleneck. Compare Recall@k, nDCG@k, cluster balance,
+  latency and complete-task cost against exact scan. Keep exact fallback.
+  Use U5 for unjudged relevance and retain disagreements and denominators.
+- [ ] **Design [signed update metadata](docs/research-register.md#reliability-and-distribution-references)**
+  after D1. Define trusted bootstrap, key custody and rotation, expiry,
+  offline behavior, rollback and freeze rejection, and recovery before
+  changing the publisher or updater.
 
 ## Future Qwen MoE migration
 
-The [first native text run](docs/bonsai-3-launch.md) sequences model-free checks,
-release intake, CPU text parity and application acceptance.
-
-- [ ] Before Bonsai 3 ships, collect native Windows ARM64 focused results for
-  the implemented [Qwen 4 reference paths](docs/model-selection.md#published-qwen-4-reference).
-  Run the Prism `qwen4_` cases in the `graph` and `tokenizer` targets. Verify
-  exact prompt IDs, n-gram geometry and row IDs, synthetic CPU prefill, one-token
-  decode and checkpoint replay. Collect the remaining Runner split GGUF rejection
-  verdicts in the `bonsai-tools` library.
-- [ ] When Bonsai 3 ships, authenticate one text representation and reconcile
-  the verified tensor inventory, tokenizer and template with the release graph.
-  Establish verified loading across its actual files and packed types. Resolve
-  unsupported required components before admitting the candidate.
-- [ ] Establish opt-in native Rust CPU text support with a short fixed context
-  and speculation disabled. Verify the release's exact chat token IDs, prefill,
-  forced decode and checkpoint replay. Evaluate the bounded causal attention
-  path against the release's masks and logits before reuse. If selected, qualify
-  longer contexts, MTP, projectors and adapters under their own evidence gates.
-- [ ] Evaluate expert capacity/tiering only when resident expert demands exceed
-  the measured/calculated admission budget or expert traffic is a measured
-  bottleneck; complete release intake
-  under the [conditional MoE design](docs/model-selection.md#conditional-future-bonsai-moe-design)
-  (using `OpenAI 110` weighted `k`-server competitive bounds in
-  [open math conjectures](docs/open-math-conjectures.md#kv-compression-dimension-reduction-online-paging-and-space-time)
-  only as a conditional reference for large-`k` tiered expert/KV eviction while
-  preserving deterministic policy controls). On X1 and X2, qualify state and
-  resource bounds, fixed held-out objective and Q1/U5 independent blinded agent
-  rubric quality scores, useful-answer latency, Stop/Retry, cleanup and native
-  application behavior against Bonsai 2.5 with explicit rollback. Follow the
-  [launch qualification contract](docs/model-selection.md#bonsai-3-launch-qualification).
+- [ ] **Before Bonsai 3 ships**, collect the [model-free ARM64 results](docs/bonsai-3-launch.md#prepare-before-the-release).
+  Cover Prism `qwen4_` graph and tokenizer cases for prompt IDs, n-gram rows,
+  prefill, decode and replay, plus the remaining Runner split GGUF rejections.
+- [ ] **On release**, authenticate one text representation, including shards,
+  tensors, tokenizer and template. Resolve unsupported components before an
+  [opt-in CPU run](docs/bonsai-3-launch.md#admit-a-short-cpu-text-run).
+  With short context and speculation off, verify prompt IDs, masks, logits,
+  forced decode and checkpoint replay against the release reference.
+- [ ] **Before adoption**, compare resources, Q1/U5 quality, useful-answer
+  latency, Stop, Retry and rollback to Bonsai 2.5 on X1 and X2 under the
+  [launch contract](docs/model-selection.md#bonsai-3-launch-qualification).
+  Gate longer contexts, MTP, vision and adapters separately. Evaluate expert
+  tiering only if residency exceeds budget or traffic limits performance.
 
 ## Deferred Prism migration
 
-- [ ] Reopen broader Prism work for an identified active Runner dependency or
-  an unmet requirement of a selected milestone recorded in this backlog;
-  close reference provenance/backend, geometry/performance and Windows-source
-  inventories under [conformance](docs/prism-upstream-tests.md). Follow the
-  independent source contracts for each selected numerical/codec, callback,
-  backward graph, importance encoder, owned `qb-*`, chat/parser/template/tokenizer,
-  capability/server, acquisition/CLI/model/session/architecture/state/concurrency,
-  DSpark, LoRA, grammar or public ABI migration.
+- [ ] Reopen [upstream conformance](docs/prism-upstream-tests.md) for a specific
+  Runner dependency or unmet milestone. Verify provenance, source and backend
+  inventories, numerical or API parity, geometry and performance for the
+  selected migration.
 
 ## Deferred dependency experiments
 
-- [ ] After sequential-decoder and ASR acceptance, compare optional Earshot
-  speech-boundary ranking against the existing RMS chooser under the
-  [sample-conservation contract](docs/streaming-resources.md#candidate-asr-boundary-selection). Preserve every PCM
-  sample, the 30-second recognizer limit and current decoding path; charge detector
-  state/work, transcript boundary accuracy, cancellation and complete import cost
-  within one predeclared workload before any adoption.
-- [ ] Re-evaluate [Wild linker](https://github.com/wild-linker/wild) only after
-  an upstream release provides full Windows support, including native
-  `aarch64-pc-windows-msvc` linking. Verify MSVC/PE-COFF, static CRT and debug-symbol
-  compatibility, then compare final-link and end-to-end build times against the
-  current bundled LLD path under [source, power and budget controls](docs/validation.md).
-  Require correctness, packaging acceptance and measured build-time benefit before adoption.
-- [ ] Evaluate a published MXC ProcessContainer feature that exposes PSEC
-  environment and schema support without unrelated SDK backends. Bind the exact
-  release, compare Windows ARM64 dependency and build footprints, and verify
-  existing sandbox and Job enforcement on X1 and X2 before changing the pin.
+- [ ] After sequential decoding and ASR acceptance, compare Earshot with RMS
+  [pause selection](docs/streaming-resources.md#candidate-asr-boundary-selection).
+  Preserve every sample and the 30-second recognizer limit. Measure boundary
+  errors, state, cancellation and complete import cost.
+- [ ] Revisit Wild only with full upstream Windows ARM64 MSVC support. Require
+  PE/COFF, static CRT, debug symbols and packaging parity with bundled LLD
+  plus measured link and end-to-end build gains.
+- [ ] When MXC ships a ProcessContainer-only PSEC feature, compare its
+  [dependency footprint](docs/dependency-audit.md), build cost and sandbox
+  and Job enforcement with the current pin on both families.
 
 ## Optional agents
 
-- [ ] After creative-chat qualification, evaluate OpenCode, then Aider, through
-  a bounded authenticated inference bridge.
-- [ ] Qualify MXC ProcessContainer isolation for agents/plugins/hooks/descendants
-  with `allowDaclMutation:false`, file/reparse/handle/subprocess/network bypass
-  checks and no unsandboxed fallback. Qualify a separate-kernel VM tier separately.
+- [ ] After creative-chat acceptance, qualify MXC isolation for agents,
+  plugins, hooks and descendants with `allowDaclMutation:false`. Test file,
+  reparse, handle, child-process and network restrictions. Refuse unsandboxed
+  fallback. Assess any separate-kernel VM tier independently.
+- [ ] With containment verified, evaluate OpenCode, then Aider, through a
+  bounded authenticated inference bridge.
 
 [prism-llama-mtp]: https://github.com/PrismML-Eng/llama.cpp/blob/41c86f7d6d0ab27c5d0529958d7ee7aa3091309f/common/speculative.cpp#L2290-L2466
 [prism-llama-mtp-graph]: https://github.com/PrismML-Eng/llama.cpp/blob/41c86f7d6d0ab27c5d0529958d7ee7aa3091309f/src/models/qwen35.cpp#L760-L926
