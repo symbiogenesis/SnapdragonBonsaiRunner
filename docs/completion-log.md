@@ -5,6 +5,11 @@ work and links to the acceptance contracts.
 
 ## 2026-12-13
 
+- Passed all 23 model-free ARM64 [conversation ownership cases](../src/chat-ui/src/window/background_tests.rs) across two runs with identical chat sources and dependencies. The first 16 passed at `7bb245ab`. The authorized retry at `b7ab8cc8` passed the remaining seven with zero skips, covering deferred and cross-chat dispatch, pause and resume, queue limits, Unicode edits, deletion and context notices.
+  Offline `bonsai-ci rust-check` on `nightly-2026-12-12` (`cb1dc3302`) exited 0
+  after 157.57 seconds including scratch cleanup (240 estimated, 300 allowed).
+  AC was disconnected and Energy Saver off at both overall and chat endpoints.
+  Charge fell from 79% to 76% over both intervals. Continuous power was unobserved.
 - Consolidated 26 overlapping PLAN entries, reducing the open checklist from
   183 to 157. C1, R1, R2 and U5 now own the associated source, release, Prism
   and review checks. D1, A1, desktop, broker transport, speech and profile

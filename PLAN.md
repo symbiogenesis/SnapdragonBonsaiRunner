@@ -253,13 +253,6 @@ gates pending.
   Qualify branch comparison independently in CI and on desktop. Cancel inside
   long Unicode spans, reject acceptance after composer or history-prefix edits,
   retain valid prefixes on append and require explicit replacement.
-- [ ] **Finish [conversation ownership](docs/ui-architecture.md#conversation-and-failure-semantics).**
-  Complete the model-free ARM64 run of the seven remaining
-  [`window::background_tests`](src/chat-ui/src/window/background_tests.rs) cases,
-  from `deferred_hidden_queue_cannot_change_selected_worker_history` through
-  `context_limit_notice_stays_with_the_request_owner_until_its_next_send`.
-  Cover deferred dispatch, cross-conversation ordering, pause and resume, queue
-  limits, exact Unicode edits, deletion and context-limit notice ownership.
 - [ ] **Verify [transcript and Find](docs/streaming-resources.md#native-chat-and-transcript).**
   Check anchors, Unicode selection, saturated results, queued navigation and
   sidebar synchronization through streaming, replacement, reflow and eviction.
