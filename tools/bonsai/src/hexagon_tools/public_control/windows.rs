@@ -849,7 +849,7 @@ mod tests {
 
         let mut mutated_sha = pin;
         mutated_sha["publicInputs"][0]["sha256"] = json!("0".repeat(64));
-        assert!(verify_queue_abi_pin(root, &mut mutated_sha, &public).is_err());
+        assert!(verify_queue_abi_pin(root, &mutated_sha, &public).is_err());
         Ok(())
     }
 
