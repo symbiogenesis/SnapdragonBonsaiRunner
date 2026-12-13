@@ -2,12 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
+use super::candidate_attestation::require_fresh_audit;
 use super::coordinated_release::{PRISM, committed_prism_revision, github_read};
-use super::release_prerequisites::{Job, Jobs, REPOSITORY, Run, read_job_pages, require_job};
+use super::release_prerequisites::{Job, Jobs, REPOSITORY, Run, Runs, read_job_pages, require_job};
 use crate::Result;
 
 #[path = "source_readiness/artifacts.rs"]
@@ -353,13 +355,46 @@ fn reconcile(scope: Scope, push: bool, jobs: &[Job]) -> Coverage {
     report
 }
 
+struct Inspection {
+    event: String,
+    jobs: Option<Coverage>,
+}
+
+impl Inspection {
+    fn write_to(self, entry: &mut Value, checked_at: u64) {
+        entry["event"] = json!(self.event);
+        let Some(mut report) = self.jobs else {
+            return;
+        };
+        if report.passed.iter().any(|name| name == "audit") {
+            let fresh = report
+                .audit_completed_at
+                .as_deref()
+                .ok_or_else(|| "Missing audit completion time.".to_owned())
+                .and_then(|time| require_fresh_audit(time, checked_at));
+            if let Err(error) = fresh {
+                report.passed.retain(|name| name != "audit");
+                report.failures.push(error);
+            }
+        }
+        entry["status"] = json!(if report.complete() {
+            "covered"
+        } else {
+            "incomplete"
+        });
+        entry["jobs"] = json!(report);
+    }
+}
+
 fn inspect(
     scope: Scope,
     revision: &str,
     attempt: Attempt,
     mut fetch_run: impl FnMut(&str) -> Result<Run>,
+    mut fetch_latest: impl FnMut(&str) -> Result<Runs>,
     fetch_page: impl FnMut(&str) -> Result<Jobs>,
-) -> Result<Option<Coverage>> {
+    fetch_artifacts: impl FnMut(&str) -> Result<Value>,
+) -> Result<Inspection> {
     let route = format!("actions/runs/{}", attempt.run_id);
     let mut read = || -> Result<Run> {
         let run = fetch_run(&route)?;
@@ -370,18 +405,49 @@ fn inspect(
             return Err("Workflow run, attempt or event differs from the selection.".into());
         }
         run.verify_identity(scope.repository(), scope.workflow(), revision, &run.event)?;
+        // Push and manual runs have independent coverage contracts. As in
+        // release admission, ask for the newest run without filtering by success.
+        let latest_route = format!(
+            "actions/workflows/{}/runs?branch=main&event={}&head_sha={revision}&per_page=1",
+            scope.workflow(),
+            run.event
+        );
+        let runs = fetch_latest(&latest_route)?;
+        let [latest] = runs.workflow_runs.as_slice() else {
+            return Err("Missing or ambiguous latest workflow run.".into());
+        };
+        latest.verify_identity(scope.repository(), scope.workflow(), revision, &run.event)?;
+        if runs.total_count == 0
+            || latest.id != run.id
+            || latest.run_attempt != run.run_attempt
+            || latest.succeeded()? != run.succeeded()?
+        {
+            return Err(
+                "Selection differs from the latest exact-source run for this event.".into(),
+            );
+        }
         Ok(run)
     };
     let run = read()?;
     if !run.succeeded()? {
-        return Ok(None);
+        return Ok(Inspection {
+            event: run.event,
+            jobs: None,
+        });
     }
     let jobs = read_job_pages(&run, revision, fetch_page)?;
+    let mut report = reconcile(scope, run.event == "push", &jobs);
+    if scope == Scope::Foundation {
+        artifacts::check(&run, revision, &jobs, &mut report, fetch_artifacts)?;
+    }
     let after = read()?;
     if after.event != run.event || !after.succeeded()? {
         return Err("Workflow changed during job intake.".into());
     }
-    Ok(Some(reconcile(scope, run.event == "push", &jobs)))
+    Ok(Inspection {
+        jobs: Some(report),
+        event: run.event,
+    })
 }
 
 pub(super) fn run(arguments: &[OsString]) -> Result<String> {
@@ -392,7 +458,7 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
     let selected = selections(&mut cursor)?;
     let prism = committed_prism_revision(root, revision)?;
     let mut missing_inputs = Vec::new();
-    let mut workflows = Vec::new();
+    let mut inspections = Vec::new();
     for scope in SCOPES {
         let repo = scope.repository();
         let sha = if scope == Scope::Prism {
@@ -401,45 +467,47 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
             revision
         };
         let attempt = selected.get(&scope).copied();
-        let mut entry = json!({
+        let entry = json!({
             "repository": repo,
             "workflow": scope.workflow(),
             "revision": sha,
             "selection": attempt,
             "status": "pending"
         });
-        if let Some(attempt) = attempt {
-            match inspect(
+        let inspection = attempt.map(|attempt| {
+            inspect(
                 scope,
                 sha,
                 attempt,
                 |route| github_read(root, repo, route),
                 |route| github_read(root, repo, route),
-            ) {
-                Ok(Some(report)) => {
-                    entry["status"] = json!(if report.failures.is_empty()
-                        && report.missing_jobs.is_empty()
-                    {
-                        "covered"
-                    } else {
-                        "incomplete"
-                    });
-                    entry["jobs"] = json!(report);
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    entry["status"] = json!("rejected");
-                    entry["error"] = json!(error);
-                }
+                |route| github_read(root, repo, route),
+                |route| github_read(root, repo, route),
+            )
+        });
+        inspections.push((scope, entry, inspection));
+    }
+    // Charge all selected reads against the same audit freshness window.
+    let checked_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_secs();
+    let mut workflows = Vec::new();
+    for (scope, mut entry, inspection) in inspections {
+        match inspection {
+            Some(Ok(report)) => report.write_to(&mut entry, checked_at),
+            Some(Err(error)) => {
+                entry["status"] = json!("rejected");
+                entry["error"] = json!(error);
             }
-        } else {
-            missing_inputs.push(scope.flag());
+            None => missing_inputs.push(scope.flag()),
         }
         workflows.push(entry);
     }
     serde_json::to_string_pretty(&json!({
         "schemaVersion": 1,
         "scope": "hosted-job-coverage",
+        "checkedAtUnixSeconds": checked_at,
         "workflows": workflows,
         "missingInputs": missing_inputs,
         "ownerDecisions": [],
@@ -455,7 +523,6 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
 
     pub(super) const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const SELECTION: Attempt = Attempt {
@@ -487,7 +554,16 @@ mod tests {
             .collect()
     }
 
-    fn review(scope: Scope, run: &Value, jobs: &[Value]) -> Result<Coverage> {
+    fn newest(run: &Value) -> Value {
+        json!({"total_count":3,"workflow_runs":[run]})
+    }
+
+    fn inspect_with_latest(
+        scope: Scope,
+        run: &Value,
+        jobs: &[Value],
+        mut latest: impl FnMut() -> Value,
+    ) -> Result<Inspection> {
         inspect(
             scope,
             REVISION,
@@ -497,12 +573,29 @@ mod tests {
                 serde_json::from_value(run.clone()).map_err(|error| error.to_string())
             },
             |route| {
+                let event = run["event"].as_str().ok_or("Missing event.")?;
+                assert_eq!(
+                    route,
+                    format!(
+                        "actions/workflows/{}/runs?branch=main&event={event}&head_sha={REVISION}&per_page=1",
+                        scope.workflow()
+                    )
+                );
+                serde_json::from_value(latest()).map_err(|error| error.to_string())
+            },
+            |route| {
                 assert_eq!(route, "actions/runs/13/attempts/2/jobs?per_page=100&page=1");
                 serde_json::from_value(json!({"total_count":jobs.len(), "jobs":jobs}))
                     .map_err(|error| error.to_string())
             },
-        )?
-        .ok_or_else(|| "Unexpected pending run.".into())
+            |_| Ok(json!({"total_count":0, "artifacts":[]})),
+        )
+    }
+
+    fn review(scope: Scope, run: &Value, jobs: &[Value]) -> Result<Coverage> {
+        inspect_with_latest(scope, run, jobs, || newest(run))?
+            .jobs
+            .ok_or_else(|| "Unexpected pending run.".into())
     }
 
     #[test]
@@ -621,12 +714,92 @@ mod tests {
                 run["run_attempt"] = json!(3);
                 serde_json::from_value(current).map_err(|e| e.to_string())
             },
+            |_| serde_json::from_value(newest(&workflow(scope))).map_err(|e| e.to_string()),
             |_| {
                 serde_json::from_value(json!({"total_count":jobs.len(),"jobs":jobs}))
                     .map_err(|e| e.to_string())
             },
+            |_| Ok(json!({"total_count":0, "artifacts":[]})),
         );
         assert!(result.is_err_and(|e| e.contains("attempt or event")));
+    }
+
+    #[test]
+    fn latest_exact_source_and_event_must_agree_before_and_after_intake() {
+        let scope = Scope::Prism;
+        let run = workflow(scope);
+        let jobs = full(scope);
+        for response in [
+            json!({"total_count":0, "workflow_runs":[run]}),
+            json!({"total_count":1, "workflow_runs":[]}),
+            json!({"total_count":2, "workflow_runs":[run,run]}),
+            newest(&workflow(Scope::Foundation)),
+        ] {
+            assert!(inspect_with_latest(scope, &run, &jobs, || response.clone()).is_err());
+        }
+        for (field, value) in [
+            ("id", json!(14)),
+            ("run_attempt", json!(3)),
+            ("event", json!("push")),
+            ("head_sha", json!("c".repeat(40))),
+            ("conclusion", json!("failure")),
+        ] {
+            let mut latest = run.clone();
+            latest[field] = value;
+            for replace_at in [1, 2] {
+                let mut reads = 0;
+                let outcome = inspect_with_latest(scope, &run, &jobs, || {
+                    reads += 1;
+                    newest(if reads == replace_at { &latest } else { &run })
+                });
+                assert!(outcome.is_err(), "{field} read {replace_at}");
+                assert_eq!(reads, replace_at);
+            }
+        }
+    }
+
+    #[test]
+    fn latest_pending_is_never_replaced_by_a_previous_success() -> Result<()> {
+        let scope = Scope::Source;
+        let run = workflow(scope);
+        let mut pending = run.clone();
+        pending["status"] = json!("in_progress");
+        pending["conclusion"] = Value::Null;
+        assert!(inspect_with_latest(scope, &run, &[], || newest(&pending)).is_err());
+        let inspection = inspect_with_latest(scope, &pending, &[], || newest(&pending))?;
+        assert!(inspection.jobs.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn audit_age_is_checked_when_reporting_and_stale_success_is_removed() -> Result<()> {
+        let scope = Scope::Source;
+        let run = workflow(scope);
+        let jobs = full(scope);
+        let completed =
+            super::super::candidate_attestation::audit_time_seconds("2026-12-12T00:00:00Z")
+                .ok_or("Invalid fixture time.")?;
+        for (checked_at, fresh) in [
+            (completed - 1, false),
+            (completed, true),
+            (completed + 3_600, true),
+            (completed + 3_601, false),
+        ] {
+            let mut entry = json!({});
+            inspect_with_latest(scope, &run, &jobs, || newest(&run))?
+                .write_to(&mut entry, checked_at);
+            assert_eq!(entry["event"], "workflow_dispatch");
+            assert_eq!(
+                entry["status"],
+                if fresh { "covered" } else { "incomplete" }
+            );
+            let report = &entry["jobs"];
+            assert_eq!(report["auditCompletedAt"], "2026-12-12T00:00:00Z");
+            let passed = report["passed"].as_array().ok_or("Missing passes.")?;
+            assert_eq!(passed.contains(&json!("audit")), fresh);
+            assert_eq!(report["failures"] == json!([]), fresh);
+        }
+        Ok(())
     }
 
     #[test]

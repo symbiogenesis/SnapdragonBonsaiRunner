@@ -41,13 +41,20 @@ bonsai-ci source-readiness --root $PWD --revision $runnerCommit `
   --prism-foundation "$prismRun/$prismAttempt"
 ```
 
-The JSON report checks each selected main push or manual run against the
-committed source, rechecks its attempt after reading the job pages, and
-compares jobs and named steps with the full inventory. A narrower push can
-leave gaps. Runner's ASR Native build applies to pushes. Ordinary manual
-Foundation runs only the ASR Foundation profile. The report shows the
-audit completion time for review. It does not establish current advisory
-freshness, the latest run across different IDs, or individual case results.
+The JSON report checks each selected run against the committed source.
+Before and after job intake it compares the run ID and attempt with the
+latest run for that workflow, exact commit, main branch and event, including
+pending and failed runs. Push and manual dispatch are independent. A narrower
+push can leave gaps. Runner's ASR Native build applies to pushes. Ordinary
+manual Foundation runs only the ASR Foundation profile.
+
+After reading all selections the report applies the [candidate audit time
+limit](../tools/ci/README.md#admit-a-candidate-before-updating-main).
+The audit must have completed within the hour ending at
+`checkedAtUnixSeconds`. Stale or future timestamps remove the audit from
+`passed` and leave coverage incomplete. This check uses the review host's
+clock. It cannot establish the age of the advisories fetched by the job or
+the outcomes of individual test cases.
 
 Exit zero means the report was produced. Read each workflow's `status`.
 `covered` applies only to hosted job coverage. Review `incomplete`,
