@@ -1908,791 +1908,287 @@ schedule calibration after native daily-use acceptance.
 
 ## Hardware selection
 
-- [ ] Extend checked inventory and model-free plans with independently verified
-  SoC/SKU, accelerator runtime/firmware and signed backend readiness under
-  [hardware policy](docs/hardware-capabilities.md). Qualify Doctor's scoped
-  registry SKU label and compare it with independent hardware evidence.
-  Qualify the shared model-free capability deadline, final output bounds, native
-  Job teardown and receipt admission in the Tools lane and on the pinned runtime.
-- [ ] Qualify scalar/NEON, detected DOTPROD/I8MM, thread topology, wait and power
-  choices, with independent fallback and source-bound code generation.
-- [ ] Measure event waits versus polling and valid energy telemetry before
-  selecting idle/active power policy or claiming energy benefit.
-- [ ] Qualify the bounded deterministic profile catalog and live-resource
-  admission against independently verified common evidence. Populate profiles
-  from exact-source passing backend verdicts and connect serving only after
-  applicable profile evidence passes the independent policy checks;
-  the current catalog is an offline policy. Verify fallback diagnostics for Auto
-  and direct success or rejection for strict backend selection.
-- [ ] Connect truthful requested/effective diagnostics and native Auto controls
-  only to qualified profiles and explicit supported subsets.
-- [ ] Qualify request-boundary invalidation, complete state migration, driver/
-  memory changes, device loss and strict-backend failure without silent replay.
-- [ ] Qualify X1/X2 automatic operation, clean installation, pressure, upgrades
-  and rollback independently; CPU fallback must retain its own acceptance.
+- [ ] Verify Doctor's SKU against independent hardware evidence. Extend the
+  [inventory](docs/hardware-capabilities.md#host-inventory) with firmware,
+  runtime and signed backend readiness. Check the model-free deadline, bounded
+  output, receipt and Job teardown in Tools and on the pinned runtime.
+- [ ] Qualify [profile selection](docs/hardware-capabilities.md#automatic-profile-selection)
+  offline against independent evidence and live memory limits. Admit only
+  exact-source backend verdicts to serving. Show requested and effective
+  placement in native Auto controls, explain fallback and reject unsupported
+  strict requests. Qualify CPU fallback independently.
+- [ ] On each family, test clean install, upgrade, rollback, pressure, driver
+  change and device loss. Invalidate profiles at request boundaries and prove
+  complete state migration or explicit failure without silent replay.
+- [ ] **Check accelerator trials against the release pin.** The
+  [broker](src/broker/src/inference.rs) allows only Prism `31d60fa` for
+  `--serial-hybrid-prefill` and `--vulkan-compact-sampled-top-k`. Verify the
+  broker rejects both with the [0.1.56 pin](config/prism-inference.lock.json)
+  (`9628b2a`). Before enabling either trial, review the source and bundle,
+  pass compiled argument and authenticated readiness checks, and verify
+  [serving access](docs/adreno.md#backend-and-device-boundaries) on that host.
 
 ### Snapdragon performance survey implementation
 
-The [November survey](docs/research-register.md#november-2026-snapdragon-x-elite-and-x2-elite-extreme-performance-survey)
-supplies sources for these experiments. The daily-use decision order and each
-backend's existing acceptance sequence govern when to run them.
-
-- [ ] Qualify native broker ETW attribution under the
-  [broker trace contract](docs/validation.md#windows-broker-trace-attribution).
-  Validate startup, first delivery, terminal framing, Stop, error and teardown
-  markers. Correlate WPR/WPA CPU ready/wait, file I/O and faults. Enumerate
-  supported PMU sources before using WPR or Arm WindowsPerf counters. Evaluate
-  Snapdragon Profiler and the separate Qualcomm Device Cloud HTP workflow on
-  matching target and driver identities. Use AC and saver transition observations
-  where exposed alongside required endpoint snapshots. Keep timing arms
-  unprofiled and energy claims tied to independently valid telemetry.
-- [ ] Qualify the added Windows SVE/SVE2/SVE I8MM/SME/SME2 observations and
-  matched-worker X2 placement plan. Bind the plan to a measured worker
-  placement, with defaults on the control arm, phase-specific latency and
-  speech/UI contention. Use native cache relationships if CPU sets report
-  a flat LLC. Use the [CPU experiment contract](docs/cpu-kernels.md#snapdragon-cpu-performance-experiments)
-  for existing SVE versus NEON, the exact SME/ZA probe and any resulting packed
-  tile. Apply LLVM Oryon-1 and `llvm-mca` to diagnosed issue pressure. Evaluate
-  Ripple, KleidiAI, XNNPACK and BitNet layouts under the existing packed
-  kernel gates. Gate hosted Rust PGO, AdvSIMD `expf` and background thread
-  QoS on a measured hotspot or contention case.
-- [ ] Use cold-launch attribution to compare Runner/Prism mapped read-ahead
-  and ordered digest costs separately in matched X2 cold and warm launches.
-  For Prism `f488939`, verify distinct 16 MiB hints, the one-pending-window
-  bound, exact ordered 4 MiB hash checkpoints, short tails, cancellation,
-  joins and buffered fallback. Use the
-  [mapping and startup controls](docs/swift-memory.md#mapping-and-startup) to
-  screen bounded, largest-first aligned staging reuse and excess-capacity
-  release (`#16`) only for measured accelerator upload or cold-load staging
-  costs. Attribute physical storage wait and ordered CNG work in each verifier
-  before screening device-aligned unbuffered I/O against mapped verification
-  (`#17`). Require an end-to-end cold-loading improvement, exact digest parity,
-  logical seek semantics and buffered fallback. Keep `#18` selective mapping
-  conditional on an observed storage bottleneck and preserve independent digest
-  verification in each path.
-- [ ] Qualify the expanded Vulkan and OpenCL discovery with actual X1/X2
-  driver identities. Under [Adreno](docs/adreno.md#performance-experiments-and-driver-controls)
-  and `#39`–`#40`,
-  attribute time with Vulkan timestamps, GPUView and host waits, and add the
-  upstream RMSNorm/RoPE and divergent subgroup numerical controls. Screen
-  direct and in-register packed cooperative loads, short verifier tiles,
-  fused/decomposed attention, or coalesced payload/scale layouts only where
-  the corresponding bottleneck is observed. Evaluate OpenCL command buffers
-  or Qualcomm recordable queues for dispatch overhead and on-chip memory
-  for bounded hot scratch. Bind driver/compiler, cache lifetime and replay
-  dependencies, and use a stock supported OpenCL model as a separate control.
-  Quantify Vulkan pipeline misses under current per-launch scratch before
-  admitting a persistent cache tied to the driver and pipeline artifacts.
-  Qualcomm's D3D12 Advanced Shader Delivery is a reference for this decision.
-- [ ] Qualify the [GenieX v0.12.0 signed control](docs/hexagon.md#signed-geniex-access-control)
-  independently on X1 and X2 with one pinned stock GGUF and CPU/NPU/hybrid
-  arms. Verify the catalog, Windows runtime, driver and effective placement,
-  and charge input padding, repacking and initialization. Use the
-  [Hexagon contract](docs/hexagon.md) for QAIRT/MCDM queue attribution,
-  HMX/HVX and MixFold low-bit studies, resident packed DMA work (`#41`–`#43`),
-  and matched sustained/burst policy (`#44`). Gate numerical changes and
-  any update of the existing signed production candidate independently.
-- [ ] Screen QNN EP and Windows ML with one faithful prepared speech or
-  retrieval graph, including CPU fallback detection, cached/cold preparation,
-  host/HTP timeline, competing chat and quality. Use AI Hub profile evidence
-  for external controls and verify WinML X2 provider acquisition separately
-  from direct QAIRT. Require fidelity and resource admission before using
-  QNN block quantization, LoRAv3 or Windows speech alternatives. Investigate
-  DX CGC and Vulkan compiled QNN data graphs once real Windows adapter and
-  operator capability is established. See [Hexagon](docs/hexagon.md#prepared-graphs-and-kernel-experiments)
-  and [Adreno](docs/adreno.md#performance-experiments-and-driver-controls).
+- [ ] Validate [broker ETW markers](docs/validation.md#windows-broker-trace-attribution)
+  from startup to delivery, Stop, error and teardown. Correlate CPU waits,
+  I/O and faults with WPR/WPA. Verify available PMU sources and target/driver
+  identity for profiler or cloud controls. Time requests without profiling.
+- [ ] Check scalar, NEON, DOTPROD, I8MM and [SVE/SME capabilities](docs/cpu-kernels.md#snapdragon-cpu-performance-experiments)
+  against executed code and fallback. Check ZA preservation before testing
+  SME tiles. Compare X2 worker placement with Windows defaults at eight
+  workers, including speech and UI contention.
+  Require an attributed hotspot before trying new layouts, PGO, SIMD math or QoS.
+- [ ] Run the [signed GenieX control](docs/hexagon.md#signed-geniex-access-control)
+  separately on X1 and X2. Verify stock GGUF identity, catalog, driver and
+  effective CPU/NPU/hybrid placement, including padding and setup costs.
+- [ ] For one faithful speech or retrieval graph, compare
+  [QNN EP and Windows ML](docs/hexagon.md#prepared-graphs-and-kernel-experiments).
+  Verify provider acquisition, node placement, cold and cached preparation,
+  CPU fallback, resources and quality during chat. Require operator support
+  and fidelity before testing quantization, LoRAv3 or other graph providers.
 
 ## CPU kernels
 
-- [ ] Qualify the explicit one-worker broker override with X1 and X2 family
-  selection. Verify the pinned native child starts with one effective decode
-  worker and that readiness matches before using it as a serial control.
-- [ ] Qualify direct NEON scale loads in the 1-, 4-, 8- and 16-row PQ2 decode
-  kernels. Verify native ARM64 release linking, bitwise parity with the existing
-  fallback, malformed scales, odd-aligned rows and exact tails. Compare matched
-  CPU-only X1/X2 requests before claiming decode throughput improvement.
-- [ ] Qualify fused binary64 accumulation in native packed-key attention.
-  Check ordered scalar-bit parity for three- and four-bit codecs, grouped and
-  paired score scans, page tails and rejected nonfinite scores. Verify native
-  ARM64 code generation and compare matched long-context X1/X2 complete requests
-  using the selected K4/V4 cache.
-- [ ] Run the [CPU worker wait comparison](docs/cpu-kernels.md#cpu-worker-wait-comparison)
-  with prebuilt matched X1/X2 arms, quiet and under representative speech/UI
-  contention. Run Prism's supervised row-pool regression in hosted native
-  Windows ARM64 CI, then establish wakeup, shutdown and complete-state parity
-  before any default decision. Attribute the caller's completion wait separately.
-  Compare an elapsed-time cap only if caller spinning materially contributes to
-  contended token gaps or CPU time. Use claim attribution and `#24` for any later
-  granularity or projection-prefetch change.
-- [ ] Qualify [bounded attention score growth](docs/cpu-kernels.md#bounded-attention-score-growth)
-  in the later Prism source candidate: strict native Release analysis/linking,
-  poisoned ordinary/tiled scores, reservation refusal, capacity ceilings and
-  short tails; complete-model state/logits/adapters/cancellation and matched
-  CPU-only request benefit. Account for larger early-context capacity within
-  unchanged admission; source zero-store counts establish no process-RAM savings.
-  The shared local run stopped before Prism compilation/tests. Release and repin
-  only through the existing source/bundle workflow; preserve 0.1.28 rollback.
-- [ ] Qualify the [ggml-inspired execution controls](docs/cpu-kernels.md#fusion-witnesses-precision-admission-and-few-token-tiles):
-  actual completed fusion counts versus separate arithmetic, adapter/unsupported
-  capability rejection before callbacks, pinned BF16/F32 precision boundaries,
-  portable Q4/Q8 shared weight decoding and 2/3/7/9/17/24-token tails/recovery.
-  Require native/feature-disabled strict Release analysis and focused controls,
-  ARM64 scalar fallback, full-model state/logits/adapters and matched request
-  benefit before promotion of the selected execution path.
-- [ ] Qualify final-source exact/failure controls, strict native ARM64 Release
-  analysis/linking, disabled-feature fallback, ARM64 codegen/resources, complete
-  model state/logits/adapters/cancellation and matched CPU-only request benefit
-  under [CPU acceptance](docs/cpu-kernels.md#numerical-and-resource-acceptance).
-  Preserve matching helper/runtime source identities; apply [cross-generation promotion](docs/cpu-kernels.md#cross-generation-cpu-promotion)
-  only within its reviewed shared-path scope.
-  Qualify changes already present in the comparison baseline at its existing
-  pin. Bind newer release candidates to their exact source locks. Revisit the
-  [reviewed layout references](docs/cpu-kernels.md#external-layout-and-microkernel-references)
-  only for an attributed projection bottleneck.
-- [ ] Qualify the [current-source X1 and X2 CPU comparisons](docs/cpu-kernels.md#current-source-comparison-admission).
-  Select and independently review two exact revisions with the same reviewed
-  adapter-free Bonsai 2.5 PQ2 collector. Produce prebuilt checked arms and a
-  source-bound Runner helper, then verify the preparation, positive and rejection
-  controls, including admission of Prism 0.1.43's exact collector files and
-  rejection of mixed file sets, duplicate request pins and positional replay
-  records with matching digests. Verify producer provenance, native resource and
-  cleanup supervision, and aggregate/per-arm power. Use the existing native
-  plan, prepare, capture and evaluate commands to check comparable arms before
-  execution and score retained results against declared limits. Verify the
-  reviewed scratch-reporting collector sets used by Prism 0.1.51 and subsequent
-  source, including rejection of different collector bytes across the arms.
-  The [comparison preparation](tools/cpu-bundle/README.md#current-source-preparation-and-capture)
-  names same-collector pairs for the post-0.1.51 CPU changes and for the later
-  combined prefill, packed-KV rotation and GDN decode changes. For the latter,
-  qualify complete-model state and logits with reused projection outputs and
-  compare K4/V4 complete requests with the same 16-token tiles on both families.
-  Require separate state, numerical and fallback evidence. Record ineligible timing or energy
-  comparisons. Equal power endpoints leave continuous stability unknown.
-  Capture an eligible short-request comparison independently on each family,
-  then record the promotion or hold decision. Update README measurements only
-  after a freshly declared, source-bound capture with aggregate and per-arm power
-  and cleanup observations. Qualify long prefill and daily-use adapters independently.
-- [ ] Qualify Prism's retained I8MM activation panels (`05ccb6a`) and grouped
-  provisional GDN decode admission (`439e713`). Cover growing, shrinking and
-  odd prefill tiles, active-prefix identity and scratch bounds, malformed GDN
-  geometry, late-group replay, native ARM64 and feature-disabled arithmetic,
-  strict Release analysis/linking and full-model state/logit parity. Compare
-  matched X2 complete requests for the selected prefill and decode profiles.
-  Include whole-head provisional GDN decode (`68b32ec`). Verify late dot or
-  scale overflow with zero operands, publication at the eight-row boundary and
-  replay from immutable state. Screen the exact path on both X1 and X2.
-- [ ] Qualify Prism's zero-state pinned WY prefill (`5c9766e`) and grouped FP16
-  value scan (`adbb3bc`). Verify positive-zero state, nonfinite input rejection,
-  resumed state, packed probability and output bits at cache boundaries, and
-  the scalar fallback and bounded NEON stack on native ARM64. Compare cold-prompt
-  latency with the default K4/V4 cache and FP16 decode separately on matched X2
-  requests. Production linking and complete-model parity remain required.
-  Include the native store-time WY state check (`1cb0326`). Check late nonfinite
-  values, vector and scalar tails, preserved state-before-output rejection and
-  the feature-disabled path. Attribute the removed matrix read with matched
-  complete requests and review the native mask's register and stack cost.
-- [ ] Qualify Prism's grouped K4/V4 decode scale reuse (`74531b4`, `d0871c2`).
-  Verify exact F32 weighting and accumulation, zero-scale rows, late-window
-  rejection without publication and 64-row block tails across sealed pages
-  and the current row. Check native NEON and portable fallback separately,
-  including compiled parity and complete-model state. Compare matched X1 and
-  X2 short and long requests with the default cache before release and repin.
-- [ ] Qualify Prism's shared packed-KV decode head schedule. Check that scratch
-  sizing and dispatch use the same head groups and order across worker counts,
-  including serial dispatch, and verify exact logits and state with native NEON
-  and the feature-disabled fallback before measuring complete requests.
-  Include direct query and inverse-value rotation in provisional packed-KV
-  scratch. Check grouped, paired-token and scalar parity, nonfinite and overflow
-  rejection, publication boundaries and X1/X2 CPU-only complete requests.
-- [ ] Qualify Prism's causal tiled-prefill scheduler changes (`98f5f1b`) on X1 and X2.
-  Cover reuse across attention layers with identical scheduling geometry and
-  rebuilds after geometry changes or failure. Check growing tiles, odd tails
-  and tied sort keys, then compare
-  complete requests with the same explicit tile size, workers and KV codec.
-  Include the desktop's 16-token prefill path and separate FP16 and packed KV
-  controls. Qualify Runner hosted CI and X1/X2 parity and throughput for
-  `#29`'s consumer-layout `[token][head]` FP16 probabilities and KV-group-aligned
-  head and tile tail balancing. Preserve the FP16 boundary and reduction order.
-  Include final-layer parallel packed K/V append (`1b57099`) with one-worker
-  controls, odd tails, page crossings, state-only and final-logit parity, and
-  cancellation before publication. Attribute cache encoding separately.
-- [ ] Qualify [scan-owned values and joined prompt projections](docs/cpu-kernels.md#scan-owned-packed-values-and-joined-prompt-projections).
-- [ ] Qualify [joined BF16 recurrent projections and four-bit KV lookup](docs/cpu-kernels.md#joined-bf16-recurrent-projections-and-four-bit-kv-lookup):
-  native ARM64 strict Release analysis, exact arithmetic/failure and disabled-feature
-  controls, production linking, ARM64 codegen/resources, complete-model
-  state/logit/adapter/cancellation parity and matched CPU-only request benefit.
-  Retain matching helper/runtime identities and a verified runtime rollback.
-- [ ] Qualify [ordered packed-KV code selection](docs/cpu-kernels.md#ordered-packed-kv-code-selection):
-  exhaustive-search record identity, rounded first-code ties, atomic rejection,
-  native/portable and feature-disabled controls, complete-model state/adapters/
-  cancellation and matched CPU-only complete-request benefit before promotion.
-  Include Prism's fused fitted-scale reconstruction error for `rsq4kvf`.
-  Verify ordered binary64 sums, binary32 reconstruction rounding, late rejection
-  and packed-record identity. Confirm native ARM64 compilation after restoring
-  the fitted-error kernel's NEON imports. Attribute cache-write costs in prefill
-  and decode on matching X1/X2 requests before claiming a speedup.
-- [ ] Qualify [joined BF16 prompt tiles and fused packed-KV scans](docs/cpu-kernels.md#joined-bf16-prompt-tiles-and-fused-packed-kv-scans):
-  final-source native/portable and feature-disabled arithmetic, adapter, failure
-  and recovery controls, strict Release analysis/linking, codegen/resources and
-  complete-model parity. Use a matching-candidate complete-request packet for
-  X1 benefit. An attribution run needs a baseline carrying the same collector
-  without the selected changes.
-- [ ] Qualify [head-scoped GDN decode and packed value result checks](docs/cpu-kernels.md#head-scoped-gdn-decode-and-packed-value-result-checks):
-  compiled native/portable arithmetic and failure controls, feature-disabled
-  fallback, strict ARM64 Release analysis/linking, codegen/resources,
-  complete-model parity and matched X2 CPU-only request benefit. Preserve the
-  earlier failed Cargo diagnostic separately from source-bound tool-Job checks;
-  retain the pinned runtime as rollback.
-- [ ] Qualify [provisional GDN and prepared current-token KV](docs/cpu-kernels.md#provisional-gdn-and-prepared-current-token-kv):
-  native/portable exact arithmetic, late-failure rollback, stale-record rejection,
-  selected-cache and FP16 state/adapter/cancellation parity, codegen/resources and
-  matched CPU-only complete-request benefit. Retain the pinned runtime as rollback.
-- [ ] Qualify [prepared packed-KV queries and CPU preparation reuse](docs/cpu-kernels.md#prepared-packed-kv-queries-and-cpu-preparation-reuse).
-- [ ] Qualify [parallel packed-cache prompt attention](docs/cpu-kernels.md#parallel-packed-cache-prompt-attention):
-  serial/tiled causal logits and complete-state parity, sealed-page boundaries,
-  raw-row identity, cancellation/late-failure rollback, strict Release analysis,
-  worker/score-scratch bounds and matched X2 complete-request benefit. Preserve
-  the explicit tiled-prefill opt-in and published runtime rollback. Include
-  reuse of all complete caller score slices (`2f0c2dd`) in scratch accounting
-  across tile sizes and context lengths.
-- [ ] Qualify [zero-weight packed values, temporal GDN heads and joined Q8 tiles](docs/cpu-kernels.md#zero-weight-packed-values-temporal-gdn-heads-and-joined-q8-tiles):
-  exact native/portable and feature-disabled controls, strict ARM64 Release
-  analysis/linking, codegen/stack and resource review, complete-model
-  logits/state/adapters/cancellation and matched CPU-only complete-request benefit.
-  Keep ordinary K4/V4 decode, explicit tiled prefill and PTQ1 gates separate;
-  retain a verified rollback while qualifying the selected execution path.
-- [ ] Qualify [compact KV rotations and joined Q8 decode siblings](docs/cpu-kernels.md#compact-kv-rotations-and-joined-q8-decode-siblings):
-  native ARM64 strict Release analysis, helper/runtime arithmetic and failure
-  controls, feature-disabled execution, production collector linking, codegen/
-  stack/resources, complete-model state/logits/adapters/cancellation and matched
-  complete-request benefit. Include the independent integrated temporal GDN
-  controls. Preserve matching helper/runtime source identities
-  and a verified rollback while qualifying the selected execution path.
-- [ ] Qualify [scoped recurrent RMS weights](docs/cpu-kernels.md#scoped-recurrent-rms-weights):
-  native/portable and feature-disabled arithmetic/failure controls, graph
-  recovery, strict ARM64 Release analysis/linking, codegen/resources,
-  complete-model state/logits/adapters/cancellation and matched CPU-only request
-  benefit before promoting the selected execution path.
-- [ ] Qualify [CPU preparation candidates](docs/cpu-kernels.md#cpu-preparation-candidates),
-  [dispatch and attention preparation](docs/cpu-kernels.md#dispatch-and-attention-preparation) and
-  [tiled dispatch and adapters](docs/cpu-kernels.md#tiled-dispatch-and-adapter-preparation), retaining each
-  path's independent integration, numerical, fallback and benefit gates.
-- [ ] Qualify [exact rotation butterflies, BF16 row pairs and recurrent validation](docs/cpu-kernels.md#exact-rotation-butterflies-bf16-row-pairs-and-recurrent-validation):
-  final-source native ARM64 strict Release analysis and linking, independent
-  scalar-bit/failure and disabled-feature controls, ARM64 codegen/stack/resources,
-  complete-model state/logit/adapter/cancellation parity and matching-source
-  complete-request CPU benefit. Keep singleton exact-prefill convolution separate
-  from ordinary decode. Preserve matching helper/runtime source identities
-  and a verified rollback while qualifying the selected execution path.
-  Include exact parity and physical X1 timing for `#27`'s fused causal 3-tap
-  convolution, SiLU and ClampedL2 Q/K normalization with joined BF16 alpha/beta.
-  Verify pinned decode still rejects nonfinite prior state and projections
-  through the raw convolution check, including zero coefficients and SIMD tails.
-- [ ] Qualify [grouped dispatch, half widening and exact LUT execution](docs/cpu-kernels.md#grouped-dispatch-hardware-half-widening-and-exact-lut-execution).
-  For the explicit opt-in executor, compare preparation, retained scratch,
-  scalar/NEON identity and complete-request cost. Extend cross-token LUT
-  consumers only when runtime correctness and current-source CPU comparisons
-  attribute useful work. Preserve transformed bases, causal state and rollback.
-- [ ] Qualify [complete-row SDOT, fixed attention lanes and bounded GDN phases](docs/cpu-kernels.md#complete-row-sdot-fixed-attention-lanes-and-bounded-gdn-phases).
-- [ ] Qualify [scoped PQ2 validation, tiled Q/K/V and temporal GDN](docs/cpu-kernels.md#scoped-pq2-validation-tiled-qkv-preparation-and-temporal-gdn).
-- [ ] Qualify [native Q8_K preparation, fitted KV errors and WY score storage](docs/cpu-kernels.md#native-q8_k-preparation-fitted-kv-errors-and-wy-score-storage).
-  Run the named native and feature-disabled correctness controls, strict ARM64
-  Release analysis and production linking, and full-model logits, state, adapter
-  and cancellation checks. Compare adapter-free PQ2 complete requests on both
-  X1 and X2 with the same collector, cache, worker and tile profiles and matched
-  power. Attribute decode, cache-write and prefill effects separately. Preserve
-  the pinned runtime as rollback until exact-source qualification and publication.
-- [ ] Qualify [combined token-inference headroom candidates](docs/cpu-kernels.md#combined-token-inference-headroom-candidates).
-  Keep projection, packed-KV, recurrent, adapter and sampler controls independent
-  while admitting only the final integrated source. Include scalar-bit and
-  failure/retry controls, scoped PQ2 and Q8 maxima,
-  packed-KV scans/rotation/normalization/softmax, temporal GDN deltas,
-  LoRA prefill and ordered sampling. Include the [integrated PQ2 decode and prefill candidate](docs/cpu-kernels.md#integrated-pq2-decode-and-prefill-candidate).
-  Collect strict native Release Clippy on the corrected combined source, hosted
-  controls, and independent fallback execution. Cover SDOT and I8MM, Q8_0
-  scale lanes, K4/V4 strips and rotations, provisional GDN, finite windows,
-  private vocabulary row reuse and wide top-k selection.
-  Remaining gates include production Release linking, feature-disabled execution parity,
-  scratch and generated-code review, full-model state/logit/adapter/cancellation
-  parity, and matched-power X1/X2 complete-request comparisons. Keep adapter-free
-  PQ2, explicit PTQ1, selected K4/V4 cache and DaisyRose adapter gates separate.
-- [ ] Qualify direct PTQ1-by-Q8_K arithmetic separately from original-PQ2 and
-  scalar controls; preserve packed scales, transforms, block boundaries and FMA order.
+Apply [CPU acceptance](docs/cpu-kernels.md#numerical-and-resource-acceptance)
+to each selected path. Require strict ARM64 Release Clippy and production
+linking, hosted checks, scalar and feature-disabled parity, failure cases,
+code generation, stack and scratch review, and full-model logits, state,
+adapters and cancellation. Preserve a verified runtime rollback. Limit
+[cross-generation promotion](docs/cpu-kernels.md#cross-generation-cpu-promotion)
+to reviewed shared paths. Performance claims stay device-specific.
+
+- [ ] **Verify the control arms.** Check explicit one-worker decode and
+  authenticated readiness on X1 and X2. Verify the separate default
+  [decode and prefill budgets](src/cpu-policy/src/hardware.rs) of 8/12 on X1
+  and 8/16 on X2. Run the supervised row-pool regression, then compare
+  [wait policies](docs/cpu-kernels.md#cpu-worker-wait-comparison) at idle and
+  under speech/UI load. Check wakeup and shutdown. Cap caller spin only if
+  its measured cost affects token gaps or CPU use.
+- [ ] **Decide whether to promote the integrated CPU changes.** Start with
+  [reviewed source pairs](tools/cpu-bundle/README.md#current-source-preparation-and-capture)
+  and prebuilt arms. Verify [collector admission](docs/cpu-kernels.md#current-source-comparison-admission),
+  including provenance, scratch, cleanup and rejection of mixed files,
+  duplicate pins and positional replays. For `8d1b49f` versus `8062e9f`, use
+  adapter-free PQ2, K4/V4, four workers and 16-token tiles on each family.
+  Keep the collector, prompts and output cap identical across both arms.
+  Record warm tokens/s and complete latency under matched power. Update
+  README only from eligible fresh captures. Qualify long prompts, adapters
+  and explicit PTQ1 separately.
+- [ ] **Projection and dispatch.** Check the [combined changes](docs/cpu-kernels.md#combined-token-inference-headroom-candidates)
+  and [integrated decode and prefill](docs/cpu-kernels.md#integrated-pq2-decode-and-prefill-candidate)
+  against independent projection, cache, GDN, LoRA and sampler controls.
+  Cover direct NEON scale loads for 1/4/8/16 rows, malformed and unaligned
+  tails, retained I8MM panel identity and joined BF16/Q8 siblings. Verify
+  direct PTQ1 by Q8_K against original PQ2 and scalar controls, preserving
+  scales, transforms, block boundaries and FMA order.
+- [ ] **Preparation and fusion.** Qualify [dispatch, tiles and adapters](docs/cpu-kernels.md#cpu-preparation-candidates)
+  and [fusion and precision](docs/cpu-kernels.md#fusion-witnesses-precision-admission-and-few-token-tiles).
+  Count completed fusions and reject unsupported callbacks before execution.
+  Check exact LUT scratch and cost before extending reuse across tokens.
+- [ ] **Packed KV.** Verify [code selection](docs/cpu-kernels.md#ordered-packed-kv-code-selection),
+  fitted-scale error and direct rotations against exhaustive records. Check
+  ordered binary64 K3/K4 scores, grouped and paired scans, exact F32 scale
+  reuse, zero scales, shared head schedules and late rejection across 64-row
+  tails. Compare short and long K4/V4 requests and isolate cache-write cost.
+- [ ] **Causal prefill and attention.** Verify [bounded score growth](docs/cpu-kernels.md#bounded-attention-score-growth)
+  and [parallel prompt attention](docs/cpu-kernels.md#parallel-packed-cache-prompt-attention).
+  Include every caller score slice, reservation failure, scheduler rebuilds,
+  tied keys, page crossings and final-layer parallel append. Check state-only
+  and final logits with one worker and parallel workers. Preserve `#29` FP16
+  probability order, group-aligned tails and separate FP16 and packed paths.
+  Run both compiled variants of the `rsq4kvf` GQA-6 case over 65 pages plus
+  three rows.
+- [ ] **Recurrent state.** Qualify [rotation and convolution](docs/cpu-kernels.md#exact-rotation-butterflies-bf16-row-pairs-and-recurrent-validation),
+  [provisional GDN](docs/cpu-kernels.md#provisional-gdn-and-prepared-current-token-kv)
+  and WY prefill. Check `#27` fused three-tap convolution on X1, singleton
+  prefill separately from decode, RMS scope, positive-zero and resumed state,
+  nonfinite operands with zero coefficients, eight-row publication and
+  immutable replay after late overflow. Time cold K4/V4 and FP16 value scans
+  separately on X2.
 
 ## Adreno Vulkan
 
-Use the [published PrismML backends][prism-llama-snapshot] as prior art for
-dispatch, layout traversal and scheduling. The public OpenCL/HTP low-bit
-formats differ from active Bonsai PQ2/PTQ1. Keep the packed Vulkan reference and
-the Rust runtime's exact model arithmetic as separate sources of truth.
-
-- [ ] Qualify Runner's explicit Vulkan launch profile against the pinned worker
-  on X1-85 and X2-90. Verify F16 KV admission, CPU-option exclusion, fixed
-  sampler capabilities and effective batched-graph placement. Qualify the
-  source-bound `vulkan-serving-access-v1` prebuilt
-  workflow and verify ICD access, mitigation and teardown under both desktop
-  PSEC and direct headless launch policies on each family before model loading.
-  Review the family-matched two-route verdict and its observed adapter, driver
-  and API identity on each host.
-  Retain losing outcomes.
-- [ ] **Adreno suffix verification.** Serve exact sampled suffix proposals on
-  the explicit F16-KV Vulkan graph using existing small-N packed projection and
-  Flash GQA-6 kernels (`#39`/`#40`). Prism `f7203f6` adds opt-in all-row
-  causal execution for 2–8 tokens. Serving leaves it disabled pending device
-  parity. Prism `338a7a2` and `ab3650d` reuse append-only history during sampled
-  rollback and attribute sampled serving phases. Account for initial prompt
-  logits and provisional output rows. Commit accepted KV, GDN/conv, token, sampler,
-  grammar and RNG state atomically through mismatch, EOS, output cap,
-  cancellation and backend error. Compare sequential full logits and complete
-  state with `1`, `2`, `4` and `8` rows, then measure committed tokens per
-  second, TTFT and full answers on X1-85 and X2-90. Share the verifier with
-  B25-2 where its target contract matches. Qualify the supported Runner request
-  path without admitting CPU-only options to the Vulkan profile.
-- [ ] **Compact vocabulary output.** Qualify the resident Vulkan vocabulary
-  head's compact argmax for the attested `top_k: 1` subset. Verify the
-  Runner broker admits the explicit request only
-  on a worker advertising the capability. Verify exact ties, subnormals,
-  nonfinite handling, RNG, checkpoint reuse, cancellation and full-logit fallback.
-  Qualify the opt-in Prism `--vulkan-compact-sampled-top-k` candidate for
-  `k=2..20` and its full-logit fallbacks. Bind the broker-only option to
-  authenticated readiness and the exact allowlisted runtime release. Run
-  the owning parser, readiness and canonical-request regressions.
-  Qualify the exact physical request and readiness rejection
-  paths; all other pins remain rejected.
-  Compare signed Hexagon separately
-  after solver admission. Include masks, history penalties, operation order,
-  ties, RNG and logprobs in the controls. Record
-  transfer bytes and complete-request crossover for supported PQ2/PTQ1 and
-  adapter profiles. See [upstream stable HTP top-k][llama-htp-topk].
-- [ ] Qualify the pinned Prism X1-85 GQA-3 decode, dual-wave Hadamard and 16-token
-  GEMM path (`5b8da0a`) and shared X1/X2 batched graph improvements. Compare
-  submission counts, arithmetic, placement, prefill and complete-request
-  latency independently for each family before serving promotion.
-- [ ] Qualify the pinned Prism direct Vulkan logits readback (`902007f`): native
-  Release analysis/linking, mapped-buffer and request failure controls,
-  full-vocabulary bit parity and X1/X2 complete-request timings before serving
-  promotion.
-- [ ] Qualify Prism's model-bound Vulkan RoPE preparation (`a0abac6`) on X1-85 and X2-90.
-  Check bit parity across tile widths and positions, full-model logits/state
-  and cancellation, then compare complete-request prefill and decode timings on
-  each family. Record the private graph submission count (`8f4ae39`) alongside
-  phase timings for the whole-graph candidate.
-- [ ] Qualify Prism's capability-selected Vulkan pipeline cache on X1-85 and
-  X2-90. Confirm cold initialization and warm reuse on launches with persistent
-  cache storage, including portable integer dot and non-wave64 shader variants.
-  Verify stale and corrupt cache recovery, the explicit kernel-path contract,
-  and matched-power startup through authenticated readiness.
-- [ ] Qualify packed Vulkan upload scale validation during coalesced repacking
-  (`0abf67b`). Verify PQ2, PTQ1 and Q8_0 layouts, padded and partial row tiles,
-  late rejection before upload and private scratch reuse through both graph
-  and composite paths. Compare matched X1-85 and X2-90 startup through readiness.
-- [ ] Qualify explicit Vulkan/composite placement on the pinned runtime and
-  active Bonsai 2.5 profiles. Bind operation support, effective placement,
-  fallback and transfer ledgers to selected graph shapes. Qualify PQ2 and PTQ1
-  independently with adapter-free and approved multi-rank LoRA arms. Verify
-  admitted weights and scratch, complete logits/state, lifecycle and cleanup.
-  Compare whole-layer/graph batching with matched CPU and qualified Hexagon
-  serving under TDR, pressure and cancellation controls on X1-85 and X2-90.
-  Attribute startup, preparation, transfers, synchronization and complete requests.
-  Retain the [historical synchronous per-projection X2 loss](docs/adreno.md)
-  as a design limit. Compare bounded fused and
-  [decomposed attention](docs/adreno.md#decomposed-attention-candidate) only
-  after attributing complete-request cost.
-- [ ] Qualify the opt-in native ARM64 OpenCL original-PQ2/Q8_K projection
-  pilot under the fixed graphics-probe policy, including owning hosted analysis/linking,
-  exact input/kernel/device identities, every-block scalar replay and terminal
-  cleanup. Qualify X1-85 through its separately selected kernel and device path.
-  See the [Adreno source and device contract](docs/adreno.md#opencl-access-and-source-audit).
-- [ ] Optimize measured bottlenecks only, including packed kernels, reusable
-  weights, cache/lifetime accounting and bounded scratch.
-  After Vulkan and sampled-verifier parity, screen
-  [K/V tile reuse across query rows](docs/adreno.md#kv-reuse-across-verifier-query-rows)
-  if measured K/V traffic limits throughput. Compare with `#40` independently
-  on X1-85 and X2-90. Keep short-block projections conditional under `#24`/`#39`.
-- [ ] **Reduce Adreno recording and submission overhead.** Attribute recording,
-  queue wait, submissions and transfer time. Compare range-scoped dependencies
-  for overlapping reads/writes, including scratch and split-K, with the current
-  synchronized graph. Preserve visibility and terminal buffer ownership under
-  cancellation, loss and scratch reuse. Qualify the shared GQA-3 cached decode
-  path and the early cold-cache submissions in Prism `9aa8f89`. Compare host
-  recording, submission, fence wait and mapped transfer using Prism `f976d9c`.
-  Prism `3f6202f` scopes cached barriers to one backing buffer where shader
-  bindings and byte ranges prove the dependency. Validate physical parity and
-  dispatch cost. See
-  [PrismML Vulkan queueing][prism-llama-vk-queue] and
-  [range dependencies][prism-llama-vk-ranges].
-- [ ] **Tune packed Adreno geometry in the active graph.** Screen 4/8-output
-  rows, coalesced packed loads, PTQ1 short-column scheduling and a packed-weight
-  FP32-activation alternative when quantization dominates. Compare bounded
-  scalar attention tiles for head dimensions above `128` when spills or TDR
-  limit throughput. Qualify signed and mixed-dot capabilities independently
-  using Runner's separate packed-dot properties (`16640ebf`),
-  check packed byte extraction for X1/X2 compiler errata, and isolate skinny
-  F16/cooperative-matrix numerics. Reuse existing OpenCL row variants and Vulkan
-  kernels. Preserve active PQ2/PTQ1 layouts and reference arithmetic. See
-  Qualcomm's [row tiling][llama-adreno-rows], [attention spill bound][llama-adreno-attn]
-  and [packed byte lowering][llama-adreno-bytes] and PrismML's [PTQ1 scheduling][prism-llama-vk-ptq1],
-  [FP32 activation path][prism-llama-vk-f32] and [integer dot admission][prism-llama-vk-dot].
-- [ ] **Reduce recurrent and KV traffic.** Check indexed FP32 state and narrowed
-  state copies against sequential and verifier replay where multiple owners
-  share storage. Verify disjoint descriptor slots and pre-recording geometry
-  rejection, two-owner physical replay and fused convolution/GDN lifecycle
-  at every accepted prefix, independently derived raw history, divergent
-  replay and neighboring owner bits. Qualify the independent X1 fixture
-  using the applicable controls from the
-  [bounded X2 replay workload](docs/evidence/adreno-x2-replay-2026-12-04.md).
-  Integrate and qualify the indexed path in the graph/serving lifecycle before
-  promotion. Qualify direct KV checkpoint delta readback and recurrent matrix
-  capture across append, divergence and failure. Qualify Prism's
-  opt-in gate calculation per value head/token
-  in the fused Conv1D/SiLU/L2 epilogue (`aa7d18d`) against the separate gate
-  launch. Verify
-  bit parity for the alpha/beta outputs and complete rollback across exp/log
-  and divide lowering on X1/X2. Preserve independent owners and exact
-  checkpoint bytes. Keep BF16 state under its separate numerical gate.
-  Qualify actual-model placement and verifier parity and physical X1.
-  After those gates, screen native `rsq4kvf` tile
-  decode when long-context K/V traffic
-  limits whole requests. Prism `97fe7e3` adds a CPU GQA-6 fitted-KV causal tile
-  regression across 65 pages plus a three-row tail; its default and parallel
-  owning compiled verdicts remain pending. This is not a native GPU codec or
-  a quality/resource result. Include grouped K/V reuse, terminal tails, causal
-  masks and existing quantized-KV quality and resource gates. See PrismML's
-  [GDN gate fusion][prism-llama-gdn-gates], [indexed state][prism-llama-gdn-index]
-  and [state storage][prism-llama-gdn-storage].
-- [ ] Qualify full-device benefit, pressure/device-loss/cancellation recovery,
-  rollback, resources and safety before selecting a GPU profile. Keep serving-level Adreno
-  GPU, async storage and DCVS/power-scaling gates from screening items `#39`–`#44`
-  behind hosted CI, physical hardware evidence and matched host/device attribution.
+- [ ] **Prove access before loading a model.** On X1-85 and X2-90, verify
+  [`vulkan-serving-access-v1`](docs/adreno.md#backend-and-device-boundaries)
+  under desktop PSEC and direct headless policy. Require matching adapter,
+  driver and API, mitigation checks and teardown on both routes. Then verify
+  text-only F16 KV, fixed sampler, CPU-option rejection and actual batched
+  placement on the pinned worker.
+- [ ] **Qualify the batched graph and composite path.** Bind support, weights,
+  scratch, transfers and fallbacks to each [model and placement](docs/adreno.md#bonsai-arithmetic-and-placement).
+  Check PQ2 and PTQ1 separately with and without approved multi-rank LoRA.
+  Verify repacking and rejection before upload, GQA-3, Hadamard, 16-token
+  GEMM, RoPE and direct logits readback. Compare full logits and state,
+  startup, submissions and complete answers against CPU and qualified
+  Hexagon under pressure, TDR, cancellation, device loss and rollback.
+- [ ] **Qualify cache reuse and synchronization.** Measure pipeline misses
+  in per-launch scratch first. Check cold, warm, stale and corrupt caches on
+  routes allowing persistence, including portable dot and non-wave64 paths.
+  Compare range-scoped barriers with the synchronized graph for cold and
+  cached dispatch. Verify scratch, split-K and mapped transfer ownership
+  through the final fence.
+- [ ] **Verify sampled suffixes.** Compare 1/2/4/8 causal rows with sequential
+  full logits and state before enabling B25-2 on the Vulkan graph. Commit
+  accepted KV, convolution/GDN, token, sampler, grammar and RNG state together
+  across mismatch, EOS, cap, cancellation and errors. Include prompt logits,
+  provisional rows, time to first token, committed tokens/s and full latency.
+- [ ] **Qualify compact output.** Test attested argmax and opt-in sampled
+  top-k (2–20) independently. Cover canonical requests, masks, penalties,
+  ties, subnormals, nonfinite values, RNG, logprobs, checkpoints, cancellation
+  and full-logit fallback. Measure bytes and request crossover per profile.
+  Compare Hexagon only after signed solver admission.
+- [ ] **Prove recurrent isolation.** Apply the [X2 replay controls](docs/evidence/adreno-x2-replay-2026-12-04.md)
+  independently on X1. Integrate indexed FP32 state. Verify disjoint slots,
+  both owners' bytes, raw history, KV deltas and divergent replay at each prefix.
+  Compare fused per-head alpha/beta gates with the separate launch, including
+  exp/log/divide lowering and rollback in serving. Gate BF16 separately.
+- [ ] Qualify the [OpenCL PQ2/Q8_K pilot](docs/adreno.md#opencl-access-and-source-audit)
+  under graphics-probe policy, including its own X1-85 kernel, hosted linking,
+  driver/compiler identities, every-block scalar replay and terminal cleanup.
 
 ## Hexagon NPU
 
-- [ ] Qualify imported-secondary-arena sealing in the native resident path:
-  refusal before writer callback, byte/handle/report mutation or queue submission;
-  unused arenas stay dirty/unimported and preprepared views remain usable after
-  import. Verify primary append-after-warm flushes and independent shape identity,
-  native ARM64 strict Release analysis, owning compiled controls and signed-device
-  coherency/lifecycle acceptance before device-profile promotion.
-- [ ] Qualify the implemented six-arena/168-projection `native-q2` placement:
-  exact selected tensors, adapter/full-state parity, arena admission, load costs,
-  fallback, persistent lifecycle and complete-request benefit under [Hexagon policy](docs/hexagon.md).
-- [ ] Qualify the implemented `HTP v73` X1 composite placement and telemetry in
-  physical X1 hardware runs: Prism `bonsai-hexagon-native` (`HtpArchProfile::v73_default`,
-  partial secondary arenas), `bonsai-hexagon-runtime` (`X1_V73_MAX_NPU_LAYERS = 27`,
-  nominal `plan_x1_v73_three_processor_placement` partitioning `168` NPU `Q2_0` + `232`
-  GPU `Q2_0` projections), `CompositeProjectionExecutor`, `CompositeTelemetry`,
-  `HybridPrefillCoordinator`, Runner `bonsai-broker` `"hexagon-native-q2-partial"`
-  (`v73`/`v81`) startup readiness admission, Runner `1|4|8|12` row-worker admission
-  with Snapdragon X1/X2 `8`-worker live host default, and Prism per-group
-  `Transforms::project_group_into_with_executor` CPU sibling dispatch under partial
-  executors under [Hexagon policy](docs/hexagon.md). Qualify Prism's private
-  placement report and per-generation counts in the owning compiled lanes,
-  then bind actual v73 and Adreno device identities, residency, completed
-  projections and the fault latch in matched physical X1 runs.
-- [ ] **Execute a bounded hybrid prefill schedule.** Qualify Prism's opt-in
-  `--serial-hybrid-prefill` serving schedule with contiguous layer handoffs,
-  generation-bound work counts and cancellation rollback. Prism `5c53b20` and
-  Runner's broker-only source route bind the initialized serial schedule to
-  its authenticated readiness fact. The released Runner v0.3.41 pins the
-  allowlisted v0.1.53 `31d60fa` runtime. Qualify both matching and rejected
-  handoffs and the serving-access route before a physical trial.
-  Compare whole Adreno
-  graph prefill and CPU tiled prefill with resident Hexagon decode. Screen
-  double-buffered handoff for compatible placement, preserving generation-bound
-  completion, causal state, bounded shared memory and cancellation. Prism
-  `897ee3f` supplies model-free two-bank admission and generation-bound stage
-  lease/terminal-drain controls; `dc1bcf6` binds each lease to exact row, layer
-  and live activation-byte extents and rejects contradictory completion counts.
-  Qualify those controls before connecting them to device work. Whole-graph
-  state handoff, compatible split execution,
-  real overlap and its benefit are still open. Account for
-  transfer, overlap and contention in complete requests and retain losing schedules.
-- [ ] Qualify the pinned model-thread initialization/readiness handshake
-  and `startup_projection` facts, including failed initialization, CPU/external
-  executors, actual resident counts/bytes and Runner's bounded observation
-  parser. Cover both Bonsai 2.5 PQ2 and PTQ1 under full and partial admission on
-  the supported v73/v81 placements. Bind the receipt to the selected active
-  profile and exact runtime.
-- [ ] Qualify existing full-FFN chains, sibling packets, multi-tile N=1 and
-  tile-major reuse independently. Implement true N>1 short verification and
-  prefill with a supported signed solver, causal state and bounded VTCM/DMA.
-  Compare K-block partitioning for a few rows and row partitioning for larger
-  batches with the N=1 controls. Charge RHS preparation, terminal drainage,
-  accepted-prefix replay and complete-request cost independently on v73/v81.
-  See [PrismML HTP shape selection][prism-llama-htp-params].
-- [ ] **Reuse prepared Hexagon packets and RHS.** Cache compatible signed
-  operation shapes and descriptors by arena generation and exact buffer ranges,
-  pack/transform, K, tiling and ABI. Group eligible siblings behind a shared
-  prepared RHS and reject reuse when epilogue geometry or adapter dependencies
-  change. Invalidate on remap, release, shape change or fault. Check late
-  failures leave descriptor, cache and queue state clean. Compare RPCs,
-  staging bytes and complete requests against existing resident FFN and
-  sibling paths. Prism `5360b47`, `7859bd0` and `50af60c` reuse FFN stage
-  preparation and resident MulMat descriptor geometry. Prism `738bc1b` admits
-  every member before arena import. Signed replay, shared prepared RHS and
-  request comparisons remain open. See [PrismML graph reuse][prism-llama-htp-cache] and
-  [same-input fusion][prism-llama-htp-fusion].
-- [ ] Qualify Prism's checked-input reuse for resident FFN packets (`1fd73c4`).
-  Verify one- and two-token packet descriptors, pre-import nonfinite rejection,
-  geometry rebinding before writes, residual/LoRA parity and terminal fault
-  handling. Measure matched X2 complete requests with the signed runtime under NPU-5.
-- [ ] Qualify per-layer active-target gating and resident `ffn_down`
-  multi-rank side branches on Bonsai 2.5. Verify completed fused packets with
-  adapter-free, loaded-zero and configured DaisyRose conditions, including
-  model-state/logit parity, finite factors, signed driver behavior and bounded
-  scratch on X1/X2. See [resident packets and prefill](docs/hexagon.md#resident-packets-and-prefill).
-- [ ] Integrate remaining RMSNorm/RoPE/attention/conv/GDN VTCM chains only where
-  signed operation support, transformed bases, full-state ownership and measured
-  benefit justify placement. Start with the existing V2 `RmsNormMulAdd`
-  descriptor builder when the matching signed implementation is admitted.
-  Prism `dbd7588` adds a source-only v73/v81 V2 candidate with fixed operand
-  geometry, guarded VTCM and literal independent kparams byte fixtures; qualify
-  those model-free results without treating them as signed queue support.
-  Close package, catalog, session-start and queue ABI review before enabling
-  V2. Prism's native Q2 entry points currently require the adopted V1 ABI.
-  Qualcomm's [GenieX v0.12.1 candidate](docs/hexagon-source-audit.md#vendor-signed-v2-package-candidate-2026-12-04)
-  has a published Microsoft-signed catalog claim and matching V2 opcodes, but
-  a different unary parameter layout and VTCM semantics. Independently verify
-  the exact SDK/catalog/DSP bytes and port its source-matched solver before any
-  new queue admission. Retain V1 until that gate passes.
-  Check grouped K/V reuse, direct compatible tails into provisional COW
-  storage, DMA lookahead, padded VTCM short gathers and tail tiles with and
-  without a mask. Preserve causal state and independent replay across rollback
-  and partial completion. See [PrismML HTP fusion][prism-llama-htp-kv]
-  and [attention DMA][prism-llama-htp-attn].
-- [ ] Extend guarded-Q2/HMX projection controls to broader live activations,
-  shapes, tokens, adapters, logits and complete state. Preserve original Q8_K and
-  per-128 FMA, every-limb/plane comparisons, selected DSP identity, cleanup and
-  source-bound numerical acceptance under [packed arithmetic](docs/hexagon.md#packed-arithmetic-and-graph-state).
-- [ ] Qualify [bounded resident projection lookup](docs/hexagon.md#resident-identity-and-bounded-lookup):
-  native-Q2/HMX shared-storage geometry, name-sensitive selection, stable handles,
-  sibling reuse and complete metadata reservations; native/fallback controls,
-  strict Release analysis/linking, signed execution, full-model state/adapters,
-  cancellation/resources and matched complete-request benefit.
-  Include reuse of the admitted resident entries for FFN-chain accounting, with
-  failed preparation leaving evaluation flags and cache-hit counts unchanged on
-  signed v73/v81 paths. Verify single resident-index resolution (`be3a020`)
-  per group or chain member, exact selected names after host-weight release
-  and unchanged queue and cache counters on rejected bindings.
-  Include the single-projection path (`2c65407`) with released host weights,
-  nonresident fallback, and unchanged geometry and allowlist rejections.
-  Verify the one-pass paired FFN output copy (`0f5038b`) under native correlation,
-  late nonfinite rejection, both-output poisoning, deadline and queue hygiene.
-- [ ] Qualify persistent guarded-bridge session admission through the implemented
-  explicit partial placement and whole-request reservation or a separately
-  reviewed supported lifetime/fused design. Account for all prompt/output/attempted
-  operations; resets must not replenish the terminal cap. Keep the default native-Q2
-  persistent-session policy separate from guarded/model-probe controls.
-
 ### Promotion sequence
 
-- [ ] **NPU-1 — Prepare the qualification packet.** Freeze Runner/Prism/compiler/
-  executable, Bonsai 2.5 PQ2/adapter, X1 or X2 SKU, driver/runtime/catalog and
-  DSP identities. Before expanding a selected workload, close applicable
-  [signed-runtime/SDK/Windows ABI prerequisites](docs/hexagon-source-audit.md)
-  and independent raw-byte replay. Retain raw inputs, outputs, hashes, oracles,
-  cleanup codes and driver-owner lifetime policy. (Prism `707d652`/`71cea03` and
-  Runner `geniex_bench` `AbiCompatibility` track `v1-geniex-0.10`/`0.12` and
-  `v2-hexagon-2.0-candidate` builders; frozen device packets remain pending.)
-- [ ] **NPU-2 — Qualify arithmetic and adapters.** Compare every offloaded result,
-  final logits and complete state with the same-artifact CPU oracle for varied
-  prompts, shapes and generated history with the selected CPU worker and backend
-  policy. Include loaded-zero identity, the configured DaisyRose scale and
-  history changes. Qualify PTQ1 and Q8_0 separately.
-- [ ] **NPU-3 — Qualify placement, resources and lifetime admission.** Bind actual
-  DSP/VTCM/DMA/mapping/cache behavior to tensors; charge host/device resources
-  outside Job commit. Reserve whole-request work and qualify the guarded bridge's
-  24,000-attempt lifetime or a separately reviewed serving design before admission.
-- [ ] **NPU-4 — Qualify persistent serving and failures.** Cover fresh/reused/
-  edited prefixes, full context/output reservations, repeated requests,
-  cancellation before/after submission, Stop/Retry/reset, queue saturation,
-  unsupported shapes, pressure, allocation/mapping failures, loss and stale caches.
-  Require complete committed-state rollback and verified teardown; preserve
-  uncertain buffers until terminal completion or supervised exit.
-- [ ] **NPU-5 — Establish end-to-end benefit.** Select measured bottlenecks and
-  compare matched CPU/default settings with repeated complete answers, prefill/
-  decode, resources, objective and Q1/U5 blinded agent rubric quality scores,
-  and the [responsiveness and thermal controls](docs/validation.md#mechanical-and-agent-decidable-gates).
-  Charge startup, transfers, RPC and synchronization; require the
-  [promotion benefit](docs/validation.md#promotion-criteria) and eligible
-  matched power conditions.
-- [ ] **NPU-6 — Qualify the explicit application profile.** Release/pin supported
-  Rust helpers and signed kernels; verify broker/launcher placement/readiness,
-  authentication/counting/one-slot/cancellation, child-only environment, override
-  rejection and isolation beyond one Job. Cover clean install, absent/changed
-  drivers/runtime, upgrades, pressure and Bonsai 2.5 PQ2 CPU rollback.
-- [ ] **NPU-7 — Derive scoped release verdicts for authorized promotion.** Score all
-  correctness, adapter, lifecycle, resource, quality, benefit, packaging/isolation
-  and rollback gates against one settled source/release/device tuple. Automate
-  exact signed-artifact, loaded-DSP and placement checks, independent oracle
-  replay, state/lifetime/teardown checks and eligible benefit scoring. Bind
-  independent numerical checks, qualified blinded agent rubric score records and
-  measured responsiveness/thermal verdicts; retain supported subsets and no-go cases.
-  Require all applicable verdicts before requesting authorized promotion.
-  Requalify after relevant identity changes.
-- [ ] **NPU-8 — Qualify later expansion separately.** Add common-evidence
-  request-boundary CPU/GPU/NPU selection only after backend/resource/fallback
-  acceptance. Qualify HMX, PTQ1, X1 and Adreno independently of an explicit X2
-  partial-HVX profile. Qualify `StartupProjection` optional
-  `htp_abi_version`/`cooperative_matrix` reporting.
+Apply these gates to each signed candidate under the
+[Hexagon contract](docs/hexagon.md#qualification-evidence).
 
-Run sustained qualification under NPU-5 or the applicable Adreno gate only when
-setup, every arm, power observations, cleanup and retention fit the original
-allowance. Keep conditional Hexagon NPU, Adreno GPU, async storage lifetime and
-DCVS/power-scaling gates (`#39`–`#44`) deferred until predeclared workload evidence
-supports reopening them under the applicable promotion gate.
+- [ ] **NPU-1** Freeze source, toolchain, binaries, model, adapter, SKU, driver,
+  runtime, catalog and loaded DSP. Close [SDK and ABI checks](docs/hexagon-source-audit.md)
+  and preserve raw bytes, hashes, independent replay and cleanup records.
+- [ ] **NPU-2** Compare each offload, logits and full state with the same
+  artifact on CPU across prompts, shapes and history changes. Include no
+  adapter, loaded-zero and configured DaisyRose. Separate PTQ1 and Q8_0.
+- [ ] **NPU-3** Verify live placement, VTCM, DMA, mappings, cache and resources
+  outside Job commit. Reserve whole requests. Enforce the guarded bridge's
+  24,000-attempt lifetime across resets independently of native-Q2 serving.
+- [ ] **NPU-4** Test fresh, reused and edited prefixes, full reservations,
+  repeat requests, Stop/Retry/reset, queue saturation, pressure, failed
+  mappings, unsupported shapes, stale caches and loss. Prove state rollback
+  and retain uncertain buffers until terminal completion or supervised exit.
+- [ ] **NPU-5** Compare repeated answers with matched CPU defaults. Charge
+  startup, transfers, RPC and waits. Require [promotion benefit](docs/validation.md#promotion-criteria),
+  resources, Q1/U5 quality, responsiveness, thermal and matched-power verdicts.
+- [ ] **NPU-6** Verify pinned helpers, signed kernels, broker and launcher
+  readiness, authentication, counts, one-slot cancellation, child-only
+  environment, override rejection and isolation beyond the Job. Test clean
+  install, driver changes, upgrades and PQ2 CPU rollback.
+- [ ] **NPU-7** Automate artifact, placement, oracle, state, lifetime and
+  benefit checks. Require all verdicts for one source, release and device
+  before requesting promotion. Record unsupported cases and losses. Requalify
+  affected gates when identities change.
+- [ ] **NPU-8** Qualify X1, HMX, PTQ1 and Adreno separately from partial X2
+  HVX. Verify optional ABI and cooperative matrix reporting. Revisit Auto only
+  after backend, resource and fallback acceptance.
+
+### Placement and execution
+
+- [ ] Verify authenticated model-thread startup, failed initialization and
+  `startup_projection` counts and bytes for CPU, external, full and partial
+  v73/v81 placements. Test the six-arena 168-projection layout and physical
+  X1 composite split (168 NPU, 232 GPU). Check per-generation completions,
+  CPU siblings, actual residency and fault latching.
+- [ ] Verify [arena sealing and resident packets](docs/hexagon.md#resident-packets-and-prefill)
+  on signed devices. Refuse secondary writes after import before any mutation.
+  Check primary flush, unused and prepared views, per-layer gating, residual
+  and multi-rank `ffn_down` branches and paired-output poisoning on failure.
+- [ ] Qualify [bounded lookup](docs/hexagon.md#resident-identity-and-bounded-lookup)
+  after host-weight release, including single and grouped projections. Verify
+  one resolution per member, exact names, fallback and unchanged counters on
+  rejection. Reuse FFN and sibling descriptors and shared RHS only for exact
+  geometry, generation, ranges, ABI and adapter dependencies. Reject nonfinite
+  inputs before import. Invalidate on remap, fault, release or shape change.
+- [ ] Compare serial hybrid, whole Adreno graph and tiled CPU prefill with
+  resident Hexagon decode. Verify contiguous handoffs, generation counts and
+  rollback. Test two-bank row, layer and byte leases and terminal drain before
+  overlapping work. Measure actual overlap, contention and transfer costs.
+- [ ] Qualify FFN chains, sibling and multi-tile N=1 packets and tile-major
+  reuse. With a signed N>1 solver, implement causal verification and prefill.
+  Compare K-block and row partitions with N=1 including RHS preparation,
+  VTCM, DMA, replay and drainage. Extend [guarded Q2/HMX controls](docs/hexagon.md#packed-arithmetic-and-graph-state)
+  to actual activations, preserving Q8_K, per-128 FMA and every plane and limb.
+- [ ] Keep V1 until independent [V2 package and ABI review](docs/hexagon-source-audit.md#vendor-signed-v2-package-candidate-2026-12-04)
+  resolves SDK, catalog, DSP, session, queue, unary layout and VTCM differences.
+  Verify model-free `RmsNormMulAdd` bytes and port the matching signed solver.
+  Extend chains only for supported operations with measured benefit, full
+  state ownership and replay through masked tails and partial completion.
 
 ## Conditional upstream screening
 
-Qualify and pursue the applicable candidates in the
-[screening ledger](docs/research-register.md#august-to-november-2026-screening-ledger).
+Open a [screening item](docs/research-register.md#august-to-november-2026-screening-ledger)
+only with its measured bottleneck or prerequisite, target capability, bounded
+workload and applicable trust, license and numerical checks. C1 owns the
+[Runner checks](docs/validation.md#focused-local-checks) for `#8`, `#14` and
+`#45`–`#51`. R2 owns Prism checks. Accelerator promotion requires hosted CI,
+the reviewed runtime pin and matched host/device evidence on physical
+hardware. Keep sustained claims pending when work cannot fit its allowance.
 
-Hosted acceptance belongs to C1 for Runner and R2 for Prism. The
-[focused checks](docs/validation.md#focused-local-checks) enumerate the Runner
-controls for `#8`, `#14` and `#45`–`#51`. Each owning section retains its
-independent actual-model and X1/X2 gates within the predeclared power-logged
-allowance in [the owner-device rules](AGENTS.md#owner-device-execution-budgets).
+### Memory, loading and approximate cache
 
-### Conditional screening items deferred pending bottleneck or prerequisite evidence
+- [ ] **#15** Qualify [verified section inheritance and chunked hashing](docs/swift-memory.md#mapping-and-startup).
+  Verify PQ2, PTQ1 and projector paths, output parent and supervisor directory
+  in the compiled controls. Bind signed manifests to whole-file digests
+  before enabling chunked locks. Verify all bytes on cold and warm launches,
+  X1 crypto throughput and X2 read-ahead versus ordered hashing. Check 16 MiB
+  hints, one pending window, 4 MiB checkpoints, tails, cancellation and joins.
+- [ ] **#16 and #17** After tracing staging or storage stalls, compare bounded
+  aligned staging reuse or device-aligned unbuffered I/O independently.
+  Require faster cold readiness, exact digests, logical seeks and buffered
+  fallback. Separate disk waits from hashing for each verifier.
+- [ ] **#18** Verify mapped view retirement, live footprint and calibrated COW
+  admission. Require M1–M3 Job commit, physical-RAM watchdog and NPU-fault
+  recovery before crediting mapped or deduplicated host weights. Consider
+  selective mapping only for measured storage cost. Include offsets crossing
+  4 GiB, truncation and independent whole-file verification.
 
-Use existing native planners and evaluators to check each item's trigger before
-scheduling work. Record the measured bottleneck or prerequisite artifact, X1/X2
-capability, bounded work and applicable controls. Keep the item deferred when a
-required input is missing. Check new trust/license obligations against the
-admitted policy and require a verified numerical/quality gate for approximation
-changes before adoption. Escalate actual trust or license exceptions.
+### CPU kernel tuning
 
-#### Memory, loading and approximate cache
+- [ ] **#23** For a measured projection bottleneck, compare multirow activation
+  reuse, register pressure and cache behavior with fixed reduction order.
+  Include post-0.1.53 decode, 16-row tiles, grouped GQA, LUTs, partial CPU
+  dispatch, 1/4/8/12 decode workers and 64-token COW. Qualify suffix (1–8)
+  and tiled vision separately. For [speech kernels](docs/cpu-kernels.md#speech-kernel-mapping-and-k-quant-source-controls-pending-modeldevice-qualification),
+  compare X1 TTS at 8/12 threads and ASR at 8/10.
+- [ ] **#24** Measure projection crossover for decode, 2–9 verification tokens
+  and larger prefill tiles. Cover odd tails, SDOT/I8MM, prefetch, row-pool
+  participation, grouped KV, GDN, multi-rank adapters and small-N Adreno.
+  Require 0 ULP for exact paths and a separate profile for changed rounding.
 
-- [ ] **Single-pass verified-handle inheritance, parallel chunked `SHA256` and
-  cached Hexagon arenas.** Qualify the shipped Runner/Prism implementation of
-  end-to-end section inheritance (`--verified-sections` /
-  `OwnedProcess::start_sandboxed_broker_pipe_with_sections` /
-  `PipeBackend::connect_stdio_with_sections`), `bonsai-windows-credentials`
-  parallel mapped-chunk digest helpers, `bonsai-artifacts` chunked verification,
-  and `"SB2HQ2C1"` `NativeQ2ArenaCache`, plus schema-compatible parallel chunked
-  SHA-256 verification and `bonsai-tools chunk-manifest`. Before a
-  new approved workload, verify the exact PQ2, PTQ1 and projector input paths,
-  the existing output parent and the supervisor working directory.
-  Qualify the focused input/output path regression in the owning compiled lane.
-  Bind each generated manifest to its existing whole-file identity before
-  enabling the parallel path in the Bonsai 2.5 lock. Hosted CI,
-  full-byte launch hashing verification across all cold/warm paths, and X1
-  Oryon device qualification remain open under
-  [mapping and startup](docs/swift-memory.md#mapping-and-startup).
-- [ ] **#18 — Owned tensor-range mapping, Job-commit credit and host/NPU
-  deduplication.** Qualify whole-file read-only `MapViewOfFile` (`>= 4 MiB` `MappedSlice`
-  tensor views and `Qwen35::release_executor_resident_host_weights` /
-  `TensorBytes::release_mapped`, inward page-aligned `VirtualUnlock` working-set retirement via
-  `MappedSlice::retire_working_set`) plus `bonsai-cpu-policy`
-  `BonsaiWeightPacking`, `evictable_mapped_weight_bytes`,
-  `HEXAGON_RESIDENT_PQ2_HOST_DEDUP_BYTES` (`2,888,663,040`),
-  `private_job_commit_with_mapped_credit`, opt-in `BonsaiExecutionShape` /
-  `bonsai-chat` `window/context_capacity.rs` live footprint diagnostics and
-  default `--admission-policy calibrated-cow` admission.
-  Qualify selective tensor-range mapping, M1–M3 Job-commit verification,
-  physical-RAM watchdog checks and explicit NPU-fault recovery.
+### Accelerator kernels and power
 
-#### CPU kernel tuning
-
-- [ ] **#23 — Weight-stationary multirow decode.** Evaluate reusing quantized
-  activation blocks across multiple output rows on X1/X2, measuring register
-  pressure and L1/L2 cache behavior while preserving per-block reduction order.
-  Include the post-0.1.53 Prism CPU decode changes in the next matched-power
-  standalone Bonsai 2.5 PQ2 comparison. Use the same worker count, cache
-  format, model, prompt and output length in both arms. Record warm tokens/s
-  and complete-reply latency. Qualify parity, throughput and power for
-  the 16-row PQ2/Q8_0/PTQ1 SIMD tiles, 2/3/6-head grouped GQA, F16-packed
-  4-head decode, zero-allocation spin-then-park row pool, 2-bit sign-table LUT,
-  Q1_0/Q2_0 and odd-128 PQ2 SDOT/I8MM kernels, multi-head RMS norm/RoPE
-  and 64-token COW reservation. Include partial-executor CPU sibling dispatch,
-  X1/X2 row-worker admission (1/4/8/12, default 8), prefill tile sizes (8/16/32),
-  suffix speculation (draft sizes 1–8), and tiled vision encoder and image
-  preprocessing (parallel normalization, resize, RGBA/BGRX).
-  Qualify speech separately: TTS four-row Q8_0/Q4_K/Q6_K tiles and X1
-  8/12-thread choices; ASR non-FMA 1x4/4x8 F32/Q8_0 tiles, four-frame
-  FFT, batched encoder/causal prefill and X1 8/10-thread choices.
-- [ ] **#24 — Token-count projection crossover tuning.** Benchmark separate 1-token
-  decode, short verification block (`2`–`9`) and larger prefill tile crossovers with
-  odd-tail retention, keeping any rounding change behind an explicit profile gate.
-  Include full-K spill-free PQ2 2–7-token and tail kernels, PTQ1 tiles and
-  16-row sibling decode, Q8_0 16/8/4/1-row SDOT, L1 prefetch, grouped
-  KV reuse, PQ2/PTQ1/Q8_0 8x8 and 8–32-token prefill, four-way NEON
-  multi-rank adapters, caller-participating row pool, six-head/two-key GQA,
-  2D prefill, spill-free GDN paired dot/state updates (2x4) and four-row
-  fused state-only carry flush. Qualify 0-ULP paths and compare I8MM and
-  Adreno small-N MCR GEMV/8-token Flash GQA-6 crossovers.
-
-#### Adreno Vulkan, Hexagon NPU and power policy
-
-- [ ] **#39 — Native packed Vulkan (`PQ2`/`PTQ1` / integer-dot) kernels.**
-  Qualify `bonsai-adreno-vulkan` SPIR-V 1.6/Vulkan 1.3 core `OpSDot`
-  and portable fallback; require `0 ULP` on `PQ2 x Q8_K fused=false`,
-  `PQ2 x Q8_0`, `PTQ1 x Q8_0`, `PTQ1 x Q8_K`, `Qwen35` decode/checkpoint/rollback, and
-  `CompositeProjectionExecutor`; enforce documented `<= 1 ULP` Adreno
-  `mad.f32` behavior for `fused=true` `GLSL_FMA`. Verify fused
-  `ADD + RMS_NORM + Hadamard(1024) + Quant(Q8K_4plane|Q8_0)`
-  decode kernels (`tokens <= 4`), `validate_state_and_scratch_isolation`, and fused
-  `PQ2_0`/`PTQ1_0` `ffn_gate + ffn_up + SwiGLU` decode/`4tok` kernels (`tokens <= 4`),
-  through owning CI and live hardware parity including
-  `live_fused_ffn_gate_up_swiglu_decode_and_4tok_parity`. Qualify
-  `VK_KHR_cooperative_matrix` / Vulkan Memory
-  Model capability probing, `DeviceLutBuffer`, `sdot_tmp_vars` X2 erratum copy,
-  `pack_b_f16_coopmat`, `pq2_q8k_gemm_coopmat_f16`, `pq2_q8k_verify_mcr_gemv`,
-  `soft_max_short_f32`, `sum_rows_short_f32`, and
-  `gdn_scan_batched_4row_d128_vec4_replay_f32_with_subgroup` with Runner
-  `StartupProjection::cooperative_matrix`. Obtain X1-85 physical verdicts,
-  pinned lock promotion and production multi-thread NEON complete-request
-  comparisons under [Adreno](docs/adreno.md).
-- [ ] **#40 — Resource-pressure fused versus decomposed GPU attention.** Resource-planned
-  fused (`total_seq <= 512`) and 3-stage decomposed/pipelined SPIR-V 1.6 kernels with
-  QGLC-safe binary16 probability rounding, explicit barriers and multi-token
-  Flash GQA-6 verify (eight-token split-K + combine): qualify owning CI,
-  X1-85, complete serving latency vs CPU and sustained TDR/pressure.
-- [ ] **#41 — Hexagon `PQ2`/`PTQ1` tile packing, VTCM sizing and IOVA placement.**
-  Tailor host repacking and mapping placement to actual queried VTCM capacity and
-  active Bonsai 2.5 `PQ2`/`PTQ1` layouts under [Hexagon](docs/hexagon.md).
-  Qualify lossless PTQ1 transcoding, VTCM-aware multi-arena placement,
-  `supports_f32` executor admission, host-weight release and resident rebinding
-  when CPU prefill is disabled, release-gated `--hexagon-arena-cache` forwarding,
-  word-packed LUT/cold PQ2 packing and 4 MiB buffered fail-closed SHA-256
-  `SB2HQ2C1` cache I/O. Verify HTP library discovery, DSP domain URIs,
-  map retries, arena lifetime/alignment (4096/128), ABI identity,
-  Rudin-Shapiro signs, VRMPY tile packing, warmup fallback and 0–500 ms
-  completion polling on physical X1/X2.
-  Screen lossless ARM64 NEON bit transposition on the current cold PQ2 packer
-  against its scalar bytes and existing parallel/cache paths. Include scale
-  bits, padding, partial tiles, shape fallback and readiness on a cold miss.
-  See [PrismML HTP repacking][prism-llama-htp-repack].
-- [ ] **#42 — Pipelined DMA, HVX preparation and HMX chunkwise GDN.** Screen
-  [arithmetic-preserving DMA overlap](tools/hexagon/packed-projection.md#dma-overlap-preparation)
-  first after signed X1/X2 placement under NPU-3 through NPU-5 and `#43`. Gate HMX FP16
-  GDN intermediates under a separate numerical profile with a small-token
-  CPU/HVX fallback. Require a `T15` Crouzeix
-  [numerical-range error certificate](docs/open-math-conjectures.md#gated-deltanet-non-normal-stability-and-recurrent-state-capacity)
-  for any truncated-Neumann chunkwise approximation. Verify its conservative
-  bound reproducibly against the declared tolerance before admitting the
-  approximation. Qualify ABI parameter builders `HtpHmxW8A8Params`
-  and `HtpGdnKernelParams` on physical devices.
-  For v81 X2, compare double-buffered packed DMA prefetch, HVX unpack, HMX
-  compute and store, including fill/drain, tail tiles and scratch reservation.
-  Retain original PQ2/PTQ1 arithmetic and admit any FP16 HMX path under its
-  separate numerical profile. See [PrismML's X2 HMX pipeline][prism-llama-htp-hmx].
-- [ ] **#43 — Device-side explicit async storage fences.** Extend implicit-storage
-  dependency tracking and terminal-completion transfer batching to Adreno/Hexagon
-  async arenas. Qualify mapped arena lifetime guards and completion polling,
-  checked Adreno copy ranges, queue-completion-gated mapped access and release,
-  separate graph staging banks and aligned F32 DMA32 strides. Extend range batching to admitted signed
-  asynchronous transfers and qualify large offsets, aliasing, partial
-  submission, timeout and cancellation with device-specific lifetime accounting.
-- [ ] **#44 — Sustained versus burst accelerator DCVS/HMX power policy.** Compare
-  sustained versus burst clock/power modes on X1/X2 using complete-answer latency,
-  eligible energy observations, charge delta (not an energy estimate), and
-  measured thermal/fan/throttling and responsiveness limits across complete
-  requests. Retain unavailable sensors and
-  resulting unqualified claims explicitly.
-  Qualify hybrid FastRPC completion polling (`--hexagon-poll-ms <0..=500>`)
-  in the matched-power X1/X2 workload.
+- [ ] **#39** Check [packed Vulkan](docs/adreno.md#bonsai-arithmetic-and-placement)
+  integer dot and portable paths on both families against multithreaded NEON.
+  Require 0 ULP for unfused PQ2/PTQ1 by Q8_K/Q8_0, checkpoint replay and
+  composite routing. Allow at most 1 ULP for documented fused `mad.f32`.
+  Verify fused normalization and FFN through four tokens, scratch isolation,
+  cooperative matrices, subgroup loops and packed-byte compiler workarounds.
+  Use [driver traces](docs/adreno.md#performance-experiments-and-driver-controls)
+  to select row tiling, short projections or OpenCL replay and scratch work.
+- [ ] **#40** Compare fused attention through 512 positions with three-stage
+  [decomposed attention](docs/adreno.md#decomposed-attention-candidate)
+  and eight-token split-K Flash GQA-6. Preserve binary16 probability rounding
+  and barriers. Measure serving latency and sustained pressure/TDR. After
+  verifier parity, screen [query-row reuse](docs/adreno.md#kv-reuse-across-verifier-query-rows)
+  or native `rsq4kvf` only for measured KV traffic, with separate quality gates.
+- [ ] **#41** Fit PQ2/PTQ1 packing and IOVA placement to queried VTCM. Check
+  lossless transcode, DSP discovery, map retries, 4096/128 alignment and
+  host release and rebinding with CPU prefill disabled. Test fallback and
+  release-gated `SB2HQ2C1` cache integrity with 4 MiB buffered SHA-256 reads.
+  Compare cold NEON packing with scalar bytes, parallel packing and cache hits.
+- [ ] **#42** After NPU-3 through NPU-5 and `#43`, compare [DMA overlap](tools/hexagon/packed-projection.md#dma-overlap-preparation)
+  with unchanged arithmetic, including v81 double buffering, HVX unpack, HMX
+  ABI, tails and drain. Gate FP16 GDN separately with CPU/HVX fallback.
+  Require a reproducible [T15 certificate](docs/open-math-conjectures.md#gated-deltanet-non-normal-stability-and-recurrent-state-capacity)
+  within tolerance before admitting truncated Neumann approximations.
+- [ ] **#43** Extend range dependencies and completion fences to asynchronous
+  Adreno and signed Hexagon transfers. Validate staging banks, DMA32 strides,
+  aliases, large offsets and terminal ownership through partial submission,
+  timeout and cancellation before mapped access or release.
+- [ ] **#44** Compare waits versus polling (FastRPC 0–500 ms) and sustained
+  versus burst power separately on each family. Check full latency, thermal
+  behavior, throttling and responsiveness. Require valid energy telemetry
+  for energy claims and record charge change separately.
 
 ## Survey ideas outside the current laptop backlog
 
