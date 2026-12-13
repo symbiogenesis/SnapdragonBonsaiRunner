@@ -93,6 +93,17 @@ debug = 0
 opt-level = 0
 debug = 0
 
+# Only the Linux ARM64 impact planner, Foundation gate and release validator.
+# Avoid optimizing short-lived CI commands and archiving incremental state.
+[profile.ci-planner]
+inherits = "dev"
+opt-level = 0
+debug = 0
+incremental = false
+
+[profile.ci-planner.package."*"]
+opt-level = 0
+
 [profile.test]
 opt-level = 1
 overflow-checks = true

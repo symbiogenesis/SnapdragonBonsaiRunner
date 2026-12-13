@@ -917,7 +917,10 @@ A self-hosted cache miss never compiles the CI bootstrap. Rust tests own feature
 batching, selection, suite guards, caller identity and immutable publication.
 
 The Linux Foundation planner and orchestration job restore and save compiler
-outputs separately. The planner's archive holds the smaller impact/gate build.
+outputs separately. The planner and Windows Release validation share the
+`ci-planner` profile. Its short-lived Linux ARM64 CI executable and dependencies
+build without optimization, debug symbols or incremental state. The same
+executable runs the Foundation gate. Production binaries retain the release profile.
 The orchestration archive serves the Linux Rust test targets. An attempted impact
 or CI-tool regression step permits an optional save in its own job, including
 after failure. Setup failures, cancellation and immutable exact hits skip saves.

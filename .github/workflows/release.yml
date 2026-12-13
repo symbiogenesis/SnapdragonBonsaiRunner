@@ -83,8 +83,8 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          & cargo +nightly-2026-12-12 build --locked --manifest-path (Join-Path $env:GITHUB_WORKSPACE 'Cargo.toml') --package bonsai-ci --bin bonsai-ci
-          $bonsaiCi = Join-Path $env:CARGO_TARGET_DIR 'debug/bonsai-ci'
+          & cargo +nightly-2026-12-12 build --locked --manifest-path (Join-Path $env:GITHUB_WORKSPACE 'Cargo.toml') --package bonsai-ci --bin bonsai-ci --profile ci-planner
+          $bonsaiCi = Join-Path $env:CARGO_TARGET_DIR 'ci-planner/bonsai-ci'
 
           $ErrorActionPreference = 'Continue'
           $PSNativeCommandUseErrorActionPreference = $false

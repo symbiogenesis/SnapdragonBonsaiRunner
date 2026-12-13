@@ -1319,6 +1319,23 @@ fn check_planner_cache_workflows(
         }),
         "Foundation must restore via the shared planner cache action.",
     )?;
+    if !candidate_mode {
+        require(
+            planner
+                .any_step_run_contains("--profile ci-planner -- impact --workflow foundation.yml")
+                && planner.steps.iter().any(|step| {
+                    step.uses_prefix("actions/upload-artifact@")
+                        && step.with_str("name") == Some("bonsai-ci-linux-arm64-${{ github.sha }}")
+                        && step.with_str("path")
+                            == Some("${{ env.CARGO_TARGET_DIR }}/ci-planner/bonsai-ci")
+                })
+                && release.any_step_run_contains("--bin bonsai-ci --profile ci-planner")
+                && release.any_step_run_contains(
+                    "Join-Path $env:CARGO_TARGET_DIR 'ci-planner/bonsai-ci'",
+                ),
+            "Foundation and Release must build and consume the same CI planner profile.",
+        )?;
+    }
     require(
         release_cache.is_some_and(|step| step.if_cond.is_none())
             && !release
@@ -3180,6 +3197,34 @@ mod tests {
 
         let raw = read_normalized(&root, ".github/workflows/foundation.yml")?;
         let workflow: Workflow = parse_yaml(&raw, "foundation.yml")?;
+        let release: Workflow = read_yaml(&root, ".github/workflows/release.yml")?;
+        for (original, replacement) in [
+            ("--profile ci-planner", "--profile dev"),
+            ("ci-planner/bonsai-ci", "debug/bonsai-ci"),
+        ] {
+            let mutated: Workflow = parse_yaml(&raw.replace(original, replacement), "planner")?;
+            assert!(
+                check_planner_cache_workflows(
+                    &root,
+                    &mutated.jobs["changes"],
+                    &release.jobs["validate"],
+                    false
+                )
+                .is_err()
+            );
+            let release_raw = read_normalized(&root, ".github/workflows/release.yml")?;
+            let mutated: Workflow =
+                parse_yaml(&release_raw.replace(original, replacement), "validate")?;
+            assert!(
+                check_planner_cache_workflows(
+                    &root,
+                    &workflow.jobs["changes"],
+                    &mutated.jobs["validate"],
+                    false
+                )
+                .is_err()
+            );
+        }
         for (old, new) in [
             ("needs: model-acceptance-package", "needs: changes"),
             (

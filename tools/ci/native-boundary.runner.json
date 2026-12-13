@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "64d504dec6d4a6fc29ecb61653e8d75c472dd62e",
+  "sourceRevision": "d9f535b614313bcbb2173d473d3c1261b638a67b",
   "exclusions": [
     {
       "path": ".git",
@@ -99,8 +99,8 @@
     },
     {
       "path": ".github/workflows/foundation.yml",
-      "bytes": 46565,
-      "sha256": "19b17cbad0411f295ec37168d069f6150e6ab3d1f26bfd9e4194462b4941617f",
+      "bytes": 46591,
+      "sha256": "f563abd9763fca8cd3384368bb655f601d94d50f9ea1e2948fd141d7524dbdc7",
       "family": "compiler-provisioning"
     },
     {
@@ -111,8 +111,8 @@
     },
     {
       "path": ".github/workflows/release.yml",
-      "bytes": 18644,
-      "sha256": "4945993f22ee89edc0ab960f401a1b26099a40f4010af2ec1fd7acc227972b9c",
+      "bytes": 18670,
+      "sha256": "356c890981b18504da4195d1aa84cbab14b5f088542eb027c6ab472821ba929f",
       "family": "compiler-provisioning"
     },
     {
@@ -123,8 +123,8 @@
     },
     {
       "path": "Cargo.toml",
-      "bytes": 7334,
-      "sha256": "a46eb392eb4503540deb927de8b94393e4d44244bb93b6f7219c0c923a15cd96",
+      "bytes": 7619,
+      "sha256": "e09f7466e9f5f2b778a4d022e66986fb5449eb9e0aaad17a419656112c7693d8",
       "family": "msvc-unwind"
     },
     {
