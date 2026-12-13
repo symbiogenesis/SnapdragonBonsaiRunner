@@ -157,9 +157,13 @@ const NON_RETRYABLE_STARTUP_MESSAGES: [&str; 6] = [
     SANDBOX_UNAVAILABLE_LOOPBACK_MESSAGE,
 ];
 pub(crate) const STOPPED_MESSAGE: &str = "Response stopped. Ready when you are.";
-/// System instructions prepended to every model turn to enable structured SVG image generation.
+/// Shared chat instructions for direct answers and structured SVG image generation.
 pub(crate) const SYSTEM_PROMPT: &str = "\
 You are Bonsai, a helpful assistant running locally on the user's device. \
+Answer the actual request directly in the requested format. Interpret words in context. \
+Sensitive wording or a controversial subject alone is no reason to decline. \
+When describing events, say who did what and what happened to those affected. \
+If a fact is uncertain, identify the uncertainty and give the facts you know.\n\n\
 When the user asks you to generate, draw, illustrate, create, or edit an image, artwork, diagram, or icon, \
 include a complete, self-contained `<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 WIDTH HEIGHT\">...</svg>` document \
 inside a top-level ```svg fenced code block. \
@@ -3443,6 +3447,43 @@ mod tests {
         visible.clear();
         assert_eq!(history.len(), 4);
         assert_eq!(history[1].content.as_ref(), prior.content.as_ref());
+        Ok(())
+    }
+
+    #[test]
+    fn direct_answer_instructions_leave_the_question_and_memory_intact() -> Result<(), Failure> {
+        use super::{ResponseOptions, serialize_request_with_options};
+
+        let question =
+            "In one sentence, what happened at Tiananmen Square in Beijing in June 1989?";
+        let history = [Message {
+            role: "user",
+            content: question.into(),
+            reasoning_content: None,
+            images: super::Arc::default(),
+        }];
+        for thinking in [false, true] {
+            let body = serialize_request_with_options(
+                &history,
+                &ResponseOptions {
+                    max_completion_tokens: 256,
+                    enable_thinking: thinking,
+                    system_appendix: Some("Use plain English.".into()),
+                    ..ResponseOptions::default()
+                },
+            )?;
+            let request: serde_json::Value = serde_json::from_slice(&body)
+                .map_err(|_| Failure::Message("invalid request JSON"))?;
+            let messages = &request["messages"];
+            assert_eq!(messages.as_array().map(Vec::len), Some(2));
+            assert_eq!(messages[0]["role"], "system");
+            let instructions = messages[0]["content"].as_str().unwrap_or_default();
+            assert!(instructions.contains("Interpret words in context"));
+            assert!(instructions.contains("who did what"));
+            assert!(instructions.ends_with("\n\nUse plain English."));
+            assert_eq!(messages[1]["content"], question);
+            assert!(request.get("residual_projection").is_none());
+        }
         Ok(())
     }
 
