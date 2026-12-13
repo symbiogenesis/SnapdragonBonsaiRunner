@@ -128,6 +128,17 @@ nonpreemptible. Failed or timed-out teardown, or unknown model creation cleanup,
 leaves the model unavailable and requires closing the app. This private file
 control adds no HTTP endpoint and changes no model sandbox or resource admission.
 
+Each launch or explicit **Retry model** authorizes one local broker. Its
+[startup memory recovery](broker-policy.md) shares one deadline across at most
+three worker attempts. A transient load, allocation or backend failure parks
+the client after confirmed cleanup. Fixed model, adapter, runtime, identity,
+environment and launch-policy errors that need setup or a fresh session
+end the worker instead of offering Retry. Normal Stop keeps the session
+warm. If Stop reaches worker teardown, the client permits one automatic
+replacement before requiring an explicit retry. No failure redirects chat
+to a remote service. Failure clears reported capabilities while keeping
+conversation settings, drafts, committed turns and the paused queue.
+
 The UI cannot load weights, choose arbitrary runtime arguments or bypass broker
 artifact, model, memory, context or sampler policy. Explicit
 [runtime/format and adapter choices](development-guide.md#runtime-selection) do not
