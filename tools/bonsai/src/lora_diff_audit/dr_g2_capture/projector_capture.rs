@@ -38,7 +38,7 @@ pub(super) const TEXT_PARITY_MAX_TOKENS: u32 = 64;
 pub(super) const HELDOUT_IMAGE_MAX_TOKENS: u32 = COMPLETION_CAP;
 const FIXED_IMAGE_REQUESTS: u32 = 6;
 const FIXED_TEXT_REQUESTS: u32 = 2;
-const TEXT_CONTROL_ESTIMATE_MS: u128 = 15_000;
+const TEXT_CONTROL_ESTIMATE: Duration = Duration::from_secs(15);
 const MIN_PRISM_VERSION_FOR_ZWZ2: (u64, u64, u64) = (0, 1, 55);
 const X2_RECEIPT: &[u8] =
     include_bytes!("../../../../../docs/evidence/zwz2-pq2-x2-context4352.json");
@@ -205,13 +205,7 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
         .as_millis()
         .checked_mul(u128::from(FIXED_IMAGE_REQUESTS))
         .ok_or("Projector capture image estimate overflow.")?;
-    let text_ms = if plan.measured_pace_milliseconds.is_some() {
-        TEXT_CONTROL_ESTIMATE_MS
-    } else {
-        (TEXT_CONTROL_ESTIMATE_MS * pace.as_millis())
-            .div_ceil(reference.longest.as_millis())
-            .max(TEXT_CONTROL_ESTIMATE_MS)
-    };
+    let text_ms = TEXT_CONTROL_ESTIMATE.as_millis();
     let completion_ms = image_ms
         .checked_add(text_ms)
         .ok_or("Projector capture completion estimate overflow.")?;
@@ -251,6 +245,45 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
         "estimateFits": total <= budget,
         "scope": "Sequential single-server paired Bonsai vs ZwZ2 Q8_0 projector capture: 6 held-out image requests (3 frozen held-out cases x 2 projectors) plus 2 short text-parity control requests (1 x 2 projectors).",
     }))
+}
+
+/// Both servers draw on the same work cutoff, with teardown and retention
+/// already reserved. Carry observed request costs across the server change.
+pub(super) struct ProjectorWorkload {
+    images: u32,
+    controls: u32,
+    image_time: Duration,
+    control_time: Duration,
+}
+
+impl ProjectorWorkload {
+    pub(super) fn new(image_time: Option<Duration>) -> Self {
+        Self {
+            images: FIXED_IMAGE_REQUESTS,
+            controls: FIXED_TEXT_REQUESTS,
+            // Only X2 has a retained projection. On X1 the owner estimate
+            // governs until the first complete request provides a local pace.
+            image_time: image_time.unwrap_or_default(),
+            control_time: TEXT_CONTROL_ESTIMATE / FIXED_TEXT_REQUESTS,
+        }
+    }
+
+    pub(super) fn fits(&self, remaining: Duration) -> bool {
+        self.image_time
+            .saturating_mul(self.images)
+            .saturating_add(self.control_time.saturating_mul(self.controls))
+            < remaining
+    }
+
+    pub(super) fn completed_image(&mut self, elapsed: Duration) {
+        self.images -= 1;
+        self.image_time = self.image_time.max(elapsed);
+    }
+
+    pub(super) fn completed_control(&mut self, elapsed: Duration) {
+        self.controls -= 1;
+        self.control_time = self.control_time.max(elapsed);
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -938,6 +971,24 @@ mod tests {
             answer_status: status,
             wall_milliseconds: 100,
         }
+    }
+
+    #[test]
+    fn projector_admission_carries_the_slowest_requests_into_the_second_server() {
+        let mut work = ProjectorWorkload::new(Some(Duration::from_millis(109_096)));
+        assert!(!work.fits(Duration::from_millis(669_576)));
+        assert!(work.fits(Duration::from_millis(669_577)));
+        work.completed_control(Duration::from_secs(10));
+        for seconds in [120, 95, 112] {
+            work.completed_image(Duration::from_secs(seconds));
+        }
+        assert!(!work.fits(Duration::from_secs(370)));
+        assert!(work.fits(Duration::from_secs(371)));
+        work.completed_control(Duration::from_secs(8));
+        assert!(!work.fits(Duration::from_secs(360)));
+        work.completed_image(Duration::from_secs(145));
+        assert!(!work.fits(Duration::from_secs(290)));
+        assert!(work.fits(Duration::from_secs(291)));
     }
 
     #[test]

@@ -19,12 +19,13 @@ use serde_json::{Value, json};
 
 use super::super::super::gguf_adapter::{VerifyPolicy, verify_lora_gguf_with_checkpoint};
 use super::super::super::readiness::ScoredAnswerStatus;
+use super::super::discovery_budget::TimingReference;
 use super::super::projector_capture::{
-    HELDOUT_IMAGE_MAX_TOKENS, HeldoutCapturedPair, TEXT_PARITY_MAX_TOKENS, TEXT_PARITY_PROMPT_ID,
-    TEXT_PARITY_PROMPT_TEXT, ValidatedCaptureProjectorRequest, build_evidence_and_responses,
-    evaluate_text_parity, is_promotion_eligible, run_projector_chat_completion,
-    single_server_vision_memory_observation, validate_capture_projector_request,
-    write_pretty_json_with_sha256,
+    HELDOUT_IMAGE_MAX_TOKENS, HeldoutCapturedPair, ProjectorWorkload, TEXT_PARITY_MAX_TOKENS,
+    TEXT_PARITY_PROMPT_ID, TEXT_PARITY_PROMPT_TEXT, ValidatedCaptureProjectorRequest,
+    build_evidence_and_responses, evaluate_text_parity, is_promotion_eligible,
+    run_projector_chat_completion, single_server_vision_memory_observation,
+    validate_capture_projector_request, write_pretty_json_with_sha256,
 };
 use super::super::{
     CandidateAdapterMeta, CaptureEndpoint, ChatCompletionOutcome, DrG2CaptureConfig,
@@ -55,6 +56,7 @@ struct ArmPromptRecord {
 struct ArmRunResult {
     launch_settings: Value,
     prelaunch_memory: Value,
+    server_power: Value,
     text_parity: Option<ArmPromptRecord>,
     heldout: Vec<ArmPromptRecord>,
     power_samples: Vec<Value>,
@@ -81,10 +83,10 @@ fn verify_variant_projector(
 
 fn verify_daisyrose_adapter(
     path: &Path,
+    lock: DaisyRoseLoraLock,
     mut checkpoint: impl FnMut() -> crate::Result<()>,
 ) -> crate::Result<VerifiedDaisyRose> {
     validate_regular_external_file(path, "daisyRoseAdapterPath")?;
-    let lock = DaisyRoseLoraLock::compiled()?;
     if lock.base_model_sha256 != Bonsai25Variant::Pq2.sha256() {
         return Err("Compiled DaisyRose lock does not target Bonsai 2.5 PQ2.".into());
     }
@@ -190,6 +192,7 @@ fn run_projector_arm(
     projector: &MmprojArtifact,
     daisyrose: Option<&VerifiedDaisyRose>,
     cases: &[crate::zwz2::Case],
+    workload: &mut ProjectorWorkload,
     inference_deadline: Instant,
     shutdown_deadline: Instant,
 ) -> crate::Result<ArmRunResult> {
@@ -252,6 +255,11 @@ fn run_projector_arm(
     )?;
     prelaunch.admit()?;
     checkpoint()?;
+    if !workload.fits(inference_deadline.saturating_duration_since(Instant::now())) {
+        return Err(format!(
+            "Remaining projector requests cannot fit before {arm_label} launch."
+        ));
+    }
 
     let spec = ProcessSpec {
         executable: arm_config.server_path.clone(),
@@ -263,6 +271,7 @@ fn run_projector_arm(
         active_process_limit: 1,
     };
     drop(socket);
+    let power_before_server = crate::host_cpu::power_snapshot();
     let process = OwnedProcess::start(&spec)
         .map_err(|e| format!("Launch {arm_label} prism-inference-server: {e}"))?;
 
@@ -293,7 +302,7 @@ fn run_projector_arm(
     )
     .and_then(|()| -> crate::Result<()> {
         // 1. Short Thinking-OFF text-parity control prompt.
-        if Instant::now() >= inference_deadline {
+        if !workload.fits(inference_deadline.saturating_duration_since(Instant::now())) {
             budget_exceeded = true;
             return Ok(());
         }
@@ -308,11 +317,13 @@ fn run_projector_arm(
             inference_deadline,
             check,
         );
-        let req_wall_ms = req_started.elapsed().as_millis();
+        let req_elapsed = req_started.elapsed();
+        let req_wall_ms = req_elapsed.as_millis();
         let power_after = crate::host_cpu::power_snapshot();
         power_samples.push(json!({"powerBefore": power_before, "powerAfter": power_after}));
         match response {
             Ok(outcome) => {
+                workload.completed_control(req_elapsed);
                 text_parity = Some(ArmPromptRecord {
                     outcome: Some(outcome),
                     power_before,
@@ -339,7 +350,7 @@ fn run_projector_arm(
 
         // 2. All three frozen held-out ZwZ2 cases (Thinking OFF, 128 tokens, seed 42, temp 0.0).
         for case in cases {
-            if Instant::now() >= inference_deadline {
+            if !workload.fits(inference_deadline.saturating_duration_since(Instant::now())) {
                 budget_exceeded = true;
                 break;
             }
@@ -355,11 +366,13 @@ fn run_projector_arm(
                 inference_deadline,
                 check,
             );
-            let c_wall_ms = c_started.elapsed().as_millis();
+            let image_elapsed = c_started.elapsed();
+            let c_wall_ms = image_elapsed.as_millis();
             let p_after = crate::host_cpu::power_snapshot();
             power_samples.push(json!({"powerBefore": p_before, "powerAfter": p_after}));
             match c_resp {
                 Ok(outcome) => {
+                    workload.completed_image(image_elapsed);
                     let missed_facts =
                         if matches!(outcome.answer_status, ScoredAnswerStatus::Complete) {
                             case.missed_facts(&outcome.canonical_text)
@@ -402,6 +415,7 @@ fn run_projector_arm(
     let stop_error = stop.as_ref().err().map(ToString::to_string);
     drop(process);
     drop(credentials);
+    let power_after_server = crate::host_cpu::power_snapshot();
 
     exec_result?;
     stop.map_err(|e| format!("Stop {arm_label} server: {e}"))?;
@@ -414,6 +428,7 @@ fn run_projector_arm(
     Ok(ArmRunResult {
         launch_settings,
         prelaunch_memory: json!(prelaunch),
+        server_power: json!({"powerBefore": power_before_server, "powerAfter": power_after_server}),
         text_parity,
         heldout,
         power_samples,
@@ -550,10 +565,37 @@ pub(in super::super) fn capture_projector(value: Value) -> crate::Result<Value> 
         work_deadline_tick: validated.request.work_deadline_tick,
         ..discovery_profile.config(validated.request.bonsai_mmproj_path.clone())
     };
-    if let Some(adapter_path) = &validated.request.daisy_rose_adapter_path {
+    let adapter = if let Some(adapter_path) = &validated.request.daisy_rose_adapter_path {
         base_config.candidate_adapter_path = adapter_path.clone();
         base_config.selected_scale = 1.0;
+        Some((adapter_path, DaisyRoseLoraLock::compiled()?))
+    } else {
+        None
+    };
+
+    let reference = TimingReference::for_profile(discovery_profile)?;
+    let mut workload = ProjectorWorkload::new(reference.projected_pace(&json!(device_model)));
+    let declared_work = Duration::from_secs(
+        validated
+            .request
+            .estimated_total_seconds
+            .saturating_sub(reserve),
+    );
+    if !workload
+        .fits(declared_work.min(inference_deadline.saturating_duration_since(Instant::now())))
+    {
+        return Err("Six held-out images and two text controls cannot fit the declared projector workload before cleanup.".into());
     }
+    let available_before = available_memory_bytes()
+        .map_err(|e| format!("Read available physical memory before projector intake: {e}"))?;
+    let preflight_memory = single_server_vision_memory_observation(
+        &base_config,
+        adapter.as_ref().map(|(_, lock)| lock.bytes),
+        available_before,
+        VisionMemoryStage::Selection,
+    )?;
+    preflight_memory.admit()?;
+    checkpoint()?;
 
     let (model_bytes, model_sha256, _model_guard) = verify_model(&base_config, checkpoint)?;
     let (server_bytes, server_sha256, _server_guard) = verify_server(&base_config, checkpoint)?;
@@ -605,11 +647,8 @@ pub(in super::super) fn capture_projector(value: Value) -> crate::Result<Value> 
         "zwz2MmprojPath",
         checkpoint,
     )?;
-    let daisyrose = validated
-        .request
-        .daisy_rose_adapter_path
-        .as_deref()
-        .map(|path| verify_daisyrose_adapter(path, checkpoint))
+    let daisyrose = adapter
+        .map(|(path, lock)| verify_daisyrose_adapter(path, lock, checkpoint))
         .transpose()?;
     if let Some(d) = &daisyrose {
         base_config.candidate_adapter_sha256 = Some(d.lock.sha256.clone());
@@ -620,16 +659,6 @@ pub(in super::super) fn capture_projector(value: Value) -> crate::Result<Value> 
         return Err("The frozen ZwZ2 held-out workload requires three cases.".into());
     }
 
-    let adapter_bytes = daisyrose.as_ref().map(|d| d.lock.bytes);
-    let available_before = available_memory_bytes()
-        .map_err(|e| format!("Read available physical memory before projector intake: {e}"))?;
-    let preflight_memory = single_server_vision_memory_observation(
-        &base_config,
-        adapter_bytes,
-        available_before,
-        VisionMemoryStage::Selection,
-    )?;
-    preflight_memory.admit()?;
     checkpoint()?;
 
     let scratch = CaptureScratchRoot::new()?;
@@ -643,6 +672,7 @@ pub(in super::super) fn capture_projector(value: Value) -> crate::Result<Value> 
         &bonsai_proj,
         daisyrose.as_ref(),
         &cases,
+        &mut workload,
         inference_deadline,
         shutdown_deadline,
     )?;
@@ -650,10 +680,13 @@ pub(in super::super) fn capture_projector(value: Value) -> crate::Result<Value> 
     // Sequential Arm B (candidate: ZwZ2 Q8_0 projector).
     let mut arm_b_config = base_config.clone();
     arm_b_config.mmproj_path = Some(validated.request.zwz2_mmproj_path.clone());
-    let arm_b = if arm_a.budget_exceeded || Instant::now() >= inference_deadline {
+    let arm_b = if arm_a.budget_exceeded
+        || !workload.fits(inference_deadline.saturating_duration_since(Instant::now()))
+    {
         ArmRunResult {
-            launch_settings: arm_a.launch_settings.clone(),
+            launch_settings: Value::Null,
             prelaunch_memory: Value::Null,
+            server_power: Value::Null,
             text_parity: None,
             heldout: Vec::new(),
             power_samples: Vec::new(),
@@ -670,6 +703,7 @@ pub(in super::super) fn capture_projector(value: Value) -> crate::Result<Value> 
             &zwz2_proj,
             daisyrose.as_ref(),
             &cases,
+            &mut workload,
             inference_deadline,
             shutdown_deadline,
         )?
@@ -776,6 +810,7 @@ pub(in super::super) fn capture_projector(value: Value) -> crate::Result<Value> 
         "ownerClock": owner_clock.as_ref().map(super::super::OwnerClockBudget::receipt_json),
         "ownerPowerBefore": owner_power_before,
         "ownerPowerAfter": owner_power_after,
+        "serverPower": {"baseline": arm_a.server_power, "candidate": arm_b.server_power},
         "armPowerComparison": arm_power_comparison,
         "hostIdentity": host_identity,
         "deviceModel": device_model,
