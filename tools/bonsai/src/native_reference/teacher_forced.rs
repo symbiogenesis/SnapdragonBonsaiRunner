@@ -14,6 +14,7 @@ const LOGIT_BYTES: u64 = LOGIT_COUNT * 4;
 const MAX_TOKENS: usize = 16;
 const MAX_STDOUT_BYTES: u64 = 65_536;
 
+mod steering;
 mod trajectory;
 pub use trajectory::compare as compare_greedy_trajectory;
 
@@ -48,6 +49,7 @@ struct Arm {
     checker_sha256: String,
     prism_source_commit: String,
     variant: Variant,
+    residual_direction_path: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -69,6 +71,7 @@ impl Variant {
 struct Capture {
     receipt: Value,
     steps: Vec<Value>,
+    unsteered_graph: String,
 }
 
 const FORWARD_ADAPTER_KEYS: [&str; 3] = [
@@ -141,7 +144,17 @@ impl Arm {
         adapter_keys: [&str; 3],
     ) -> crate::Result<Capture> {
         let weights = &records[0];
-        let adapter = adapter_receipt(records.get(1), model)?;
+        let (loads, projection) = match records.split_last() {
+            Some((event, rest)) if event["event"] == "residual-projection-loaded" => {
+                (rest, Some(event))
+            }
+            _ => (records, None),
+        };
+        require(
+            matches!(loads.len(), 1 | 2),
+            "Unexpected forward capture load events.",
+        )?;
+        let adapter = adapter_receipt(loads.get(1), model)?;
         require(
             weights["event"] == "weights-loaded"
                 && weights["model_sha256"] == model["sha256"]
@@ -178,7 +191,7 @@ impl Arm {
             !graph_sha256.is_empty(),
             "Could not hash the forward graph identity.",
         )?;
-        let receipt = json!({
+        let mut receipt = json!({
             "stdoutSha256": self.stdout_sha256,
             "checkerSha256": self.checker_sha256,
             "prismSourceCommit": self.prism_source_commit,
@@ -189,13 +202,24 @@ impl Arm {
             "rowWorkers": workers,
             "adapter": adapter,
         });
-        Ok(Capture { receipt, steps })
+        let unsteered_graph = steering::bind(
+            self.residual_direction_path.as_deref(),
+            projection,
+            model,
+            graph,
+            &mut receipt,
+        )?;
+        Ok(Capture {
+            receipt,
+            steps,
+            unsteered_graph,
+        })
     }
 
     fn capture(&self, model: &Value, tokens: &[u32]) -> crate::Result<Capture> {
         let mut records = self.records(MAX_STDOUT_BYTES)?;
         require(
-            matches!(records.len().checked_sub(tokens.len()), Some(1 | 2)),
+            matches!(records.len().checked_sub(tokens.len()), Some(1..=3)),
             "Forward capture has missing or unexpected records.",
         )?;
         let steps = records.split_off(records.len() - tokens.len());
@@ -291,6 +315,7 @@ pub fn compare(request: Value) -> crate::Result<Value> {
     };
     let reference = capture(&request.reference)?;
     let candidate = capture(&request.candidate)?;
+    steering::check_controls(&reference, &candidate)?;
     let mut rows = Vec::with_capacity(request.token_ids.len());
     let mut top1_agreements = 0_usize;
     let mut max_kl = 0.0_f64;
@@ -312,7 +337,7 @@ pub fn compare(request: Value) -> crate::Result<Value> {
             "candidateLogitsSha256": right["logits"]["sha256"],
         }));
     }
-    Ok(json!({
+    let mut report = json!({
         "schemaVersion": 1,
         "kind": "bonsai-25-teacher-forced-comparison",
         "sampleId": request.sample_id,
@@ -327,7 +352,9 @@ pub fn compare(request: Value) -> crate::Result<Value> {
         "reference": reference.receipt,
         "candidate": candidate.receipt,
         "positions": rows,
-    }))
+    });
+    steering::report_parity(&mut report);
+    Ok(report)
 }
 
 #[cfg(test)]

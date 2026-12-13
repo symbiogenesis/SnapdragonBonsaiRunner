@@ -45,7 +45,7 @@ impl Arm {
         let steps = totals.len() - 1;
         let fixed_records = steps + 3;
         require(
-            matches!(records.len().checked_sub(fixed_records), Some(1 | 2)),
+            matches!(records.len().checked_sub(fixed_records), Some(1..=3)),
             "Greedy capture has missing or unexpected records.",
         )?;
         let start = records.remove(0);
@@ -130,6 +130,7 @@ pub fn compare(request: Value) -> Result<Value> {
     let capture = |arm: &Arm| arm.trajectory(&lock["variants"][arm.variant.key()], prompt, &totals);
     let mut reference = capture(&request.reference)?;
     let mut candidate = capture(&request.candidate)?;
+    super::steering::check_controls(&reference.capture, &candidate.capture)?;
     let first_divergence = reference
         .generated
         .iter()
@@ -164,7 +165,7 @@ pub fn compare(request: Value) -> Result<Value> {
         trajectory.capture.receipt["generatedTokenIdsSha256"] =
             token_digest(&trajectory.generated)?.into();
     }
-    Ok(json!({
+    let mut report = json!({
         "schemaVersion": 1,
         "kind": "bonsai-25-greedy-trajectory-comparison",
         "sampleId": request.sample_id,
@@ -181,5 +182,7 @@ pub fn compare(request: Value) -> Result<Value> {
         "reference": reference.capture.receipt,
         "candidate": candidate.capture.receipt,
         "positions": positions,
-    }))
+    });
+    super::steering::report_parity(&mut report);
+    Ok(report)
 }

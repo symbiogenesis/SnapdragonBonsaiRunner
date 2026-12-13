@@ -171,6 +171,135 @@ fn teacher_forced_comparison_binds_steps_and_derives_metrics_from_retained_rows(
     Ok(())
 }
 
+fn direction(root: &Path, v2: bool) -> crate::Result<(PathBuf, String, String)> {
+    let mut bytes = Vec::new();
+    let mut encoded = Vec::new();
+    if v2 {
+        bytes.extend_from_slice(b"SB2STR02");
+        for word in [2_u32, 5120, 64, 1, 3, 12, 32] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[8, 1, 0, 1]);
+        for value in [0.0_f32, 1.0, 0.25] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        encoded.extend_from_slice(&26_u64.to_le_bytes());
+        encoded.extend_from_slice(b"prism.residual_steering.v2");
+    } else {
+        encoded.extend_from_slice(&28_u64.to_le_bytes());
+        encoded.extend_from_slice(b"prism.residual_projection.v1");
+        encoded.extend_from_slice(&5120_u64.to_le_bytes());
+    }
+    bytes.extend_from_slice(&1.0_f32.to_le_bytes());
+    bytes.resize(bytes.len() + 5119 * 4, 0);
+    encoded.extend_from_slice(
+        &u64::try_from(bytes.len())
+            .map_err(|e| e.to_string())?
+            .to_le_bytes(),
+    );
+    encoded.extend_from_slice(&bytes);
+    let path = root.join("projection.bin");
+    write(&path, &bytes)?;
+    Ok((path, sha256(&bytes), sha256(&encoded)))
+}
+
+#[test]
+fn steering_replays_v1_tau_and_v2_with_adapter_and_exact_zero_bypass() -> crate::Result<()> {
+    let lock: Value = serde_json::from_str(MODEL_LOCK).map_err(|e| e.to_string())?;
+    let model = &lock["variants"]["pq2"];
+    for v2 in [false, true] {
+        let root = std::env::temp_dir().join(format!(
+            "steering-replay-{}",
+            crate::startup_process::unique()
+        ));
+        fs::create_dir(&root).map_err(|e| e.to_string())?;
+        let _guard = crate::fs_guard::TempDirGuard::new(root.clone());
+        let reference = root.join("reference");
+        let candidate = root.join("candidate");
+        let (path, digest, identity) = direction(&root, v2)?;
+        let baseline = capture(&reference, model, v2)?;
+        let mut projected = capture(&candidate, model, v2)?;
+        let arm = |dir: &Path| {
+            json!({
+                "directory": dir, "checkerSha256": "a".repeat(64), "prismSourceCommit": "b".repeat(40),
+                "variant": "pq2"
+            })
+        };
+        let mut request = json!({
+            "schemaVersion": 1, "sampleId": "w9.parity", "category": "instructions",
+            "renderedInputSha256": "c".repeat(64), "tokenizerMetadataSha256": "d".repeat(64),
+            "templateSha256": "e".repeat(64), "tokenIds": [248_045, 22],
+            "reference": arm(&reference), "candidate": arm(&candidate)
+        });
+        request["candidate"]["residualDirectionPath"] = json!(path);
+        let index = 1 + usize::from(v2);
+        projected.insert(index, json!({
+            "event":"residual-projection-loaded", "model_sha256": model["sha256"],
+            "weight_representation": model["representation"], "residual_direction_sha256": digest,
+            "is_v2": v2, "alpha": 0.0, "alpha_bits": "00000000", "norm_preserving": true,
+            "layer_min": 24, "layer_max": 47, "threshold": (!v2).then_some(0.5)
+        }));
+        let suffix = if v2 {
+            format!(":residual-proj-v2:{identity}:00000000:8f:24:47")
+        } else {
+            format!(":residual-proj-v1:{identity}:00000000:8f:24:47:tau:0000003f")
+        };
+        for step in &mut projected[index + 1..] {
+            step["identity"] = json!(format!("{}{}", text(step, "identity")?, suffix));
+        }
+        stdout(&mut request["reference"], &reference, &baseline)?;
+        stdout(&mut request["candidate"], &candidate, &projected)?;
+        let report = compare(request.clone())?;
+        assert_eq!(report["candidate"]["residualProjection"]["sha256"], digest);
+        assert_eq!(report["steeringComparison"]["zeroScaleBypassPassed"], true);
+        let mut mismatched = request.clone();
+        mismatched["candidate"]["checkerSha256"] = json!("f".repeat(64));
+        assert!(compare(mismatched).is_err());
+        for (field, value) in [
+            ("norm_preserving", json!(false)),
+            ("layer_max", json!(46)),
+            ("alpha_bits", json!("3f800000")),
+            ("threshold", json!(0.25)),
+            ("is_v2", json!(!v2)),
+            ("residual_direction_sha256", json!("0".repeat(64))),
+        ] {
+            let mut changed = projected.clone();
+            changed[index][field] = value;
+            let mut altered = request.clone();
+            stdout(&mut altered["candidate"], &candidate, &changed)?;
+            assert!(compare(altered).is_err(), "{field}");
+        }
+        let mut missing = projected.clone();
+        missing.remove(index);
+        let mut omitted = request.clone();
+        stdout(&mut omitted["candidate"], &candidate, &missing)?;
+        omitted["candidate"]["residualDirectionPath"] = Value::Null;
+        assert!(compare(omitted).is_err());
+        // Changing the sign of zero leaves argmax and KL unchanged, but is a failed bypass.
+        let logits = candidate.join("logits-0.f32le");
+        let mut bytes = fs::read(&logits).map_err(|e| e.to_string())?;
+        bytes[..4].copy_from_slice(&0.0_f32.to_le_bytes());
+        write(&logits, &bytes)?;
+        projected[index + 1]["logits"]["sha256"] = json!(sha256(&bytes));
+        stdout(&mut request["candidate"], &candidate, &projected)?;
+        let drift = compare(request.clone())?;
+        assert_eq!(drift["maximumKlNats"], 0.0);
+        assert_eq!(drift["steeringComparison"]["zeroScaleBypassPassed"], false);
+        projected[index]["alpha"] = json!(1.0);
+        projected[index]["alpha_bits"] = json!("3f800000");
+        for step in &mut projected[index + 1..] {
+            step["identity"] =
+                json!(text(step, "identity")?.replace(":00000000:8f:", ":3f800000:8f:"));
+        }
+        stdout(&mut request["candidate"], &candidate, &projected)?;
+        let enabled = compare(request.clone())?;
+        assert!(enabled["steeringComparison"]["zeroScaleBypassPassed"].is_null());
+        write(&path, &[0; 8])?;
+        assert!(compare(request).is_err());
+    }
+    Ok(())
+}
+
 fn trajectory_capture(
     root: &Path,
     model: &Value,
