@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use bonsai_cpu_policy::{DaisyRoseLoraLock, hardware::SnapdragonFamily};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -116,6 +117,39 @@ struct X2Reference {
 }
 
 impl X2Reference {
+    fn memory_requirements(
+        &self,
+        profile: ProjectorCaptureProfile,
+        adapter: AdapterMode,
+    ) -> crate::Result<(u64, u64)> {
+        let workers = SnapdragonFamily::default_native_row_worker_budget(Some(
+            SnapdragonFamily::X2EliteExtreme,
+        ))
+        .1;
+        let config = profile
+            .discovery_profile(workers)
+            .config("projector".into());
+        let adapter_bytes = match adapter {
+            AdapterMode::None => None,
+            AdapterMode::DaisyRose => Some(DaisyRoseLoraLock::compiled()?.bytes),
+        };
+        // Both arms run one server at a time. Only report required bytes here.
+        // Capture checks live availability again before each launch.
+        let required = |stage, field: &str| -> crate::Result<u64> {
+            let historical = self.receipt[field]["observedAvailablePhysicalBytes"]
+                .as_u64()
+                .ok_or("Missing X2 reference memory snapshot.")?;
+            Ok(
+                single_server_vision_memory_observation(&config, adapter_bytes, historical, stage)?
+                    .required_available_physical_bytes,
+            )
+        };
+        Ok((
+            required(VisionMemoryStage::Selection, "memoryBeforeIntake")?,
+            required(VisionMemoryStage::BeforeSpawn, "memoryAdmission")?,
+        ))
+    }
+
     fn load(bytes: &[u8]) -> crate::Result<Self> {
         let mut record: Value = serde_json::from_slice(bytes)
             .map_err(|error| crate::cli::bounded_json_error(&error))?;
@@ -218,6 +252,7 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
         + u128::from(plan.setup_and_control_seconds)
         + u128::from(reserve);
     let total = u64::try_from(total).map_err(|_| "Projector capture estimate overflow.")?;
+    let (before_intake, before_spawn) = reference.memory_requirements(profile, adapter_mode)?;
     let receipt = &reference.receipt;
     Ok(json!({
         "schemaVersion": 1,
@@ -232,6 +267,8 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
         "modelSha256": receipt["modelIdentity"]["sha256"],
         "projectorSha256": receipt["projectorIdentity"]["sha256"],
         "serverLaunchSettings": receipt["serverLaunchSettings"],
+        "requiredAvailablePhysicalBytesBeforeIntake": before_intake,
+        "requiredAvailablePhysicalBytesBeforeSpawn": before_spawn,
         "referencePowerBefore": receipt["ownerPowerBefore"],
         "referencePowerAfter": receipt["ownerPowerAfter"],
         "observedCompletions": reference.completed,
@@ -857,7 +894,7 @@ pub(super) struct HeldoutCapturedPair<'a> {
 
 pub(super) fn build_evidence_and_responses(
     zwz2_projector_sha256: &str,
-    daisy_lock: Option<&bonsai_cpu_policy::DaisyRoseLoraLock>,
+    daisy_lock: Option<&DaisyRoseLoraLock>,
     pairs: &[HeldoutCapturedPair<'_>],
 ) -> crate::Result<(DrG2Evidence, String, BTreeMap<String, BlindResponseEntry>)> {
     let base_model_sha256 = BaseModelProfile::Bonsai25Pq2.base_model_sha256()?;
@@ -1011,6 +1048,34 @@ mod tests {
         work.completed_image(Duration::from_secs(145));
         assert!(!work.fits(Duration::from_secs(290)));
         assert!(work.fits(Duration::from_secs(291)));
+    }
+
+    #[test]
+    fn plan_projector_capture_reserves_one_server_at_both_memory_checks() -> crate::Result<()> {
+        let daisy_bytes = DaisyRoseLoraLock::compiled()?.bytes
+            + bonsai_cpu_policy::DAISYROSE_SCRATCH_HEADROOM_BYTES;
+        for profile in ["single-image", "single-image-tiled"] {
+            let discovery = super::super::discovery_budget::plan(json!({
+                "schemaVersion": 1, "operation": "plan-discovery",
+                "setupAndControlSeconds": 55, "profile": profile,
+            }))?;
+            for (adapter, extra) in [("none", 0), ("daisyrose", daisy_bytes)] {
+                let capture = plan(json!({
+                    "schemaVersion": 1, "operation": "plan-projector-capture",
+                    "setupAndControlSeconds": 55, "profile": profile, "adapterMode": adapter,
+                }))?;
+                for key in [
+                    "requiredAvailablePhysicalBytesBeforeIntake",
+                    "requiredAvailablePhysicalBytesBeforeSpawn",
+                ] {
+                    let baseline = discovery[key]
+                        .as_u64()
+                        .ok_or("Missing discovery threshold.")?;
+                    assert_eq!(capture[key], baseline + extra, "{profile}/{adapter}/{key}");
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -1395,7 +1460,7 @@ mod tests {
         }
         .config(PathBuf::from("projector.gguf"));
         config.base_model = Some(BaseModelProfile::Bonsai25Pq2);
-        let lock = bonsai_cpu_policy::DaisyRoseLoraLock::compiled()?;
+        let lock = DaisyRoseLoraLock::compiled()?;
 
         let none_sel = single_server_vision_memory_observation(
             &config,
@@ -1452,7 +1517,7 @@ mod tests {
             })
             .collect();
 
-        let daisy_lock = bonsai_cpu_policy::DaisyRoseLoraLock::compiled()?;
+        let daisy_lock = DaisyRoseLoraLock::compiled()?;
         for (label, lock) in [("none", None), ("daisyrose", Some(&daisy_lock))] {
             let (evidence, _contract_sha, responses) =
                 build_evidence_and_responses(bonsai_cpu_policy::ZWZ2_MMPROJ_SHA256, lock, &pairs)?;

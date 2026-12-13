@@ -34,7 +34,7 @@ param(
 
     [int]$EstimatedTotalSeconds = $AllowanceSeconds,
 
-    [string]$BudgetReason,
+    [string]$BudgetReason = '',
 
     [Alias('CandidateSourceBuildTrial')]
     [switch]$SourceBuildTrial,
@@ -416,7 +416,7 @@ function Build-OwnerDiscoveryEnvelope {
         [Parameter(Mandatory)][string]$HelperSha256,
         [Parameter(Mandatory)][int]$EstimatedSeconds,
         [Parameter(Mandatory)][int]$Allowance,
-        [Parameter(Mandatory)][string]$Reason,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Reason,
         [Parameter(Mandatory)][string]$StartUtc,
         [Parameter(Mandatory)]$PowerBefore,
         [Parameter(Mandatory)]$PowerAfter,
