@@ -970,6 +970,35 @@ Invoke-TestCase -Name 'Invoke-Zwz2ProjectorScreen.ps1 -PrintRequestOnly across a
     }
 }
 
+Invoke-TestCase -Name 'ZwZ2 discovery seals optional and extended budget reasons' -Body {
+    $screen = Join-Path $scriptsDir 'Invoke-Zwz2ProjectorScreen.ps1'
+    foreach ($options in @(@{}, @{ AllowanceSeconds = 301; BudgetReason = 'Extended discovery preview' })) {
+        $previewJson = . $screen -Mode DiscoveryBonsai -EstimatedTotalSeconds 240 -PrintRequestOnly @options
+        $request = (ConvertFrom-ProjectorReceipt -Json $previewJson).discoverBonsai.request
+        # Native discovery echoes budgetReason unchanged. Replay requires exact equality.
+        $power = ConvertTo-ObservedPowerSnapshot -Snapshot $null
+        $envelope = @{
+            Workload = 'Discovery envelope control'
+            HelperSha256 = 'ab' * 32
+            EstimatedSeconds = $request.estimatedTotalSeconds
+            Allowance = $request.timeBudgetSeconds
+            Reason = $request.budgetReason
+            StartUtc = $request.ownerStartedUtc
+            PowerBefore = $power
+            PowerAfter = $power
+            ExitCode = 0
+            ElapsedMsBeforeSeal = 1
+            DiscoveryReceipt = @{ budgetReason = $request.budgetReason }
+        }
+        $sealed = Build-OwnerDiscoveryEnvelope @envelope | ConvertTo-Json -Depth 8 | ConvertFrom-Json -DateKind String
+        Assert-True ($sealed.budgetReason -ceq $sealed.discovery.budgetReason) 'The envelope must preserve the native reason.'
+        Assert-True ($sealed.budgetReason -ceq [string]$options['BudgetReason']) 'The reason must match the selected allowance.'
+    }
+    Assert-Throws -Message 'Require a reason beyond five minutes' -ExpectedPattern '-BudgetReason is required' -Action {
+        [void](& $screen -Mode DiscoveryBonsai -AllowanceSeconds 301 -EstimatedTotalSeconds 240 -PrintRequestOnly)
+    }
+}
+
 Invoke-TestCase -Name 'ZwZ2 replay preserves the exact owner timestamp' -Body {
     $null = . (Join-Path $scriptsDir 'Invoke-Zwz2ProjectorScreen.ps1') -Mode Readiness -PrintRequestOnly
     $native = ConvertFrom-ProjectorReceipt -Json '{"ownerClock":{"startedUtc":"2026-12-10T01:41:02.7598100Z"}}'
