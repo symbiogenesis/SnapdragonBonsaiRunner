@@ -10,6 +10,9 @@ use super::coordinated_release::{PRISM, committed_prism_revision, github_read};
 use super::release_prerequisites::{Job, Jobs, REPOSITORY, Run, read_job_pages, require_job};
 use crate::Result;
 
+#[path = "source_readiness/artifacts.rs"]
+mod artifacts;
+
 pub(super) const USAGE: &str = "bonsai-ci source-readiness --root PATH --revision SHA [--source-checks ID/ATTEMPT] [--foundation ID/ATTEMPT] [--prism-foundation ID/ATTEMPT]";
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -118,7 +121,13 @@ fn inventory(scope: Scope, push: bool) -> Inventory {
             );
         }
         Scope::Foundation => {
-            add("changes", &["Select affected crates and app groups"]);
+            add(
+                "changes",
+                &[
+                    "Select affected crates and app groups",
+                    "Share this run's source-bound CI gate executable",
+                ],
+            );
             add(
                 "Foundation orchestration regressions",
                 &[
@@ -160,26 +169,35 @@ fn inventory(scope: Scope, push: bool) -> Inventory {
             );
             add(
                 "tools-references",
-                &["Check independent numerical references and static PE closure without models"],
+                &[
+                    "Use the current run's source-bound maintenance CLI",
+                    "Check independent numerical references and static PE closure without models",
+                ],
             );
             add(
                 "Native integration",
                 &[
+                    "Use the source-bound maintenance CLI",
                     "Hexagon packed-layout and bounded inventory controls without devices",
                     "Released GGUF command integration",
+                    "Retain independent GGUF fixture evidence",
                     "CPU admission diagnostics without model launch",
                 ],
             );
             add(
                 "release-integration",
                 &[
+                    "Use the source-bound maintenance CLI",
                     "Release PowerShell syntax checks",
                     "Verify Qwen reference ARM64 runtime and planned server switches",
                 ],
             );
             add(
                 "foundation",
-                &["Require every selected Foundation test group"],
+                &[
+                    "Download the CI executable built by the planner job",
+                    "Require every selected Foundation test group",
+                ],
             );
         }
         Scope::Prism => {
@@ -269,6 +287,19 @@ struct Coverage {
     missing_jobs: Vec<String>,
     failures: Vec<String>,
     audit_completed_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artifact_metadata: Option<artifacts::Metadata>,
+}
+
+impl Coverage {
+    fn complete(&self) -> bool {
+        self.failures.is_empty()
+            && self.missing_jobs.is_empty()
+            && self
+                .artifact_metadata
+                .as_ref()
+                .is_none_or(artifacts::Metadata::complete)
+    }
 }
 
 fn reconcile(scope: Scope, push: bool, jobs: &[Job]) -> Coverage {
@@ -426,20 +457,20 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    pub(super) const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const SELECTION: Attempt = Attempt {
         run_id: 13,
         run_attempt: 2,
     };
 
-    fn workflow(scope: Scope) -> Value {
+    pub(super) fn workflow(scope: Scope) -> Value {
         json!({"id":13, "run_attempt":2, "head_sha":REVISION, "head_branch":"main",
             "path":format!(".github/workflows/{}",scope.workflow()),
             "repository":{"full_name":scope.repository()}, "head_repository":{"full_name":scope.repository()},
             "event":"workflow_dispatch","status":"completed","conclusion":"success"})
     }
 
-    fn job(id: usize, name: &str, steps: &[&str]) -> Value {
+    pub(super) fn job(id: usize, name: &str, steps: &[&str]) -> Value {
         let steps: Vec<_> = steps
             .iter()
             .map(|step| json!({"name":step,"status":"completed","conclusion":"success"}))

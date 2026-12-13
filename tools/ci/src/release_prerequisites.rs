@@ -138,13 +138,14 @@ struct Step {
 
 #[derive(Deserialize)]
 pub(super) struct Job {
-    id: u64,
+    pub(super) id: u64,
     run_id: u64,
     run_attempt: u64,
     head_sha: String,
     pub(super) name: String,
     status: String,
     pub(super) conclusion: Option<String>,
+    pub(super) started_at: Option<String>,
     pub(super) completed_at: Option<String>,
     steps: Vec<Step>,
 }
@@ -362,33 +363,36 @@ struct Artifact {
 }
 
 #[derive(Deserialize)]
-struct Artifacts {
+struct Artifacts<T> {
     total_count: usize,
-    artifacts: Vec<Artifact>,
+    artifacts: Vec<T>,
 }
 
-fn fetch_run_artifacts(
+pub(super) fn fetch_run_artifacts<T: serde::de::DeserializeOwned>(
     run_id: u64,
     fetch: &mut (impl FnMut(&str) -> Result<Value> + ?Sized),
-) -> Result<Vec<Artifact>> {
+    identity: impl Fn(&T) -> u64,
+) -> Result<Vec<T>> {
     let mut artifacts = Vec::new();
     let mut identities = BTreeSet::new();
     let mut expected_count = None;
     for page in 1..=10 {
         let route = format!("actions/runs/{run_id}/artifacts?per_page=100&page={page}");
-        let response: Artifacts =
+        let response: Artifacts<T> =
             serde_json::from_value(fetch(&route)?).map_err(|error| error.to_string())?;
         if page == 1 && response.total_count == 0 && response.artifacts.is_empty() {
             return Ok(artifacts);
         }
         if response.artifacts.is_empty()
+            || response.artifacts.len() > 100
             || response.total_count > 1000
             || *expected_count.get_or_insert(response.total_count) != response.total_count
         {
             return Err("Incomplete or oversized prerequisite artifact inventory.".into());
         }
         for artifact in response.artifacts {
-            if artifact.id == 0 || !identities.insert(artifact.id) {
+            let id = identity(&artifact);
+            if id == 0 || !identities.insert(id) {
                 return Err("Missing or duplicate prerequisite artifact identity.".into());
             }
             artifacts.push(artifact);
@@ -568,7 +572,7 @@ fn check_workflows_json(
     let [foundation, source] = WORKFLOWS;
     let (foundation_run, _) = check_workflow_run(foundation, revision, fetch)?;
     let (source_run, _) = check_workflow_run(source, revision, fetch)?;
-    let artifacts = fetch_run_artifacts(foundation_run.id, fetch)?;
+    let artifacts = fetch_run_artifacts(foundation_run.id, fetch, |item: &Artifact| item.id)?;
     let plan = build_plan(&artifacts, revision)?;
     // The latest attempt can change while the other workflow and artifacts are read.
     require_current_run(foundation, revision, &foundation_run, fetch)?;
