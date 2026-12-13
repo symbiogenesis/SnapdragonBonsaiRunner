@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 mod dialogs;
 mod list;
 
-const fn default_auto_continue() -> bool {
+const fn default_true() -> bool {
     true
 }
 
@@ -31,7 +31,7 @@ pub(super) struct ConversationSnapshot {
     pub(super) retained_draft: String,
     pub(super) answer_complete: bool,
     pub(super) extra_effort: bool,
-    #[serde(default = "default_auto_continue")]
+    #[serde(default = "default_true")]
     pub(super) auto_continue: bool,
     #[serde(default)]
     pub(super) enable_thinking: bool,
@@ -44,6 +44,12 @@ pub(super) struct ConversationSnapshot {
     pub(super) daisyrose_enabled: bool,
     #[serde(default = "client::default_daisyrose_scale")]
     pub(super) daisyrose_scale: f32,
+    // In this session a draft may have been parked before broker readiness.
+    // Keep recovered preferences authoritative, including legacy opt-outs.
+    #[serde(skip, default = "default_true")]
+    pub(super) daisyrose_customized: bool,
+    #[serde(skip, default = "default_true")]
+    pub(super) residual_projection_customized: bool,
     #[serde(default, skip_serializing_if = "WeightEditIdentities::is_empty")]
     pub(super) weight_edit_identities: WeightEditIdentities,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -137,34 +143,37 @@ impl WeightEditIdentities {
             .all(|id| id.len() == 64 && client::ExtraAdapterReadiness::valid_fingerprint(id))
     }
 
-    // Legacy conversations adopt the first full identity without losing
-    // their settings. A temporarily unavailable slot keeps its association.
-    fn changed(saved: &mut Option<String>, loaded: Option<&str>) -> bool {
+    // Only untouched drafts follow defaults on first binding. A temporarily
+    // unavailable slot keeps its association, including explicit zero.
+    fn needs_defaults(saved: &mut Option<String>, loaded: Option<&str>, untouched: bool) -> bool {
         let Some(loaded) = loaded.filter(|id| id.len() == 64) else {
             return false;
         };
         if saved.as_deref() == Some(loaded) {
             return false;
         }
-        let changed = saved.is_some();
+        let use_defaults = saved.is_some() || untouched;
         *saved = Some(loaded.to_owned());
-        changed
+        use_defaults
     }
 }
 
 impl State {
     pub(super) fn bind_weight_edit_settings(&mut self) {
-        if WeightEditIdentities::changed(
+        let draft = self.committed.is_empty() && self.transcript.messages.is_empty();
+        if WeightEditIdentities::needs_defaults(
             &mut self.weight_edit_identities.primary,
             self.daisyrose_fingerprint.as_deref(),
+            draft && !self.daisyrose_customized,
         ) {
             self.daisyrose_enabled = self.daisyrose_default_enabled();
             self.daisyrose_scale = self.daisyrose_default_scale();
             self.daisyrose_customized = false;
         }
-        if WeightEditIdentities::changed(
+        if WeightEditIdentities::needs_defaults(
             &mut self.weight_edit_identities.steering,
             self.residual_projection.readiness.fingerprint.as_deref(),
+            draft && !self.residual_projection.customized,
         ) {
             self.reset_steering_defaults();
         }
@@ -348,6 +357,8 @@ impl State {
             _legacy_abliteration_scale: None,
             daisyrose_enabled: self.daisyrose_enabled,
             daisyrose_scale: self.daisyrose_scale,
+            daisyrose_customized: self.daisyrose_customized,
+            residual_projection_customized: self.residual_projection.customized,
             weight_edit_identities: self.weight_edit_identities.clone(),
             extra_lora_states: self.extra_lora_states.clone(),
             residual_projection_enabled: self.residual_projection.enabled,
@@ -471,7 +482,7 @@ impl State {
         self.daisyrose_enabled = snapshot.daisyrose_enabled;
         self.weight_edit_identities = snapshot.weight_edit_identities;
         self.daisyrose_scale = snapshot.daisyrose_scale;
-        self.daisyrose_customized = true;
+        self.daisyrose_customized = snapshot.daisyrose_customized;
         self.extra_lora_states = snapshot.extra_lora_states;
         self.restore_extra_adapter_settings();
         self.residual_projection.enabled = snapshot.residual_projection_enabled;
@@ -480,7 +491,7 @@ impl State {
         self.residual_projection.layer_min = snapshot.residual_projection_layer_min;
         self.residual_projection.layer_max = snapshot.residual_projection_layer_max;
         self.residual_projection.threshold = snapshot.residual_projection_threshold;
-        self.residual_projection.customized = true;
+        self.residual_projection.customized = snapshot.residual_projection_customized;
         self.bind_weight_edit_settings();
         self.cognitive = snapshot.cognitive;
         // Loading/failure status belongs to the model, not a saved transcript.
@@ -626,6 +637,14 @@ impl State {
         std::mem::swap(&mut self.output_budget, &mut saved.output_budget);
         std::mem::swap(&mut self.daisyrose_enabled, &mut saved.daisyrose_enabled);
         std::mem::swap(&mut self.daisyrose_scale, &mut saved.daisyrose_scale);
+        std::mem::swap(
+            &mut self.daisyrose_customized,
+            &mut saved.daisyrose_customized,
+        );
+        std::mem::swap(
+            &mut self.residual_projection.customized,
+            &mut saved.residual_projection_customized,
+        );
         std::mem::swap(
             &mut self.weight_edit_identities,
             &mut saved.weight_edit_identities,

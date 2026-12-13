@@ -1349,6 +1349,8 @@ fn salvage_snapshot(
         _legacy_abliteration_scale: None,
         daisyrose_enabled,
         daisyrose_scale,
+        daisyrose_customized: true,
+        residual_projection_customized: true,
         weight_edit_identities: object
             .get("weight_edit_identities")
             .and_then(|value| serde_json::from_value(value.clone()).ok())

@@ -963,6 +963,8 @@ impl State {
         self.daisyrose_default_scale_tenths = 0;
         self.daisyrose_max_rank = None;
         self.daisyrose_fingerprint = None;
+        self.extra_adapters.clear();
+        self.compacted_ffn_active = false;
         self.residual_projection.readiness = client::ResidualProjectionReadiness::default();
     }
 
@@ -1267,6 +1269,12 @@ impl State {
                 let id = queued.id;
                 let conversation_id = queued.conversation_id;
                 let text_backup = queued.text.clone();
+                // A hidden draft may have missed a reload. Rebind at dispatch,
+                // without allocating or changing preferences on each streamed token.
+                if target_id != state.active_conversation {
+                    state.bind_weight_edit_settings();
+                    state.restore_extra_adapter_settings();
+                }
                 match state.send_prepared_turn(queued.text, queued.attachments, TurnSubmission::Draft) {
                     Ok(()) => {
                         state.restore_history = target_id != state.active_conversation;
