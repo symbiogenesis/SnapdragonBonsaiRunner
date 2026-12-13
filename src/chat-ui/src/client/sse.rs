@@ -96,8 +96,7 @@ fn clear_and_shrink(buffer: &mut Vec<u8>, high_water: usize, retained: usize) {
 
 #[derive(Default)]
 struct Framer {
-    bom_bytes: u8,
-    started: bool,
+    bom_bytes: usize,
     after_cr: bool,
     line: Vec<u8>,
     data: Vec<u8>,
@@ -122,6 +121,8 @@ trait LendingFrames {
     ) -> Result<Option<Self::Frame<'frame>>>;
 }
 
+// Next-gen trait solver: normalize S::Frame<'a> under the visitor's for<'a>
+// binder so each invocation can borrow the current input or framing buffers.
 fn drain_frames<S: LendingFrames + ?Sized>(
     source: &mut S,
     mut bytes: &[u8],
@@ -337,6 +338,22 @@ impl LendingFrames for Framer {
             );
             self.dispatched = false;
         }
+        // Consume only an actual BOM. Leave the first ordinary byte in the
+        // input so even the first complete data line can be lent directly.
+        const BOM: &[u8] = b"\xef\xbb\xbf";
+        while let Some(&expected) = BOM.get(self.bom_bytes) {
+            let Some((&byte, rest)) = bytes.split_first() else {
+                return Ok(None);
+            };
+            if byte != expected {
+                // A partial BOM belongs to the first line on mismatch.
+                self.line.extend_from_slice(&BOM[..self.bom_bytes]);
+                self.bom_bytes = BOM.len();
+                break;
+            }
+            self.bom_bytes += 1;
+            *bytes = rest;
+        }
         while !bytes.is_empty() {
             if self.after_cr {
                 self.after_cr = false;
@@ -345,77 +362,41 @@ impl LendingFrames for Framer {
                     continue;
                 }
             }
-            if self.started {
-                let plain_len = memchr::memchr2(b'\r', b'\n', bytes).unwrap_or(bytes.len());
-                if plain_len > 0 {
-                    if self.line.len() + plain_len > MAX_EVENT {
-                        return Err(Failure::Message("A streaming line exceeded its limit."));
-                    }
-                    if self.line.is_empty() && plain_len < bytes.len() {
-                        let input = *bytes;
-                        let (line, ending) = input.split_at(plain_len);
-                        // Prism emits one data line and two LF bytes per event.
-                        // The line bound also covers its shorter data value.
-                        if self.data.is_empty()
-                            && let Some(rest) = ending.strip_prefix(b"\n\n")
-                            && let Some(value) = line.strip_prefix(b"data:")
-                        {
-                            *bytes = rest;
-                            self.dispatched = true;
-                            return Ok(Some(Frame {
-                                data: value.strip_prefix(b" ").unwrap_or(value),
-                                event: &self.event,
-                            }));
-                        }
-                        self.after_cr = ending[0] == b'\r';
-                        *bytes = &ending[1..];
-                        Self::process_line(line, &mut self.data, &mut self.event)?;
-                        continue;
-                    }
-                    self.line.extend_from_slice(&bytes[..plain_len]);
-                    *bytes = &bytes[plain_len..];
-                    if bytes.is_empty() {
-                        break;
-                    }
-                }
+            let plain_len = memchr::memchr2(b'\r', b'\n', bytes).unwrap_or(bytes.len());
+            if self.line.len() + plain_len > MAX_EVENT {
+                return Err(Failure::Message("A streaming line exceeded its limit."));
             }
-            let Some((&byte, rest)) = bytes.split_first() else {
+            let (line, ending) = (*bytes).split_at(plain_len);
+            let Some((&separator, rest)) = ending.split_first() else {
+                self.line.extend_from_slice(line);
+                *bytes = ending;
                 break;
             };
+            self.after_cr = separator == b'\r';
             *bytes = rest;
-            if !self.started {
-                match (self.bom_bytes, byte) {
-                    (0, 0xef) => {
-                        self.bom_bytes = 1;
-                        continue;
-                    }
-                    (1, 0xbb) => {
-                        self.bom_bytes = 2;
-                        continue;
-                    }
-                    (2, 0xbf) => {
-                        self.started = true;
-                        continue;
-                    }
-                    _ => {
-                        self.started = true;
-                        // A failed BOM prefix is ordinary line data. Its two
-                        // possible prefix bytes cannot contain a line ending.
-                        if self.bom_bytes > 0 {
-                            self.line.push(0xef);
-                        }
-                        if self.bom_bytes > 1 {
-                            self.line.push(0xbb);
-                        }
-                    }
+            if self.line.is_empty() && !line.is_empty() {
+                // The line bound also covers its shorter data value.
+                if self.data.is_empty()
+                    && let Some(value) = line.strip_prefix(b"data:")
+                    && let [blank @ (b'\r' | b'\n'), tail @ ..] =
+                        ending.strip_prefix(b"\r\n").unwrap_or(rest)
+                {
+                    self.after_cr = *blank == b'\r';
+                    *bytes = tail;
+                    self.dispatched = true;
+                    return Ok(Some(Frame {
+                        data: value.strip_prefix(b" ").unwrap_or(value),
+                        event: &self.event,
+                    }));
                 }
+                Self::process_line(line, &mut self.data, &mut self.event)?;
+                continue;
             }
-            if self.push_byte(byte)? {
-                self.dispatched = true;
-                return Ok(Some(Frame {
-                    data: &self.data,
-                    event: &self.event,
-                }));
+            self.line.extend_from_slice(line);
+            // Polonius lets a completed event lend the buffers and releases
+            // them on None for the next iteration.
+            if let Some(frame) = self.finish_line()? {
+                return Ok(Some(frame));
             }
         }
         Ok(None)
@@ -423,35 +404,29 @@ impl LendingFrames for Framer {
 }
 
 impl Framer {
-    fn push_byte(&mut self, byte: u8) -> Result<bool> {
-        if matches!(byte, b'\r' | b'\n') {
-            self.after_cr = byte == b'\r';
-            if self.line.is_empty() {
-                if self.data.is_empty() {
-                    clear_and_shrink(
-                        &mut self.event,
-                        EVENT_HIGH_WATER_BYTES,
-                        EVENT_RETAINED_BYTES,
-                    );
-                } else {
-                    self.data.pop();
-                    return Ok(true);
-                }
-            } else {
-                Self::process_line(&self.line, &mut self.data, &mut self.event)?;
-                clear_and_shrink(
-                    &mut self.line,
-                    LINE_DATA_HIGH_WATER_BYTES,
-                    LINE_DATA_RETAINED_BYTES,
-                );
-            }
+    fn finish_line(&mut self) -> Result<Option<Frame<'_>>> {
+        if !self.line.is_empty() {
+            Self::process_line(&self.line, &mut self.data, &mut self.event)?;
+            clear_and_shrink(
+                &mut self.line,
+                LINE_DATA_HIGH_WATER_BYTES,
+                LINE_DATA_RETAINED_BYTES,
+            );
+        } else if self.data.is_empty() {
+            clear_and_shrink(
+                &mut self.event,
+                EVENT_HIGH_WATER_BYTES,
+                EVENT_RETAINED_BYTES,
+            );
         } else {
-            if self.line.len() == MAX_EVENT {
-                return Err(Failure::Message("A streaming line exceeded its limit."));
-            }
-            self.line.push(byte);
+            self.data.pop();
+            self.dispatched = true;
+            return Ok(Some(Frame {
+                data: &self.data,
+                event: &self.event,
+            }));
         }
-        Ok(false)
+        Ok(None)
     }
 
     fn process_line(line: &[u8], data: &mut Vec<u8>, event: &mut Vec<u8>) -> Result<()> {
@@ -765,6 +740,40 @@ mod tests {
         assert_eq!(frame.data, b"second");
         assert_eq!(frame.event, b"");
         assert!(framer.next_frame(&mut bytes)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn first_frame_lends_input_across_line_endings_and_split_bom() -> Result<()> {
+        for separator in [b"\n".as_slice(), b"\r\n", b"\r"] {
+            for prefix in [b"".as_slice(), b"\xef\xbb\xbf"] {
+                let mut framer = Framer::default();
+                for byte in prefix.chunks(1) {
+                    let mut bytes = byte;
+                    assert!(framer.next_frame(&mut bytes)?.is_none());
+                    assert!(bytes.is_empty());
+                }
+                let wire = [
+                    b"data: one".as_slice(),
+                    separator,
+                    separator,
+                    b"data: two\n\n",
+                ]
+                .concat();
+                let mut bytes = wire.as_slice();
+                let frame = framer
+                    .next_frame(&mut bytes)?
+                    .ok_or(Failure::Message("Missing first frame"))?;
+                assert!(std::ptr::eq(frame.data, &wire[6..9]));
+                assert_eq!(framer.line.capacity(), 0);
+                assert_eq!(framer.data.capacity(), 0);
+                let frame = framer
+                    .next_frame(&mut bytes)?
+                    .ok_or(Failure::Message("Missing second frame"))?;
+                assert_eq!(frame.data, b"two");
+                assert!(bytes.is_empty());
+            }
+        }
         Ok(())
     }
 
