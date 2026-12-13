@@ -157,6 +157,7 @@ fn expected(run: &Run, revision: &str) -> BTreeMap<String, &'static str> {
     for (lane, job, build) in [
         ("core-broker", "broker / core", false),
         ("ui-broker", "broker / ui", false),
+        ("ui-broker", "broker / ui / build", true),
         ("maintenance-maintenance", "maintenance", false),
         ("tools-tools-package", "tools-package", true),
         ("tools-checked-tools", "checked-tools", false),
@@ -173,7 +174,7 @@ fn expected(run: &Run, revision: &str) -> BTreeMap<String, &'static str> {
     if run.event == "push" {
         for (lane, job) in [
             ("core", "broker / core"),
-            ("ui", "broker / ui"),
+            ("ui", "broker / ui / build"),
             ("maintenance", "tools-package"),
             ("asr", "speech / asr / Native"),
             ("tts", "speech / tts"),
@@ -282,6 +283,7 @@ mod tests {
             [
                 "broker-checks-core-broker-13",
                 "broker-checks-ui-broker-13",
+                "broker-checks-ui-broker-13-build",
                 "broker-checks-maintenance-maintenance-13",
                 "broker-checks-tools-tools-package-13-build",
                 "broker-checks-tools-checked-tools-13",
@@ -442,11 +444,11 @@ mod tests {
         let mut items = uploads(false);
         items.push(items[1].clone());
         assert!(review(false, &items).is_err());
-        items[10]["id"] = json!(120);
+        items.last_mut().ok_or("Missing duplicate upload.")?["id"] = json!(120);
         let coverage = review(false, &items)?;
         assert!(!coverage.complete());
         let metadata = coverage.artifact_metadata.ok_or("Missing upload report.")?;
-        assert_eq!(metadata.matched.len(), 9);
+        assert_eq!(metadata.matched.len(), items.len() - 2);
         assert!(
             !metadata
                 .matched
