@@ -146,20 +146,21 @@ gates pending.
   through GUI and console paths. Verify mixed-version fallback, duplicate or
   malformed MSI/portable handoffs, receipt write failure and cleanup before
   Retry or replacement. Preserve original bytes, settings and launch options.
+
+  For [release discovery and replacement](docs/releases.md#update-and-remove),
+  check startup, 15-minute and manual requests, pagination, prerelease ordering,
+  missing timestamps, validators, changed publications and shared cooldowns under
+  concurrent responses. Verify background download while typing or generating,
+  Later, one restart confirmation and deferred close without reopening. Test
+  renamed, tampered, locked and read-only targets, cancelled copies and failed
+  restarts. Preserve running bundles during cache pruning. Keep source and
+  preview launches silent.
 - [ ] **Exercise native HTTPS on real connections.** Verify Schannel trust,
   system proxies, CONNECT, address fallback and credential-free HTTPS
   redirects for setup, updates and CI baseline lookup. Test interrupted,
   ignored and unsolicited ranges, final chunk framing, stalled reads,
   cancellation and worker joins. Enforce the original deadline through
   cache hits, hashing, recovery, verified-handle copying and cleanup.
-- [ ] **Qualify [release discovery and replacement](docs/releases.md#update-and-remove).**
-  Check startup, 15-minute and manual requests, pagination and prerelease
-  ordering, missing timestamps, validators, changed publications and shared
-  cooldowns under concurrent responses. Verify background download while
-  typing or generating, Later, one restart confirmation and deferred close
-  without reopening. Test renamed, tampered, locked and read-only targets,
-  cancelled copies and failed restarts. Preserve running bundles during cache
-  pruning. Keep source and preview launches silent.
 
 ## Application and daily service
 
@@ -173,6 +174,10 @@ gates pending.
   shutdown acknowledgments, empty Jobs and released listeners after each
   owner. Retain failed cleanup receipts. Block the next owner until teardown
   is confirmed.
+
+  Exercise sustained use under pressure at the full selected context and output
+  limits, with long histories, speech and memory recovery. Qualify the optional
+  `bounded_history` and `stalled_consumer` cases independently.
 - [ ] **Verify Stop and Retry in the released window.** Automate the
   [desktop sequence](docs/daily-use-review.md#source-and-acceptance-handoff)
   from DX12 launch and drafting during setup through send, Stop, explicit
@@ -189,9 +194,6 @@ gates pending.
   with both adapter opt-outs. Reuse the data directory with the previous
   portable release and its matching runtime and model. Check preserved data
   and clean teardown through both launch paths.
-- [ ] **Exercise sustained use and pressure.** Cover full selected context
-  and output, long histories, speech and memory recovery. Qualify the
-  optional `bounded_history` and `stalled_consumer` cases independently.
 
 ### Startup and recovery
 
@@ -237,11 +239,22 @@ gates pending.
   At normal and minimum sizes across DPI and themes, verify reachable actions,
   clipping, reflow, high contrast, 4.5:1 text contrast and input-to-present
   bounds. Use U5 for residual pixel and audio judgments. Keep preview separate.
-- [ ] **Verify controls under contention.** Check Settings navigation, locks,
-  adapter disclosure, focus return, sidebar/drawer widths and reading and
-  appearance persistence. Exercise concurrent setup, speech, model and update
-  errors, Copy error (`#49`), details and Retry. Check first-frame Escape
-  ownership and suppress background shortcuts while dialogs are open.
+
+  Check Settings navigation, locks, adapter disclosure, focus return,
+  sidebar/drawer widths and persistence of reading and appearance settings.
+  Exercise concurrent setup, speech, model and update errors, Copy error (`#49`),
+  details and Retry. Verify first-frame Escape ownership and suppression of
+  background shortcuts while dialogs are open.
+
+  On X1, check [long-draft editing](docs/ui-architecture.md#candidate-native-improvements)
+  through changed spans, empty and Unicode replacements, source insertion,
+  IME, cursor restoration and bounded undo/redo. Verify oversized paste rolls
+  back atomically without undoing earlier successful edits in the same frame.
+  Measure keystroke-to-frame latency.
+
+  Qualify branch comparison independently in CI and on desktop. Cancel inside
+  long Unicode spans, reject acceptance after composer or history-prefix edits,
+  retain valid prefixes on append and require explicit replacement.
 - [ ] **Finish [conversation ownership](docs/ui-architecture.md#conversation-and-failure-semantics).**
   Run the seven remaining [`window::background_tests`](src/chat-ui/src/window/background_tests.rs)
   cases, starting at `deferred_hidden_queue_cannot_change_selected_worker_history`.
@@ -303,17 +316,6 @@ gates pending.
   only if it fits the declared time and memory limits. Keep the default off
   until all seven gates pass and `defaultMayFlip` is true.
 
-### Native application improvements
-
-- [ ] **Check [long-draft editing](docs/ui-architecture.md#candidate-native-improvements) on X1.**
-  Exercise changed spans, empty and Unicode replacements, source insertion,
-  IME, cursor restoration and bounded undo/redo. Verify oversized paste rolls
-  back atomically without undoing earlier successful edits in the same frame.
-  Measure keystroke-to-frame latency.
-- [ ] **Qualify native branch comparison in CI and on desktop.** Cancel inside
-  long Unicode spans. Reject acceptance after composer or history-prefix edits,
-  retain valid prefixes on append and require explicit replacement.
-
 ### Isolation, transport and recovery
 
 - [ ] Verify both packaged [import workers](src/chat-ui/src/isolated_worker.rs)
@@ -338,12 +340,19 @@ gates pending.
   credentials and diagnostics.
 - [ ] Verify host file and ancestor guards outlive contained readers. Reject
   nested rename, deletion and reparse races while allowing sibling publication.
-- [ ] Check [broker admission](docs/broker-policy.md) for authentication,
-  numeric loopback, Host, Origin, routes and rejected overrides. Under queue
-  pressure and stalled consumers, verify complete 429 replies, bounded drains and
-  explicit resend. Cover `#8` queue abandonment, scheduling and 50 ms UI connect
-  slices in CI. Exercise disconnect and Stop during long prefill without
-  imposing a generation deadline.
+- [ ] Verify [broker admission](docs/broker-policy.md) and HTTP streaming
+  through native chat. Check authentication, numeric loopback, Host, Origin,
+  routes, rejected overrides and authorization before body reads. Cover request
+  intake, independent byte/time caps, surplus input, cancellation and borrowed
+  TCP halves on disconnect/reset. Under queue pressure and stalled consumers,
+  verify complete 429 replies, bounded drains and explicit resend. Cover `#8`
+  queue abandonment, scheduling and 50 ms UI connect slices in CI. Exercise
+  disconnect and Stop during long prefill without imposing a generation deadline.
+
+  Verify SSE prefix forwarding on partial writes, coalescing and terminal
+  framing. Compare borrowed single-line payloads with fragmented, multiline,
+  mixed-ending and invalid UTF-8 events through native chat, including named
+  errors and direct `memchr` scans. [Stream limits](docs/streaming-resources.md)
 - [ ] Check canonical count, generation and warm request bytes across broker
   pipes and direct Prism intake. Cover compact, escaped and padded prompts,
   split and coalesced frames, 64 KiB writes with a short fourth frame,
