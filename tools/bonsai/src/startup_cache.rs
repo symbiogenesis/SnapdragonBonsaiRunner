@@ -522,6 +522,90 @@ fn include_expression<'a>(
     Some(Cow::Owned(value))
 }
 
+// The frozen ZwZ2 scorer uses a local, single-literal macro to name its PNGs.
+// Accept only this shape and direct calls in the same file. An exported macro,
+// indirect call or unrecognized argument must still disable reuse.
+fn literal_macro_inputs(tokens: &[RustToken<'_>], index: usize) -> Option<Vec<String>> {
+    use RustToken::{Literal, Punctuation as P, Word};
+
+    let [
+        before @ ..,
+        Word("macro_rules"),
+        P(b'!'),
+        Word(name),
+        P(b'{'),
+        P(b'('),
+        P(b'$'),
+        Word(parameter),
+        P(b':'),
+        Word("literal"),
+        P(b')'),
+        P(b'='),
+        P(b'>'),
+        P(b'{'),
+    ] = &tokens[..index]
+    else {
+        return None;
+    };
+    let [
+        Word("include_bytes" | "include_str"),
+        P(b'!'),
+        P(b'('),
+        Word("concat"),
+        P(b'!'),
+        P(b'('),
+        Literal(Some(prefix)),
+        P(b','),
+        P(b'$'),
+        Word(argument),
+        P(b','),
+        Literal(Some(suffix)),
+        tail @ ..,
+    ] = &tokens[index..]
+    else {
+        return None;
+    };
+    let mut cursor = 0;
+    let _ = punctuation(tail, &mut cursor, b',');
+    punctuation(tail, &mut cursor, b')')?;
+    punctuation(tail, &mut cursor, b')')?;
+    if let [P(b'.'), Word("as_slice"), P(b'('), P(b')'), ..] = &tail[cursor..] {
+        cursor += 4;
+    }
+    let _ = punctuation(tail, &mut cursor, b';');
+    punctuation(tail, &mut cursor, b'}')?;
+    let _ = punctuation(tail, &mut cursor, b';');
+    punctuation(tail, &mut cursor, b'}')?;
+    if parameter != argument
+        || tokens.iter().any(|t| matches!(t, Word("macro_export")))
+        || tokens.windows(3).any(|window| {
+            matches!(
+                window,
+                [Word("mod"), Word(_), P(b';')] | [Word("include"), P(b'!'), _]
+            )
+        })
+    {
+        return None;
+    }
+    let mut inputs = Vec::new();
+    for (position, token) in tokens.iter().enumerate() {
+        if !matches!(token, Word(id) if id == name) {
+            continue;
+        }
+        if position == before.len() + 2 {
+            continue;
+        }
+        if position < index {
+            return None;
+        }
+        let [P(b'!'), P(b'('), Literal(Some(value)), P(b')'), ..] = &tokens[position + 1..] else {
+            return None;
+        };
+        inputs.push(format!("{prefix}{value}{suffix}"));
+    }
+    (!inputs.is_empty()).then_some(inputs)
+}
+
 #[cfg(test)]
 fn embedded_inputs(repository: &Path, files: &mut BTreeSet<PathBuf>) -> crate::Result<bool> {
     embedded_inputs_with_digests(repository, files, None)
@@ -579,42 +663,49 @@ fn embedded_inputs_with_digests(
                 }
             };
             cursor += 1;
-            let Some(value) = include_expression(&tokens, &mut cursor, manifest, 0) else {
+            let values = if let Some(value) = include_expression(&tokens, &mut cursor, manifest, 0)
+            {
+                let _ = punctuation(&tokens, &mut cursor, b',');
+                if punctuation(&tokens, &mut cursor, ending).is_none() {
+                    supported = false;
+                    continue;
+                }
+                vec![value.into_owned()]
+            } else if let Some(values) = literal_macro_inputs(&tokens, index) {
+                values
+            } else {
                 supported = false;
                 continue;
             };
-            let _ = punctuation(&tokens, &mut cursor, b',');
-            if punctuation(&tokens, &mut cursor, ending).is_none() {
-                supported = false;
-                continue;
-            }
-            let input =
-                normalize_path_components(&file.parent().unwrap_or(repository).join(&*value));
-            if !input.starts_with(repository) {
-                supported = false;
-                continue;
-            }
-            if !files.contains(&input) {
-                for ancestor in input
-                    .ancestors()
-                    .take_while(|path| path.starts_with(repository))
-                {
-                    if is_redirect(
-                        &fs::symlink_metadata(ancestor).map_err(|error| error.to_string())?,
-                    ) {
-                        return Err("Reparse-point embedded inputs are unsupported.".into());
-                    }
+            for value in values {
+                let input =
+                    normalize_path_components(&file.parent().unwrap_or(repository).join(value));
+                if !input.starts_with(repository) {
+                    supported = false;
+                    continue;
                 }
-                if *name == "include" {
-                    files.insert(input.clone());
-                    if !parsed.contains(&input) {
-                        pending.insert(input);
+                if !files.contains(&input) {
+                    for ancestor in input
+                        .ancestors()
+                        .take_while(|path| path.starts_with(repository))
+                    {
+                        if is_redirect(
+                            &fs::symlink_metadata(ancestor).map_err(|error| error.to_string())?,
+                        ) {
+                            return Err("Reparse-point embedded inputs are unsupported.".into());
+                        }
                     }
-                } else {
-                    files.insert(input);
+                    if *name == "include" {
+                        files.insert(input.clone());
+                        if !parsed.contains(&input) {
+                            pending.insert(input);
+                        }
+                    } else {
+                        files.insert(input);
+                    }
+                } else if *name == "include" && !parsed.contains(&input) {
+                    pending.insert(input);
                 }
-            } else if *name == "include" && !parsed.contains(&input) {
-                pending.insert(input);
             }
         }
     }
@@ -1364,6 +1455,41 @@ mod tests {
     }
 
     #[test]
+    fn literal_macro_embeds_hash_every_call_and_reject_unknown_arguments() -> crate::Result<()> {
+        let (scratch, repo) = fixture()?;
+        let environment = BTreeMap::new();
+        let fingerprint = || fingerprint_with(&repo, &scratch, "test", &environment);
+        let source = r#"
+            macro_rules! image {
+                ($name:literal) => {
+                    include_bytes!(concat!("../docs/", $name, ".png")).as_slice()
+                };
+            }
+            const A: &[u8] = image!("one");
+            const B: &[u8] = image!("two");
+        "#;
+        let main = repo.join("src/main.rs");
+        fs::write(&main, source).map_err(|error| error.to_string())?;
+        fs::create_dir(repo.join("docs")).map_err(|error| error.to_string())?;
+        let paths = ["one", "two"].map(|name| repo.join(format!("docs/{name}.png")));
+        for path in &paths {
+            fs::write(path, "first").map_err(|error| error.to_string())?;
+        }
+        for path in &paths {
+            let before = fingerprint()?.ok_or("Literal macro input was not resolved")?;
+            fs::write(path, "other").map_err(|error| error.to_string())?;
+            let after = fingerprint()?.ok_or("Literal macro input was lost")?;
+            assert_ne!(before, after);
+        }
+        for unknown in ["variable", "unknown!()", r#""../../outside""#] {
+            fs::write(&main, source.replace(r#""two""#, unknown))
+                .map_err(|error| error.to_string())?;
+            assert!(fingerprint()?.is_none());
+        }
+        fs::remove_dir_all(scratch).map_err(|error| error.to_string())
+    }
+
+    #[test]
     fn checked_in_repository_embeds_have_complete_content_identities() -> crate::Result<()> {
         let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -1372,6 +1498,20 @@ mod tests {
         let mut files = BTreeSet::new();
         enumerate(repository, repository, &mut files)?;
         assert!(embedded_inputs(repository, &mut files)?);
+        for image in [
+            "queue-cards",
+            "weekly-bars",
+            "sensor-map",
+            "alert-trays",
+            "route-lengths",
+            "transfer-map",
+        ] {
+            assert!(
+                files.contains(
+                    &repository.join(format!("docs/fixtures/zwz2/normalized/{image}.png"))
+                )
+            );
+        }
         Ok(())
     }
 
