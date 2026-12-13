@@ -1092,6 +1092,7 @@ impl State {
             return Err(attachments);
         }
         if !self.is_routing_request() {
+            self.attachment_notice = None;
             if self.dictation_requested {
                 self.stop_speech();
             } else {
@@ -1100,7 +1101,6 @@ impl State {
         }
         clear_and_shrink_buffer(&mut self.last_answer);
         clear_and_shrink_buffer(&mut self.retained_draft);
-        self.attachment_notice = None;
         self.stage = None;
         self.answer_complete = false;
         self.streaming_svg_filter.reset();
@@ -1275,18 +1275,18 @@ impl State {
                     state.bind_weight_edit_settings();
                     state.restore_extra_adapter_settings();
                 }
-                match state.send_prepared_turn(queued.text, queued.attachments, TurnSubmission::Draft) {
-                    Ok(()) => {
-                        state.restore_history = target_id != state.active_conversation;
-                    }
-                    Err(attachments) => {
-                        deferred = Some(QueuedMessage {
-                            id,
-                            conversation_id,
-                            text: text_backup,
-                            attachments,
-                        });
-                    }
+                // The worker already owns the target history even if prompt
+                // compaction leaves nothing to send and the queue pauses.
+                state.restore_history = target_id != state.active_conversation;
+                if let Err(attachments) =
+                    state.send_prepared_turn(queued.text, queued.attachments, TurnSubmission::Draft)
+                {
+                    deferred = Some(QueuedMessage {
+                        id,
+                        conversation_id,
+                        text: text_backup,
+                        attachments,
+                    });
                 }
             });
             if let Some(undispatched) = deferred.or(item_slot) {
@@ -1380,7 +1380,8 @@ impl State {
     }
 
     pub(super) fn remove_queued_message(&mut self, id: u64) {
-        self.queued_messages.retain(|item| item.id != id);
+        self.queued_messages
+            .retain(|item| item.id != id || item.conversation_id != self.active_conversation);
         if self.queued_messages.is_empty() {
             self.queue_paused = false;
         }

@@ -562,6 +562,7 @@ fn background_owner_queue_dispatches_without_disturbing_active_draft_or_speech()
     assert!(state.speaking);
 
     state.input = "Active browsing draft".into();
+    state.attachment_notice = Some(("Selected file was too large".into(), true));
     state.place_composer_cursor(6);
     state.focus_composer = false;
     let cursor = (state.composer_cursor, state.pending_cursor);
@@ -575,6 +576,10 @@ fn background_owner_queue_dispatches_without_disturbing_active_draft_or_speech()
     assert_eq!(state.model, ModelLifecycle::Generating);
     assert!(state.queued_messages.is_empty());
     assert_eq!(state.input, "Active browsing draft");
+    assert!(matches!(
+        &state.attachment_notice,
+        Some((notice, true)) if notice == "Selected file was too large"
+    ));
     assert_eq!((state.composer_cursor, state.pending_cursor), cursor);
     assert!(!state.focus_composer);
     assert!(state.speaking);
@@ -592,6 +597,46 @@ fn background_owner_queue_dispatches_without_disturbing_active_draft_or_speech()
         Ok(Command::RestoreChat(history)) if history.is_empty()
     ));
     assert_uninterrupted_readout(&mut state, &speech_commands, "Selected existing answer")
+}
+
+#[test]
+fn deferred_hidden_queue_cannot_change_selected_worker_history() {
+    let (mut state, commands, _events, _) = background();
+    let selected = state.active_conversation;
+    state.input = "Original question".into();
+    state.queue_draft();
+    state.new_chat();
+    let hidden = state.active_conversation;
+    // This draft is editable, but becomes empty during prompt compaction.
+    let raw = " \u{feff}\r\n ";
+    state.input = raw.into();
+    state.queue_draft();
+    state.switch_conversation(selected);
+    state.model_event(Event::Complete(Completion::Finished));
+    assert!(matches!(commands.try_recv(), Ok(Command::RestoreChat(history)) if history.is_empty()));
+    assert!(matches!(commands.try_recv(), Ok(Command::Send { .. })));
+    assert_eq!(state.request_conversation, Some(selected));
+    assert!(!state.restore_history);
+
+    state.model_event(Event::Reasoning("Reasoning".into()));
+    state.model_event(Event::Text("Finished answer".into()));
+    state.model_event(Event::Committed(completed_history()));
+    state.model_event(Event::Complete(Completion::Finished));
+    assert!(state.queue_paused);
+    assert_eq!(state.model, ModelLifecycle::Ready);
+    assert!(matches!(commands.try_recv(), Ok(Command::RestoreChat(history)) if history.is_empty()));
+    assert!(matches!(
+        commands.try_recv(), Ok(Command::RestoreChat(history)) if history == completed_history()
+    ));
+    assert!(commands.try_recv().is_err());
+    let id = state.queued_messages[0].id;
+    state.edit_queued_message(id);
+    state.remove_queued_message(id);
+    assert_eq!(state.queued_count_for(hidden), 1);
+    assert!(state.input.is_empty());
+    state.switch_conversation(hidden);
+    state.edit_queued_message(id);
+    assert_eq!(state.input, raw);
 }
 
 #[test]
