@@ -716,7 +716,33 @@ fn has_preparation(runner: &Path, prism: &Path, state: &Path, name: &str) -> Res
             return Ok(true);
         }
     }
-    Ok(state.join("runner").exists() || state.join("prism").exists())
+    for kind in ["runner", "prism"] {
+        let path = state.join(kind);
+        if path
+            .try_exists()
+            .map_err(|error| format!("{}: {error}", path.display()))?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn read_operation_plan(
+    runner: &Path,
+    prism: &Path,
+    state: &Path,
+    name: &str,
+    required: bool,
+) -> Result<Option<ReleasePlan>> {
+    let stored = read_plan(&state.join("plan.json"))?;
+    // Prism and helper commits can outlive a lost plan before Runner reserves main.
+    if stored.is_none() && (required || has_preparation(runner, prism, state, name)?) {
+        return Err(format!(
+            "Cannot recover operation {name} without its original release plan."
+        ));
+    }
+    Ok(stored)
 }
 
 pub(in crate::command) fn verify_runner_pins(root: &Path) -> Result<()> {
@@ -1260,12 +1286,13 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     let state = operation_state_dir(&state_root, &name);
     fs::create_dir_all(&state).map_err(|error| error.to_string())?;
     let plan_file = state.join("plan.json");
-    let stored = read_plan(&plan_file)?;
-    if stored.is_none() && (reservation.is_some() || action == Some("--abandon-reservation")) {
-        return Err(format!(
-            "Cannot recover operation {name} without its original release plan."
-        ));
-    }
+    let stored = read_operation_plan(
+        &runner,
+        &prism,
+        &state,
+        &name,
+        reservation.is_some() || action == Some("--abandon-reservation"),
+    )?;
     log(&format!("Coordinated release operation {name}"))?;
     let (prism_head, runner_head) = thread::scope(|scope| {
         let prism_head = scope.spawn(|| validate_checkout(&prism, PRISM));
@@ -1627,6 +1654,31 @@ mod tests {
         )?;
         assert!(has_preparation(root, root, root, "test-one")?);
         assert!(!has_preparation(root, root, root, "test")?);
+        let load = |name: &str, required| {
+            read_operation_plan(root, root, &operation_state_dir(root, name), name, required)
+        };
+        assert!(load("test-one", false).is_err());
+        assert!(load("test", false)?.is_none());
+        assert!(load("test", true).is_err());
+
+        let state = operation_state_dir(root, "test-one");
+        fs::create_dir(&state).map_err(|error| error.to_string())?;
+        let plan = serde_json::json!({
+            "prism_base": "a".repeat(40), "runner_base": "b".repeat(40),
+            "prism_version": "0.1.42", "runner_version": "0.3.14", "crates": [],
+        });
+        write_state(&state.join("plan.json"), plan.to_string().as_bytes())?;
+        assert!(load("test-one", true)?.is_some());
+
+        for kind in ["runner", "prism"] {
+            let state = operation_state_dir(root, kind);
+            fs::create_dir(&state).map_err(|error| error.to_string())?;
+            write_state(&state.join(kind), revision(root, "HEAD")?.as_bytes())?;
+            assert!(load(kind, false).is_err());
+        }
+        fs::create_dir_all(operation_state_dir(root, "test").join("plan.json"))
+            .map_err(|error| error.to_string())?;
+        assert!(load("test", false).is_err());
         Ok(())
     }
 

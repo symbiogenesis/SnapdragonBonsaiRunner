@@ -141,7 +141,30 @@ pub(crate) struct Opened {
 
 struct SaveState {
     enabled_persisted: bool,
+    erase_pending: bool,
     quarantine_complete: bool,
+}
+
+impl SaveState {
+    fn disable_and_erase(
+        &mut self,
+        lock: &mut File,
+        path: &Path,
+        backup_path: &Path,
+        preserved_path: &Path,
+    ) -> Result<(), Failure> {
+        self.enabled_persisted = false;
+        self.erase_pending = true;
+        set_saving_disabled(lock, true)
+            .map_err(|error| Failure::at("remembering the saving preference", &error))?;
+        // Try every copy even when one is locked, retaining the first failure.
+        erase(path)
+            .and(erase(backup_path))
+            .and(erase(preserved_path))
+            .map_err(|error| Failure::at("removing the saved workspace", &error))?;
+        self.erase_pending = false;
+        Ok(())
+    }
 }
 
 impl Recovery {
@@ -177,6 +200,7 @@ impl Recovery {
         let (saving_disabled, enabled_persisted) = lock_preference(&mut lock)?;
         let mut save_state = SaveState {
             enabled_persisted,
+            erase_pending: saving_disabled,
             quarantine_complete: false,
         };
         let loaded = if saving_disabled {
@@ -245,19 +269,12 @@ impl Recovery {
                             }
                         }
                         Command::Erase(operation) => {
-                            save_state.enabled_persisted = false;
-                            match set_saving_disabled(&mut lock, true)
-                                .map_err(|error| {
-                                    Failure::at("remembering the saving preference", &error)
-                                })
-                                .and_then(|()| {
-                                    erase(&path)
-                                        .and_then(|()| erase(&worker_backup))
-                                        .and_then(|()| erase(&preserved_path))
-                                        .map_err(|error| {
-                                            Failure::at("removing the saved workspace", &error)
-                                        })
-                                }) {
+                            match save_state.disable_and_erase(
+                                &mut lock,
+                                &path,
+                                &worker_backup,
+                                &preserved_path,
+                            ) {
                                 Ok(()) => Event::Erased(operation),
                                 Err(error) => Event::Failed(operation, error),
                             }
@@ -550,6 +567,11 @@ fn finish_save_bytes(
     lock: &mut File,
     state: &mut SaveState,
 ) -> Result<(), Failure> {
+    // A failed or interrupted opt-out can leave old ciphertext behind. Do
+    // not rotate it into a restorable backup when saving resumes.
+    if state.erase_pending {
+        state.disable_and_erase(lock, path, backup_path, preserved_path)?;
+    }
     save_with_rotation_with_sleep(
         path,
         backup_path,
@@ -1017,6 +1039,60 @@ mod tests {
         assert!(!path.exists());
         assert!(!backup.exists());
         drop(store);
+        fs::remove_file(directory.join("chat-recovery.lock"))?;
+        fs::remove_dir(directory)
+    }
+
+    #[test]
+    fn encrypted_recovery_finishes_blocked_opt_out_before_resuming_saves() -> io::Result<()> {
+        let directory = crate::test_directory("recovery-blocked-opt-out")?;
+        let path = directory.join("chat-recovery.dpapi");
+        let backup = directory.join("chat-recovery.backup.dpapi");
+        let preserved = directory.join("chat-recovery.preserved.dpapi");
+        let old = bonsai_windows_credentials::protect_private_data(b"Old draft")?;
+        for copy in [&path, &backup, &preserved] {
+            fs::write(copy, &old)?;
+        }
+        let store = Recovery::open_without_retry_sleep(&directory)?.store;
+        let blocker = OpenOptions::new().read(true).share_mode(1).open(&backup)?;
+        let wait = std::time::Duration::from_secs(5);
+        store.finish_erase();
+        assert!(matches!(
+            store.events.recv_timeout(wait),
+            Ok(Event::Failed(..))
+        ));
+        assert!(!path.try_exists()? && !preserved.try_exists()?);
+        assert_eq!(fs::read(&backup)?, old);
+
+        // A quick re-enable cannot silently leave the old backup eligible.
+        store.finish_with(|| Some(b"New draft".to_vec()));
+        assert!(matches!(
+            store.events.recv_timeout(wait),
+            Ok(Event::Failed(_, failure)) if failure.stage == "removing the saved workspace"
+        ));
+        assert!(!path.try_exists()?);
+        drop(store);
+        drop(blocker);
+
+        // On restart the opt-out marker must still protect every old copy,
+        // even if the user re-enables saving before the first erase command.
+        fs::write(&path, &old)?;
+        let reopened = Recovery::open_without_retry_sleep(&directory)?;
+        assert!(reopened.saving_disabled && reopened.saved.is_none());
+        reopened
+            .store
+            .finish_with(|| Some(b"Latest draft".to_vec()));
+        assert!(matches!(
+            reopened.store.events.recv_timeout(wait),
+            Ok(Event::Saved(_))
+        ));
+        drop(reopened);
+        assert!(!backup.try_exists()? && !preserved.try_exists()?);
+        let saved = Recovery::open_without_retry_sleep(&directory)?;
+        assert!(!saved.saving_disabled);
+        assert_eq!(saved.saved.as_deref(), Some(b"Latest draft".as_slice()));
+        drop(saved);
+        fs::remove_file(path)?;
         fs::remove_file(directory.join("chat-recovery.lock"))?;
         fs::remove_dir(directory)
     }

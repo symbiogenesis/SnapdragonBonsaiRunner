@@ -1,6 +1,6 @@
 //! Borrowed SSE framing and JSON deltas, separate from completed reply storage.
 
-use super::{Completion, Failure, MAX_EVENT, Result, Text};
+use super::{Completion, Failure, JsonObject, MAX_EVENT, Result, Text};
 use serde::{
     Deserialize, Deserializer,
     de::{IgnoredAny, MapAccess, SeqAccess, Visitor},
@@ -163,7 +163,7 @@ impl<'de: 'a, 'a> Deserialize<'de> for Choices<'a> {
                 self,
                 mut seq: A,
             ) -> std::result::Result<Self::Value, A::Error> {
-                let Some(first) = seq.next_element()? else {
+                let Some(JsonObject(first)) = seq.next_element()? else {
                     return Ok(Choices::Empty);
                 };
                 if seq.next_element::<IgnoredAny>()?.is_some() {
@@ -181,7 +181,7 @@ impl<'de: 'a, 'a> Deserialize<'de> for Choices<'a> {
 #[derive(Deserialize)]
 struct Choice<'a> {
     #[serde(default, borrow)]
-    delta: Delta<'a>,
+    delta: JsonObject<Delta<'a>>,
     index: Option<u32>,
     #[serde(borrow)]
     finish_reason: Option<Text<'a>>,
@@ -215,8 +215,8 @@ impl<'de> Deserialize<'de> for FirstTokenLogprob {
                 mut seq: A,
             ) -> std::result::Result<Self::Value, A::Error> {
                 let first = seq
-                    .next_element::<LogprobEntry>()?
-                    .and_then(|entry| entry.logprob);
+                    .next_element::<JsonObject<LogprobEntry>>()?
+                    .and_then(|JsonObject(entry)| entry.logprob);
                 while seq.next_element::<IgnoredAny>()?.is_some() {}
                 Ok(first)
             }
@@ -515,7 +515,7 @@ impl Reply {
         // from_str retains borrowing and skips redundant string UTF-8 checks.
         let data = std::str::from_utf8(frame.data)
             .map_err(|_| Failure::Message("The model returned an invalid streaming event."))?;
-        let chunk: Chunk<'_> = serde_json::from_str(data)
+        let JsonObject(chunk): JsonObject<Chunk<'_>> = serde_json::from_str(data)
             .map_err(|_| Failure::Message("The model returned an invalid streaming event."))?;
         if chunk.error.is_some() || matches!(chunk.choices, Choices::Many) {
             return Err(Failure::Message(
@@ -546,14 +546,11 @@ impl Reply {
                     }
                 }),
             };
-            let text = choice
-                .delta
-                .content
-                .map_or(Cow::Borrowed(""), |text| text.0);
-            let reasoning = choice
-                .delta
+            let JsonObject(fields) = choice.delta;
+            let text = fields.content.map_or(Cow::Borrowed(""), |text| text.0);
+            let reasoning = fields
                 .reasoning_content
-                .or(choice.delta.reasoning)
+                .or(fields.reasoning)
                 .map_or(Cow::Borrowed(""), |text| text.0);
             if let Some(FirstTokenLogprob(Some(logprob))) = choice.logprobs {
                 self.confidence.observe(logprob);
@@ -570,6 +567,37 @@ impl Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_unpublished(wire: &[u8]) {
+        for fragment in [1, 2, 7, wire.len()] {
+            let mut sse = Sse::default();
+            let mut published = 0;
+            let result = wire.chunks(fragment).try_for_each(|bytes| {
+                sse.push(bytes, &mut |_, _| {
+                    published += 1;
+                    Ok(())
+                })
+            });
+            assert!(result.is_err(), "accepted invalid event {wire:?}");
+            assert_eq!(published, 0);
+            assert!(!sse.has_terminal_reason());
+            assert!(sse.finish().is_err());
+            assert_eq!(sse.into_answer(), (String::new(), String::new()));
+        }
+    }
+
+    #[test]
+    fn positional_arrays_cannot_publish_text_or_finish_a_reply() {
+        for data in [
+            r#"[[{"delta":{"content":"visible"},"finish_reason":"stop"}],null]"#,
+            r#"{"choices":[[{"content":"visible"},0,"stop",null]]}"#,
+            r#"{"choices":[{"delta":["visible",null,null],"finish_reason":"stop"}]}"#,
+            r#"{"choices":[{"delta":{"content":"visible"},"logprobs":{"content":[[-1.0]]},"finish_reason":"stop"}]}"#,
+        ] {
+            let wire = format!("data: {data}\n\ndata: [DONE]\n\n");
+            assert_unpublished(wire.as_bytes());
+        }
+    }
 
     #[test]
     fn invalid_utf8_in_ignored_fields_cannot_publish_an_event() -> Result<()> {
@@ -590,20 +618,7 @@ mod tests {
                     b"\n\n",
                 ]
                 .concat();
-                for fragment in [1, 2, 7, wire.len()] {
-                    let mut sse = Sse::default();
-                    let mut published = 0;
-                    let result = wire.chunks(fragment).try_for_each(|bytes| {
-                        sse.push(bytes, &mut |_, _| {
-                            published += 1;
-                            Ok(())
-                        })
-                    });
-                    assert!(result.is_err());
-                    assert_eq!(published, 0);
-                    assert!(sse.finish().is_err());
-                    assert_eq!(sse.into_answer(), (String::new(), String::new()));
-                }
+                assert_unpublished(&wire);
             }
         }
         Ok(())
