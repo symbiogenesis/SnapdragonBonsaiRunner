@@ -481,7 +481,9 @@ listener PID matches the owned process. Probes have bounded headers/body,
 strict framing and short absolute I/O deadlines. Pipe readiness and subsequent
 probes share the startup deadline. The clock starts before the first worker
 attempt, after artifact verification and credential setup. Memory recovery
-attempts use the time remaining on that clock. Process creation checks for
+attempts use the time remaining on that clock. A generic backend failure can
+trigger a memory retry only when the stopped child's stderr fits in 64 KiB
+and contains a single complete, well-formed memory failure marker. Process creation checks for
 Stop and remaining time after synchronous launch admission. Stop wins if it
 arrives during the final readiness poll. Readiness at expiry is rejected.
 A duplicate ready frame or either pipe worker failing permanently revokes

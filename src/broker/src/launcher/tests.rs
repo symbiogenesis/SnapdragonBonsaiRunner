@@ -2029,6 +2029,39 @@ fn child_startup_stderr_classification_maps_value_free_stages_and_resets_worker_
 }
 
 #[test]
+fn child_startup_memory_retry_requires_one_complete_bounded_marker() -> std::io::Result<()> {
+    use super::{ChildStartupStage, MAX_CHILD_STDERR_CLASSIFY_BYTES, refine_backend_startup_error};
+
+    let dir = crate::test_util::TempDir::new("Bonsai-retry-marker")?;
+    let path = dir.path().join("backend.stderr");
+    let prefix = "private-inference-startup-failed stage=memory errorKind=Other osCode=";
+    let memory = format!("{prefix}none\n");
+    let limit = usize::try_from(MAX_CHILD_STDERR_CLASSIFY_BYTES).map_err(std::io::Error::other)?;
+    let at_limit = format!("{}\n{memory}", "x".repeat(limit - memory.len() - 1));
+    std::fs::write(&path, &at_limit)?;
+    assert_eq!(
+        refine_backend_startup_error(LaunchError::Backend, &path),
+        (LaunchError::Memory, Some(ChildStartupStage::Memory))
+    );
+    for rejected in [
+        format!("{prefix}none"),
+        format!("{prefix}-\n"),
+        format!("{prefix}2147483648\n"),
+        format!("{memory}{memory}"),
+        format!("{memory}{}", memory.replace("stage=memory", "stage=key")),
+        format!("x{at_limit}"),
+        format!("{at_limit}x"),
+    ] {
+        std::fs::write(&path, rejected)?;
+        assert_eq!(
+            refine_backend_startup_error(LaunchError::Backend, &path),
+            (LaunchError::Backend, None)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn native_identity_failure_evidence_emits_closed_value_free_reasons() -> std::io::Result<()> {
     use super::{NativeIdentityError, write_native_identity_failure};
 

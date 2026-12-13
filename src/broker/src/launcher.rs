@@ -3070,7 +3070,13 @@ impl ChildStartupStage {
 const MAX_CHILD_STDERR_CLASSIFY_BYTES: u64 = 65_536;
 
 fn parse_child_startup_failure(stderr: &[u8]) -> Option<ChildStartupStage> {
-    for raw_line in stderr.split(|&byte| byte == b'\n') {
+    let mut observed = None;
+    for line in stderr.split_inclusive(|&byte| byte == b'\n') {
+        // A partial final line may be a truncated marker. It must never
+        // turn a generic backend failure into a memory retry.
+        let Some(raw_line) = line.strip_suffix(b"\n") else {
+            break;
+        };
         let raw_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
         let Ok(line) = std::str::from_utf8(raw_line) else {
             continue;
@@ -3086,13 +3092,7 @@ fn parse_child_startup_failure(stderr: &[u8]) -> Option<ChildStartupStage> {
         };
         if kind.is_empty()
             || !kind.bytes().all(|byte| byte.is_ascii_alphanumeric())
-            || os_code.is_empty()
-            || !(os_code == "none"
-                || os_code
-                    .strip_prefix('-')
-                    .unwrap_or(os_code)
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit()))
+            || (os_code != "none" && (os_code.starts_with('+') || os_code.parse::<i32>().is_err()))
         {
             continue;
         }
@@ -3108,14 +3108,19 @@ fn parse_child_startup_failure(stderr: &[u8]) -> Option<ChildStartupStage> {
             "unknown" => ChildStartupStage::Unknown,
             _ => continue,
         };
-        return Some(parsed);
+        if observed.replace(parsed).is_some() {
+            return None;
+        }
     }
-    None
+    observed
 }
 
 fn classify_child_startup_stderr(stderr_path: &std::path::Path) -> Option<ChildStartupStage> {
     use std::io::Read as _;
     let file = std::fs::File::open(stderr_path).ok()?;
+    if file.metadata().ok()?.len() > MAX_CHILD_STDERR_CLASSIFY_BYTES {
+        return None;
+    }
     let mut bytes = Vec::with_capacity(256);
     file.take(MAX_CHILD_STDERR_CLASSIFY_BYTES)
         .read_to_end(&mut bytes)
