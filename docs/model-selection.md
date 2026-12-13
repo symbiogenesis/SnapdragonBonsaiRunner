@@ -187,7 +187,8 @@ supplies design references, not Snapdragon qualification:
   informs Runner's destination-space check for repair and immutable acquisition.
   Both paths check the remaining locked bytes plus headroom. After validating
   an ignored-Range `200` response, the HTTPS worker checks the full requirement
-  before truncating the partial. A denied restart preserves those bytes.
+  and waits for the first writable block before truncating the partial.
+  A denied restart or a disconnect before the first block preserves those bytes.
   A free-space snapshot reserves no storage. Account separately for any staging
   or extraction. See [download admission](../tools/bonsai/src/startup_download.rs) and
   [HTTPS transfer](../tools/bonsai/src/https_transfer.rs).

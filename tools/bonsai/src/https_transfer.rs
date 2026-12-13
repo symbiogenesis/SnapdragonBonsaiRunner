@@ -875,7 +875,6 @@ fn download_with_mode(
     if start != offset {
         require_restart_space()?;
         active(until, cancelled)?;
-        file.set_len(0).map_err(|e| e.to_string())?;
     }
     file.seek(SeekFrom::Start(start))
         .map_err(|e| e.to_string())?;
@@ -908,6 +907,11 @@ fn download_with_mode(
             if trailing != 0 {
                 return Err("Pinned download exceeded its locked byte length.".into());
             }
+        }
+        // An ignored Range may be followed by a disconnect or invalid body.
+        // Keep the saved prefix until we have replacement bytes ready to write.
+        if written == 0 && offset != 0 {
+            file.set_len(0).map_err(|e| e.to_string())?;
         }
         file.write_all(&buffer[..count])
             .map_err(|e| e.to_string())?;
@@ -1332,7 +1336,9 @@ mod tests {
             (b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 5-9/10\r\nConnection: close\r\n\r\nworld".as_slice(), b"helloworld".as_slice(), None, Some(5)),
             (b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\nConnection: close\r\n\r\n0123456789", b"0123456789", None, Some(0)),
             (b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 4-8/10\r\nConnection: close\r\n\r\nworld", b"hello", Some(FailureKind::Fatal), None),
-            (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nB\r\n01234567890\r\n0\r\n\r\n", b"", Some(FailureKind::Fatal), Some(0)),
+            (b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n", b"hello", Some(FailureKind::Truncated), Some(0)),
+            (b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n01", b"01", Some(FailureKind::Truncated), Some(0)),
+            (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nB\r\n01234567890\r\n0\r\n\r\n", b"hello", Some(FailureKind::Fatal), Some(0)),
             (b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 5-9/10\r\nConnection: close\r\n\r\nwo", b"hellowo", Some(FailureKind::Truncated), Some(5)),
             (b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", b"hello", Some(FailureKind::Status(503)), None),
         ] {
