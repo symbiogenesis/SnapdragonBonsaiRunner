@@ -443,8 +443,17 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   answers in the supplied estimate. The example totals 787 seconds including
   the 30-second cleanup and retention reserve and exceeds the example allowance.
   The receipt identifies the runtime, model, projector, launch settings and
-  power conditions. Discovery uses that pace before intake and launch on the
-  matching host and profile. After the first complete request, it budgets the
+  power conditions. For `single-image-tiled`, six completions at the longest
+  observed X2 time of 109,096 ms project to 654.576 seconds before overheads.
+  The plan gives the memory thresholds in `requiredAvailablePhysicalBytesBeforeIntake`
+  and `requiredAvailablePhysicalBytesBeforeSpawn`. Capture samples available
+  memory at both boundaries. A positive `estimateFits` covers time only.
+
+  X2 checks the profile projection against the declared estimate and the
+  remaining allowance even when the release pin changes. Only an exact
+  historical match sets `referenceCompletionMilliseconds`. A planning
+  fallback sets `projectedCompletionMilliseconds`. Use a separate X1
+  estimate. After the first complete request, discovery budgets the
   remaining arms from the longest elapsed request in the current workload,
   including reset and token count. An estimated overrun stops collection with
   the answers already returned and an unresolved overall verdict.
@@ -457,7 +466,10 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   - `capture-projector`: paired Bonsai vs. ZwZ2 held-out capture under matched
     settings, monotonic/UTC owner clock, `SystemAwakeGuard`, and per-arm
     power snapshots (`adapterMode`, `profile`, `responsesOutputPath`,
-    `evidenceOutputPath`, `outputPath`).
+    `evidenceOutputPath`, `outputPath`). The pair shares one deadline for
+    six images and two text controls. The helper checks memory before
+    intake and each server launch. Observed request costs carry over to
+    the second server.
   - `compare-projector`: supports `mode: "discovery-screen"` (discovery fact,
     wall-time, and working-set deltas), `mode: "heldout-pair"` (paired held-out
     projector comparison from `capture-projector` + U5 reviews), and
@@ -472,12 +484,23 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
     fail-closed readiness checklist (`apache2LicenseAndLock`,
     `prismRuntimeSupport`, `u5GraderCalibration`, `x2DiscoveryBaseline`,
     `heldoutProjectorWin`, `daisyRoseComposition`, and
-    `x1AndX2ResourceAcceptance`) before flipping `defaultEnabled: false`.
+    `x1AndX2ResourceAcceptance`) before changing `defaultEnabled: false`.
+    Supply all [four discovery receipts](../../docs/daisyrose-composition.md#compare-discovery-on-the-pinned-release)
+    and two independently reviewed X2 `heldout-pair` requests. Both must
+    show strictly higher visual medians with matching text controls.
   - `scripts/weight-editing/Invoke-Zwz2ProjectorScreen.ps1`: external-staging
     qualification wrapper that stages `bonsai-tools.exe`, any source-built
     server (`-SourceBuildTrial` / `-CandidateSourceBuildTrial`), and U5 control
-    files under `%TEMP%` outside any `.git` checkout across `DiscoveryBonsai`,
-    `DiscoveryZwz2`, `DiscoveryPair`, `HeldoutPair`, and `Readiness` modes.
+    files under `%TEMP%` outside any `.git` checkout. It defaults to model-free
+    `Readiness` and 300 seconds. Live `DiscoveryBonsai`, `DiscoveryZwz2`,
+    `DiscoveryPair` and `HeldoutPair` require `-EstimatedTotalSeconds`.
+    An extended `-AllowanceSeconds` also requires `-BudgetReason`.
+    Never split an oversized comparison across owner-device clocks.
+    Use `CompareDiscovery` for existing pinned discoveries, `PrepareReview`
+    for blinded packets and `ApplyAndCompare` for each pair of U5 reviews.
+    On `-Track zwz2-donor-lora`, readiness replays the
+    [pinned PQ2 tokenizer failure](../../docs/evidence/zwz2-pq2-tokenizer.json).
+    Projector readiness is independent of the weight donor.
 
 `ffn-plan` screens the packed-payload envelope of an explicit structured FFN
 omission plan without reading a model or choosing important sites. Supply

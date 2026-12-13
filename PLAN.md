@@ -299,15 +299,16 @@ gates pending.
   on PQ2/PTQ1. Check text-only and older-pin suppression, advertised modalities,
   draft staging, encrypted attachments and keyframes. Verify saved Settings
   selection, explicit launch overrides and Reload without resending.
-- [ ] **Decide whether to enable [ZwZ2](config/zwz2-mmproj.lock.json).** Use
-  the current pinned Prism package for the [projector screen](docs/daisyrose-composition.md#zwz2-vision-donor-screen).
-  Obtain a [new X2 Bonsai baseline](docs/daisyrose-composition.md#compare-discovery-on-the-pinned-release)
-  before `DiscoveryZwz2` and `CompareDiscovery`.
-  On X1, start with `DiscoveryBonsai` and assess the donor separately. Require
-  X2 paired held-out wins with and without DaisyRose under blinded U5 review
-  and X1 discovery, throughput and resource evidence. Admit a six-request arm
-  only if it fits the declared time and memory limits. Keep the default off
-  until all seven gates pass and `defaultMayFlip` is true.
+- [ ] **Qualify the [ZwZ2 projector](config/zwz2-mmproj.lock.json) before enabling it.**
+  [X2 ran short of memory](docs/daisyrose-composition.md#compare-discovery-on-the-pinned-release)
+  before model intake. That trial is closed. A new X2 baseline needs the
+  current pinned Prism package and sufficient physical memory for intake
+  and launch. On both X2 and X1, establish `DiscoveryBonsai` before
+  `DiscoveryZwz2` and `CompareDiscovery`. Require matched throughput and
+  peak memory evidence on both families and blinded U5 held-out wins on X2
+  with and without DaisyRose. Admit work only within the aggregate time
+  and memory limits. Keep the default off until all seven gates pass and
+  `defaultMayFlip` is true.
 
 ### Isolation, transport and recovery
 

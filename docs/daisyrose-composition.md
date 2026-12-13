@@ -436,10 +436,10 @@ inference, quality and low-rank transfer remain unmeasured.
    using a source-bound helper. To project total allowance and cleanup reserves
    before running discovery, invoke `operation: "plan-discovery"` (with optional
    profile selection including `single-image-tiled` alongside `single-image`).
-   For capture, set `operation` to `discover` and `schemaVersion` to `3` for the
-   `single-image-tiled` profile (or `2` for untiled `single-image`; `1` replays
-   legacy `8,192`-token receipts). Supply absolute `serverPath`, `modelPath`, and
-   `mmprojPath` for the locked Prism server, PQ2 and projector, plus
+   For capture, set `operation` to `discover`, `schemaVersion` to `1` and
+   `profile` to `single-image-tiled` or `single-image`. Supply absolute
+   `serverPath`, `modelPath`, and `mmprojPath` for the locked Prism server,
+   PQ2 and projector, plus
    `estimatedTotalSeconds` for the fixed workload. Optional `serverSha256` must
    match the compiled Prism lock. The default `timeBudgetSeconds` is 300. A
    justified extension requires `budgetReason` and is capped at 900 seconds. For
@@ -465,8 +465,8 @@ inference, quality and low-rank transfer remain unmeasured.
    Stage any locally built `bonsai-tools.exe` and `prism-inference-server.exe`
    outside a `.git` checkout before discovery because `validate_external_path`
    rejects paths under `.git` ancestors (`captureHelper: Artifact storage could
-   not be opened safely`). Timing for `single-image-tiled` remains unmeasured on
-   X1/X2 until qualified.
+   not be opened safely`). The historical tiled X2 timings support workload
+   planning only. X1 requires its own estimate and observations.
 
    The single-server `zwz2-screen` discovery request uses schema 1 and emits a
    schema-2 (`single-image`) or schema-3 (`single-image-tiled`) receipt with
@@ -797,22 +797,28 @@ inference, quality and low-rank transfer remain unmeasured.
       (`review-controls`).
    4. `x2DiscoveryBaseline` requires the X2 plain-PQ2 Bonsai projector baseline
       in `discoveryReceipt` (`-BonsaiDiscoveryReceiptPath`).
-   5. `heldoutProjectorWin`: passing U5 held-out projector comparison
-      (`compare-projector` `heldout-pair` / `heldout-promotion`).
-   6. `daisyRoseComposition`: passing DaisyRose + ZwZ2 composition preservation
-      (`compare-composition` / composed `daisyrose` held-out comparison).
-   7. `x1AndX2ResourceAcceptance` requires a separate X1 discovery pin in
-      `x1DiscoveryReceipt` (`-X1DiscoveryReceiptPath` in
-      `Invoke-Zwz2ProjectorScreen.ps1 -Mode Readiness`). The legacy
-      `x1Verified` flag has no effect. Missing evidence leaves the gate pending.
-      Unresolved, wrong-family or unclean discoveries fail the gate.
+   5. `heldoutProjectorWin` requires an X2 `heldout-pair` win without an
+      adapter. Replay the text control and three frozen images for both
+      projectors, including response hashes, elapsed time, server and request
+      power observations and teardown.
+   6. `daisyRoseComposition` requires a second X2 `heldout-pair` win with
+      DaisyRose at scale 1.0 on both projectors. Match host, launch settings,
+      helper and calibrated U5 graders across pairs. Use fresh scoring sessions.
+      Both wins require a higher visual median, a ZwZ2 minimum score of 3,
+      no additional grounding losses and matching text answers. A separate
+      composition comparison, when supplied, must also pass.
+   7. `x1AndX2ResourceAcceptance` requires both projectors on each device
+      family. Missing pins leave this gate pending. Invalid or unresolved
+      receipts fail it. The legacy `x1Verified` flag has no effect.
 
-   Both discovery pins must replay on the locked Prism server with confirmed
-   teardown and known, matching AC and battery-saver observations across each
-   workload and its six requests. Each completion needs a positive elapsed time
-   and the six times must fit within the measured workload. Equal endpoints do
-   not establish uninterrupted power or a performance win. Source-built trials
-   remain replayable and ineligible for a default change.
+   Match host, profile and AC and battery-saver observations within each
+   discovery pair. All four receipts must replay on the locked Prism server
+   with confirmed teardown. Require positive token counts and timings for
+   all six requests, including reset and token counting within the measured
+   workload. Report request and completion-token rates over that interval.
+   The measured server peak must fit the admitted base and projector working
+   set. Equal power endpoints cannot establish continuous stability or a speed
+   advantage. Source-built trials remain exploratory.
 
    Keep `defaultEnabled: false` in `config/zwz2-mmproj.lock.json` (and any
    candidate default) until `readiness` reports `defaultMayFlip: true`.
@@ -822,14 +828,38 @@ inference, quality and low-rank transfer remain unmeasured.
 
 The [older X2 tiled receipt](evidence/zwz2-pq2-x2-tiled-discovery.json)
 records Prism `68146286` with a 10,014,720-byte server and SHA-256 beginning
-`621ce91a`. The [0.1.56 lock](../config/prism-inference.lock.json) pins
-`9628b2a2` with a 10,097,664-byte server and digest beginning `8611987c`.
+`621ce91a`. The [0.1.57 lock](../config/prism-inference.lock.json) pins
+`4f04a1ff` with a 10,085,888-byte server and digest beginning `41a06a92`.
 The [comparison](../tools/bonsai/src/lora_diff_audit/readiness/zwz2_gates.rs)
 calls [discovery replay](../tools/bonsai/src/lora_diff_audit/readiness/zwz2_discovery.rs),
 which requires the exact revision, size and full digest. This source review
 rules out the old baseline for a current comparison. Preserve the original
 receipt for its historical scope. The current pin already meets the minimum
 version for projector support.
+
+**X2 decision on 2026-12-13.** Keep ZwZ2 off by default. The tiled
+`DiscoveryBonsai` trial on Runner `35830e16` stopped before model or server
+intake. It observed 14,916,853,760 available physical bytes against
+17,661,714,432 required, a shortfall of 2,744,860,672 bytes. The helper
+exited 0 with an unresolved result. No server launched and no image request
+ran. This provides no quality or performance comparison.
+
+The single closed allowance was 810 seconds, including five seconds outside
+the 805-second wrapper limit. The estimate was 785 seconds for six tiled PQ2
+requests (655 seconds projected), setup and controls (100 seconds), and
+cleanup and retention (30 seconds). Total elapsed time was 3.30 seconds.
+AC was connected, saver off and charge 89% at the outer and helper endpoints.
+Scratch and staging were removed. The native helper SHA-256 was
+`e53ab884067872a7112d84160748902ab349f504fb7b13c796398a7a36104253`.
+The owner receipt at `%LOCALAPPDATA%/SnapdragonBonsai/evidence/zwz2/35830e16-4f04a1ff/zwz2-discovery-bonsai.json`
+has SHA-256 `ce45fb9d3521fc7280c734f133eae5930cb9e56308dbafa09b5dd51e4f3f6277`.
+Use it only to replay the admission failure. The clock is closed.
+
+Offline replay at `ef78470f` passed three of seven projector gates for
+license and lock, runtime support and U5 calibration. The unresolved X2
+receipt failed the baseline and resource gates. Both blinded comparisons
+remain pending. The independent weight-donor replay confirmed the tokenizer
+mismatch. Both tracks reported `defaultMayFlip: false`.
 
 1. **Establish a current X2 baseline.** Start with `DiscoveryBonsai` on the
    pinned server. Check the [workload allowance](../AGENTS.md#owner-device-execution-budgets)
@@ -844,9 +874,17 @@ version for projector support.
 3. **Check X1 separately.** Start with `DiscoveryBonsai` and assess donor
    throughput and resources separately within the same admission rules.
 4. **Review all seven gates.** Supply the original receipt files outside
-   Git, the U5 controls and both comparisons to `-Mode Readiness`. Keep
+   Git, the U5 controls and both `ApplyAndCompare` results to `-Mode Readiness`.
+   The table maps the discovery receipts to the native request. Keep
    [the default](../config/zwz2-mmproj.lock.json) off until `defaultMayFlip`
    is true and the independent device and quality requirements pass.
+
+| Device | Projector | PowerShell parameter | Native readiness field |
+| --- | --- | --- | --- |
+| X2 | Bonsai | `-BonsaiDiscoveryReceiptPath` | `discoveryReceipt` |
+| X2 | ZwZ2 | `-Zwz2DiscoveryReceiptPath` | `zwz2DiscoveryReceipt` |
+| X1 | Bonsai | `-X1DiscoveryReceiptPath` | `x1DiscoveryReceipt` |
+| X1 | ZwZ2 | `-X1Zwz2DiscoveryReceiptPath` | `x1Zwz2DiscoveryReceipt` |
 
 ## GGUF multi-rank adapter contract
 

@@ -5,6 +5,8 @@ work and links to the acceptance contracts.
 
 ## 2026-12-13
 
+- Updated [ZwZ2 readiness](daisyrose-composition.md#compare-discovery-on-the-pinned-release) to require paired X1 and X2 resource measurements and two blinded X2 wins. The Prism 0.1.57 baseline lacked memory for intake, so only three of seven gates passed.
+
 - Passed all 23 model-free ARM64 [conversation ownership cases](../src/chat-ui/src/window/background_tests.rs) across two runs with identical chat sources and dependencies. The first 16 passed at `7bb245ab`. The authorized retry at `b7ab8cc8` passed the remaining seven with zero skips, covering deferred and cross-chat dispatch, pause and resume, queue limits, Unicode edits, deletion and context notices.
   Offline `bonsai-ci rust-check` on `nightly-2026-12-12` (`cb1dc3302`) exited 0
   after 157.57 seconds including scratch cleanup (240 estimated, 300 allowed).
