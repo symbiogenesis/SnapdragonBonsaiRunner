@@ -2048,6 +2048,8 @@ fn child_startup_memory_retry_requires_one_complete_bounded_marker() -> std::io:
         format!("{prefix}-\n"),
         format!("{prefix}2147483648\n"),
         format!("{memory}{memory}"),
+        format!("{memory}{prefix}none"),
+        format!("{prefix}invalid\n{memory}"),
         format!("{memory}{}", memory.replace("stage=memory", "stage=key")),
         format!("x{at_limit}"),
         format!("{at_limit}x"),

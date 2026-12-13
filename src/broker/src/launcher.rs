@@ -3072,29 +3072,21 @@ const MAX_CHILD_STDERR_CLASSIFY_BYTES: u64 = 65_536;
 fn parse_child_startup_failure(stderr: &[u8]) -> Option<ChildStartupStage> {
     let mut observed = None;
     for line in stderr.split_inclusive(|&byte| byte == b'\n') {
-        // A partial final line may be a truncated marker. It must never
-        // turn a generic backend failure into a memory retry.
-        let Some(raw_line) = line.strip_suffix(b"\n") else {
-            break;
-        };
-        let raw_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
-        let Ok(line) = std::str::from_utf8(raw_line) else {
+        // Unrelated logs can be arbitrary bytes. A malformed or truncated
+        // failure record invalidates the diagnosis even alongside a valid one.
+        let Some(record) = line.strip_prefix(b"private-inference-startup-failed ") else {
             continue;
         };
-        let Some(rest) = line.strip_prefix("private-inference-startup-failed stage=") else {
-            continue;
-        };
-        let Some((stage, rest)) = rest.split_once(" errorKind=") else {
-            continue;
-        };
-        let Some((kind, os_code)) = rest.split_once(" osCode=") else {
-            continue;
-        };
+        let record = record.strip_suffix(b"\n")?;
+        let record = record.strip_suffix(b"\r").unwrap_or(record);
+        let rest = std::str::from_utf8(record).ok()?.strip_prefix("stage=")?;
+        let (stage, rest) = rest.split_once(" errorKind=")?;
+        let (kind, os_code) = rest.split_once(" osCode=")?;
         if kind.is_empty()
             || !kind.bytes().all(|byte| byte.is_ascii_alphanumeric())
             || (os_code != "none" && (os_code.starts_with('+') || os_code.parse::<i32>().is_err()))
         {
-            continue;
+            return None;
         }
         let parsed = match stage {
             "arguments" => ChildStartupStage::Arguments,
@@ -3106,7 +3098,7 @@ fn parse_child_startup_failure(stderr: &[u8]) -> Option<ChildStartupStage> {
             "listener" => ChildStartupStage::Listener,
             "backend" => ChildStartupStage::Backend,
             "unknown" => ChildStartupStage::Unknown,
-            _ => continue,
+            _ => return None,
         };
         if observed.replace(parsed).is_some() {
             return None;
@@ -3118,13 +3110,13 @@ fn parse_child_startup_failure(stderr: &[u8]) -> Option<ChildStartupStage> {
 fn classify_child_startup_stderr(stderr_path: &std::path::Path) -> Option<ChildStartupStage> {
     use std::io::Read as _;
     let file = std::fs::File::open(stderr_path).ok()?;
-    if file.metadata().ok()?.len() > MAX_CHILD_STDERR_CLASSIFY_BYTES {
-        return None;
-    }
     let mut bytes = Vec::with_capacity(256);
-    file.take(MAX_CHILD_STDERR_CLASSIFY_BYTES)
+    file.take(MAX_CHILD_STDERR_CLASSIFY_BYTES + 1)
         .read_to_end(&mut bytes)
         .ok()?;
+    if u64::try_from(bytes.len()).ok()? > MAX_CHILD_STDERR_CLASSIFY_BYTES {
+        return None;
+    }
     parse_child_startup_failure(&bytes)
 }
 
