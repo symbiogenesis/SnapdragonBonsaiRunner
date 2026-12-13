@@ -428,9 +428,12 @@ Restore activates neither microphone nor playback.
 In **Settings > Privacy**, disable **Save conversations on this device** to delete
 all encrypted workspace copies (`chat-recovery.dpapi`, `chat-recovery.backup.dpapi` and
 `chat-recovery.preserved.dpapi`), clear the in-session delete-undo buffer, and keep the
-workspace open without saving. This choice survives restarts;
-the locked `chat-recovery.lock` sentinel retains only the saving preference.
-Enable the setting again to resume saving. When neither salvage nor backup can restore
+workspace open without saving. The recovery worker records the choice in
+`chat-recovery.lock` before removing the copies. If a file is locked, the worker
+still tries to remove the others. After an interrupted or failed deletion, it
+finishes cleanup before saving resumes, even across restarts. This keeps old
+copies out of the next backup. Enable the setting again to resume saving.
+When neither salvage nor backup can restore
 an unreadable primary file, it is preserved with a warning until explicit saving replaces
 it (quarantining the unreadable bytes to `chat-recovery.preserved.dpapi`).
 Save failures identify the failed step and available Windows error code without
