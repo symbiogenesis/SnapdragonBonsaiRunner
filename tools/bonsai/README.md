@@ -449,6 +449,15 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   and `requiredAvailablePhysicalBytesBeforeSpawn`. Capture samples available
   memory at both boundaries. A positive `estimateFits` covers time only.
 
+  Use `x2DiscoveryPair.estimateFits` for the twelve requests in `DiscoveryPair`.
+  The top-level estimate covers one projector. The pair shares one allowance.
+  Each half of its declared estimate must cover six completions, the supplied
+  per-arm setup and controls, and the native cleanup reserve. A faster
+  `measuredPaceMilliseconds` cannot reduce the live X2 admission threshold.
+  With 100 seconds for setup and controls, the tiled projection is 785 seconds
+  for one arm and 1,570 seconds for the pair. The pair exceeds the laptop
+  limit. Do not split it across clocks.
+
   X2 checks the profile projection against the declared estimate and the
   remaining allowance even when the release pin changes. Only an exact
   historical match sets `referenceCompletionMilliseconds`. A planning
@@ -462,7 +471,9 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   Q8_0), `zwz2-screen` also supports:
   - `plan-projector-capture`: preflight budget/workload projection for paired
     held-out projector capture (`adapterMode: "none" | "daisyrose"`,
-    `profile: "single-image-tiled" | "single-image"`).
+    `profile: "single-image-tiled" | "single-image"`). The two memory thresholds
+    cover one server at a time, including the pinned adapter and scratch
+    reserve in DaisyRose mode. Capture checks the launch threshold for each arm.
   - `capture-projector`: paired Bonsai vs. ZwZ2 held-out capture under matched
     settings, monotonic/UTC owner clock, `SystemAwakeGuard`, and per-arm
     power snapshots (`adapterMode`, `profile`, `responsesOutputPath`,

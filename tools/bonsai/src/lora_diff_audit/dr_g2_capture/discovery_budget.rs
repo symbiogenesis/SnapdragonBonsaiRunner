@@ -196,10 +196,20 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
     let requests = pace
         .checked_mul(REQUESTS)
         .ok_or("Discovery estimate overflow.")?;
-    let total = requests.as_millis().div_ceil(1000)
-        + u128::from(plan.setup_and_control_seconds)
-        + u128::from(reserve);
-    let total = u64::try_from(total).map_err(|_| "Discovery estimate overflow.")?;
+    let estimate = |duration: Duration| {
+        let seconds = duration.as_millis().div_ceil(1000)
+            + u128::from(plan.setup_and_control_seconds)
+            + u128::from(reserve);
+        u64::try_from(seconds).map_err(|_| "Discovery estimate overflow.")
+    };
+    let total = estimate(requests)?;
+    // DiscoveryPair gives each helper half the declared estimate. Each must
+    // independently clear the live X2 projection and reserve before intake.
+    // A faster planning pace cannot lower that admission floor.
+    let per_arm = estimate(requests.max(reference.longest.saturating_mul(REQUESTS)))?;
+    let pair = per_arm
+        .checked_mul(2)
+        .ok_or("Discovery pair estimate overflow.")?;
     let receipt = &reference.receipt;
     let config = capture_profile.config("projector".into());
     // Replay the policy with the historical snapshot. Only the required
@@ -232,6 +242,13 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
         "fixedRequests": REQUESTS, "estimatedCompletionMilliseconds": requests.as_millis(),
         "setupAndControlSeconds": plan.setup_and_control_seconds, "cleanupReserveSeconds": reserve,
         "estimatedTotalSeconds": total, "timeBudgetSeconds": budget, "estimateFits": total <= budget,
+        "x2DiscoveryPair": {
+            "fixedRequests": 2 * REQUESTS,
+            "estimatedSecondsPerArm": per_arm,
+            "estimatedTotalSeconds": pair,
+            "timeBudgetSeconds": budget,
+            "estimateFits": pair <= budget,
+        },
         "scope": "Planning projection for six completions using the selected pace. Supply conservative time for setup, intake, reset, token-count calls and possible longer replies. Cleanup and retention are reserved separately."
     }))
 }
@@ -365,6 +382,26 @@ mod tests {
         assert!(admit_remaining(pace, 6, Duration::from_secs(702)).is_ok());
         assert!(admit_remaining(pace, 1, pace).is_err());
         assert!(admit_remaining(pace, 1, pace + Duration::from_millis(1)).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn zwz2_discovery_pair_uses_one_budget_and_respects_the_live_x2_projection() -> crate::Result<()>
+    {
+        for (pace, arm) in [(None, 785_u64), (Some(25_000), 785), (Some(120_000), 850)] {
+            let result = plan(json!({
+                "schemaVersion": 1, "operation": "plan-discovery",
+                "profile": "single-image-tiled", "setupAndControlSeconds": 100,
+                "timeBudgetSeconds": 900, "measuredPaceMilliseconds": pace,
+            }))?;
+            assert_eq!(result["estimateFits"], true);
+            let pair = &result["x2DiscoveryPair"];
+            assert_eq!(pair["fixedRequests"], 12);
+            assert_eq!(pair["estimatedSecondsPerArm"], arm);
+            assert_eq!(pair["estimatedTotalSeconds"], 2 * arm);
+            assert_eq!(pair["timeBudgetSeconds"], 900);
+            assert_eq!(pair["estimateFits"], false);
+        }
         Ok(())
     }
 
