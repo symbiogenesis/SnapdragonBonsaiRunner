@@ -91,7 +91,6 @@ gates pending.
     and pre-cleanup status through descendant cancellation, including fractional
     expiry under the shorter inherited deadline.
     [Pending compiled controls](docs/evidence/daily-use-readiness.md)
-
 - [ ] **L1 — Verify the Rust and PowerShell migration.** Reconcile migrated
   fixture inventories, language checks, PE closure, independent SDK, wire,
   source-ledger and Windows ABI verdicts. Check CPU packet/evaluator and P1

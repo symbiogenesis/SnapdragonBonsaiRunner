@@ -5,6 +5,12 @@ work and links to the acceptance contracts.
 
 ## 2026-12-13
 
+- Consolidated 26 overlapping PLAN entries, reducing the open checklist from
+  183 to 157. C1, R1, R2 and U5 now own the associated source, release, Prism
+  and review checks. D1, A1, desktop, broker transport, speech and profile
+  gates own the corresponding app and device checks. Runtime, CPU, context,
+  K1 and accelerator gates retain the numbered investigations and their
+  prerequisites. All pending verdicts carry forward under those owners.
 - The follow-on [conversation ownership](../PLAN.md#desktop-and-conversations)
   workload at `665890bf` selected the seven unrun ARM64 cases for one offline
   `bonsai-ci rust-check` invocation (240-second estimate, 300-second total
