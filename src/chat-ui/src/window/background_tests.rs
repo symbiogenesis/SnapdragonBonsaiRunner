@@ -391,6 +391,31 @@ fn background_recovery_keeps_partial_owner_text_separate_from_committed_history(
     Ok(())
 }
 
+fn assert_uninterrupted_readout(
+    state: &mut State,
+    commands: &Receiver<speech::Command>,
+    selected: &str,
+) -> io::Result<()> {
+    // Join the fixture relay so setup and background commands are observed in order.
+    state
+        .speech
+        .as_mut()
+        .ok_or_else(|| io::Error::other("missing speech fixture"))?
+        .shutdown()?;
+    let mut readout = commands.try_iter().skip_while(|command| {
+        matches!(
+            command,
+            speech::Command::StopListening | speech::Command::StopSpeaking
+        )
+    });
+    assert!(matches!(
+        readout.next(),
+        Some(speech::Command::Speak { text, .. }) if text == selected
+    ));
+    assert!(readout.next().is_none());
+    Ok(())
+}
+
 #[test]
 fn background_speech_never_starts_hidden_playback_or_finishes_selected_playback() -> io::Result<()>
 {
@@ -405,22 +430,19 @@ fn background_speech_never_starts_hidden_playback_or_finishes_selected_playback(
     state.transcript.remove_empty_response();
     state.last_answer = "Selected answer".into();
     state.toggle_streaming_read_aloud();
-    assert!(speech_commands.try_recv().is_err());
+    assert!(!state.streaming_active);
     state.switch_conversation(owner);
     state.streaming_read_aloud = true;
     state.switch_conversation(selected);
-    while speech_commands.try_recv().is_ok() {}
     state.streaming_suppressed = false;
     let message = state.transcript.messages[0].id;
     state.toggle_read_aloud(message);
-    while speech_commands.try_recv().is_ok() {}
     assert!(state.speaking);
     state.model_event(Event::Stage("Draft"));
     state.model_event(Event::Text("Hidden answer".into()));
     state.model_event(Event::Complete(Completion::Finished));
     assert!(state.speaking);
-    assert!(speech_commands.try_recv().is_err());
-    Ok(())
+    assert_uninterrupted_readout(&mut state, &speech_commands, "Selected answer")
 }
 
 #[test]
@@ -522,7 +544,6 @@ fn background_owner_queue_dispatches_without_disturbing_active_draft_or_speech()
     state.input = "Owner prompt 1".into();
     state.submit();
     assert!(matches!(incoming.try_recv(), Ok(Command::Send { .. })));
-    while speech_commands.try_recv().is_ok() {}
     let owner = state.active_conversation;
 
     state.input = "Owner queued prompt 2".into();
@@ -538,7 +559,6 @@ fn background_owner_queue_dispatches_without_disturbing_active_draft_or_speech()
     state.transcript.remove_empty_response();
     let message_id = state.transcript.messages[0].id;
     state.toggle_read_aloud(message_id);
-    while speech_commands.try_recv().is_ok() {}
     assert!(state.speaking);
 
     state.input = "Active browsing draft".into();
@@ -558,7 +578,6 @@ fn background_owner_queue_dispatches_without_disturbing_active_draft_or_speech()
     assert_eq!((state.composer_cursor, state.pending_cursor), cursor);
     assert!(!state.focus_composer);
     assert!(state.speaking);
-    assert!(speech_commands.try_recv().is_err());
     assert!(matches!(
         incoming.try_recv(),
         Ok(Command::Send { text, .. }) if text == "Owner queued prompt 2"
@@ -572,7 +591,7 @@ fn background_owner_queue_dispatches_without_disturbing_active_draft_or_speech()
         incoming.try_recv(),
         Ok(Command::RestoreChat(history)) if history.is_empty()
     ));
-    Ok(())
+    assert_uninterrupted_readout(&mut state, &speech_commands, "Selected existing answer")
 }
 
 #[test]
