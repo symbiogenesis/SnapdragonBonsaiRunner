@@ -5,6 +5,13 @@ work and links to the acceptance contracts.
 
 ## 2026-12-13
 
+- The follow-on [conversation ownership](../PLAN.md#desktop-and-conversations)
+  workload at `665890bf` selected the seven unrun ARM64 cases for one offline
+  `bonsai-ci rust-check` invocation (240-second estimate, 300-second total
+  allowance). A five-second cutoff in the temporary setup driver stopped
+  intake before Cargo or any test ran. Exit 1 after 9.25 seconds including
+  scratch removal. AC was disconnected, Energy Saver off and charge 89% at both
+  overall endpoints. There was no test arm and continuous power was unobserved.
 - Passed 16 exact [native chat ownership cases](../src/chat-ui/src/window/background_tests.rs),
   including the failed queued-send control for preserving the completed answer,
   history, drafts and queue.
