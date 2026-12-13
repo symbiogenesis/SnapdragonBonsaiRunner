@@ -40,7 +40,7 @@ jobs:
       PACKAGE_NAME: ${{ inputs.package }}
       EXPECTED_REVISION: ${{ inputs.expected_revision }}
       EXPECTED_VERSION: ${{ inputs.version }}
-      RUSTUP_TOOLCHAIN: nightly-2026-11-29-aarch64-pc-windows-msvc
+      RUSTUP_TOOLCHAIN: nightly-2026-12-12-aarch64-pc-windows-msvc
     steps:
       - name: Bind the operation to the reviewed main commit
         run: |

@@ -467,7 +467,7 @@ mod tests {
                 .and_then(|()| {
                     fs::write(
                         root.join("rust-toolchain.toml"),
-                        "[toolchain]\nchannel = \"nightly-2026-11-29\"\n",
+                        "[toolchain]\nchannel = \"nightly-2026-12-12\"\n",
                     )
                 })
                 .and_then(|()| fs::create_dir(root.join(".cargo")))

@@ -33,12 +33,12 @@ runs:
       with:
         path: ${{ env.BONSAI_TOOLS_PACKAGE }}
         # No fallback keys: skipping compilation requires identical build inputs.
-        key: bonsai-tools-executable-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.BONSAI_TOOLS_CACHE_HOST }}-nightly-2026-11-29-${{ env.BONSAI_TOOLS_SOURCE_ID }}
+        key: bonsai-tools-executable-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.BONSAI_TOOLS_CACHE_HOST }}-nightly-2026-12-12-${{ env.BONSAI_TOOLS_SOURCE_ID }}
     - name: Reuse the pinned native Rust compiler when compilation is needed
       if: steps.executable-cache.outputs.cache-hit != 'true'
       uses: $/.github/actions/rust-toolchain
       with:
-        toolchain: nightly-2026-11-29-aarch64-pc-windows-msvc
+        toolchain: nightly-2026-12-12-aarch64-pc-windows-msvc
     - name: Reuse Cargo downloads and native tool build artifacts
       if: steps.executable-cache.outputs.cache-hit != 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -48,10 +48,10 @@ runs:
           ~/.cargo/registry/cache
           ~/.cargo/git/db
           ${{ env.BONSAI_TOOLS_TARGET }}
-        key: bonsai-tools-v4-${{ runner.os }}-${{ runner.arch }}-nightly-2026-11-29-${{ env.BONSAI_TOOLS_SOURCE_ID }}-${{ env.BONSAI_TOOLS_CACHE_HOST }}-content-v1
+        key: bonsai-tools-v4-${{ runner.os }}-${{ runner.arch }}-nightly-2026-12-12-${{ env.BONSAI_TOOLS_SOURCE_ID }}-${{ env.BONSAI_TOOLS_CACHE_HOST }}-content-v1
         restore-keys: |
-          bonsai-tools-v4-${{ runner.os }}-${{ runner.arch }}-nightly-2026-11-29-${{ env.BONSAI_TOOLS_SOURCE_ID }}-
-          bonsai-tools-v4-${{ runner.os }}-${{ runner.arch }}-nightly-2026-11-29-
+          bonsai-tools-v4-${{ runner.os }}-${{ runner.arch }}-nightly-2026-12-12-${{ env.BONSAI_TOOLS_SOURCE_ID }}-
+          bonsai-tools-v4-${{ runner.os }}-${{ runner.arch }}-nightly-2026-12-12-
     - uses: $/.github/actions/ci-tool
       if: steps.executable-cache.outputs.cache-hit != 'true'
     - name: Build the packaged CLI after build inputs change
@@ -78,7 +78,7 @@ runs:
           SchemaVersion = 4
           HostId = $env:BONSAI_TOOLS_CACHE_HOST
           SourceId = $env:BONSAI_TOOLS_SOURCE_ID
-          Toolchain = 'nightly-2026-11-29-aarch64-pc-windows-msvc'
+          Toolchain = 'nightly-2026-12-12-aarch64-pc-windows-msvc'
         }
     - name: Verify the packaged CLI and select it for script invocations
       shell: pwsh
@@ -94,7 +94,7 @@ runs:
           SchemaVersion = 4
           HostId = $env:BONSAI_TOOLS_CACHE_HOST
           SourceId = $env:BONSAI_TOOLS_SOURCE_ID
-          Toolchain = 'nightly-2026-11-29-aarch64-pc-windows-msvc'
+          Toolchain = 'nightly-2026-12-12-aarch64-pc-windows-msvc'
         } 'Packaged CLI digest or build identity differs.'
         "Exact packaged CLI cache hit: $env:EXECUTABLE_CACHE_HIT; correctness checks still run in every lane." >> $env:GITHUB_STEP_SUMMARY
     - name: Retain packaged CLI build evidence

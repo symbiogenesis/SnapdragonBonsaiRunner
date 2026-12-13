@@ -350,7 +350,7 @@ macro_rules! image {
     } else {
         $steps=Get-CiActionSteps $action
         foreach ($step in @('Build the packaged CLI after build inputs change','Verify the packaged CLI and select it for script invocations')) {
-            foreach ($fragment in @($helper,'SchemaVersion = 4','HostId = $env:BONSAI_TOOLS_CACHE_HOST','SourceId = $env:BONSAI_TOOLS_SOURCE_ID',"Toolchain = 'nightly-2026-11-29-aarch64-pc-windows-msvc'")) {
+            foreach ($fragment in @($helper,'SchemaVersion = 4','HostId = $env:BONSAI_TOOLS_CACHE_HOST','SourceId = $env:BONSAI_TOOLS_SOURCE_ID',"Toolchain = 'nightly-2026-12-12-aarch64-pc-windows-msvc'")) {
                 Assert-Ci ($steps[$step].Contains($fragment)) $fragment
             }
         }

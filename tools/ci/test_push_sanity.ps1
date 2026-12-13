@@ -51,7 +51,7 @@ function Get-PushRecoveryTemplate {
     $scratch = New-CiScratch 'bonsai-push-template-'
     $repository = Join-Path $scratch 'repository'
     foreach ($path in @('Cargo.toml', 'Cargo.lock', '.cargo/fixture.txt', 'tools/ci/fixture.txt', 'src/artifacts/fixture.txt', 'src/windows-process/fixture.txt', 'src/windows-credentials/fixture.txt')) { Write-CiFixture $repository $path 'Inert committed build identity; no Cargo consumer.' }
-    Write-CiFixture $repository 'rust-toolchain.toml' "[toolchain]`nchannel = `"nightly-2026-11-29`"`n"
+    Write-CiFixture $repository 'rust-toolchain.toml' "[toolchain]`nchannel = `"nightly-2026-12-12`"`n"
     Write-CiFixture $repository 'tools/ci/native-boundary.runner.json' 'Committed runtime-only manifest.'
     foreach ($name in $pushPolicy) { Write-CiFixture $repository "tools/ci/$name" "Committed checking policy: $name" }
     Write-CiFixture $repository 'tools/ci/check_push_sanity.ps1' 'Committed preparation adapter.'
@@ -320,7 +320,7 @@ $cases = [ordered]@{
         try {
             $repository = Join-Path $scratch 'repository'; $target = Join-Path $scratch 'absent/cache/target'
             foreach ($path in @('Cargo.toml', 'Cargo.lock', '.cargo/fixture.txt', 'tools/ci/fixture.txt', 'src/artifacts/fixture.txt', 'src/windows-process/fixture.txt', 'src/windows-credentials/fixture.txt')) { Write-CiFixture $repository $path 'Inert source identity fixture; no compiler consumer.' }
-            Write-CiFixture $repository 'rust-toolchain.toml' "[toolchain]`nchannel = `"nightly-2026-11-29`"`n"
+            Write-CiFixture $repository 'rust-toolchain.toml' "[toolchain]`nchannel = `"nightly-2026-12-12`"`n"
             & git -C $repository init --quiet
             if ($LASTEXITCODE) { throw 'Cannot initialize fresh preparation fixture.' }
             & git -C $repository add --all
@@ -340,7 +340,7 @@ $cases = [ordered]@{
                 function cargo { param([string]$Toolchain) throw "Cold-start reached committed bootstrap ($Toolchain); Cargo must not run." }
                 # Any read fails immediately, exposing open-pipe hangs without hanging CI.
                 [Console]::SetIn($unreadableInput)
-                Assert-CiReject { & $adapter -Root $repository -TargetDirectory $target -Prepare -PreparationCommit $preparationCommit } 'nightly-2026-11-29'
+                Assert-CiReject { & $adapter -Root $repository -TargetDirectory $target -Prepare -PreparationCommit $preparationCommit } 'nightly-2026-12-12'
             } finally { [Console]::SetIn($originalInput) }
             Assert-Ci (-not (Test-Path -LiteralPath (Join-Path $target 'push-checker.json'))) 'Failed fresh preparation published a receipt.'
         } finally { Remove-CiScratch $scratch }
@@ -372,7 +372,7 @@ $cases = [ordered]@{
         try {
             $repository = Join-Path $scratch 'repository'; $target = Join-Path $scratch 'target'
             foreach ($path in @('Cargo.toml', 'Cargo.lock', '.cargo/fixture.txt', 'tools/ci/fixture.txt', 'src/artifacts/fixture.txt', 'src/windows-process/fixture.txt', 'src/windows-credentials/fixture.txt')) { Write-CiFixture $repository $path 'Inert source identity fixture; no compiler consumer.' }
-            Write-CiFixture $repository 'rust-toolchain.toml' "[toolchain]`nchannel = `"nightly-2026-11-29`"`n"
+            Write-CiFixture $repository 'rust-toolchain.toml' "[toolchain]`nchannel = `"nightly-2026-12-12`"`n"
             & git -C $repository init --quiet
             if ($LASTEXITCODE) { throw 'Cannot initialize cargo-path fixture.' }
             & git -C $repository add --all

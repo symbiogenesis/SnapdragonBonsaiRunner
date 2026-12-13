@@ -520,9 +520,9 @@ mod tests {
     use super::*;
 
     #[cfg(windows)]
-    const FIXTURE_TOOLCHAIN: &str = "nightly-2026-11-29-aarch64-pc-windows-msvc";
+    const FIXTURE_TOOLCHAIN: &str = "nightly-2026-12-12-aarch64-pc-windows-msvc";
     #[cfg(not(windows))]
-    const FIXTURE_TOOLCHAIN: &str = "nightly-2026-11-29";
+    const FIXTURE_TOOLCHAIN: &str = "nightly-2026-12-12";
 
     #[cfg(windows)]
     #[test]
@@ -644,8 +644,8 @@ mod tests {
     #[test]
     fn toolchain_pin_matches_regression_host() -> Result<()> {
         let mut request = fixture();
-        let linux = "nightly-2026-11-29-aarch64-unknown-linux-gnu";
-        let windows = "nightly-2026-11-29-aarch64-pc-windows-msvc";
+        let linux = "nightly-2026-12-12-aarch64-unknown-linux-gnu";
+        let windows = "nightly-2026-12-12-aarch64-pc-windows-msvc";
         let (native, foreign) = if cfg!(windows) {
             (windows, linux)
         } else {

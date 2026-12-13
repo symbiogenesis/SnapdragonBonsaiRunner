@@ -732,9 +732,9 @@ fn check_hexagon_workflow(workflow: &Workflow) -> Result<()> {
         "tools/hexagon/sdk-reader/Cargo.toml",
         "$config = Join-Path $env:GITHUB_WORKSPACE '.cargo/config.toml'",
         "Bonsai-Sdk-Reader-Checks",
-        "cargo +nightly-2026-11-29-aarch64-pc-windows-msvc fmt --manifest-path $manifest -- --check",
-        "cargo +nightly-2026-11-29-aarch64-pc-windows-msvc clippy --locked --release --manifest-path $manifest --config $config --target-dir $target --all-targets -- -D warnings",
-        "cargo +nightly-2026-11-29-aarch64-pc-windows-msvc test --locked --release --manifest-path $manifest --config $config --target-dir $target",
+        "cargo +nightly-2026-12-12-aarch64-pc-windows-msvc fmt --manifest-path $manifest -- --check",
+        "cargo +nightly-2026-12-12-aarch64-pc-windows-msvc clippy --locked --release --manifest-path $manifest --config $config --target-dir $target --all-targets -- -D warnings",
+        "cargo +nightly-2026-12-12-aarch64-pc-windows-msvc test --locked --release --manifest-path $manifest --config $config --target-dir $target",
     ] {
         require(
             layout.any_step_run_contains(fragment),
@@ -2533,11 +2533,11 @@ pub(in crate::command) fn verify_foundation_handoff(
             "foundation changes job configuration mismatch.",
         )?;
         require(
-            !planner.any_step_run_contains("cargo +nightly-2026-11-29 test"),
+            !planner.any_step_run_contains("cargo +nightly-2026-12-12 test"),
             "Foundation regressions must not delay the planner.",
         )?;
         check_planner_cache_workflows(root, planner, validate_job, candidate_mode)?;
-        check_foundation_linux_cache(planner, "impact", "cargo +nightly-2026-11-29 run --locked")?;
+        check_foundation_linux_cache(planner, "impact", "cargo +nightly-2026-12-12 run --locked")?;
         orchestration
     } else {
         planner
@@ -2578,7 +2578,7 @@ pub(in crate::command) fn verify_foundation_handoff(
         "foundation orchestration cache path/restore-keys mismatch.",
     )?;
     for fragment in [
-        "cargo +nightly-2026-11-29 test --locked",
+        "cargo +nightly-2026-12-12 test --locked",
         "test_native_ci_cache.ps1",
         "test_tools_cache_inputs.ps1",
         "test_rust_toolchain.ps1",
@@ -2601,7 +2601,7 @@ pub(in crate::command) fn verify_foundation_handoff(
     check_foundation_linux_cache(
         orchestration,
         "ci-regressions",
-        "cargo +nightly-2026-11-29 test --locked",
+        "cargo +nightly-2026-12-12 test --locked",
     )?;
     let bonsai_tools_inputs = config["package_inputs"]["bonsai-tools"]
         .as_array()
@@ -3352,12 +3352,12 @@ mod tests {
             (
                 "changes",
                 "impact",
-                "cargo +nightly-2026-11-29 run --locked",
+                "cargo +nightly-2026-12-12 run --locked",
             ),
             (
                 "orchestration",
                 "ci-regressions",
-                "cargo +nightly-2026-11-29 test --locked",
+                "cargo +nightly-2026-12-12 test --locked",
             ),
         ] {
             for (old, new) in [

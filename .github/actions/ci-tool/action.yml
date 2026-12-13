@@ -29,20 +29,20 @@ runs:
       with:
         path: ${{ env.BONSAI_CI_PACKAGE }}
         # No fallback keys: only identical inputs can skip compilation.
-        key: native-ci-executable-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.BONSAI_CI_CACHE_HOST }}-nightly-2026-11-29-${{ env.BONSAI_CI_SOURCE_ID }}
+        key: native-ci-executable-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.BONSAI_CI_CACHE_HOST }}-nightly-2026-12-12-${{ env.BONSAI_CI_SOURCE_ID }}
     - uses: $/.github/actions/rust-toolchain
       if: env.BONSAI_CI_PATH == '' && steps.executable-cache.outputs.cache-hit != 'true'
       with:
-        toolchain: nightly-2026-11-29-aarch64-pc-windows-msvc
+        toolchain: nightly-2026-12-12-aarch64-pc-windows-msvc
     - name: Reuse the CI command build artifacts after an executable miss
       if: env.BONSAI_CI_PATH == '' && steps.executable-cache.outputs.cache-hit != 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/Bonsai-CiBootstrap
-        key: native-ci-v4-${{ runner.os }}-${{ runner.arch }}-nightly-2026-11-29-${{ env.BONSAI_CI_SOURCE_ID }}-${{ env.BONSAI_CI_CACHE_HOST }}
+        key: native-ci-v4-${{ runner.os }}-${{ runner.arch }}-nightly-2026-12-12-${{ env.BONSAI_CI_SOURCE_ID }}-${{ env.BONSAI_CI_CACHE_HOST }}
         restore-keys: |
-          native-ci-v4-${{ runner.os }}-${{ runner.arch }}-nightly-2026-11-29-${{ env.BONSAI_CI_SOURCE_ID }}-
-          native-ci-v4-${{ runner.os }}-${{ runner.arch }}-nightly-2026-11-29-
+          native-ci-v4-${{ runner.os }}-${{ runner.arch }}-nightly-2026-12-12-${{ env.BONSAI_CI_SOURCE_ID }}-
+          native-ci-v4-${{ runner.os }}-${{ runner.arch }}-nightly-2026-12-12-
     - name: Build the CI executable only after its inputs change
       if: env.BONSAI_CI_PATH == '' && steps.executable-cache.outputs.cache-hit != 'true'
       shell: pwsh
@@ -60,11 +60,11 @@ runs:
         $ErrorActionPreference = 'Stop'
         $PSNativeCommandUseErrorActionPreference = $true
         $target = Join-Path $env:RUNNER_TEMP 'Bonsai-CiBootstrap'
-        cargo +nightly-2026-11-29-aarch64-pc-windows-msvc build --locked --release --manifest-path (Join-Path $env:GITHUB_WORKSPACE 'Cargo.toml') --config (Join-Path $env:GITHUB_WORKSPACE '.cargo/config.toml') --package bonsai-ci --bin bonsai-ci --target-dir $target
+        cargo +nightly-2026-12-12-aarch64-pc-windows-msvc build --locked --release --manifest-path (Join-Path $env:GITHUB_WORKSPACE 'Cargo.toml') --config (Join-Path $env:GITHUB_WORKSPACE '.cargo/config.toml') --package bonsai-ci --bin bonsai-ci --target-dir $target
         [void][IO.Directory]::CreateDirectory($env:BONSAI_CI_PACKAGE)
         Copy-Item -LiteralPath (Join-Path $target 'release/bonsai-ci.exe') -Destination (Join-Path $env:BONSAI_CI_PACKAGE 'bonsai-ci.exe')
         $compiler = Join-Path $env:RUNNER_TEMP 'Bonsai-CiBootstrap-Compiler.txt'
-        rustup run nightly-2026-11-29-aarch64-pc-windows-msvc rustc -vV | Set-Content -LiteralPath $compiler -Encoding utf8NoBOM
+        rustup run nightly-2026-12-12-aarch64-pc-windows-msvc rustc -vV | Set-Content -LiteralPath $compiler -Encoding utf8NoBOM
         & (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/native_ci_cache.ps1') create -PackageDirectory $env:BONSAI_CI_PACKAGE -SourceId $env:BONSAI_CI_SOURCE_ID -HostId $env:BONSAI_CI_CACHE_HOST -Compiler $compiler
     - name: Verify cached CI bytes before selecting a separate executable image
       if: env.BONSAI_CI_PATH == ''

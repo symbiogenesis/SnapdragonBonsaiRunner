@@ -406,11 +406,11 @@ mod tests {
         );
 
         let fallback = Path::new("C:/Runner/target");
-        let without_inherited = runner_broker_command("nightly-2026-11-29", Some(fallback), None)?;
+        let without_inherited = runner_broker_command("nightly-2026-12-12", Some(fallback), None)?;
         assert_eq!(
             without_inherited.args,
             vec![
-                "+nightly-2026-11-29",
+                "+nightly-2026-12-12",
                 "test",
                 "--locked",
                 "--offline",
@@ -425,7 +425,7 @@ mod tests {
 
         let inherited = OsString::from("C:/SharedTarget");
         let with_inherited =
-            runner_broker_command("nightly-2026-11-29", Some(fallback), Some(&inherited))?;
+            runner_broker_command("nightly-2026-12-12", Some(fallback), Some(&inherited))?;
         assert!(!with_inherited.args.contains(&"--target-dir".to_owned()));
         Ok(())
     }

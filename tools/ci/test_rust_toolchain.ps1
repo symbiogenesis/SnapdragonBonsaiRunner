@@ -8,7 +8,7 @@ function Invoke-ToolchainFixture([object[]]$Phases) {
     $scratch=New-CiScratch 'bonsai-toolchain-control-'; $original=@{}; foreach ($entry in [Environment]::GetEnvironmentVariables().GetEnumerator()) { $original[$entry.Key]=$entry.Value }
     try {
         $initial = @{
-            PINNED_TOOLCHAIN='nightly-2026-11-29-aarch64-pc-windows-msvc'; REQUIRED_COMPONENTS='rustfmt,clippy'; REQUIRED_TARGETS=''; EXPECTED_HOST=''
+            PINNED_TOOLCHAIN='nightly-2026-12-12-aarch64-pc-windows-msvc'; REQUIRED_COMPONENTS='rustfmt,clippy'; REQUIRED_TARGETS=''; EXPECTED_HOST=''
             RUNNER_ENVIRONMENT='github-hosted'; ImageOS='fixture-os'; ImageVersion='fixture-image'
             RUNNER_TEMP=$scratch
             GITHUB_OUTPUT=(Join-Path $scratch 'output'); GITHUB_ENV=(Join-Path $scratch 'environment')
@@ -83,7 +83,7 @@ $cases=[ordered]@{
     )
     Assert-Ci (@($results | Where-Object Failure).Count -eq 0)
     Assert-Ci (-not $results[0].Published.ContainsKey('RUSTUP_HOME'))
-    $toolchain = 'nightly-2026-11-29-aarch64-pc-windows-msvc'
+    $toolchain = 'nightly-2026-12-12-aarch64-pc-windows-msvc'
     $ownerToolchains = Join-Path $results[0].RunnerTemp 'rustup/toolchains'
     Assert-CiEqual $results[0].Outputs['toolchain-path'] (Join-Path $ownerToolchains $toolchain)
     if ($IsWindows) {
@@ -96,7 +96,7 @@ $cases=[ordered]@{
     }
  }
  only_non_windows_archives_can_supply_the_compiler={
-    $installArguments = @('toolchain','install','nightly-2026-11-29-aarch64-pc-windows-msvc','--profile','minimal','--no-self-update','--component','clippy,rustfmt')
+    $installArguments = @('toolchain','install','nightly-2026-12-12-aarch64-pc-windows-msvc','--profile','minimal','--no-self-update','--component','clippy,rustfmt')
     $validArchiveHit = if ($IsWindows) { 'false' } else { 'true' }
     $scenarios = @(
         @{CacheResult='true'; CompilerPresent='false'; CacheHit='false'},
@@ -144,7 +144,7 @@ $cases=[ordered]@{
     Assert-Ci ($results[0].Outputs['reuse-key'] -cne $results[2].Outputs['reuse-key'])
     Assert-Ci ($results[0].Outputs['target-key'] -cne $results[2].Outputs['target-key'])
     Assert-CiEqual $results[3].TargetAddCalls.Count 1
-    Assert-CiEqual $results[3].TargetAddCalls[0] @('target','add','--toolchain','nightly-2026-11-29-aarch64-pc-windows-msvc','x86_64-pc-windows-msvc')
+    Assert-CiEqual $results[3].TargetAddCalls[0] @('target','add','--toolchain','nightly-2026-12-12-aarch64-pc-windows-msvc','x86_64-pc-windows-msvc')
     Assert-Ci (@($results[0..4] | Where-Object Failure).Count -eq 0)
     Assert-Ci (-not [string]::IsNullOrEmpty($results[5].Failure))
  }

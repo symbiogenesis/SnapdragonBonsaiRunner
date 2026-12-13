@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 mod candidates;
 mod capture;
 
-const CHANNEL: &str = "nightly-2026-11-29-aarch64-pc-windows-msvc";
+const CHANNEL: &str = "nightly-2026-12-12-aarch64-pc-windows-msvc";
 const RECEIPT_LIMIT: usize = 65_536;
 
 #[derive(Deserialize)]

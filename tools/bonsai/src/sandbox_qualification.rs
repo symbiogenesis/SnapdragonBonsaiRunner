@@ -45,7 +45,7 @@ const CASES: &[(&str, &str)] = &[
         "contained_verification_retains_exact_artifact_and_credential",
     ),
 ];
-const TOOLCHAIN: &str = "nightly-2026-11-29-aarch64-pc-windows-msvc";
+const TOOLCHAIN: &str = "nightly-2026-12-12-aarch64-pc-windows-msvc";
 const MXC_SDK_VERSION: &str = "1.1.0";
 // Fixed controls contain different numbers of ten-second native waits. Keep
 // their conservative remaining estimates attached to the original case order.
