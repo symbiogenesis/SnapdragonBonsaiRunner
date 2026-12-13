@@ -3462,15 +3462,24 @@ mod tests {
 
     #[test]
     fn readiness_blocks_default_flip_on_missing_or_failed_gates() -> crate::Result<()> {
-        let res = readiness(json!({
+        let request = json!({
             "schemaVersion": 1,
             "operation": "readiness",
             "track": "zwz2-projector",
-        }))?;
+        });
+        let unsupported =
+            readiness_with_prism_lock(request.clone(), &simulated_prism_lock("0.1.54")?)?;
+        assert_eq!(
+            unsupported["gates"]["prismRuntimeSupport"]["status"],
+            "blocked"
+        );
+        assert_eq!(unsupported["defaultMayFlip"], false);
+
+        let res = readiness(request)?;
         assert_eq!(res["defaultEnabledInLock"], false);
         assert_eq!(res["defaultMayFlip"], false);
         assert_eq!(res["gates"]["apache2LicenseAndLock"]["status"], "passed");
-        assert_eq!(res["gates"]["prismRuntimeSupport"]["status"], "blocked");
+        assert_eq!(res["gates"]["prismRuntimeSupport"]["status"], "passed");
         assert_eq!(res["gates"]["u5GraderCalibration"]["status"], "pending");
         assert!(
             !res["remainingBlockers"]
@@ -3536,16 +3545,15 @@ mod tests {
     const TEST_ZERO_PROMPT_SHA: &str =
         "c8bbbb809cfaf0f7722d54a72e106c8fc74f8b3c95b459151063a734ee66987f";
 
-    fn simulated_prism_lock_0_1_55() -> crate::Result<String> {
+    fn simulated_prism_lock(version: &str) -> crate::Result<String> {
         let mut lock: Value = serde_json::from_str(PRISM_LOCK).map_err(|e| e.to_string())?;
-        lock["version"] = json!("0.1.55");
-        lock["release"] = json!("v0.1.55");
+        lock["version"] = json!(version);
+        lock["release"] = json!(format!("v{version}"));
         serde_json::to_string(&lock).map_err(|e| e.to_string())
     }
 
     struct HeldoutPairFixture {
         request: Value,
-        capture_doc: Value,
         scored_path: PathBuf,
     }
 
@@ -3995,7 +4003,6 @@ mod tests {
         }
         Ok(HeldoutPairFixture {
             request,
-            capture_doc,
             scored_path,
         })
     }
@@ -4004,7 +4011,7 @@ mod tests {
     fn compare_projector_heldout_pair_verifies_pass_failures_source_built_daisyrose_and_tamper()
     -> crate::Result<()> {
         let dir = temp_dir("heldout-pair")?;
-        let lock_0_1_55 = simulated_prism_lock_0_1_55()?;
+        let lock_0_1_55 = simulated_prism_lock("0.1.55")?;
         let win_cases = [PairImageCase {
             baseline_correct: false,
             baseline_decision: "ungrounded",
@@ -4183,18 +4190,12 @@ mod tests {
         bad_apply_sha["applyReceiptSha256"] = json!("ab".repeat(32));
         assert!(compare_projector_with_lock(bad_apply_sha, &lock_0_1_55).is_err());
 
-        // False promotionEligible=true under 0.1.54 compiled lock is rejected.
-        let mut false_promo_doc = pass_fx.capture_doc.clone();
-        false_promo_doc["promotionEligible"] = json!(true);
-        let false_promo_bytes =
-            serde_json::to_vec_pretty(&false_promo_doc).map_err(|e| e.to_string())?;
-        let false_promo_path = dir.join("false-promo-cap.json");
-        fs::write(&false_promo_path, &false_promo_bytes).map_err(|e| e.to_string())?;
-        let mut false_promo_req = pass_fx.request.clone();
-        false_promo_req["captureReceiptPath"] = json!(false_promo_path);
-        false_promo_req["captureReceiptSha256"] =
-            json!(crate::identity::sha256(&false_promo_bytes));
-        assert!(compare_projector(false_promo_req).is_err());
+        // The same eligible capture must be rejected below the runtime threshold.
+        let lock_0_1_54 = simulated_prism_lock("0.1.54")?;
+        assert!(
+            compare_projector_with_lock(pass_fx.request.clone(), &lock_0_1_54)
+                .is_err_and(|error| error.contains("promotionEligible"))
+        );
 
         // Tampering scored evidence on disk fails updatedEvidenceSha256 check.
         let mut scored_doc: Value =
@@ -4316,7 +4317,7 @@ mod tests {
             u5_pins.push(json!({ "path": dest, "sha256": crate::identity::sha256(&bytes) }));
         }
         let discovery_pin = stage_completed_x2_discovery(root, &dir)?;
-        let lock_0_1_55 = simulated_prism_lock_0_1_55()?;
+        let lock_0_1_55 = simulated_prism_lock("0.1.55")?;
 
         let none_win_cases = [PairImageCase {
             baseline_correct: false,
@@ -4375,7 +4376,7 @@ mod tests {
         );
         assert_eq!(
             blocked_res["gates"]["prismRuntimeSupport"]["status"],
-            "blocked"
+            "passed"
         );
         assert_eq!(
             blocked_res["gates"]["u5GraderCalibration"]["status"],
@@ -5072,7 +5073,7 @@ mod tests {
             .nth(2)
             .ok_or("Missing repo root.")?;
         let dir = temp_dir("projector-review-pipeline")?;
-        let lock_0_1_55 = simulated_prism_lock_0_1_55()?;
+        let lock_0_1_55 = simulated_prism_lock("0.1.55")?;
         let win_cases = [PairImageCase {
             baseline_correct: false,
             baseline_decision: "ungrounded",

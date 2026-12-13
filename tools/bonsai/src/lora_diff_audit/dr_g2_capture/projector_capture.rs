@@ -1211,7 +1211,7 @@ mod tests {
 
     #[test]
     fn promotion_eligibility_and_text_parity_enforce_fail_closed_gates() -> crate::Result<()> {
-        assert!(!is_promotion_eligible(
+        assert!(is_promotion_eligible(
             "compiled-prism-lock",
             true,
             false,
