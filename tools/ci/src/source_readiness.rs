@@ -346,13 +346,11 @@ impl Inspection {
                 report.failures.push(error);
             }
         }
-        entry["status"] = json!(
-            if report.failures.is_empty() && report.missing_jobs.is_empty() {
-                "covered"
-            } else {
-                "incomplete"
-            }
-        );
+        entry["status"] = json!(if report.complete() {
+            "covered"
+        } else {
+            "incomplete"
+        });
         entry["jobs"] = json!(report);
     }
 }
@@ -364,6 +362,7 @@ fn inspect(
     mut fetch_run: impl FnMut(&str) -> Result<Run>,
     mut fetch_latest: impl FnMut(&str) -> Result<Runs>,
     fetch_page: impl FnMut(&str) -> Result<Jobs>,
+    fetch_artifacts: impl FnMut(&str) -> Result<Value>,
 ) -> Result<Inspection> {
     let route = format!("actions/runs/{}", attempt.run_id);
     let mut read = || -> Result<Run> {
@@ -406,12 +405,16 @@ fn inspect(
         });
     }
     let jobs = read_job_pages(&run, revision, fetch_page)?;
+    let mut report = reconcile(scope, run.event == "push", &jobs);
+    if scope == Scope::Foundation {
+        artifacts::check(&run, revision, &jobs, &mut report, fetch_artifacts)?;
+    }
     let after = read()?;
     if after.event != run.event || !after.succeeded()? {
         return Err("Workflow changed during job intake.".into());
     }
     Ok(Inspection {
-        jobs: Some(reconcile(scope, run.event == "push", &jobs)),
+        jobs: Some(report),
         event: run.event,
     })
 }
@@ -445,6 +448,7 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
                 scope,
                 sha,
                 attempt,
+                |route| github_read(root, repo, route),
                 |route| github_read(root, repo, route),
                 |route| github_read(root, repo, route),
                 |route| github_read(root, repo, route),
@@ -553,6 +557,7 @@ mod tests {
                 serde_json::from_value(json!({"total_count":jobs.len(), "jobs":jobs}))
                     .map_err(|error| error.to_string())
             },
+            |_| Ok(json!({"total_count":0, "artifacts":[]})),
         )
     }
 
@@ -683,6 +688,7 @@ mod tests {
                 serde_json::from_value(json!({"total_count":jobs.len(),"jobs":jobs}))
                     .map_err(|e| e.to_string())
             },
+            |_| Ok(json!({"total_count":0, "artifacts":[]})),
         );
         assert!(result.is_err_and(|e| e.contains("attempt or event")));
     }
