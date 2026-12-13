@@ -3870,6 +3870,9 @@ async fn run_startup_with_timeout<T, F: Future<Output = Result<T, LaunchError>>>
             return Poll::Ready(Err(LaunchError::Backend));
         }
         let result = startup.as_mut().poll(cx);
+        if result.is_ready() && shutdown.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(LaunchError::Cancelled));
+        }
         if Instant::now() >= deadline {
             return Poll::Ready(Err(LaunchError::Backend));
         }
@@ -3952,6 +3955,12 @@ async fn wait_ready_models_pipe(
             .await
             .ok_or_else(|| guard.check_or_backend())?;
         guard.check()?;
+        // A final response may already be queued when the pipe fails. Do
+        // not publish readiness if the worker has since revoked it.
+        backend
+            .wait_server_ready(deadline)
+            .await
+            .map_err(|_| guard.check_or_backend())?;
         Ok(models)
     })
     .await

@@ -482,8 +482,10 @@ strict framing and short absolute I/O deadlines. Pipe readiness and subsequent
 probes share the startup deadline. The clock starts before the first worker
 attempt, after artifact verification and credential setup. Memory recovery
 attempts use the time remaining on that clock. Process creation checks for
-Stop and remaining time after synchronous launch admission. Readiness at
-expiry is rejected and worker output closure revokes it. Same-user/admin
+Stop and remaining time after synchronous launch admission. Stop wins if it
+arrives during the final readiness poll. Readiness at expiry is rejected.
+A duplicate ready frame or either pipe worker failing permanently revokes
+readiness, including when the final model response is already buffered. Same-user/admin
 interference remains outside this development assurance.
 
 Startup and serving monitor process exit, private bytes, working set and the
