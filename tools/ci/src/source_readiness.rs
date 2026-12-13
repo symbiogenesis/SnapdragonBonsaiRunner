@@ -851,7 +851,11 @@ mod tests {
                 serde_json::from_value(json!({"total_count":jobs.len(),"jobs":jobs}))
                     .map_err(|e| e.to_string())
             },
-            |_| Ok(json!({"total_count":0, "artifacts":[]})),
+            |run, jobs, report| {
+                artifacts::check(run, REVISION, jobs, report, None, |_| {
+                    Ok(json!({"total_count":0, "artifacts":[]}))
+                })
+            },
         );
         assert!(result.is_err_and(|e| e.contains("attempt or event")));
     }
