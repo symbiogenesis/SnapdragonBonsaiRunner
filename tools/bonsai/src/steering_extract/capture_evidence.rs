@@ -154,6 +154,9 @@ impl<'a> CaptureInventory<'a> {
             let summary: Summary = crate::bounded_input::read_json_bytes(&summary)?;
             let event = summary.capture;
             let invocation = summary.capture_invocation;
+            if event.token_count != 1 || cap.per_layer_vectors[0].len() != 1 {
+                return Err("Pinned residual capture requires only the final prompt token.".into());
+            }
             if summary.schema_version != 1
                 || summary.kind != "weight-editing-steering-pipeline-receipt"
                 || summary.operation != "capture"
@@ -168,9 +171,7 @@ impl<'a> CaptureInventory<'a> {
                 || event.bytes != bytes.len()
                 || event.dim != cap.dim
                 || event.layers != cap.layer_indices
-                || event.token_count != cap.per_layer_vectors[0].len()
                 || !(1..=8192).contains(&event.prompt_token_count)
-                || event.token_count > event.prompt_token_count
             {
                 return Err("Capture producer, graph, invocation or SB2CAP01 bytes differ from the declared evidence.".into());
             }

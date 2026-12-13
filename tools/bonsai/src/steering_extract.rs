@@ -2204,7 +2204,7 @@ mod tests {
                 "capture": {
                     "event": "residual-capture", "identity": "frozen-graph", "model_sha256": model,
                     "sha256": crate::identity::sha256(&bytes), "bytes": bytes.len(), "dim": dim,
-                    "layers": [0], "tokenCount": 1, "promptTokenCount": 1
+                    "layers": [0], "tokenCount": 1, "promptTokenCount": 3
                 }
             }).to_string();
             std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
@@ -2301,6 +2301,33 @@ mod tests {
         request["negativeCapturePaths"] = request["positiveCapturePaths"].clone();
         assert!(run(request).is_err_and(|e| e.contains("repeated SB2CAP01")));
         assert_eq!(std::fs::read(output).map_err(|e| e.to_string())?, published);
+        Ok(())
+    }
+
+    #[test]
+    fn pinned_checker_cannot_supply_multiple_rows_for_a_single_prompt() -> crate::Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SteerPositions")?;
+        let mut request = capture_fixture(scratch.path(), &"b".repeat(64), 2, 1)?;
+        request["operation"] = json!("extract");
+        let output = scratch.join("bundle");
+        request["outputPath"] = json!(output);
+        // Even a matching receipt and digest cannot assign two prompt
+        // positions to the pinned final-token-only checker.
+        let bytes = build_sb2cap01_bytes(2, 1, &[0], &[vec![vec![2.0, 1.0], vec![3.0, 1.0]]])?;
+        std::fs::write(scratch.join("positive"), &bytes).map_err(|e| e.to_string())?;
+        let path = scratch.join("positive.json");
+        let mut receipt: Value = crate::bounded_input::read_json_bytes(
+            &std::fs::read(&path).map_err(|e| e.to_string())?,
+        )?;
+        receipt["capture"]["sha256"] = json!(crate::identity::sha256(&bytes));
+        receipt["capture"]["bytes"] = json!(bytes.len());
+        receipt["capture"]["tokenCount"] = json!(2);
+        let raw = receipt.to_string();
+        std::fs::write(path, &raw).map_err(|e| e.to_string())?;
+        request["captureEvidence"]["positive"][0]["sha256"] =
+            json!(crate::identity::sha256(raw.as_bytes()));
+        assert!(run(request).is_err_and(|e| e.contains("final prompt token")));
+        assert!(!output.exists());
         Ok(())
     }
 
