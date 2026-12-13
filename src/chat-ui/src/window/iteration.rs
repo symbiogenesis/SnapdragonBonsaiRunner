@@ -370,6 +370,7 @@ impl State {
             );
         let settings = (
             self.extra_effort,
+            self.cognitive,
             self.auto_continue,
             self.enable_thinking,
             self.streaming_read_aloud,
@@ -400,6 +401,7 @@ impl State {
         self.committed = history;
         (
             self.extra_effort,
+            self.cognitive,
             self.auto_continue,
             self.enable_thinking,
             self.streaming_read_aloud,
@@ -1204,6 +1206,13 @@ mod tests {
     #[test]
     fn iteration_regenerates_selected_duplicate_turn_in_a_branch_with_exact_prefix() {
         let (mut state, commands) = fixture();
+        let settings = client::CognitiveOptions {
+            reasoning_effort: client::ReasoningEffort::Medium,
+            thinking_budget: client::ThinkingBudgetMode::Concise,
+            sampling_preset: client::SamplingPreset::Creative,
+            extra_effort_strategy: client::ExtraEffortStrategy::SequentialThinking,
+        };
+        state.cognitive = settings;
         let source = state.active_conversation;
         let answer = state.transcript.messages[3].id;
         state.message_action(MessageAction::Regenerate(answer));
@@ -1213,11 +1222,21 @@ mod tests {
         assert!(
             matches!(commands.try_recv(), Ok(Command::RestoreChat(history)) if history.len() == 2)
         );
-        assert!(
-            matches!(commands.try_recv(), Ok(Command::Send { text, enable_thinking: true, extra_effort: true, max_completion_tokens: 1024, .. }) if text == "Same question")
-        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::Send {
+                text,
+                cognitive,
+                enable_thinking: true,
+                extra_effort: true,
+                max_completion_tokens: 1024,
+                ..
+            }) if text == "Same question" && cognitive == settings
+        ));
+        assert_eq!(state.cognitive, settings);
         assert_eq!(state.conversations[0].id, state.active_conversation);
         let original = state.conversations[1].saved.as_ref();
+        assert!(original.is_some_and(|saved| saved.cognitive == settings));
         assert!(original.is_some_and(
             |saved| saved.committed.len() == 4 && saved.input == "Unsent source draft 🌱"
         ));
