@@ -330,7 +330,7 @@ fn inspect(
     fetch_page: impl FnMut(&str) -> Result<Jobs>,
 ) -> Result<Option<Coverage>> {
     let route = format!("actions/runs/{}", attempt.run_id);
-    let mut read = || {
+    let mut read = || -> Result<Run> {
         let run = fetch_run(&route)?;
         if run.id != attempt.run_id
             || run.run_attempt != attempt.run_attempt
