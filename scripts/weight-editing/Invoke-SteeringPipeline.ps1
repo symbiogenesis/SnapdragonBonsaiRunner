@@ -2,18 +2,29 @@
 
 <#
 .SYNOPSIS
-Pure-Rust surgical steering capture, extraction, inspection, bounded AC X2 planning, and teacher-forced comparison wrapper.
+Run Bonsai steering capture, extraction, opt-in activation, inspection, planning or comparison.
 .DESCRIPTION
 Wraps `swift_model_check residual-capture` (`Capture`), `bonsai-tools steering-extract` (`Extract`,
-`Inspect`, and `Plan`), and `bonsai-tools teacher-forced-compare` (`Compare`) using
+`Activate`, `Inspect`, and `Plan`), and `bonsai-tools teacher-forced-compare` (`Compare`) using
 WeightEditing.Common.psm1 budget tracking and host power snapshots, with zero Python.
+Activate replays the extraction recipe for the Bonsai base identified by the
+capture evidence. Only -ReplaceExisting may override a prior local choice.
+For writer captures, declare captureSite in the evidence. Extract and Activate
+select the corresponding site mask. The default post-block capture format works
+with earlier checkers.
+For Compare, supply the matching residual direction file for each arm that
+loaded one, including loaded-zero controls. Pin both stdout digests to bind
+the settings reported by the checker.
+Use a fresh -SummaryOutputPath for each run to preserve the receipt pins.
 .EXAMPLE
 ./scripts/weight-editing/Invoke-SteeringPipeline.ps1 -Operation Extract -Rank 2 -CastGate -PrintRequestOnly
+.EXAMPLE
+./scripts/weight-editing/Invoke-SteeringPipeline.ps1 -Operation Activate -DataDirectory C:\Bonsai -CaptureEvidencePath C:\Edits\evidence.json -PositiveCapturePaths C:\Edits\target.sb2cap01 -NegativeCapturePaths C:\Edits\contrast.sb2cap01 -PrintRequestOnly
 #>
 [CmdletBinding()]
 [OutputType([string])]
 param(
-    [ValidateSet('Capture', 'Extract', 'Inspect', 'Plan', 'Compare')]
+    [ValidateSet('Capture', 'Extract', 'Activate', 'Inspect', 'Plan', 'Compare')]
     [string]$Operation = 'Extract',
 
     [ValidateRange(1, 4)]
@@ -64,6 +75,10 @@ param(
     [string[]]$PreserveCapturePaths = @(),
     [string]$CaptureEvidencePath,
 
+    [string]$DataDirectory,
+    [string]$PrimaryPath,
+    [switch]$ReplaceExisting,
+
     [string]$InspectPath,
 
     [string]$ExpectedSha256,
@@ -77,6 +92,8 @@ param(
     [string]$Backend = 'auto',
     [ValidateRange(0, 18)]
     [int]$RowWorkers = 0,
+    [ValidateSet('post-block', 'attention', 'ffn-down')]
+    [string]$CaptureSite = 'post-block',
     [string]$LayerSelection,
     [int[]]$TokenIds = @(),
     [string]$TokenIdsPath,
@@ -93,12 +110,16 @@ param(
     [string]$TokenizerMetadataSha256,
     [string]$TemplateSha256,
     [string]$ReferenceDir,
+    [ValidateNotNullOrEmpty()]
+    [string]$ReferenceResidualDirectionPath,
     [string]$ReferenceStdoutSha256,
     [string]$ReferenceCheckerSha256,
     [string]$ReferenceSourceCommit,
     [ValidateSet('pq2', 'ptq1')]
     [string]$ReferenceVariant = 'pq2',
     [string]$CandidateDir,
+    [ValidateNotNullOrEmpty()]
+    [string]$CandidateResidualDirectionPath,
     [string]$CandidateStdoutSha256,
     [string]$CandidateCheckerSha256,
     [string]$CandidateSourceCommit,
@@ -171,7 +192,7 @@ function Resolve-CapturePathList {
         if ([string]::IsNullOrWhiteSpace($p)) {
             throw "$Label contains an empty path."
         }
-        $full = [System.IO.Path]::GetFullPath($p)
+        $full = $shellPaths.GetUnresolvedProviderPathFromPSPath($p)
         if ($RequireExisting -and -not (Test-Path -LiteralPath $full -PathType Leaf)) {
             throw "$Label file not found: '$full'."
         }
@@ -219,6 +240,36 @@ $deadlineTick = [Diagnostics.Stopwatch]::GetTimestamp() + [long]$BudgetSeconds *
 $tracker = New-BudgetTracker -BudgetSeconds $BudgetSeconds
 $powerBefore = Get-HostPowerSnapshot
 
+# PowerShell location can differ from the process working directory after Set-Location.
+$shellPaths = $ExecutionContext.SessionState.Path
+if ($BonsaiToolsPath) {
+    $BonsaiToolsPath = $shellPaths.GetUnresolvedProviderPathFromPSPath($BonsaiToolsPath)
+}
+if (-not [string]::IsNullOrWhiteSpace($SummaryOutputPath)) {
+    $summaryFile = $shellPaths.GetUnresolvedProviderPathFromPSPath($SummaryOutputPath)
+    $parentDir = Split-Path -LiteralPath $summaryFile
+    if (-not (Test-Path -LiteralPath $parentDir -PathType Container)) {
+        throw "SummaryOutputPath parent directory does not exist: '$parentDir'."
+    }
+    if (Test-Path -LiteralPath $summaryFile) {
+        throw "SummaryOutputPath must be a new file: '$summaryFile'."
+    }
+    foreach ($artifact in $OutputPath, $ExportV1Path) {
+        if ($artifact -and $shellPaths.GetUnresolvedProviderPathFromPSPath($artifact) -eq $summaryFile) {
+            throw 'SummaryOutputPath must differ from the capture or direction output.'
+        }
+    }
+}
+if ($Operation -ne 'Activate' -and ($DataDirectory -or $PrimaryPath -or $ReplaceExisting)) {
+    throw '-DataDirectory, -PrimaryPath and -ReplaceExisting apply only to -Operation Activate.'
+}
+if (($ReferenceResidualDirectionPath -or $CandidateResidualDirectionPath) -and
+    ($Operation -ne 'Compare' -or $CompareRequestPath)) {
+    throw 'Supply per-arm residual direction paths only for Compare without -CompareRequestPath.'
+}
+if ($PSBoundParameters.ContainsKey('CaptureSite') -and $Operation -notin 'Capture', 'Extract', 'Activate') {
+    throw '-CaptureSite applies only to Capture, Extract or Activate.'
+}
 if ($null -ne $NullSpaceRidge) {
     Assert-FiniteDouble -Value $NullSpaceRidge -Name 'NullSpaceRidge'
     if ($NullSpaceRidge -le 0.0) {
@@ -261,14 +312,23 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256) -and $ExpectedSha256 -cno
 
 $captureReceipt = $null
 $captureInvocation = $null
+$captureFailure = $null
 $steeringReceipt = $null
 $compareReceipt = $null
 
 switch ($Operation) {
     'Capture' {
         [void](Assert-WithinBudget -Tracker $tracker -Stage 'swift-model-check-residual-capture')
+        if ($CaptureSite -ne 'post-block' -and $ResidualDirectionSpec) {
+            throw 'Writer calibration requires an unsteered capture. Omit -ResidualDirectionSpec.'
+        }
+        $checkerPin = Resolve-HexDigestOrTemplate -Value $ExpectedCheckerSha256 -Length 64 -Label 'ExpectedCheckerSha256' -TemplateSeed 'capture-checker' -AllowPlaceholder:$PrintRequestOnly
+        if ($PrintRequestOnly) {
+            $isNariq = $ModelProfile -like 'nariq-*'
+            $variant = ($ModelProfile.ToLowerInvariant() -split '-')[-1]
+        }
         $resolvedSmc = if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath)) {
-            $full = [System.IO.Path]::GetFullPath($SwiftModelCheckPath)
+            $full = $shellPaths.GetUnresolvedProviderPathFromPSPath($SwiftModelCheckPath)
             if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $full -PathType Leaf)) {
                 throw "SwiftModelCheckPath not found: '$full'."
             }
@@ -280,19 +340,21 @@ switch ($Operation) {
         }
 
         $resolvedModel = if (-not [string]::IsNullOrWhiteSpace($ModelPath)) {
-            $full = [System.IO.Path]::GetFullPath($ModelPath)
+            $full = $shellPaths.GetUnresolvedProviderPathFromPSPath($ModelPath)
             if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $full -PathType Leaf)) {
                 throw "ModelPath not found: '$full'."
             }
             $full
         } elseif ($PrintRequestOnly) {
-            'C:\External\Models\Ternary-Bonsai-2.5-27B-PQ2_0.gguf'
+            $lockName = if ($isNariq) { 'nariq-qwen38' } else { 'bonsai-2-5-27b' }
+            $lock = Get-Content -LiteralPath (Join-Path $PSScriptRoot "../../config/$lockName.lock.json") -Raw -Encoding utf8 | ConvertFrom-Json
+            "C:\External\Models\$($lock.variants.$variant.filename)"
         } else {
             throw '-ModelPath is required for -Operation Capture.'
         }
 
         $resolvedOutput = if (-not [string]::IsNullOrWhiteSpace($OutputPath)) {
-            [System.IO.Path]::GetFullPath($OutputPath)
+            $shellPaths.GetUnresolvedProviderPathFromPSPath($OutputPath)
         } elseif ($PrintRequestOnly) {
             'C:\External\Captures\residual-capture.sb2cap01'
         } else {
@@ -302,7 +364,7 @@ switch ($Operation) {
         $effectiveTokens = @(if ($TokenIds.Count -gt 0) {
             @($TokenIds)
         } elseif (-not [string]::IsNullOrWhiteSpace($TokenIdsPath)) {
-            $tFull = [System.IO.Path]::GetFullPath($TokenIdsPath)
+            $tFull = $shellPaths.GetUnresolvedProviderPathFromPSPath($TokenIdsPath)
             if (-not (Test-Path -LiteralPath $tFull -PathType Leaf)) {
                 throw "TokenIdsPath not found: '$tFull'."
             }
@@ -325,80 +387,135 @@ switch ($Operation) {
         } else {
             'all'
         }
-
-        $smcArgs = [System.Collections.Generic.List[string]]::new()
-        switch ($ModelProfile) {
-            'bonsai-2-5-pq2'  { $smcArgs.Add('--bonsai-2-5'); $smcArgs.Add('pq2') }
-            'bonsai-2-5-ptq1' { $smcArgs.Add('--bonsai-2-5'); $smcArgs.Add('ptq1') }
-            'nariq-2.5bpw'    { $smcArgs.Add('--nariq'); $smcArgs.Add('2.5bpw') }
-            'nariq-3.0bpw'    { $smcArgs.Add('--nariq'); $smcArgs.Add('3.0bpw') }
-            'nariq-2.0bpw'    { $smcArgs.Add('--nariq'); $smcArgs.Add('2.0bpw') }
+        if ($effectiveLayers.Contains('@')) {
+            throw 'Select the writer with -CaptureSite and pass only layers to -LayerSelection.'
         }
-        if ($RowWorkers -gt 0) {
-            $smcArgs.Add('--row-workers')
-            $smcArgs.Add("$RowWorkers")
+        if ($CaptureSite -ne 'post-block') {
+            $effectiveLayers = "$($CaptureSite.ToLowerInvariant())@$effectiveLayers"
+        }
+
+        $request = [ordered]@{
+            operation = 'capture'
+            checkerPath = $resolvedSmc
+            expectedCheckerSha256 = $checkerPin
+            modelProfile = $ModelProfile.ToLowerInvariant()
+            modelPath = $resolvedModel
+            outputPath = $resolvedOutput
+            backend = $Backend.ToLowerInvariant()
+            rowWorkers = $RowWorkers
+            layerSelection = $effectiveLayers
+            tokens = @($effectiveTokens)
+            adapterScale = $MultiRankAdapterScale
+            sparseA = [bool]$MultiRankAdapterSparseA
+            deadlineTick = $deadlineTick
+            deadlineUnixMs = $tracker.startedUtc.AddSeconds($BudgetSeconds).ToUnixTimeMilliseconds()
         }
         if (-not [string]::IsNullOrWhiteSpace($MultiRankAdapterPath)) {
-            $adapterFull = [System.IO.Path]::GetFullPath($MultiRankAdapterPath)
+            $adapterFull = $shellPaths.GetUnresolvedProviderPathFromPSPath($MultiRankAdapterPath)
             if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $adapterFull -PathType Leaf)) {
                 throw "MultiRankAdapterPath not found: '$adapterFull'."
             }
-            $smcArgs.Add('--multi-rank-adapter')
-            $smcArgs.Add("${adapterFull}:${MultiRankAdapterScale}")
-            if ($MultiRankAdapterSparseA) {
-                $smcArgs.Add('--multi-rank-adapter-sparse-a')
-            }
+            $request.adapterPath = $adapterFull
+        } elseif ($MultiRankAdapterSparseA -or $MultiRankAdapterScale -ne 0.0) {
+            throw 'Adapter scale and sparse execution require -MultiRankAdapterPath.'
         }
         if (-not [string]::IsNullOrWhiteSpace($ResidualDirectionSpec)) {
-            $smcArgs.Add('--residual-direction')
-            $smcArgs.Add($ResidualDirectionSpec)
+            $request.residualDirection = $ResidualDirectionSpec
         }
 
-        $smcArgs.Add('residual-capture')
-        $smcArgs.Add($resolvedModel)
-        $smcArgs.Add($Backend)
-        $smcArgs.Add($resolvedOutput)
-        $smcArgs.Add($effectiveLayers)
-        $smcArgs.Add(($effectiveTokens -join ','))
-
         if ($PrintRequestOnly) {
+            # Keep the checker command preview alongside the actual native request.
+            $smcArgs = @(
+                if ($isNariq) { '--nariq' } else { '--bonsai-2-5' }
+                $variant
+                if ($RowWorkers -gt 0) {
+                    '--row-workers'
+                    "$RowWorkers"
+                }
+                if ($request.Contains('adapterPath')) {
+                    '--multi-rank-adapter'
+                    "$($request.adapterPath):$($request.adapterScale)"
+                    if ($request.sparseA) { '--multi-rank-adapter-sparse-a' }
+                }
+                if ($request.Contains('residualDirection')) {
+                    '--residual-direction'
+                    $request.residualDirection
+                }
+                'residual-capture'
+                $request.modelPath
+                $request.backend
+                $request.outputPath
+                $request.layerSelection
+                $request.tokens -join ','
+            )
             $captureReceipt = [pscustomobject]@{
                 status     = 'dry-run'
                 command    = 'residual-capture'
-                executable = $resolvedSmc
-                arguments  = $smcArgs.ToArray()
-                outputPath = $resolvedOutput
+                executable = $request.checkerPath
+                arguments  = $smcArgs
+                outputPath = $request.outputPath
+                request    = $request
             }
         } else {
-            $request = [ordered]@{
-                operation = 'capture'
-                checkerPath = $resolvedSmc
-                modelProfile = $ModelProfile
-                modelPath = $resolvedModel
-                outputPath = $resolvedOutput
-                backend = $Backend
-                rowWorkers = $RowWorkers
-                layerSelection = $effectiveLayers
-                tokens = @($effectiveTokens)
-                adapterScale = $MultiRankAdapterScale
-                sparseA = [bool]$MultiRankAdapterSparseA
-                deadlineTick = $deadlineTick
-                deadlineUnixMs = $tracker.startedUtc.AddSeconds($BudgetSeconds).ToUnixTimeMilliseconds()
+            try {
+                $captureResult = Invoke-BonsaiToolsJson -Command 'steering-extract' -Request $request -BonsaiToolsPath $BonsaiToolsPath
+                $captureReceipt = $captureResult.capture
+                $captureInvocation = $captureResult.captureInvocation
+            } catch {
+                # Collect the ending power observation before propagating the failure.
+                $captureFailure = $_
+                $captureReceipt = $null
+                $captureInvocation = $null
             }
-            if ($ExpectedCheckerSha256) { $request.expectedCheckerSha256 = $ExpectedCheckerSha256 }
-            if ($MultiRankAdapterPath) { $request.adapterPath = $adapterFull }
-            if ($ResidualDirectionSpec) { $request.residualDirection = $ResidualDirectionSpec }
-            $captureResult = Invoke-BonsaiToolsJson -Command 'steering-extract' -Request $request -BonsaiToolsPath $BonsaiToolsPath
-            $captureReceipt = $captureResult.capture
-            $captureInvocation = $captureResult.captureInvocation
         }
     }
 
-    'Extract' {
-        $resolvedOutput = if (-not [string]::IsNullOrWhiteSpace($OutputPath)) {
-            [System.IO.Path]::GetFullPath($OutputPath)
+    { $_ -in 'Extract', 'Activate' } {
+        $activate = $Operation -eq 'Activate'
+        if ($CaptureEvidencePath) {
+            $captureEvidence = Get-Content -Raw -Encoding utf8 -LiteralPath $CaptureEvidencePath | ConvertFrom-Json -Depth 16 -NoEnumerate
+            if ($null -eq $captureEvidence) {
+                throw '-CaptureEvidencePath must contain a capture evidence object.'
+            }
+            $pinnedSite = if ($captureEvidence.PSObject.Properties['captureSite']) {
+                $captureEvidence.captureSite
+            } else {
+                'post-block'
+            }
+            if ($PSBoundParameters.ContainsKey('CaptureSite') -and $CaptureSite -ne $pinnedSite) {
+                throw '-CaptureSite conflicts with captureEvidence.captureSite.'
+            }
+            $CaptureSite = $pinnedSite
+        } elseif ($CaptureSite -ne 'post-block' -and -not $PrintRequestOnly) {
+            throw 'Writer calibration requires -CaptureEvidencePath with captureSite.'
+        }
+        if ($CaptureSite -ne 'post-block') {
+            $writerMask = if ($CaptureSite -eq 'attention') { 6 } else { 8 }
+            if ($PSBoundParameters.ContainsKey('SiteMask') -and $SiteMask -ne $writerMask) {
+                throw "-CaptureSite $CaptureSite requires -SiteMask $writerMask."
+            }
+            $SiteMask = $writerMask
+        }
+        if ($null -ne $ThresholdQuantile -and -not $Rectified) {
+            throw '-ThresholdQuantile requires rectified steering.'
+        }
+        if ($null -ne $CastThresholdQuantile -and -not $CastGate) {
+            throw '-CastThresholdQuantile requires -CastGate.'
+        }
+        if ($activate) {
+            if ([string]::IsNullOrWhiteSpace($DataDirectory) -or [string]::IsNullOrWhiteSpace($CaptureEvidencePath)) {
+                throw '-Operation Activate requires -DataDirectory and -CaptureEvidencePath.'
+            }
+            if ($OutputPath -or $ExportV1Path) {
+                throw 'Activate owns the bundle output. Omit -OutputPath and -ExportV1Path.'
+            }
+            if ($PSBoundParameters.ContainsKey('ModelProfile')) {
+                throw 'Activate selects the Bonsai base from capture evidence. Omit -ModelProfile.'
+            }
+        } elseif (-not [string]::IsNullOrWhiteSpace($OutputPath)) {
+            $resolvedOutput = $shellPaths.GetUnresolvedProviderPathFromPSPath($OutputPath)
         } elseif ($PrintRequestOnly) {
-            'C:\External\Artifacts\steering-bundle.sb2str02'
+            $resolvedOutput = 'C:\External\Artifacts\steering-bundle.sb2str02'
         } else {
             throw '-OutputPath is required for -Operation Extract.'
         }
@@ -408,7 +525,7 @@ switch ($Operation) {
         } elseif ($PrintRequestOnly) {
             @('C:\External\Captures\positive.sb2cap01')
         } else {
-            throw '-PositiveCapturePaths is required for live -Operation Extract.'
+            throw "-PositiveCapturePaths is required for live -Operation $Operation."
         }
 
         $negPaths = if ($NegativeCapturePaths.Count -gt 0) {
@@ -416,27 +533,25 @@ switch ($Operation) {
         } elseif ($PrintRequestOnly) {
             @('C:\External\Captures\negative.sb2cap01')
         } else {
-            throw '-NegativeCapturePaths is required for live -Operation Extract.'
+            throw "-NegativeCapturePaths is required for live -Operation $Operation."
         }
 
         $request = [ordered]@{
             schemaVersion         = 1
-            operation             = 'extract'
             positiveCapturePaths  = @($posPaths)
             negativeCapturePaths  = @($negPaths)
             rank                  = $Rank
             biproject             = $Biproject
             siteMask              = $SiteMask
-            depthCurve            = $DepthCurve
+            depthCurve            = $DepthCurve.ToLowerInvariant()
             baseAlpha             = $BaseAlpha
             rectified             = $Rectified
             castGate              = [bool]$CastGate
             withdrawalTokens      = $WithdrawalTokens
             defaultNormPreserving = $DefaultNormPreserving
-            outputPath            = $resolvedOutput
         }
         if ($CaptureEvidencePath) {
-            $request.captureEvidence = Get-Content -Raw -Encoding utf8 -LiteralPath $CaptureEvidencePath | ConvertFrom-Json -Depth 16
+            $request.captureEvidence = $captureEvidence
         }
 
         if ($PreserveCapturePaths.Count -gt 0) {
@@ -451,21 +566,35 @@ switch ($Operation) {
         if ($null -ne $ThresholdQuantile) { $request['thresholdQuantile'] = [double]$ThresholdQuantile }
         if ($null -ne $CastThresholdQuantile) { $request['castThresholdQuantile'] = [double]$CastThresholdQuantile }
         if (-not [string]::IsNullOrWhiteSpace($ExportV1Path)) {
-            $resolvedV1 = [System.IO.Path]::GetFullPath($ExportV1Path)
+            $resolvedV1 = $shellPaths.GetUnresolvedProviderPathFromPSPath($ExportV1Path)
             if ($resolvedV1 -eq $resolvedOutput) {
                 throw 'ExportV1Path must differ from OutputPath.'
             }
             $request['exportV1Path'] = $resolvedV1
         }
 
-        [void](Assert-WithinBudget -Tracker $tracker -Stage 'steering-extract-extract')
+        if ($activate) {
+            $request = [ordered]@{
+                schemaVersion   = 1
+                operation       = 'activate-steering'
+                dataDirectory   = $shellPaths.GetUnresolvedProviderPathFromPSPath($DataDirectory)
+                replaceExisting = [bool]$ReplaceExisting
+                extract         = $request
+            }
+            if ($PrimaryPath) { $request.primaryPath = $shellPaths.GetUnresolvedProviderPathFromPSPath($PrimaryPath) }
+        } else {
+            $request.operation = 'extract'
+            $request.outputPath = $resolvedOutput
+        }
+
+        [void](Assert-WithinBudget -Tracker $tracker -Stage "steering-extract-$($request.operation)")
         $steeringReceipt = Invoke-BonsaiToolsJson -Command 'steering-extract' -Request $request `
             -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
     }
 
     'Inspect' {
         $resolvedInspect = if (-not [string]::IsNullOrWhiteSpace($InspectPath)) {
-            $full = [System.IO.Path]::GetFullPath($InspectPath)
+            $full = $shellPaths.GetUnresolvedProviderPathFromPSPath($InspectPath)
             if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $full -PathType Leaf)) {
                 throw "InspectPath file not found: '$full'."
             }
@@ -540,10 +669,10 @@ switch ($Operation) {
             baseAlpha     = $BaseAlpha
         }
         if (-not [string]::IsNullOrWhiteSpace($ExportV1Path)) {
-            $request['v1Path'] = [System.IO.Path]::GetFullPath($ExportV1Path)
+            $request['v1Path'] = $shellPaths.GetUnresolvedProviderPathFromPSPath($ExportV1Path)
         }
         if (-not [string]::IsNullOrWhiteSpace($OutputPath)) {
-            $request['v2Path'] = [System.IO.Path]::GetFullPath($OutputPath)
+            $request['v2Path'] = $shellPaths.GetUnresolvedProviderPathFromPSPath($OutputPath)
         }
 
         [void](Assert-WithinBudget -Tracker $tracker -Stage 'steering-extract-plan')
@@ -553,9 +682,12 @@ switch ($Operation) {
 
     'Compare' {
         [void](Assert-WithinBudget -Tracker $tracker -Stage 'teacher-forced-compare')
+        if ($ResidualDirectionSpec) {
+            throw 'For Compare, supply -ReferenceResidualDirectionPath or -CandidateResidualDirectionPath for each loaded arm.'
+        }
         $compareRequest = $null
         if (-not [string]::IsNullOrWhiteSpace($CompareRequestPath)) {
-            $cFull = [System.IO.Path]::GetFullPath($CompareRequestPath)
+            $cFull = $shellPaths.GetUnresolvedProviderPathFromPSPath($CompareRequestPath)
             if (-not (Test-Path -LiteralPath $cFull -PathType Leaf)) {
                 throw "CompareRequestPath file not found: '$cFull'."
             }
@@ -564,7 +696,7 @@ switch ($Operation) {
             $effectiveTokens = @(if ($TokenIds.Count -gt 0) {
                 @($TokenIds)
             } elseif (-not [string]::IsNullOrWhiteSpace($TokenIdsPath)) {
-                $tFull = [System.IO.Path]::GetFullPath($TokenIdsPath)
+                $tFull = $shellPaths.GetUnresolvedProviderPathFromPSPath($TokenIdsPath)
                 if (-not (Test-Path -LiteralPath $tFull -PathType Leaf)) {
                     throw "TokenIdsPath not found: '$tFull'."
                 }
@@ -579,7 +711,7 @@ switch ($Operation) {
             }
 
             $resolvedRefDir = if (-not [string]::IsNullOrWhiteSpace($ReferenceDir)) {
-                $full = [System.IO.Path]::GetFullPath($ReferenceDir)
+                $full = $shellPaths.GetUnresolvedProviderPathFromPSPath($ReferenceDir)
                 if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $full -PathType Container)) {
                     throw "ReferenceDir directory not found: '$full'."
                 }
@@ -591,7 +723,7 @@ switch ($Operation) {
             }
 
             $resolvedCandDir = if (-not [string]::IsNullOrWhiteSpace($CandidateDir)) {
-                $full = [System.IO.Path]::GetFullPath($CandidateDir)
+                $full = $shellPaths.GetUnresolvedProviderPathFromPSPath($CandidateDir)
                 if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $full -PathType Container)) {
                     throw "CandidateDir directory not found: '$full'."
                 }
@@ -602,13 +734,14 @@ switch ($Operation) {
                 throw '-CandidateDir is required for live -Operation Compare.'
             }
 
-            $defaultCheckerSha = if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath) -and (Test-Path -LiteralPath ([System.IO.Path]::GetFullPath($SwiftModelCheckPath)) -PathType Leaf)) {
-                (Get-FileHash -LiteralPath ([System.IO.Path]::GetFullPath($SwiftModelCheckPath)) -Algorithm SHA256).Hash.ToLowerInvariant()
+            $defaultCheckerSha = if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath) -and (Test-Path -LiteralPath $SwiftModelCheckPath -PathType Leaf)) {
+                (Get-FileHash -LiteralPath $SwiftModelCheckPath -Algorithm SHA256).Hash.ToLowerInvariant()
             } else { $null }
 
+            $withSteering = $ReferenceResidualDirectionPath -or $CandidateResidualDirectionPath
             $refStdoutSha = if (-not [string]::IsNullOrWhiteSpace($ReferenceStdoutSha256)) {
                 Resolve-HexDigestOrTemplate -Value $ReferenceStdoutSha256 -Length 64 -Label 'ReferenceStdoutSha256' -TemplateSeed 'ref-stdout' -AllowPlaceholder:$PrintRequestOnly
-            } elseif (-not $PrintRequestOnly -and (Test-Path -LiteralPath (Join-Path $resolvedRefDir 'stdout.txt') -PathType Leaf)) {
+            } elseif (-not $withSteering -and -not $PrintRequestOnly -and (Test-Path -LiteralPath (Join-Path $resolvedRefDir 'stdout.txt') -PathType Leaf)) {
                 (Get-FileHash -LiteralPath (Join-Path $resolvedRefDir 'stdout.txt') -Algorithm SHA256).Hash.ToLowerInvariant()
             } else {
                 Resolve-HexDigestOrTemplate -Value '' -Length 64 -Label 'ReferenceStdoutSha256' -TemplateSeed 'ref-stdout' -AllowPlaceholder:$PrintRequestOnly
@@ -616,7 +749,7 @@ switch ($Operation) {
 
             $candStdoutSha = if (-not [string]::IsNullOrWhiteSpace($CandidateStdoutSha256)) {
                 Resolve-HexDigestOrTemplate -Value $CandidateStdoutSha256 -Length 64 -Label 'CandidateStdoutSha256' -TemplateSeed 'cand-stdout' -AllowPlaceholder:$PrintRequestOnly
-            } elseif (-not $PrintRequestOnly -and (Test-Path -LiteralPath (Join-Path $resolvedCandDir 'stdout.txt') -PathType Leaf)) {
+            } elseif (-not $withSteering -and -not $PrintRequestOnly -and (Test-Path -LiteralPath (Join-Path $resolvedCandDir 'stdout.txt') -PathType Leaf)) {
                 (Get-FileHash -LiteralPath (Join-Path $resolvedCandDir 'stdout.txt') -Algorithm SHA256).Hash.ToLowerInvariant()
             } else {
                 Resolve-HexDigestOrTemplate -Value '' -Length 64 -Label 'CandidateStdoutSha256' -TemplateSeed 'cand-stdout' -AllowPlaceholder:$PrintRequestOnly
@@ -625,10 +758,10 @@ switch ($Operation) {
             $refCheckerSha = Resolve-HexDigestOrTemplate -Value $(if ($ReferenceCheckerSha256) { $ReferenceCheckerSha256 } else { $defaultCheckerSha }) `
                 -Length 64 -Label 'ReferenceCheckerSha256' -TemplateSeed 'ref-checker' -AllowPlaceholder:$PrintRequestOnly
             $candCheckerSha = Resolve-HexDigestOrTemplate -Value $(if ($CandidateCheckerSha256) { $CandidateCheckerSha256 } else { $defaultCheckerSha }) `
-                -Length 64 -Label 'CandidateCheckerSha256' -TemplateSeed 'cand-checker' -AllowPlaceholder:$PrintRequestOnly
+                -Length 64 -Label 'CandidateCheckerSha256' -TemplateSeed 'ref-checker' -AllowPlaceholder:$PrintRequestOnly
 
             $refCommit = Resolve-HexDigestOrTemplate -Value $ReferenceSourceCommit -Length 40 -Label 'ReferenceSourceCommit' -TemplateSeed 'ref-commit' -AllowPlaceholder:$PrintRequestOnly
-            $candCommit = Resolve-HexDigestOrTemplate -Value $CandidateSourceCommit -Length 40 -Label 'CandidateSourceCommit' -TemplateSeed 'cand-commit' -AllowPlaceholder:$PrintRequestOnly
+            $candCommit = Resolve-HexDigestOrTemplate -Value $CandidateSourceCommit -Length 40 -Label 'CandidateSourceCommit' -TemplateSeed 'ref-commit' -AllowPlaceholder:$PrintRequestOnly
 
             $renderedDigest = Resolve-HexDigestOrTemplate -Value $RenderedInputSha256 -Length 64 -Label 'RenderedInputSha256' -TemplateSeed 'rendered-input' -AllowPlaceholder:$PrintRequestOnly
             $tokDigest = Resolve-HexDigestOrTemplate -Value $TokenizerMetadataSha256 -Length 64 -Label 'TokenizerMetadataSha256' -TemplateSeed 'tokenizer-metadata' -AllowPlaceholder:$PrintRequestOnly
@@ -637,7 +770,7 @@ switch ($Operation) {
             $compareRequest = [ordered]@{
                 schemaVersion           = 1
                 sampleId                = $SampleId
-                category                = $Category
+                category                = $Category.ToLowerInvariant()
                 renderedInputSha256     = $renderedDigest
                 tokenizerMetadataSha256 = $tokDigest
                 templateSha256          = $tplDigest
@@ -647,15 +780,21 @@ switch ($Operation) {
                     stdoutSha256      = $refStdoutSha
                     checkerSha256     = $refCheckerSha
                     prismSourceCommit = $refCommit
-                    variant           = $ReferenceVariant
+                    variant           = $ReferenceVariant.ToLowerInvariant()
                 }
                 candidate               = [ordered]@{
                     directory         = $resolvedCandDir
                     stdoutSha256      = $candStdoutSha
                     checkerSha256     = $candCheckerSha
                     prismSourceCommit = $candCommit
-                    variant           = $CandidateVariant
+                    variant           = $CandidateVariant.ToLowerInvariant()
                 }
+            }
+            if ($ReferenceResidualDirectionPath) {
+                $compareRequest.reference.residualDirectionPath = $shellPaths.GetUnresolvedProviderPathFromPSPath($ReferenceResidualDirectionPath)
+            }
+            if ($CandidateResidualDirectionPath) {
+                $compareRequest.candidate.residualDirectionPath = $shellPaths.GetUnresolvedProviderPathFromPSPath($CandidateResidualDirectionPath)
             }
         }
 
@@ -666,7 +805,13 @@ switch ($Operation) {
 
 $powerAfter = Get-HostPowerSnapshot
 $powerCheck = Test-PowerEligibility -Snapshots @($powerBefore, $powerAfter)
-$finalBudget = Assert-WithinBudget -Tracker $tracker -Stage 'summary'
+$power = [ordered]@{ before = $powerBefore; after = $powerAfter; eligibility = $powerCheck }
+try {
+    $finalBudget = Assert-WithinBudget -Tracker $tracker -Stage 'summary'
+} catch {
+    $detail = if ($captureFailure) { $captureFailure.Exception.Message } else { '' }
+    throw "$($_.Exception.Message) $detail Power observations $($power | ConvertTo-Json -Compress)"
+}
 
 $summary = [ordered]@{
     schemaVersion        = 1
@@ -674,24 +819,27 @@ $summary = [ordered]@{
     operation            = $Operation.ToLowerInvariant()
     printRequestOnly     = [bool]$PrintRequestOnly
     budget               = $finalBudget
-    power                = [ordered]@{
-        before      = $powerBefore
-        after       = $powerAfter
-        eligibility = $powerCheck
-    }
+    power                = $power
     capture              = $captureReceipt
     captureInvocation    = $captureInvocation
     steeringExtract      = $steeringReceipt
     teacherForcedCompare = $compareReceipt
 }
+if ($captureFailure) {
+    $summary.failure = [ordered]@{ stage = 'residual-capture'; message = $captureFailure.Exception.Message }
+}
 
 $jsonOut = $summary | ConvertTo-Json -Depth 32
 if (-not [string]::IsNullOrWhiteSpace($SummaryOutputPath)) {
-    $outFull = [System.IO.Path]::GetFullPath($SummaryOutputPath)
-    $parentDir = Split-Path -LiteralPath $outFull
-    if (-not (Test-Path -LiteralPath $parentDir -PathType Container)) {
-        throw "SummaryOutputPath parent directory does not exist: '$parentDir'."
+    $stream = [System.IO.File]::Open($summaryFile, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write)
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($jsonOut)
+        $stream.Write($bytes, 0, $bytes.Length)
+    } finally {
+        $stream.Dispose()
     }
-    [System.IO.File]::WriteAllText($outFull, $jsonOut, [System.Text.UTF8Encoding]::new($false))
+}
+if ($captureFailure) {
+    throw "$($captureFailure.Exception.Message) Power observations $($power | ConvertTo-Json -Compress)"
 }
 $jsonOut

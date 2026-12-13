@@ -646,6 +646,182 @@ Invoke-TestCase -Name 'Invoke-SteeringPipeline.ps1 -PrintRequestOnly across Capt
     }
 }
 
+Invoke-TestCase -Name 'Steering receipt paths respect PowerShell location and protect existing evidence' -Body {
+    $steerScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-SteeringPipeline.ps1'
+    $name = "steering-$([Guid]::NewGuid().ToString('N')).json"
+    $summary = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath $name
+    Push-Location -LiteralPath ([System.IO.Path]::GetTempPath())
+    try {
+        Assert-Throws -Message 'Summary cannot overwrite artifact' -ExpectedPattern 'must differ' -Action {
+            [void](& $steerScript -Operation Capture -OutputPath ".\$name" -SummaryOutputPath $summary -PrintRequestOnly)
+        }
+        $json = & $steerScript -Operation Extract -PositiveCapturePaths '.\positive.sb2cap01' -OutputPath '.\out.sb2str02' -SummaryOutputPath $name -PrintRequestOnly
+        $preview = $json | ConvertFrom-Json -Depth 32
+        Assert-True ($preview.steeringExtract.request.outputPath -eq (Join-Path $PWD 'out.sb2str02')) 'Resolve outputs using the current PowerShell location.'
+        Assert-True ($preview.steeringExtract.request.positiveCapturePaths[0] -eq (Join-Path $PWD 'positive.sb2cap01')) 'Resolve inputs using the same location.'
+        Assert-Throws -Message 'Summary cannot overwrite evidence' -ExpectedPattern 'new file' -Action {
+            [void](& $steerScript -Operation Inspect -SummaryOutputPath $summary -PrintRequestOnly)
+        }
+        Assert-True ([System.IO.File]::ReadAllText($summary) -ceq $json) 'Previous receipt must stay unchanged.'
+    } finally {
+        Pop-Location
+        if (Test-Path -LiteralPath $summary -PathType Leaf) { Remove-Item -LiteralPath $summary -Force }
+    }
+}
+
+Invoke-TestCase -Name 'Steering capture tool lookup failure records both power observations' -Body {
+    $steerScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-SteeringPipeline.ps1'
+    $summary = Join-Path ([System.IO.Path]::GetTempPath()) "steering-failure-$([Guid]::NewGuid().ToString('N')).json"
+    try {
+        # The missing explicit tools path fails resolution before any native process can start.
+        Assert-Throws -Message 'Failed capture must still throw' -ExpectedPattern 'BonsaiToolsPath.*Power observations' -Action {
+            [void](& $steerScript -Operation Capture -BonsaiToolsPath "$summary.missing" -SummaryOutputPath $summary `
+                -ModelPath $steerScript -SwiftModelCheckPath $steerScript -ExpectedCheckerSha256 ('a' * 64) `
+                -TokenIds @(1, 2) -OutputPath "$summary.sb2cap01")
+        }
+        $failed = Get-Content -LiteralPath $summary -Raw -Encoding utf8 | ConvertFrom-Json -Depth 32
+        Assert-True ($failed.failure.stage -ceq 'residual-capture' -and $null -eq $failed.capture -and $null -eq $failed.captureInvocation) 'A failed arm cannot supply capture evidence.'
+        Assert-True ($null -ne $failed.power.before.acConnected -and $null -ne $failed.power.after.acConnected) 'Both power observations must be recorded even if unknown.'
+    } finally {
+        if (Test-Path -LiteralPath $summary -PathType Leaf) { Remove-Item -LiteralPath $summary -Force }
+    }
+}
+
+Invoke-TestCase -Name 'Steering capture uses matching writer sites, pins and fit masks' -Body {
+    $steerScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-SteeringPipeline.ps1'
+    $pin = 'b' * 64
+    $cap = (& $steerScript -Operation Capture -ModelProfile bonsai-2-5-ptq1 -CaptureSite FFN-Down -Backend NEON -LayerMin 24 -LayerMax 47 -ExpectedCheckerSha256 $pin -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    $request = $cap.capture.request
+    Assert-True ($request.expectedCheckerSha256 -ceq $pin -and $request.backend -ceq 'neon') 'Expected canonical checker and backend identity.'
+    Assert-True ($request.layerSelection -ceq 'ffn-down@24-47' -and $cap.capture.arguments -ccontains $request.layerSelection) 'Expected FFN writer at the requested layers.'
+    Assert-True ($request.modelPath -like '*-PTQ1_0.gguf' -and $cap.capture.arguments -ccontains 'ptq1') 'Expected PTQ1 preview.'
+    $attention = (& $steerScript -Operation Capture -ModelProfile nariq-2.5bpw -CaptureSite attention -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($attention.capture.request.layerSelection -ceq 'attention@all') 'Expected attention at all layers.'
+    Assert-True ($attention.capture.request.modelPath -like '*-NariQ-2.5bpw.gguf' -and $attention.capture.arguments -ccontains '--nariq') 'Expected NariQ preview.'
+    $legacy = (& $steerScript -Operation Capture -LayerSelection '12,24' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($legacy.capture.request.layerSelection -ceq '12,24') 'Default post-block capture must work with legacy checkers.'
+    foreach ($item in @{site='ffn-down'; mask=8}, @{site='attention'; mask=6}, @{site='post-block'; mask=14}) {
+        $fit = (& $steerScript -Operation Extract -CaptureSite $item.site -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+        Assert-True ($fit.steeringExtract.request.siteMask -eq $item.mask) "Expected mask $($item.mask) for $($item.site)."
+    }
+    Assert-Throws -Message 'Capture requires a checker pin before live intake' -ExpectedPattern 'ExpectedCheckerSha256 is required' -Action {
+        [void](& $steerScript -Operation Capture)
+    }
+    Assert-Throws -Message 'Conflicting masks' -ExpectedPattern 'requires -SiteMask 8' -Action {
+        [void](& $steerScript -Operation Extract -CaptureSite ffn-down -SiteMask 6 -PrintRequestOnly)
+    }
+    Assert-Throws -Message 'Conflicting layer and writer arguments' -ExpectedPattern 'only layers' -Action {
+        [void](& $steerScript -Operation Capture -CaptureSite attention -LayerSelection 'ffn-down@all' -PrintRequestOnly)
+    }
+    Assert-Throws -Message 'Writer capture cannot apply a prior direction' -ExpectedPattern 'unsteered' -Action {
+        [void](& $steerScript -Operation Capture -CaptureSite attention -ResidualDirectionSpec 'C:\Edits\prior.bin:0.0' -PrintRequestOnly)
+    }
+    Assert-Throws -Message 'Writer fitting requires evidence' -ExpectedPattern 'CaptureEvidencePath' -Action {
+        [void](& $steerScript -Operation Extract -CaptureSite attention)
+    }
+    Assert-Throws -Message 'Drop no CAST threshold' -ExpectedPattern 'requires -CastGate' -Action {
+        [void](& $steerScript -Operation Extract -CastThresholdQuantile 0.9 -PrintRequestOnly)
+    }
+    Assert-Throws -Message 'Drop no half-space threshold' -ExpectedPattern 'requires rectified' -Action {
+        [void](& $steerScript -Operation Extract -ThresholdQuantile 0.9 -Rectified $false -PrintRequestOnly)
+    }
+}
+
+Invoke-TestCase -Name 'Steering comparison binds each loaded direction including loaded-zero controls' -Body {
+    $steerScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-SteeringPipeline.ps1'
+    $direction = 'C:\Edits\candidate.sb2str02'
+    $preview = (& $steerScript -Operation Compare -CandidateResidualDirectionPath $direction -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    $pair = $preview.teacherForcedCompare.request
+    Assert-True ($pair.candidate.residualDirectionPath -ceq $direction) 'Expected candidate direction path.'
+    Assert-True ($null -eq $pair.reference.PSObject.Properties['residualDirectionPath']) 'Unloaded baseline must omit the steering artifact.'
+    Assert-True ($pair.reference.checkerSha256 -ceq $pair.candidate.checkerSha256) 'Expected matched checker in preview.'
+    $pairArgs = @{
+        Operation = 'Compare'
+        ReferenceResidualDirectionPath = $direction
+        CandidateResidualDirectionPath = $direction
+        ReferenceStdoutSha256 = '1' * 64
+        CandidateStdoutSha256 = '2' * 64
+        ReferenceVariant = 'PQ2'
+        CandidateVariant = 'PQ2'
+    }
+    $loaded = (& $steerScript @pairArgs -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    $pair = $loaded.teacherForcedCompare.request
+    Assert-True ($pair.reference.residualDirectionPath -ceq $direction -and $pair.candidate.residualDirectionPath -ceq $direction) 'Both loaded arms require the direction.'
+    Assert-True ($pair.reference.stdoutSha256 -ceq ('1' * 64) -and $pair.candidate.stdoutSha256 -ceq ('2' * 64)) 'Expected distinct stdout pins.'
+    Assert-True ($pair.reference.variant -ceq 'pq2' -and $pair.candidate.variant -ceq 'pq2') 'Expected canonical variant names.'
+    Assert-Throws -Message 'No silent override of comparison request' -ExpectedPattern 'CompareRequestPath' -Action {
+        [void](& $steerScript @pairArgs -CompareRequestPath 'C:\Edits\request.json' -PrintRequestOnly)
+    }
+    Assert-Throws -Message 'Steering comparison needs frozen stdout identities' -ExpectedPattern 'ReferenceStdoutSha256 is required' -Action {
+        [void](& $steerScript -Operation Compare -CandidateResidualDirectionPath $direction -ReferenceDir $scriptsDir -CandidateDir $scriptsDir -TokenIds @(1, 2))
+    }
+}
+
+Invoke-TestCase -Name 'Steering activation replays the pinned extraction recipe only on explicit request' -Body {
+    $steerScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-SteeringPipeline.ps1'
+    $evidencePath = [System.IO.Path]::GetTempFileName()
+    try {
+        $evidence = @{
+            modelSha256 = 'a' * 64
+            checkerSha256 = 'b' * 64
+            graphIdentity = 'fixture'
+            captureSite = 'attention'
+            backend = 'neon'
+            rowWorkers = 4
+            positive = @(@{ path = 'C:\Edits\target.json'; sha256 = '1' * 64; promptTokensSha256 = '2' * 64 })
+            negative = @(@{ path = 'C:\Edits\contrast.json'; sha256 = '3' * 64; promptTokensSha256 = '4' * 64 })
+        }
+        [System.IO.File]::WriteAllText($evidencePath, ($evidence | ConvertTo-Json -Depth 8))
+        $recipe = @{
+            CaptureEvidencePath = $evidencePath
+            PositiveCapturePaths = @('C:\Edits\target.sb2cap01')
+            NegativeCapturePaths = @('C:\Edits\contrast.sb2cap01')
+            Rank = 2
+            DepthCurve = 'Cosine'
+            CastGate = $true
+            WithdrawalTokens = 32
+            DefaultNormPreserving = $false
+            PrintRequestOnly = $true
+        }
+        $preview = (& $steerScript -Operation Activate -DataDirectory 'C:\Bonsai' @recipe) | ConvertFrom-Json -Depth 32
+        $request = $preview.steeringExtract.request
+        Assert-True ($request.operation -ceq 'activate-steering' -and $request.dataDirectory -ceq 'C:\Bonsai') 'Expected activation request.'
+        Assert-True ($request.replaceExisting -eq $false -and $null -eq $request.PSObject.Properties['primaryPath']) 'Preserve local choices by default.'
+        $nested = $request.extract
+        foreach ($field in 'operation', 'outputPath', 'exportV1Path') {
+            Assert-True ($null -eq $nested.PSObject.Properties[$field]) "Unexpected $field in internal recipe."
+        }
+        Assert-True ($nested.captureEvidence.positive[0].promptTokensSha256 -ceq ('2' * 64)) 'Expected original prompt pin.'
+        Assert-True ($nested.siteMask -eq 6) 'Expected the attention mask in activation.'
+        Assert-Throws -Message 'Wrong writer in capture evidence' -ExpectedPattern 'captureEvidence.captureSite' -Action {
+            [void](& $steerScript -Operation Extract -CaptureSite ffn-down @recipe)
+        }
+        Assert-True ($nested.negativeCapturePaths[0] -ceq 'C:\Edits\contrast.sb2cap01') 'Expected original contrast path.'
+        Assert-True ($nested.rank -eq 2 -and $nested.depthCurve -ceq 'cosine' -and $nested.castGate) 'Expected replayed fit options.'
+        Assert-True ($nested.withdrawalTokens -eq 32 -and $nested.defaultNormPreserving -eq $false) 'Expected replayed runtime controls.'
+        $replace = (& $steerScript -Operation Activate -DataDirectory 'C:\Bonsai' -PrimaryPath 'C:\Edits\primary.gguf' -ReplaceExisting @recipe) | ConvertFrom-Json -Depth 32
+        Assert-True ($replace.steeringExtract.request.replaceExisting -and $replace.steeringExtract.request.primaryPath -ceq 'C:\Edits\primary.gguf') 'Expected explicit replacement and primary adapter.'
+        Assert-Throws -Message 'Activation cannot use unpinned inputs' -ExpectedPattern 'CaptureEvidencePath' -Action {
+            [void](& $steerScript -Operation Activate -DataDirectory 'C:\Bonsai' -PrintRequestOnly)
+        }
+        Assert-Throws -Message 'Activation cannot direct output' -ExpectedPattern 'owns the bundle' -Action {
+            [void](& $steerScript -Operation Activate -DataDirectory 'C:\Bonsai' -OutputPath 'C:\Edits\bad' @recipe)
+        }
+        Assert-Throws -Message 'Activation cannot override base' -ExpectedPattern 'ModelProfile' -Action {
+            [void](& $steerScript -Operation Activate -DataDirectory 'C:\Bonsai' -ModelProfile 'bonsai-2-5-ptq1' @recipe)
+        }
+        Assert-Throws -Message 'Ordinary extraction cannot activate' -ExpectedPattern 'apply only' -Action {
+            [void](& $steerScript -Operation Extract -ReplaceExisting @recipe)
+        }
+        [System.IO.File]::WriteAllText($evidencePath, 'null')
+        Assert-Throws -Message 'Explicit evidence cannot fall back to unbound extraction' -ExpectedPattern 'evidence object' -Action {
+            [void](& $steerScript -Operation Extract @recipe)
+        }
+    } finally {
+        Remove-Item -LiteralPath $evidencePath -Force
+    }
+}
+
 Invoke-TestCase -Name 'Invoke-Zwz2ProjectorScreen.ps1 -PrintRequestOnly across all 8 modes, external staging, UTC format, and budget bounds' -Body {
     $zwz2Script = Join-Path -Path $scriptsDir -ChildPath 'Invoke-Zwz2ProjectorScreen.ps1'
 
