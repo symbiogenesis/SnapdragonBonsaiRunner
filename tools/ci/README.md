@@ -39,6 +39,13 @@ Clippy, documentation and complete tests. Numerical and PE controls in
 package is ready. ASR, TTS, the six other maintenance crates, broker and UI start
 after planning. Foundation requires each selected producer, check and consumer
 result independently.
+
+When the planner selects the UI, the broker matrix runs formatting, analyzers,
+documentation and all UI tests in parallel with the production build.
+Only the build job stages the UI executable on main pushes. Both jobs use
+the same affected packages and feature profile, with independent evidence.
+The core lane still checks and builds its selected packages in one job.
+
 Each production package has one owning lane. Foundation's ASR lane uses
 `--all-features` for its analyzer, documentation, test and build phases. This
 covers the Rust service, qualification executable and replay executable.

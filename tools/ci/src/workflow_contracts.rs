@@ -1991,6 +1991,49 @@ fn check_model_acceptance_owner(
     )
 }
 
+fn check_broker_matrix(job: &Job) -> Result<()> {
+    let strategy = job.strategy.as_ref().ok_or("Missing broker strategy.")?;
+    let matrix = strategy.matrix.as_ref().ok_or("Missing broker matrix.")?;
+    require(
+        !job.has_continue_on_error()
+            && strategy.fail_fast == Some(false)
+            && matrix.len() == 3
+            && matrix.get("lane").and_then(Value::as_str)
+                == Some("${{ fromJSON(needs.changes.outputs.broker_lanes) }}")
+            && matrix.get("mode") == Some(&serde_json::json!(["checks", "build"]))
+            && matrix.get("exclude") == Some(&serde_json::json!([{"lane":"core","mode":"build"}])),
+        "The broker matrix must retain core and both independent UI jobs when selected.",
+    )?;
+    let [checkout, check, stage, upload] = job.steps.as_slice() else {
+        return Err("Expected broker checkout, check, stage and upload steps.".into());
+    };
+    const EXPORT: &str = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && ((matrix.lane == 'core' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-broker')) || (matrix.lane == 'ui' && matrix.mode == 'build' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-chat'))) }}";
+    require(
+        checkout.uses_prefix("actions/checkout@")
+            && checkout.if_cond.is_none()
+            && check.uses_exact("$/.github/actions/check-rust")
+            && check.if_cond.is_none()
+            && check.with.len() == 4
+            && check.with_str("lane") == Some("${{ matrix.lane }}")
+            && check.with_str("affected") == Some("${{ needs.changes.outputs.packages }}")
+            && check.with_str("checks-only")
+                == Some(
+                    "${{ matrix.lane == 'ui' && matrix.mode == 'checks' && 'true' || 'false' }}",
+                )
+            && check.with_str("build-only")
+                == Some("${{ matrix.mode == 'build' && 'true' || 'false' }}")
+            && [stage, upload]
+                .iter()
+                .all(|step| step.if_cond.as_ref().and_then(YamlScalar::as_str) == Some(EXPORT))
+            && stage.contains_in_run("stage_release_lane.ps1') -Lane '${{ matrix.lane }}'")
+            && stage.contains_in_run("-Revision $env:GITHUB_SHA")
+            && upload.uses_prefix("actions/upload-artifact@")
+            && upload.with_str("name") == Some("release-build-${{ matrix.lane }}")
+            && upload.with_str("if-no-files-found") == Some("error"),
+        "Core must check and build. Only the independent UI build may stage the UI executable.",
+    )
+}
+
 fn check_asr_matrix(job: &Job) -> Result<()> {
     const PROFILES: &str = r#"${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-speech-asr') && '["Foundation","Native"]' || '["Foundation"]') }}"#;
     let strategy = job.strategy.as_ref().ok_or("Missing ASR strategy.")?;
@@ -2355,7 +2398,13 @@ pub(in crate::command) fn verify_foundation_handoff(
         )?;
     }
 
-    // 5. Router, gate, and speech lanes
+    // 5. Router, gate, and broker and speech lanes
+    let broker = jobs.get("broker").ok_or("missing broker job")?;
+    // Older immutable candidates ran checks and build in one job per lane.
+    if !candidate_mode || broker.any_step_field_contains("matrix.mode") {
+        assert_job_deps(jobs, "broker", &["changes"])?;
+        check_broker_matrix(broker)?;
+    }
     require(
         config_foundation["tools-package"] == "tools",
         "tools-package group",
@@ -3162,6 +3211,33 @@ mod tests {
                 .ok_or("Release test fixture missing required dispatch input.")?;
             input.required = None;
             assert!(check_release_dispatch_workflow(&mutated).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn foundation_broker_matrix_rejects_lost_checks_or_mixed_exports() -> Result<()> {
+        let root = crate::command::test_workspace_root();
+        let raw = read_normalized(&root, ".github/workflows/foundation.yml")?;
+        for (old, new) in [
+            ("mode: [checks, build]", "mode: [build]"),
+            ("- lane: core", "- lane: ui"),
+            ("fail-fast: false", "fail-fast: true"),
+            ("matrix.mode == 'checks'", "false"),
+            ("matrix.mode == 'build' && 'true'", "true && 'true'"),
+            ("matrix.mode == 'build' && contains(", "contains("),
+            (
+                "name: release-build-${{ matrix.lane }}",
+                "name: release-build-ui",
+            ),
+        ] {
+            let mutated = raw.replace(old, new);
+            assert_ne!(mutated, raw, "mutation had no effect for {old}");
+            let workflow: Workflow = parse_yaml(&mutated, "mutated broker matrix")?;
+            assert!(
+                check_broker_matrix(&workflow.jobs["broker"]).is_err(),
+                "{old}"
+            );
         }
         Ok(())
     }

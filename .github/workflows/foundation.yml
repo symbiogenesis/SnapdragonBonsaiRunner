@@ -491,7 +491,7 @@ jobs:
             ${{ env.CARGO_TARGET_DIR }}
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
   broker:
-    name: broker / ${{ matrix.lane }}
+    name: broker / ${{ matrix.lane }}${{ matrix.mode == 'build' && ' / build' || '' }}
     if: needs.changes.outputs.broker_checks == 'true'
     needs: changes
     runs-on: windows-11-arm
@@ -500,6 +500,12 @@ jobs:
       fail-fast: false
       matrix:
         lane: ${{ fromJSON(needs.changes.outputs.broker_lanes) }}
+        # UI test and production builds use different Cargo profiles. Keep the
+        # core lane combined and run both UI jobs from the same selection.
+        mode: [checks, build]
+        exclude:
+          - lane: core
+            mode: build
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -507,16 +513,18 @@ jobs:
       - uses: $/.github/actions/check-rust
         with:
           lane: ${{ matrix.lane }}
+          checks-only: ${{ matrix.lane == 'ui' && matrix.mode == 'checks' && 'true' || 'false' }}
+          build-only: ${{ matrix.mode == 'build' && 'true' || 'false' }}
           affected: ${{ needs.changes.outputs.packages }}
       - name: Stage release executable on main push when affected
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && ((matrix.lane == 'core' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-broker')) || (matrix.lane == 'ui' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-chat'))) }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && ((matrix.lane == 'core' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-broker')) || (matrix.lane == 'ui' && matrix.mode == 'build' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-chat'))) }}
         shell: pwsh
         working-directory: ${{ runner.temp }}
         run: |
           $exe = if ('${{ matrix.lane }}' -ceq 'core') { 'bonsai-broker.exe' } else { 'bonsai-chat.exe' }
           & (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/stage_release_lane.ps1') -Lane '${{ matrix.lane }}' -Executable $exe -BuildDirectory (Join-Path $env:CARGO_TARGET_DIR 'aarch64-pc-windows-msvc/release') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'release-lane') -Revision $env:GITHUB_SHA
       - name: Upload release executable artifact on main push
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && ((matrix.lane == 'core' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-broker')) || (matrix.lane == 'ui' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-chat'))) }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && ((matrix.lane == 'core' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-broker')) || (matrix.lane == 'ui' && matrix.mode == 'build' && contains(fromJSON(needs.changes.outputs.packages), 'bonsai-chat'))) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-build-${{ matrix.lane }}

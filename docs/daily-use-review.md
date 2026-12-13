@@ -49,7 +49,8 @@ push can leave gaps. Runner's ASR Native build applies to pushes. Ordinary
 manual Foundation runs only the ASR Foundation profile.
 
 Runner Foundation also reports `jobs.artifactMetadata`. A full manual run
-needs the planner, packaged CLI, GGUF evidence and seven Rust lane uploads.
+needs the planner, packaged CLI, GGUF evidence and eight Rust lane uploads,
+including separate UI checks and production build evidence.
 A full push adds the Native ASR build evidence and five release builds.
 Each expected name must appear once with a distinct ID, positive size,
 SHA-256 digest and matching run and source. Creation must fall inside the

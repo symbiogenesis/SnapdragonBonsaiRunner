@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "d9f535b614313bcbb2173d473d3c1261b638a67b",
+  "sourceRevision": "9a34a29f047b88a118f303a5ff9b6ae9f6479f75",
   "exclusions": [
     {
       "path": ".git",
@@ -99,8 +99,8 @@
     },
     {
       "path": ".github/workflows/foundation.yml",
-      "bytes": 46591,
-      "sha256": "f563abd9763fca8cd3384368bb655f601d94d50f9ea1e2948fd141d7524dbdc7",
+      "bytes": 47111,
+      "sha256": "5af9cdee25f1b60461bb6ea9bb362b1e1f2ead076f23319c455d29322edabd83",
       "family": "compiler-provisioning"
     },
     {

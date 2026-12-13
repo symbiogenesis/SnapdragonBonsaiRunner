@@ -162,6 +162,7 @@ fn inventory(scope: Scope, push: bool) -> Inventory {
             for name in [
                 "broker / core",
                 "broker / ui",
+                "broker / ui / build",
                 "speech / asr / Foundation",
                 "speech / tts",
             ] {
@@ -622,8 +623,13 @@ mod tests {
                 for (id, job) in &workflow.jobs {
                     let template = job.name.as_deref().unwrap_or(id);
                     let names = match id.as_str() {
-                        "broker" => ["core", "ui"]
-                            .map(|lane| template.replace("${{ matrix.lane }}", lane))
+                        "broker" => [("core", ""), ("ui", ""), ("ui", " / build")]
+                            .map(|(lane, suffix)| {
+                                template.replace("${{ matrix.lane }}", lane).replace(
+                                    "${{ matrix.mode == 'build' && ' / build' || '' }}",
+                                    suffix,
+                                )
+                            })
                             .to_vec(),
                         "speech" => ["Foundation", "Native"]
                             .into_iter()
@@ -728,7 +734,7 @@ mod tests {
     fn complete_manual_jobs_and_separate_push_asr_build() -> Result<()> {
         for (scope, count) in [
             (Scope::Source, 4),
-            (Scope::Foundation, 13),
+            (Scope::Foundation, 14),
             (Scope::Prism, 25),
         ] {
             let mut jobs = full(scope);
