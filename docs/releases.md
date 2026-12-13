@@ -152,7 +152,11 @@ modes from `prism-inference` `HEAD`, `config/prism-inference.lock.json`,
   `main`, and dispatches `foundation-bundle.yml` (whose `publish` job generates
   and uploads `.lock.json` directly to the GitHub prerelease) in parallel with
   `publish-crates.yml`. Runner begins local preparation once the published
-  bundle lock verifies. Cargo fetch and the registry audit run in parallel.
+  bundle lock verifies. Seven Prism runtime controls run alongside the server
+  check and packaging. Publication requires both jobs. The coordinator checks
+  the tag and release metadata in parallel and verifies the lock and ZIP sizes
+  and SHA-256 digests against GitHub, including when reusing a saved lock.
+  Cargo fetch and the registry audit run in parallel.
   The Runner push still requires successful Prism publication, including
   requested crates. The coordinator reads the lock without relaying the ZIP.
 
@@ -207,8 +211,9 @@ report `defaultMayFlip: true`.
 ### Runner publication gates
 
 Foundation validates formatting, analyzers, docs, and test suites on exact
-main pushes. On affected main pushes, production ASR linking runs alongside
-the full ASR checks with an independent cache. Foundation exports selected
+main pushes. UI production builds run alongside UI checks. On affected main
+pushes, production ASR linking also runs alongside the full ASR checks. Each
+build has an independent cache and both jobs must pass. Foundation exports selected
 production build artifacts
 (`release-build-{maintenance,core,ui,asr,tts}`) alongside
 `bonsai-tools-windows-arm64-<sha>`. Source checks verifies lockfiles and action

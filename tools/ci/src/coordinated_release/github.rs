@@ -22,7 +22,7 @@ mod runtime_pin;
 pub(in crate::command) use runtime_pin::committed_prism_revision;
 pub(super) use runtime_pin::{
     LOCK as RUNTIME_LOCK, VerifiedRuntimePin, local_runtime_pin, verify_lock_bytes,
-    verify_prism_runtime,
+    verify_prism_runtime, verify_published_lock,
 };
 
 pub(super) const PRISM_REPOSITORY: &str = "symbiogenesis/prism-inference";
@@ -342,7 +342,7 @@ fn http_status(error: &str) -> Option<u16> {
 
 // Retry only idempotent reads. Dispatch writes have their own durable intent
 // and must use readback, even when the POST fails with a transport error.
-fn read_github(root: &Path, args: &[&str]) -> Result<String> {
+pub(super) fn read_github(root: &Path, args: &[&str]) -> Result<String> {
     retry_transient(|| capture(root, "gh", args), thread::sleep)
 }
 

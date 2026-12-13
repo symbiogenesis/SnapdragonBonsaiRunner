@@ -19,7 +19,7 @@ use super::github::{
     self, PRISM_REPOSITORY, RUNTIME_LOCK, VerifiedRuntimePin, Workflow, note, require_release_tag,
     verify_lock_bytes, verify_source_identity,
 };
-use super::{is_valid_operation_name, read_optional, run, write_state};
+use super::{is_valid_operation_name, write_state};
 use crate::Result;
 use crate::impact::workspace::{ScratchDir, is_lower_hex, read_bounded};
 
@@ -152,17 +152,16 @@ pub(super) fn fetch_and_verify_published_lock(
     allow_final_release: bool,
 ) -> Result<VerifiedRuntimePin> {
     let lock_state_path = state.join(RUNTIME_LOCK_STATE);
-    if let Some(existing) = read_optional(&lock_state_path)?
-        && let Ok(pin) = verify_lock_bytes(existing.as_bytes(), version, revision)
-    {
-        return Ok(pin);
-    }
     let tag = format!("v{version}");
-    require_release_tag(prism_root, PRISM_REPOSITORY, &tag, revision)?;
-    let release: Value = github::api(
-        prism_root,
-        PRISM_REPOSITORY,
-        &format!("releases/tags/{tag}"),
+    let (_, release): (_, Value) = github::parallel(
+        || require_release_tag(prism_root, PRISM_REPOSITORY, &tag, revision),
+        || {
+            github::api(
+                prism_root,
+                PRISM_REPOSITORY,
+                &format!("releases/tags/{tag}"),
+            )
+        },
     )?;
     if release["tag_name"] != tag || release["draft"] != false {
         return Err(format!(
@@ -174,30 +173,27 @@ pub(super) fn fetch_and_verify_published_lock(
             "Prism release {tag} is unexpectedly non-prerelease."
         ));
     }
-    let stem = format!("prism-inference-{version}-{TARGET}");
-    let lock_filename = format!("{stem}.lock.json");
-    let zip_filename = format!("{stem}.zip");
-    let assets = release["assets"]
-        .as_array()
-        .ok_or("Prism release asset list is missing.")?;
-    let has_zip = assets.iter().any(|asset| asset["name"] == zip_filename);
-    let has_lock = assets.iter().any(|asset| asset["name"] == lock_filename);
-    if !has_zip || !has_lock {
-        return Err(format!(
-            "Prism release {tag} is missing {zip_filename} or {lock_filename}."
-        ));
+    if let Ok(bytes) = read_bounded(
+        &lock_state_path,
+        MAX_LOCK_BYTES,
+        "Oversized cached Prism lock.",
+    ) && let Ok(pin) = github::verify_published_lock(&release, &bytes, version, revision)
+    {
+        return Ok(pin);
     }
+    let lock_filename = format!("prism-inference-{version}-{TARGET}.lock.json");
     let download_scratch = ScratchDir::new("Bonsai-PrismLock")?;
     let download_dir = download_scratch
         .path()
         .to_str()
         .ok_or("Lock download directory must be UTF-8.")?;
-    run(
+    // A failed transfer may have left partial bytes in this private directory.
+    github::read_github(
         prism_root,
-        "gh",
         &[
             "release",
             "download",
+            "--clobber",
             &tag,
             "--repo",
             PRISM_REPOSITORY,
@@ -213,13 +209,7 @@ pub(super) fn fetch_and_verify_published_lock(
         MAX_LOCK_BYTES,
         "Downloaded Prism runtime lock is oversized.",
     )?;
-    let verified = verify_lock_bytes(&lock_bytes, version, revision)?;
-    if verified.asset_filename != zip_filename {
-        return Err(format!(
-            "Prism lock asset filename {} differs from expected {zip_filename}.",
-            verified.asset_filename
-        ));
-    }
+    let verified = github::verify_published_lock(&release, &lock_bytes, version, revision)?;
     write_state(&lock_state_path, &lock_bytes)?;
     Ok(verified)
 }
@@ -493,7 +483,6 @@ mod tests {
         );
         let pin = VerifiedRuntimePin {
             version: "0.1.50".into(),
-            asset_filename: "prism-inference-0.1.50-aarch64-pc-windows-msvc.zip".into(),
             asset_bytes: 1234,
             asset_sha256: "b".repeat(64),
             source_commit: "c".repeat(40),

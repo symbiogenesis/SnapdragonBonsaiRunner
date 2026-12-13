@@ -112,7 +112,6 @@ impl RuntimePin {
 
 pub(in super::super) struct VerifiedRuntimePin {
     pub(in super::super) version: String,
-    pub(in super::super) asset_filename: String,
     pub(in super::super) asset_bytes: u64,
     pub(in super::super) asset_sha256: String,
     pub(in super::super) source_commit: String,
@@ -126,6 +125,10 @@ pub(in super::super) fn verify_lock_bytes(
     expected_version: &str,
     expected_commit: &str,
 ) -> Result<VerifiedRuntimePin> {
+    checked_pin(bytes, expected_version, expected_commit).map(verified_pin)
+}
+
+fn checked_pin(bytes: &[u8], expected_version: &str, expected_commit: &str) -> Result<RuntimePin> {
     let pin = RuntimePin::decode(bytes)?;
     if pin.version != expected_version || pin.commit != expected_commit {
         return Err(format!(
@@ -133,13 +136,35 @@ pub(in super::super) fn verify_lock_bytes(
             pin.version, pin.commit
         ));
     }
+    Ok(pin)
+}
+
+// Bind both the saved lock and its ZIP to the same release before Runner
+// preparation. The committed pin and independent receipt are checked again
+// before push.
+pub(in super::super) fn verify_published_lock(
+    release: &Value,
+    bytes: &[u8],
+    version: &str,
+    revision: &str,
+) -> Result<VerifiedRuntimePin> {
+    let pin = checked_pin(bytes, version, revision)?;
+    let release = PublishedRelease::deserialize(release)
+        .map_err(|error| format!("Prism release metadata: {error}"))?;
+    let filename = format!("prism-inference-{version}-{TARGET}.lock.json");
+    let lock = release.verify_bundle(&pin, &filename)?;
+    let digest = hash_bytes(bytes).map_err(|error| error.to_string())?;
+    if u64::try_from(bytes.len()).ok() != Some(lock.size)
+        || lock.digest != format!("sha256:{}", const_hex::encode(digest))
+    {
+        return Err("Prism runtime lock differs from the published GitHub asset.".into());
+    }
     Ok(verified_pin(pin))
 }
 
 fn verified_pin(pin: RuntimePin) -> VerifiedRuntimePin {
     VerifiedRuntimePin {
         version: pin.version,
-        asset_filename: pin.asset.filename,
         asset_bytes: pin.asset.bytes,
         asset_sha256: pin.asset.sha256,
         source_commit: pin.source.commit,
@@ -226,7 +251,7 @@ impl PublishedRelease {
         Ok(asset)
     }
 
-    fn verify_bundle(&self, pin: &RuntimePin, receipt_name: &str) -> Result<&PublishedAsset> {
+    fn verify_bundle(&self, pin: &RuntimePin, metadata_name: &str) -> Result<&PublishedAsset> {
         if self.draft
             || self.published_at.as_deref().is_none_or(str::is_empty)
             || self.tag_name != pin.release
@@ -241,11 +266,11 @@ impl PublishedRelease {
         {
             return Err("Published Prism runtime bundle differs from its reviewed lock.".into());
         }
-        let receipt = self.asset(pin, receipt_name)?;
-        if receipt.id == bundle.id || receipt.size > MAX_METADATA {
-            return Err("Published Prism runtime receipt has an invalid identity or size.".into());
+        let metadata = self.asset(pin, metadata_name)?;
+        if metadata.id == bundle.id || metadata.size > MAX_METADATA {
+            return Err("Published Prism metadata has an invalid identity or size.".into());
         }
-        Ok(receipt)
+        Ok(metadata)
     }
 }
 
@@ -479,6 +504,31 @@ mod tests {
                   "digest": format!("sha256:{}", const_hex::encode(digest)), "browser_download_url": pin.download_url(&receipt_name) },
             ]
         });
+        let mut with_lock = response.clone();
+        let lock_name = format!("prism-inference-{}-{TARGET}.lock.json", pin.version);
+        let lock_bytes = lock.to_string();
+        let lock_digest = hash_bytes(lock_bytes.as_bytes()).map_err(|error| error.to_string())?;
+        let lock_asset = json!({
+            "id":3, "name":lock_name, "state":"uploaded", "size":lock_bytes.len(),
+            "digest":format!("sha256:{}", const_hex::encode(lock_digest)),
+            "browser_download_url":pin.download_url(&lock_name)
+        });
+        let verify = |catalog: &Value, bytes: &str| {
+            verify_published_lock(catalog, bytes.as_bytes(), &pin.version, &pin.commit)
+        };
+        assert!(verify(&with_lock, &lock_bytes).is_err());
+        with_lock["assets"]
+            .as_array_mut()
+            .ok_or("Expected assets.")?
+            .push(lock_asset.clone());
+        verify(&with_lock, &lock_bytes)?;
+        let altered = lock_bytes.replace(&"d".repeat(64), &"e".repeat(64));
+        assert!(verify(&with_lock, &altered).is_err());
+        with_lock["assets"]
+            .as_array_mut()
+            .ok_or("Expected assets.")?
+            .push(lock_asset);
+        assert!(verify(&with_lock, &lock_bytes).is_err());
         let mut release: PublishedRelease =
             serde_json::from_value(response).map_err(|error| error.to_string())?;
         verify_receipt(&pin, release.verify_bundle(&pin, &receipt_name)?, &bytes)?;
