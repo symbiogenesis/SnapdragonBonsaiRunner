@@ -51,7 +51,7 @@ fn reviewed_run(value: Value, request: &Request<'_>) -> Result<Run> {
     Ok(run)
 }
 
-fn audit_time_seconds(value: &str) -> Option<u64> {
+pub(super) fn audit_time_seconds(value: &str) -> Option<u64> {
     let bytes = value.as_bytes();
     if bytes.len() != 20
         || !bytes.iter().enumerate().all(|(index, byte)| match index {

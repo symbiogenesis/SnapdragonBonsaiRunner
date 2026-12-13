@@ -60,7 +60,7 @@ pub(super) struct Run {
     path: String,
     head_sha: String,
     head_branch: String,
-    event: String,
+    pub(super) event: String,
     status: String,
     conclusion: Option<String>,
     pub(super) display_title: Option<String>,

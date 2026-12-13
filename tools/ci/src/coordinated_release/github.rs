@@ -19,6 +19,7 @@ use crate::Result;
 
 #[path = "runtime_pin.rs"]
 mod runtime_pin;
+pub(in crate::command) use runtime_pin::committed_prism_revision;
 pub(super) use runtime_pin::{
     LOCK as RUNTIME_LOCK, VerifiedRuntimePin, local_runtime_pin, verify_lock_bytes,
     verify_prism_runtime,
@@ -320,7 +321,11 @@ impl Workflow<'_> {
     }
 }
 
-pub(super) fn api<T: DeserializeOwned>(root: &Path, repository: &str, route: &str) -> Result<T> {
+pub(in crate::command) fn api<T: DeserializeOwned>(
+    root: &Path,
+    repository: &str,
+    route: &str,
+) -> Result<T> {
     let endpoint = format!("repos/{repository}/{route}");
     let output = read_github(root, &["api", "--hostname", "github.com", &endpoint])?;
     serde_json::from_str(&output).map_err(|error| format!("GitHub {route}: {error}"))

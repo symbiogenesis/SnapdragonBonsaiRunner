@@ -1,6 +1,7 @@
 //! Owner-operated publication of Prism crates followed by the Windows Runner release.
 
 mod github;
+pub(super) use github::{api as github_read, committed_prism_revision};
 pub(in crate::command) mod manifests;
 mod preflight;
 mod prism_runtime;
@@ -24,7 +25,7 @@ use crate::impact::workspace::{is_lower_hex, read_bounded};
 use super::ArgCursor;
 use super::push_sanity::canonical_path;
 
-const PRISM: &str = "symbiogenesis/prism-inference";
+pub(super) const PRISM: &str = "symbiogenesis/prism-inference";
 const RUNNER: &str = "symbiogenesis/SnapdragonBonsaiRunner";
 const USAGE: &str = "Usage: bonsai-ci coordinated-release --runner PATH --prism PATH \
                     [--operation NAME] [--publish | --publish-prism-only | --refresh-runner-source | \

@@ -158,6 +158,10 @@ pub(in super::super) fn local_runtime_pin(root: &Path) -> Result<VerifiedRuntime
     RuntimePin::decode(&bytes).map(verified_pin)
 }
 
+pub(in crate::command) fn committed_prism_revision(root: &Path, revision: &str) -> Result<String> {
+    Ok(committed_pin(root, revision)?.commit)
+}
+
 fn committed_pin(root: &Path, revision: &str) -> Result<RuntimePin> {
     if !is_lower_hex(revision, 40) {
         return Err("Prism runtime verification requires a full Runner source SHA.".into());
@@ -423,6 +427,20 @@ mod tests {
         .map_err(|error| error.to_string())?;
         assert!(local_runtime_pin(root).is_err());
         assert_eq!(committed_pin(root, head.trim())?.commit, revision);
+        let offline = crate::command::run(&[
+            "source-readiness".into(),
+            "--root".into(),
+            root.as_os_str().into(),
+            "--revision".into(),
+            head.trim().into(),
+        ])?;
+        let report: Value = serde_json::from_str(&offline).map_err(|e| e.to_string())?;
+        assert_eq!(report["workflows"][2]["revision"], revision);
+        assert_eq!(report["workflows"][2]["status"], "pending");
+        assert_eq!(
+            report["missingInputs"],
+            json!(["--source-checks", "--foundation", "--prism-foundation"])
+        );
         let error = verify_prism_runtime(root, root, head.trim(), &pin.version, &"e".repeat(40))
             .err()
             .ok_or("A runtime lock for another source was accepted.")?;

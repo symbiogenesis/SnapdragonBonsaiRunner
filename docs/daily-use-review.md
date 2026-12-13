@@ -26,6 +26,36 @@ gh workflow run source-checks.yml --ref main
 gh workflow run foundation.yml --ref main
 ```
 
+### Review hosted job coverage
+
+The owner can run the read-only `bonsai-ci source-readiness` command at a
+reviewed Runner commit. Without run selections it reads the Prism lock from
+that Git commit and lists the missing inputs offline. Supply any combination
+of the three run IDs and their exact attempts for authenticated `gh api`
+reads. Use the normal Foundation workflow in each repository.
+
+```powershell
+bonsai-ci source-readiness --root $PWD --revision $runnerCommit `
+  --source-checks "$sourceRun/$sourceAttempt" `
+  --foundation "$runnerRun/$runnerAttempt" `
+  --prism-foundation "$prismRun/$prismAttempt"
+```
+
+The JSON report checks each selected main push or manual run against the
+committed source, rechecks its attempt after reading the job pages, and
+compares jobs and named steps with the full inventory. A narrower push can
+leave gaps. Runner's ASR Native build applies to pushes. Ordinary manual
+Foundation runs only the ASR Foundation profile. The report shows the
+audit completion time for review. It does not establish current advisory
+freshness, the latest run across different IDs, or individual case results.
+
+Exit zero means the report was produced. Read each workflow's `status`.
+`covered` applies only to hosted job coverage. Review `incomplete`,
+`rejected` and `pending` entries and the separate C1, L1 and R2 receipt
+requirements before accepting the source. No run is dispatched or polled.
+
+### Prepare the actual-model package
+
 After C1, the owner can produce the current A1 package from that exact published
 revision of `main` with Foundation's hosted preparation mode.
 

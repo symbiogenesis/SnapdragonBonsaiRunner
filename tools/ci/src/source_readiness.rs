@@ -1,0 +1,610 @@
+//! Owner-requested read-only inventory of hosted source checks. Never promotes a gate.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+
+use serde::Serialize;
+use serde_json::json;
+
+use super::coordinated_release::{PRISM, committed_prism_revision, github_read};
+use super::release_prerequisites::{Job, Jobs, REPOSITORY, Run, read_job_pages, require_job};
+use crate::Result;
+
+pub(super) const USAGE: &str = "bonsai-ci source-readiness --root PATH --revision SHA [--source-checks ID/ATTEMPT] [--foundation ID/ATTEMPT] [--prism-foundation ID/ATTEMPT]";
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Scope {
+    Source,
+    Foundation,
+    Prism,
+}
+
+impl Scope {
+    fn flag(self) -> &'static str {
+        match self {
+            Self::Source => "--source-checks",
+            Self::Foundation => "--foundation",
+            Self::Prism => "--prism-foundation",
+        }
+    }
+
+    fn workflow(self) -> &'static str {
+        match self {
+            Self::Source => "source-checks.yml",
+            Self::Foundation | Self::Prism => "foundation.yml",
+        }
+    }
+
+    fn repository(self) -> &'static str {
+        if self == Self::Prism {
+            PRISM
+        } else {
+            REPOSITORY
+        }
+    }
+}
+
+const SCOPES: [Scope; 3] = [Scope::Source, Scope::Foundation, Scope::Prism];
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Attempt {
+    run_id: u64,
+    run_attempt: u64,
+}
+
+fn selections(cursor: &mut super::ArgCursor<'_>) -> Result<BTreeMap<Scope, Attempt>> {
+    let mut selected = BTreeMap::new();
+    while let Some(flag) = cursor.next_flag()? {
+        let scope = SCOPES.into_iter().find(|s| s.flag() == flag).ok_or(USAGE)?;
+        let (id, attempt) = cursor.next_str()?.split_once('/').ok_or(USAGE)?;
+        let positive = |s: &str| {
+            s.parse::<u64>()
+                .ok()
+                .filter(|v| *v > 0 && v.to_string() == s)
+                .ok_or(USAGE)
+        };
+        let value = Attempt {
+            run_id: positive(id)?,
+            run_attempt: positive(attempt)?,
+        };
+        if selected.insert(scope, value).is_some() {
+            return Err(USAGE.into());
+        }
+    }
+    Ok(selected)
+}
+
+// This is the complete-check inventory. A narrower push can be entirely valid
+// for publication and still leave gaps here. Never infer selection from success.
+type Inventory = BTreeMap<String, &'static [&'static str]>;
+
+fn inventory(scope: Scope, push: bool) -> Inventory {
+    let mut expected = Inventory::new();
+    let mut add = |name: &str, steps: &'static [&'static str]| {
+        expected.insert(name.to_owned(), steps);
+    };
+    match scope {
+        Scope::Source => {
+            add(
+                "actions-lock",
+                &[
+                    "Check offline source, language, and workflow guards in parallel",
+                    "Verify every workflow lock and upstream repository identity",
+                ],
+            );
+            add(
+                "portable",
+                &[
+                    "Check workspace Rust formatting",
+                    "Compile portable Linux and x86_64 Windows cross-check targets",
+                    "Run selected model-free routing and policy regressions",
+                ],
+            );
+            add(
+                "markdown",
+                &["Check Markdown lint and formatting contracts"],
+            );
+            add(
+                "audit",
+                &[
+                    "Install the verified RustSec ARM64 release",
+                    "Check the complete workspace lockfile against fresh advisories",
+                    "Check the independent SDK reader lockfile against fresh advisories",
+                    "Select the source commit of the distributed Prism bundle",
+                    "Check out the exact Prism source lockfile",
+                    "Check the distributed Prism lockfile against fresh advisories",
+                ],
+            );
+        }
+        Scope::Foundation => {
+            add("changes", &["Select affected crates and app groups"]);
+            add(
+                "Foundation orchestration regressions",
+                &[
+                    "Check CI orchestration fixtures",
+                    "Check CI selection and gate regressions",
+                ],
+            );
+            // These matrix jobs invoke an unnamed composite action. Its inner
+            // case receipts remain a separate requirement on every cache hit.
+            for name in [
+                "broker / core",
+                "broker / ui",
+                "speech / asr / Foundation",
+                "speech / tts",
+            ] {
+                add(name, &[]);
+            }
+            if push {
+                add(
+                    "speech / asr / Native",
+                    &[
+                        "Stage release ASR executable on main push when affected",
+                        "Upload release ASR artifact on main push",
+                    ],
+                );
+            }
+            add("maintenance", &["Check the affected maintenance crates"]);
+            add(
+                "tools-package",
+                &[
+                    "Build the affected maintenance CLI package",
+                    "Stage the source-bound maintenance CLI and revision receipt",
+                    "Share the source-bound native Windows ARM64 maintenance CLI",
+                ],
+            );
+            add(
+                "checked-tools",
+                &["Check the affected maintenance CLI package"],
+            );
+            add(
+                "tools-references",
+                &["Check independent numerical references and static PE closure without models"],
+            );
+            add(
+                "Native integration",
+                &[
+                    "Hexagon packed-layout and bounded inventory controls without devices",
+                    "Released GGUF command integration",
+                    "CPU admission diagnostics without model launch",
+                ],
+            );
+            add(
+                "release-integration",
+                &[
+                    "Release PowerShell syntax checks",
+                    "Verify Qwen reference ARM64 runtime and planned server switches",
+                ],
+            );
+            add(
+                "foundation",
+                &["Require every selected Foundation test group"],
+            );
+        }
+        Scope::Prism => {
+            add(
+                "changes",
+                &[
+                    "Verify Foundation scheduling and native build contracts",
+                    "Select affected crates and validation groups",
+                ],
+            );
+            // Reconcile the published workspace's CI matrix, including its
+            // portability jobs. No host here supplies a device verdict.
+            for target in ["aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc"] {
+                for shard in 0..4 {
+                    add(
+                        &format!("windows / {target} / correctness-{shard}"),
+                        &["Run this shard's complete Cargo correctness targets"],
+                    );
+                }
+                add(
+                    &format!("windows / {target} / checks"),
+                    &["Check affected Rust formatting, Clippy and documentation"],
+                );
+                add(
+                    &format!("windows / {target} / scalar"),
+                    &["Check feature variants and scalar fallback"],
+                );
+                add(
+                    &format!("windows / {target} / parallel-rows"),
+                    &["Check the row-parallel feature and native kernels"],
+                );
+                add(
+                    &format!("windows / {target} / build"),
+                    &["Build selected default-feature executables"],
+                );
+            }
+            for target in [
+                "aarch64-pc-windows-msvc",
+                "x86_64-pc-windows-msvc",
+                "aarch64-unknown-linux-gnu",
+            ] {
+                add(
+                    &format!("package / {target}"),
+                    &["Verify normalized packages and an external library consumer"],
+                );
+            }
+            add(
+                "mutations",
+                &["Verify immutable reference fixtures and kill the bounded mutation catalog"],
+            );
+            add(
+                "rust-regression",
+                &["Require every selected runtime regression"],
+            );
+            add(
+                "codec-native",
+                &["Check the probe and consume every preserved synthetic native codec input"],
+            );
+            add(
+                "Native ARM64 cross-target lint / Linux host",
+                &["Type-check the native Windows ARM64 boundary without linking or execution"],
+            );
+            add("foundation", &["Require every selected validation group"]);
+        }
+    }
+    expected
+}
+
+fn optional_job(scope: Scope, name: &str) -> bool {
+    scope == Scope::Foundation
+        && (matches!(
+            name,
+            "Bonsai 2.5 model acceptance package"
+                | "Bonsai 2.5 owner lifecycle"
+                | "DaisyRose qualification tools"
+                | "Build timings /  / "
+        ) || ["asr", "tts", "core", "ui", "tools"]
+            .iter()
+            .any(|lane| name == format!("Build timings / {lane} / off")))
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Coverage {
+    passed: Vec<String>,
+    allowed_skips: Vec<String>,
+    missing_jobs: Vec<String>,
+    failures: Vec<String>,
+    audit_completed_at: Option<String>,
+}
+
+fn reconcile(scope: Scope, push: bool, jobs: &[Job]) -> Coverage {
+    let mut remaining = inventory(scope, push);
+    let mut seen = BTreeSet::new();
+    let mut report = Coverage::default();
+    for job in jobs {
+        let name = &job.name;
+        if !seen.insert(name) {
+            report.passed.retain(|passed| passed != name);
+            report.allowed_skips.retain(|skipped| skipped != name);
+            report.failures.push(format!("Duplicate job {name}."));
+        } else if let Some(steps) = remaining.remove(name) {
+            if job.conclusion.as_deref() != Some("success") {
+                report
+                    .failures
+                    .push(format!("Required job {name} was skipped."));
+                continue;
+            }
+            let before = report.failures.len();
+            for step in steps {
+                if let Err(error) = require_job(jobs, name, step) {
+                    report.failures.push(error);
+                }
+            }
+            if name == "audit" {
+                report.audit_completed_at.clone_from(&job.completed_at);
+                if job
+                    .completed_at
+                    .as_deref()
+                    .and_then(super::candidate_attestation::audit_time_seconds)
+                    .is_none()
+                {
+                    report
+                        .failures
+                        .push("Missing or invalid audit completion time.".into());
+                }
+            }
+            if report.failures.len() == before {
+                report.passed.push(name.clone());
+            }
+        } else if optional_job(scope, name) && job.conclusion.as_deref() == Some("skipped") {
+            report.allowed_skips.push(name.clone());
+        } else {
+            report
+                .failures
+                .push(format!("Unexpected job or mode {name}."));
+        }
+    }
+    report.missing_jobs.extend(remaining.into_keys());
+    report
+}
+
+fn inspect(
+    scope: Scope,
+    revision: &str,
+    attempt: Attempt,
+    mut fetch_run: impl FnMut(&str) -> Result<Run>,
+    fetch_page: impl FnMut(&str) -> Result<Jobs>,
+) -> Result<Option<Coverage>> {
+    let route = format!("actions/runs/{}", attempt.run_id);
+    let mut read = || {
+        let run = fetch_run(&route)?;
+        if run.id != attempt.run_id
+            || run.run_attempt != attempt.run_attempt
+            || !matches!(run.event.as_str(), "workflow_dispatch" | "push")
+        {
+            return Err("Workflow run, attempt or event differs from the selection.".into());
+        }
+        run.verify_identity(scope.repository(), scope.workflow(), revision, &run.event)?;
+        Ok(run)
+    };
+    let run = read()?;
+    if !run.succeeded()? {
+        return Ok(None);
+    }
+    let jobs = read_job_pages(&run, revision, fetch_page)?;
+    let after = read()?;
+    if after.event != run.event || !after.succeeded()? {
+        return Err("Workflow changed during job intake.".into());
+    }
+    Ok(Some(reconcile(scope, run.event == "push", &jobs)))
+}
+
+pub(super) fn run(arguments: &[OsString]) -> Result<String> {
+    let mut cursor = super::ArgCursor::new(arguments, USAGE);
+    cursor.skip_command()?;
+    let root = cursor.expect_path("--root")?;
+    let revision = cursor.expect_hex("--revision", 40)?;
+    let selected = selections(&mut cursor)?;
+    let prism = committed_prism_revision(root, revision)?;
+    let mut missing_inputs = Vec::new();
+    let mut workflows = Vec::new();
+    for scope in SCOPES {
+        let repo = scope.repository();
+        let sha = if scope == Scope::Prism {
+            &prism
+        } else {
+            revision
+        };
+        let attempt = selected.get(&scope).copied();
+        let mut entry = json!({
+            "repository": repo,
+            "workflow": scope.workflow(),
+            "revision": sha,
+            "selection": attempt,
+            "status": "pending"
+        });
+        if let Some(attempt) = attempt {
+            match inspect(
+                scope,
+                sha,
+                attempt,
+                |route| github_read(root, repo, route),
+                |route| github_read(root, repo, route),
+            ) {
+                Ok(Some(report)) => {
+                    entry["status"] = json!(if report.failures.is_empty()
+                        && report.missing_jobs.is_empty()
+                    {
+                        "covered"
+                    } else {
+                        "incomplete"
+                    });
+                    entry["jobs"] = json!(report);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    entry["status"] = json!("rejected");
+                    entry["error"] = json!(error);
+                }
+            }
+        } else {
+            missing_inputs.push(scope.flag());
+        }
+        workflows.push(entry);
+    }
+    serde_json::to_string_pretty(&json!({
+        "schemaVersion": 1,
+        "scope": "hosted-job-coverage",
+        "workflows": workflows,
+        "missingInputs": missing_inputs,
+        "ownerDecisions": [],
+        "pending": [
+            "C1 compiler, artifacts, cache and timing evidence",
+            "L1 case and independent reference receipts",
+            "R2 package, case and backend receipts"
+        ]
+    }))
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const SELECTION: Attempt = Attempt {
+        run_id: 13,
+        run_attempt: 2,
+    };
+
+    fn workflow(scope: Scope) -> Value {
+        json!({"id":13, "run_attempt":2, "head_sha":REVISION, "head_branch":"main",
+            "path":format!(".github/workflows/{}",scope.workflow()),
+            "repository":{"full_name":scope.repository()}, "head_repository":{"full_name":scope.repository()},
+            "event":"workflow_dispatch","status":"completed","conclusion":"success"})
+    }
+
+    fn job(id: usize, name: &str, steps: &[&str]) -> Value {
+        let steps: Vec<_> = steps
+            .iter()
+            .map(|step| json!({"name":step,"status":"completed","conclusion":"success"}))
+            .collect();
+        json!({"id":id,"run_id":13,"run_attempt":2,"head_sha":REVISION,"status":"completed",
+            "conclusion":"success","name":name,"steps":steps,"completed_at":"2026-12-12T00:00:00Z"})
+    }
+
+    fn full(scope: Scope) -> Vec<Value> {
+        inventory(scope, false)
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, steps))| job(i + 1, &name, steps))
+            .collect()
+    }
+
+    fn review(scope: Scope, run: &Value, jobs: &[Value]) -> Result<Coverage> {
+        inspect(
+            scope,
+            REVISION,
+            SELECTION,
+            |route| {
+                assert_eq!(route, "actions/runs/13");
+                serde_json::from_value(run.clone()).map_err(|error| error.to_string())
+            },
+            |route| {
+                assert_eq!(route, "actions/runs/13/attempts/2/jobs?per_page=100&page=1");
+                serde_json::from_value(json!({"total_count":jobs.len(), "jobs":jobs}))
+                    .map_err(|error| error.to_string())
+            },
+        )?
+        .ok_or_else(|| "Unexpected pending run.".into())
+    }
+
+    #[test]
+    fn complete_manual_jobs_and_separate_push_asr_build() -> Result<()> {
+        for (scope, count) in [
+            (Scope::Source, 4),
+            (Scope::Foundation, 13),
+            (Scope::Prism, 25),
+        ] {
+            let mut jobs = full(scope);
+            let mut run = workflow(scope);
+            if scope == Scope::Foundation {
+                let mut skipped = job(50, "Bonsai 2.5 model acceptance package", &[]);
+                skipped["conclusion"] = json!("skipped");
+                jobs.push(skipped);
+            }
+            let report = review(scope, &run, &jobs)?;
+            assert_eq!(report.passed.len(), count);
+            assert!(report.failures.is_empty() && report.missing_jobs.is_empty());
+            if scope == Scope::Foundation {
+                assert_eq!(
+                    report.allowed_skips,
+                    ["Bonsai 2.5 model acceptance package"]
+                );
+                run["event"] = json!("push");
+                assert_eq!(
+                    review(scope, &run, &jobs)?.missing_jobs,
+                    ["speech / asr / Native"]
+                );
+                jobs.push(job(
+                    51,
+                    "speech / asr / Native",
+                    &[
+                        "Stage release ASR executable on main push when affected",
+                        "Upload release ASR artifact on main push",
+                    ],
+                ));
+                let report = review(scope, &run, &jobs)?;
+                assert!(report.failures.is_empty() && report.missing_jobs.is_empty());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn skipped_repeated_or_incomplete_evidence_never_covers_a_job() -> Result<()> {
+        let scope = Scope::Source;
+        let run = workflow(scope);
+        for step in [
+            "Check the complete workspace lockfile against fresh advisories",
+            "Check the independent SDK reader lockfile against fresh advisories",
+            "Check the distributed Prism lockfile against fresh advisories",
+        ] {
+            for steps in [vec![], vec![step, step]] {
+                let report = review(scope, &run, &[job(1, "audit", &steps)])?;
+                assert!(report.failures.iter().any(|failure| failure.contains(step)));
+                assert!(report.passed.is_empty());
+            }
+        }
+        let mut jobs = full(scope);
+        jobs[0]["conclusion"] = json!("skipped");
+        jobs.push(job(99, "portable", &[]));
+        jobs.push(job(100, "unchecked", &[]));
+        let report = review(scope, &run, &jobs)?;
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|error| error.contains("skipped"))
+        );
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|error| error.contains("Duplicate"))
+        );
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|error| error.contains("Unexpected"))
+        );
+        let mut jobs = full(Scope::Prism);
+        jobs.retain(|item| item["name"] != "windows / aarch64-pc-windows-msvc / correctness-3");
+        assert_eq!(
+            review(Scope::Prism, &workflow(Scope::Prism), &jobs)?.missing_jobs,
+            ["windows / aarch64-pc-windows-msvc / correctness-3"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn bind_revision_repository_and_attempt_through_readback() {
+        let scope = Scope::Foundation;
+        let jobs = full(scope);
+        for (field, value) in [
+            ("run_attempt", json!(1)),
+            ("head_sha", json!("f".repeat(40))),
+            ("id", json!(12)),
+            ("path", json!(".github/workflows/foundation-bundle.yml")),
+            ("event", json!("pull_request")),
+            ("conclusion", json!("failure")),
+        ] {
+            let mut run = workflow(scope);
+            run[field] = value;
+            assert!(review(scope, &run, &jobs).is_err(), "{field}");
+        }
+        assert!(review(scope, &workflow(Scope::Prism), &jobs).is_err());
+        let mut run = workflow(scope);
+        let result = inspect(
+            scope,
+            REVISION,
+            SELECTION,
+            |_| {
+                let current = run.clone();
+                run["run_attempt"] = json!(3);
+                serde_json::from_value(current).map_err(|e| e.to_string())
+            },
+            |_| {
+                serde_json::from_value(json!({"total_count":jobs.len(),"jobs":jobs}))
+                    .map_err(|e| e.to_string())
+            },
+        );
+        assert!(result.is_err_and(|e| e.contains("attempt or event")));
+    }
+
+    #[test]
+    fn selection_requires_unique_positive_exact_attempts() {
+        for invalid in ["1", "0/2", "2/0", "01/1", "2/3/4", "2/+1"] {
+            let args = [OsString::from("--foundation"), OsString::from(invalid)];
+            assert!(selections(&mut super::super::ArgCursor::new(&args, USAGE)).is_err());
+        }
+        let args = ["--source-checks", "15/2", "--source-checks", "15/3"].map(OsString::from);
+        assert!(selections(&mut super::super::ArgCursor::new(&args, USAGE)).is_err());
+    }
+}
