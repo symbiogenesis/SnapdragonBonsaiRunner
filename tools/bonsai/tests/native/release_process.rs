@@ -2,8 +2,13 @@
 
 use serde_json::json;
 
+fn run_probe(request: &serde_json::Value) -> bonsai_tools::Result<serde_json::Value> {
+    let _launch = super::CHILD_LAUNCH.write().map_err(|e| e.to_string())?;
+    bonsai_tools::release_tool::run(request)
+}
+
 fn invoke(arguments: &[&str]) -> bonsai_tools::Result<serde_json::Value> {
-    bonsai_tools::release_tool::run(
+    run_probe(
         &json!({"operation":"invoke","filePath":env!("CARGO_BIN_EXE_bonsai-release-test-probe"),"arguments":arguments}),
     )
 }
@@ -62,7 +67,7 @@ fn release_command_preserves_exact_arguments_and_isolates_child_environment()
     assert_eq!(actual, expected);
 
     let before = std::env::var_os("BONSAI_RELEASE_ENV_PROBE");
-    let env_output = bonsai_tools::release_tool::run(&json!({
+    let env_output = run_probe(&json!({
         "operation": "invoke",
         "filePath": env!("CARGO_BIN_EXE_bonsai-release-test-probe"),
         "arguments": ["env-probe"],

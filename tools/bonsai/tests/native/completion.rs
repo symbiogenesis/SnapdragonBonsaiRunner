@@ -273,6 +273,7 @@ fn synthetic_ci_child(name: &str) -> Result<bool> {
         // model or performance workload, and preserves the inherited OS/profile.
         let directory = std::env::temp_dir();
         let name = format!("completion::{name}");
+        let _launch = super::CHILD_LAUNCH.read()?;
         let output = Command::new(std::env::current_exe()?)
             .args(["--exact", &name, "--nocapture"])
             .env(CHILD, "1")
@@ -427,6 +428,7 @@ fn capture_write_failure_cannot_publish_a_completed_sample() -> Result<()> {
 #[test]
 fn packaged_supervisor_retains_parent_death_timeout_and_exit_code() -> Result<()> {
     use std::time::{Duration, Instant};
+    let _launch = super::CHILD_LAUNCH.read()?;
     let poll_pause = |spin_until: Instant| {
         if Instant::now() < spin_until {
             std::thread::yield_now();
