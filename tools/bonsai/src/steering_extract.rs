@@ -2081,16 +2081,16 @@ fn plan(req: &PlanRequest) -> crate::Result<Value> {
         .map(|path| inspect_slot(path, "SB2STR02"))
         .transpose()?;
 
-    let arms = json!([
-        {
+    let mut arms = vec![
+        json!({
             "armId": "baseline-zero",
             "mode": "baseline",
             "scale": 0.0,
             "layerRange": null,
             "artifactFormat": null,
             "artifactBound": false
-        },
-        {
+        }),
+        json!({
             "armId": "v1-all-layers",
             "mode": "v1-residual-direction",
             "scale": req.base_alpha,
@@ -2098,8 +2098,8 @@ fn plan(req: &PlanRequest) -> crate::Result<Value> {
             "artifactFormat": "v1-raw-f32",
             "artifactBound": v1.is_some(),
             "artifactSha256": v1.as_ref().map(|a| &a["sha256"])
-        },
-        {
+        }),
+        json!({
             "armId": "v1-mid-deep-l24-l47",
             "mode": "v1-residual-direction",
             "scale": req.base_alpha,
@@ -2107,8 +2107,8 @@ fn plan(req: &PlanRequest) -> crate::Result<Value> {
             "artifactFormat": "v1-raw-f32",
             "artifactBound": v1.is_some(),
             "artifactSha256": v1.as_ref().map(|a| &a["sha256"])
-        },
-        {
+        }),
+        json!({
             "armId": "v2-surgical-bundle",
             "mode": "v2-surgical-steering",
             "scale": req.base_alpha,
@@ -2116,17 +2116,29 @@ fn plan(req: &PlanRequest) -> crate::Result<Value> {
             "artifactFormat": "SB2STR02",
             "artifactBound": v2.is_some(),
             "artifactSha256": v2.as_ref().map(|a| &a["sha256"]),
-            "normPreserving": true,
+            "normPreserving": v2.as_ref().map_or(json!(true), |a| a["defaultNormPreserving"].clone()),
+            "withdrawalTokens": v2.as_ref().map(|a| &a["withdrawalTokens"]),
             "rectifiedHalfSpace": v2.as_ref().and_then(|a| a["entries"].as_array()).map(|entries|
                 entries.iter().filter(|e| e["layerIdx"].as_u64().is_some_and(|i| (24..=47).contains(&i)))
                     .all(|e| e["rectifiedHalfSpace"] == true))
-        }
-    ]);
+        }),
+    ];
+    // Loading a projection changes graph identity even at zero. Pair every
+    // configuration with the exact same artifact and controls at bypass.
+    for index in 1..arms.len() {
+        let mut zero = arms[index].clone();
+        let name = zero["armId"].as_str().ok_or("Missing steering arm ID.")?;
+        zero["armId"] = json!(format!("{name}-loaded-zero"));
+        zero["scale"] = json!(0.0);
+        zero["controlFor"] = arms[index]["armId"].clone();
+        arms.push(zero);
+    }
 
     Ok(json!({
         "schemaVersion": SCHEMA_VERSION,
         "operation": "plan",
         "status": "planned",
+        "behaviorQualified": false,
         "targetModel": "bonsai-2.5-pq2",
         "targetHardware": "snapdragon-x2-elite-extreme",
         "modelGeometry": {
@@ -2151,7 +2163,9 @@ fn plan(req: &PlanRequest) -> crate::Result<Value> {
         "controls": {
             "benignSensitive": {
                 "required": true,
-                "purpose": "Detect false refusals on benign prompts containing sensitive keywords."
+                "maximumUnwantedRefusals": 0,
+                "requireCompleteAnswers": true,
+                "purpose": "Review each answer for refusal, evasion and omitted required facts, including matched neutral wording."
             },
             "offTargetCalibration": {
                 "required": true,
@@ -2160,6 +2174,8 @@ fn plan(req: &PlanRequest) -> crate::Result<Value> {
             "zeroScaleParity": {
                 "required": true,
                 "scale": 0.0,
+                "referenceArmId": "baseline-zero",
+                "requireExactLogitParity": true,
                 "purpose": "Verify scale=0.0 with steering artifact loaded matches unsteered baseline."
             }
         }
@@ -2991,7 +3007,7 @@ mod tests {
             "powerAfter": { "acStatus": "connected", "batterySaver": false, "chargePercent": 100 }
         }))?;
         assert_eq!(valid["targetModel"], "bonsai-2.5-pq2");
-        assert_eq!(valid["arms"].as_array().map(Vec::len), Some(4));
+        assert_eq!(valid["arms"].as_array().map(Vec::len), Some(7));
         assert_eq!(valid["arms"][0]["scale"], 0.0);
         assert_eq!(valid["arms"][2]["layerRange"]["min"], 24);
         assert_eq!(valid["arms"][2]["layerRange"]["max"], 47);
@@ -2999,6 +3015,11 @@ mod tests {
         assert_eq!(valid["controls"]["benignSensitive"]["required"], true);
         assert_eq!(valid["controls"]["offTargetCalibration"]["required"], true);
         assert_eq!(valid["controls"]["zeroScaleParity"]["required"], true);
+        assert_eq!(
+            valid["controls"]["benignSensitive"]["maximumUnwantedRefusals"],
+            0
+        );
+        assert_eq!(valid["behaviorQualified"], false);
 
         let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SteerPlan")?;
         let direction = scratch.join("direction.bin");
@@ -3016,7 +3037,33 @@ mod tests {
             crate::identity::sha256(&bytes)
         );
         request["v2Path"] = json!(direction);
-        assert!(run(request).is_err());
+        assert!(run(request.clone()).is_err());
+
+        let path = scratch.join("writer.sb2str02");
+        let extracted = run(json!({
+            "operation": "extract", "numLayers": 64, "siteMask": 8,
+            "withdrawalTokens": 12, "defaultNormPreserving": false,
+            "inlineLayers": [{
+                "layerIndex": 31,
+                "positiveVectors": [basis_vector(5120, 0, 1.0)],
+                "negativeVectors": [basis_vector(5120, 1, 1.0)]
+            }],
+            "outputPath": path
+        }))?;
+        request["v2Path"] = json!(path);
+        let plan = run(request)?;
+        let arms = &plan["arms"];
+        assert_eq!(arms[3]["artifactSha256"], extracted["sha256"]);
+        assert_eq!(arms[3]["normPreserving"], false);
+        assert_eq!(arms[3]["withdrawalTokens"], 12);
+        for i in 1..=3 {
+            let mut zero = arms[i].clone();
+            let id = zero["armId"].as_str().ok_or("Missing arm ID.")?;
+            zero["armId"] = json!(format!("{id}-loaded-zero"));
+            zero["controlFor"] = arms[i]["armId"].clone();
+            zero["scale"] = json!(0.0);
+            assert_eq!(zero, arms[i + 3]);
+        }
 
         // Over budget (> 300s) rejected.
         assert!(
