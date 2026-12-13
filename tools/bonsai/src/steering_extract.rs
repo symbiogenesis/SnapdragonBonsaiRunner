@@ -992,14 +992,24 @@ fn subsample_rows<'a>(rows: &'a [Vec<f32>], max_rows: usize) -> Vec<&'a [f32]> {
         .collect()
 }
 
-struct NullSpaceProjector<'a> {
-    rows: Vec<&'a [f32]>,
+struct NullSpaceProjector {
+    rows: Vec<Vec<f64>>,
     chol: crate::dense_linalg::CholeskyFactor,
 }
 
-impl<'a> NullSpaceProjector<'a> {
-    fn build(rows: &'a [Vec<f32>], ridge: f64) -> crate::Result<Self> {
-        let sampled = subsample_rows(rows, MAX_PRESERVE_ROWS);
+impl NullSpaceProjector {
+    fn build(rows: &[Vec<f32>], ridge: f64, mu_neg_hat: Option<&[f64]>) -> crate::Result<Self> {
+        // Solve in the same subspace as the contrast. Otherwise subtracting a
+        // preserve row with a component along the control mean can restore that
+        // component, even reversing the sign of the observed separation.
+        let sampled: Vec<_> = subsample_rows(rows, MAX_PRESERVE_ROWS)
+            .into_iter()
+            .map(|row| {
+                let mut projected: Vec<_> = row.iter().copied().map(f64::from).collect();
+                biproject_in_place(&mut projected, mu_neg_hat);
+                projected
+            })
+            .collect();
         let m_p = sampled.len();
         if m_p == 0 {
             return Err("AlphaSteer preserve set cannot be empty.".into());
@@ -1007,7 +1017,7 @@ impl<'a> NullSpaceProjector<'a> {
         let mut gram = vec![0.0_f64; m_p * m_p];
         for i in 0..m_p {
             for j in i..m_p {
-                let entry = dot_f32(sampled[i], sampled[j]);
+                let entry = dot_f64(&sampled[i], &sampled[j]);
                 if !entry.is_finite() {
                     return Err("Nonfinite entry in AlphaSteer preserve Gram matrix.".into());
                 }
@@ -1028,14 +1038,14 @@ impl<'a> NullSpaceProjector<'a> {
     }
 
     fn project_in_place(&self, vec: &mut [f64]) -> crate::Result<()> {
-        let mut coeffs: Vec<f64> = self.rows.iter().map(|row| dot_f32_f64(row, vec)).collect();
+        let mut coeffs: Vec<f64> = self.rows.iter().map(|row| dot_f64(row, vec)).collect();
         self.chol.solve_in_place_f64(&mut coeffs)?;
         for (row, &weight) in self.rows.iter().zip(&coeffs) {
             if !weight.is_finite() {
                 return Err("Nonfinite Woodbury coefficient in AlphaSteer projection.".into());
             }
-            for (dst, &act) in vec.iter_mut().zip(*row) {
-                *dst -= weight * f64::from(act);
+            for (dst, &act) in vec.iter_mut().zip(row) {
+                *dst -= weight * act;
             }
         }
         if vec.iter().any(|v| !v.is_finite()) {
@@ -1130,11 +1140,11 @@ fn extract_concept_cone(
     layer: &LayerVectors<'_>,
     dim: usize,
     rank: u8,
-    biproject: bool,
     mu_neg: &[f64],
     mu_neg_hat: Option<&[f64]>,
+    delta_raw: &[f64],
     delta_proc: &[f64],
-    null_projector: Option<&NullSpaceProjector<'_>>,
+    null_projector: Option<&NullSpaceProjector>,
 ) -> crate::Result<Vec<Vec<f32>>> {
     if rank == 1 {
         return Ok(vec![quantize_unit_f32(delta_proc, "rank-1 direction")?]);
@@ -1157,9 +1167,7 @@ fn extract_concept_cone(
             .zip(mu_neg)
             .map(|(&p, &mn)| f64::from(p) - mn)
             .collect();
-        if biproject {
-            biproject_in_place(&mut d, mu_neg_hat);
-        }
+        biproject_in_place(&mut d, mu_neg_hat);
         if let Some(proj) = null_projector {
             proj.project_in_place(&mut d)?;
         }
@@ -1222,7 +1230,9 @@ fn extract_concept_cone(
         for v in &mut u {
             *v *= inv;
         }
-        orient_deterministic(&mut u, Some(delta_proc));
+        // The runtime dots each direction with the original residual. The
+        // regularized contrast can point to the opposite side of this axis.
+        orient_deterministic(&mut u, Some(delta_raw));
         basis_f64.push(u);
     }
 
@@ -1662,17 +1672,20 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
             .as_deref()
             .map_or(0.0, |hat| dot_f64(&delta_raw, hat) / delta_raw_norm);
 
+        let control_axis = if req.biproject {
+            mu_neg_hat.as_deref()
+        } else {
+            None
+        };
         let null_projector = if let Some(ridge) = req.null_space_ridge {
             let source_rows = layer_vecs.preserve.unwrap_or(layer_vecs.negative);
-            Some(NullSpaceProjector::build(source_rows, ridge)?)
+            Some(NullSpaceProjector::build(source_rows, ridge, control_axis)?)
         } else {
             None
         };
 
         let mut delta_proc = delta_raw.clone();
-        if req.biproject {
-            biproject_in_place(&mut delta_proc, mu_neg_hat.as_deref());
-        }
+        biproject_in_place(&mut delta_proc, control_axis);
         let norm_before_null = l2_norm_f64(&delta_proc);
         if let Some(proj) = &null_projector {
             proj.project_in_place(&mut delta_proc)?;
@@ -1693,9 +1706,9 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
             &layer_vecs,
             dim_usize,
             req.rank,
-            req.biproject,
             &mu_neg,
-            mu_neg_hat.as_deref(),
+            control_axis,
+            &delta_raw,
             &delta_proc,
             null_projector.as_ref(),
         )?;
@@ -1716,9 +1729,7 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
 
         let (cast_threshold, cast_detector) = if req.cast_gate {
             let mut cast_vec = delta_raw;
-            if req.biproject {
-                biproject_in_place(&mut cast_vec, mu_neg_hat.as_deref());
-            }
+            biproject_in_place(&mut cast_vec, control_axis);
             let detector =
                 quantize_unit_f32(&cast_vec, &format!("layer {layer_idx} cast_detector"))?;
             let extra = layer_vecs.preserve.map_or(0, <[Vec<f32>]>::len);
@@ -2414,6 +2425,35 @@ mod tests {
             e_after < e_before * 0.01,
             "expected sharp preserve energy drop: {e_before} -> {e_after}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn regularization_preserves_biprojection_and_orients_each_runtime_axis() -> crate::Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SteerOrientation")?;
+        // Removing the control mean leaves preserve row [0,1,0], so ridge 1
+        // halves the second coordinate. The two resulting rows are [0,5,5]
+        // and [0,-1,1]. The second singular axis separates the raw means
+        // [0,4,3] in the opposite direction to the fitted means [0,2,3].
+        for rank in [1, 2] {
+            let output = scratch.join(format!("rank-{rank}.sb2str02"));
+            run(json!({
+                "operation": "extract", "rank": rank, "biproject": true, "nullSpaceRidge": 1.0,
+                "inlineLayers": [{
+                    "layerIndex": 0,
+                    "positiveVectors": [[30.0,10.0,5.0], [30.0,-2.0,1.0]],
+                    "negativeVectors": [[10.0,0.0,0.0]],
+                    "preserveVectors": [[1.0,1.0,0.0]]
+                }],
+                "outputPath": output
+            }))?;
+            let bytes = std::fs::read(output).map_err(|e| e.to_string())?;
+            let (bundle, _) = decode_sb2str02(&bytes)?;
+            for direction in &bundle.entries[0].basis {
+                assert!(direction[0].abs() < 1e-6);
+                assert!(dot_f32(direction, &[20.0, 4.0, 3.0]) > 0.0);
+            }
+        }
         Ok(())
     }
 
