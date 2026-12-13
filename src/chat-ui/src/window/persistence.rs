@@ -687,6 +687,24 @@ impl State {
         ))
     }
 
+    fn conversation_saving_changed(&mut self) {
+        self.alerts
+            .clear_dismissed(super::error_ui::AlertKind::Recovery);
+        self.recovery_dirty = self.save_conversations;
+        self.recovery_erase_pending = !self.save_conversations;
+        if !self.save_conversations {
+            self.recently_deleted = None;
+        }
+        // An explicit privacy change must bypass even the longer generation interval.
+        self.recovery_flush_now = true;
+        if self.save_conversations {
+            "Saving drafts and conversations with Windows user encryption…"
+        } else {
+            "Removing the saved workspace. Open conversations stay available in this window."
+        }
+        .clone_into(&mut self.recovery_notice);
+    }
+
     pub(super) fn recovery_controls(&mut self, ui: &mut egui::Ui) {
         ui.heading("Conversations");
         if ui
@@ -699,22 +717,7 @@ impl State {
             )
             .changed()
         {
-            self.alerts
-                .clear_dismissed(super::error_ui::AlertKind::Recovery);
-            self.recovery_dirty = self.save_conversations;
-            self.recovery_erase_pending = !self.save_conversations;
-            if !self.save_conversations {
-                self.recently_deleted = None;
-            }
-            self.last_recovery_save = Instant::now()
-                .checked_sub(Duration::from_secs(3))
-                .unwrap_or_else(Instant::now);
-            if self.save_conversations {
-                "Saving drafts and conversations with Windows user encryption…"
-            } else {
-                "Removing the saved workspace. Open conversations stay available in this window."
-            }
-            .clone_into(&mut self.recovery_notice);
+            self.conversation_saving_changed();
         }
         ui.label(RichText::new("Saves automatically with Windows user encryption in your model data folder. Restores drafts and completed history on the next launch. Turning this off removes the saved copy and keeps saving off on future launches. Your window, appearance and voice preferences remain saved on this device.").small().weak());
         if self.recently_deleted.is_some() {
@@ -2258,21 +2261,19 @@ mod tests {
         let mut state = state();
         let (store, controlled) = crate::recovery::Recovery::controlled();
         state.recovery = Some(store);
-        state.recovery_erase_pending = true;
-        state.last_recovery_save = Instant::now()
-            .checked_sub(Duration::from_secs(3))
-            .unwrap_or_else(Instant::now);
+        state.preview = false;
+        state.model = ModelLifecycle::Generating;
+        state.save_conversations = false;
+        state.conversation_saving_changed();
+        assert!(state.recovery_flush_now);
         state.poll_recovery();
         let first_erase = controlled.next_completion()?;
         assert!(matches!(first_erase, crate::recovery::Event::Erased(_)));
 
         // Enable saving while the first deletion's acknowledgment is delayed.
         state.save_conversations = true;
-        state.recovery_erase_pending = false;
-        state.recovery_dirty = true;
-        state.last_recovery_save = Instant::now()
-            .checked_sub(Duration::from_secs(3))
-            .unwrap_or_else(Instant::now);
+        state.conversation_saving_changed();
+        assert!(state.recovery_flush_now);
         state.poll_recovery();
         let later_save = controlled.next_completion()?;
         assert!(matches!(later_save, crate::recovery::Event::Saved(_)));
@@ -2280,14 +2281,10 @@ mod tests {
         // Disable again before that queued save completes. The old erase must
         // not clear the new deletion intention, even during window shutdown.
         state.save_conversations = false;
-        state.recovery_erase_pending = true;
+        state.conversation_saving_changed();
         controlled.complete(first_erase)?;
         state.poll_recovery();
         assert!(state.recovery_erase_pending);
-        state.last_recovery_save = Instant::now()
-            .checked_sub(Duration::from_secs(3))
-            .unwrap_or_else(Instant::now);
-        state.poll_recovery();
         let final_erase = controlled.next_completion()?;
         assert!(matches!(final_erase, crate::recovery::Event::Erased(_)));
         controlled.complete(later_save)?;
