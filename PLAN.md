@@ -1,591 +1,319 @@
-# Snapdragon Bonsai Runner TODO
+# Snapdragon Bonsai Runner plan
 
-This is the single backlog. [Technical docs](docs/README.md) own behavior,
-contracts, commands and required evidence. Remove completed items and record
-each outcome as a one-line summary in the [completion log](docs/completion-log.md).
+Track open decisions here. The [technical docs](docs/README.md) own the test
+cases, commands and thresholds. When an item closes, remove it and record the
+outcome in the [completion log](docs/completion-log.md).
 
-Target native Windows ARM64 on **Snapdragon X Elite** (X1) and
-**Snapdragon X2 Elite Extreme** (X2). Every hardware, kernel and deferred research
-item below must serve those profiles. Qualify scalar and feature-disabled
-fallbacks on ARM64; other CPU/GPU families and their platform-specific kernels
-are outside this backlog. Prior-art references may supply general principles,
-without adding another hardware target or qualification obligation.
-
-Prioritize native daily use, then correctness, isolation, creative quality and
-comfort, then measured optimization. Task IDs identify related work across docs.
-
-The active native model family is [Ternary Bonsai 2.5 27B](docs/model-selection.md#default-native-model-representations).
-Qualify explicit PQ2 and PTQ1 separately from automatic weight selection. Use
-adapter-free PQ2 as an independent baseline and qualify the locally verified
-DaisyRose PQ2 composition separately. Use the active model representations for
-all new serving and performance qualification.
-Follow [delivery ownership](docs/development-guide.md#implementation-delivery),
-[execution budgets](docs/validation.md),
-[mechanical and agent-decidable gates](docs/validation.md#mechanical-and-agent-decidable-gates)
-and [promotion criteria](docs/validation.md#promotion-criteria). Local checks
-leave unexecuted hosted, device and evidence-adjudication gates pending; push
-authorization and CI ownership follow [AGENTS.md](AGENTS.md).
-
-The [repository research catalog](docs/research-register.md#research-catalog)
-records candidate sources, overlap and reuse limits. Its references are not
-installed dependencies or qualified improvements; the scoped tasks below own
-adoption decisions without displacing native daily-use acceptance.
+Target native Windows ARM64 on Snapdragon X Elite (X1) and Snapdragon X2 Elite
+Extreme (X2), including scalar and feature-disabled fallbacks. Use
+[Ternary Bonsai 2.5 27B](docs/model-selection.md#default-native-model-representations)
+for current serving and performance work.
 
 ## Daily-use decision order
 
-1. Prepare the exact candidate and derive its gate verdicts; report unresolved
-   evidence and authorization requests separately before owner publication.
-   Collect the owner-operated C1/L1 source verdicts and bind the pinned Prism
-   package under R1.
-2. Use A1's prepared standalone PQ2 broker case and the model-free Stop/Retry
-   control to automate objective assertions for the released native UI flow.
-   Qualify B25-1 recovery independently.
-3. Qualify D1 fresh setup and updates, the DaisyRose composition
-   (DR-G2/DR-C1/DR-C2), and explicit PTQ1 (P2–P5) through their own gates.
-4. Use qualified complete-request observations to choose optimization work.
-   Keep conditional candidates under the triggers listed in their owning sections.
+1. **Establish the candidate.** Bind the reviewed Runner source, compiler,
+   [Prism lock](config/prism-inference.lock.json) and model hashes in the
+   [acceptance handoff](docs/daily-use-review.md#source-and-acceptance-handoff).
+   Collect C1/L1 for the published source and R2 for Prism. Track packaged
+   acceptance under R1.
+2. **Prove the basic chat loop.** After C1, run A1 with standalone PQ2 on CPU,
+   then verify Stop, Reload and Retry in the released app. Exercise B25-1
+   recovery independently. [Application gates](#actual-model-acceptance)
+3. **Prove what users get.** Check D1 on a clean install and upgrade. Verify
+   automatic startup separately from the four-worker baseline, the
+   [DaisyRose profiles](#daisyrose-adapter-composition) (DR-G2, DR-C1, DR-C2
+   and W6) and [explicit PTQ1](#memory-and-profiles) (P2–P5).
+4. **Measure before tuning.** Resolve [isolation](#isolation-transport-and-recovery),
+   [runtime correctness](#runtime-and-correctness) and [quality](#quality-and-speech)
+   for the selected profile. Use complete requests to choose the next
+   [hardware or kernel](#hardware-selection) bottleneck. Revisit conditional
+   work only when its trigger is met. Keep prior art in the
+   [research catalog](docs/research-register.md#research-catalog).
 
-The entries below own pending decisions. Their linked contracts own the cases,
-commands and evidence required to close them.
+Follow [delivery and CI ownership](AGENTS.md), [device budgets and power
+observations](AGENTS.md#owner-device-execution-budgets), [evidence retention](docs/validation.md#evidence-retention)
+and [promotion criteria](docs/validation.md#promotion-criteria). Keep local,
+hosted, packaged and physical-device verdicts separate. Leave unobserved
+gates pending.
 
 ## Automate qualification and review
 
-Apply these tasks as the owning gates come up. Reuse the existing native
-checkers, fixtures and receipts under the
-[qualification controls](docs/validation.md#reusing-qualification-controls).
-
-Derive technical quality acceptance from independent mechanical oracles and
-qualified independent agent assessments for residual rubric criteria. Apply U5
-to each required decision method before accepting its verdict. Report pending
-or no-go when the method or evidence is insufficient. Preserve the owning
-thresholds, required modalities and owner authorization boundaries.
-
-- [ ] **Derive and verify the required verdicts.** Start with C1/L1/R2, then
-  reuse the checks for R1, device, desktop and quality handoffs. Derive the
-  expected lanes, scenarios, comparison arms, tolerances and permitted skips
-  from reviewed policy independent of the evidence producer. Extend the owning
-  Rust tools to verify authenticated provenance and exact applicable source,
-  run attempt, build, tool, artifact, model/profile and device identities. Bind
-  independent controls and replay inputs to their original consumers. Emit each
-  required verdict, including failures, measured no-go outcomes, invalid or
-  missing evidence and permitted skips. Reject duplicate, ambiguous or mismatched
-  evidence. Enforce the gate's freshness rules even on build or cache hits.
-  Reuse prior accepted evidence only where the owning contract permits its exact
-  scope and identities. Produce a read-only report with failed or pending checks
-  and the missing evidence or authorization still needed. Use the shared
-  [gate decision protocol](docs/validation.md#mechanical-and-agent-decidable-gates)
-  to derive technical readiness. Keep owner authorization for dispatch and
-  publication and any owner-reserved promotion decision under
-  [AGENTS.md](AGENTS.md#ci-ownership-and-completion).
-- [ ] **Qualify mechanical and independent rubric verdicts.** Freeze scope,
-  inputs, thresholds, independent oracles and expected failure outcomes.
-  Verify representative passes and counterexamples,
-  including missing, stale and mutated evidence. Resolve disagreements before
-  relying on automation. Keep changes to check selection, fixtures, tolerances,
-  trust and reviewer rubrics independently reviewable so a candidate cannot
-  loosen its own gate. Prefer exact assertions and measured bounds; for
-  semantic, visual and audio criteria not captured by them, qualify independent
-  rubric-bound agent assessments of the actual evidence. Use fixed desktop and
-  speech observations and matched responsiveness/resource/thermal telemetry;
-  never infer inaccessible modalities, sustained behavior or a passing verdict
-  from proxy checks. Automate packet preparation, blinding, score validation
-  and application of the owning thresholds. Qualify native scorer policies,
-  schemas, admission fixtures and replay consumers for the applicable mechanical
-  or independent-agent method, independent reviewer identity, exact evidence
-  and decision provenance
-  (including runtime promotion, DR-G2, weight edits and compressed KV).
-  Admit current verdicts only for the exact qualified decision method; keep
-  historical receipt replay bound to its original producing revision and meaning.
-  Require two isolated, qualified agents for residual grading, with opposite
-  arm order for comparisons, supporting passages/features/timestamps for each
-  rating, and agreement on the applicable thresholds and material defects.
-  Apply the existing thresholds to each assessment independently and report the
-  least favorable margin. Do not average away a failed gate or reroll a judge.
-  Keep gates pending or no-go on insufficient, unqualified or contradictory
-  evidence.
+- [ ] **Report readiness from independent evidence.** Extend the
+  [native checkers](docs/validation.md#reusing-qualification-controls) for
+  C1/L1/R2 first, then R1, device, desktop and quality reviews. Derive expected
+  checks, arms, tolerances and allowed skips from reviewed policy. Authenticate
+  the exact run, attempt, source, tools, artifacts, profile and device. Reject
+  stale, missing, duplicate or conflicting evidence even on cache hits. Produce
+  a read-only report of passes, failures, measured no-go outcomes, allowed
+  skips and pending work. List missing inputs and owner decisions separately.
+- [ ] **Automate review under U5.** Qualify each method independently under the
+  [decision protocol](docs/validation.md#mechanical-and-agent-decidable-gates).
+  Automate packet preparation, blinding, score validation and threshold checks
+  for runtime promotion, DR-G2, weight edits and compressed KV. Use two
+  qualified independent reviewers for residual judgments on actual evidence.
+  Keep disagreements unresolved and replay old receipts under their original
+  policy.
 
 ## Publication and qualification prerequisites
 
-- [ ] **L1 — Qualify the Rust/PowerShell tooling migration.** Collect the
-  owner-operated Source checks/Foundation results for published source. Check
-  migrated fixture inventories, exact native helper/cache handoffs and separate
-  SDK/ABI verdicts against their reviewed inventories and typed receipts.
-  Include native CPU packet/evaluator and retained scalar replay identities;
-  SDK, wire, Windows ABI and source-ledger controls; Rust icon,
-  release/publication and notice tools; native report/fixture admission; and
-  prebuilt sandbox, acceptance and X2 owner clock/power/teardown handoffs.
-  Preserve missing pre-bootstrap power as unknown and qualify exact cache hits,
-  original aggregate deadlines, losing/no-go retention and independent replay.
-  Include the expanded language guard and native PE closure. Hosted and actual-system
-  acceptance remain pending until their owning checks run.
-  Public reconstruction and replay retain P1's schema-2 scalar-v2 identity.
-- [ ] **C1 — Qualify current CI source.** Obtain owner-operated Source checks,
-  Foundation and dependency-audit verdicts against the exact published source.
-  Close the [C1 acceptance contract](tools/ci/README.md#current-source-acceptance-contract)
-  for routing, build and check reuse, push admission and publication prerequisites.
-  Verify Cargo-derived lane and feature routing and hosted cache cold, exact-hit
-  and dependency/input mutation paths with fresh verdicts. Verify shared
-  planner-cache restore in Foundation and Release, including Foundation's save.
-  Include multiline override identities and checks-only/build-only fixture
-  isolation. Cover isolated Cargo intermediate and final outputs and
-  Windows ARM64 named-test builds with the checkout's linker and CRT settings.
-  Qualify bundled LLD for cold host proc-macro/build-script and target links,
-  plain and explicit-target local/hosted tests, and launcher/diagnostic fixture
-  paths, including cache invalidation, PE/PDB and strict process-tree closure.
-  Verify no Microsoft linker fallback and retain independent Windows C ABI
-  compiler/linker identities and verdicts in the owning lane.
-  Confirm the parallel CLI Rust checks, production package and same-run
-  reference controls all retain independent verdicts, and measure elapsed time.
-  Compare cold dependency-audit setup and total time on matching hosted Linux
-  ARM64 images. Verify the pinned RustSec binary runs on that image and all
-  three exact lockfiles still produce independent fresh-advisory verdicts.
-  Compare Foundation's Windows lane start times and final gate time on matching
-  runner images. Verify the independent orchestration job must pass even when
-  no Windows lane is selected. Verify the merged native-reference integration
-  inventory and sealed replay cases in the Tools lane. Compare the expected job
-  and named-case matrix with authenticated results. Verify the shared Foundation
-  evaluator's missing, ambiguous and skipped verdicts in the hosted gate.
-  Verify the native acceptance guard binds exact case results and the runner
-  rejects duplicate Cargo test executable records. Calculate timing comparisons
-  from matched-image records and keep timing and coverage verdicts separate.
-- [ ] Qualify and activate exact-candidate admission on remote `main`. Publish
-  the reviewed workflow and issuer, provision the isolated check App, and
-  prove a blocked and an allowed fast-forward before requiring the App's check.
-  Include actual Linux target/feature and Rustdoc mutations, Markdown inbound
-  links, the three-lock audit, Hexagon input routing, hosted Windows cold and
-  in-job toolchain reuse, native UI crash evidence and ASR worker controls.
-  Automate controlled-branch rejection and acceptance checks, including stale
-  attempts, bases and audit verdicts and an interrupted release reservation.
-  Verify the enabled ruleset and required-check issuer by readback, including
-  the expected App and absence of bypass. Verify credential isolation in the
-  issuer and workflow controls.
-  [Candidate admission](tools/ci/README.md#admit-a-candidate-before-updating-main)
-- [ ] Complete owning-lane compiler/analyzer and focused regression acceptance
-  for centralized UI bounded reads, atomic settings publication and transcript
-  insertion and popup shortcut ownership; speech synthesis object-only intake;
-  complete-event UTF-8 validation, HTTP/MIME whitespace, rejection of final
-  speech request bytes after the intake deadline and final buffered or PCM
-  response writes at expiry, Unicode mandatory speech
-  breaks, pinned ASR ASCII/decode paths and lossless startup-cache identities;
-  native chat's test-only console attachment and captured Unicode speech/SSE,
-  editor and Find test summaries;
-  TTS numerical/GGUF primitives, checked projection layouts, packed-half F32
-  operand/range/long-sum controls and invalid sampler distribution rejection;
-  and tools bounded intake, selected nonblank startup
-  diagnostics, PE probing, release/Hexagon validation, target-family evidence
-  and startup admission, component-aware ASR Visual Studio discovery with
-  side-by-side installations and missing-component guidance, and Qwen-only
-  reference-snapshot selection and the feature-gated native runtime-probe test
-  handoff to the compiled library;
-  native startup exit/descendant fixtures, transcript reflow/selection/anchors,
-  cancellable HTTPS raw reads with CONNECT tunnel passthrough, late successful
-  reads at the original per-read or aggregate expiry and independent direct
-  `memchr` transport scans.
-  Include the broker's single-poll forwarding of ready SSE prefixes, covering
-  partial writes, immediate coalescing, exact byte caps and terminal framing.
-  Verify the broker's spare-capacity request intake (`3570283e`) through its
-  HTTP entry point. Cover independent byte and time limits, incomplete and
-  surplus input, authorization before body intake and cancellation.
-  Exercise the broker's borrowed TCP halves through loopback disconnect and
-  reset. Cover complete and fragmented SSE lines through native chat, including
-  mixed line endings, multiline data, UTF-8 rejection and terminal framing.
-  Verify direct payload borrowing for complete LF-delimited single-line SSE
-  events, including event names, error handling and the fragmented fallback.
-  Cover shared speech LoRA authoring and loader validation, ASR checkpoint and
-  constructor geometry, full-length 48 kHz WAV fallback, Markdown and SVG worker
-  framing, DaisyRose memory estimates, locked sequential reads and synchronized
-  file publication.
-  Verify the Hexagon inventory alias correction and pinned-linker process-tree
-  regression in the compiled owning lane, including cold Cargo host/target links.
-- [ ] Qualify coordinated publication recovery and dispatch-only handoff.
-  For the next coordinated release, verify that ordinary and failed prerequisite
-  runs never create a Windows Release run, one exact green-source handoff
-  dispatches one version-titled run, and a resumed operation never duplicates
-  it. Test `-NoWait` after a confirmed dispatch with the reservation retained,
-  and plain `-Publish` resumption through verified publication. Cross-check the
-  coordinator and prerequisite reports against the exact
-  registry and GitHub records, including the original operation and run
-  identities, source, tag object, manifest and asset digests. Match the
-  published executable to the owning release run's retained smoke receipt.
-  Qualify rejection of ambiguous build artifacts and prerequisite attempts
-  that change during artifact intake. Verify partial Foundation reuse by ID,
-  including a single missing lane and paired maintenance fallback. Check that
-  both ASR jobs contribute to the gate and compare end-to-end hosted times
-  on matched images. Verify that overlapping local Runner preparation cannot
-  advance Runner before requested Prism publication succeeds. Cover a reviewed
-  local fast-forward, a changed remote base and unnamed reservation recovery.
-  Exercise resumption after a partial crates.io upload and an existing release
-  run without creating replacement publications. Cover same-run recovery from
-  partial drafts and ambiguous API responses, verify exact completed releases
-  without writes and reject changed source, tag, metadata or asset identities.
-  Verify rejection before asset upload when an observed tag disappears, moves
-  to another commit or changes object at the same commit, or when `main` advances.
-  Cover first publication with a tag created at finalization and rejection of
-  an annotated tag response carrying the wrong object SHA.
-  See the [release recovery contract](docs/releases.md#runner-publication-gates).
-- [ ] **R1 — Qualify the current Runner release with its pinned Prism bundle.**
-  Verify the full-lock digest check in the next
-  [release smoke test](docs/releases.md#runner-publication-gates).
-  Complete native Bonsai 2.5 model, state, resource, quality and device acceptance.
-- [ ] Qualify the single-executable builder from a checkout and on a clean
-  Windows ARM64 installation: double-click launch, visible native startup errors,
-  stored/deflated package compatibility, duplicate ZIP entries, malformed compression
-  and expansion limits on the released executable.
-  Qualify direct publication of a verified bundle extraction stage, final-path
-  verification, launcher-prefix identity on cache reuse, concurrent extraction,
-  competing publication to one output file and tampered-version rejection.
-  Verify cancellation during payload copying and cleanup of the unpublished
-  stage in the released builder and launcher, including caller-lifetime admission
-  at the packaged builder entry point. Cover cancelled bundle activation after
-  final-path verification, preserving the previous selection and allowing a later
-  retry.
-  Measure cold bundle launch to first frame on X1.
-  Verify no separately installed VC runtime or TTS inference DLL is required.
-- [ ] **D1 — Qualify portable setup, repair and updates.** Cover fresh/custom data folders,
-  automatic model/adapter/runtime setup, interruption/resume, corruption repair,
-  pause/retry, disk/network/permission failures and independent speech retry.
-  In owning Foundation and clean-device checks, verify packaged GUI launch,
-  developer-console command access and mixed-version startup receipt fallback.
-  Confirm typed model/speech startup parity, malformed-receipt rejection and
-  updater Stop, queued approval and cleanup gating. Verify rejection of ambiguous
-  startup and apply handoffs, including duplicate startup fields in both MSI
-  and portable updates, and cleanup after a failed startup receipt write.
-  Include the shared deadline through verified cache hits, hashing, recovery,
-  publication and cleanup in the owning compiled checks.
-  Qualify portable replacement's shared copy/hash/publication deadline and
-  in-copy cancellation from the held verified handle, preserving original bytes
-  and removing unpublished sibling files. Synchronous native I/O remains
-  nonpreemptible. Verify failed-start process cleanup gating for model and speech
-  Retry, and explicit/deferred update gating after unconfirmed speech cleanup.
-  Drive repeatable cases through the released entry points and assert receipt
-  identity, original bytes, preserved settings, approved replacement and teardown
-  directly. Use clean-device runs for the installation and replacement claims.
-- [ ] Qualify the shared native Rust HTTPS replacement in its owning compiler,
-  analyzer and regression lanes, then exercise Windows Schannel/system trust,
-  proxies, CI baseline lookup with Windows system trust, patched-client address
-  fallback, HTTPS-only credential-free redirects, interrupted and ignored-Range
-  transfers, rejection of unsolicited partial responses on fresh downloads,
-  strict length/range bounds, final chunk framing before completing a resumable
-  partial, cancellation and aggregate deadlines through
-  actual provisioning and updates. Qualify prompt stalled-body
-  cancellation and worker joining with real Schannel and proxy connections.
-  Measure binary size, latency or throughput only for a claimed improvement.
-- [ ] Qualify automatic startup/15-minute release discovery, conditional metadata
-  requests, compression, server-directed backoff and manual checks. Verify
-  concurrent responses preserve an active server cooldown, metadata retries honor a
-  peer's recorded cooldown and both cache locks share the same wait allowance.
-  Cover paginated numeric/prerelease selection, incomplete/no-release/network failures,
-  rejection of a missing publication timestamp on the newest numeric release,
-  changed publication with cached manifest and checksum validators, and tampered
-  staging/original bytes. Verify compact Settings with
-  one action per update state, background download and a nonmodal restart nudge
-  that preserves typing and generation. Qualify one shared confirmation only after
-  initiating restart, cancellation without approval, Later and the Settings badge,
-  deferred replacement on close without reopening, explicit replacement/restart,
-  close during download or generation, renamed executables, original options,
-  read-only targets, sharing exhaustion, restart failure, data preservation and
-  rollback. Verify that obsolete cache pruning preserves the entire cache of a
-  concurrently running bundle. Source and preview launches must stay silent.
-  See [update behavior](docs/releases.md#update-and-remove).
+### Source and CI
+
+- [ ] **C1 — Verify the published Runner revision.** Obtain owner-operated
+  Source checks, Foundation and dependency-audit verdicts under the
+  [current source contract](tools/ci/README.md#current-source-acceptance-contract).
+  Check Cargo lane and feature routing, the pinned nightly, bundled LLD,
+  isolated host/target outputs, static CRT, PE/PDB and process cleanup.
+  Exercise cold, exact-hit and mutated inputs across build, check and shared
+  planner caches, including multiline overrides and Release reuse.
+- [ ] **Reconcile hosted coverage and timing.** Compare expected jobs and named
+  cases with authenticated results, including orchestration with no Windows
+  lane, parallel CLI/package/reference checks, merged Tools replay cases and
+  both ASR jobs. Reject duplicate test executables and ambiguous or missing
+  verdicts. Confirm the pinned RustSec binary checks all three locks against
+  fresh advisories. Compare audit setup, Windows starts and end-to-end gate
+  times on [matched images](tools/ci/README.md#hosted-build-timing).
+- [ ] **L1 — Verify the Rust and PowerShell migration.** Reconcile migrated
+  fixture inventories, language checks, PE closure, independent SDK, wire,
+  source-ledger and Windows ABI verdicts. Check CPU packet/evaluator and P1
+  schema-2 scalar-v2 replay, icons, release notices and report admission.
+  Verify prebuilt sandbox, acceptance and X2 helper handoffs across cache
+  hits, inherited clocks, unknown initial power, failed cleanup and replay.
+  [Tooling standards](docs/validation.md#standards)
+- [ ] **Close compiled regression coverage.** Match the final source to owning
+  compiler, analyzer and [focused checks](docs/validation.md#focused-local-checks).
+  Cover UI bounded reads, atomic settings, transcript edits, popup ownership
+  and Unicode console captures. Include speech intake and deadline boundaries,
+  ASR discovery, geometry and cache identity, TTS projection and sampler
+  limits, shared LoRA validation and 48 kHz fallback. Check startup diagnostics,
+  PE and release probes, Hexagon aliases, locked file publication, Qwen
+  reference selection and the feature-gated runtime probe.
+- [ ] **Verify transport changes at the public entry points.** Exercise broker
+  request intake, authorization before body reads, independent byte/time caps,
+  surplus input, cancellation and borrowed TCP halves on disconnect/reset.
+  Cover SSE prefix forwarding on partial writes, coalescing and terminal
+  framing. Compare borrowed single-line payloads with fragmented, multiline,
+  mixed-ending and invalid UTF-8 events through native chat, including named
+  errors and direct `memchr` scans. [Stream limits](docs/streaming-resources.md)
+- [ ] **Activate [candidate admission](tools/ci/README.md#admit-a-candidate-before-updating-main).**
+  Verify the isolated App, credentials and workflow on a controlled branch.
+  Prove one blocked and one allowed fast-forward, stale base/attempt/audit
+  rejection and interrupted reservation recovery. Include Linux feature and
+  Rustdoc changes, inbound Markdown links, Hexagon routing, Windows toolchain
+  reuse, UI crashes and ASR workers. Read back the required issuer and
+  no-bypass ruleset before relying on remote `main` enforcement.
+
+### Release and distribution
+
+- [ ] **Verify [coordinated release recovery](docs/releases.md#runner-publication-gates).**
+  Confirm ordinary pushes and failed prerequisites dispatch nothing. One
+  eligible operation must dispatch exactly once across `-NoWait` and resumed
+  `-Publish`. Test overlapping preparation, changed bases, missing reservation
+  names, partial crates.io uploads, draft recovery and ambiguous API replies.
+  Keep Runner publication behind successful requested Prism publication.
+  Reject changed attempts, ambiguous builds and moved source or tag objects.
+  Check partial reuse by artifact ID, paired maintenance fallback and first
+  tag creation. Verify completed releases without writes.
+- [ ] **R1 — Verify the released Runner and pinned Prism bundle.** Match the
+  original operation, registry and GitHub records, tag object, full-lock hash,
+  manifest and asset digests to the publishing run and its smoke receipt.
+  Bind model, state, resource, quality and device results to that package.
+- [ ] **Check the [single executable](docs/development-guide.md#build-a-single-executable).**
+  Build from source and double-click on clean Windows ARM64 without a separate
+  VC runtime or TTS DLL. Check visible launch errors, stored/deflated ZIPs,
+  duplicate entries, expansion limits, launcher-prefix and final-path identity.
+  Race concurrent extraction and publication, tamper with cached versions and
+  cancel during copy or activation. Preserve the prior selection, remove
+  unpublished stages and verify retry. Measure X1 cold launch to first frame.
+- [ ] **Verify distribution provenance and notices.** Reconcile shipped bytes,
+  dependencies and licenses against independent policy and primary notices.
+  Resolve unexplained changes before admission. The [portable release](docs/releases.md#download-and-open)
+  is unsigned. For signed distribution, verify signatures and clean-machine
+  install, upgrade and rollback against the approved publisher identity.
+
+### Setup and updates
+
+- [ ] **D1 — Qualify [portable setup, repair and updates](docs/daily-use-review.md#portable-setup-and-update-review).**
+  Exercise fresh and custom folders, automatic provisioning, interruption,
+  corrupt files, disk/network/permission failures and independent speech
+  retry. Run [startup and update regressions](docs/validation.md#first-run-setup-and-portable-update-regressions)
+  through GUI and console paths. Verify mixed-version fallback, duplicate or
+  malformed MSI/portable handoffs, receipt write failure and cleanup before
+  Retry or replacement. Preserve original bytes, settings and launch options.
+- [ ] **Exercise native HTTPS on real connections.** Verify Schannel trust,
+  system proxies, CONNECT, address fallback and credential-free HTTPS
+  redirects for setup, updates and CI baseline lookup. Test interrupted,
+  ignored and unsolicited ranges, final chunk framing, stalled reads,
+  cancellation and worker joins. Enforce the original deadline through
+  cache hits, hashing, recovery, verified-handle copying and cleanup.
+- [ ] **Qualify [release discovery and replacement](docs/releases.md#update-and-remove).**
+  Check startup, 15-minute and manual requests, pagination and prerelease
+  ordering, missing timestamps, validators, changed publications and shared
+  cooldowns under concurrent responses. Verify background download while
+  typing or generating, Later, one restart confirmation and deferred close
+  without reopening. Test renamed, tampered, locked and read-only targets,
+  cancelled copies and failed restarts. Preserve running bundles during cache
+  pruning. Keep source and preview launches silent.
 
 ## Application and daily service
 
 ### Actual-model acceptance
 
-- [ ] **A1 — Qualify native Bonsai 2.5 PQ2 for daily use.** After C1, qualify the
-  current-profile [acceptance package](docs/validation.md#actual-model-application-acceptance)
-  from Foundation's hosted preparation mode with pinned runtime and model digests,
-  strict Release analysis and production linking. Qualify the bounded same-run
-  Foundation owner handoff for the prepared `bonsai25-pq2-no-adapter-row4`
-  broker lifecycle case, including package mismatch rejection and whole-job
-  power, deadline and cleanup. Verify power endpoints for each contained owner.
-  Confirm authenticated readiness, Stop, disconnect recovery, acknowledged
-  model/broker shutdown, descendant teardown, empty Jobs, released listeners and
-  fresh-owner replay. Qualify startup timeout, failed-cleanup receipt retention
-  and one shared absolute deadline in their owning controls. Cover pipe readiness
-  at expiry, memory retries within the original readiness deadline, duplicate
-  readiness `data` rejection, revocation after worker output closes, and Stop
-  received during launch admission before model process creation. Verify
-  inherited owner admission against the larger UTC/monotonic elapsed cost, including
-  fractional expiry and a shorter inherited allowance. Qualify UI Stop/Retry
-  and the [verified DaisyRose broker case](docs/validation.md#verified-daisyrose-broker-service)
-  separately. Qualify the recovery options under B25-1.
-  Run the compiled Stop/Retry control and exercise the released window with
-  pending, confirmed and unconfirmed teardown, including Retry after alert
-  dismissal and preservation of history, drafts and queued prompts.
-  Verify the cleanup acknowledgment cutoff preserves the original outer-Job
-  teardown allowance.
-  Reuse the prebuilt case driver and typed receipts to check required events,
-  exact case identity, readiness, recovery and terminal cleanup. Use prebuilt
-  helpers within the original aggregate allowance, including power and cleanup.
-  Check both clocks and aggregate/per-arm power, keep unknown power explicit and
-  retain failed cleanup receipts. Block the next owner on unconfirmed teardown.
-- [ ] Qualify native startup descendant-cancellation and bounded failure/output
-  fixtures, visible child readiness diagnostics, exact root exit/capture summaries
-  and pre-cleanup status/teardown receipts. Preserve a single cleanup allowance
-  through explicit preparation stop and contained-process destruction, including
-  failure and unattempted-drop controls. Run the occupied-port worker-stop and
-  pipe-teardown ordering regression in the owning compiled lane. Keep raw
-  compiler captures out of presentation. Close the focused compiled
-  controls and owning-lane checks; the [local workload](docs/evidence/daily-use-readiness.md)
-  supplied no passing Rust-test verdict.
-- [ ] Qualify source-launch first frame/readiness, staged text/speech setup,
-  bounded parallel artifact preparation, runtime/broker overlap, peer cancellation
-  and descendant cleanup. Measure cold and unchanged launches separately, including
-  X1 whole-file SHA-256 with one pending prefetch hint and speech-build contention.
-  Verify exact large-file digest and short-tail coverage, mapped/buffered fallback,
-  cancellation with an in-flight hint and a full hint queue, and matched-power
-  startup cost on the same runtime, model and launch profile.
-  Exercise peer-triggered model hash cancellation for runtime, adapter and
-  projector rejection, including the reported peer failure and worker joins.
-- [ ] Qualify all native UI flows at normal/minimum window sizes, display scaling,
-  high contrast, keyboard/IME input and with assistive technologies under the
-  [application guide](docs/development-guide.md#native-chat-app). Run the
-  [reference-guided controls](docs/validation.md#candidate-reference-guided-controls)
-  for process-bound Settings focus and backward multilingual selection through
-  Delete, Undo and Redo. Extend the native desktop fixture to drive the shipped
-  entry points and check UI Automation roles, names, focus, state and input
-  ownership, real IME composition/commit/cancel, bidi selection and clipboard,
-  and the measurable layout and contrast checks. Keep preview and packaged
-  verdicts scoped to their entry points. Drive fixed desktop scripts and check
-  expected Narrator utterance content/order from actual captured announcements,
-  system IME text/selection transitions and bidirectional glyph/selection
-  positions against known fixtures. Check control visibility, bounds, overlap,
-  clipping, reachable actions and the existing 4.5:1 text contrast minimum at
-  declared sizes and DPI/theme combinations, using theme-resolved colors. Measure
-  input-to-present and frame latency against frozen responsiveness bounds. Use
-  qualified independent vision/audio-capable agents with captured
-  pixels/audio and a frozen rubric for residual appearance/announcement checks
-  not covered by instrumentation. Qualify the judges on known-good captures and
-  controlled defects (clipped labels, hidden focus, missing or reordered spoken
-  announcements); assert the specified task and presentation outcomes. Keep missing
-  observations pending rather than inferring accessibility from UI Automation
-  alone. Follow the [mechanical and
-  agent-decidable gates](docs/validation.md#mechanical-and-agent-decidable-gates).
-  Complete final-source native UI analysis and named ergonomics, appearance,
-  profile, reader-size, Settings, deletion, context/Thinking and iteration controls.
-  Verify first-frame shortcut and Escape ownership in audio setup help and
-  background Find and composer input suppression when conversation dialogs open.
-  Use [optional capture recipes](docs/validation.md#focused-local-checks) as needed.
-- [ ] Qualify shared error selection, full-message Copy error, details/startup
-  dialogs and Retry with simultaneous setup/model/speech/audio/update failures,
-  preserving the composer and modal shortcut ownership. Include the `#49`
-  copy-on-activation control in owning compiled checks and actual-model use.
-- [ ] Qualify [long-chat recovery](docs/ui-architecture.md#long-drafts-and-context-guidance)
-  on X1/X2. Cover whole-turn request windows across count, image, encoded-byte
-  and exact tokenizer limits, including a current turn that cannot fit by itself.
-  Verify Standard, Auto-continue and Extra effort, including bounded continuation
-  window reductions, direct answers after incomplete plans, and retained complete
-  drafts after empty reviews. Verify retained context estimates against a full
-  history scan across continuation appends, compaction and history drops. Include
-  Unicode reasoning, images and system instructions, with matched-power X1
-  request preparation observations. Use actual complex prompts to distinguish
-  canonical request-size/schema rejections from counter/generation stage failures.
-  Preserve drafts/history and require confirmed cleanup before model retry.
-  Qualify the pinned Prism ordinary-request deadline correction with long-prefill
-  completion, stage/cause diagnostics, explicit diagnostic deadlines, Stop and
-  cancellation, and bounded intake/writes. Measure the supplied modest critique
-  prompt before selecting prefill optimizations and keep its private text out of
-  evidence. Confirm Stop during admission, preservation of the current prompt
-  and active memory, and incomplete or ambiguous disconnects without automatic
-  replay. Cover stalled uploads and terminal framing, broker
-  exit during prefill, acknowledged reset after stalled client delivery, and
-  full allowed SSE prefixes before size rejection. Verify retained draft reasoning,
-  queue ownership while browsing, verbatim restoration when editing a queued
-  draft, and branch bindings across rolling count and
-  byte limits. Reopen large encrypted workspaces, supported snapshot formats,
-  backup-only saves and preserved checkpoints. Exercise tampered chunks, interrupted writes,
-  large interrupted multimodal turns, background snapshot encoding and
-  save-limit feedback through the normal UI. Verify that shared transcript text
-  preserves the queued snapshot through append and replacement. Cover source
-  insertion and complete rejected or interrupted draft restoration. Measure X1
-  frame latency during large-workspace saves and retention during streaming.
-  Before raising serialized request limits, coordinate Prism server/message/
-  tokenizer/worker limits with Runner request/recovery bounds and qualify
-  Unicode and escaped byte limits alongside exact token limits.
-- [ ] Qualify compact message headers, thinking expansion, speech/iteration
-  controls and native Markdown responses: headings, nested emphasis/lists/quotes,
-  code, task lists and text-column tables; Unicode selection, original-source
-  Copy/export/recovery, rendered Find mapping and source display for hidden-syntax
-  matches, malformed/streaming input and bounded plain-source fallback. Keep
-  native accessibility, X1/X2 responsiveness and complete CommonMark claims
-  separate from focused supported-subset checks.
-  Include native regular/bold reading faces, all six heading sizes, line/paragraph
-  spacing, nested list/quote prefixes and full-width code surfaces in Light, Dark
-  and Windows high contrast, including width/DPI/reading-size reflow and Find
-  highlights over code. Assert the documented style/geometry/selection mappings
-  against fixed reference documents and captured viewports; use the desktop
-  agent rubric for residual visual defects, not an overall appearance rating.
-  Focused source controls do not establish device acceptance.
-- [ ] Qualify the persistent offline Markdown worker's MXC/PSEC admission and
-  denial controls, one-process/memory limits, bounded binary IPC and trusted-parent
-  validation. Cover malformed/stale results, queue backpressure, worker exits and
-  timeouts, failed cleanup and window-close teardown; require plain-source
-  availability after failure without in-process parsing. Qualify actual native
-  network/loopback/file/device/desktop/child denial and boundary overhead separately
-  from portable parser/DTO regressions. Complete final-source strict native
-  analysis and named regressions, including minimal child-environment contents.
-  Include the configured headless broker image's production handshake/Unicode
-  regression, private-entry direct-invocation refusal, pure `bonsai-markdown`
-  parsing without native UI/graphics imports, and the six-key minimal environment
-  with private `LOCALAPPDATA` in owning native acceptance. Verify recovered
-  responses format before model preparation and after model setup failures using
-  the launcher's prepared image, including explicit nonadjacent broker paths,
-  initial bottom scrolling, offscreen backlogs and the under-one-second rendering
-  target. Require the first formatted viewport before model and TTS work and
-  unchanged-source asynchronous layout invalidation and repaint after request
-  admission in an idle window. Include the source launch's
-  early broker build and preserved source-lock provenance; explicit parser warmup
-  without a source request, readiness before model and TTS preparation in staged and
-  direct configured launches, responsive browsing/drafting during the handshake,
-  and terminal-failure release of setup without parser retry. Older launchers
-  without an image handoff retain deferred formatting. Parser entry must precede
-  model, credential and network setup. Retain actual child exit state before cleanup
-  when diagnosing failed startup or pipe exchange.
-- [ ] Qualify Settings scope, compact/wrapped navigation, persistence, generation
-  locks, adapter disclosure, diagnostics, scrolling and Close/Escape focus return.
-  Assert the documented visible/reachable navigation, focus and enabled-state
-  matrix at normal and minimum dimensions.
-- [ ] Qualify responsive sidebar/drawer/hide/reopen behavior, stable manual width,
-  branding/footer contrast, narrow composer controls, reading size/width and
-  appearance persistence across restart and conversation-saving opt-out.
-  Check documented sidebar mode/width, reading size/width and theme transitions
-  from geometry, resolved colors and persisted values.
-- [ ] Qualify more than 16 conversations, branching/saving/reopening, virtualized
-  live search and bounded encrypted storage while preserving drafts, settings,
-  history, selection and keyboard focus.
-- [ ] Qualify edited/regenerated/interrupted reply branches, Continue and exact
-  committed-prefix submission through Stop, recovery, background ownership,
-  completion races, eviction and capacity limits. Include visible Retry response,
-  same-card unanswered retries, preserved composer/cursor, interrupted-answer
-  branches and explicit Reload model without automatic resend.
-  Exercise exact multimodal regeneration after the visible prompt is evicted,
-  including image-only and video-keyframe inputs, vision gating and Stop recovery.
-  Verify verbatim text-only regeneration and same-card Retry after eviction.
-  Cover reconstructed branch prompt cards and their committed image bindings.
-- [ ] Qualify composer context estimates/rings and pending states through draft,
-  reasoning, branch and recovery changes; preserve Extra effort first-pass scope,
-  reply settings, Start fresh and authoritative broker rejection.
-- [ ] Qualify conversation switching/creation/deletion during startup, generation
-  and failure: preserve drafts/cursors, route hidden responses/rejections to their
-  owner, show vertical response activity only on the generating owner's sidebar
-  row and keep speech readiness independent of text readiness. Cover backward
-  Unicode selections across conversation switches and background rejection.
-- [ ] Qualify encrypted conversation, window and voice-profile persistence,
-  opt-out, unreadable-byte preservation, monitor/DPI changes and no automatic
-  request replay, microphone capture or playback after restore.
-- [ ] Qualify Qwen3-ASR microphone permission, recording beyond 25 seconds
-  with pause-segmented recognition and explicit Finish,
-  autodetection, cancellation, draft insertion and explicit chat submission. Cover
-  unavailable-model drafts, late results, ASR/TTS exclusion and recorder cleanup.
-- [ ] Qualify microphone model preparation after permission and successful
-  recording startup: loading/capture overlap, empty/invalid final clips,
-  denied/revoked permission, Stop/read-aloud/switch/close during loading,
-  generation ownership and no premature upload, transcript or idle lease.
-  Measure cold and repeated microphone completion latency with matched power.
-- [ ] Qualify the 30-second successful-input ASR lease: state reset, authenticated
-  readiness/listener ownership, monitoring and cancellation/failure/expiry release.
-  Compare repeated-input latency/resources with cold loading under matched power.
-- [ ] Qualify source-built ASR DOTPROD/I8MM selection against ARMv8-A: independent
-  feature discovery, unknown-feature fallback, cache separation, complete
-  transcript parity and matched microphone/file latency.
-- [ ] Qualify audio-file picker/paste, supported Windows decoders, rate/channel
-  conversion, long files, unknown/changing-memory admission, full transcripts,
-  draft insertion, scripted inspection/correction of the editable draft against
-  the expected transcript, explicit ordinary submission and preserved drafts without
-  deferred Send under the
-  [audio contract](docs/streaming-resources.md).
-- [ ] Qualify persistent sequential Media Foundation decoding, one-segment
-  lookahead, exact EOF/tail coverage, pause-aware cuts, failure/cancellation/flush
-  cleanup and transcript-viewer behavior. Measure total import latency and
-  boundary-word accuracy before making benefit claims. Run the named pause-boundary,
-  segment-conservation, sequential-decoder and sequential-stream controls and
-  final native analysis on the settled source.
-- [ ] Qualify speech after X1/X2 data-directory moves, CPU-feature or Windows
-  changes, retaining pinned-model loading/tokenization/sampling, workspace/lease,
-  the S1 audio quality and S3 transcript gates and lifecycle checks.
-- [ ] Qualify [Bonsai 2.5 `mmproj`](config/bonsai-2-5-27b.lock.json)
-  verification and provisioning, offline reuse of verified cached projectors,
-  the `768 MiB` reserve, and `--no-mmproj` across X1/X2 memory configurations.
-  Exercise image and video-keyframe turns and advertised modalities in native
-  PQ2/PTQ1.
-  Qualify suffix/projector coexistence on the pinned Prism release, projector
-  suppression on older suffix runtimes and text-only profiles, composer loading,
-  draft staging during model preparation and encrypted attachment persistence.
-  Collect the adapter-free ZwZ2 baseline on X1 when the complete six requests
-  fit time and memory (`DiscoveryBonsai` then `DiscoveryZwz2` in separate
-  single-arm trials, since six X2 `single-image-tiled` requests took
-  91.7–109.1 seconds each / 678.16 seconds total on Arm 1 before stopping
-  cleanly ahead of Arm 2). X1 has no responses. On X2, the complete
-  six-request `single-image-tiled` plain-PQ2 Bonsai baseline completed cleanly
-  with repeated `side` misses on `queue-cards` and `sensor-map`
-  (`repeatableGap: true`) while passing 3/7 `zwz2-projector` readiness gates
-  (`apache2LicenseAndLock`, `u5GraderCalibration`, `x2DiscoveryBaseline`).
-  End-to-end ZwZ2 runtime/CLI/broker/Settings selector/capture/U5-review/readiness
-  plumbing and Prism ViT NEON RoPE, in-place residual, parallel merger, and
-  epilogue optimizations (`ac9ea75`) are integrated locally; opt-in Apache-2.0
-  [ZwZ2 projector support](config/zwz2-mmproj.lock.json)
-  (`--vision-projector zwz2` and **Settings → Runtime**) keeps
-  `defaultEnabled: false` until
-  (1) X2 `DiscoveryZwz2` + `CompareDiscovery` runs cleanly,
-  (2) Prism `>= 0.1.55` releases via `Invoke-CoordinatedRelease.ps1`,
-  (3) X2 held-out paired captures plus blinded U5 Alpha/Bravo reviews
-  (`PrepareReview` / `ApplyAndCompare`) pass both adapter-free and with
-  DaisyRose against released `0.1.55`, (4) X1 resource/throughput acceptance
-  (`x1DiscoveryReceipt`) passes, and (5) `zwz2-screen readiness` reports
-  `defaultMayFlip: true`.
-  [X2 tiled receipt](docs/evidence/zwz2-pq2-x2-tiled-discovery.json) ·
-  [X2 untiled receipt](docs/evidence/zwz2-pq2-x2-context4352.json) ·
-  [ZwZ2 baseline procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
-- [ ] Qualify full selected context/output, long histories, speech, offline
-  restart, memory pressure and recovery. Independently exercise requested
-  `bounded_history` and `stalled_consumer` workloads under the acceptance contract.
-- [ ] Extend [transcript/Find](docs/streaming-resources.md#native-chat-and-transcript)
-  device acceptance through appends, replacements, switches, eviction, Unicode
-  wrapping, saturated results, selection and queued navigation. Qualify bounded
-  variable-height reflow and stable reading/Find anchors through width, DPI and
-  font changes, including one oversized selectable message and deferred layouts.
-  Exercise retained plain-source blocks during unavailable or size-limited
-  Markdown formatting, including split CRLF, active Find and parser recovery.
-  Qualify retained layouts across Markdown parser revisions with shared settled
-  parts, changed tails, image numbering, buffered raw paragraphs and Find or
-  style changes. Verify cached cumulative block heights and Find coordinates
-  across streaming appends, width reflow and replacement. Measure X1 streaming
-  frame work with matched power.
-  Verify the single-pass Find segment lookup across mapped text, unmapped
-  text and images, with unchanged underline, anchor and queued-scroll results.
-  Qualify retained plain-source blocks with active Find, including new tail
-  matches, prefix-boundary matches, query changes and cached source coordinates.
-  Cover Find/sidebar query synchronization, Unicode, long and title-only
-  results, Clear/Close, focus and preserved local Find edits/navigation across
-  live changes, including sidebar padding edits and Enter during a streaming
-  append. Verify the `#50` streaming Markdown prefix and paragraph dispatch
-  across the minimum and adaptive delays, including split CRLF and blank lines
-  containing spaces or tabs, in owning checks and actual-model use.
-- [ ] Complete signed-distribution acceptance: binary provenance, dependency and
-  license notices, clean-machine prerequisites, installation, upgrades and rollback.
-  Compare signatures, artifact and dependency locks, and shipped notice inventories
-  automatically. Check changed trust or license obligations against independently
-  pinned policy and primary-source license/notice evidence; unexplained or
-  unsupported changes fail admission, while changing policy requires separate
-  authorization.
+- [ ] **A1 — Prove the standalone PQ2 lifecycle.** After C1, verify the
+  [same-run Foundation package](docs/validation.md#actual-model-application-acceptance)
+  and its mismatch controls. Run `bonsai25-pq2-no-adapter-row4` with both
+  optional workloads off. Require authenticated readiness, a framed history
+  response, Stop, disconnect recovery and a fresh successful owner. Check
+  shutdown acknowledgments, empty Jobs and released listeners after each
+  owner. Retain failed cleanup receipts and block reuse on unknown teardown.
+- [ ] **Verify Stop and Retry in the released window.** Automate the
+  [desktop sequence](docs/daily-use-review.md#source-and-acceptance-handoff)
+  from DX12 launch and drafting during setup through send, Stop, explicit
+  Reload and Retry response. Run the model-free control too. Cover pending,
+  confirmed and unconfirmed teardown, alert dismissal and preserved drafts,
+  history and queued prompts. Reload alone must never resend.
+- [ ] **B25-1 — Check selection and recovery on X1 and X2.** Exercise explicit
+  PQ2/PTQ1, single-cache and memory-based selection, offline restart and
+  interrupted setup. Compare requested and authenticated effective weights,
+  adapter digest, cache, worker counts and placement on an ordinary launch.
+  Cover the [automatic edit and fallback order](docs/model-selection.md#default-native-model-representations)
+  separately from the [verified original](docs/validation.md#verified-daisyrose-broker-service).
+  After PTQ1, adapter or accelerator failure, verify [explicit PQ2 CPU recovery](docs/development-guide.md#runtime-selection)
+  with both adapter opt-outs. Reuse the data directory with the previous
+  portable release and its matching runtime and model. Check preserved data
+  and clean teardown through both launch paths.
+- [ ] **Exercise sustained use and pressure.** Cover full selected context
+  and output, long histories, speech and memory recovery. Qualify the
+  optional `bounded_history` and `stalled_consumer` cases independently.
+
+### Startup and recovery
+
+- [ ] **Close startup failure controls.** Verify launch-time Stop, occupied
+  ports, duplicate or late pipe readiness, worker exit and revocation. Test
+  memory retries and fractional expiry against the shorter inherited deadline,
+  charging the larger UTC or monotonic elapsed time. Preserve the outer Job
+  cleanup reserve across acknowledgment, explicit stop and drop. Check bounded
+  diagnostics, root exit and pre-cleanup status through descendant cancellation.
+  [Pending compiled controls](docs/evidence/daily-use-readiness.md)
+- [ ] **Measure [source launch](docs/development-guide.md#contributor-source-launch).**
+  Compare X1 cold and unchanged time to first frame and readiness with staged
+  text/speech setup, parallel preparation and runtime/broker overlap. Check
+  whole-file SHA-256, short tails, mapped/buffered fallback and one pending
+  prefetch hint. On runtime, adapter or projector rejection, cancel peer
+  hashing, join workers and surface the original failure.
+- [ ] **Verify [long-chat recovery](docs/ui-architecture.md#long-drafts-and-context-guidance).**
+  Exercise whole-turn trimming and oversized current turns across count,
+  images, Unicode, escaped bytes and exact tokens. Compare incremental context
+  estimates with full rescans through append, compaction and eviction. Check
+  the composer ring, pending states, Start fresh and broker refusals. Align
+  Runner and Prism limits end to end before raising request caps.
+- [ ] **Recover interrupted generation.** Check Standard, Auto-continue and
+  Extra effort through shortened windows, incomplete plans, empty reviews
+  and continuation limits. Preserve the prompt, reasoning, active memory
+  and completed drafts. Distinguish intake, count and generation failures.
+  Verify long prefill, diagnostic deadlines, Stop during admission, stalled
+  uploads/delivery, broker exit and incomplete terminal framing without
+  automatic replay. Measure the private critique prompt before tuning prefill
+  and exclude its text from evidence.
+- [ ] **Restore encrypted workspaces.** Reopen supported snapshots, backups and
+  checkpoints after large multimodal turns, interrupted writes, tampering and
+  save-limit failures. Preserve unreadable bytes, queued snapshots, window and
+  voice settings and opt-out choices across restart and monitor/DPI changes.
+  Require explicit action for resend, recording and playback. Measure X1
+  streaming and background save frame latency.
+
+### Desktop and conversations
+
+- [ ] **Drive the [native app](docs/development-guide.md#native-chat-app).**
+  Extend the [desktop controls](docs/validation.md#candidate-reference-guided-controls)
+  to packaged entry points. Check UI Automation roles, keyboard focus, IME
+  commit/cancel, bidi selection, clipboard and actual Narrator announcements.
+  At normal and minimum sizes across DPI and themes, verify reachable actions,
+  clipping, reflow, high contrast, 4.5:1 text contrast and input-to-present
+  bounds. Use U5 for residual pixel and audio judgments. Keep preview separate.
+- [ ] **Verify controls under contention.** Check Settings navigation, locks,
+  adapter disclosure, focus return, sidebar/drawer widths and reading and
+  appearance persistence. Exercise concurrent setup, speech, model and update
+  errors, Copy error (`#49`), details and Retry. Check first-frame Escape
+  ownership and suppress background shortcuts while dialogs are open.
+- [ ] **Preserve [conversation ownership](docs/ui-architecture.md#conversation-and-failure-semantics).**
+  Switch, create, search and delete across more than 16 chats during startup,
+  streaming and failure. Route activity, hidden replies and rejections to
+  their owner. Preserve drafts, cursor, backward Unicode selections, exact
+  queued edits and speech readiness.
+- [ ] **Check branch and retry identity.** Exercise edits, Continue, same-card
+  retries and interrupted-answer branches through Stop, completion races,
+  recovery and eviction. Submit only committed prefixes. Regenerate verbatim
+  text, image-only and video-keyframe prompts from their original bindings,
+  including after the visible card has gone.
+- [ ] **Verify [transcript and Find](docs/streaming-resources.md#native-chat-and-transcript).**
+  Check anchors, Unicode selection, saturated results, queued navigation and
+  sidebar synchronization through streaming, replacement, reflow and eviction.
+  Compare cached heights and coordinates with fresh layout for oversized
+  messages, images and changed Markdown tails. Cover plain-source recovery,
+  cross-append matches, split CRLF, blank lines and `#50` dispatch delays.
+  Measure X1 frame work.
+- [ ] **Check rendered replies against fixed documents.** Verify message and
+  thinking controls, all heading sizes, nested styling, lists, quotes, code,
+  task lists and tables across themes and reading sizes. Preserve exact source
+  for Copy, Find, export and recovery through malformed or streamed input.
+  Exercise offline SVG rendering, bounded texture reuse, Lightbox and PNG/SVG
+  export. Keep external references inert and rejected content readable.
+- [ ] **Qualify the [offline Markdown worker](docs/sandboxing.md).** Verify
+  the prepared broker image, private entry, six-key environment, process and
+  memory limits, denied capabilities and bounded IPC. Cover stale frames,
+  backpressure, timeout, child exit and close. Keep plain source available
+  without parsing in the UI. In staged and direct launches, warm the parser
+  before model, credential and network setup. Check recovered and offscreen
+  replies, first formatted viewport in under one second, idle repaint,
+  terminal failure without retry and deferred formatting on older launchers.
+
+### Speech input and vision
+
+- [ ] **Exercise the [microphone](docs/ui-architecture.md#speech-input-and-output).**
+  Start model preparation only after permission and recording. Record beyond
+  25 seconds with pauses, autodetection and explicit Finish. Check invalid
+  clips, revocation, Stop, switching, read-aloud exclusion, close and late
+  results. Require an editable draft and explicit Send. Verify the 30-second
+  successful-input lease, state reset, listener release and cold/repeat cost.
+- [ ] **Qualify [audio import](docs/streaming-resources.md#candidate-asr-boundary-selection).**
+  Check picker/paste, Windows decoders, rate/channel conversion, long files
+  and changing memory. Verify sequential Media Foundation decode, one-segment
+  lookahead, pause cuts, exact PCM and EOF coverage, cancellation and flush.
+  Inspect and correct the full transcript without deferred Send. Measure
+  boundary-word accuracy and total import latency.
+- [ ] **Recheck speech portability.** Move data across X1/X2 and Windows or CPU
+  feature changes. Verify independent DOTPROD/I8MM detection, unknown-feature
+  fallback, cache separation and transcript parity against ARMv8-A. Compare
+  microphone and file latency under matched power. Apply S1–S3 to the selected
+  service, quality and resource claims.
+- [ ] **Verify the [Bonsai projector](config/bonsai-2-5-27b.lock.json).**
+  Cover provisioning, offline reuse, the 768 MiB reserve and suffix coexistence
+  on PQ2/PTQ1. Check text-only and older-pin suppression, advertised modalities,
+  draft staging, encrypted attachments and keyframes. Verify saved Settings
+  selection, explicit launch overrides and Reload without resending.
+- [ ] **Require evidence for ZwZ2 readiness.** In the [Rust checker](tools/bonsai/src/lora_diff_audit/readiness/zwz2_gates.rs),
+  prevent `x1Verified: true` alone from passing the resource gate. Require a
+  verified `x1DiscoveryReceipt` for new decisions. Test missing, wrong-device,
+  unresolved and failed-cleanup receipts with the other gates passing.
+- [ ] **Decide whether to enable [ZwZ2](config/zwz2-mmproj.lock.json).** Use
+  the current pinned Prism package for the [projector screen](docs/daisyrose-composition.md#zwz2-vision-donor-screen).
+  Check the [X2 baseline](docs/evidence/zwz2-pq2-x2-tiled-discovery.json)
+  for comparability before `DiscoveryZwz2` and `CompareDiscovery`. Require
+  X2 paired held-out wins with and without DaisyRose under blinded U5 review
+  and X1 discovery, throughput and resource evidence. Admit a six-request arm
+  only if it fits the declared time and memory limits. Keep the default off
+  until all seven gates yield `defaultMayFlip: true`.
 
 ### Native application improvements
 
-- [ ] Qualify long-draft editing on X1 under the
-  [native editing contract](docs/ui-architecture.md#candidate-native-improvements).
-  Cover block comparisons and changed-span replacement, equal-block and Unicode
-  boundaries, empty replacements, exact context estimation, bounded retained
-  undo bytes, atomic oversized-edit rollback at the scratch limit, IME composition,
-  selection/cursor restoration and undo/redo recovery, including Undo with Paste
-  in the same input frame and preservation of successful Undo or Redo when a
-  later paste in that frame exceeds the limit.
-  Attribute draft edit work and measure keystroke-to-frame latency with matched power.
-- [ ] Qualify [native branch comparison](docs/ui-architecture.md#candidate-native-improvements)
-  in owning CI and interactive desktop use. Exercise cancellation inside long
-  Unicode spans and source verification. Verify that composer edits and changed
-  history prefixes disable acceptance, append-only history retains its valid
-  prefix, and replacement requires an explicit action.
+- [ ] **Check [long-draft editing](docs/ui-architecture.md#candidate-native-improvements) on X1.**
+  Exercise changed spans, empty and Unicode replacements, source insertion,
+  IME, cursor restoration and bounded undo/redo. Verify oversized paste rolls
+  back atomically without undoing earlier successful edits in the same frame.
+  Measure keystroke-to-frame latency.
+- [ ] **Qualify native branch comparison in CI and on desktop.** Cancel inside
+  long Unicode spans. Reject acceptance after composer or history-prefix edits,
+  retain valid prefixes on append and require explicit replacement.
 
 ### Isolation, transport and recovery
 

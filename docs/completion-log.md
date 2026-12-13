@@ -5,6 +5,7 @@ work and links to the acceptance contracts.
 
 ## 2026-12-12
 
+- Retired the Prism 0.1.55 version prerequisite for ZwZ2 and multi-site FFN recovery. The [runtime lock](../config/prism-inference.lock.json) pins 0.1.56. Packaged and device qualification remain open.
 - Streamlined [coordinated releases](releases.md#release-prism-crates-and-runner-together) with earlier source checks, parallel Runner preparation and ASR linking, selective build reuse and same-run recovery across both repositories. Hosted timing and publication acceptance remain pending.
 - Integrated [Prism CPU inference changes](cpu-kernels.md#integrated-pq2-decode-and-prefill-candidate) at `8062e9f` and used stdin for the combined checks. All 55 selected ARM64 tests passed. Native lint acceptance, model and performance qualification remain open.
 - Enabled automatic local PQ2 quarter-density DaisyRose preparation, a separate protected cache and verified parent fallback, including the source launcher build and persistent rollback.
