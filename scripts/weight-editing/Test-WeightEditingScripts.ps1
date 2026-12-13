@@ -646,6 +646,40 @@ Invoke-TestCase -Name 'Invoke-SteeringPipeline.ps1 -PrintRequestOnly across Capt
     }
 }
 
+Invoke-TestCase -Name 'Steering capture uses matching writer sites, pins and fit masks' -Body {
+    $steerScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-SteeringPipeline.ps1'
+    $pin = 'b' * 64
+    $cap = (& $steerScript -Operation Capture -ModelProfile bonsai-2-5-ptq1 -CaptureSite FFN-Down -Backend NEON -LayerMin 24 -LayerMax 47 -ExpectedCheckerSha256 $pin -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    $request = $cap.capture.request
+    Assert-True ($request.expectedCheckerSha256 -ceq $pin -and $request.backend -ceq 'neon') 'Expected canonical checker and backend identity.'
+    Assert-True ($request.layerSelection -ceq 'ffn-down@24-47' -and $cap.capture.arguments -ccontains $request.layerSelection) 'Expected FFN writer at the requested layers.'
+    Assert-True ($request.modelPath -like '*-PTQ1_0.gguf' -and $cap.capture.arguments -ccontains 'ptq1') 'Expected PTQ1 preview.'
+    $attention = (& $steerScript -Operation Capture -ModelProfile nariq-2.5bpw -CaptureSite attention -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($attention.capture.request.layerSelection -ceq 'attention@all') 'Expected attention at all layers.'
+    Assert-True ($attention.capture.request.modelPath -like '*-NariQ-2.5bpw.gguf' -and $attention.capture.arguments -ccontains '--nariq') 'Expected NariQ preview.'
+    $legacy = (& $steerScript -Operation Capture -LayerSelection '12,24' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($legacy.capture.request.layerSelection -ceq '12,24') 'Default post-block capture must work with legacy checkers.'
+    foreach ($item in @{site='ffn-down'; mask=8}, @{site='attention'; mask=6}, @{site='post-block'; mask=14}) {
+        $fit = (& $steerScript -Operation Extract -CaptureSite $item.site -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+        Assert-True ($fit.steeringExtract.request.siteMask -eq $item.mask) "Expected mask $($item.mask) for $($item.site)."
+    }
+    Assert-Throws -Message 'Capture requires a checker pin before live intake' -ExpectedPattern 'ExpectedCheckerSha256 is required' -Action {
+        [void](& $steerScript -Operation Capture)
+    }
+    Assert-Throws -Message 'Conflicting masks' -ExpectedPattern 'requires -SiteMask 8' -Action {
+        [void](& $steerScript -Operation Extract -CaptureSite ffn-down -SiteMask 6 -PrintRequestOnly)
+    }
+    Assert-Throws -Message 'Conflicting layer and writer arguments' -ExpectedPattern 'only layers' -Action {
+        [void](& $steerScript -Operation Capture -CaptureSite attention -LayerSelection 'ffn-down@all' -PrintRequestOnly)
+    }
+    Assert-Throws -Message 'Drop no CAST threshold' -ExpectedPattern 'requires -CastGate' -Action {
+        [void](& $steerScript -Operation Extract -CastThresholdQuantile 0.9 -PrintRequestOnly)
+    }
+    Assert-Throws -Message 'Drop no half-space threshold' -ExpectedPattern 'requires rectified' -Action {
+        [void](& $steerScript -Operation Extract -ThresholdQuantile 0.9 -Rectified $false -PrintRequestOnly)
+    }
+}
+
 Invoke-TestCase -Name 'Steering comparison binds each loaded direction including loaded-zero controls' -Body {
     $steerScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-SteeringPipeline.ps1'
     $direction = 'C:\Edits\candidate.sb2str02'
@@ -692,6 +726,7 @@ Invoke-TestCase -Name 'Steering activation replays the pinned extraction recipe 
         [System.IO.File]::WriteAllText($evidencePath, ($evidence | ConvertTo-Json -Depth 8))
         $recipe = @{
             CaptureEvidencePath = $evidencePath
+            CaptureSite = 'attention'
             PositiveCapturePaths = @('C:\Edits\target.sb2cap01')
             NegativeCapturePaths = @('C:\Edits\contrast.sb2cap01')
             Rank = 2
@@ -710,6 +745,7 @@ Invoke-TestCase -Name 'Steering activation replays the pinned extraction recipe 
             Assert-True ($null -eq $nested.PSObject.Properties[$field]) "Unexpected $field in internal recipe."
         }
         Assert-True ($nested.captureEvidence.positive[0].promptTokensSha256 -ceq ('2' * 64)) 'Expected original prompt pin.'
+        Assert-True ($nested.siteMask -eq 6) 'Expected the attention mask in activation.'
         Assert-True ($nested.negativeCapturePaths[0] -ceq 'C:\Edits\contrast.sb2cap01') 'Expected original contrast path.'
         Assert-True ($nested.rank -eq 2 -and $nested.depthCurve -ceq 'cosine' -and $nested.castGate) 'Expected replayed fit options.'
         Assert-True ($nested.withdrawalTokens -eq 32 -and $nested.defaultNormPreserving -eq $false) 'Expected replayed runtime controls.'

@@ -9,6 +9,8 @@ Wraps `swift_model_check residual-capture` (`Capture`), `bonsai-tools steering-e
 WeightEditing.Common.psm1 budget tracking and host power snapshots, with zero Python.
 Activate replays the extraction recipe for the Bonsai base identified by the
 capture evidence. Only -ReplaceExisting may override a prior local choice.
+For writer captures, repeat -CaptureSite on Extract and Activate to select the
+matching site mask. The default post-block format works with earlier checkers.
 For Compare, supply the matching residual direction file for each arm that
 loaded one, including loaded-zero controls. Pin both stdout digests to bind
 the settings reported by the checker.
@@ -88,6 +90,8 @@ param(
     [string]$Backend = 'auto',
     [ValidateRange(0, 18)]
     [int]$RowWorkers = 0,
+    [ValidateSet('post-block', 'attention', 'ffn-down')]
+    [string]$CaptureSite = 'post-block',
     [string]$LayerSelection,
     [int[]]$TokenIds = @(),
     [string]$TokenIdsPath,
@@ -241,6 +245,9 @@ if (($ReferenceResidualDirectionPath -or $CandidateResidualDirectionPath) -and
     ($Operation -ne 'Compare' -or $CompareRequestPath)) {
     throw 'Supply per-arm residual direction paths only for Compare without -CompareRequestPath.'
 }
+if ($PSBoundParameters.ContainsKey('CaptureSite') -and $Operation -notin 'Capture', 'Extract', 'Activate') {
+    throw '-CaptureSite applies only to Capture, Extract or Activate.'
+}
 if ($null -ne $NullSpaceRidge) {
     Assert-FiniteDouble -Value $NullSpaceRidge -Name 'NullSpaceRidge'
     if ($NullSpaceRidge -le 0.0) {
@@ -289,6 +296,11 @@ $compareReceipt = $null
 switch ($Operation) {
     'Capture' {
         [void](Assert-WithinBudget -Tracker $tracker -Stage 'swift-model-check-residual-capture')
+        $checkerPin = Resolve-HexDigestOrTemplate -Value $ExpectedCheckerSha256 -Length 64 -Label 'ExpectedCheckerSha256' -TemplateSeed 'capture-checker' -AllowPlaceholder:$PrintRequestOnly
+        if ($PrintRequestOnly) {
+            $isNariq = $ModelProfile -like 'nariq-*'
+            $variant = ($ModelProfile.ToLowerInvariant() -split '-')[-1]
+        }
         $resolvedSmc = if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath)) {
             $full = [System.IO.Path]::GetFullPath($SwiftModelCheckPath)
             if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $full -PathType Leaf)) {
@@ -308,7 +320,9 @@ switch ($Operation) {
             }
             $full
         } elseif ($PrintRequestOnly) {
-            'C:\External\Models\Ternary-Bonsai-2.5-27B-PQ2_0.gguf'
+            $lockName = if ($isNariq) { 'nariq-qwen38' } else { 'bonsai-2-5-27b' }
+            $lock = Get-Content -LiteralPath (Join-Path $PSScriptRoot "../../config/$lockName.lock.json") -Raw -Encoding utf8 | ConvertFrom-Json
+            "C:\External\Models\$($lock.variants.$variant.filename)"
         } else {
             throw '-ModelPath is required for -Operation Capture.'
         }
@@ -347,69 +361,76 @@ switch ($Operation) {
         } else {
             'all'
         }
-
-        $smcArgs = [System.Collections.Generic.List[string]]::new()
-        switch ($ModelProfile) {
-            'bonsai-2-5-pq2'  { $smcArgs.Add('--bonsai-2-5'); $smcArgs.Add('pq2') }
-            'bonsai-2-5-ptq1' { $smcArgs.Add('--bonsai-2-5'); $smcArgs.Add('ptq1') }
-            'nariq-2.5bpw'    { $smcArgs.Add('--nariq'); $smcArgs.Add('2.5bpw') }
-            'nariq-3.0bpw'    { $smcArgs.Add('--nariq'); $smcArgs.Add('3.0bpw') }
-            'nariq-2.0bpw'    { $smcArgs.Add('--nariq'); $smcArgs.Add('2.0bpw') }
+        if ($effectiveLayers.Contains('@')) {
+            throw 'Select the writer with -CaptureSite and pass only layers to -LayerSelection.'
         }
-        if ($RowWorkers -gt 0) {
-            $smcArgs.Add('--row-workers')
-            $smcArgs.Add("$RowWorkers")
+        if ($CaptureSite -ne 'post-block') {
+            $effectiveLayers = "$($CaptureSite.ToLowerInvariant())@$effectiveLayers"
+        }
+
+        $request = [ordered]@{
+            operation = 'capture'
+            checkerPath = $resolvedSmc
+            expectedCheckerSha256 = $checkerPin
+            modelProfile = $ModelProfile.ToLowerInvariant()
+            modelPath = $resolvedModel
+            outputPath = $resolvedOutput
+            backend = $Backend.ToLowerInvariant()
+            rowWorkers = $RowWorkers
+            layerSelection = $effectiveLayers
+            tokens = @($effectiveTokens)
+            adapterScale = $MultiRankAdapterScale
+            sparseA = [bool]$MultiRankAdapterSparseA
+            deadlineTick = $deadlineTick
+            deadlineUnixMs = $tracker.startedUtc.AddSeconds($BudgetSeconds).ToUnixTimeMilliseconds()
         }
         if (-not [string]::IsNullOrWhiteSpace($MultiRankAdapterPath)) {
             $adapterFull = [System.IO.Path]::GetFullPath($MultiRankAdapterPath)
             if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $adapterFull -PathType Leaf)) {
                 throw "MultiRankAdapterPath not found: '$adapterFull'."
             }
-            $smcArgs.Add('--multi-rank-adapter')
-            $smcArgs.Add("${adapterFull}:${MultiRankAdapterScale}")
-            if ($MultiRankAdapterSparseA) {
-                $smcArgs.Add('--multi-rank-adapter-sparse-a')
-            }
+            $request.adapterPath = $adapterFull
+        } elseif ($MultiRankAdapterSparseA -or $MultiRankAdapterScale -ne 0.0) {
+            throw 'Adapter scale and sparse execution require -MultiRankAdapterPath.'
         }
         if (-not [string]::IsNullOrWhiteSpace($ResidualDirectionSpec)) {
-            $smcArgs.Add('--residual-direction')
-            $smcArgs.Add($ResidualDirectionSpec)
+            $request.residualDirection = $ResidualDirectionSpec
         }
 
-        $smcArgs.Add('residual-capture')
-        $smcArgs.Add($resolvedModel)
-        $smcArgs.Add($Backend)
-        $smcArgs.Add($resolvedOutput)
-        $smcArgs.Add($effectiveLayers)
-        $smcArgs.Add(($effectiveTokens -join ','))
-
         if ($PrintRequestOnly) {
+            # Keep the checker command preview alongside the actual native request.
+            $smcArgs = @(
+                if ($isNariq) { '--nariq' } else { '--bonsai-2-5' }
+                $variant
+                if ($RowWorkers -gt 0) {
+                    '--row-workers'
+                    "$RowWorkers"
+                }
+                if ($request.Contains('adapterPath')) {
+                    '--multi-rank-adapter'
+                    "$($request.adapterPath):$($request.adapterScale)"
+                    if ($request.sparseA) { '--multi-rank-adapter-sparse-a' }
+                }
+                if ($request.Contains('residualDirection')) {
+                    '--residual-direction'
+                    $request.residualDirection
+                }
+                'residual-capture'
+                $request.modelPath
+                $request.backend
+                $request.outputPath
+                $request.layerSelection
+                $request.tokens -join ','
+            )
             $captureReceipt = [pscustomobject]@{
                 status     = 'dry-run'
                 command    = 'residual-capture'
-                executable = $resolvedSmc
-                arguments  = $smcArgs.ToArray()
-                outputPath = $resolvedOutput
+                executable = $request.checkerPath
+                arguments  = $smcArgs
+                outputPath = $request.outputPath
+                request    = $request
             }
         } else {
-            $request = [ordered]@{
-                operation = 'capture'
-                checkerPath = $resolvedSmc
-                modelProfile = $ModelProfile
-                modelPath = $resolvedModel
-                outputPath = $resolvedOutput
-                backend = $Backend
-                rowWorkers = $RowWorkers
-                layerSelection = $effectiveLayers
-                tokens = @($effectiveTokens)
-                adapterScale = $MultiRankAdapterScale
-                sparseA = [bool]$MultiRankAdapterSparseA
-                deadlineTick = $deadlineTick
-                deadlineUnixMs = $tracker.startedUtc.AddSeconds($BudgetSeconds).ToUnixTimeMilliseconds()
-            }
-            if ($ExpectedCheckerSha256) { $request.expectedCheckerSha256 = $ExpectedCheckerSha256 }
-            if ($MultiRankAdapterPath) { $request.adapterPath = $adapterFull }
-            if ($ResidualDirectionSpec) { $request.residualDirection = $ResidualDirectionSpec }
             $captureResult = Invoke-BonsaiToolsJson -Command 'steering-extract' -Request $request -BonsaiToolsPath $BonsaiToolsPath
             $captureReceipt = $captureResult.capture
             $captureInvocation = $captureResult.captureInvocation
@@ -418,6 +439,19 @@ switch ($Operation) {
 
     { $_ -in 'Extract', 'Activate' } {
         $activate = $Operation -eq 'Activate'
+        if ($CaptureSite -ne 'post-block') {
+            $writerMask = if ($CaptureSite -eq 'attention') { 6 } else { 8 }
+            if ($PSBoundParameters.ContainsKey('SiteMask') -and $SiteMask -ne $writerMask) {
+                throw "-CaptureSite $CaptureSite requires -SiteMask $writerMask."
+            }
+            $SiteMask = $writerMask
+        }
+        if ($null -ne $ThresholdQuantile -and -not $Rectified) {
+            throw '-ThresholdQuantile requires rectified steering.'
+        }
+        if ($null -ne $CastThresholdQuantile -and -not $CastGate) {
+            throw '-CastThresholdQuantile requires -CastGate.'
+        }
         if ($activate) {
             if ([string]::IsNullOrWhiteSpace($DataDirectory) -or [string]::IsNullOrWhiteSpace($CaptureEvidencePath)) {
                 throw '-Operation Activate requires -DataDirectory and -CaptureEvidencePath.'
