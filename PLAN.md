@@ -11,27 +11,30 @@ for current serving and performance work.
 
 ## Daily-use decision order
 
-1. **Establish the candidate.** Bind the reviewed Runner source, compiler,
+1. **Identify the candidate.** Record the reviewed Runner source, compiler,
    [Prism lock](config/prism-inference.lock.json) and model hashes in the
    [acceptance handoff](docs/daily-use-review.md#source-and-acceptance-handoff).
-   Collect C1/L1 for the published source and R2 for Prism. Track packaged
-   acceptance under R1.
-2. **Prove the basic chat loop.** After C1, run A1 with standalone PQ2 on CPU,
-   then verify Stop, Reload and Retry in the released app. Exercise B25-1
-   recovery independently. [Application gates](#actual-model-acceptance)
-3. **Prove what users get.** Check D1 on a clean install and upgrade. Verify
-   automatic startup separately from the four-worker baseline, the
-   [DaisyRose profiles](#daisyrose-adapter-composition) (DR-G2, DR-C1, DR-C2
-   and W6) and [explicit PTQ1](#memory-and-profiles) (P2–P5).
+   Collect [C1 and L1](#source-and-ci) for the published source and
+   [R2](#runtime-and-correctness) for Prism. Track the released package
+   under [R1](#release-and-distribution).
+2. **Verify the basic chat loop.** After C1, run [A1](#actual-model-acceptance)
+   with standalone PQ2 on CPU. Verify Stop, Reload and Retry in the released
+   app. Exercise B25-1 recovery independently.
+3. **Check the defaults on both families.** Run [D1](#setup-and-updates) on
+   clean installs and upgrades. Confirm which model and adapter actually load.
+   Keep the four-worker baseline, [original DaisyRose](#daisyrose-adapter-composition)
+   (DR-G2, DR-C1, DR-C2), [local edit](#secondary-adapter-compression-refitting-and-qualification)
+   (W6) and [explicit PTQ1](#memory-and-profiles) (P2–P5) distinct.
 4. **Measure before tuning.** Resolve [isolation](#isolation-transport-and-recovery),
-   [runtime correctness](#runtime-and-correctness) and [quality](#quality-and-speech)
-   for the selected profile. Use complete requests to choose the next
-   [hardware or kernel](#hardware-selection) bottleneck. Revisit conditional
-   work only when its trigger is met. Keep prior art in the
-   [research catalog](docs/research-register.md#research-catalog).
+   [correctness](#runtime-and-correctness) and [quality](#quality-and-speech)
+   for the selected profile. Use complete requests to identify bottlenecks
+   before tuning [CPU](#cpu-kernels), [Adreno](#adreno-vulkan) or
+   [Hexagon](#hexagon-npu). Revisit [conditional work](#conditional-upstream-screening)
+   only when its trigger is met. Keep prior art in the [research catalog](docs/research-register.md#research-catalog).
 
-Follow [delivery and CI ownership](AGENTS.md), [device budgets and power
-observations](AGENTS.md#owner-device-execution-budgets), [evidence retention](docs/validation.md#evidence-retention)
+Follow [delivery and CI ownership](AGENTS.md),
+[device budgets and power observations](AGENTS.md#owner-device-execution-budgets),
+[evidence retention](docs/validation.md#evidence-retention)
 and [promotion criteria](docs/validation.md#promotion-criteria). Keep local,
 hosted, packaged and physical-device verdicts separate. Leave unobserved
 gates pending.
@@ -79,15 +82,15 @@ gates pending.
   Verify prebuilt sandbox, acceptance and X2 helper handoffs across cache
   hits, inherited clocks, unknown initial power, failed cleanup and replay.
   [Tooling standards](docs/validation.md#standards)
-- [ ] **Close compiled regression coverage.** Match the final source to owning
-  compiler, analyzer and [focused checks](docs/validation.md#focused-local-checks).
+- [ ] **Check the final source in each CI lane.** Require compiler, analyzer
+  and [focused regression results](docs/validation.md#focused-local-checks).
   Cover UI bounded reads, atomic settings, transcript edits, popup ownership
-  and Unicode console captures. Include speech intake and deadline boundaries,
+  and Unicode console captures. Include object-only speech intake and deadlines,
   ASR discovery, geometry and cache identity, TTS projection and sampler
   limits, shared LoRA validation and 48 kHz fallback. Check startup diagnostics,
   PE and release probes, Hexagon aliases, locked file publication, Qwen
   reference selection and the feature-gated runtime probe.
-- [ ] **Verify transport changes at the public entry points.** Exercise broker
+- [ ] **Verify HTTP and streaming through the broker and native chat.** Test
   request intake, authorization before body reads, independent byte/time caps,
   surplus input, cancellation and borrowed TCP halves on disconnect/reset.
   Cover SSE prefix forwarding on partial writes, coalescing and terminal
@@ -164,7 +167,8 @@ gates pending.
   optional workloads off. Require authenticated readiness, a framed history
   response, Stop, disconnect recovery and a fresh successful owner. Check
   shutdown acknowledgments, empty Jobs and released listeners after each
-  owner. Retain failed cleanup receipts and block reuse on unknown teardown.
+  owner. Retain failed cleanup receipts. Block the next owner until teardown
+  is confirmed.
 - [ ] **Verify Stop and Retry in the released window.** Automate the
   [desktop sequence](docs/daily-use-review.md#source-and-acceptance-handoff)
   from DX12 launch and drafting during setup through send, Stop, explicit
@@ -297,12 +301,13 @@ gates pending.
   unresolved and failed-cleanup receipts with the other gates passing.
 - [ ] **Decide whether to enable [ZwZ2](config/zwz2-mmproj.lock.json).** Use
   the current pinned Prism package for the [projector screen](docs/daisyrose-composition.md#zwz2-vision-donor-screen).
-  Check the [X2 baseline](docs/evidence/zwz2-pq2-x2-tiled-discovery.json)
-  for comparability before `DiscoveryZwz2` and `CompareDiscovery`. Require
+  Check the older [X2 baseline](docs/evidence/zwz2-pq2-x2-tiled-discovery.json)
+  against the comparison rules before `DiscoveryZwz2` and `CompareDiscovery`.
+  On X1, start with `DiscoveryBonsai` and assess the donor separately. Require
   X2 paired held-out wins with and without DaisyRose under blinded U5 review
   and X1 discovery, throughput and resource evidence. Admit a six-request arm
   only if it fits the declared time and memory limits. Keep the default off
-  until all seven gates yield `defaultMayFlip: true`.
+  until all seven gates pass and `defaultMayFlip` is true.
 
 ### Native application improvements
 
@@ -330,14 +335,18 @@ gates pending.
   [worker policy](docs/sandboxing.md#worker-authority). Confirm X1 MXC model
   loading, identity, atomic Job limits and broker-only access. Close any
   same-user bypass or unexplained grant before accepting isolation.
-- [ ] Run `log-capture-v1` separately. Verify the 16 MiB per-stream cap, flood,
-  read/write failure, panic, tail drain and file release within the deadline.
-  Test exhaustion and owner loss across scratch and PSEC temp (64 MiB and
-  1,024 entries combined), including credential and diagnostic cleanup.
+- [ ] Run [`log-capture-v1`](docs/daily-use-review.md#separate-sandbox-log-capture-handoff)
+  for stdout and stderr floods, normal-exit tail drain and file release.
+  Verify the 16 MiB per-stream cap and test read/write errors and panics
+  in the compiled controls.
+- [ ] Independently bound scratch and PSEC temp storage to 64 MiB and 1,024
+  entries combined. Verify exhaustion and owner-loss cleanup, including
+  credentials and diagnostics.
 - [ ] Verify host file and ancestor guards outlive contained readers. Reject
   nested rename, deletion and reparse races while allowing sibling publication.
-- [ ] Test [broker admission and recovery](docs/broker-policy.md) under queue
-  pressure and stalled consumers. Check complete 429 replies, bounded drains and
+- [ ] Check [broker admission](docs/broker-policy.md) for authentication,
+  numeric loopback, Host, Origin, routes and rejected overrides. Under queue
+  pressure and stalled consumers, verify complete 429 replies, bounded drains and
   explicit resend. Cover `#8` queue abandonment, scheduling and 50 ms UI connect
   slices in CI. Exercise disconnect and Stop during long prefill without
   imposing a generation deadline.
@@ -367,6 +376,7 @@ gates pending.
   durable owner storage. Check typed, credential-free selections against
   [consumer inventories](docs/validation.md#evidence-retention) and seal
   required bytes before artifact expiry.
+  Require independent classification of sensitive or unstructured bytes.
   Keep the gate pending if required replay bytes cannot be retained safely.
   Qualify CLI and analyzer checks, packaged rejection replay, ambiguous input,
   slash-form UNC paths and tampering in CI.
@@ -384,8 +394,8 @@ gates pending.
   with the pinned compiler. Verify scheduling, source/Hexagon cache hits and
   mutations on matched images with independent package, ABI and SDK verdicts.
   Require independent justification and counterexamples for coverage changes.
-  Verify both mapped and buffered reads across 4 GiB in the sparse GGUF
-  fixture, including truncation rejection.
+  Verify mapped and buffered reads and truncation rejection on Windows ARM64
+  in `stream_index_reads_sparse_gguf_across_four_gib`.
 - [ ] Retain Prism receipts for HTTP and worker token counts, adapter readiness,
   scales, mid-graph cancellation, reset and stale-state rejection.
 - [ ] Run `swift_model_check rollback` on source-bound PQ2. Compare all token,
@@ -438,8 +448,8 @@ gates pending.
   before reuse, including cancellation. Check whole-request benefit.
 - [ ] Consider factor recovery or `#37` delayed updates only for measured
   state-copy costs. Checkpoint pending inputs, cursors and materialization
-  state. Require
-  a [T15 Crouzeix bound](docs/open-math-conjectures.md#gated-deltanet-non-normal-stability-and-recurrent-state-capacity)
+  state. Require a
+  [T15 Crouzeix bound](docs/open-math-conjectures.md#gated-deltanet-non-normal-stability-and-recurrent-state-capacity)
   before implementing a truncated Neumann approximation to a GDN inverse.
 
 ## Complete C++ retirement
@@ -609,7 +619,7 @@ and compare ordinary controls and constant steering at the same site.
   ridge, aligned LP and CANS constraints on exported factors after rounding.
   Require final support and correction error within budget. Keep B, embeddings,
   targets and packed weights fixed. Gate SSM work on P1 and native basis proof.
-- [ ] **W5 — Decide the candidate under [W1](docs/weight-space-programming.md#w1-accuracy-latency-and-memory-gates).**
+- [ ] **W5 — Apply the [W1 acceptance gates](docs/weight-space-programming.md#w1-accuracy-latency-and-memory-gates).**
   After W2 and applicable W3/W4 checks, run the three-arm held-out matrix in
   owner-operated CI. Qualify independent `sourceReplay` and objective replay,
   reject per-check losses and require the 3/4 floor and paired-loss bounds.
@@ -621,8 +631,8 @@ and compare ordinary controls and constant steering at the same site.
   background replies. Test fallback from W2 to the verified parent and then
   standalone PQ2. Check first-turn digests and scales including zero.
   Confirm PTQ1 and NariQ never attach PQ2 edits.
-  Verify sparse dispatch, mixed ranks, three extra slots, duplicate
-  rejection, explicit primary or absence, compacted FFN and state invalidation.
+  Verify sparse dispatch, mixed ranks, three extra slots, duplicate rejection,
+  explicit primary selection or opt-out, compacted FFN and state invalidation.
   Bind packaged promotion to W3/W5 and standard profile acceptance.
 - [ ] **W9 — Qualify opt-in [residual steering](docs/residual-steering.md).**
   Verify pinned capture, v2 extraction, 1–4 directions, norm preservation,
@@ -925,8 +935,9 @@ to reviewed shared paths. Performance claims stay device-specific.
   tails. Compare short and long K4/V4 requests and isolate cache-write cost.
 - [ ] **Causal prefill and attention.** Verify [bounded score growth](docs/cpu-kernels.md#bounded-attention-score-growth)
   and [parallel prompt attention](docs/cpu-kernels.md#parallel-packed-cache-prompt-attention).
-  Include every caller score slice, reservation failure, scheduler rebuilds,
-  tied keys, page crossings and final-layer parallel append. Check state-only
+  Include poisoned score slices, reservation failure, scheduler rebuilds,
+  tied keys, page crossings and final-layer parallel append. Preserve the
+  Prism 0.1.28 rollback for the bounded-growth comparison. Check state-only
   and final logits with one worker and parallel workers. Preserve `#29` FP16
   probability order, group-aligned tails and separate FP16 and packed paths.
   Run both compiled variants of the `rsq4kvf` GQA-6 case over 65 pages plus
@@ -954,14 +965,16 @@ to reviewed shared paths. Performance claims stay device-specific.
   GEMM, RoPE and direct logits readback. Compare full logits and state,
   startup, submissions and complete answers against CPU and qualified
   Hexagon under pressure, TDR, cancellation, device loss and rollback.
-- [ ] **Qualify cache reuse and synchronization.** Measure pipeline misses
-  in per-launch scratch first. Check cold, warm, stale and corrupt caches on
+- [ ] **Qualify cache reuse and synchronization.** Attribute recording,
+  submission, fence waits and transfer time. Measure per-launch pipeline misses
+  before adding persistence. Check cold, warm, stale and corrupt caches on
   routes allowing persistence, including portable dot and non-wave64 paths.
   Compare range-scoped barriers with the synchronized graph for cold and
   cached dispatch. Verify scratch, split-K and mapped transfer ownership
   through the final fence.
 - [ ] **Verify sampled suffixes.** Compare 1/2/4/8 causal rows with sequential
-  full logits and state before enabling B25-2 on the Vulkan graph. Commit
+  full logits and state before enabling suffixes on Vulkan. Reuse the verifier
+  for B25-2 only if the target contract matches. Commit
   accepted KV, convolution/GDN, token, sampler, grammar and RNG state together
   across mismatch, EOS, cap, cancellation and errors. Include prompt logits,
   provisional rows, time to first token, committed tokens/s and full latency.
@@ -1093,8 +1106,9 @@ hardware. Keep sustained claims pending when work cannot fit its allowance.
   integer dot and portable paths on both families against multithreaded NEON.
   Require 0 ULP for unfused PQ2/PTQ1 by Q8_K/Q8_0, checkpoint replay and
   composite routing. Allow at most 1 ULP for documented fused `mad.f32`.
-  Verify fused normalization and FFN through four tokens, scratch isolation,
-  cooperative matrices, subgroup loops and packed-byte compiler workarounds.
+  Verify signed and mixed dot capabilities independently. Check fused
+  normalization and FFN through four tokens, scratch isolation, cooperative
+  matrices, divergent subgroups and packed-byte compiler workarounds.
   Use [driver traces](docs/adreno.md#performance-experiments-and-driver-controls)
   to select row tiling, short projections or OpenCL replay and scratch work.
 - [ ] **#40** Compare fused attention through 512 positions with three-stage
@@ -1186,23 +1200,3 @@ hardware. Keep sustained claims pending when work cannot fit its allowance.
 
 [prism-llama-mtp]: https://github.com/PrismML-Eng/llama.cpp/blob/41c86f7d6d0ab27c5d0529958d7ee7aa3091309f/common/speculative.cpp#L2290-L2466
 [prism-llama-mtp-graph]: https://github.com/PrismML-Eng/llama.cpp/blob/41c86f7d6d0ab27c5d0529958d7ee7aa3091309f/src/models/qwen35.cpp#L760-L926
-[prism-llama-vk-queue]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-vulkan/ggml-vulkan.cpp#L14587-L14634
-[prism-llama-vk-ranges]: https://github.com/PrismML-Eng/llama.cpp/blob/41c86f7d6d0ab27c5d0529958d7ee7aa3091309f/ggml/src/ggml-vulkan/ggml-vulkan.cpp#L11442-L11521
-[prism-llama-vk-ptq1]: https://github.com/PrismML-Eng/llama.cpp/pull/188
-[prism-llama-vk-f32]: https://github.com/PrismML-Eng/llama.cpp/pull/252
-[prism-llama-vk-dot]: https://github.com/PrismML-Eng/llama.cpp/pull/498
-[prism-llama-gdn-gates]: https://github.com/PrismML-Eng/llama.cpp/pull/165
-[prism-llama-gdn-index]: https://github.com/PrismML-Eng/llama.cpp/pull/298
-[prism-llama-gdn-storage]: https://github.com/PrismML-Eng/llama.cpp/pull/299
-[prism-llama-htp-params]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp-kparams.cpp#L774-L832
-[prism-llama-htp-cache]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/ggml-hexagon.cpp#L2538-L2575
-[prism-llama-htp-fusion]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp-fusion.cpp#L212-L300
-[prism-llama-htp-kv]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp-fusion.cpp#L344-L379
-[prism-llama-htp-attn]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp/flash-attn-ops.c#L428-L531
-[prism-llama-htp-repack]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp-repack.cpp#L175-L204
-[prism-llama-htp-hmx]: https://github.com/PrismML-Eng/llama.cpp/blob/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src/ggml-hexagon/htp/matmul-ops.c#L2741-L2845
-[llama-htp-topk]: https://github.com/ggml-org/llama.cpp/pull/31279
-[llama-adreno-rows]: https://github.com/ggml-org/llama.cpp/pull/31577
-[llama-adreno-attn]: https://github.com/ggml-org/llama.cpp/pull/30829
-[llama-adreno-bytes]: https://github.com/ggml-org/llama.cpp/pull/30821
-[prism-llama-snapshot]: https://github.com/PrismML-Eng/llama.cpp/tree/ba8becbe83fc7026ead9775f9f9696b576f64417/ggml/src
