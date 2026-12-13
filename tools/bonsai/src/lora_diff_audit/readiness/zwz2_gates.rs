@@ -3618,10 +3618,10 @@ mod tests {
 
     fn add_captured_requests(cap: &mut Value, responses: &Value) -> crate::Result<()> {
         use crate::lora_diff_audit::dr_g2_capture::{
-            DiscoveryProfile,
+            DiscoveryProfile, VisionMemoryStage,
             projector_capture::{
                 HELDOUT_IMAGE_MAX_TOKENS, TEXT_PARITY_MAX_TOKENS, TEXT_PARITY_PROMPT_ID,
-                TEXT_PARITY_PROMPT_TEXT,
+                TEXT_PARITY_PROMPT_TEXT, projector_memory_admission,
             },
         };
         let power = cap["ownerPowerBefore"].clone();
@@ -3632,6 +3632,8 @@ mod tests {
                 "answerStatus": "complete",
                 "finishReason": "stop",
                 "requestWallMilliseconds": 1_000,
+                "wallMilliseconds": 900,
+                "completionTokens": 20,
                 "powerBefore": power,
                 "powerAfter": power,
             })
@@ -3664,6 +3666,20 @@ mod tests {
         cap["deviceModel"] = json!(SnapdragonFamily::X2EliteExtreme.device_model());
         cap["profile"] = json!("single-image");
         let settings = DiscoveryProfile::SingleImage.launch_settings()?;
+        let memory = |stage| {
+            projector_memory_admission(
+                DiscoveryProfile::SingleImage,
+                cap["adapterIdentity"]["bytes"].as_u64(),
+                25_000_000_000,
+                stage,
+            )
+        };
+        let before_spawn = memory(VisionMemoryStage::BeforeSpawn)?;
+        cap["visionMemoryAdmission"] = json!({
+            "beforeIntake": memory(VisionMemoryStage::Selection)?,
+            "baselineBeforeSpawn": before_spawn,
+            "candidateBeforeSpawn": before_spawn,
+        });
         cap["serverLaunchSettings"] = json!({"baseline": settings, "candidate": settings});
         cap["serverStopError"] = json!({"baseline": null, "candidate": null});
         let samples = json!({"powerBefore": power, "powerAfter": power});
@@ -4217,6 +4233,21 @@ mod tests {
         let mut changed = capture.clone();
         changed["ownerElapsedMilliseconds"] = json!(7_999);
         rejects(&changed, "request durations")?;
+        for key in [
+            "beforeIntake",
+            "baselineBeforeSpawn",
+            "candidateBeforeSpawn",
+        ] {
+            let mut changed = capture.clone();
+            changed["visionMemoryAdmission"][key]["requiredAvailablePhysicalBytes"] = json!(1);
+            rejects(&changed, "memory admission")?;
+        }
+        let mut changed = capture.clone();
+        changed["heldoutDiagnosticFacts"][0]["candidate"]["completionTokens"] = json!(129);
+        rejects(&changed, "token count")?;
+        let mut changed = capture.clone();
+        changed["textParityControl"]["baseline"]["wallMilliseconds"] = json!(1_001);
+        rejects(&changed, "duration")?;
         let mut changed = capture.clone();
         changed["expectedPrismRevision"] = Value::Null;
         rejects(&changed, "expectedPrismRevision")?;

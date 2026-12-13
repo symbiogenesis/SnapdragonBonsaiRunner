@@ -600,6 +600,24 @@ pub(super) fn evaluate_text_parity(
     )
 }
 
+/// Reconstruct admission for a sequential projector arm. The general DR-G2
+/// comparison reserves two servers whenever an adapter is present.
+pub(in crate::lora_diff_audit) fn projector_memory_admission(
+    profile: DiscoveryProfile,
+    adapter_bytes: Option<u64>,
+    available_bytes: u64,
+    stage: VisionMemoryStage,
+) -> crate::Result<Value> {
+    let memory = single_server_vision_memory_observation(
+        &profile.config(PathBuf::from("projector")),
+        adapter_bytes,
+        available_bytes,
+        stage,
+    )?;
+    memory.admit()?;
+    Ok(json!(memory))
+}
+
 pub(super) fn single_server_vision_memory_observation(
     config: &DrG2CaptureConfig,
     adapter_bytes: Option<u64>,

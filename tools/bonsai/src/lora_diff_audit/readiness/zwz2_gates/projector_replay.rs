@@ -7,9 +7,12 @@ use serde_json::Value;
 
 use super::{MultimodalPromptPair, verify_power_pair};
 use crate::lora_diff_audit::{
-    dr_g2_capture::projector_capture::{
-        HELDOUT_IMAGE_MAX_TOKENS, ProjectorCaptureProfile, TEXT_PARITY_MAX_TOKENS,
-        TEXT_PARITY_PROMPT_ID, TEXT_PARITY_PROMPT_TEXT,
+    dr_g2_capture::{
+        VisionMemoryStage,
+        projector_capture::{
+            HELDOUT_IMAGE_MAX_TOKENS, ProjectorCaptureProfile, TEXT_PARITY_MAX_TOKENS,
+            TEXT_PARITY_PROMPT_ID, TEXT_PARITY_PROMPT_TEXT, projector_memory_admission,
+        },
     },
     readiness::capture_admission::OwnerClock,
 };
@@ -19,9 +22,22 @@ pub(super) fn verify_launch(cap: &Value, family: SnapdragonFamily) -> crate::Res
         .as_str()
         .ok_or("Missing projector capture profile.")?;
     let workers = SnapdragonFamily::default_native_row_worker_budget(Some(family)).1;
-    let expected = ProjectorCaptureProfile::parse(Some(profile))?
-        .discovery_profile(workers)
-        .launch_settings()?;
+    let profile = ProjectorCaptureProfile::parse(Some(profile))?.discovery_profile(workers);
+    let expected = profile.launch_settings()?;
+    let adapter = cap["adapterIdentity"]["bytes"].as_u64();
+    for (key, stage) in [
+        ("beforeIntake", VisionMemoryStage::Selection),
+        ("baselineBeforeSpawn", VisionMemoryStage::BeforeSpawn),
+        ("candidateBeforeSpawn", VisionMemoryStage::BeforeSpawn),
+    ] {
+        let snapshot = &cap["visionMemoryAdmission"][key];
+        let available = snapshot["observedAvailablePhysicalBytes"]
+            .as_u64()
+            .ok_or_else(|| format!("Missing projector memory observation at {key}."))?;
+        if *snapshot != projector_memory_admission(profile, adapter, available, stage)? {
+            return Err(format!("Inconsistent projector memory admission at {key}."));
+        }
+    }
     for arm in ["baseline", "candidate"] {
         if cap["serverLaunchSettings"][arm] != expected
             || cap["serverStopError"].get(arm) != Some(&Value::Null)
@@ -67,7 +83,12 @@ fn elapsed_milliseconds(cap: &Value) -> crate::Result<u64> {
     Ok(elapsed)
 }
 
-fn verify_response(record: &Value, power: &Value, remaining: &mut u64) -> crate::Result<()> {
+fn verify_response(
+    record: &Value,
+    power: &Value,
+    remaining: &mut u64,
+    cap: u32,
+) -> crate::Result<()> {
     verify_power_pair(power, &record["powerBefore"])?;
     verify_power_pair(power, &record["powerAfter"])?;
     let answer = record["answer"]
@@ -85,6 +106,15 @@ fn verify_response(record: &Value, power: &Value, remaining: &mut u64) -> crate:
         .as_u64()
         .filter(|ms| *ms > 0)
         .ok_or("Missing projector request duration.")?;
+    if record["wallMilliseconds"]
+        .as_u64()
+        .is_none_or(|ms| !(1..=request_ms).contains(&ms))
+        || record["completionTokens"]
+            .as_u64()
+            .is_none_or(|tokens| !(1..=u64::from(cap)).contains(&tokens))
+    {
+        return Err("Invalid projector completion duration or token count.".into());
+    }
     *remaining = remaining
         .checked_sub(request_ms)
         .ok_or("Projector request durations exceed the measured workload.")?;
@@ -103,7 +133,7 @@ pub(super) fn verify_observations(
         let server = &cap["serverPower"][arm];
         verify_power_pair(power, &server["powerBefore"])?;
         verify_power_pair(power, &server["powerAfter"])?;
-        verify_response(&text[arm], power, &mut remaining)?;
+        verify_response(&text[arm], power, &mut remaining, TEXT_PARITY_MAX_TOKENS)?;
     }
     let matched = text["baseline"]["responseSha256"] == text["candidate"]["responseSha256"];
     if text["promptId"] != TEXT_PARITY_PROMPT_ID
@@ -140,7 +170,7 @@ pub(super) fn verify_observations(
         }
         for (arm, reviewed) in [("baseline", &pair.baseline), ("candidate", &pair.candidate)] {
             let record = &row[arm];
-            verify_response(record, power, &mut remaining)?;
+            verify_response(record, power, &mut remaining, HELDOUT_IMAGE_MAX_TOKENS)?;
             if record["responseSha256"] != reviewed.response_sha256 {
                 return Err(format!(
                     "Reviewed {arm} response differs from the projector capture."
