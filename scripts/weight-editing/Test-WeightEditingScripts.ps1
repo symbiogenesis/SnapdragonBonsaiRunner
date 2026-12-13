@@ -826,6 +826,7 @@ Invoke-TestCase -Name 'Invoke-Zwz2ProjectorScreen.ps1 -PrintRequestOnly across a
     $zwz2Script = Join-Path -Path $scriptsDir -ChildPath 'Invoke-Zwz2ProjectorScreen.ps1'
 
     $pairRaw = (& $zwz2Script -Mode DiscoveryPair -Profile single-image-tiled -AllowanceSeconds 840 -EstimatedTotalSeconds 660 `
+        -BudgetReason 'Preview only, two six-request arms.' `
         -Zwz2ServerPath 'C:\External\Build\prism-inference-server.exe' -CandidateSourceBuildTrial -PrintRequestOnly) | Out-String
     $pair = $pairRaw | ConvertFrom-Json -Depth 32
     Assert-True ($pair.printRequestOnly -eq $true) 'Expected printRequestOnly=true for DiscoveryPair.'
@@ -841,7 +842,7 @@ Invoke-TestCase -Name 'Invoke-Zwz2ProjectorScreen.ps1 -PrintRequestOnly across a
     Assert-True ($pair.readiness.request.operation -ceq 'readiness' -and $pair.readiness.request.track -ceq 'zwz2-projector') 'Expected zwz2-projector readiness request.'
     Assert-True ($pair.readiness.request.zwz2DiscoveryReceipt.receiptPath -ceq $pair.compareProjector.request.zwz2.receiptPath) 'Readiness must replay the same donor as CompareDiscovery.'
 
-    $singleBonsai = (& $zwz2Script -Mode DiscoveryBonsai -Profile single-image -AllowanceSeconds 780 -EstimatedTotalSeconds 700 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    $singleBonsai = (& $zwz2Script -Mode DiscoveryBonsai -Profile single-image -AllowanceSeconds 780 -EstimatedTotalSeconds 700 -BudgetReason 'Preview of six untiled requests.' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($singleBonsai.discoverBonsai.request.profile -ceq 'single-image') 'Expected single-image profile.'
     Assert-True ($singleBonsai.discoverBonsai.request.estimatedTotalSeconds -eq 700) 'Single-arm discovery should preserve full EstimatedTotalSeconds.'
 
@@ -928,7 +929,11 @@ Invoke-TestCase -Name 'Invoke-Zwz2ProjectorScreen.ps1 -PrintRequestOnly across a
     Assert-True ($applyCmp.compareProjector.request.scoredEvidencePath -ceq $applyCmp.applyProjectorReview.request.outputPath) 'Expected scoredEvidencePath to match apply outputPath.'
     Assert-True ($applyCmp.compareProjector.request.applyReceiptSha256 -cmatch '^[0-9a-f]{64}$') 'Expected applyReceiptSha256.'
 
-    $ready = (& $zwz2Script -Mode Readiness -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    $ready = (& $zwz2Script -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($ready.mode -ceq 'Readiness' -and $ready.allowanceSeconds -eq 300) 'Default to model-free readiness and five minutes.'
+    Assert-Throws -Message 'Live model capture needs an estimate' -ExpectedPattern '-EstimatedTotalSeconds is required' -Action {
+        [void](& $zwz2Script -Mode DiscoveryBonsai)
+    }
     Assert-True ($ready.readiness.request.u5Alpha.sha256 -cmatch '^[0-9a-f]{64}$') 'Expected U5 Alpha sha256.'
     Assert-True ($ready.readiness.request.u5Bravo.sha256 -cmatch '^[0-9a-f]{64}$') 'Expected U5 Bravo sha256.'
 
@@ -956,7 +961,7 @@ Invoke-TestCase -Name 'Invoke-Zwz2ProjectorScreen.ps1 -PrintRequestOnly across a
         [void](& $zwz2Script -AllowanceSeconds 300 -EstimatedTotalSeconds 301 -PrintRequestOnly)
     }
     Assert-Throws -Message 'Reject AllowanceSeconds > 300 without BudgetReason' -ExpectedPattern '-BudgetReason is required' -Action {
-        [void](& $zwz2Script -AllowanceSeconds 400 -EstimatedTotalSeconds 300 -BudgetReason '' -PrintRequestOnly)
+        [void](& $zwz2Script -AllowanceSeconds 400 -EstimatedTotalSeconds 300 -PrintRequestOnly)
     }
 }
 

@@ -15,7 +15,7 @@ for DiscoveryBonsai, DiscoveryZwz2, DiscoveryPair, CompareDiscovery, HeldoutPair
 [OutputType([string])]
 param(
     [ValidateSet('DiscoveryBonsai', 'DiscoveryZwz2', 'DiscoveryPair', 'CompareDiscovery', 'HeldoutPair', 'PrepareReview', 'ApplyAndCompare', 'Readiness')]
-    [string]$Mode = 'DiscoveryPair',
+    [string]$Mode = 'Readiness',
 
     [ValidateSet('zwz2-projector', 'zwz2-donor-lora')]
     [string]$Track = 'zwz2-projector',
@@ -30,11 +30,11 @@ param(
     [string]$ExpectedAdapterMode = 'none',
 
     [ValidateRange(30, 900)]
-    [int]$AllowanceSeconds = 840,
+    [int]$AllowanceSeconds = 300,
 
-    [int]$EstimatedTotalSeconds = 660,
+    [int]$EstimatedTotalSeconds = $AllowanceSeconds,
 
-    [string]$BudgetReason = 'Predeclared ZwZ2 projector qualification workload.',
+    [string]$BudgetReason,
 
     [Alias('CandidateSourceBuildTrial')]
     [switch]$SourceBuildTrial,
@@ -444,6 +444,10 @@ function Build-OwnerDiscoveryEnvelope {
     }
 }
 
+$liveCapture = $Mode -in 'DiscoveryBonsai', 'DiscoveryZwz2', 'DiscoveryPair', 'HeldoutPair'
+if ($liveCapture -and -not $PrintRequestOnly -and -not $PSBoundParameters.ContainsKey('EstimatedTotalSeconds')) {
+    throw '-EstimatedTotalSeconds is required for live capture. Include intake, all requests, cleanup and retention.'
+}
 if ($EstimatedTotalSeconds -lt 1 -or $EstimatedTotalSeconds -gt $AllowanceSeconds) {
     throw "EstimatedTotalSeconds ($EstimatedTotalSeconds) must be within 1..$AllowanceSeconds."
 }
@@ -962,10 +966,6 @@ try {
     $runnerRevision = $null
 }
 
-[void](New-Item -Path $stageRoot -ItemType Directory -Force)
-if (-not (Test-Path -LiteralPath $effectiveOutputDir -PathType Container)) {
-    [void](New-Item -Path $effectiveOutputDir -ItemType Directory -Force)
-}
 if (Test-HasGitAncestor -Path $effectiveOutputDir) {
     throw "OutputDirectory '$effectiveOutputDir' must be outside any .git checkout so validate_external_path admits retained receipts."
 }
@@ -973,7 +973,10 @@ if (Test-HasGitAncestor -Path $effectiveReceiptPath) {
     throw "OutputReceiptPath '$effectiveReceiptPath' must be outside any .git checkout."
 }
 
-$stagingRemoved = $false
+if (-not (Test-Path -LiteralPath $effectiveOutputDir -PathType Container)) {
+    [void](New-Item -Path $effectiveOutputDir -ItemType Directory -Force)
+}
+[void](New-Item -Path $stageRoot -ItemType Directory)
 try {
     $sourceToolPath = Resolve-ToolSourcePath -ExplicitToolPath $ToolPath -Root $repoRoot
     $stagedTool = Copy-FileToExternalStage -SourcePath $sourceToolPath -StageRoot $stageRoot `
@@ -1588,9 +1591,15 @@ try {
         }
     }
 
-    ($resultSummary | ConvertTo-Json -Depth 32)
 } finally {
     if (Test-Path -LiteralPath $stageRoot) {
-        Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $stageRoot -Recurse -Force
     }
 }
+
+# Return the whole operation's endpoints separately from the native arm receipts.
+$resultSummary['outerPowerBefore'] = $outerPowerBefore
+$resultSummary['outerPowerAfter'] = ConvertTo-ObservedPowerSnapshot -Snapshot (Get-HostPowerSnapshot)
+$resultSummary['stagingRemoved'] = -not (Test-Path -LiteralPath $stageRoot)
+$resultSummary['elapsedMilliseconds'] = [Diagnostics.Stopwatch]::GetElapsedTime($startedTick).TotalMilliseconds
+$resultSummary | ConvertTo-Json -Depth 32
