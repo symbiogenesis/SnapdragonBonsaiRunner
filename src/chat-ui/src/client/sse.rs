@@ -325,6 +325,7 @@ impl LendingFrames for Framer {
         &'frame mut self,
         bytes: &mut &'input [u8],
     ) -> Result<Option<Self::Frame<'frame>>> {
+        const BOM: &[u8] = b"\xef\xbb\xbf";
         if self.dispatched {
             clear_and_shrink(
                 &mut self.data,
@@ -340,7 +341,6 @@ impl LendingFrames for Framer {
         }
         // Consume only an actual BOM. Leave the first ordinary byte in the
         // input so even the first complete data line can be lent directly.
-        const BOM: &[u8] = b"\xef\xbb\xbf";
         while let Some(&expected) = BOM.get(self.bom_bytes) {
             let Some((&byte, rest)) = bytes.split_first() else {
                 return Ok(None);
