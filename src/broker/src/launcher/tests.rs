@@ -1774,8 +1774,8 @@ fn no_mmproj_and_mmproj_guard_enforce_native_fallback_and_integrity() -> Result<
     ])?;
     assert!(temp_cfg.mmproj_guard(1)?.is_none());
 
-    let artifact =
-        bonsai_cpu_policy::bonsai25_mmproj_artifact(temp).map_err(|_| LaunchError::Policy)?;
+    let artifact = bonsai_cpu_policy::vision_projector_artifact(temp, temp_cfg.vision_projector)
+        .map_err(|_| LaunchError::Policy)?;
     if let Some(parent) = artifact.path.parent() {
         std::fs::create_dir_all(parent).map_err(|_| LaunchError::Path)?;
     }
@@ -4110,7 +4110,7 @@ fn vision_projector_cli_gates_and_routes_mmproj_guard_cleanly() -> Result<(), La
     native_args.extend(["--profile", "native-chat"].map(OsString::from));
 
     let default_cfg =
-        LaunchConfig::parse_with_zwz2_mmproj_capabilities(native_args.clone(), false)?;
+        LaunchConfig::parse_with_zwz2_mmproj_capabilities(native_args.clone(), true)?;
     assert_eq!(
         default_cfg.vision_projector,
         bonsai_cpu_policy::default_vision_projector().map_err(|_| LaunchError::Policy)?
@@ -4239,6 +4239,49 @@ fn vision_projector_cli_gates_and_routes_mmproj_guard_cleanly() -> Result<(), La
 
     temp_zwz2.no_mmproj = true;
     assert!(temp_zwz2.mmproj_guard(1)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn vision_projector_default_only_requires_support_for_vision_launches() -> Result<(), LaunchError> {
+    let parse = |options: &[&str], coexistence| {
+        let mut args = arguments();
+        args.extend(["--profile", "native-chat"].map(OsString::from));
+        args.extend(options.iter().copied().map(OsString::from));
+        LaunchConfig::parse_for_host_with_vision_default(
+            args,
+            None,
+            None,
+            true,
+            true,
+            coexistence,
+            false,
+            false,
+            Some(bonsai_cpu_policy::VisionProjector::Zwz2),
+        )
+    };
+
+    let suffix = ["--cpu-prefill-tokens", "16", "--spec-type", "suffix"];
+    for options in [
+        &["--placement", "vulkan"][..],
+        &["--nariq", "2.5bpw"],
+        &["--no-mmproj"],
+        &suffix,
+    ] {
+        let config = parse(options, false)?;
+        assert!(!config.runtime_supports_vision());
+        assert!(config.mmproj_guard(1)?.is_none());
+    }
+
+    // Prism 0.1.50 through 0.1.54 allows suffix plus vision but cannot load ZwZ2.
+    assert_eq!(parse(&suffix, true).err(), Some(LaunchError::Policy));
+    let mut explicit = suffix.to_vec();
+    explicit.extend(["--vision-projector", "zwz2"]);
+    assert_eq!(parse(&explicit, false).err(), Some(LaunchError::NativeRuntime));
+    assert_eq!(
+        parse(&["--placement", "vulkan", "--vision-projector", "zwz2"], false).err(),
+        Some(LaunchError::Arguments)
+    );
     Ok(())
 }
 

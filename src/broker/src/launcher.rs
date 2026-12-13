@@ -755,31 +755,9 @@ impl LaunchConfig {
         let placement = crate::inference::select_placement(native_chat, placement)?;
         let kv_cache = crate::inference::select_kv_cache(native_chat, kv_cache, placement)?;
         let explicit_vision_projector = vision_projector.is_some();
-        let vision_projector = match vision_projector {
+        let vision_projector = match vision_projector.or(default_vision_projector_override) {
             Some(selected) => selected,
-            None => {
-                let needs_default_vision_gate =
-                    native_chat && !no_mmproj && nariq_variant.is_none();
-                match default_vision_projector_override {
-                    Some(selected) => {
-                        if needs_default_vision_gate
-                            && selected == bonsai_cpu_policy::VisionProjector::Zwz2
-                            && !zwz2_mmproj_supported
-                        {
-                            return Err(LaunchError::Policy);
-                        }
-                        selected
-                    }
-                    None if needs_default_vision_gate => {
-                        bonsai_cpu_policy::chat_startup::effective_default_vision_projector(
-                            zwz2_mmproj_supported,
-                        )
-                        .map_err(|_| LaunchError::Policy)?
-                    }
-                    None => bonsai_cpu_policy::default_vision_projector()
-                        .map_err(|_| LaunchError::Policy)?,
-                }
-            }
+            None => bonsai_cpu_policy::default_vision_projector().map_err(|_| LaunchError::Policy)?,
         };
         let mut configuration = Self {
             data: data.ok_or(LaunchError::Arguments)?,
@@ -1021,9 +999,9 @@ impl LaunchConfig {
         {
             return Err(LaunchError::NativeRuntime);
         }
-        if native_chat
-            && !self.no_mmproj
-            && !is_nariq
+        // Text-only profiles never load the default projector. Explicit requests still
+        // require runtime support, even when legacy suffix speculation suppresses vision.
+        if (self.explicit_vision_projector || self.runtime_supports_vision())
             && self.vision_projector == bonsai_cpu_policy::VisionProjector::Zwz2
             && !self.zwz2_mmproj_supported
         {
