@@ -3,6 +3,27 @@
 This log summarizes retired entries. [PLAN.md](../PLAN.md) tracks the remaining
 work and links to the acceptance contracts.
 
+## 2026-12-13
+
+- Passed 16 exact [native chat ownership cases](../src/chat-ui/src/window/background_tests.rs),
+  including the failed queued-send control for preserving the completed answer,
+  history, drafts and queue.
+- Added owner-staged [Foundation archive verification](daily-use-review.md#review-hosted-job-coverage)
+  by artifact ID, byte count and SHA-256, and tightened
+  [P1 producer intake](adapter-public-reference.md) for malformed requests and
+  overlapping output trees. Compiled checks for both changes remain pending.
+- The shared offline ARM64 workload at `7bb245ab` used `bonsai-ci rust-check`
+  with `nightly-2026-12-12` (`cb1dc3302`). It stopped after 168.4 of 660 seconds
+  (540 estimated for 28 named cases across three cold targets, source checks and
+  cleanup). Language and whitespace checks passed. The workspace format check
+  flagged three hunks corrected and verified with pinned `rustfmt --check` in
+  `28fc45fe`. Chat passed 16 cases from one build. The driver could not locate
+  that test executable for reuse and exited 1, leaving seven chat, two Tools and
+  three CI-helper cases unrun. AC was disconnected and Energy Saver off at every
+  observed endpoint, with charge 99%→99% for source checks and 99%→96% for chat
+  and overall. Continuous power was unobserved. Scratch was removed. Hosted,
+  model and performance acceptance remain pending.
+
 ## 2026-12-12
 
 - Verified [hosted job coverage](daily-use-review.md#review-hosted-job-coverage) offline against Runner workflow definitions and pinned Prism job fixtures, including run freshness, pagination, audit age and Foundation artifact metadata. Hosted verdicts and archive contents remain open.

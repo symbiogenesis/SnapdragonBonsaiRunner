@@ -44,7 +44,8 @@ gates pending.
 - [ ] **Report readiness from independent evidence.** Verify
   [source-readiness](docs/daily-use-review.md#review-hosted-job-coverage)
   against owner-selected C1/L1/R2 runs, including partial pushes, reruns
-  and cache hits. Verify the uploaded bytes and independent case, tool and
+  and cache hits. Use `--foundation-archives` to verify the Runner Foundation
+  archive bytes. Verify other uploaded bytes and independent case, tool and
   artifact receipts using the [native checkers](docs/validation.md#reusing-qualification-controls),
   then R1, device, desktop and quality reviews. Derive expected
   checks, arms, tolerances and allowed skips from reviewed policy. Authenticate
@@ -242,11 +243,10 @@ gates pending.
   errors, Copy error (`#49`), details and Retry. Check first-frame Escape
   ownership and suppress background shortcuts while dialogs are open.
 - [ ] **Finish [conversation ownership](docs/ui-architecture.md#conversation-and-failure-semantics).**
-  Run the remaining native chat `window::background_tests` cases. Include
-  late rejections after restart, Stop and completion races, disconnects,
-  attachment restoration, cross-conversation queue ordering, deletion,
-  queue limits and exact Unicode edits.
-  Preserve each owner's drafts, history, cursor and speech state.
+  Run the seven remaining [`window::background_tests`](src/chat-ui/src/window/background_tests.rs)
+  cases, starting at `deferred_hidden_queue_cannot_change_selected_worker_history`.
+  Cover deferred dispatch, cross-conversation ordering, pause and resume, queue
+  limits, exact Unicode edits, deletion and context-limit notice ownership.
 - [ ] **Verify [transcript and Find](docs/streaming-resources.md#native-chat-and-transcript).**
   Check anchors, Unicode selection, saturated results, queued navigation and
   sidebar synchronization through streaming, replacement, reflow and eviction.
