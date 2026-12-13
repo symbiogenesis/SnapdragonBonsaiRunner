@@ -41,11 +41,10 @@ gates pending.
 
 ## Automate qualification and review
 
-- [ ] **Report readiness from independent evidence.** Compile and verify
+- [ ] **Report readiness from independent evidence.** Verify
   [source-readiness](docs/daily-use-review.md#review-hosted-job-coverage)
-  against the C1/L1/R2 workflows. Check readback, changing page totals,
-  missing shards, duplicate steps and push versus manual ASR coverage.
-  Extend job coverage to run freshness and independent case, tool and
+  against owner-selected C1/L1/R2 runs, including partial pushes, reruns
+  and cache hits. Verify the uploaded bytes and independent case, tool and
   artifact receipts using the [native checkers](docs/validation.md#reusing-qualification-controls),
   then R1, device, desktop and quality reviews. Derive expected
   checks, arms, tolerances and allowed skips from reviewed policy. Authenticate
@@ -195,12 +194,11 @@ gates pending.
 
 ### Startup and recovery
 
-- [ ] **Close startup failure controls.** Verify the Tools and UI sides of
-  the [broker startup controls](docs/broker-policy.md). Test fractional
-  expiry against the shorter inherited deadline, charging the larger UTC or
-  monotonic elapsed time. Verify the outer Job cleanup reserve through
-  acknowledgment and explicit stop. Check root exit and pre-cleanup status
-  through descendant cancellation and the combined handoff in Foundation.
+- [ ] **Close startup failure controls.** Verify the combined Tools and UI
+  [broker startup handoff](docs/broker-policy.md) in Foundation. Exercise
+  acknowledgment and explicit stop within the original outer Job reserve.
+  Check root exit and pre-cleanup status through descendant cancellation,
+  including fractional expiry under the shorter inherited deadline.
   [Pending compiled controls](docs/evidence/daily-use-readiness.md)
 - [ ] **Measure [source launch](docs/development-guide.md#contributor-source-launch).**
   Compare X1 cold and unchanged time to first frame and readiness with staged
@@ -243,20 +241,12 @@ gates pending.
   appearance persistence. Exercise concurrent setup, speech, model and update
   errors, Copy error (`#49`), details and Retry. Check first-frame Escape
   ownership and suppress background shortcuts while dialogs are open.
-- [ ] **Verify [conversation ownership](docs/ui-architecture.md#conversation-and-failure-semantics).**
-  Run the native chat `window::background_tests` controls including deferred
-  hidden queue dispatch after prompt compaction.
-  Switch, create, search and delete across more than 16 chats during startup,
-  streaming and failure. Route activity, hidden replies and rejections to
-  their owner. Preserve drafts, cursor, backward Unicode selections, exact
-  queued edits and speech readiness.
-- [ ] **Check branch and retry identity.** Run the native chat iteration and
-  recovery controls for working stages, retained drafts, capped replies and
-  branch settings. Exercise edits, Continue, same-card
-  retries and interrupted-answer branches through Stop, completion races,
-  recovery and eviction. Submit only committed prefixes. Regenerate verbatim
-  text, image-only and video-keyframe prompts from their original bindings,
-  including after the visible card has gone.
+- [ ] **Finish [conversation ownership](docs/ui-architecture.md#conversation-and-failure-semantics).**
+  Run the remaining native chat `window::background_tests` cases. Include
+  late rejections after restart, Stop and completion races, disconnects,
+  attachment restoration, cross-conversation queue ordering, deletion,
+  queue limits and exact Unicode edits.
+  Preserve each owner's drafts, history, cursor and speech state.
 - [ ] **Verify [transcript and Find](docs/streaming-resources.md#native-chat-and-transcript).**
   Check anchors, Unicode selection, saturated results, queued navigation and
   sidebar synchronization through streaming, replacement, reflow and eviction.
@@ -303,11 +293,6 @@ gates pending.
   on PQ2/PTQ1. Check text-only and older-pin suppression, advertised modalities,
   draft staging, encrypted attachments and keyframes. Verify saved Settings
   selection, explicit launch overrides and Reload without resending.
-- [ ] **Verify the [ZwZ2 readiness controls](tools/bonsai/src/lora_diff_audit/readiness/zwz2_gates.rs).**
-  Run the seven-gate and Gate 7 regressions against the compiled Tools
-  checker. With all other gates passing, check missing, wrong-device,
-  unresolved and failed-cleanup receipts even with `x1Verified: true`.
-  Reject swapped baselines, inconsistent power and source-built servers.
 - [ ] **Decide whether to enable [ZwZ2](config/zwz2-mmproj.lock.json).** Use
   the current pinned Prism package for the [projector screen](docs/daisyrose-composition.md#zwz2-vision-donor-screen).
   Obtain a [new X2 Bonsai baseline](docs/daisyrose-composition.md#compare-discovery-on-the-pinned-release)
@@ -375,9 +360,6 @@ gates pending.
   both ways against the broker fixture. Resolve each difference with tokenizer,
   template and parser evidence and positive and negative tests. Verify native
   [count, generation and 400 recovery](docs/prism-upstream-tests.md#chat-parser-and-tokenizer-contracts).
-- [ ] Bound recovery attempts after load, allocation and backend failure.
-  Preserve the workspace and profile. Prevent restart loops and automatic
-  cloud fallback.
 
 ### Durable qualification evidence
 
@@ -1167,7 +1149,7 @@ hardware. Keep sustained claims pending when work cannot fit its allowance.
 
 - [ ] **Before Bonsai 3 ships**, collect the [model-free ARM64 results](docs/bonsai-3-launch.md#prepare-before-the-release).
   Cover Prism `qwen4_` graph and tokenizer cases for prompt IDs, n-gram rows,
-  prefill, decode and replay, plus the remaining Runner split GGUF rejections.
+  prefill, decode and replay.
 - [ ] **On release**, authenticate one text representation, including shards,
   tensors, tokenizer and template. Resolve unsupported components before an
   [opt-in CPU run](docs/bonsai-3-launch.md#admit-a-short-cpu-text-run).
