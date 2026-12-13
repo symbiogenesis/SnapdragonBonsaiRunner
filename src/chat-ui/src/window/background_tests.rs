@@ -37,6 +37,63 @@ fn completed_history() -> Vec<client::Message> {
 }
 
 #[test]
+fn bounded_model_recovery_keeps_drafts_queue_and_profile_without_stale_capabilities() {
+    let (commands, incoming) = mpsc::channel();
+    let (_events, incoming_events) = client::event_channel();
+    let mut state = State::create(commands, incoming_events, None, None);
+    state.preview = false;
+    state.model = ModelLifecycle::Preparing;
+    let adapter = client::DaisyRoseReadiness {
+        available: true,
+        default_scale_tenths: 10,
+        max_rank: Some(32),
+        fingerprint: Some("a".repeat(64)),
+    };
+    state.model_event(Event::DaisyRoseAvailable(adapter.clone()));
+    state.model_event(Event::CognitiveControlsAvailable(true));
+    state.model_event(Event::ContextCapacity(8192));
+    state.model_event(Event::Ready);
+    state.daisyrose_customized = true;
+    state.daisyrose_enabled = false;
+    state.input = "Original question".into();
+    state.submit();
+    assert!(matches!(incoming.try_recv(), Ok(Command::Send { .. })));
+    state.model_event(Event::Committed(completed_history()));
+    state.model_event(Event::Complete(Completion::Finished));
+    state.input = "Follow-up".into();
+    state.submit();
+    assert!(matches!(incoming.try_recv(), Ok(Command::Send { .. })));
+    state.input = "Queued".into();
+    state.queue_draft();
+    state.input = "Draft".into();
+    state.model_event(Event::Rejected {
+        text: "Follow-up".into(),
+        message: "Backend failed".into(),
+        retry_required: true,
+    });
+    state.retry();
+    assert!(incoming.try_recv().is_err());
+    state.model_event(Event::Retryable("Cleanup confirmed".into()));
+    assert_eq!(state.context_tokens, None);
+    assert!(!state.daisyrose_available && !state.cognitive_controls_available);
+    assert!(state.daisyrose_fingerprint.is_none());
+    state.retry();
+    state.retry();
+    assert!(matches!(incoming.try_recv(), Ok(Command::Retry)));
+    state.model_event(Event::Starting);
+    state.model_event(Event::DaisyRoseAvailable(adapter));
+    state.model_event(Event::Ready);
+    assert!(state.daisyrose_customized && !state.daisyrose_enabled);
+    assert!(state.daisyrose_available && !state.cognitive_controls_available);
+    assert!(state.committed == completed_history());
+    assert_eq!(state.input, "Draft");
+    assert!(state.queue_paused);
+    assert_eq!(state.queued_messages.len(), 1);
+    assert_eq!(state.queued_messages[0].text, "Queued");
+    assert!(incoming.try_recv().is_err());
+}
+
+#[test]
 fn conversation_ownership_across_large_workspace_and_failure() {
     fn matches(state: &mut State, query: &str) -> Vec<u64> {
         query.clone_into(&mut state.conversation_search.text);

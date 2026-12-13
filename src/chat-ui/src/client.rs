@@ -148,14 +148,6 @@ const ARGUMENTS_FAILURE_MESSAGE: &str = "The app and local broker disagreed on l
 const SANDBOX_REBOOT_PENDING_MESSAGE: &str = "Windows Update has a pending restart required for the native Windows sandbox (PSEC 1.1). Restart Windows, then reopen Bonsai. Completed conversation turns remain in memory.";
 const SANDBOX_UNAVAILABLE_OFFLINE_MESSAGE: &str = "This Windows build lacks the required native Windows sandbox (PSEC 1.1). Install the latest Windows updates, restart Windows, and reopen Bonsai. Completed conversation turns remain in memory.";
 const SANDBOX_UNAVAILABLE_LOOPBACK_MESSAGE: &str = "The required native Windows sandbox is unavailable. Update Windows to a build with process containment and container-hosted loopback support, restart Windows, and reopen Bonsai. Completed conversation turns remain in memory.";
-const NON_RETRYABLE_STARTUP_MESSAGES: [&str; 6] = [
-    POLICY_FAILURE_MESSAGE,
-    PATH_OR_CREDENTIALS_FAILURE_MESSAGE,
-    ARGUMENTS_FAILURE_MESSAGE,
-    SANDBOX_REBOOT_PENDING_MESSAGE,
-    SANDBOX_UNAVAILABLE_OFFLINE_MESSAGE,
-    SANDBOX_UNAVAILABLE_LOOPBACK_MESSAGE,
-];
 pub(crate) const STOPPED_MESSAGE: &str = "Response stopped. Ready when you are.";
 /// Shared chat instructions for direct answers and structured SVG image generation.
 pub(crate) const SYSTEM_PROMPT: &str = "\
@@ -648,6 +640,7 @@ enum Failure {
     ModelStopped,
     Memory,
     NativeRuntime,
+    RequiresRelaunch(&'static str),
     Teardown,
     CollapsedDraft,
     Rejected(&'static str),
@@ -922,10 +915,31 @@ struct ResponseOptions {
     reason = "The background thread owns its configuration and channels until the broker is stopped"
 )]
 pub(crate) fn run(mut config: Config, commands: Receiver<Command>, events: EventSender) {
+    run_attempts(&mut config, &commands, &events, worker);
+}
+
+fn run_attempts(
+    config: &mut Config,
+    commands: &Receiver<Command>,
+    events: &EventSender,
+    mut attempt_worker: impl FnMut(
+        &Config,
+        &Receiver<Command>,
+        &EventSender,
+        &mut Vec<Message>,
+    ) -> Result<()>,
+) {
     // Only committed turns live here, outside an individual owned broker's
     // lifetime. Explicit retries preserve them without replaying a failed turn.
     let mut history = Vec::new();
+    let mut stop_restart_available = true;
     for attempt in 0..u32::MAX {
+        // Consume stale Retry commands and honor shutdown before creating a
+        // new owner, including on the single replacement allowed after Stop.
+        let pending = check_startup_commands(commands, &mut history);
+        if pending == Err(Failure::Shutdown) {
+            return;
+        }
         let attempt_config = Config {
             evidence: config.evidence.join(format!("attempt-{attempt}")),
             ..config.clone()
@@ -936,95 +950,56 @@ pub(crate) fn run(mut config: Config, commands: Receiver<Command>, events: Event
             ));
             return;
         }
-        if notify(&events, Event::Starting).is_err() {
+        if notify(events, Event::Starting).is_err() {
             return;
         }
-        match worker(&attempt_config, &commands, &events, &mut history) {
+        let with_evidence = |message| attach_broker_log_evidence(message, &attempt_config.evidence);
+        let retry = |message: &str| Event::Retryable(with_evidence(retry_guidance(message)));
+        let outcome =
+            pending.and_then(|()| attempt_worker(&attempt_config, commands, events, &mut history));
+        let notice = match outcome {
             Ok(()) | Err(Failure::Shutdown) => return,
-            Err(Failure::Teardown) => {
-                let message = attach_broker_log_evidence(
-                    TEARDOWN_FAILURE_MESSAGE.to_owned(),
-                    &attempt_config.evidence,
-                );
-                let _notification = events.send(Event::Failed(message));
-                return;
-            }
-            Err(Failure::Memory) => {
-                let guidance = attach_broker_log_evidence(
-                    "Not enough free memory. Bonsai needs 15.5 GiB available. Free some RAM, then select Retry model.".to_owned(),
-                    &attempt_config.evidence,
-                );
-                if !wait_for_retry_with_projector(
-                    &mut config.vision_projector,
-                    &commands,
-                    &events,
-                    &mut history,
-                    &Event::Retryable(guidance),
-                ) {
+            Err(Failure::Stopped) if stop_restart_available => {
+                // Only an out-of-turn Stop can request a fresh Job. A second
+                // teardown must park until the user requests another launch.
+                stop_restart_available = false;
+                if notify(events, Event::Restarting).is_err() {
                     return;
                 }
+                continue;
             }
-            Err(Failure::Stopped) => {
-                // A stop outside an active turn reaches the worker teardown.
-                // Resume with a fresh Job after the previous Job confirms exit.
-                if notify(&events, Event::Restarting).is_err() {
-                    return;
-                }
-            }
-            Err(Failure::ModelStopped) => {
-                // Explicit model teardown (for example before installing an
-                // application update) parks cleanly until Retry or Shutdown.
-                if !wait_for_retry_with_projector(
-                    &mut config.vision_projector,
-                    &commands,
-                    &events,
-                    &mut history,
-                    &Event::ModelStopped,
-                ) {
-                    return;
-                }
-            }
-            Err(failure) => {
-                let message = match failure {
-                    Failure::Message(message) | Failure::Rejected(message) => message.to_owned(),
-                    Failure::CollapsedDraft => {
-                        "Draft generation stopped early due to sustained low token confidence."
-                            .to_owned()
-                    }
-                    Failure::NativeRuntime => native_runtime_guidance(&config.data),
-                    Failure::Shutdown
-                    | Failure::Memory
-                    | Failure::Stopped
-                    | Failure::ModelStopped
-                    | Failure::Teardown => {
-                        return;
-                    }
-                };
-                // worker has confirmed its complete Job empty before Retry
-                // can be offered, including on startup and transport failures.
-                let guidance =
-                    attach_broker_log_evidence(retry_guidance(&message), &attempt_config.evidence);
-                if !wait_for_retry_with_projector(
-                    &mut config.vision_projector,
-                    &commands,
-                    &events,
-                    &mut history,
-                    &Event::Retryable(guidance),
-                ) {
-                    return;
-                }
-            }
+            Err(Failure::ModelStopped) => Event::ModelStopped,
+            Err(Failure::Teardown) => Event::Failed(with_evidence(TEARDOWN_FAILURE_MESSAGE.into())),
+            Err(Failure::RequiresRelaunch(message)) => Event::Failed(with_evidence(message.into())),
+            Err(Failure::NativeRuntime) => Event::Failed(with_evidence(native_runtime_guidance(&config.data))),
+            Err(Failure::Memory) => Event::Retryable(with_evidence(
+                "The selected local model could not start within the available memory. Close other apps, then select Retry model.".into(),
+            )),
+            Err(Failure::Message(message) | Failure::Rejected(message)) => retry(message),
+            Err(Failure::CollapsedDraft) => retry("Draft generation stopped early due to sustained low token confidence."),
+            Err(Failure::Stopped) => retry("The local model stopped again."),
+        };
+        if matches!(notice, Event::Failed(_)) {
+            let _notification = events.send(notice);
+            return;
         }
+        // Only confirmed teardown can reach this wait. One explicit command
+        // authorizes one new broker with the same local launch profile.
+        if !wait_for_retry_with_projector(
+            &mut config.vision_projector,
+            commands,
+            events,
+            &mut history,
+            &notice,
+        ) {
+            return;
+        }
+        stop_restart_available = true;
     }
 }
 
 fn retry_guidance(message: &str) -> String {
-    if message == RUNNING_MEMORY_MESSAGE
-        || NON_RETRYABLE_STARTUP_MESSAGES.contains(&message)
-        || NATIVE_IDENTITY_GUIDANCE
-            .iter()
-            .any(|(_, guidance)| *guidance == message)
-    {
+    if message == RUNNING_MEMORY_MESSAGE {
         return message.to_owned();
     }
     format!(
@@ -1616,75 +1591,76 @@ fn native_identity_message(diagnostic: &str) -> Option<&'static str> {
 
 fn startup_failure(diagnostic: &[u8]) -> Failure {
     let text = String::from_utf8_lossy(diagnostic);
+    let unknown =
+        Failure::Message("Bonsai could not start. Check the retained broker diagnostic logs.");
+    let mut markers = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("Development backend launch failed: "));
+    let Some(marker) = markers.next() else {
+        return unknown;
+    };
+    if markers.next().is_some() {
+        return Failure::RequiresRelaunch(
+            "The local broker reported conflicting startup failures. Check the retained diagnostics and reopen Bonsai.",
+        );
+    }
     if let Some(message) = model_verification_message(&text) {
-        return Failure::Message(message);
+        return Failure::RequiresRelaunch(message);
     }
     if let Some(message) = native_identity_message(&text) {
-        return Failure::Message(message);
+        return Failure::RequiresRelaunch(message);
     }
-    if text.lines().any(|line| {
-            line == "Development backend launch failed: NativeRuntime."
-                || line == "Development backend launch failed: NativeRuntime. Provision the pinned Rust runtime with bonsai-tools provision, operation inference, using the same dataDirectory."
-        })
-    {
-        Failure::NativeRuntime
-    } else if text.contains("SandboxEnvironment") {
-        Failure::Message(
-            "The model sandbox rejected inherited service credentials. Restart the app from a terminal or app session without service credentials in its parent environment.",
-        )
-    } else if text.contains("SandboxUnavailable") {
-        if text.contains("Windows Update restart is pending") {
-            Failure::Message(SANDBOX_REBOOT_PENDING_MESSAGE)
-        } else if text.contains("container-hosted loopback") {
-            Failure::Message(SANDBOX_UNAVAILABLE_LOOPBACK_MESSAGE)
-        } else {
-            Failure::Message(SANDBOX_UNAVAILABLE_OFFLINE_MESSAGE)
+    match marker {
+        "NativeRuntime."
+        | "NativeRuntime. Provision the pinned Rust runtime with bonsai-tools provision, operation inference, using the same dataDirectory." => {
+            Failure::NativeRuntime
         }
-    } else if text.contains("Sandbox") {
-        Failure::Message(
-            "The native model sandbox could not apply its required policy. Check the retained broker diagnostics, then retry the model.",
-        )
-    } else if text.contains("Memory") {
-        Failure::Memory
-    } else if text.contains("Port") || text.contains("Service") {
-        Failure::Message(
+        "SandboxEnvironment."
+        | "SandboxEnvironment. Restart from a terminal or app session without inherited service credentials." => {
+            Failure::RequiresRelaunch(
+                "The model sandbox rejected inherited service credentials. Restart the app from a terminal or app session without service credentials in its parent environment.",
+            )
+        }
+        line if line == "SandboxUnavailable." || line.starts_with("SandboxUnavailable. ") => {
+            Failure::RequiresRelaunch(if line.contains("Windows Update restart is pending") {
+                SANDBOX_REBOOT_PENDING_MESSAGE
+            } else if line.contains("container-hosted loopback") {
+                SANDBOX_UNAVAILABLE_LOOPBACK_MESSAGE
+            } else {
+                SANDBOX_UNAVAILABLE_OFFLINE_MESSAGE
+            })
+        }
+        "Sandbox."
+        | "Sandbox. Native sandbox policy could not be applied. No unisolated fallback was attempted." => {
+            Failure::Message(
+                "The native model sandbox could not apply its required policy. Check the retained broker diagnostics, then retry the model.",
+            )
+        }
+        "Memory." => Failure::Memory,
+        "Port." | "Service." => Failure::Message(
             "A local chat port is unavailable. Close any other instance of this app before retrying the model.",
-        )
-    } else if text.contains("Adapter") {
-        Failure::Message(
+        ),
+        "Adapter." => Failure::RequiresRelaunch(
             "The model's required adapter is missing or failed verification. Close and reopen Bonsai to check and repair its download automatically. If setup needs another attempt, select Retry setup.",
-        )
-    } else if text.contains("Artifacts") {
-        Failure::Message(
+        ),
+        "Artifacts." => Failure::RequiresRelaunch(
             "The selected model could not be verified. Close and reopen Bonsai to check its downloads and repair setup automatically. If setup fails, select Retry setup or copy its diagnostics.",
-        )
-    } else if text
-        .lines()
-        .any(|line| line == "Development backend launch failed: Policy.")
-    {
-        Failure::Message(POLICY_FAILURE_MESSAGE)
-    } else if text.lines().any(|line| {
-        line == "Development backend launch failed: Path."
-            || line == "Development backend launch failed: Credentials."
-    }) {
-        Failure::Message(PATH_OR_CREDENTIALS_FAILURE_MESSAGE)
-    } else if text
-        .lines()
-        .any(|line| line == "Development backend launch failed: Arguments.")
-    {
-        Failure::Message(ARGUMENTS_FAILURE_MESSAGE)
-    } else {
-        Failure::Message("Bonsai could not start. Check the retained broker diagnostic logs.")
+        ),
+        "Policy." => Failure::RequiresRelaunch(POLICY_FAILURE_MESSAGE),
+        "Path." | "Credentials." => Failure::RequiresRelaunch(PATH_OR_CREDENTIALS_FAILURE_MESSAGE),
+        "Arguments." => Failure::RequiresRelaunch(ARGUMENTS_FAILURE_MESSAGE),
+        _ => unknown,
     }
 }
 
 fn runtime_failure(diagnostic: &[u8]) -> Failure {
     if String::from_utf8_lossy(diagnostic)
-        .contains("Owned backend stopped after launcher failure: Memory.")
+        .lines()
+        .any(|line| line == "Owned backend stopped after launcher failure: Memory.")
     {
         Failure::Message(RUNNING_MEMORY_MESSAGE)
     } else {
-        Failure::Message("The model session ended. Select Retry model to continue.")
+        Failure::Message("The local model session ended.")
     }
 }
 
@@ -2121,6 +2097,7 @@ fn finish_turn(
                 Failure::Message(_)
                 | Failure::Memory
                 | Failure::NativeRuntime
+                | Failure::RequiresRelaunch(_)
                 | Failure::Teardown => {
                     "The response did not complete. Review the conversation and retry the model."
                 }
@@ -4349,19 +4326,19 @@ mod tests {
     fn startup_sandbox_failures_explain_support_and_policy_separately() {
         assert!(
             matches!(startup_failure(b"Development backend launch failed: SandboxEnvironment."),
-                Failure::Message(message) if message.contains("parent environment") && !message.contains("Update Windows"))
+                Failure::RequiresRelaunch(message) if message.contains("parent environment") && !message.contains("Update Windows"))
         );
         assert!(
             matches!(startup_failure(b"Development backend launch failed: SandboxUnavailable. Native Windows sandbox support with container-hosted loopback is unavailable."),
-                Failure::Message(message) if message.contains("Update Windows") && message.contains("loopback") && super::retry_guidance(message) == message)
+                Failure::RequiresRelaunch(message) if message.contains("Update Windows") && message.contains("loopback"))
         );
         assert!(
             matches!(startup_failure(b"Development backend launch failed: SandboxUnavailable. Native Windows sandbox support (PSEC 1.1) is unavailable because a Windows Update restart is pending."),
-                Failure::Message(message) if message.contains("pending restart") && message.contains("Restart Windows") && super::retry_guidance(message) == message)
+                Failure::RequiresRelaunch(message) if message.contains("pending restart") && message.contains("Restart Windows"))
         );
         assert!(
             matches!(startup_failure(b"Development backend launch failed: SandboxUnavailable. Native Windows sandbox support (PSEC 1.1) is unavailable on this Windows build."),
-                Failure::Message(message) if message.contains("PSEC 1.1") && message.contains("Windows updates") && !message.contains("loopback") && super::retry_guidance(message) == message)
+                Failure::RequiresRelaunch(message) if message.contains("PSEC 1.1") && message.contains("Windows updates") && !message.contains("loopback"))
         );
         assert!(
             matches!(startup_failure(b"Development backend launch failed: Sandbox."),
@@ -4379,7 +4356,7 @@ mod tests {
             startup_failure(b"Development backend launch failed: Memory."),
             Failure::Memory
         );
-        let Failure::Message(message) =
+        let Failure::RequiresRelaunch(message) =
             startup_failure(b"Development backend launch failed: Adapter.")
         else {
             return Err(Failure::Message("Missing adapter startup guidance"));
@@ -4429,7 +4406,7 @@ mod tests {
             let diagnostic = format!(
                 "Selected {model} model verification failed: variant={selection}, reason={failure}\r\nDevelopment backend launch failed: Artifacts.\r\nsynthetic-private-backend-detail\r\n"
             );
-            let Failure::Message(message) = startup_failure(diagnostic.as_bytes()) else {
+            let Failure::RequiresRelaunch(message) = startup_failure(diagnostic.as_bytes()) else {
                 return Err(Failure::Message(
                     "Model failure lost its actionable message",
                 ));
@@ -4511,7 +4488,7 @@ mod tests {
         }
         assert!(matches!(
             startup_failure(b"Development backend launch failed: Artifacts."),
-            Failure::Message(message) if message.starts_with("The selected model")
+            Failure::RequiresRelaunch(message) if message.starts_with("The selected model")
         ));
     }
 
@@ -4537,6 +4514,153 @@ mod tests {
     }
 
     #[test]
+    fn bounded_model_recovery_requires_one_explicit_retry_per_transient_failure() -> io::Result<()>
+    {
+        let mut config = native_runtime_config();
+        config.evidence = crate::test_directory("recovery-local")?;
+        config.bonsai25_variant = Some(super::Bonsai25Variant::Ptq1);
+        config.no_daisyrose_lora = true;
+        config.placement = Some(super::Placement::Cpu);
+        config.kv_cache = Some(super::KvCache::Rsq4Kvf);
+        config.require_broker_pipe = true;
+        let original = config.clone();
+        let (commands, incoming) = std::sync::mpsc::channel();
+        let (events, outgoing) = super::event_channel();
+        let failures = [
+            startup_failure(b"Development backend launch failed: Memory."),
+            startup_failure(b"Development backend launch failed: Backend."),
+            super::runtime_failure(b"Owned backend stopped after launcher failure: Memory."),
+            super::runtime_failure(b"Owned backend stopped after launcher failure: Backend."),
+        ];
+        let mut attempts = 0;
+        super::run_attempts(&mut config, &incoming, &events, |current, _, _, history| {
+            if attempts > 0 {
+                assert!(
+                    matches!(outgoing.try_recv(), Ok(Event::Retryable(message)) if message.contains("Retry model"))
+                );
+            }
+            assert!(matches!(outgoing.try_recv(), Ok(Event::Starting)));
+            assert!(outgoing.try_recv().is_err());
+            assert_eq!(current.broker, original.broker);
+            assert_eq!(current.data, original.data);
+            assert_eq!(current.frontend_port, original.frontend_port);
+            assert_eq!(current.backend_port, original.backend_port);
+            assert!(current.require_broker_pipe);
+            assert_eq!(runtime_arguments(current), runtime_arguments(&original));
+            assert_eq!(
+                current.evidence,
+                original.evidence.join(format!("attempt-{attempts}"))
+            );
+            if attempts == 0 {
+                history.push(Message {
+                    role: "assistant",
+                    content: "Previously committed".into(),
+                    reasoning_content: None,
+                    images: super::Arc::default(),
+                });
+            }
+            assert_eq!(history.len(), 1);
+            assert_eq!(history[0].content.as_ref(), "Previously committed");
+            let failure = failures[attempts];
+            attempts += 1;
+            assert!(
+                commands
+                    .send(if attempts == failures.len() {
+                        Command::Shutdown
+                    } else {
+                        Command::Retry
+                    })
+                    .is_ok()
+            );
+            Err(failure)
+        });
+        assert_eq!(attempts, failures.len());
+        assert!(matches!(outgoing.try_recv(), Ok(Event::Retryable(_))));
+        assert!(outgoing.try_recv().is_err());
+        for index in 0..attempts {
+            std::fs::remove_dir(config.evidence.join(format!("attempt-{index}")))?;
+        }
+        std::fs::remove_dir(config.evidence)
+    }
+
+    #[test]
+    fn bounded_model_recovery_stops_on_relaunch_and_unconfirmed_cleanup() -> io::Result<()> {
+        for failure in [
+            startup_failure(b"Development backend launch failed: Artifacts."),
+            startup_failure(b"Development backend launch failed: NativeRuntime."),
+            startup_failure(b"Development backend launch failed: Policy."),
+            startup_failure(b"Native identity verification failed: reason=placement.\nDevelopment backend launch failed: Backend."),
+            startup_failure(b"Development backend launch failed: Memory.\nDevelopment backend launch failed: Policy."),
+            Failure::Teardown,
+        ] {
+            let mut config = native_runtime_config();
+            config.evidence = crate::test_directory("recovery-terminal")?;
+            let (commands, incoming) = std::sync::mpsc::channel();
+            let (events, outgoing) = super::event_channel();
+            super::run_attempts(&mut config, &incoming, &events, |_, _, _, _| {
+                assert!(commands.send(Command::Retry).is_ok());
+                assert!(commands.send(Command::Shutdown).is_ok());
+                Err(failure)
+            });
+            assert!(matches!(outgoing.try_recv(), Ok(Event::Starting)));
+            assert!(matches!(outgoing.try_recv(), Ok(Event::Failed(message)) if !message.contains("Retry model")));
+            assert!(outgoing.try_recv().is_err());
+            assert!(matches!(incoming.try_recv(), Ok(Command::Retry)));
+            std::fs::remove_dir(config.evidence.join("attempt-0"))?;
+            std::fs::remove_dir(config.evidence)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_model_recovery_allows_only_one_automatic_stop_restart() -> io::Result<()> {
+        let mut config = native_runtime_config();
+        config.evidence = crate::test_directory("recovery-stop")?;
+        let (commands, incoming) = std::sync::mpsc::channel();
+        let (events, outgoing) = super::event_channel();
+        let mut attempts = 0;
+        super::run_attempts(&mut config, &incoming, &events, |_, pending, _, _| {
+            attempts += 1;
+            assert!(attempts <= 2);
+            assert!(pending.try_recv().is_err());
+            if attempts == 1 {
+                assert!(commands.send(Command::Retry).is_ok());
+            } else {
+                assert!(commands.send(Command::Shutdown).is_ok());
+            }
+            Err(Failure::Stopped)
+        });
+        assert_eq!(attempts, 2);
+        assert!(matches!(outgoing.try_recv(), Ok(Event::Starting)));
+        assert!(matches!(outgoing.try_recv(), Ok(Event::Restarting)));
+        assert!(matches!(outgoing.try_recv(), Ok(Event::Starting)));
+        assert!(matches!(outgoing.try_recv(), Ok(Event::Retryable(_))));
+        assert!(outgoing.try_recv().is_err());
+        std::fs::remove_dir(config.evidence.join("attempt-0"))?;
+        std::fs::remove_dir(config.evidence.join("attempt-1"))?;
+        std::fs::remove_dir(config.evidence)
+    }
+
+    #[test]
+    fn bounded_model_recovery_shutdown_preempts_a_stop_replacement() -> io::Result<()> {
+        let mut config = native_runtime_config();
+        config.evidence = crate::test_directory("recovery-shutdown")?;
+        let (commands, incoming) = std::sync::mpsc::channel();
+        let (events, _outgoing) = super::event_channel();
+        let mut attempts = 0;
+        super::run_attempts(&mut config, &incoming, &events, |_, _, _, _| {
+            attempts += 1;
+            assert_eq!(attempts, 1);
+            assert!(commands.send(Command::Shutdown).is_ok());
+            Err(Failure::Stopped)
+        });
+        assert_eq!(attempts, 1);
+        assert!(incoming.try_recv().is_err());
+        std::fs::remove_dir(config.evidence.join("attempt-0"))?;
+        std::fs::remove_dir(config.evidence)
+    }
+
+    #[test]
     fn memory_retry_requires_explicit_command_and_allows_shutdown() {
         let (commands, incoming) = std::sync::mpsc::channel();
         let (events, notifications) = crate::client::event_channel();
@@ -4552,7 +4676,7 @@ mod tests {
         );
         assert!(matches!(
             startup_failure(b"Development backend launch failed: Artifacts."),
-            Failure::Message(_)
+            Failure::RequiresRelaunch(_)
         ));
         assert!(commands.send(Command::NewChat).is_ok());
         assert!(commands.send(Command::Stop).is_ok());
@@ -5539,7 +5663,7 @@ mod tests {
             let diagnostic = format!(
                 "Native backend startup failure: stage=native-identity, error=Backend, process=running\r\nNative identity verification failed: reason={reason}.\r\nDevelopment backend launch failed: Backend.\r\nsynthetic-private-detail\r\n"
             );
-            let Failure::Message(message) = startup_failure(diagnostic.as_bytes()) else {
+            let Failure::RequiresRelaunch(message) = startup_failure(diagnostic.as_bytes()) else {
                 return Err(Failure::Message(
                     "Native identity failure lost its actionable message",
                 ));
@@ -5548,9 +5672,7 @@ mod tests {
             assert!(message.contains("instead of retrying"));
             assert!(message.contains("Completed conversation turns remain in memory."));
             assert!(!message.contains("synthetic-private-detail"));
-            let guidance = super::retry_guidance(message);
-            assert_eq!(guidance, message);
-            assert!(!guidance.contains("Select Retry model"));
+            assert!(!message.contains("Select Retry model"));
             assert!(seen.insert(message));
         }
         assert_eq!(seen.len(), super::NATIVE_IDENTITY_GUIDANCE.len());
@@ -5583,17 +5705,15 @@ mod tests {
         for (variant, expected) in cases {
             let diagnostic =
                 format!("synthetic preamble\r\nDevelopment backend launch failed: {variant}.\r\n");
-            let Failure::Message(message) = startup_failure(diagnostic.as_bytes()) else {
+            let Failure::RequiresRelaunch(message) = startup_failure(diagnostic.as_bytes()) else {
                 return Err(Failure::Message(
                     "Deterministic startup failure lost its actionable message",
                 ));
             };
             assert!(message.contains(expected));
             assert!(message.contains("Completed conversation turns remain in memory."));
-            let guidance = super::retry_guidance(message);
-            assert_eq!(guidance, message);
-            assert!(!guidance.contains("Select Retry model"));
-            assert_ne!(Failure::Message(message), generic);
+            assert!(!message.contains("Select Retry model"));
+            assert_ne!(Failure::RequiresRelaunch(message), generic);
             let prefixed = format!("note: Development backend launch failed: {variant}.\n");
             assert_eq!(startup_failure(prefixed.as_bytes()), generic);
         }

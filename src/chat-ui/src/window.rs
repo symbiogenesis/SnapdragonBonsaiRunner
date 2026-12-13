@@ -965,6 +965,7 @@ impl State {
         self.daisyrose_fingerprint = None;
         self.extra_adapters.clear();
         self.compacted_ffn_active = false;
+        self.cognitive_controls_available = false;
         self.residual_projection.readiness = client::ResidualProjectionReadiness::default();
     }
 
@@ -1776,9 +1777,7 @@ impl State {
                 | ModelLifecycle::AwaitingTeardown
         );
         let adopted = mutating_turn && self.adopt_interrupted();
-        self.context_tokens = None;
-        self.vision_available = false;
-        self.vision_projector = None;
+        self.reset_model_capabilities();
         self.pending_vision_projector_reload = false;
         self.awaiting_first_token = false;
         self.model = ModelLifecycle::Unavailable;
