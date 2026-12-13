@@ -300,15 +300,13 @@ gates pending.
   draft staging, encrypted attachments and keyframes. Verify saved Settings
   selection, explicit launch overrides and Reload without resending.
 - [ ] **Qualify the [ZwZ2 projector](config/zwz2-mmproj.lock.json) before enabling it.**
-  [X2 ran short of memory](docs/daisyrose-composition.md#compare-discovery-on-the-pinned-release)
-  before model intake. That trial is closed. A new X2 baseline needs the
-  current pinned Prism package and sufficient physical memory for intake
-  and launch. On both X2 and X1, establish `DiscoveryBonsai` before
-  `DiscoveryZwz2` and `CompareDiscovery`. Require matched throughput and
-  peak memory evidence on both families and blinded U5 held-out wins on X2
-  with and without DaisyRose. Admit work only within the aggregate time
-  and memory limits. Keep the default off until all seven gates pass and
-  `defaultMayFlip` is true.
+  The [Prism 0.1.57 X2 Bonsai baseline](docs/daisyrose-composition.md#compare-discovery-on-the-pinned-release)
+  passed replay. Four of seven gates passed. Obtain matched Bonsai and
+  ZwZ2 throughput and peak memory on X1 and X2 and replay with
+  `CompareDiscovery`. The projected X2 pair exceeds the laptop limit.
+  Do not split the comparison across clocks. Require blinded X2 U5
+  held-out wins with and without DaisyRose. Keep the default off until
+  all seven gates pass and `defaultMayFlip` is true.
 
 ### Isolation, transport and recovery
 

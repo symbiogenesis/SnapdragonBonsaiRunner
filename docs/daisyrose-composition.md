@@ -837,7 +837,48 @@ rules out the old baseline for a current comparison. Preserve the original
 receipt for its historical scope. The current pin already meets the minimum
 version for projector support.
 
-**X2 decision on 2026-12-13.** Keep ZwZ2 off by default. The tiled
+**X2 baseline on 2026-12-13.** Runner `d80543d7` completed all six
+`single-image-tiled` discovery requests on plain PQ2 with the Bonsai
+projector and pinned Prism 0.1.57. The helper exited 0. Readiness replay
+passed four gates for the projector lock, runtime, calibrated graders and
+X2 baseline. Both blinded wins and the paired X1/X2 resource gate remain
+pending. `defaultMayFlip` was false and `lockConsistent` was true.
+
+The [frozen key](fixtures/zwz2/cases.json) requires `left` for two cases.
+Both attempts returned `morning queue` for the [cards](fixtures/zwz2/normalized/queue-cards.png)
+and `west` for the [map](fixtures/zwz2/normalized/sensor-map.png). Each
+label identifies the correct half. Badge and circle counts, the diamond
+position and the [chart](fixtures/zwz2/normalized/weekly-bars.png) answers
+agreed with the images. The recorded `repeatable-gap` concerns the exact
+`side` field. It provides little evidence of a visual recognition problem.
+
+**Default decision.** Keep Bonsai. ZwZ2 saves 3,539,008 bytes on disk.
+Prism [fuses both patch formats into F32](https://github.com/symbiogenesis/prism-inference/blob/4f04a1ff76cd0a10f8d4eabd36750f601ab35c62/src/vision.rs#L2633)
+and the two projectors share a 768 MiB reservation. Changed merger weights
+could change answers in either direction. This baseline measured no ZwZ2
+answers, speed or energy use.
+
+The standalone workload took 579.01 seconds of 810 allowed. The predeclared
+795-second estimate covered six completions (655 seconds), setup and controls
+(100), cleanup and retention (30), and power checks and replay (10). The
+capture wrapper had 800 seconds. Intake observed 24,263,839,744 physical
+bytes available against 17,661,714,432 required. Launch observed
+24,198,430,720 against 17,393,278,976. Peak server working set was
+8,497,635,328 bytes. The six requests took 87.107–98.650 seconds each
+including reset and token count. No server lingered. Scratch and both
+staging directories were removed. The clock is closed.
+
+AC was connected and battery saver off at all observed endpoints. Charge
+went from 90% to 91% overall and during capture. The two card and two chart
+requests each stayed at 90%, the first map request went from 90% to 91%,
+and the second and the readiness replay stayed at 91%. Endpoint observations
+cannot establish continuous stability. The ARM64 helper SHA-256 was
+`f17fdd23e4be2c9437906e35944181728eb3154e880623ed2c8801ef30eda38d`.
+The original gate 4 replay input is at
+`%LOCALAPPDATA%/SnapdragonBonsai/evidence/zwz2/d80543d7-4f04a1ff/zwz2-discovery-bonsai.json`
+with SHA-256 `b809ba026eddec8ff0580431b89d28ccb69e117b03def4ee21256297b87878ae`.
+
+**Earlier X2 memory refusal on 2026-12-13.** The tiled
 `DiscoveryBonsai` trial on Runner `35830e16` stopped before model or server
 intake. It observed 14,916,853,760 available physical bytes against
 17,661,714,432 required, a shortfall of 2,744,860,672 bytes. The helper
@@ -861,12 +902,14 @@ receipt failed the baseline and resource gates. Both blinded comparisons
 remain pending. The independent weight-donor replay confirmed the tokenizer
 mismatch. Both tracks reported `defaultMayFlip: false`.
 
-1. **Establish a current X2 baseline.** Start with `DiscoveryBonsai` on the
-   pinned server. Check the [workload allowance](../AGENTS.md#owner-device-execution-budgets)
-   before admitting six requests. Compare against `DiscoveryZwz2` with
-   `CompareDiscovery` only with matching device, profile, release and power.
-   Supply both `-BonsaiDiscoveryReceiptPath` and `-Zwz2DiscoveryReceiptPath`.
-   Use the historical X2 receipt only for timing estimates.
+1. **Check the full X2 comparison budget.** The [planner](../tools/bonsai/README.md)
+   reports `x2DiscoveryPair` for both six-request arms. With 100 seconds
+   per arm for setup and controls its 1,570-second projection exceeds the
+   [owner-device allowance](../AGENTS.md#owner-device-execution-budgets).
+   Keep the single baseline for gate 4. Do not start a second clock to
+   complete an oversized comparison. When a full comparison fits, use
+   `CompareDiscovery` with `-BonsaiDiscoveryReceiptPath` and
+   `-Zwz2DiscoveryReceiptPath` on matched device, profile, release and power.
 2. **Review X2 held-out pairs.** Use `HeldoutPair` with `-AdapterMode none`
    and `-AdapterMode daisyrose`. Use `PrepareReview` for independent blinded
    U5 Alpha and Bravo reviews with reversed order and the exact normalized
