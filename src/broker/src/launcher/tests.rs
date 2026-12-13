@@ -4109,8 +4109,7 @@ fn vision_projector_cli_gates_and_routes_mmproj_guard_cleanly() -> Result<(), La
     let mut native_args = arguments();
     native_args.extend(["--profile", "native-chat"].map(OsString::from));
 
-    let default_cfg =
-        LaunchConfig::parse_with_zwz2_mmproj_capabilities(native_args.clone(), true)?;
+    let default_cfg = LaunchConfig::parse_with_zwz2_mmproj_capabilities(native_args.clone(), true)?;
     assert_eq!(
         default_cfg.vision_projector,
         bonsai_cpu_policy::default_vision_projector().map_err(|_| LaunchError::Policy)?
@@ -4277,9 +4276,16 @@ fn vision_projector_default_only_requires_support_for_vision_launches() -> Resul
     assert_eq!(parse(&suffix, true).err(), Some(LaunchError::Policy));
     let mut explicit = suffix.to_vec();
     explicit.extend(["--vision-projector", "zwz2"]);
-    assert_eq!(parse(&explicit, false).err(), Some(LaunchError::NativeRuntime));
     assert_eq!(
-        parse(&["--placement", "vulkan", "--vision-projector", "zwz2"], false).err(),
+        parse(&explicit, false).err(),
+        Some(LaunchError::NativeRuntime)
+    );
+    assert_eq!(
+        parse(
+            &["--placement", "vulkan", "--vision-projector", "zwz2"],
+            false
+        )
+        .err(),
         Some(LaunchError::Arguments)
     );
     Ok(())

@@ -757,7 +757,9 @@ impl LaunchConfig {
         let explicit_vision_projector = vision_projector.is_some();
         let vision_projector = match vision_projector.or(default_vision_projector_override) {
             Some(selected) => selected,
-            None => bonsai_cpu_policy::default_vision_projector().map_err(|_| LaunchError::Policy)?,
+            None => {
+                bonsai_cpu_policy::default_vision_projector().map_err(|_| LaunchError::Policy)?
+            }
         };
         let mut configuration = Self {
             data: data.ok_or(LaunchError::Arguments)?,
