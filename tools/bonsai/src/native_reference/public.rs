@@ -1,8 +1,7 @@
 //! Hosted public reconstruction orchestration with one original absolute budget.
 
-use super::{
-    decode, digest, formats, integer, path, read, read_json, read_match, require, text, write_json,
-};
+use super::{decode, digest, formats, integer, read, read_json, read_match, require, text, write_json};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -109,31 +108,33 @@ pub(super) fn config_sites(raw: &[u8]) -> crate::Result<Value> {
         .into())
 }
 
-fn safe_new_path(path: &Path) -> crate::Result<()> {
-    require(path.is_absolute(), "reference directory must be absolute")?;
-    require(
-        !path
-            .components()
-            .any(|part| matches!(part, std::path::Component::ParentDir)),
-        "reference path traversal",
-    )?;
+fn canonical_directory(path: &Path) -> crate::Result<PathBuf> {
+    bonsai_artifacts::validate_external_path(path)
+        .map_err(|_| "invalid external reference directory")?;
     for ancestor in path.ancestors() {
         match fs::symlink_metadata(ancestor) {
-            Ok(metadata) => require(
-                metadata.is_dir() && !super::redirected(&metadata),
-                "reference directory path contains a redirected or non-directory component",
-            )?,
+            Ok(metadata) => {
+                require(
+                    metadata.is_dir() && !super::redirected(&metadata),
+                    "reference directory path contains a redirected or non-directory component",
+                )?;
+                // Resolve Windows short names and volume aliases before comparing
+                // as-yet uncreated directories beneath the existing ancestor.
+                let resolved = fs::canonicalize(ancestor).map_err(|error| error.to_string())?;
+                let missing = path
+                    .strip_prefix(ancestor)
+                    .map_err(|error| error.to_string())?;
+                return Ok(resolved.join(missing));
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.to_string()),
         }
     }
-    Ok(())
+    Err("reference directory requires existing ancestry".into())
 }
 
 pub(super) fn directories(data: &Path, evidence: &Path, temporary: &Path) -> crate::Result<()> {
-    safe_new_path(temporary)?;
-    safe_new_path(data)?;
-    safe_new_path(evidence)?;
+    require(temporary.is_dir(), "runner temporary directory does not exist")?;
     let normalize = |path: &Path| {
         path.components()
             .map(|part| {
@@ -146,15 +147,15 @@ pub(super) fn directories(data: &Path, evidence: &Path, temporary: &Path) -> cra
             })
             .collect::<Vec<_>>()
     };
-    let temporary = normalize(temporary);
-    let normalized_data = normalize(data);
-    let normalized_evidence = normalize(evidence);
+    let temporary = normalize(&canonical_directory(temporary)?);
+    let normalized_data = normalize(&canonical_directory(data)?);
+    let normalized_evidence = normalize(&canonical_directory(evidence)?);
     require(
         normalized_data.starts_with(&temporary)
             && normalized_evidence.starts_with(&temporary)
             && !normalized_data.starts_with(&normalized_evidence)
             && !normalized_evidence.starts_with(&normalized_data)
-            && !data.exists(),
+            && !data.try_exists().map_err(|error| error.to_string())?,
         "reference data/output must be fresh separate external runner-temp directories",
     )
 }
@@ -327,6 +328,19 @@ fn available_space(path: &Path) -> crate::Result<u64> {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProducerRequest {
+    #[serde(rename = "operation")]
+    _operation: String,
+    data_directory: PathBuf,
+    evidence_directory: PathBuf,
+    repository: PathBuf,
+    tool_path: PathBuf,
+    #[serde(rename = "output")]
+    _output: Option<PathBuf>,
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "One original absolute allowance and terminal attempt guard enclose the fixed all-48 hosted reconstruction stages."
@@ -335,11 +349,15 @@ pub(super) fn produce(request: &Value) -> crate::Result<Value> {
     let until = Instant::now()
         .checked_add(Duration::from_mins(40))
         .ok_or("invalid hosted budget")?;
+    let ProducerRequest {
+        data_directory: data,
+        evidence_directory: evidence,
+        repository,
+        tool_path: tool,
+        ..
+    } = serde_json::from_value(request.clone())
+        .map_err(|error| crate::cli::bounded_json_error(&error))?;
     hosted()?;
-    let data = path(request, "dataDirectory")?;
-    let evidence = path(request, "evidenceDirectory")?;
-    let repository = path(request, "repository")?;
-    let tool = path(request, "toolPath")?;
     require(
         tool.is_absolute() && tool.is_file(),
         "prebuilt reference numerical helper is required",

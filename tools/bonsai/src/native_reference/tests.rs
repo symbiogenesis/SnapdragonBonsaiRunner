@@ -44,6 +44,54 @@ fn native_source_manifest_extends_selection_without_relabelling_legacy() -> crat
 use serde_json::json;
 
 #[test]
+fn public_reference_rejects_malformed_producer_requests_before_hosted_admission() {
+    let valid = json!({
+        "operation": "public-reference",
+        "dataDirectory": "data",
+        "evidenceDirectory": "evidence",
+        "repository": "source",
+        "toolPath": "helper"
+    });
+    for (field, value) in [
+        ("toolPath", json!(["helper"])),
+        ("evidenceDirectory", json!(null)),
+        ("evidenceDirecotry", json!("misspelled")),
+    ] {
+        let mut request = valid.clone();
+        request[field] = value;
+        assert!(
+            super::run(&request)
+                .err()
+                .is_some_and(|error| error.starts_with("Invalid JSON command request")),
+            "{field} must be rejected before checking the hosted environment"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn public_reference_rejects_aliased_and_git_output_directories() -> crate::Result<()> {
+    let temporary = crate::bounded_input::ScratchDir::new("public-reference-output")?;
+    let data = temporary.join("new-data");
+    let evidence = temporary.join("new-evidence");
+    super::public::directories(&data, &evidence, &temporary)?;
+
+    // Win32 may resolve the dotted or space-suffixed name to the data tree.
+    for output in [
+        temporary.join("new-data."),
+        temporary.join("new-data ").join("nested"),
+    ] {
+        assert!(super::public::directories(&data, &output, &temporary).is_err());
+    }
+    let checkout = temporary.join("checkout");
+    std::fs::create_dir(&checkout).map_err(|error| error.to_string())?;
+    std::fs::write(checkout.join(".git"), b"gitdir: fixture\n").map_err(|error| error.to_string())?;
+    assert!(super::public::directories(&data, &checkout.join("evidence"), &temporary).is_err());
+    assert!(!data.exists() && !evidence.exists());
+    Ok(())
+}
+
+#[test]
 fn reference_json_keeps_root_zero_depth64_including_unused_config_metadata() -> crate::Result<()> {
     let nested =
         |leaf: &str, levels: usize| format!("{}{leaf}{}", "[".repeat(levels), "]".repeat(levels));

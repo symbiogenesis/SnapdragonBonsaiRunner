@@ -57,6 +57,9 @@ command enforces its lane and a single absolute 40-minute deadline between
 bounded operations. It reads weights as data and leaves them in an external
 runner-temp data directory. The selected evidence goes in a separate,
 non-overlapping runner-temp directory so uploads exclude weights and scratch.
+The native producer rejects unknown request fields and checks overlap using
+resolved existing directory ancestry. Git storage and ambiguous Windows path
+components are rejected before data or evidence is written.
 
 Retained evidence includes exact source/input identities, compiler and native
 policy/helper source/executable identities, the declared normalization/reduction,
