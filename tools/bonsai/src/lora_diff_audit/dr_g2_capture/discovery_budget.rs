@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::{CLEANUP_RESERVE_SECONDS, MAX_TIME_BUDGET_SECONDS, MIN_TIME_BUDGET_SECONDS};
 
-pub(super) const REQUESTS: u32 = 6;
+pub(in crate::lora_diff_audit) const REQUESTS: u32 = 6;
 const X2_RECEIPT: &[u8] =
     include_bytes!("../../../../../docs/evidence/zwz2-pq2-x2-context4352.json");
 const X2_TILED_RECEIPT: &[u8] =
