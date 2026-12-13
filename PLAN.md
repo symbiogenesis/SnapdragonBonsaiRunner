@@ -85,6 +85,12 @@ gates pending.
     feature-gated runtime probe. Use the
     [broker and native chat transport controls](#isolation-transport-and-recovery)
     for HTTP and SSE coverage.
+  - **Startup failure controls.** In Foundation, verify the combined Tools and
+    UI [broker startup handoff](docs/broker-policy.md). Exercise acknowledgment
+    and explicit stop within the original outer Job reserve. Check root exit
+    and pre-cleanup status through descendant cancellation, including fractional
+    expiry under the shorter inherited deadline.
+    [Pending compiled controls](docs/evidence/daily-use-readiness.md)
 
 - [ ] **L1 — Verify the Rust and PowerShell migration.** Reconcile migrated
   fixture inventories, language checks, PE closure, independent SDK, wire,
@@ -189,12 +195,6 @@ gates pending.
 
 ### Startup and recovery
 
-- [ ] **Close startup failure controls.** Verify the combined Tools and UI
-  [broker startup handoff](docs/broker-policy.md) in Foundation. Exercise
-  acknowledgment and explicit stop within the original outer Job reserve.
-  Check root exit and pre-cleanup status through descendant cancellation,
-  including fractional expiry under the shorter inherited deadline.
-  [Pending compiled controls](docs/evidence/daily-use-readiness.md)
 - [ ] **Measure [source launch](docs/development-guide.md#contributor-source-launch).**
   Compare X1 cold and unchanged time to first frame and readiness with staged
   text/speech setup, parallel preparation and runtime/broker overlap. Check
@@ -248,8 +248,10 @@ gates pending.
   long Unicode spans, reject acceptance after composer or history-prefix edits,
   retain valid prefixes on append and require explicit replacement.
 - [ ] **Finish [conversation ownership](docs/ui-architecture.md#conversation-and-failure-semantics).**
-  Run the seven remaining [`window::background_tests`](src/chat-ui/src/window/background_tests.rs)
-  cases, starting at `deferred_hidden_queue_cannot_change_selected_worker_history`.
+  Complete the model-free ARM64 run of the seven remaining
+  [`window::background_tests`](src/chat-ui/src/window/background_tests.rs) cases,
+  from `deferred_hidden_queue_cannot_change_selected_worker_history` through
+  `context_limit_notice_stays_with_the_request_owner_until_its_next_send`.
   Cover deferred dispatch, cross-conversation ordering, pause and resume, queue
   limits, exact Unicode edits, deletion and context-limit notice ownership.
 - [ ] **Verify [transcript and Find](docs/streaming-resources.md#native-chat-and-transcript).**
