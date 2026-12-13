@@ -767,6 +767,13 @@ a different numerical profile. Hardware-specific GPU/RVV results do not forecast
 NEON latency; low traffic does not prove low complete-task cost. Exact BF16 cache
 codecs are not automatically FP16 or already-compressed K4/V4 codecs.
 
+[Burritt's Ergo demonstration](https://burrittcenter.com/insights/ergo-on-a-16gb-laptop/)
+combines storage read-ahead, selective expert reads and speculative verification.
+It reports deterministic outputs on a different architecture without isolating
+each change. For [Bonsai 3](bonsai-3-launch.md#screen-sparse-reads), prompt IDs
+let us identify n-gram pages in advance. Wait for actual routing to group
+expert reads across tokens. Keep the dense Bonsai 2.5 path unchanged.
+
 ### Approximation, quantization theory and numerical analysis
 
 | Reference | Useful question and boundary |

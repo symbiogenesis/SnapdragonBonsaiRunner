@@ -109,9 +109,12 @@ release-graph checks require the candidate's tokenizer and weights. See the
 [pinned Qwen 4 tokenizer example](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/README-tokenizer.md#chat-encoding).
 
 Prism's local `Qwen4Ngram` path validates the published GGUF table layout and
-computes row IDs with unsigned rolling hashes and EOS-padded history. The
-reduced decoder uses that lookup. The full graph still needs the table reads,
-projections, gates and causal convolution with replayable history.
+computes row IDs with unsigned rolling hashes and EOS-padded history.
+`prefetch_tile_into` can hint the mapped pages of known prompt rows. The
+reduced decoder uses the same tile lookup and can group routed experts across
+verification rows. The full graph still needs the table reads, projections,
+gates and causal convolution with replayable history. See the
+[sparse read checks](bonsai-3-launch.md#screen-sparse-reads).
 
 The upstream Q4_K_M GGUF totals about 32.9 GB across three shards. Its size is a
 reference for acquisition planning. Bonsai 3's packed types, shard sizes and

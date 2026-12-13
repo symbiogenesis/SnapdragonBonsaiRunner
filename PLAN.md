@@ -1186,6 +1186,11 @@ hardware. Keep sustained claims pending when work cannot fit its allowance.
   [launch contract](docs/model-selection.md#bonsai-3-launch-qualification).
   Gate longer contexts, MTP, vision and adapters separately. Evaluate expert
   tiering only if residency exceeds budget or traffic limits performance.
+- [ ] **After CPU parity**, [screen sparse reads](docs/bonsai-3-launch.md#screen-sparse-reads)
+  independently on X1 and X2. If n-gram lookups stall prefill, connect bounded
+  page hints to the verified table. If verification rereads routed weights,
+  group expert access within each layer and block. Require exact results and
+  a whole-request gain for each change before enabling it.
 
 ## Deferred Prism migration
 

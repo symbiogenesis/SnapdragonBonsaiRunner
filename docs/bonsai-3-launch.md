@@ -112,3 +112,40 @@ only when all required setup, reads, loads, cleanup and evidence fit the
 original clock. Apply the [owner-device rules](../AGENTS.md#owner-device-execution-budgets)
 and keep useful-answer latency and quality under their own
 [promotion criteria](validation.md#promotion-criteria).
+
+## Screen sparse reads
+
+Keep both changes out of the first CPU run. Prism's local source has separate
+controls for the following [research leads](research-register.md#attention-kernels-and-memory-hierarchy).
+Run the relevant cases by exact name under the source-check rules above.
+
+| Prism target | Case |
+| --- | --- |
+| `bonsai-native-hash` library | `mmap::tests::mapped_row_hints_merge_in_file_pages_and_clip_to_unaligned_slice` |
+| `bonsai-native-hash` library | `mmap::tests::mapped_row_hints_validate_before_issuing_and_limit_page_traffic` |
+| `bonsai-native-hash` library | `mmap::tests::mapped_row_hints_leave_the_entire_slice_readable` |
+| `graph` integration | `qwen4_reference::qwen4_ngram_tile_preserves_gather_order_and_history` |
+| `graph` integration | `qwen4_reference::qwen4_ngram_tile_checks_extents_before_writing_rows` |
+| `prism-inference` library | `graph::qwen4_reduced::tests::qwen4_grouped_routes_load_only_distinct_experts` |
+| `graph` integration | `qwen4_reference::qwen4_grouped_experts_match_serial_verification_and_rollback` |
+
+**N-gram table.** If the release retains the table and traces show lookup
+stalls, compare ordinary gathers with `Qwen4Ngram::prefetch_tile_into` before
+the first layer. Use only known prompt tokens and restored causal history.
+Keep whole-file verification and ordinary demand reads. The helper sorts a
+scratch copy of at most 32 tokens × 64 heads, merges overlapping or adjacent
+pages and limits hints to 16 MiB per call. Compare row IDs and decoded values
+across EOS, restored prefixes and short tiles. Measure cold and warm faults,
+bytes read and first-token latency. Hint counts cannot establish residency.
+
+**Routed experts.** Once verification is supported, count distinct routed
+experts per layer and block. If repeated reads cost time, compare the same
+block with and without grouping. Fetch each selected expert once, apply it
+separately to every routed token and accumulate in original router order.
+Preserve the shared expert. Check ties, rejected prefixes, Stop and rollback
+against serial execution. Charge staging, scratch and discarded work.
+
+For each change, require identical logits and committed state, bounded memory,
+and a matched-power whole-request benefit on X1 and X2. Keep the original
+path when measurements are missing or inconclusive. The reduced graph and
+mapped fixtures cannot establish release performance or authorize SSD tiering.

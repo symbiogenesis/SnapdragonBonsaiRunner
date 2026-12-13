@@ -18,6 +18,7 @@ work and links to the acceptance contracts.
   intake before Cargo or any test ran. Exit 1 after 9.25 seconds including
   scratch removal. AC was disconnected, Energy Saver off and charge 89% at both
   overall endpoints. There was no test arm and continuous power was unobserved.
+- Added bounded mapped n-gram read-ahead and grouped expert verification to [Prism's Qwen 4 controls](bonsai-3-launch.md#screen-sparse-reads) through `831ca63`.
 - Passed 16 exact [native chat ownership cases](../src/chat-ui/src/window/background_tests.rs),
   including the failed queued-send control for preserving the completed answer,
   history, drafts and queue.
