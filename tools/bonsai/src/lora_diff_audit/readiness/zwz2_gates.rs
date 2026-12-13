@@ -3149,6 +3149,14 @@ fn require_matched_projector_pairs(standalone: &Value, composed: &Value) -> crat
 }
 
 fn readiness_with_prism_lock(request: Value, prism_lock_json: &str) -> crate::Result<Value> {
+    readiness_with_locks(request, prism_lock_json, ZWZ2_MMPROJ_LOCK)
+}
+
+fn readiness_with_locks(
+    request: Value,
+    prism_lock_json: &str,
+    projector_lock_json: &str,
+) -> crate::Result<Value> {
     const PROJECTOR_GATE_ORDER: [&str; 7] = [
         "apache2LicenseAndLock",
         "prismRuntimeSupport",
@@ -3173,13 +3181,18 @@ fn readiness_with_prism_lock(request: Value, prism_lock_json: &str) -> crate::Re
     if req.schema_version != 1 || req.operation != "readiness" {
         return Err("Expected schema-1 zwz2-screen readiness request.".into());
     }
-    let zwz2_lock: Value = serde_json::from_str(ZWZ2_MMPROJ_LOCK).map_err(|e| e.to_string())?;
-    let default_enabled_in_lock = zwz2_lock["defaultEnabled"].as_bool() == Some(true);
+    // Only the projector has a default switch. The donor LoRA has no such lock.
+    let mut default_enabled_in_lock = false;
     let u5_gate = check_u5_calibration(req.u5_alpha.as_ref(), req.u5_bravo.as_ref());
 
     let mut gates = BTreeMap::<String, Value>::new();
     let gate_order: &[&str] = match req.track.as_str() {
         "zwz2-projector" => {
+            let zwz2_lock: Value =
+                serde_json::from_str(projector_lock_json).map_err(|e| e.to_string())?;
+            default_enabled_in_lock = zwz2_lock["defaultEnabled"]
+                .as_bool()
+                .ok_or("Missing or invalid ZwZ2 projector defaultEnabled.")?;
             let license_ok = zwz2_lock["license"] == "Apache-2.0"
                 && zwz2_lock["sha256"] == bonsai_cpu_policy::ZWZ2_MMPROJ_SHA256
                 && zwz2_lock["bytes"] == bonsai_cpu_policy::ZWZ2_MMPROJ_BYTES;
@@ -3502,6 +3515,30 @@ mod tests {
     }
 
     #[test]
+    fn projector_default_does_not_promote_the_weight_donor_or_bypass_missing_evidence()
+    -> crate::Result<()> {
+        let mut lock: Value = serde_json::from_str(ZWZ2_MMPROJ_LOCK).map_err(|e| e.to_string())?;
+        lock["defaultEnabled"] = json!(true);
+        let screen = |track: &str| {
+            readiness_with_locks(
+                json!({"schemaVersion": 1, "operation": "readiness", "track": track}),
+                PRISM_LOCK,
+                &lock.to_string(),
+            )
+        };
+        let projector = screen("zwz2-projector")?;
+        assert_eq!(projector["defaultEnabledInLock"], true);
+        assert_eq!(projector["defaultMayFlip"], false);
+        assert_eq!(projector["lockConsistent"], false);
+
+        let donor = screen("zwz2-donor-lora")?;
+        assert_eq!(donor["defaultEnabledInLock"], false);
+        assert_eq!(donor["defaultMayFlip"], false);
+        assert_eq!(donor["lockConsistent"], true);
+        Ok(())
+    }
+
+    #[test]
     fn readiness_blocks_default_flip_on_missing_or_failed_gates() -> crate::Result<()> {
         let request = json!({
             "schemaVersion": 1,
@@ -3517,7 +3554,9 @@ mod tests {
         assert_eq!(unsupported["defaultMayFlip"], false);
 
         let res = readiness(request)?;
-        assert_eq!(res["defaultEnabledInLock"], false);
+        let enabled = bonsai_cpu_policy::default_vision_projector()? == VisionProjector::Zwz2;
+        assert_eq!(res["defaultEnabledInLock"], enabled);
+        assert_eq!(res["lockConsistent"], !enabled);
         assert_eq!(res["defaultMayFlip"], false);
         assert_eq!(res["gates"]["apache2LicenseAndLock"]["status"], "passed");
         assert_eq!(res["gates"]["prismRuntimeSupport"]["status"], "passed");
@@ -3570,7 +3609,7 @@ mod tests {
         }))?;
         assert_eq!(with_u5["gates"]["u5GraderCalibration"]["status"], "passed");
         assert_eq!(with_u5["defaultMayFlip"], false);
-        assert_eq!(with_u5["lockConsistent"], true);
+        assert_eq!(with_u5["lockConsistent"], !enabled);
         assert_eq!(
             with_u5["defaultFlipChecklist"].as_array().map(Vec::len),
             Some(7)
@@ -4605,7 +4644,8 @@ mod tests {
             "x1Verified": false,
         }))?;
         assert_eq!(blocked_res["defaultMayFlip"], false);
-        assert_eq!(blocked_res["lockConsistent"], true);
+        let enabled = bonsai_cpu_policy::default_vision_projector()? == VisionProjector::Zwz2;
+        assert_eq!(blocked_res["lockConsistent"], !enabled);
         assert_eq!(
             blocked_res["gates"]["apache2LicenseAndLock"]["status"],
             "passed"
@@ -4770,7 +4810,7 @@ mod tests {
         check_blocker(&request, "x2DiscoveryBaseline", "failed")?;
         request["discoveryReceipt"] = discovery_pin;
         let ready_res = readiness(request.clone())?;
-        assert_eq!(ready_res["defaultEnabledInLock"], false);
+        assert_eq!(ready_res["defaultEnabledInLock"], enabled);
         assert_eq!(ready_res["defaultMayFlip"], true);
         assert_eq!(ready_res["lockConsistent"], true);
         assert_eq!(
