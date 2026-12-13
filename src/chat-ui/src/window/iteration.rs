@@ -1240,7 +1240,9 @@ mod tests {
             state.message_action(MessageAction::Retry(answer));
             assert!(commands.try_recv().is_err());
             assert!(state.model.is_stopping());
-            state.model_event(client::Event::Stopping("Same question".into()));
+            if stop_before_commit {
+                state.model_event(client::Event::Stopping("Same question".into()));
+            }
             state.model_event(client::Event::Stopped);
             assert!(state.input.is_empty());
             state.message_action(MessageAction::Retry(answer));
@@ -1254,6 +1256,27 @@ mod tests {
             ));
             assert!(commands.try_recv().is_err());
         }
+
+        // A review can reach its limit and fall back to a complete draft.
+        // Stop freezes streamed output, but the retained answer is not capped.
+        let (mut state, commands) = fixture();
+        state.input = "Same question".into();
+        state.submit();
+        assert!(matches!(commands.try_recv(), Ok(Command::Send { .. })));
+        state.stop_generation();
+        assert!(matches!(commands.try_recv(), Ok(Command::Stop)));
+        let mut committed = state.committed.clone();
+        committed.extend_from_within(..2);
+        state.model_event(client::Event::Draft("First answer".into()));
+        state.model_event(client::Event::Stage("Review"));
+        state.model_event(client::Event::RetainedAnswer(committed[5].clone()));
+        state.model_event(client::Event::Committed(committed));
+        state.model_event(client::Event::Complete(client::Completion::TokenLimit));
+        state.model_event(client::Event::Stopped);
+        assert_eq!(state.last_answer, "First answer");
+        assert!(!state.transcript.messages[5].token_limit);
+        assert!(state.input.is_empty());
+        assert!(commands.try_recv().is_err());
     }
 
     #[test]

@@ -87,12 +87,14 @@ impl ModelLifecycle {
             | Event::Continuing(_)
             | Event::WorkingStage(_)
             | Event::Stage(_)
-            | Event::Draft(_)
             | Event::RetainedAnswer(_)
             | Event::Complete(crate::client::Completion::Finished) => {
                 matches!(self, Self::Generating)
             }
-            Event::Committed(_)
+            // A complete draft can be queued before Stop and then committed
+            // after an incomplete review. Keep its identity without streaming it.
+            Event::Draft(_)
+            | Event::Committed(_)
             | Event::Stopping(_)
             | Event::Complete(crate::client::Completion::TokenLimit) => {
                 matches!(
