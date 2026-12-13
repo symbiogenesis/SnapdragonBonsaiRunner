@@ -467,11 +467,24 @@ allowances still require their specific reason. Existing all-target Clippy,
 rustdoc and owning tests enforce the policy across supported feature profiles.
 
 Clippy requires correctness, suspicious-code and performance checks plus explicit
-safety and ownership requirements. Cache lending tests check buffer identity
-where a copy would be an observable regression. Style, complexity, pedantic,
-nursery and Cargo preference groups are allowed explicitly so `-D warnings`
-cannot turn their defaults into release blockers. New required lints need a
-concrete defect or boundary contract.
+safety and ownership requirements. The [workspace lint policy](../Cargo.toml)
+applies in both the [push guard](../tools/ci/README.md#local-push-guard) and
+Foundation whenever they select a package for Clippy.
+
+- `unnecessary_mut_passed` rejects exclusive borrows passed to shared parameters.
+  `borrowed_box` catches APIs that require a caller to box a value just to lend
+  it. `mut_mutex_lock` catches locking through an exclusive borrow where
+  `Mutex::get_mut` already provides access.
+- `trait_duplication_in_bounds` rejects repeated generic constraints.
+  `implied_bounds_in_impls` rejects redundant supertraits such as `Clone` in
+  `impl Copy + Clone`. Keep bounds that express distinct obligations, including
+  the higher-ranked view constraints in the compiler regressions.
+
+Keep `redundant_clone` allowed because it can misdiagnose Polonius lending
+paths. Cache lending tests check buffer identity where a copy would be an
+observable regression. Style, complexity, pedantic, nursery and Cargo groups
+remain allowed by default. New required lints need a concrete defect or
+boundary contract.
 
 Settled-source hosted acceptance must use the current compiler and include owning
 speech fixtures and production linking; see [PLAN.md](../PLAN.md#runtime-and-correctness).
