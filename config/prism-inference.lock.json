@@ -1,32 +1,32 @@
 {
   "schemaVersion": 1,
   "package": "prism-inference",
-  "version": "0.1.58",
+  "version": "0.1.59",
   "target": "aarch64-pc-windows-msvc",
   "repository": "https://github.com/symbiogenesis/prism-inference",
-  "release": "v0.1.58",
-  "commit": "069ce010062af1550f5ace82a450087d41b18866",
+  "release": "v0.1.59",
+  "commit": "41e60cf4db076fbbd6454c3bef684698f297bd78",
   "asset": {
-    "filename": "prism-inference-0.1.58-aarch64-pc-windows-msvc.zip",
-    "url": "https://github.com/symbiogenesis/prism-inference/releases/download/v0.1.58/prism-inference-0.1.58-aarch64-pc-windows-msvc.zip",
-    "bytes": 12251107,
-    "sha256": "0ab37b7409dc3ec7776feb3f7ab7171e065ccf46aceeaf2dff25e6ee6d9453a0"
+    "filename": "prism-inference-0.1.59-aarch64-pc-windows-msvc.zip",
+    "url": "https://github.com/symbiogenesis/prism-inference/releases/download/v0.1.59/prism-inference-0.1.59-aarch64-pc-windows-msvc.zip",
+    "bytes": 12426132,
+    "sha256": "b2add491f48adaf46172779d20ffe5249471c713c9f68c240fd3cb1572059941"
   },
   "files": [
     {
       "name": "bonsai-gguf.exe",
       "bytes": 609280,
-      "sha256": "27f2721bdd038990e43ae4bfb65108e6b1d70c58076290dca444d6d1f830cd9f"
+      "sha256": "cbd15d2d323bc4751f54fd90d8278d177562ba7b0ebba67b9e18deefd155b013"
     },
     {
       "name": "bonsai-swift-worker.exe",
-      "bytes": 6442496,
-      "sha256": "886e7fe217ade7f0356686ace03b0cf6f3dbed1981b97058b55231c5ce23bd31"
+      "bytes": 6556160,
+      "sha256": "eaa3c74deacfb92c2aec37d533f9fbe3c6bce60350b0c97e65e3436ac04fe3c5"
     },
     {
       "name": "bonsai-token-worker.exe",
-      "bytes": 738816,
-      "sha256": "697a74e1021a1d0523586fb268132b38f31f89ce703922fe9aacc5a679641873"
+      "bytes": 739840,
+      "sha256": "bc759e5629df04869c9cb7d73c01a7371e8ad8893b569ccb555769f5993e1984"
     },
     {
       "name": "CAMELID-LICENSE.txt",
@@ -45,13 +45,13 @@
     },
     {
       "name": "prism-inference-server.exe",
-      "bytes": 10124288,
-      "sha256": "f68852fb2c0c9cca21b2619b426e00dbc6162cb5404c81ebe7292d9231a467f6"
+      "bytes": 10238464,
+      "sha256": "9c44421c7ccda0f092c9cb04e9496c52ce2d8d9fa32350526529cad41d5ec95b"
     },
     {
       "name": "prism-inference.exe",
-      "bytes": 5103104,
-      "sha256": "8a1338f1d373b4aaa49a9497412f7d36b6cc51353b15dfffc75278fee15f41f0"
+      "bytes": 5205504,
+      "sha256": "7bcde52080d646ca2b167d693b786c2394256fdcab3e55c00d3424a6fa97deef"
     },
     {
       "name": "PRISM-LICENSE.txt",
@@ -61,9 +61,9 @@
   ],
   "Source": {
     "Repository": "https://github.com/symbiogenesis/prism-inference",
-    "Commit": "069ce010062af1550f5ace82a450087d41b18866",
-    "Url": "https://github.com/symbiogenesis/prism-inference/archive/069ce010062af1550f5ace82a450087d41b18866.zip",
-    "Bytes": 7020577,
-    "Sha256": "1d3c600daf065d12904907b78b4b93cdb1b97be8ebc0a566fae42d42f680a56e"
+    "Commit": "41e60cf4db076fbbd6454c3bef684698f297bd78",
+    "Url": "https://github.com/symbiogenesis/prism-inference/archive/41e60cf4db076fbbd6454c3bef684698f297bd78.zip",
+    "Bytes": 7027076,
+    "Sha256": "a7aaccef56ee9e97bb50fa8eaa8c876dc6d682befbdb9977bb0b09aadd3adcea"
   }
 }
