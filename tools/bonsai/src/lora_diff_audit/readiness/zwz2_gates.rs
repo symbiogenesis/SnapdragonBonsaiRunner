@@ -610,27 +610,13 @@ fn compare_projector_discovery_screen(request: Value) -> crate::Result<Value> {
     let req: Req =
         serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
     let _ = (req.schema_version, &req.operation, &req.mode);
-    let (bonsai_summary, bonsai_receipt) = verified_projector_discovery(&req.bonsai)?;
-    let (zwz2_summary, zwz2_receipt) = verified_projector_discovery(&req.zwz2)?;
-    if bonsai_summary["projectorVariant"] != VisionProjector::Bonsai.as_str()
-        || zwz2_summary["projectorVariant"] != VisionProjector::Zwz2.as_str()
-    {
-        return Err("Expected a Bonsai baseline and a ZwZ2 candidate.".into());
-    }
-    if bonsai_receipt["hostIdentity"] != zwz2_receipt["hostIdentity"]
-        || bonsai_summary["profile"] != zwz2_summary["profile"]
-        || bonsai_receipt["serverLaunchSettings"] != zwz2_receipt["serverLaunchSettings"]
-    {
-        return Err(
-            "Projector discovery comparison requires matching host and launch profile.".into(),
-        );
-    }
-    verify_power_pair(
-        &bonsai_receipt["ownerPowerBefore"],
-        &zwz2_receipt["ownerPowerBefore"],
-    )?;
-    let (b_hits, b_total, b_wall, b_mem, b_cases) = discovery_metrics(&bonsai_receipt)?;
-    let (z_hits, z_total, z_wall, z_mem, z_cases) = discovery_metrics(&zwz2_receipt)?;
+    let bonsai = verified_projector_discovery(&req.bonsai)?;
+    let zwz2 = verified_projector_discovery(&req.zwz2)?;
+    verify_discovery_pair(&bonsai, &zwz2)?;
+    let bonsai_summary = &bonsai.summary;
+    let zwz2_summary = &zwz2.summary;
+    let (b_hits, b_total, b_wall, b_mem, b_cases) = discovery_metrics(&bonsai.receipt)?;
+    let (z_hits, z_total, z_wall, z_mem, z_cases) = discovery_metrics(&zwz2.receipt)?;
     let mut per_case_deltas = Vec::with_capacity(b_cases.len());
     for (bc, zc) in b_cases.iter().zip(&z_cases) {
         let bh = bc["matchedFacts"].as_i64().unwrap_or(0);
@@ -2824,31 +2810,67 @@ struct ReadinessRequest {
     _legacy_x1_verified: bool,
     #[serde(default)]
     x1_discovery_receipt: Option<Value>,
+    #[serde(default)]
+    zwz2_discovery_receipt: Option<Value>,
+    #[serde(default)]
+    x1_zwz2_discovery_receipt: Option<Value>,
 }
 
-fn verify_readiness_discovery(pin_value: Value, family: SnapdragonFamily) -> crate::Result<Value> {
+struct ProjectorDiscovery {
+    summary: Value,
+    receipt: Value,
+}
+
+fn verify_discovery_pair(
+    bonsai: &ProjectorDiscovery,
+    zwz2: &ProjectorDiscovery,
+) -> crate::Result<()> {
+    if bonsai.summary["projectorVariant"] != VisionProjector::Bonsai.as_str()
+        || zwz2.summary["projectorVariant"] != VisionProjector::Zwz2.as_str()
+    {
+        return Err("Expected a Bonsai baseline and a ZwZ2 candidate.".into());
+    }
+    if bonsai.receipt["hostIdentity"] != zwz2.receipt["hostIdentity"]
+        || bonsai.summary["profile"] != zwz2.summary["profile"]
+        || bonsai.receipt["serverLaunchSettings"] != zwz2.receipt["serverLaunchSettings"]
+    {
+        return Err(
+            "Projector discovery comparison requires matching host and launch profile.".into(),
+        );
+    }
+    verify_power_pair(
+        &bonsai.receipt["ownerPowerBefore"],
+        &zwz2.receipt["ownerPowerBefore"],
+    )
+}
+
+fn verify_readiness_discovery(
+    pin_value: Option<Value>,
+    family: SnapdragonFamily,
+    projector: VisionProjector,
+) -> crate::Result<Option<ProjectorDiscovery>> {
+    let Some(pin_value) = pin_value else {
+        return Ok(None);
+    };
     let pin: DiscoveryPin =
         serde_json::from_value(pin_value).map_err(|e| crate::cli::bounded_json_error(&e))?;
-    let (summary, _) = verified_projector_discovery(&pin)?;
-    if summary["serverPinScope"] != "compiled-prism-lock" {
+    let discovery = verified_projector_discovery(&pin)?;
+    if discovery.summary["serverPinScope"] != "compiled-prism-lock" {
         return Err("Projector readiness requires discovery on the locked Prism server.".into());
     }
-    if summary["deviceModel"] != family.device_model() {
+    if discovery.summary["deviceModel"] != family.device_model()
+        || discovery.summary["projectorVariant"] != projector.as_str()
+    {
         return Err(format!(
-            "Expected discovery on {}, got '{}'.",
-            family.device_model(),
-            summary["deviceModel"].as_str().unwrap_or("unknown")
+            "Expected {} projector discovery on {}.",
+            projector.as_str(),
+            family.device_model()
         ));
     }
-    if family == SnapdragonFamily::X2EliteExtreme
-        && summary["projectorVariant"] != VisionProjector::Bonsai.as_str()
-    {
-        return Err("The X2 baseline requires the Bonsai projector.".into());
-    }
-    Ok(summary)
+    Ok(Some(discovery))
 }
 
-fn verified_projector_discovery(pin: &DiscoveryPin) -> crate::Result<(Value, Value)> {
+fn verified_projector_discovery(pin: &DiscoveryPin) -> crate::Result<ProjectorDiscovery> {
     let (summary, mut document) = pin.verify_completed_document()?;
     let receipt = document.get("discovery").unwrap_or(&document);
     for field in ["profile", "serverPinScope", "projectorVariant"] {
@@ -2881,44 +2903,124 @@ fn verified_projector_discovery(pin: &DiscoveryPin) -> crate::Result<(Value, Val
             }
         }
     }
-    let total = summary["totalWallMilliseconds"]
-        .as_u64()
-        .ok_or("Missing total discovery time.")?;
-    if receipt["ownerElapsedMilliseconds"]
-        .as_u64()
-        .is_none_or(|elapsed| elapsed < total)
-    {
-        return Err("Discovery completion times exceed the measured workload duration.".into());
-    }
     let receipt = match document.get_mut("discovery") {
         Some(native) => native.take(),
         None => document,
     };
-    Ok((summary, receipt))
+    Ok(ProjectorDiscovery { summary, receipt })
 }
 
-fn evaluate_discovery_gate(pin: Option<Value>, family: SnapdragonFamily) -> Value {
-    let Some(pin) = pin else {
-        let field = match family {
-            SnapdragonFamily::XElite => "x1DiscoveryReceipt",
-            SnapdragonFamily::X2EliteExtreme => "discoveryReceipt",
-        };
-        return gate(
-            "pending",
-            format!("Missing {field} for {}.", family.device_model()),
-        );
+fn discovery_resources(discovery: &ProjectorDiscovery) -> crate::Result<Value> {
+    let receipt = &discovery.receipt;
+    // The verified launch admission reserves one server. Host and startup slack
+    // are not part of that server's working set.
+    let admission = &receipt["memoryAdmission"];
+    let limit = admission["baseWorkingSetBytesPerServer"]
+        .as_u64()
+        .zip(admission["projectorReserveBytesPerServer"].as_u64())
+        .and_then(|(base, projector)| base.checked_add(projector))
+        .ok_or("Missing discovery server memory allowance.")?;
+    let memory = &receipt["serverMemory"];
+    let peak = memory["lifetimePeakWorkingSetBytes"]
+        .as_u64()
+        .filter(|peak| (1..=limit).contains(peak))
+        .ok_or("Missing or out-of-budget discovery peak working set.")?;
+    if memory["finalWorkingSetBytes"]
+        .as_u64()
+        .is_some_and(|bytes| bytes > peak)
+    {
+        return Err("Discovery final working set exceeds its reported peak.".into());
+    }
+
+    // Include reset and token counting in complete-request throughput. Older
+    // receipts with only completion time remain replayable for screening.
+    let positive_total = |key: &str| {
+        discovery.summary[key]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .ok_or_else(|| format!("Missing discovery {key}."))
     };
-    match verify_readiness_discovery(pin, family) {
-        Ok(summary) => gate(
+    let request_ms = positive_total("totalRequestWallMilliseconds")?;
+    let requests = positive_total("requestCount")?;
+    let tokens = positive_total("totalCompletionTokens")?;
+    let seconds = f64::from(request_ms) / 1000.0;
+    Ok(json!({
+        "receiptSha256": discovery.summary["receiptSha256"],
+        "peakWorkingSetBytes": peak,
+        "workingSetLimitBytes": limit,
+        "requestCount": requests,
+        "totalRequestWallMilliseconds": request_ms,
+        "totalCompletionTokens": tokens,
+        "requestsPerSecond": f64::from(requests) / seconds,
+        "completionTokensPerRequestSecond": f64::from(tokens) / seconds,
+    }))
+}
+
+fn resource_pair(
+    baseline: Option<ProjectorDiscovery>,
+    donor_pin: Option<Value>,
+    family: SnapdragonFamily,
+) -> crate::Result<Option<Value>> {
+    let donor = verify_readiness_discovery(donor_pin, family, VisionProjector::Zwz2)?;
+    let bonsai = baseline.as_ref().map(discovery_resources).transpose()?;
+    let zwz2 = donor.as_ref().map(discovery_resources).transpose()?;
+    let (Some(baseline), Some(donor)) = (baseline, donor) else {
+        return Ok(None);
+    };
+    verify_discovery_pair(&baseline, &donor)?;
+    Ok(Some(json!({ "bonsai": bonsai, "zwz2": zwz2 })))
+}
+
+fn evaluate_discovery_gates(
+    x2_pin: Option<Value>,
+    x2_donor: Option<Value>,
+    x1_pin: Option<Value>,
+    x1_donor: Option<Value>,
+) -> (Value, Value) {
+    let x2 = verify_readiness_discovery(
+        x2_pin,
+        SnapdragonFamily::X2EliteExtreme,
+        VisionProjector::Bonsai,
+    );
+    let baseline_gate = match &x2 {
+        Ok(Some(discovery)) => gate(
             "passed",
             format!(
-                "Verified pinned discovery on {} (repeatableGap={}).",
-                family.device_model(),
-                summary["repeatableGap"]
+                "Verified pinned X2 Bonsai discovery (repeatableGap={}).",
+                discovery.summary["repeatableGap"]
             ),
         ),
+        Ok(None) => gate("pending", "Missing X2 Bonsai discoveryReceipt."),
         Err(err) => gate("failed", err),
-    }
+    };
+    let x2 = x2.and_then(|pin| resource_pair(pin, x2_donor, SnapdragonFamily::X2EliteExtreme));
+    let x1 = verify_readiness_discovery(x1_pin, SnapdragonFamily::XElite, VisionProjector::Bonsai)
+        .and_then(|pin| resource_pair(pin, x1_donor, SnapdragonFamily::XElite));
+    let resources = match (x1, x2) {
+        (Err(err), _) => gate("failed", format!("X1: {err}")),
+        (_, Err(err)) => gate("failed", format!("X2: {err}")),
+        (Ok(x1), Ok(x2)) => {
+            let mut result = match (&x1, &x2) {
+                (None, _) => gate(
+                    "pending",
+                    "X1 requires x1DiscoveryReceipt and x1Zwz2DiscoveryReceipt.",
+                ),
+                (_, None) => gate(
+                    "pending",
+                    "X2 requires discoveryReceipt and zwz2DiscoveryReceipt.",
+                ),
+                _ => gate(
+                    "passed",
+                    "Replayed paired X1 and X2 throughput and peak memory within the declared budgets.",
+                ),
+            };
+            result["x1"] = json!(x1);
+            result["x2"] = json!(x2);
+            result
+        }
+    };
+    (baseline_gate, resources)
 }
 
 fn gate(status: &str, detail: impl Into<String>) -> Value {
@@ -3186,10 +3288,13 @@ fn readiness_with_prism_lock(request: Value, prism_lock_json: &str) -> crate::Re
 
             gates.insert("u5GraderCalibration".into(), u5_gate);
 
-            gates.insert(
-                "x2DiscoveryBaseline".into(),
-                evaluate_discovery_gate(req.discovery_receipt, SnapdragonFamily::X2EliteExtreme),
+            let (baseline, resources) = evaluate_discovery_gates(
+                req.discovery_receipt,
+                req.zwz2_discovery_receipt,
+                req.x1_discovery_receipt,
+                req.x1_zwz2_discovery_receipt,
             );
+            gates.insert("x2DiscoveryBaseline".into(), baseline);
 
             gates.insert(
                 "heldoutProjectorWin".into(),
@@ -3204,10 +3309,7 @@ fn readiness_with_prism_lock(request: Value, prism_lock_json: &str) -> crate::Re
                 ),
             );
 
-            gates.insert(
-                "x1AndX2ResourceAcceptance".into(),
-                evaluate_discovery_gate(req.x1_discovery_receipt, SnapdragonFamily::XElite),
-            );
+            gates.insert("x1AndX2ResourceAcceptance".into(), resources);
             &PROJECTOR_GATE_ORDER
         }
         "zwz2-donor-lora" => {
@@ -4223,6 +4325,7 @@ mod tests {
         receipt["serverLaunchSettings"] = profile.launch_settings()?;
         receipt["lingeringServerCount"] = json!(0);
         receipt["serverStopError"] = Value::Null;
+        receipt["serverMemory"] = json!({"lifetimePeakWorkingSetBytes": 8_000_000_000_u64});
         receipt["memoryBeforeIntake"] =
             profile.memory_admission(25_000_000_000, VisionMemoryStage::Selection)?;
         receipt["memoryAdmission"] =
@@ -4259,6 +4362,7 @@ mod tests {
                         "powerBefore": power,
                         "powerAfter": power,
                         "wallMilliseconds": 100 * arm_idx,
+                        "requestWallMilliseconds": 200 * arm_idx,
                     })
                 };
                 Ok(json!({
@@ -4284,16 +4388,31 @@ mod tests {
         }))
     }
 
-    fn source_trial_candidate(mut receipt: Value) -> Value {
-        receipt["serverPinScope"] = json!("source-built-trial");
-        receipt["expectedPrismRevision"] = Value::Null;
-        receipt["serverIdentity"]["sha256"] = json!("cd".repeat(32));
+    fn zwz2_candidate(mut receipt: Value) -> Value {
         receipt["projectorVariant"] = json!("zwz2");
         receipt["projectorIdentity"] = json!({
             "sha256": bonsai_cpu_policy::ZWZ2_MMPROJ_SHA256,
             "bytes": bonsai_cpu_policy::ZWZ2_MMPROJ_BYTES,
         });
         receipt
+    }
+
+    fn source_trial_candidate(mut receipt: Value) -> Value {
+        receipt["serverPinScope"] = json!("source-built-trial");
+        receipt["expectedPrismRevision"] = Value::Null;
+        receipt["serverIdentity"]["sha256"] = json!("cd".repeat(32));
+        zwz2_candidate(receipt)
+    }
+
+    fn stage_discovery_candidate(dir: &Path, baseline: &Value, name: &str) -> crate::Result<Value> {
+        let path = baseline["receiptPath"]
+            .as_str()
+            .ok_or("Missing baseline path.")?;
+        let receipt: Value = strict_dr_g2_json(&fs::read(path).map_err(|e| e.to_string())?)?;
+        let (path, sha) = write_pinned(dir, name, &zwz2_candidate(receipt))?;
+        Ok(json!({
+            "receiptPath": path, "receiptSha256": sha, "helperSha256": baseline["helperSha256"]
+        }))
     }
 
     #[test]
@@ -4434,9 +4553,18 @@ mod tests {
             let result = readiness(request.clone())?;
             assert_eq!(result["defaultMayFlip"], false);
             assert_eq!(result["gates"][gate]["status"], status);
+            let blockers = if gate == "x2DiscoveryBaseline" {
+                assert_eq!(
+                    result["gates"]["x1AndX2ResourceAcceptance"]["status"],
+                    "failed"
+                );
+                2
+            } else {
+                1
+            };
             assert_eq!(
                 result["remainingBlockers"].as_array().map(Vec::len),
-                Some(1)
+                Some(blockers)
             );
             assert_eq!(
                 result["defaultFlipChecklist"].as_array().map(Vec::len),
@@ -4506,20 +4634,15 @@ mod tests {
         }
 
         request["x1DiscoveryReceipt"] = x1_pin.clone();
+        check_blocker(&request, resource, "pending")?;
+        request["zwz2DiscoveryReceipt"] =
+            stage_discovery_candidate(&dir, &discovery_pin, "candidate-x2.json")?;
+        check_blocker(&request, resource, "pending")?;
+        request["x1Zwz2DiscoveryReceipt"] =
+            stage_discovery_candidate(&dir, &x1_pin, "candidate-x1.json")?;
         request["discoveryReceipt"] = x1_pin;
         check_blocker(&request, "x2DiscoveryBaseline", "failed")?;
-        let mut candidate = strict_dr_g2_json::<Value>(
-            &fs::read(dir.join("x2-discovery.json")).map_err(|e| e.to_string())?,
-        )?;
-        candidate["projectorVariant"] = json!("zwz2");
-        candidate["projectorIdentity"] = json!({
-            "sha256": bonsai_cpu_policy::ZWZ2_MMPROJ_SHA256,
-            "bytes": bonsai_cpu_policy::ZWZ2_MMPROJ_BYTES,
-        });
-        let (path, sha) = write_pinned(&dir, "candidate-x2.json", &candidate)?;
-        request["discoveryReceipt"] = json!({
-            "receiptPath": path, "receiptSha256": sha, "helperSha256": discovery_pin["helperSha256"]
-        });
+        request["discoveryReceipt"] = request["zwz2DiscoveryReceipt"].clone();
         check_blocker(&request, "x2DiscoveryBaseline", "failed")?;
         request["discoveryReceipt"] = discovery_pin;
         let ready_res = readiness(request.clone())?;
@@ -4641,15 +4764,9 @@ mod tests {
             .ok_or("Missing repo root.")?;
         let dir = temp_dir("projector-discovery")?;
         let baseline = stage_completed_x2_discovery(root, &dir)?;
-        let mut candidate = strict_dr_g2_json::<Value>(
+        let mut candidate = zwz2_candidate(strict_dr_g2_json::<Value>(
             &fs::read(dir.join("x2-discovery.json")).map_err(|e| e.to_string())?,
-        )?;
-        candidate["projectorVariant"] = json!("zwz2");
-        candidate["projectorIdentity"] = json!({
-            "sha256": bonsai_cpu_policy::ZWZ2_MMPROJ_SHA256,
-            "bytes": bonsai_cpu_policy::ZWZ2_MMPROJ_BYTES,
-        });
-        candidate["serverMemory"] = json!({"lifetimePeakWorkingSetBytes": 8_000_000_000_u64});
+        )?);
         let compare = |receipt: &Value, swap: bool| -> crate::Result<Value> {
             let (path, sha) = write_pinned(&dir, "candidate.json", receipt)?;
             let mut pin = json!({
@@ -4672,7 +4789,13 @@ mod tests {
         assert_eq!(screen["wallTimeRatio"], 1.0);
         assert_eq!(screen["promotionEligible"], false);
         assert_eq!(screen["zwz2"]["peakWorkingSetBytes"], 8_000_000_000_u64);
-        assert_eq!(screen.get("peakMemoryDeltaBytes"), Some(&Value::Null));
+        assert_eq!(screen["peakMemoryDeltaBytes"], 0);
+        let mut missing_peak = candidate.clone();
+        missing_peak["serverMemory"] = Value::Null;
+        assert_eq!(
+            compare(&missing_peak, false)?.get("peakMemoryDeltaBytes"),
+            Some(&Value::Null)
+        );
         assert!(compare(&candidate, true).is_err());
         let trial = compare(&source_trial_candidate(candidate.clone()), false)?;
         assert_eq!(trial["promotionEligible"], false);
@@ -5157,6 +5280,7 @@ mod tests {
         receipt["serverLaunchSettings"] = profile.launch_settings()?;
         receipt["lingeringServerCount"] = json!(0);
         receipt["serverStopError"] = Value::Null;
+        receipt["serverMemory"] = json!({"lifetimePeakWorkingSetBytes": 8_000_000_000_u64});
         receipt["memoryBeforeIntake"] =
             profile.memory_admission(25_000_000_000, VisionMemoryStage::Selection)?;
         receipt["memoryAdmission"] =
@@ -5184,6 +5308,7 @@ mod tests {
                         "powerBefore": power,
                         "powerAfter": power,
                         "wallMilliseconds": 100 * arm_idx,
+                        "requestWallMilliseconds": 200 * arm_idx,
                     })
                 };
                 Ok(json!({
@@ -5288,9 +5413,11 @@ mod tests {
         assert_eq!(daisy_cmp["visualPassed"], true);
         assert_eq!(daisy_cmp["passed"], true);
 
-        // 3. Full 7-gate readiness passes coherently with new pipeline + X1 discovery pin.
+        // 3. Full 7-gate readiness requires paired discovery on both device families.
         let x2_pin = stage_completed_x2_discovery(root, &dir)?;
         let x1_pin = stage_completed_x1_discovery(root, &dir)?;
+        let x2_donor = stage_discovery_candidate(&dir, &x2_pin, "candidate-x2.json")?;
+        let x1_donor = stage_discovery_candidate(&dir, &x1_pin, "candidate-x1.json")?;
         let ready = readiness_with_prism_lock(
             json!({
                 "schemaVersion": 1,
@@ -5302,6 +5429,8 @@ mod tests {
                 "heldoutProjectorCompare": none_fx.compare_request,
                 "heldoutDaisyroseProjectorCompare": daisy_fx.compare_request,
                 "x1DiscoveryReceipt": x1_pin,
+                "x1Zwz2DiscoveryReceipt": x1_donor,
+                "zwz2DiscoveryReceipt": x2_donor,
             }),
             &lock_0_1_55,
         )?;
@@ -5494,6 +5623,104 @@ mod tests {
     }
 
     #[test]
+    fn readiness_gate7_replays_both_projectors_and_measured_resources_on_each_family()
+    -> crate::Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .ok_or("Missing repo root.")?;
+        let dir = temp_dir("gate7-paired")?;
+        let x1 = stage_completed_x1_discovery(root, &dir)?;
+        let x2 = stage_completed_x2_discovery(root, &dir)?;
+        let x1_donor = stage_discovery_candidate(&dir, &x1, "donor-x1.json")?;
+        let x2_donor = stage_discovery_candidate(&dir, &x2, "donor-x2.json")?;
+        let request = json!({
+            "schemaVersion": 1,
+            "operation": "readiness",
+            "track": "zwz2-projector",
+            "discoveryReceipt": x2,
+            "zwz2DiscoveryReceipt": x2_donor,
+            "x1DiscoveryReceipt": x1,
+            "x1Zwz2DiscoveryReceipt": x1_donor,
+        });
+        let resources = |request: Value| -> crate::Result<Value> {
+            Ok(readiness(request)?["gates"]["x1AndX2ResourceAcceptance"].take())
+        };
+        let passed = resources(request.clone())?;
+        assert_eq!(passed["status"], "passed");
+        for family in ["x1", "x2"] {
+            for variant in ["bonsai", "zwz2"] {
+                let metrics = &passed[family][variant];
+                assert_eq!(metrics["peakWorkingSetBytes"], 8_000_000_000_u64);
+                assert_eq!(metrics["totalRequestWallMilliseconds"], 1800);
+                assert_eq!(metrics["requestsPerSecond"], 6.0 / 1.8);
+                assert_eq!(metrics["completionTokensPerRequestSecond"], 240.0 / 1.8);
+            }
+        }
+        for field in [
+            "discoveryReceipt",
+            "zwz2DiscoveryReceipt",
+            "x1DiscoveryReceipt",
+            "x1Zwz2DiscoveryReceipt",
+        ] {
+            let mut partial = request.clone();
+            partial[field] = Value::Null;
+            assert_eq!(resources(partial)?["status"], "pending");
+        }
+        for wrong in [x1, x2_donor] {
+            let mut bad = request.clone();
+            bad["x1Zwz2DiscoveryReceipt"] = wrong;
+            assert_eq!(resources(bad)?["status"], "failed");
+        }
+
+        // Re-pin each change so replay reaches the resource checks.
+        let donor: Value =
+            strict_dr_g2_json(&fs::read(dir.join("donor-x1.json")).map_err(|e| e.to_string())?)?;
+        let reject = |receipt: Value| -> crate::Result<()> {
+            let (path, sha) = write_pinned(&dir, "changed-donor.json", &receipt)?;
+            let mut bad = request.clone();
+            let pin = &mut bad["x1Zwz2DiscoveryReceipt"];
+            pin["receiptPath"] = json!(path);
+            pin["receiptSha256"] = json!(sha);
+            if receipt["serverPinScope"] == "source-built-trial" {
+                pin["sourceBuildServerSha256"] = receipt["serverIdentity"]["sha256"].clone();
+            }
+            assert_eq!(resources(bad)?["status"], "failed");
+            Ok(())
+        };
+        for (path, value) in [
+            ("/serverMemory/lifetimePeakWorkingSetBytes", Value::Null),
+            ("/serverMemory/lifetimePeakWorkingSetBytes", json!(0)),
+            (
+                "/serverMemory/lifetimePeakWorkingSetBytes",
+                json!(15_000_000_000_u64),
+            ),
+            ("/cases/0/attempts/0/completionTokens", json!(0)),
+            ("/cases/2/attempts/1/completionTokens", Value::Null),
+            ("/cases/0/attempts/0/requestWallMilliseconds", Value::Null),
+            ("/cases/0/attempts/0/requestWallMilliseconds", json!(99)),
+            (
+                "/cases/0/attempts/0/requestWallMilliseconds",
+                donor["ownerElapsedMilliseconds"].clone(),
+            ),
+        ] {
+            let mut changed = donor.clone();
+            *changed
+                .pointer_mut(path)
+                .ok_or("Missing test observation.")? = value;
+            reject(changed)?;
+        }
+        let mut inconsistent = donor.clone();
+        inconsistent["serverMemory"]["finalWorkingSetBytes"] = json!(8_000_000_001_u64);
+        reject(inconsistent)?;
+        let mut other_host = donor.clone();
+        other_host["hostIdentity"]["processor_identifier"] = json!("different processor");
+        reject(other_host)?;
+        reject(source_trial_candidate(donor))?;
+        fs::remove_dir_all(&dir).map_err(|e| e.to_string())
+    }
+
+    #[test]
     fn readiness_gate7_requires_matching_arm_power_and_a_released_server() -> crate::Result<()> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
@@ -5502,18 +5729,18 @@ mod tests {
         let dir = temp_dir("gate7-x1")?;
         let x1_pin = stage_completed_x1_discovery(root, &dir)?;
 
-        let passed = readiness(json!({
+        let partial = readiness(json!({
             "schemaVersion": 1,
             "operation": "readiness",
             "track": "zwz2-projector",
             "x1DiscoveryReceipt": x1_pin,
         }))?;
         assert_eq!(
-            passed["gates"]["x1AndX2ResourceAcceptance"]["status"],
-            "passed"
+            partial["gates"]["x1AndX2ResourceAcceptance"]["status"],
+            "pending"
         );
-        assert_eq!(passed["gates"]["x2DiscoveryBaseline"]["status"], "pending");
-        assert_eq!(passed["defaultMayFlip"], false);
+        assert_eq!(partial["gates"]["x2DiscoveryBaseline"]["status"], "pending");
+        assert_eq!(partial["defaultMayFlip"], false);
 
         let reject = |receipt: &Value| -> crate::Result<()> {
             let (path, sha) = write_pinned(&dir, "x1-ineligible.json", receipt)?;
