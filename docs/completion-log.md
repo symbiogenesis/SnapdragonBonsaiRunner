@@ -5,6 +5,11 @@ work and links to the acceptance contracts.
 
 ## 2026-12-12
 
+- Verified the [broker](broker-policy.md) rejects serial hybrid prefill and Vulkan compact sampled top-k with Prism 0.1.56, including installed selection and authenticated placement controls. Both trials remain disabled.
+- Made pipe readiness failure terminal, gave Stop priority at startup handoff and required one complete, unambiguous memory retry marker within 64 KiB.
+- Added independent [ZwZ2 discovery replay](daisyrose-composition.md#zwz2-vision-donor-screen), chat ownership and retry fixes, and a read-only [hosted job coverage report](daily-use-review.md#review-hosted-job-coverage). Compiled verification remains open.
+- Ruled out the [historical X2 baseline](daisyrose-composition.md#compare-discovery-on-the-pinned-release) for current projector comparisons by inspecting the recorded server revision, size and digest against the Prism 0.1.56 lock.
+- At `52a77753` the offline ARM64 check took 640.6 of 720 seconds (630 estimated for five cold package builds and 60 selected cases). Formatting, language and whitespace checks, 16 broker and four Windows process tests passed. The native supervisor stopped the Tools build at 290 seconds. Chat no longer fit. The local CI helper failed with E0282 before its first test. The result type correction in `6b9fbf32` was not rerun. AC disconnected and saver off at every endpoint. Charge before/after was 86/86% for source, 86/83% for broker, 83/81% for process, 81/79% for Tools, 79/79% for the CI helper and 86/79% overall. Continuous power unknown. Scratch removed. No model, performance or hosted verdict.
 - Added [W9 writer capture, calibration and exact bypass replay](residual-steering.md), opt-in activation from PowerShell and draft rebinding. The six-answer PQ2 screen found one factual omission and no explicit refusals. Native chat now asks for direct answers. Behavioral qualification remains open.
 - Required named JSON fields before [native chat](broker-policy.md#native-client-completion-and-recovery) can resend a prompt, display streamed text or accept a terminal reply.
 - Made [conversation saving](development-guide.md#optional-recovery-and-preview) changes take effect promptly during generation and finish interrupted opt-out cleanup before saving resumes.

@@ -41,9 +41,13 @@ gates pending.
 
 ## Automate qualification and review
 
-- [ ] **Report readiness from independent evidence.** Extend the
-  [native checkers](docs/validation.md#reusing-qualification-controls) for
-  C1/L1/R2 first, then R1, device, desktop and quality reviews. Derive expected
+- [ ] **Report readiness from independent evidence.** Compile and verify
+  [source-readiness](docs/daily-use-review.md#review-hosted-job-coverage)
+  against the C1/L1/R2 workflows. Check readback, changing page totals,
+  missing shards, duplicate steps and push versus manual ASR coverage.
+  Extend job coverage to run freshness and independent case, tool and
+  artifact receipts using the [native checkers](docs/validation.md#reusing-qualification-controls),
+  then R1, device, desktop and quality reviews. Derive expected
   checks, arms, tolerances and allowed skips from reviewed policy. Authenticate
   the exact run, attempt, source, tools, artifacts, profile and device. Reject
   stale, missing, duplicate or conflicting evidence even on cache hits. Produce
@@ -191,12 +195,12 @@ gates pending.
 
 ### Startup and recovery
 
-- [ ] **Close startup failure controls.** Verify launch-time Stop, occupied
-  ports, duplicate or late pipe readiness, worker exit and revocation. Test
-  memory retries and fractional expiry against the shorter inherited deadline,
-  charging the larger UTC or monotonic elapsed time. Preserve the outer Job
-  cleanup reserve across acknowledgment, explicit stop and drop. Check bounded
-  diagnostics, root exit and pre-cleanup status through descendant cancellation.
+- [ ] **Close startup failure controls.** Verify the Tools and UI sides of
+  the [broker startup controls](docs/broker-policy.md). Test fractional
+  expiry against the shorter inherited deadline, charging the larger UTC or
+  monotonic elapsed time. Verify the outer Job cleanup reserve through
+  acknowledgment and explicit stop. Check root exit and pre-cleanup status
+  through descendant cancellation and the combined handoff in Foundation.
   [Pending compiled controls](docs/evidence/daily-use-readiness.md)
 - [ ] **Measure [source launch](docs/development-guide.md#contributor-source-launch).**
   Compare X1 cold and unchanged time to first frame and readiness with staged
@@ -239,12 +243,16 @@ gates pending.
   appearance persistence. Exercise concurrent setup, speech, model and update
   errors, Copy error (`#49`), details and Retry. Check first-frame Escape
   ownership and suppress background shortcuts while dialogs are open.
-- [ ] **Preserve [conversation ownership](docs/ui-architecture.md#conversation-and-failure-semantics).**
+- [ ] **Verify [conversation ownership](docs/ui-architecture.md#conversation-and-failure-semantics).**
+  Run the native chat `window::background_tests` controls including deferred
+  hidden queue dispatch after prompt compaction.
   Switch, create, search and delete across more than 16 chats during startup,
   streaming and failure. Route activity, hidden replies and rejections to
   their owner. Preserve drafts, cursor, backward Unicode selections, exact
   queued edits and speech readiness.
-- [ ] **Check branch and retry identity.** Exercise edits, Continue, same-card
+- [ ] **Check branch and retry identity.** Run the native chat iteration and
+  recovery controls for working stages, retained drafts, capped replies and
+  branch settings. Exercise edits, Continue, same-card
   retries and interrupted-answer branches through Stop, completion races,
   recovery and eviction. Submit only committed prefixes. Regenerate verbatim
   text, image-only and video-keyframe prompts from their original bindings,
@@ -295,14 +303,15 @@ gates pending.
   on PQ2/PTQ1. Check text-only and older-pin suppression, advertised modalities,
   draft staging, encrypted attachments and keyframes. Verify saved Settings
   selection, explicit launch overrides and Reload without resending.
-- [ ] **Require evidence for ZwZ2 readiness.** In the [Rust checker](tools/bonsai/src/lora_diff_audit/readiness/zwz2_gates.rs),
-  prevent `x1Verified: true` alone from passing the resource gate. Require a
-  verified `x1DiscoveryReceipt` for new decisions. Test missing, wrong-device,
-  unresolved and failed-cleanup receipts with the other gates passing.
+- [ ] **Verify the [ZwZ2 readiness controls](tools/bonsai/src/lora_diff_audit/readiness/zwz2_gates.rs).**
+  Run the seven-gate and Gate 7 regressions against the compiled Tools
+  checker. With all other gates passing, check missing, wrong-device,
+  unresolved and failed-cleanup receipts even with `x1Verified: true`.
+  Reject swapped baselines, inconsistent power and source-built servers.
 - [ ] **Decide whether to enable [ZwZ2](config/zwz2-mmproj.lock.json).** Use
   the current pinned Prism package for the [projector screen](docs/daisyrose-composition.md#zwz2-vision-donor-screen).
-  Check the older [X2 baseline](docs/evidence/zwz2-pq2-x2-tiled-discovery.json)
-  against the comparison rules before `DiscoveryZwz2` and `CompareDiscovery`.
+  Obtain a [new X2 Bonsai baseline](docs/daisyrose-composition.md#compare-discovery-on-the-pinned-release)
+  before `DiscoveryZwz2` and `CompareDiscovery`.
   On X1, start with `DiscoveryBonsai` and assess the donor separately. Require
   X2 paired held-out wins with and without DaisyRose under blinded U5 review
   and X1 discovery, throughput and resource evidence. Admit a six-request arm
@@ -337,8 +346,8 @@ gates pending.
   same-user bypass or unexplained grant before accepting isolation.
 - [ ] Run [`log-capture-v1`](docs/daily-use-review.md#separate-sandbox-log-capture-handoff)
   for stdout and stderr floods, normal-exit tail drain and file release.
-  Verify the 16 MiB per-stream cap and test read/write errors and panics
-  in the compiled controls.
+  Verify the 16 MiB per-stream cap in the packaged workload. Keep the
+  separate compiled read/write error and panic cases in Foundation.
 - [ ] Independently bound scratch and PSEC temp storage to 64 MiB and 1,024
   entries combined. Verify exhaustion and owner-loss cleanup, including
   credentials and diagnostics.
@@ -867,13 +876,6 @@ and compare ordinary controls and constant steering at the same site.
 - [ ] On each family, test clean install, upgrade, rollback, pressure, driver
   change and device loss. Invalidate profiles at request boundaries and prove
   complete state migration or explicit failure without silent replay.
-- [ ] **Check accelerator trials against the release pin.** The
-  [broker](src/broker/src/inference.rs) allows only Prism `31d60fa` for
-  `--serial-hybrid-prefill` and `--vulkan-compact-sampled-top-k`. Verify the
-  broker rejects both with the [0.1.56 pin](config/prism-inference.lock.json)
-  (`9628b2a`). Before enabling either trial, review the source and bundle,
-  pass compiled argument and authenticated readiness checks, and verify
-  [serving access](docs/adreno.md#backend-and-device-boundaries) on that host.
 
 ### Snapdragon performance survey implementation
 
@@ -962,7 +964,10 @@ to reviewed shared paths. Performance claims stay device-specific.
   under desktop PSEC and direct headless policy. Require matching adapter,
   driver and API, mitigation checks and teardown on both routes. Then verify
   text-only F16 KV, fixed sampler, CPU-option rejection and actual batched
-  placement on the pinned worker.
+  placement on the pinned worker. Before enabling serial hybrid prefill or
+  compact sampled top-k, review the source and bundle and repeat the
+  [broker argument and authenticated readiness checks](docs/broker-policy.md)
+  with serving access on that host.
 - [ ] **Qualify the batched graph and composite path.** Bind support, weights,
   scratch, transfers and fallbacks to each [model and placement](docs/adreno.md#bonsai-arithmetic-and-placement).
   Check PQ2 and PTQ1 separately with and without approved multi-rank LoRA.
