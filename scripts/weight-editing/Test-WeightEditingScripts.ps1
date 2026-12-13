@@ -847,12 +847,19 @@ Invoke-TestCase -Name 'Invoke-Zwz2ProjectorScreen.ps1 -PrintRequestOnly across a
     $singleZwz2 = (& $zwz2Script -Mode DiscoveryZwz2 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($singleZwz2.discoverZwz2.request.sourceBuildTrial -eq $false) 'Locked server Zwz2 discovery should set sourceBuildTrial=false.'
 
-    $cmpDisc = (& $zwz2Script -Mode CompareDiscovery -Zwz2DiscoveryReceiptPath 'C:\External\zwz2-discovery.json' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-Throws -Message 'Do not assume the historical X2 baseline' -ExpectedPattern '-BonsaiDiscoveryReceiptPath is required' -Action {
+        [void](& $zwz2Script -Mode CompareDiscovery -Zwz2DiscoveryReceiptPath 'C:\External\zwz2-discovery.json' -PrintRequestOnly)
+    }
+    Assert-Throws -Message 'Require the donor receipt' -ExpectedPattern '-Zwz2DiscoveryReceiptPath is required' -Action {
+        [void](& $zwz2Script -Mode CompareDiscovery -BonsaiDiscoveryReceiptPath 'C:\External\baseline.json' -PrintRequestOnly)
+    }
+    $baseline = Join-Path $resolvedRoot 'docs/evidence/zwz2-pq2-x2-tiled-discovery.json'
+    $cmpDisc = (& $zwz2Script -Mode CompareDiscovery -BonsaiDiscoveryReceiptPath $baseline -Zwz2DiscoveryReceiptPath 'C:\External\zwz2-discovery.json' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($cmpDisc.mode -ceq 'CompareDiscovery') 'Expected Mode=CompareDiscovery.'
     Assert-True ($cmpDisc.compareProjector.command -ceq 'zwz2-screen') 'CompareDiscovery must target zwz2-screen.'
     Assert-True ($cmpDisc.compareProjector.request.operation -ceq 'compare-projector' -and $cmpDisc.compareProjector.request.mode -ceq 'discovery-screen') 'Expected discovery-screen compare-projector request.'
-    Assert-True (-not $cmpDisc.compareProjector.request.bonsai.receiptPath.StartsWith($resolvedRoot, [StringComparison]::OrdinalIgnoreCase)) 'CompareDiscovery must stage repo-default Bonsai receipt outside repo root.'
-    Assert-True ($cmpDisc.compareProjector.request.bonsai.receiptSha256 -cmatch '^[0-9a-f]{64}$') 'Expected Bonsai receipt SHA-256.'
+    Assert-True (-not $cmpDisc.compareProjector.request.bonsai.receiptPath.StartsWith($resolvedRoot, [StringComparison]::OrdinalIgnoreCase)) 'CompareDiscovery must stage the selected Bonsai receipt outside repo root.'
+    Assert-True ($cmpDisc.compareProjector.request.bonsai.receiptSha256 -ceq (Get-FileHash -LiteralPath $baseline).Hash.ToLowerInvariant()) 'Expected the selected Bonsai receipt SHA-256.'
     Assert-True ($cmpDisc.compareProjector.request.zwz2.receiptPath -like '*zwz2-discovery.json') 'Expected ZwZ2 discovery receipt path.'
 
     $heldout = (& $zwz2Script -Mode HeldoutPair -AdapterMode daisyrose -PrintRequestOnly) | ConvertFrom-Json -Depth 32
@@ -943,6 +950,13 @@ Invoke-TestCase -Name 'Invoke-Zwz2ProjectorScreen.ps1 -PrintRequestOnly across a
     Assert-Throws -Message 'Reject AllowanceSeconds > 300 without BudgetReason' -ExpectedPattern '-BudgetReason is required' -Action {
         [void](& $zwz2Script -AllowanceSeconds 400 -EstimatedTotalSeconds 300 -BudgetReason '' -PrintRequestOnly)
     }
+}
+
+Invoke-TestCase -Name 'ZwZ2 replay preserves the exact owner timestamp' -Body {
+    $null = . (Join-Path $scriptsDir 'Invoke-Zwz2ProjectorScreen.ps1') -Mode Readiness -PrintRequestOnly
+    $native = ConvertFrom-ProjectorReceipt -Json '{"ownerClock":{"startedUtc":"2026-12-10T01:41:02.7598100Z"}}'
+    $sealed = $native | ConvertTo-Json -Compress | ConvertFrom-Json -DateKind String
+    Assert-True ($sealed.ownerClock.startedUtc -ceq '2026-12-10T01:41:02.7598100Z') 'The native UTC timestamp must survive receipt serialization.'
 }
 
 # 8. Language boundary check

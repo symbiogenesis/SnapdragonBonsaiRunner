@@ -835,6 +835,8 @@ version for projector support.
    pinned server. Check the [workload allowance](../AGENTS.md#owner-device-execution-budgets)
    before admitting six requests. Compare against `DiscoveryZwz2` with
    `CompareDiscovery` only with matching device, profile, release and power.
+   Supply both `-BonsaiDiscoveryReceiptPath` and `-Zwz2DiscoveryReceiptPath`.
+   Use the historical X2 receipt only for timing estimates.
 2. **Review X2 held-out pairs.** Use `HeldoutPair` with `-AdapterMode none`
    and `-AdapterMode daisyrose`. Use `PrepareReview` for independent blinded
    U5 Alpha and Bravo reviews with reversed order and the exact normalized

@@ -102,6 +102,12 @@ function Format-CanonicalUtcTimestamp {
     return $Timestamp.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ', [System.Globalization.CultureInfo]::InvariantCulture)
 }
 
+function ConvertFrom-ProjectorReceipt {
+    param([Parameter(Mandatory)][string]$Json)
+    # Replay requires all seven fractional digits of ownerClock.startedUtc.
+    return ($Json | ConvertFrom-Json -DateKind String -Depth 64)
+}
+
 function ConvertTo-ObservedPowerSnapshot {
     param($Snapshot)
     if ($null -eq $Snapshot -or $Snapshot.source -cne 'GetSystemPowerStatus' -or $Snapshot.batterySaver -isnot [bool]) {
@@ -241,7 +247,7 @@ function Resolve-HeldoutComparePayload {
     if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
         throw "$Label was not found: '$full'."
     }
-    $doc = Get-Content -LiteralPath $full -Raw -Encoding UTF8 | ConvertFrom-Json -Depth 64
+    $doc = ConvertFrom-ProjectorReceipt -Json (Get-Content -LiteralPath $full -Raw -Encoding UTF8)
     if ($null -eq $doc) {
         throw "$Label '$full' did not parse as JSON."
     }
@@ -308,7 +314,7 @@ function Invoke-StagedZwz2Screen {
         $parsed = $null
         if (-not [string]::IsNullOrWhiteSpace($stdoutText)) {
             try {
-                $parsed = $stdoutText | ConvertFrom-Json -Depth 64
+                $parsed = ConvertFrom-ProjectorReceipt -Json $stdoutText
             } catch {
                 $parsed = $null
             }
@@ -370,7 +376,7 @@ function Get-DiscoveryPinFromReceiptFile {
     } else {
         Get-FileIdentity -Path $full -Label 'Discovery receipt'
     }
-    $doc = Get-Content -LiteralPath $staged.path -Raw -Encoding UTF8 | ConvertFrom-Json -Depth 64
+    $doc = ConvertFrom-ProjectorReceipt -Json (Get-Content -LiteralPath $staged.path -Raw -Encoding UTF8)
     $inner = if ($doc.PSObject.Properties['discovery'] -and $null -ne $doc.discovery) { $doc.discovery } else { $doc }
     $helperSha = if ($inner.PSObject.Properties['helperIdentity'] -and $null -ne $inner.helperIdentity -and -not [string]::IsNullOrWhiteSpace([string]$inner.helperIdentity.sha256)) {
         [string]$inner.helperIdentity.sha256
@@ -509,7 +515,14 @@ $effectiveExpectedAdapterMode = if ($PSBoundParameters.ContainsKey('ExpectedAdap
 } else {
     'none'
 }
-$defaultBonsaiTiledDiscoveryPath = Join-Path -Path $repoRoot -ChildPath 'docs/evidence/zwz2-pq2-x2-tiled-discovery.json'
+if ($Mode -ceq 'CompareDiscovery') {
+    if ([string]::IsNullOrWhiteSpace($BonsaiDiscoveryReceiptPath)) {
+        throw '-BonsaiDiscoveryReceiptPath is required for -Mode CompareDiscovery. Supply the baseline from the pinned Prism release.'
+    }
+    if ([string]::IsNullOrWhiteSpace($Zwz2DiscoveryReceiptPath)) {
+        throw '-Zwz2DiscoveryReceiptPath is required for -Mode CompareDiscovery.'
+    }
+}
 if (-not [string]::IsNullOrWhiteSpace($BlindSalt) -and $BlindSalt -cnotmatch '^[0-9a-f]{64}$') {
     throw '-BlindSalt must be a lowercase 64-hex SHA-256/salt string.'
 }
@@ -632,8 +645,6 @@ if ($PrintRequestOnly) {
     $helperShaPreview = 'c' * 64
     $bonsaiReceiptPreviewPath = if (-not [string]::IsNullOrWhiteSpace($BonsaiDiscoveryReceiptPath)) {
         [System.IO.Path]::GetFullPath($BonsaiDiscoveryReceiptPath)
-    } elseif ($Mode -ceq 'CompareDiscovery') {
-        $defaultBonsaiTiledDiscoveryPath
     } else {
         Join-Path -Path $effectiveOutputDir -ChildPath 'discovery-bonsai.json'
     }
@@ -1256,15 +1267,7 @@ try {
             $resultSummary['summaryReceiptSha256'] = $written.sha256
         }
         'CompareDiscovery' {
-            if ([string]::IsNullOrWhiteSpace($Zwz2DiscoveryReceiptPath)) {
-                throw '-Zwz2DiscoveryReceiptPath is required for -Mode CompareDiscovery.'
-            }
-            $bonsaiSourcePath = if (-not [string]::IsNullOrWhiteSpace($BonsaiDiscoveryReceiptPath)) {
-                $BonsaiDiscoveryReceiptPath
-            } else {
-                $defaultBonsaiTiledDiscoveryPath
-            }
-            $bonsaiResolved = Get-DiscoveryPinFromReceiptFile -ReceiptPath $bonsaiSourcePath `
+            $bonsaiResolved = Get-DiscoveryPinFromReceiptFile -ReceiptPath $BonsaiDiscoveryReceiptPath `
                 -StageRoot $stageRoot -StageName 'discovery-bonsai-receipt.json'
             $zwz2Resolved = Get-DiscoveryPinFromReceiptFile -ReceiptPath $Zwz2DiscoveryReceiptPath `
                 -StageRoot $stageRoot -StageName 'discovery-zwz2-receipt.json'
@@ -1432,7 +1435,7 @@ try {
             $ctx1File = Resolve-StagedInputFile -SourcePath $effectiveReviewerContextPaths[1] -StageRoot $stageRoot -StageName 'reviewer-context-secondary.json' -Label 'Secondary reviewer context'
             $u5 = & $stageU5
 
-            $capDoc = Get-Content -LiteralPath $capFile.path -Raw -Encoding UTF8 | ConvertFrom-Json -Depth 64
+            $capDoc = ConvertFrom-ProjectorReceipt -Json (Get-Content -LiteralPath $capFile.path -Raw -Encoding UTF8)
             $capHelperSha = if ($capDoc.PSObject.Properties['helperIdentity'] -and $null -ne $capDoc.helperIdentity -and -not [string]::IsNullOrWhiteSpace([string]$capDoc.helperIdentity.sha256)) {
                 [string]$capDoc.helperIdentity.sha256
             } else {
