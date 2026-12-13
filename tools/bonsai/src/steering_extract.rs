@@ -371,6 +371,9 @@ struct LayerExtractionDiagnostics {
     positive_count: usize,
     negative_count: usize,
     preserve_count: usize,
+    positive_active_count: usize,
+    negative_active_count: usize,
+    preserve_active_count: usize,
 }
 
 struct LayerVectors<'a> {
@@ -576,10 +579,21 @@ fn dot_f64(left: &[f64], right: &[f64]) -> f64 {
 }
 
 fn dot_f32(left: &[f32], right: &[f32]) -> f64 {
-    left.iter()
-        .zip(right)
-        .map(|(&a, &b)| f64::from(a) * f64::from(b))
-        .sum()
+    // Match Prism's CPU dot_and_optional_norm_sq reduction order. A serial
+    // sum can move a control row across a strict half-space boundary.
+    let (left, tail_l) = left.as_chunks::<4>();
+    let (right, tail_r) = right.as_chunks::<4>();
+    let mut lanes = [0.0; 4];
+    for (l, r) in left.iter().zip(right) {
+        for i in 0..4 {
+            lanes[i] = f64::from(l[i]).mul_add(f64::from(r[i]), lanes[i]);
+        }
+    }
+    let tail = tail_l
+        .iter()
+        .zip(tail_r)
+        .fold(0.0, |sum, (&l, &r)| f64::from(l).mul_add(f64::from(r), sum));
+    (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]) + tail
 }
 
 fn dot_f32_f64(left: &[f32], right: &[f64]) -> f64 {
@@ -1257,47 +1271,51 @@ fn extract_concept_cone(
     Ok(basis_f32)
 }
 
-fn calibrate_thresholds(
-    basis: &[Vec<f32>],
-    negative: &[Vec<f32>],
-    preserve: Option<&[Vec<f32>]>,
-    rectified: bool,
-    threshold_quantile: Option<f64>,
-) -> crate::Result<Vec<f32>> {
-    let mut thresholds = Vec::with_capacity(basis.len());
-    let effective_quantile = if rectified {
-        Some(threshold_quantile.unwrap_or(0.95))
-    } else {
-        threshold_quantile
-    };
-
-    for dir in basis {
-        let val = if let Some(q) = effective_quantile {
-            let extra = preserve.map_or(0, <[Vec<f32>]>::len);
-            let mut dots = Vec::with_capacity(negative.len() + extra);
-            for vec in negative {
-                dots.push(dot_f32(vec, dir));
-            }
-            if let Some(pres) = preserve {
-                for vec in pres {
-                    dots.push(dot_f32(vec, dir));
-                }
-            }
-            let raw_q = empirical_quantile(&mut dots, q)?;
-            let clamped = if rectified { raw_q.max(0.0) } else { raw_q };
-            let narrowed = f64_to_f32(clamped);
-            let final_f32 = if rectified {
-                narrowed.max(0.0)
-            } else {
-                narrowed
-            };
-            normalize_zero_f32(final_f32)
-        } else {
-            0.0_f32
-        };
-        thresholds.push(val);
+fn calibrate_threshold(
+    layer: &LayerVectors<'_>,
+    direction: &[f32],
+    quantile: Option<f64>,
+) -> crate::Result<f32> {
+    let mut dots: Vec<_> = layer
+        .negative
+        .iter()
+        .chain(layer.preserve.unwrap_or_default())
+        .map(|row| dot_f32(row, direction))
+        .collect();
+    let boundary = empirical_quantile(&mut dots, quantile.unwrap_or(0.95))?;
+    // Both CAST and rectification activate strictly above the stored f32.
+    // Rounding down would activate the very sample that defines the quantile.
+    let mut threshold = f64_to_f32(boundary);
+    if f64::from(threshold) < boundary {
+        threshold = threshold.next_up();
     }
-    Ok(thresholds)
+    if !threshold.is_finite() {
+        return Err("Calibration threshold exceeds the finite SB2STR02 range.".into());
+    }
+    Ok(normalize_zero_f32(threshold))
+}
+
+/// Count captured rows with at least one nonzero steering coefficient at
+/// scale one. Live trajectories and response quality require separate evidence.
+fn active_rows(entry: &SteeringEntry, rows: &[Vec<f32>]) -> usize {
+    rows.iter()
+        .filter(|row| {
+            if let Some(detector) = &entry.cast_detector
+                && dot_f32(row, detector) <= f64::from(entry.cast_threshold)
+            {
+                return false;
+            }
+            entry.basis.iter().enumerate().any(|(i, direction)| {
+                let dot = dot_f32(row, direction);
+                entry.alphas[i] != 0.0
+                    && if entry.rectified_half_space {
+                        dot > f64::from(entry.thresholds[i])
+                    } else {
+                        dot != 0.0
+                    }
+            })
+        })
+        .count()
 }
 
 fn validate_extract_request(req: &ExtractRequest) -> crate::Result<()> {
@@ -1342,6 +1360,12 @@ fn validate_extract_request(req: &ExtractRequest) -> crate::Result<()> {
         && (!q.is_finite() || !(0.5..=1.0).contains(&q))
     {
         return Err("castThresholdQuantile must be finite and in 0.5..=1.0.".into());
+    }
+    if req.threshold_quantile.is_some() && !req.rectified {
+        return Err("thresholdQuantile requires rectified steering.".into());
+    }
+    if req.cast_threshold_quantile.is_some() && !req.cast_gate {
+        return Err("castThresholdQuantile requires castGate.".into());
     }
 
     let has_inline = req.inline_layers.is_some();
@@ -1719,31 +1743,23 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
             .map_or(0.0, |hat| dot_f32_f64(&basis[0], hat) / primary_norm);
         let separation_margin = dot_f32_f64(&basis[0], &delta_raw) / primary_norm;
 
-        let thresholds = calibrate_thresholds(
-            &basis,
-            layer_vecs.negative,
-            layer_vecs.preserve,
-            req.rectified,
-            req.threshold_quantile,
-        )?;
+        let thresholds = if req.rectified {
+            basis
+                .iter()
+                .map(|dir| {
+                    Ok(calibrate_threshold(&layer_vecs, dir, req.threshold_quantile)?.max(0.0))
+                })
+                .collect::<crate::Result<Vec<_>>>()?
+        } else {
+            vec![0.0; basis.len()]
+        };
 
         let (cast_threshold, cast_detector) = if req.cast_gate {
             let mut cast_vec = delta_raw;
             biproject_in_place(&mut cast_vec, control_axis);
             let detector =
                 quantize_unit_f32(&cast_vec, &format!("layer {layer_idx} cast_detector"))?;
-            let extra = layer_vecs.preserve.map_or(0, <[Vec<f32>]>::len);
-            let mut neg_dots = Vec::with_capacity(layer_vecs.negative.len() + extra);
-            for vec in layer_vecs.negative {
-                neg_dots.push(dot_f32(vec, &detector));
-            }
-            if let Some(pres) = layer_vecs.preserve {
-                for vec in pres {
-                    neg_dots.push(dot_f32(vec, &detector));
-                }
-            }
-            let q = req.cast_threshold_quantile.unwrap_or(0.95);
-            let thresh = normalize_zero_f32(f64_to_f32(empirical_quantile(&mut neg_dots, q)?));
+            let thresh = calibrate_threshold(&layer_vecs, &detector, req.cast_threshold_quantile)?;
             (thresh, Some(detector))
         } else {
             (0.0_f32, None)
@@ -1759,21 +1775,7 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
         );
         let alphas = vec![alpha; usize::from(req.rank)];
 
-        diagnostics.push(LayerExtractionDiagnostics {
-            layer_idx,
-            separation_margin,
-            harmless_cosine_before,
-            harmless_cosine_after,
-            null_space_retention,
-            alphas: alphas.clone(),
-            thresholds: thresholds.clone(),
-            cast_threshold: req.cast_gate.then_some(cast_threshold),
-            positive_count: layer_vecs.positive.len(),
-            negative_count: layer_vecs.negative.len(),
-            preserve_count: layer_vecs.preserve.map_or(0, <[Vec<f32>]>::len),
-        });
-
-        entries.push(SteeringEntry {
+        let entry = SteeringEntry {
             layer_idx,
             site_mask: req.site_mask,
             rank: req.rank,
@@ -1784,7 +1786,24 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
             thresholds,
             basis,
             cast_detector,
+        };
+        diagnostics.push(LayerExtractionDiagnostics {
+            layer_idx,
+            separation_margin,
+            harmless_cosine_before,
+            harmless_cosine_after,
+            null_space_retention,
+            alphas: entry.alphas.clone(),
+            thresholds: entry.thresholds.clone(),
+            cast_threshold: req.cast_gate.then_some(cast_threshold),
+            positive_count: layer_vecs.positive.len(),
+            negative_count: layer_vecs.negative.len(),
+            preserve_count: layer_vecs.preserve.map_or(0, <[Vec<f32>]>::len),
+            positive_active_count: active_rows(&entry, layer_vecs.positive),
+            negative_active_count: active_rows(&entry, layer_vecs.negative),
+            preserve_active_count: active_rows(&entry, layer_vecs.preserve.unwrap_or_default()),
         });
+        entries.push(entry);
     }
 
     let bundle = SteeringBundle {
@@ -2503,6 +2522,8 @@ mod tests {
             }))?;
             assert_eq!(receipt["rank"], rank);
             assert_eq!(receipt["entryCount"], 3);
+            assert_eq!(receipt["layers"][1]["positiveActiveCount"], pos.len());
+            assert_eq!(receipt["layers"][1]["negativeActiveCount"], 0);
 
             let bytes = std::fs::read(&out).map_err(|e| e.to_string())?;
             let (bundle, metrics) = decode_sb2str02(&bytes)?;
@@ -2529,6 +2550,45 @@ mod tests {
             }))
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn calibration_uses_cpu_reduction_order_including_tail() {
+        let row = [1e30, 1.0, 0.0, 0.0, -1e30, 0.0, 0.0, 0.0, 2.0];
+        assert_eq!(dot_f32(&row, &[1.0; 9]), 3.0);
+    }
+
+    #[test]
+    fn calibrated_boundaries_cover_controls_after_encoding() -> crate::Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SteerBoundary")?;
+        let out = scratch.join("calibrated.sb2str02");
+        // A dot just above a representable f32 rounds down under nearest rounding.
+        let preserve = vec![1.0_f32, 1e-8];
+        let mut request = json!({
+            "operation": "extract", "outputPath": out,
+            "thresholdQuantile": 1.0, "castThresholdQuantile": 1.0, "castGate": true,
+            "inlineLayers": [{
+                "layerIndex": 0, "positiveVectors": [[3.0,3.0]],
+                "negativeVectors": [[0.0,0.0]], "preserveVectors": [preserve]
+            }]
+        });
+        let receipt = run(request.clone())?;
+        let layer = &receipt["layers"][0];
+        assert_eq!(layer["positiveActiveCount"], 1);
+        assert_eq!(layer["negativeActiveCount"], 0);
+        assert_eq!(layer["preserveActiveCount"], 0);
+        let bytes = std::fs::read(&out).map_err(|e| e.to_string())?;
+        let (bundle, _) = decode_sb2str02(&bytes)?;
+        let entry = &bundle.entries[0];
+        let boundary = dot_f32(&preserve, &entry.basis[0]);
+        assert!(f64::from(f64_to_f32(boundary)) < boundary);
+        assert_eq!(entry.thresholds[0], f64_to_f32(boundary).next_up());
+        assert_eq!(entry.cast_threshold, entry.thresholds[0]);
+        request["baseAlpha"] = json!(0.0);
+        request["outputPath"] = json!(scratch.join("zero.sb2str02"));
+        let zero = run(request)?;
+        assert_eq!(zero["layers"][0]["positiveActiveCount"], 0);
         Ok(())
     }
 
@@ -2577,7 +2637,7 @@ mod tests {
         let dir = &entry.basis[0];
         let covered = neg
             .iter()
-            .filter(|v| dot_f32(v, dir) <= f64::from(entry.thresholds[0]) + 1e-6)
+            .filter(|v| dot_f32(v, dir) <= f64::from(entry.thresholds[0]))
             .count();
         assert!(
             covered >= 19,
@@ -2590,7 +2650,7 @@ mod tests {
             .ok_or("missing cast detector")?;
         let cast_covered = neg
             .iter()
-            .filter(|v| dot_f32(v, det) <= f64::from(entry.cast_threshold) + 1e-6)
+            .filter(|v| dot_f32(v, det) <= f64::from(entry.cast_threshold))
             .count();
         assert!(
             cast_covered >= 18,
@@ -2744,6 +2804,8 @@ mod tests {
             json!({ "nullSpaceRidge": 0.0 }),
             json!({ "siteMask": 0 }),
             json!({ "thresholdQuantile": 0.4 }),
+            json!({ "thresholdQuantile": 0.95, "rectified": false }),
+            json!({ "castThresholdQuantile": 0.95, "castGate": false }),
         ] {
             let mut req = json!({
                 "operation": "extract",
