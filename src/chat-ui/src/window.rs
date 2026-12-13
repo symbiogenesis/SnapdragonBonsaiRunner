@@ -3151,9 +3151,10 @@ impl State {
             (true, Some(bonsai_cpu_policy::VisionProjector::Zwz2)) => {
                 "Vision projector: ZwZ2 Q8_0 (Apache-2.0)"
             }
-            (true, Some(bonsai_cpu_policy::VisionProjector::Bonsai) | None) => {
+            (true, Some(bonsai_cpu_policy::VisionProjector::Bonsai)) => {
                 "Vision projector: Bonsai 2.5 Q8_0"
             }
+            (true, None) => "Vision projector: not reported",
             (false, _) => "Vision projector: disabled",
         })
     }
@@ -4894,13 +4895,23 @@ mod startup_tests {
             state.vision_projector_status_label(),
             Some("Vision projector: Bonsai 2.5 Q8_0")
         );
-
         state.model = ModelLifecycle::StoppingGeneration;
         state.model_event(Event::Restarting);
         assert!(!state.vision_available);
         assert_eq!(state.vision_projector, None);
         assert_eq!(state.vision_projector_status_label(), None);
 
+        state.model_event(Event::Starting);
+        state.model_event(Event::VisionAvailable(true));
+        state.model_event(Event::VisionProjector(None));
+        state.model_event(Event::Ready);
+        assert_eq!(
+            state.vision_projector_status_label(),
+            Some("Vision projector: not reported")
+        );
+
+        state.model = ModelLifecycle::StoppingGeneration;
+        state.model_event(Event::Restarting);
         state.model_event(Event::Starting);
         state.model_event(Event::VisionAvailable(false));
         state.model_event(Event::VisionProjector(None));

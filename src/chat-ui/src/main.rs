@@ -669,6 +669,9 @@ fn finalize_configuration(
     if config.no_mmproj && config.vision_projector.is_some() {
         return Err("--no-mmproj cannot be combined with --vision-projector.");
     }
+    if config.placement == Some(client::Placement::Vulkan) && config.vision_projector.is_some() {
+        return Err("--placement vulkan cannot be combined with --vision-projector.");
+    }
     if config.nariq_variant.is_some() {
         if config.vision_projector.is_some() {
             return Err("--nariq cannot be combined with --vision-projector.");

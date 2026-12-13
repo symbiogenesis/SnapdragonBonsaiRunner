@@ -834,13 +834,23 @@ For a persistent per-model adapter, compacted FFN plan or steering bundle,
 see [local activation and rollback](chat-packages.md#local-weight-edits).
 
 For image and video-keyframe context, setup prepares and verifies the
-[Bonsai 2.5 projector](../config/bonsai-2-5-27b.lock.json). Verified copies
-use the existing projector cache path. The memory planner reserves `768 MiB`
+[Bonsai 2.5 projector](../config/bonsai-2-5-27b.lock.json) by default.
+To try the [ZwZ2 projector](../config/zwz2-mmproj.lock.json) on Prism
+`0.1.55` or later, select **Settings → Application → Runtime → ZwZ2 Q8_0**
+and **Reload model to apply**. This preference persists on the device.
+Select **Follow default** to undo it. For one launch, use
+`bonsai-tools chat --vision-projector zwz2` or `-VisionProjector zwz2`
+with `Start-Chat.ps1`. Use `bonsai` to override the saved choice for one launch.
+Check the active projector in Runtime after loading. Older brokers that omit
+the identity show **Vision projector: not reported**.
+
+The memory planner reserves `768 MiB`
 with a default of `1,024` image tokens. Prism `0.1.50` and later can use the
 projector with suffix speculation when memory admits both. On older pins,
 explicit suffix speculation selects text-only operation. `--no-mmproj`
 (installed JSON `NoMmproj: true`), NariQ and explicit Vulkan placement also
-select text-only operation.
+select text-only operation. These options override a saved preference and
+cannot be combined with an explicit `--vision-projector`.
 
 The Swift Bonsai 2 publisher path is retired. Chat reports a retirement error
 for `--publisher-engine` or installed `NativeEngine: false`.

@@ -1154,6 +1154,9 @@ mod tests {
                 prepared_configuration(&conflict.to_string()).is_err(),
                 "{projector}"
             );
+            conflict["ConfigurationV1"]["NoMmproj"] = serde_json::json!(false);
+            conflict["ConfigurationV1"]["Placement"] = serde_json::json!("vulkan");
+            assert!(prepared_configuration(&conflict.to_string()).is_err());
         }
 
         let mut invalid = base;

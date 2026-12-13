@@ -968,7 +968,8 @@ impl LaunchConfig {
             )
             .is_err()
             || (self.placement == crate::inference::Placement::Vulkan
-                && (self.cpu_prefill_tokens.is_some()
+                && (self.explicit_vision_projector
+                    || self.cpu_prefill_tokens.is_some()
                     || self.spec_type == Some(crate::inference::SpeculationType::Suffix)))
             || (self.reset_on_cancel && !native_chat)
             || (self.no_mmproj && !native_chat)
@@ -2817,7 +2818,9 @@ impl LaunchConfig {
                 _ffn_compensation: ffn_compensation.map(|(_, guard)| guard),
                 _residual_projection: residual_guard,
                 residual_projection_sha256: residual_sha256,
-                _mmproj: vision_enabled.then_some(mmproj_file).flatten(),
+                mmproj: active_mmproj
+                    .map(|_| self.vision_projector)
+                    .zip(mmproj_file),
                 _native_executable: native_executable,
                 memory_limit_bytes: specification.memory_limit_bytes,
                 working_set_limit_bytes,
@@ -3312,7 +3315,10 @@ pub struct LaunchedService {
     _ffn_compensation: Option<bonsai_artifacts::VerifiedFile>,
     _residual_projection: Option<bonsai_artifacts::VerifiedFile>,
     residual_projection_sha256: Option<String>,
-    _mmproj: Option<bonsai_artifacts::VerifiedFile>,
+    mmproj: Option<(
+        bonsai_cpu_policy::VisionProjector,
+        bonsai_artifacts::VerifiedFile,
+    )>,
     _native_executable: Option<bonsai_artifacts::VerifiedFile>,
     memory_limit_bytes: usize,
     working_set_limit_bytes: usize,
@@ -3374,20 +3380,7 @@ impl LaunchedService {
     /// Active pinned vision projector (`bonsai` or `zwz2`) when multimodal vision is enabled.
     #[must_use]
     pub fn vision_projector(&self) -> Option<bonsai_cpu_policy::VisionProjector> {
-        if !self.vision_enabled() {
-            return None;
-        }
-        let is_zwz2 = self
-            ._mmproj
-            .as_ref()
-            .and_then(|guard| guard.path().file_name())
-            .and_then(std::ffi::OsStr::to_str)
-            == Some("mmproj-ZwZ2-Qwen3.8-27B-Q8_0.gguf");
-        Some(if is_zwz2 {
-            bonsai_cpu_policy::VisionProjector::Zwz2
-        } else {
-            bonsai_cpu_policy::VisionProjector::Bonsai
-        })
+        self.mmproj.as_ref().map(|(projector, _)| *projector)
     }
 
     /// Whether the stackable DaisyRose multi-rank `LoRA` adapter is active.

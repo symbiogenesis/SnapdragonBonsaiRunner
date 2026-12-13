@@ -33,7 +33,7 @@ fn synthetic_launched_service(
         _ffn_compensation: None,
         _residual_projection: None,
         residual_projection_sha256: None,
-        _mmproj: None,
+        mmproj: None,
         _native_executable: None,
         memory_limit_bytes: PROBE_MEMORY,
         working_set_limit_bytes: PROBE_MEMORY,

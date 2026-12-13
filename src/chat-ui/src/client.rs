@@ -1439,12 +1439,7 @@ fn wait_ready(
             let context_tokens = context_capacity(&output)?.ok_or(Failure::Message(
                 "The broker did not report its selected context capacity. Rebuild the broker and retry.",
             ))?;
-            let vision_available = input_modalities(&output)?.unwrap_or(false);
-            let vision_projector = match vision_projector_declaration(&output)? {
-                Some(declared) => declared,
-                None if vision_available => Some(config.vision_projector.unwrap_or_default()),
-                None => None,
-            };
+            let (vision_available, vision_projector) = vision_readiness(&output, config)?;
             let daisyrose = daisyrose_adapter(&output)?.unwrap_or_else(|| DaisyRoseReadiness {
                 available: config.daisyrose_lora.is_some(),
                 ..DaisyRoseReadiness::default()
@@ -1756,6 +1751,36 @@ fn vision_projector_declaration(
             )),
         },
     )
+}
+
+fn vision_readiness(
+    output: &[u8],
+    config: &Config,
+) -> Result<(bool, Option<bonsai_cpu_policy::VisionProjector>)> {
+    let available = input_modalities(output)?.unwrap_or(false);
+    if available && (config.no_mmproj || config.placement == Some(Placement::Vulkan)) {
+        return Err(Failure::RequiresRelaunch(
+            "The broker enabled image input for a text-only launch. Reopen Bonsai.",
+        ));
+    }
+    let Some(active) = vision_projector_declaration(output)? else {
+        // Older brokers can advertise image input without identifying the projector.
+        return Ok((available, None));
+    };
+    if available != active.is_some() {
+        return Err(Failure::RequiresRelaunch(
+            "The broker reported conflicting image input and projector settings. Reopen Bonsai.",
+        ));
+    }
+    // Memory admission may still select a text-only session.
+    if let (Some(requested), Some(reported)) = (config.vision_projector, active)
+        && requested != reported
+    {
+        return Err(Failure::RequiresRelaunch(
+            "The broker loaded a different vision projector than requested. Reopen Bonsai.",
+        ));
+    }
+    Ok((available, active))
 }
 
 fn parse_scale_tenths(scale: &str) -> Option<u8> {
@@ -5098,6 +5123,44 @@ mod tests {
             vision_projector_declaration(b"Vision projector: bonsai\nVision projector: zwz2\n")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn vision_projector_readiness_distinguishes_requested_and_active_projectors() {
+        use super::vision_readiness;
+        use bonsai_cpu_policy::VisionProjector::{Bonsai, Zwz2};
+
+        let mut config = native_runtime_config();
+        let zwz2 = b"Input modalities: text, image\nVision projector: zwz2\n";
+        let bonsai = b"Input modalities: text, image\nVision projector: bonsai\n";
+        let text = b"Input modalities: text\nVision projector: none\n";
+        let legacy = b"Input modalities: text, image\n";
+        assert_eq!(vision_readiness(zwz2, &config), Ok((true, Some(Zwz2))));
+        assert_eq!(vision_readiness(bonsai, &config), Ok((true, Some(Bonsai))));
+        assert_eq!(vision_readiness(legacy, &config), Ok((true, None)));
+        config.vision_projector = Some(Zwz2);
+        assert_eq!(vision_readiness(zwz2, &config), Ok((true, Some(Zwz2))));
+        assert_eq!(vision_readiness(text, &config), Ok((false, None)));
+        assert_eq!(vision_readiness(legacy, &config), Ok((true, None)));
+        for inconsistent in [
+            bonsai.as_slice(),
+            b"Input modalities: text\nVision projector: zwz2\n",
+            b"Input modalities: text, image\nVision projector: none\n",
+            b"Vision projector: zwz2\n",
+        ] {
+            assert!(matches!(
+                vision_readiness(inconsistent, &config),
+                Err(Failure::RequiresRelaunch(_))
+            ));
+        }
+        config.vision_projector = None;
+        config.no_mmproj = true;
+        assert!(vision_readiness(legacy, &config).is_err());
+        assert_eq!(vision_readiness(text, &config), Ok((false, None)));
+        config.no_mmproj = false;
+        config.placement = Some(super::Placement::Vulkan);
+        assert!(vision_readiness(zwz2, &config).is_err());
+        assert_eq!(vision_readiness(text, &config), Ok((false, None)));
     }
 
     #[test]

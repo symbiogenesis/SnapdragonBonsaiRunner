@@ -4162,6 +4162,14 @@ fn vision_projector_cli_gates_and_routes_mmproj_guard_cleanly() -> Result<(), La
             LaunchConfig::parse_with_zwz2_mmproj_capabilities(nariq_rejected, true).err(),
             Some(LaunchError::Arguments)
         );
+
+        let mut vulkan = native_args.clone();
+        vulkan
+            .extend(["--placement", "vulkan", "--vision-projector", projector].map(OsString::from));
+        assert_eq!(
+            LaunchConfig::parse_with_zwz2_mmproj_capabilities(vulkan, true).err(),
+            Some(LaunchError::Arguments)
+        );
     }
 
     // Duplicate, missing value, and invalid projector names fail closed.
