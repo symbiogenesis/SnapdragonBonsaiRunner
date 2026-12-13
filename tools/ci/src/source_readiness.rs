@@ -554,6 +554,95 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn runner_coverage_matches_the_reviewed_workflow_jobs_and_steps() -> Result<()> {
+        // Exercise the real workflow definitions independently of full(), which
+        // deliberately constructs synthetic GitHub replies from the inventory.
+        #[derive(serde::Deserialize)]
+        struct Definition {
+            jobs: BTreeMap<String, DefinitionJob>,
+        }
+        #[derive(serde::Deserialize)]
+        struct DefinitionJob {
+            name: Option<String>,
+            steps: Vec<DefinitionStep>,
+        }
+        #[derive(serde::Deserialize)]
+        struct DefinitionStep {
+            name: Option<String>,
+            uses: Option<String>,
+        }
+        for (scope, raw) in [
+            (
+                Scope::Source,
+                include_str!("../../../.github/workflows/source-checks.yml"),
+            ),
+            (
+                Scope::Foundation,
+                include_str!("../../../.github/workflows/foundation.yml"),
+            ),
+        ] {
+            let workflow: Definition =
+                super::super::workflow_contracts::parse_yaml(raw, scope.workflow())?;
+            for push in [false, true] {
+                let mut required = inventory(scope, push);
+                for (id, job) in &workflow.jobs {
+                    let template = job.name.as_deref().unwrap_or(id);
+                    let names = match id.as_str() {
+                        "broker" => ["core", "ui"]
+                            .map(|lane| template.replace("${{ matrix.lane }}", lane))
+                            .to_vec(),
+                        "speech" => ["Foundation", "Native"]
+                            .into_iter()
+                            .take(if push { 2 } else { 1 })
+                            .map(|profile| template.replace("${{ matrix.profile }}", profile))
+                            .collect(),
+                        "build-timings" => vec![
+                            template
+                                .replace("${{ inputs.timing_lane }}", if push { "" } else { "asr" })
+                                .replace(
+                                    "${{ inputs.build_timings }}",
+                                    if push { "" } else { "off" },
+                                ),
+                        ],
+                        _ => vec![template.to_owned()],
+                    };
+                    for name in names {
+                        if optional_job(scope, &name) {
+                            continue;
+                        }
+                        let steps = required
+                            .remove(&name)
+                            .ok_or_else(|| format!("Unreviewed job {name}."))?;
+                        if steps.is_empty() {
+                            assert_eq!(
+                                job.steps
+                                    .iter()
+                                    .filter(|step| step.uses.as_deref()
+                                        == Some("$/.github/actions/check-rust"))
+                                    .count(),
+                                1,
+                                "{name}"
+                            );
+                        }
+                        for step in steps {
+                            assert_eq!(
+                                job.steps
+                                    .iter()
+                                    .filter(|s| s.name.as_deref() == Some(*step))
+                                    .count(),
+                                1,
+                                "{name} / {step}"
+                            );
+                        }
+                    }
+                }
+                assert!(required.is_empty(), "{required:?}");
+            }
+        }
+        Ok(())
+    }
+
     fn newest(run: &Value) -> Value {
         json!({"total_count":3,"workflow_runs":[run]})
     }

@@ -48,6 +48,18 @@ pending and failed runs. Push and manual dispatch are independent. A narrower
 push can leave gaps. Runner's ASR Native build applies to pushes. Ordinary
 manual Foundation runs only the ASR Foundation profile.
 
+Runner Foundation also reports `jobs.artifactMetadata`. A full manual run
+needs the planner, packaged CLI, GGUF evidence and seven Rust lane uploads.
+A full push adds the Native ASR build evidence and five release builds.
+Each expected name must appear once with a distinct ID, positive size,
+SHA-256 digest and matching run and source. Creation must fall inside the
+successful producer job on the selected attempt. The run inventory can
+contain uploads from earlier attempts. Duplicate, expired or unexpected
+uploads leave the report incomplete, including extra fallback builds on a
+partial push. Review the reported IDs against independent archive bytes,
+tool identities and case receipts. Job timestamps alone cannot establish
+which attempt produced an archive.
+
 After reading all selections the report applies the [candidate audit time
 limit](../tools/ci/README.md#admit-a-candidate-before-updating-main).
 The audit must have completed within the hour ending at

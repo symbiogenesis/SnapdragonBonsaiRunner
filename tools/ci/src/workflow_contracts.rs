@@ -434,7 +434,7 @@ where
     Option::<T>::deserialize(deserializer).map(|opt| Some(opt.unwrap_or_default()))
 }
 
-fn parse_yaml<T: serde::de::DeserializeOwned>(raw: &str, context: &str) -> Result<T> {
+pub(super) fn parse_yaml<T: serde::de::DeserializeOwned>(raw: &str, context: &str) -> Result<T> {
     let mut options = serde_saphyr::Options::default();
     options.strict_booleans = true;
     options.duplicate_keys = serde_saphyr::DuplicateKeyPolicy::Error;
