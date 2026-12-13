@@ -642,10 +642,17 @@ pub(super) fn validate_native_identity_for_representation(
         (workers.accelerator_trial == Some(AcceleratorTrial::SerialHybridPrefill)).then_some(true);
     if model.vulkan_compact_sampled_top_k != expected_compact
         || model.serial_hybrid_prefill != expected_hybrid
-        || (expected_compact.is_some() && workers.placement != crate::inference::Placement::Vulkan)
+        || (expected_compact.is_some()
+            && (workers.placement != crate::inference::Placement::Vulkan
+                || model.supports_compact_top_k_one != Some(true)
+                || !workers.extra_loras.is_empty()
+                || workers.compacted_ffn))
         || (expected_hybrid.is_some()
-            && workers.placement != crate::inference::Placement::Composite)
-        || (expected_compact.is_some() && model.supports_compact_top_k_one != Some(true))
+            && (workers.placement != crate::inference::Placement::Composite
+                || workers.cpu_prefill.is_none()
+                || workers.cpu_prefill_gdn_wy_f32
+                || workers.cpu_speculation.is_some()
+                || workers.vision))
     {
         return Err(NativeIdentityError::Placement);
     }
@@ -1456,7 +1463,7 @@ mod tests {
         use crate::inference::{KvCache, Placement};
         use serde_json::json;
 
-        let (mut base, _) = kv_cache_model(false);
+        let (mut base, graph) = kv_cache_model(false);
         base["row_workers"] = json!(8);
         base["prefill_row_workers"] = json!(8);
 
@@ -1514,10 +1521,6 @@ mod tests {
         assert_eq!(
             validate_native_identity_detailed(&sampled_wire, false, sampled_policy),
             Ok(())
-        );
-        assert_eq!(
-            validate_native_identity_detailed(&sampled_wire, false, vulkan_policy),
-            Err(NativeIdentityError::Placement)
         );
         assert_eq!(
             super::native_cognitive_controls(&sampled_wire),
@@ -1638,15 +1641,55 @@ mod tests {
         );
         let mut hybrid = composite_model.clone();
         hybrid["serial_hybrid_prefill"] = json!(true);
+        // Even a matching trial flag cannot substitute for tiled CPU prefill.
+        assert_eq!(
+            validate_native_identity_detailed(
+                &model_response(&hybrid).map_err(|e| e.to_string())?,
+                false,
+                hybrid_policy,
+            ),
+            Err(NativeIdentityError::Placement)
+        );
+        hybrid["startup_graph_identity"] = json!(format!("{graph}:cpu-tiled-ffn-v1:8"));
+        hybrid["cpu_prefill_tokens"] = json!(8);
+        hybrid["cpu_prefill_scratch_bytes"] = json!(11_501_568);
+        let hybrid_policy = WorkerReadiness {
+            cpu_prefill: Some((8, 11_501_568)),
+            ..hybrid_policy
+        };
         let hybrid_wire = model_response(&hybrid).map_err(|e| e.to_string())?;
         assert_eq!(
             validate_native_identity_detailed(&hybrid_wire, false, hybrid_policy),
             Ok(())
         );
-        assert_eq!(
-            validate_native_identity_detailed(&hybrid_wire, false, composite_policy),
-            Err(NativeIdentityError::Placement)
-        );
+        let denied = b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
+        for (wire, policy) in [
+            (&hybrid_wire, hybrid_policy),
+            (&sampled_wire, sampled_policy),
+        ] {
+            super::super::validate_models_pair(denied, wire).map_err(|e| e.to_string())?;
+            assert!(super::super::validate_models_pair(wire, wire).is_err());
+            let ordinary = WorkerReadiness {
+                accelerator_trial: None,
+                ..policy
+            };
+            assert_eq!(
+                validate_native_identity_detailed(wire, false, ordinary),
+                Err(NativeIdentityError::Placement)
+            );
+        }
+        for bad in [json!(false), json!(null), json!("true")] {
+            hybrid["serial_hybrid_prefill"] = bad;
+            assert!(
+                validate_native_identity_detailed(
+                    &model_response(&hybrid).map_err(|e| e.to_string())?,
+                    false,
+                    hybrid_policy
+                )
+                .is_err()
+            );
+        }
+        hybrid["serial_hybrid_prefill"] = json!(true);
         hybrid["vulkan_compact_sampled_top_k"] = json!(true);
         assert!(
             validate_native_identity_detailed(

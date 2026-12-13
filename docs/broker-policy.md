@@ -141,12 +141,15 @@ sampler and reasoning settings. Ordinary requests keep the default sampler.
 The `--vulkan-compact-sampled-top-k` and `--serial-hybrid-prefill` development
 broker options admit the verified Prism v0.1.53 release commit
 `31d60fab05d9806b117878c33920a5f99c8629cf` only when the compiled runtime lock
-matches it. The previous v0.1.52 pin and other unreviewed commits continue to
-reject either option. A newer version alone is not admission. The broker
+matches it. The v0.1.56 pin (`9628b2a`) and other unreviewed commits reject
+both options. Review the source and bundle, check argument and authenticated
+readiness controls and verify [serving access](adreno.md#backend-and-device-boundaries)
+on the selected host before enabling either trial. The broker
 requires the selected trial's active-only
 `vulkan_compact_sampled_top_k: true` or `serial_hybrid_prefill: true` fact,
 rejecting missing, unsolicited, conflicting or malformed facts. The sampled
-Vulkan trial, once admitted, additionally requires the compact top-one fact
+Vulkan trial, once admitted, additionally requires the compact top-one fact,
+excludes extra LoRAs and compacted FFN plans even from installed selections,
 and permits explicit `top_k` values 1 through 20 without broadening other
 sampler or reasoning overrides. The hybrid trial requires explicit composite
 placement, sequential CPU prefill tiles, no suffix speculation and

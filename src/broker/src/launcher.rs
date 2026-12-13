@@ -842,6 +842,8 @@ impl LaunchConfig {
                 residual_cli_supported,
                 hexagon_poll_cli_supported,
             )?;
+            // The installed stack can add LoRAs or a compacted FFN plan after CLI admission.
+            configuration.validate_accelerator_trial(accelerator_trial_supported)?;
         }
         if let Some(cache_dir) = &configuration.hexagon_arena_cache {
             validate_hexagon_arena_cache_dir(cache_dir)?;

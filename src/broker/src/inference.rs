@@ -721,11 +721,13 @@ mod tests {
     }
 
     #[test]
-    fn accelerator_trials_gate_on_the_verified_release_commit() {
-        assert!(accelerator_trial_release_supported(
-            "31d60fab05d9806b117878c33920a5f99c8629cf"
-        ));
+    fn accelerator_trials_gate_on_the_verified_release_commit() -> Result<(), LaunchError> {
+        let reviewed = "31d60fab05d9806b117878c33920a5f99c8629cf";
+        let pin = pinned_release()?;
+        assert_eq!(supports_accelerator_trial_cli(), pin.commit == reviewed);
+        assert!(accelerator_trial_release_supported(reviewed));
         for unreviewed in [
+            "9628b2a2b42fdfef56bebb6ad8484d90bab56c6c", // v0.1.56
             "2028bc15a37e559b1f67fc8f2a4a891906cb66c0",
             "ea5500b6b1257ec52221889abb85f95cdf598bf2",
             "31d60fab05d9806b117878c33920a5f99c8629ce",
@@ -733,5 +735,6 @@ mod tests {
         ] {
             assert!(!accelerator_trial_release_supported(unreviewed));
         }
+        Ok(())
     }
 }

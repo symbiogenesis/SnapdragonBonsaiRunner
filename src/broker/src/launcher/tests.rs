@@ -165,6 +165,15 @@ fn installed_weight_edits_follow_base_and_yield_to_explicit_choices() -> std::io
             .map_err(std::io::Error::other)?
     );
     assert_eq!(config.installed_edits, Some(stack));
+    let mut trial = args.clone();
+    trial.extend(["--placement", "vulkan", "--vulkan-compact-sampled-top-k"].map(OsString::from));
+    assert_eq!(
+        LaunchConfig::parse_for_host_with_all_capabilities(
+            trial, None, None, true, true, true, true
+        )
+        .err(),
+        Some(LaunchError::Arguments)
+    );
     let mut ptq1 = args.clone();
     ptq1.pop();
     ptq1.push("ptq1".into());
@@ -1279,6 +1288,7 @@ fn accelerator_trials_require_reviewed_release_and_matching_placement() -> Resul
     use crate::inference::AcceleratorTrial;
     let mut base = arguments();
     base.extend(["--profile", "native-chat", "--bonsai-2-5", "pq2"].map(OsString::from));
+    base.push("--no-daisyrose-lora".into());
     let parse = |args: Vec<OsString>, admitted| {
         LaunchConfig::parse_for_host_with_all_capabilities(
             args, None, None, true, true, true, admitted,
@@ -1307,7 +1317,17 @@ fn accelerator_trials_require_reviewed_release_and_matching_placement() -> Resul
     ] {
         let mut selected = base.clone();
         selected.extend(flags.into_iter().map(OsString::from));
+        // Exercise production parsing with the compiled pin. Ordinary placements
+        // remain usable, but neither trial is approved for the current release.
+        assert_eq!(
+            LaunchConfig::parse(selected.clone())?.accelerator_trial,
+            None
+        );
         selected.push(trial.flag().into());
+        assert_eq!(
+            LaunchConfig::parse(selected.clone()).err(),
+            Some(LaunchError::NativeRuntime)
+        );
         assert_eq!(
             parse(selected.clone(), false).err(),
             Some(LaunchError::NativeRuntime)
@@ -1362,15 +1382,6 @@ fn accelerator_trials_require_reviewed_release_and_matching_placement() -> Resul
         selected.extend(flags.into_iter().map(OsString::from));
         assert_eq!(parse(selected, true).err(), Some(LaunchError::Arguments));
     }
-    // Production parsing uses the reviewed release allowlist, not the injected
-    // test capability or an arbitrary newer version number.
-    let mut selected = base;
-    selected
-        .extend(["--placement", "vulkan", "--vulkan-compact-sampled-top-k"].map(OsString::from));
-    assert_eq!(
-        LaunchConfig::parse(selected).err(),
-        (!crate::inference::supports_accelerator_trial_cli()).then_some(LaunchError::NativeRuntime)
-    );
     Ok(())
 }
 
