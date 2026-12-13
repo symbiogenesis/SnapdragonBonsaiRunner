@@ -142,15 +142,15 @@ pub(super) struct Job {
     run_id: u64,
     run_attempt: u64,
     head_sha: String,
-    name: String,
+    pub(super) name: String,
     status: String,
-    conclusion: Option<String>,
+    pub(super) conclusion: Option<String>,
     pub(super) completed_at: Option<String>,
     steps: Vec<Step>,
 }
 
 #[derive(Deserialize)]
-struct Jobs {
+pub(super) struct Jobs {
     total_count: usize,
     jobs: Vec<Job>,
 }
@@ -247,17 +247,30 @@ pub(super) fn read_attempt_jobs(
     revision: &str,
     fetch: &mut (impl FnMut(&str) -> Result<Value> + ?Sized),
 ) -> Result<Vec<Job>> {
+    read_job_pages(run, revision, |route| {
+        serde_json::from_value(fetch(route)?).map_err(|error| error.to_string())
+    })
+}
+
+pub(super) fn read_job_pages(
+    run: &Run,
+    revision: &str,
+    mut fetch: impl FnMut(&str) -> Result<Jobs>,
+) -> Result<Vec<Job>> {
     let mut jobs = Vec::new();
     let mut identities = BTreeSet::new();
+    let mut total = None;
     for page in 1..=10 {
         let route = format!(
             "actions/runs/{}/attempts/{}/jobs?per_page=100&page={page}",
             run.id, run.run_attempt
         );
-        let response: Jobs =
-            serde_json::from_value(fetch(&route)?).map_err(|error| error.to_string())?;
-        if response.jobs.is_empty() || response.total_count > 1000 {
+        let response = fetch(&route)?;
+        if response.jobs.is_empty() || response.jobs.len() > 100 || response.total_count > 1000 {
             return Err("Incomplete or oversized prerequisite job inventory.".into());
+        }
+        if *total.get_or_insert(response.total_count) != response.total_count {
+            return Err("Prerequisite job inventory changed during pagination.".into());
         }
         for job in response.jobs {
             if job.id == 0
@@ -746,6 +759,23 @@ mod tests {
             })
         })?;
         Ok(())
+    }
+
+    #[test]
+    fn release_prerequisites_reject_shrinking_job_inventory() {
+        let mut page = 0;
+        let result = check_workflow("foundation.yml", &"a".repeat(40), &mut |route| {
+            if route.contains("/workflows/") {
+                return Ok(runs("foundation.yml"));
+            }
+            page += 1;
+            Ok(if page == 1 {
+                json!({"total_count":3,"jobs":[job(1,"changes","Select affected crates and app groups")]})
+            } else {
+                json!({"total_count":2,"jobs":[job(2,"foundation","Require every selected Foundation test group")]})
+            })
+        });
+        assert!(result.is_err_and(|error| error.contains("changed during pagination")));
     }
 
     #[test]
