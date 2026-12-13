@@ -2120,13 +2120,14 @@ impl State {
                 self.recovery_flush_now = true;
             }
             Event::HistoryLimited => self.transcript.history_limited = true,
-            Event::Stage(label) => {
+            Event::WorkingStage(label) | Event::Stage(label) => {
                 self.replace_streaming_stage();
                 self.stage = Some(label);
                 clear_and_shrink_buffer(&mut self.last_answer);
                 self.answer_complete = false;
                 self.awaiting_first_token = true;
-                self.transcript.begin_response_stage();
+                self.transcript
+                    .begin_response_stage(matches!(event, Event::Stage(_)));
                 self.set_status(label, false);
                 self.touch_conversation(self.active_or_routed_conversation());
             }

@@ -269,6 +269,7 @@ impl Transcript {
         };
         if self.messages[prompt_index].history_index.is_some()
             || self.messages[prompt_index].turn_prefix.is_some()
+            || self.messages[prompt_index].retry_prefix.is_some()
         {
             return false;
         }
@@ -500,7 +501,7 @@ mod tests {
         let mut transcript = Transcript::from_committed(&history);
         transcript.start_turn("Same prompt".into(), history.len());
         transcript.append("First draft", false);
-        transcript.begin_response_stage();
+        transcript.begin_response_stage(true);
         transcript.append("Partial revision", false);
         assert!(transcript.adopt_interrupted(&mut history));
         assert_eq!(history.len(), 4);
@@ -769,7 +770,7 @@ mod tests {
         let mut transcript = Transcript::default();
         transcript.push(Role::User, "Question".into());
         transcript.push(Role::Assistant, "Draft".into());
-        transcript.begin_response_stage();
+        transcript.begin_response_stage(true);
         transcript.append("Final", false);
         transcript.bind_committed(&[], &history);
         assert_eq!(transcript.messages[0].history_index, Some(0));

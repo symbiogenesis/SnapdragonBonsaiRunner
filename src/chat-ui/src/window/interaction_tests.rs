@@ -1623,7 +1623,7 @@ fn transcript_export_preserves_roles_spacing_and_visible_unicode_only() {
     transcript.push(Role::Assistant, String::new());
     transcript.append("Private thinking", true);
     assert_eq!(transcript.plain_text(), "You\nFirst line\n\n界");
-    transcript.begin_response_stage();
+    transcript.begin_response_stage(true);
     transcript.append("Answer 🌱\n", false);
     transcript.append("More private thinking", true);
     transcript.push(Role::User, String::new());

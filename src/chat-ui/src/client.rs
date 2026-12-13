@@ -625,6 +625,8 @@ pub(crate) enum Event {
         text: String,
         retry_required: bool,
     },
+    // Working stages can be displayed but never adopted as interrupted replies.
+    WorkingStage(&'static str),
     Stage(&'static str),
     Draft(String),
     // Extra effort restores a previously completed draft as one lifecycle

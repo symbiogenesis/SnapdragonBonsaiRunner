@@ -1171,6 +1171,51 @@ mod tests {
     }
 
     #[test]
+    fn interruption_keeps_working_stages_out_of_retry_and_recovered_history() -> std::io::Result<()>
+    {
+        for reviewing in [false, true] {
+            let (mut state, commands) = fixture();
+            let prefix = state.committed.clone();
+            state.input = "Same question".into();
+            state.submit();
+            assert!(matches!(commands.try_recv(), Ok(Command::Send { .. })));
+            let prompt = state.transcript.messages[4].id;
+            state.model_event(client::Event::WorkingStage("Plan"));
+            state.model_event(client::Event::Text("Planning notes".into()));
+            state.model_event(client::Event::WorkingStage("Draft"));
+            state.model_event(client::Event::Text("Intermediate draft".into()));
+            if reviewing {
+                state.model_event(client::Event::Draft("Intermediate draft".into()));
+                state.model_event(client::Event::Stage("Review"));
+            }
+
+            let (mut recovered, incoming) = fixture();
+            recovered.restore_workspace(&state.workspace_bytes()?)?;
+            assert!(recovered.committed == prefix);
+            assert!(incoming.try_recv().is_err());
+
+            state.stop_generation();
+            assert!(matches!(commands.try_recv(), Ok(Command::Stop)));
+            state.model_event(client::Event::Stopping("Same question".into()));
+            state.model_event(client::Event::Stopped);
+            assert_eq!(state.input, "Same question");
+            assert!(state.committed == prefix);
+            assert!(state.transcript.plain_text().contains("Intermediate draft"));
+            assert!(commands.try_recv().is_err());
+            recovered.restore_workspace(&state.workspace_bytes()?)?;
+            assert!(recovered.committed == prefix);
+            state.message_action(MessageAction::Retry(prompt));
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(Command::Send { text, .. }) if text == "Same question"
+            ));
+            assert_eq!(state.transcript.messages[4].id, prompt);
+            assert_eq!(state.transcript.messages.len(), 6);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn retry_response_branches_partial_answer_from_original_prefix_and_keeps_source() {
         let (mut state, commands) = fixture();
         let source = state.active_conversation;
@@ -1995,7 +2040,7 @@ mod tests {
         st.input = "Extra effort task".into();
         st.submit();
         assert!(matches!(cmds2.try_recv(), Ok(Command::Send { .. })));
-        st.model_event(client::Event::Stage("Extra effort: Drafting (2/3)"));
+        st.model_event(client::Event::WorkingStage("Extra effort: Drafting (2/3)"));
         st.model_event(client::Event::Text("D1".into()));
         st.model_event(client::Event::Continuing(2));
         assert_eq!(

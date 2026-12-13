@@ -85,6 +85,7 @@ impl ModelLifecycle {
             | Event::HistoryLimited
             | Event::SearchConversations(_)
             | Event::Continuing(_)
+            | Event::WorkingStage(_)
             | Event::Stage(_)
             | Event::Draft(_)
             | Event::RetainedAnswer(_)

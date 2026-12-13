@@ -976,7 +976,7 @@ fn transcript_accounting_preserves_replacement_stage_clear_and_last_two() {
     assert_eq!(transcript.text_bytes, "界".len());
     transcript.replace_response("🌱 answer", Some("考"));
     assert_byte_accounting(&transcript);
-    transcript.begin_response_stage();
+    transcript.begin_response_stage(true);
     assert_eq!(transcript.messages.len(), 3);
     assert_byte_accounting(&transcript);
     transcript.replace_response("短", None);

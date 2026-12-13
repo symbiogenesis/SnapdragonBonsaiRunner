@@ -798,18 +798,29 @@ impl Transcript {
         self.trim();
     }
 
-    pub(super) fn begin_response_stage(&mut self) {
-        let turn_prefix = self.messages.last().and_then(|message| message.turn_prefix);
-        if let Some(message) = self.messages.last_mut() {
-            message.pending = false;
-        }
-        if self.messages.last().is_some_and(|message| {
-            message.role == Role::Assistant
-                && (!message.body.is_empty() || !message.reasoning.is_empty())
-        }) {
+    pub(super) fn begin_response_stage(&mut self, is_answer: bool) {
+        let Some(previous) = self
+            .messages
+            .last_mut()
+            .filter(|m| m.role == Role::Assistant)
+        else {
+            return;
+        };
+        // Only the current answer may be adopted after Stop or recovery. Keep
+        // the prompt binding across planning, drafts and empty stage changes.
+        previous.turn_prefix = None;
+        previous.pending = false;
+        if !previous.body.is_empty() || !previous.reasoning.is_empty() {
             self.push(Role::Assistant, String::new());
+        }
+        if is_answer {
+            let prefix = self
+                .messages
+                .iter()
+                .rfind(|m| m.role == Role::User)
+                .and_then(|prompt| prompt.turn_prefix);
             if let Some(message) = self.messages.last_mut() {
-                message.turn_prefix = turn_prefix;
+                message.turn_prefix = prefix;
             }
         }
     }
