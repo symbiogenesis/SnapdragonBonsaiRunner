@@ -722,6 +722,45 @@ unknown. The dedicated temporary target was removed and Cargo's shared build
 cache retained. No model, benchmark, complete suite or CI ran. Native lint
 acceptance on corrected source and matched X1/X2 request timing remain open.
 
+#### Short verification and packed projection candidate
+
+Compare Prism 0.1.58 with the [integrated source pair](../tools/cpu-bundle/README.md#current-source-preparation-and-capture)
+ending at `d159cb7`. Runner's runtime and helper pins stay at the release.
+
+- PQ2 SDOT shares its odd tail with the unrolled loop. NEON Q8_K narrows
+  rounded words directly and checks block extrema. PTQ1 reuses adjacent
+  base-three residues and reduces integer lanes with pairwise addition.
+- PQ2 I8MM streams row pairs for two through seven tokens, avoiding a
+  1–4 KiB expanded weight tile. The eight- and sixteen-token kernels keep
+  native output pairs together. Inspect sixteen-token code for spills.
+- Each prepared PQ2 or PTQ1 eight-row result shrinks from 2,048 bytes to
+  256 bytes through eight tokens and 512 bytes for nine through sixteen.
+  NEON WY prefill reads each initial state row pair eleven times for
+  sixteen tokens, down from sixteen, retaining the per-dot reduction order.
+- A two-token Swift packed attention tile can use eight or twelve workers
+  instead of four. Four tokens can use sixteen instead of eight. Splitting
+  a six-head group keeps the score budget fixed but can scan its KV history
+  two or three times. Compare short and long histories separately. A failed
+  split replays the first failing group in original head order after join.
+
+On 2026-12-13 one integration workload took 290 seconds through scratch
+cleanup (360 estimated, 420 allowed for cold builds, checks and cleanup).
+Cargo ran locked and offline on `nightly-2026-11-09-aarch64-pc-windows-msvc`.
+Strict Release Clippy on all targets for `prism-inference` and `bonsai-neon-dot`
+with parallel rows exited 101 on intermediate source. After corrections it
+passed on native ARM64 and the x86_64 fallback compile check. Changed-file
+format and source-language checks passed. Native focused tests passed all
+five I8MM parity cases, sixteen helper and sixteen runtime cases. Capability
+guards can return early. Individual instructions were not traced.
+
+The initial power helper rejected the status option. Aggregate start and
+first native lint endpoints are unknown. The fallback check first observed
+AC at 95% with saver unknown. The successful tests and final lint checks
+started and ended on AC at 96% with saver off. Cleanup ended the same way. Continuous
+power is unknown. Temporary output was removed and Cargo's shared cache
+retained. No model, benchmark, full suite or CI ran. The counts above
+describe source changes. End-to-end performance on X1 and X2 remains open.
+
 ### Prepared packed-KV queries and CPU preparation reuse
 
 - Prepare each immutable rotated query before scanning keys, moving query/

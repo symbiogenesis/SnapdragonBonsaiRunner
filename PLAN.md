@@ -926,7 +926,10 @@ to reviewed shared paths. Performance claims stay device-specific.
   Cover direct NEON scale loads for 1/4/8/16 rows, malformed and unaligned
   tails, retained I8MM panel identity and joined BF16/Q8 siblings. Verify
   direct PTQ1 by Q8_K against original PQ2 and scalar controls, preserving
-  scales, transforms, block boundaries and FMA order.
+  scales, transforms, block boundaries and FMA order. For the
+  [short verification and packed projection candidate](docs/cpu-kernels.md#short-verification-and-packed-projection-candidate),
+  inspect sixteen-token I8MM spills and compare short tiles over short and
+  long histories at 8, 12 and 16 workers separately from the four-worker run.
 - [ ] **Preparation and fusion.** Qualify [dispatch, tiles and adapters](docs/cpu-kernels.md#cpu-preparation-candidates)
   and [fusion and precision](docs/cpu-kernels.md#fusion-witnesses-precision-admission-and-few-token-tiles).
   Count completed fusions and reject unsupported callbacks before execution.

@@ -103,6 +103,14 @@ and adapter-free PQ2, K4/V4, four-worker, 16-token prefill controls to both
 arms on each family. Attribute wide top-k separately with a sampler that
 actually requests more than 128 candidates.
 
+For the [short verification and packed projection candidate](../../docs/cpu-kernels.md#short-verification-and-packed-projection-candidate),
+compare `069ce010062af1550f5ace82a450087d41b18866` with
+`d159cb70ac946e1d2ed79d33ac9126cb32f35907`. Both carry the three collector
+files reviewed at `77ce1af2` and share the manifests, lockfile, compiler pin
+and native-hash sources. Use the same checked builds and adapter-free PQ2,
+K4/V4, four-worker, 16-token prefill controls on X1 and X2. Short verification
+tiles, higher worker counts, adapters and explicit PTQ1 need separate coverage.
+
 ## Current-source offline admission
 
 Pass a JSON request on stdin to `bonsai-tools cpu-evaluation --request -`:
