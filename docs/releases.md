@@ -202,6 +202,16 @@ Keep Runner `main` at the reserved preparation commit through publication and
 verification. To clear a stuck local `main` reservation when no release run is
 active, use `-AbandonReservation`.
 
+If the local push guard rejects Runner before GitHub receives the preparation,
+keep the original operation. Confirm GitHub still has the reviewed base and no
+release run or tag. Clear its idle reservation with `-AbandonReservation`, revert
+only that local preparation with `git revert`, then commit the source repair.
+Run `-RefreshRunnerSource` with the original operation name and review the plan
+before resuming `-Publish`. The coordinator requires the pre-bump version, keeps
+the rejected commit in local history and checks for a moved remote, a tag,
+a dispatch or a draft before retiring its preparation ref. A pushed preparation
+cannot use this path.
+
 Releasing Prism `>= 0.1.55` alongside Runner satisfies `prismRuntimeSupport`
 (`minPrismVersion: "0.1.55"` in [zwz2-mmproj.lock.json](../config/zwz2-mmproj.lock.json))
 for ZwZ2 Q8_0 projector promotion qualification; keep `defaultEnabled: false`

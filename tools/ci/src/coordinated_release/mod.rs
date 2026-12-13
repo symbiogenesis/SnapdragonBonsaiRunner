@@ -833,6 +833,27 @@ fn reviewed_runner_base(root: &Path, local: &str, remote: &str) -> Result<String
     Ok(remote.to_owned())
 }
 
+// A push guard can reject a preparation after the local fast-forward. Keep
+// that commit reachable in main's history and only supersede its private
+// preparation ref after checking the original remote base and release state.
+fn check_reverted_preparation(
+    root: &Path,
+    prepared: &str,
+    head: &str,
+    reviewed_remote: &str,
+    remote: &RemoteRefs,
+) -> Result<()> {
+    if remote.main_commit != reviewed_remote
+        || remote.tag_commit.is_some()
+        || prepared == head
+        || !is_ancestor(root, prepared, head)?
+        || is_ancestor(root, prepared, reviewed_remote)?
+    {
+        return Err("Refresh requires a reverted local preparation, the original GitHub main and no release tag.".into());
+    }
+    Ok(())
+}
+
 fn deploy(
     prism: &ReleaseSource<'_>,
     runner: &ReleaseSource<'_>,
@@ -1338,6 +1359,7 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
             no_wait,
         )?,
     };
+    let original_runner_remote = plan.published_runner_base(None).to_owned();
     if !existing || action == Some("--refresh-runner-source") {
         plan.runner_remote_base = Some(reviewed_runner_base(
             &runner,
@@ -1416,18 +1438,45 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     }
     if action == Some("--refresh-runner-source") {
         if !existing
-            || runner.recorded_commit()?.is_some()
+            || reservation.is_some()
             || runner_crates_commit.is_some()
             || !is_ancestor(runner.root, runner.base_commit, &runner_head)?
         {
             return Err(
-                "Refreshing Runner requires an existing operation, a fast-forwarded main, and no prepared Runner release commit."
+                "Refreshing Runner requires an existing operation, a fast-forwarded main, no helper bump and no active reservation."
                     .into(),
             );
         }
         runner.check_local_tag(None)?;
         manifests::verify_runner_source(runner.root, &plan)?;
         runner_source::verify_inventory(runner.root, &runner_head, &name, true)?;
+        if let Some(prepared) = runner.recorded_commit()? {
+            if read_optional(&state.join("runner"))?.is_some() {
+                return Err("Cannot supersede a legacy Runner preparation receipt.".into());
+            }
+            check_reverted_preparation(
+                runner.root,
+                &prepared,
+                &runner_head,
+                &original_runner_remote,
+                &runner.remote_refs()?,
+            )?;
+            github::require_unpublished_runner(
+                runner.root,
+                &prepared,
+                &plan.runner_version,
+                &state,
+            )?;
+            if validate_checkout(runner.root, RUNNER)? != runner_head {
+                return Err("Runner main moved during release refresh.".into());
+            }
+            // Compare-and-delete under the operation lock. If writing the plan
+            // is interrupted, the ordinary pre-preparation refresh can resume.
+            git(
+                runner.root,
+                &["update-ref", "-d", &runner.recorded_ref(), &prepared],
+            )?;
+        }
         plan.runner_base_commit = runner_head;
         let summary = serde_json::to_string_pretty(&plan).map_err(|error| error.to_string())?;
         write_state(&plan_file, summary.as_bytes())?;
@@ -1680,6 +1729,47 @@ mod tests {
         fs::create_dir_all(operation_state_dir(root, "test").join("plan.json"))
             .map_err(|error| error.to_string())?;
         assert!(load("test", false).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn refresh_only_supersedes_an_unpublished_ancestor_on_the_reviewed_remote() -> Result<()> {
+        let scratch = crate::impact::workspace::ScratchDir::new("BonsaiRefresh")?;
+        let root = scratch.path();
+        git(root, &["init"])?;
+        let commit = |message: &str| {
+            git(
+                root,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "--allow-empty",
+                    "--no-gpg-sign",
+                    "-m",
+                    message,
+                ],
+            )?;
+            revision(root, "HEAD")
+        };
+        let base = commit("Reviewed remote")?;
+        let prepared = commit("Local preparation")?;
+        let head = commit("Review reverted preparation")?;
+        let mut remote = RemoteRefs {
+            main_commit: base.clone(),
+            tag_commit: None,
+        };
+        check_reverted_preparation(root, &prepared, &head, &base, &remote)?;
+        assert!(check_reverted_preparation(root, &prepared, &prepared, &base, &remote).is_err());
+        assert!(check_reverted_preparation(root, &prepared, &base, &base, &remote).is_err());
+        remote.tag_commit = Some(prepared.clone());
+        assert!(check_reverted_preparation(root, &prepared, &head, &base, &remote).is_err());
+        remote.tag_commit = None;
+        remote.main_commit.clone_from(&prepared);
+        assert!(check_reverted_preparation(root, &prepared, &head, &base, &remote).is_err());
+        assert!(check_reverted_preparation(root, &prepared, &head, &prepared, &remote).is_err());
         Ok(())
     }
 

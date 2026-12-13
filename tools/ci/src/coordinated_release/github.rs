@@ -900,6 +900,22 @@ pub(super) fn verify_published_runner(
     Ok(true)
 }
 
+pub(super) fn require_unpublished_runner(
+    root: &Path,
+    revision: &str,
+    version: &str,
+    state: &Path,
+) -> Result<()> {
+    let release = runner_release(root, revision, version, state)?;
+    if release.workflow.dispatch_record()?.is_some()
+        || release.workflow.prior_run()?.is_some()
+        || release.release_object()?.is_some()
+    {
+        return Err("Cannot replace a dispatched, drafted or published Runner release.".into());
+    }
+    Ok(())
+}
+
 pub(super) fn require_idle_runner(
     root: &Path,
     revision: &str,
