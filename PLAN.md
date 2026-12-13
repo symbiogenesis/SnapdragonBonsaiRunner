@@ -204,9 +204,16 @@ gates pending.
 - [ ] **Measure [source launch](docs/development-guide.md#contributor-source-launch).**
   Compare X1 cold and unchanged time to first frame and readiness with staged
   text/speech setup, parallel preparation and runtime/broker overlap. Check
-  whole-file SHA-256, short tails, mapped/buffered fallback and one pending
-  prefetch hint. On runtime, adapter or projector rejection, cancel peer
-  hashing, join workers and surface the original failure.
+  whole-file SHA-256, short tails and mapped/buffered fallback. On runtime,
+  adapter or projector rejection, cancel peer hashing, join workers and
+  surface the original failure.
+
+  For `#15`, qualify [verified section inheritance and chunked hashing](docs/swift-memory.md#mapping-and-startup)
+  with compiled controls for PQ2, PTQ1, projector, output parent and supervisor
+  directory. Bind signed manifests to whole-file digests before enabling chunked
+  locks. Verify every byte on cold and warm launches, X1 crypto throughput and X2
+  read-ahead versus ordered hashing. Check 16 MiB hints, one pending window,
+  4 MiB checkpoints, tails, cancellation and joins.
 - [ ] **Verify [long-chat recovery](docs/ui-architecture.md#long-drafts-and-context-guidance).**
   Exercise whole-turn trimming and oversized current turns across count,
   images, Unicode, escaped bytes and exact tokens. Compare incremental context
@@ -387,7 +394,7 @@ gates pending.
   Require independent justification and counterexamples for coverage changes.
   Verify mapped and buffered reads and truncation rejection on Windows ARM64
   in `stream_index_reads_sparse_gguf_across_four_gib`.
-- [ ] Retain Prism receipts for HTTP and worker token counts, adapter readiness,
+  Retain Prism receipts for HTTP and worker token counts, adapter readiness,
   scales, mid-graph cancellation, reset and stale-state rejection.
 - [ ] Run `swift_model_check rollback` on source-bound PQ2. Compare all token,
   logit and KV/GDN/convolution bits before reset, then compare continuation
@@ -400,11 +407,6 @@ gates pending.
   removing them. Check the [runtime contract](docs/native-rust-engine.md),
   rendered bytes and IDs across role and variable changes, seeded rollback,
   joined top-p weight and cutoff bits, sparse/dense top-k and greedy maxima.
-- [ ] Compare 8/16/32/64-token CPU prefill, `wy-f32`, spin-then-park workers,
-  grouped packed KV and resident Hexagon decode on X1/X2. Verify admission,
-  scratch, fallback and complete-request benefit. Require 0 ULP for six-head
-  and paired-token score/value reuse. Extend tiles or online softmax only for
-  a measured gap at the selected context.
 - [ ] Qualify [latest-prefix reuse](docs/native-rust-engine.md#latest-prefix-reuse)
   across service, broker and UI, then `prompt-end-and-latest` with 1–8 saved
   checkpoints and a byte limit. Compare edits and switches with fresh execution,
@@ -412,6 +414,10 @@ gates pending.
   Measure RAM and multi-turn first-token latency. After reuse and tiled parity,
   use [split and resume](docs/inference-algorithms.md#split-and-resume-prefill-checkpoints)
   to decide whether interior checkpoint exports reduce first-token latency.
+
+  After M1/M2, test [warm KV headroom](docs/swift-memory.md#warm-kv-headroom-measurement)
+  across reuse, divergence, Stop and Retry. Admit incremental commit within
+  the launch cap only if the margin survives pressure and rollback.
 - [ ] **`#30`–`#34`, `#36` — Verify sampled suffixes against serial decode.**
   Compare every logit, sampler draw and committed state through rejection,
   Stop, caps and failed delivery. Verify authenticated `speculative.n_max`
@@ -431,12 +437,14 @@ gates pending.
   Reconcile proposal, verification, acceptance, replay and truncation counts.
   Require matched-power X1/X2 whole-request gains separately for standalone
   prose and DaisyRose coding/copying before enabling speculation.
-- [ ] Screen DFlash2 and `#35` embedding/head sharing only with compatible
-  published Bonsai weights. Verify model, tokenizer, basis, scale, adapter,
-  feature order and mask identity, atomic rollback and full two-model costs.
 - [ ] For selected [cache and transfer paths](docs/inference-algorithms.md#cache-batch-and-transfer-planning),
   verify page identity, single ownership, queue bounds and terminal completion
   before reuse, including cancellation. Check whole-request benefit.
+
+  For `#43`, extend range dependencies and completion fences to asynchronous
+  Adreno and signed Hexagon transfers. Validate staging banks, DMA32 strides,
+  aliases, large offsets and terminal ownership through partial submission,
+  timeout and cancellation before mapped access or release.
 - [ ] Consider factor recovery or `#37` delayed updates only for measured
   state-copy costs. Checkpoint pending inputs, cursors and materialization
   state. Require a
@@ -760,17 +768,20 @@ and compare ordinary controls and constant steering at the same site.
   commit and physical memory across 8K–256K in M1–M3. Verify `rsq4kvf` at
   16,896 bytes/token, tails, rollback and shared pages. Measure capacity-first
   CPU headroom and latency. Credit omitted NPU payloads, PTQ1 or evictable
-  mappings only once, after verifying residency and recovery under `#15`–`#18`
-  and `#41`.
+  mappings only once, after verifying residency and recovery under `#15`–`#17`,
+  `#18` and `#41`.
+
+  For `#18`, verify mapped view retirement, live footprint, Job commit,
+  physical-RAM watchdog and NPU-fault recovery in M1–M3 before crediting mapped
+  or deduplicated host weights. Consider selective mapping only for a measured
+  storage cost. Check offsets across 4 GiB, truncation and independent
+  whole-file verification.
 - [ ] Compare [scratch capacity](docs/cpu-kernels.md#current-source-comparison-admission)
   with process and Job peaks. Verify packed-attention score reuse across
   serial heads per worker, including failure, adapters, cancellation, state
   and latency. Keep charges until usable savings are measured. Investigate
   remaining heap churn only if unexplained by capacity. Compare typed reuse
   and an arena only for a measured common lifetime including worker joins.
-- [ ] After M1/M2, test [warm KV headroom](docs/swift-memory.md#warm-kv-headroom-measurement)
-  across reuse, divergence, Stop and Retry. Admit incremental commit within
-  the launch cap only if the margin survives pressure and rollback.
 - [ ] Open K4/V3 only with a compatible reviewed release. Repeat K1/Q1 at
   selected capacities with adapters. After K1, K4/V3 and M3, consider
   [affine V2](docs/quantized-kv.md#affine-two-bit-value-capacity-screen)
@@ -824,7 +835,8 @@ and compare ordinary controls and constant steering at the same site.
   at most 10% slowdown per task where timing qualifies. Add direct evidence
   checks for absolute responsiveness. Without eligible timing, keep latency
   unresolved and require those checks before claiming capacity-led usability.
-- [ ] Qualify packed attention, scalar/NEON parity, discovery, exact checkpoints,
+
+  Qualify packed attention, scalar/NEON parity, discovery, exact checkpoints,
   prefix and adapter changes, cancellation and fresh FP16 recovery. Compare
   [fitted scales](docs/quantized-kv.md#fitted-value-scale-candidate) (`rsq4vf`,
   `rsq4kvf`) against `rsq4` for encoding cost, complete latency and K1 quality.
@@ -893,9 +905,10 @@ to reviewed shared paths. Performance claims stay device-specific.
   authenticated readiness on X1 and X2. Verify the separate default
   [decode and prefill budgets](src/cpu-policy/src/hardware.rs) of 8/12 on X1
   and 8/16 on X2. Run the supervised row-pool regression, then compare
-  [wait policies](docs/cpu-kernels.md#cpu-worker-wait-comparison) at idle and
-  under speech/UI load. Check wakeup and shutdown. Cap caller spin only if
-  its measured cost affects token gaps or CPU use.
+  [wait policies](docs/cpu-kernels.md#cpu-worker-wait-comparison), including
+  spin-then-park, at idle and under speech/UI load on both families. Check
+  wakeup, shutdown, admission, scratch, fallback and complete-request benefit.
+  Cap caller spin only if its measured cost affects token gaps or CPU use.
 - [ ] **Decide whether to promote the integrated CPU changes.** Start with
   [reviewed source pairs](tools/cpu-bundle/README.md#current-source-preparation-and-capture)
   and prebuilt arms. Verify [collector admission](docs/cpu-kernels.md#current-source-comparison-admission),
@@ -921,7 +934,10 @@ to reviewed shared paths. Performance claims stay device-specific.
   fitted-scale error and direct rotations against exhaustive records. Check
   ordered binary64 K3/K4 scores, grouped and paired scans, exact F32 scale
   reuse, zero scales, shared head schedules and late rejection across 64-row
-  tails. Compare short and long K4/V4 requests and isolate cache-write cost.
+  tails. Require 0 ULP for six-head and paired-token score/value reuse.
+  Compare grouped packed KV on X1 and X2 across short and long K4/V4 requests,
+  accounting for admission, scratch, fallback and complete-request benefit.
+  Isolate cache-write cost.
 - [ ] **Causal prefill and attention.** Verify [bounded score growth](docs/cpu-kernels.md#bounded-attention-score-growth)
   and [parallel prompt attention](docs/cpu-kernels.md#parallel-packed-cache-prompt-attention).
   Include poisoned score slices, reservation failure, scheduler rebuilds,
@@ -930,10 +946,13 @@ to reviewed shared paths. Performance claims stay device-specific.
   and final logits with one worker and parallel workers. Preserve `#29` FP16
   probability order, group-aligned tails and separate FP16 and packed paths.
   Run both compiled variants of the `rsq4kvf` GQA-6 case over 65 pages plus
-  three rows.
+  three rows. Compare 8/16/32/64-token CPU prefill on X1 and X2 for admission,
+  scratch, fallback and complete-request benefit. Extend tiles or online
+  softmax only for a measured gap at the selected context.
 - [ ] **Recurrent state.** Qualify [rotation and convolution](docs/cpu-kernels.md#exact-rotation-butterflies-bf16-row-pairs-and-recurrent-validation),
   [provisional GDN](docs/cpu-kernels.md#provisional-gdn-and-prepared-current-token-kv)
-  and WY prefill. Check `#27` fused three-tap convolution on X1, singleton
+  and `wy-f32` prefill. Compare admission, scratch, fallback and complete-request
+  benefit on X1 and X2. Check `#27` fused three-tap convolution on X1, singleton
   prefill separately from decode, RMS scope, positive-zero and resumed state,
   nonfinite operands with zero coefficients, eight-row publication and
   immutable replay after late overflow. Time cold K4/V4 and FP16 value scans
@@ -1000,6 +1019,12 @@ Apply these gates to each signed candidate under the
 - [ ] **NPU-3** Verify live placement, VTCM, DMA, mappings, cache and resources
   outside Job commit. Reserve whole requests. Enforce the guarded bridge's
   24,000-attempt lifetime across resets independently of native-Q2 serving.
+
+  For `#41`, fit PQ2/PTQ1 packing and IOVA placement to queried VTCM. Check
+  lossless transcode, DSP discovery, map retries, 4096/128 alignment and
+  host release and rebinding with CPU prefill disabled. Test fallback and
+  release-gated `SB2HQ2C1` cache integrity with 4 MiB buffered SHA-256 reads.
+  Compare cold NEON packing with scalar bytes, parallel packing and cache hits.
 - [ ] **NPU-4** Test fresh, reused and edited prefixes, full reservations,
   repeat requests, Stop/Retry/reset, queue saturation, pressure, failed
   mappings, unsupported shapes, stale caches and loss. Prove state rollback
@@ -1007,6 +1032,11 @@ Apply these gates to each signed candidate under the
 - [ ] **NPU-5** Compare repeated answers with matched CPU defaults. Charge
   startup, transfers, RPC and waits. Require [promotion benefit](docs/validation.md#promotion-criteria),
   resources, Q1/U5 quality, responsiveness, thermal and matched-power verdicts.
+
+  For `#44`, compare FastRPC waits versus polling at 0–500 ms and sustained
+  versus burst power separately on each family. Check full latency, thermal
+  behavior, throttling and responsiveness. Require valid energy telemetry
+  for energy claims and record charge change separately.
 - [ ] **NPU-6** Verify pinned helpers, signed kernels, broker and launcher
   readiness, authentication, counts, one-slot cancellation, child-only
   environment, override rejection and isolation beyond the Job. Test clean
@@ -1037,9 +1067,17 @@ Apply these gates to each signed candidate under the
   geometry, generation, ranges, ABI and adapter dependencies. Reject nonfinite
   inputs before import. Invalidate on remap, fault, release or shape change.
 - [ ] Compare serial hybrid, whole Adreno graph and tiled CPU prefill with
-  resident Hexagon decode. Verify contiguous handoffs, generation counts and
-  rollback. Test two-bank row, layer and byte leases and terminal drain before
-  overlapping work. Measure actual overlap, contention and transfer costs.
+  resident Hexagon decode on X1 and X2. Verify admission, scratch, fallback,
+  contiguous handoffs, generation counts, rollback and complete-request benefit.
+  Test two-bank row, layer and byte leases and terminal drain before overlapping
+  work.
+
+  After NPU-3 through NPU-5 and `#43`, compare [DMA overlap](tools/hexagon/packed-projection.md#dma-overlap-preparation)
+  under `#42` with unchanged arithmetic. Check v81 double buffering, HVX unpack,
+  HMX ABI, tails and drain. Measure overlap, contention and transfers. Gate
+  FP16 GDN separately with CPU/HVX fallback. Require a reproducible
+  [T15 certificate](docs/open-math-conjectures.md#gated-deltanet-non-normal-stability-and-recurrent-state-capacity)
+  within tolerance before admitting truncated Neumann approximations.
 - [ ] Qualify FFN chains, sibling and multi-tile N=1 packets and tile-major
   reuse. With a signed N>1 solver, implement causal verification and prefill.
   Compare K-block and row partitions with N=1 including RHS preparation,
@@ -1055,7 +1093,8 @@ Apply these gates to each signed candidate under the
 
 Open a [screening item](docs/research-register.md#august-to-november-2026-screening-ledger)
 only with its measured bottleneck or prerequisite, target capability, bounded
-workload and applicable trust, license and numerical checks. C1 owns the
+workload and applicable trust, license and numerical checks. This also applies
+to `#15`, `#18` and `#41`–`#44` in their owning entries. C1 owns the
 [Runner checks](docs/validation.md#focused-local-checks) for `#8`, `#14` and
 `#45`–`#51`. R2 owns Prism checks. Accelerator promotion requires hosted CI,
 the reviewed runtime pin and matched host/device evidence on physical
@@ -1063,33 +1102,25 @@ hardware. Keep sustained claims pending when work cannot fit its allowance.
 
 ### Memory, loading and approximate cache
 
-- [ ] **#15** Qualify [verified section inheritance and chunked hashing](docs/swift-memory.md#mapping-and-startup).
-  Verify PQ2, PTQ1 and projector paths, output parent and supervisor directory
-  in the compiled controls. Bind signed manifests to whole-file digests
-  before enabling chunked locks. Verify all bytes on cold and warm launches,
-  X1 crypto throughput and X2 read-ahead versus ordered hashing. Check 16 MiB
-  hints, one pending window, 4 MiB checkpoints, tails, cancellation and joins.
 - [ ] **#16 and #17** After tracing staging or storage stalls, compare bounded
   aligned staging reuse or device-aligned unbuffered I/O independently.
   Require faster cold readiness, exact digests, logical seeks and buffered
   fallback. Separate disk waits from hashing for each verifier.
-- [ ] **#18** Verify mapped view retirement, live footprint and calibrated COW
-  admission. Require M1–M3 Job commit, physical-RAM watchdog and NPU-fault
-  recovery before crediting mapped or deduplicated host weights. Consider
-  selective mapping only for measured storage cost. Include offsets crossing
-  4 GiB, truncation and independent whole-file verification.
 
 ### CPU kernel tuning
 
-- [ ] **#23** For a measured projection bottleneck, compare multirow activation
-  reuse, register pressure and cache behavior with fixed reduction order.
+- [ ] **CPU projection screens `#23` and `#24`.** For `#23`, require a measured
+  projection bottleneck before comparing multirow activation reuse, register
+  pressure and cache behavior with fixed reduction order.
   Include post-0.1.53 decode, 16-row tiles, grouped GQA, LUTs, partial CPU
   dispatch, 1/4/8/12 decode workers and 64-token COW. Qualify suffix (1–8)
   and tiled vision separately. For [speech kernels](docs/cpu-kernels.md#speech-kernel-mapping-and-k-quant-source-controls-pending-modeldevice-qualification),
   compare X1 TTS at 8/12 threads and ASR at 8/10.
-- [ ] **#24** Measure projection crossover for decode, 2–9 verification tokens
-  and larger prefill tiles. Cover odd tails, SDOT/I8MM, prefetch, row-pool
-  participation, grouped KV, GDN, multi-rank adapters and small-N Adreno.
+
+  Run `#24` as a separate projection crossover measurement for decode, 2–9
+  verification tokens and larger prefill tiles. Cover odd tails, SDOT/I8MM,
+  prefetch, row-pool participation, grouped KV, GDN, multi-rank adapters and
+  small-N Adreno.
   Require 0 ULP for exact paths and a separate profile for changed rounding.
 
 ### Accelerator kernels and power
@@ -1109,24 +1140,6 @@ hardware. Keep sustained claims pending when work cannot fit its allowance.
   and barriers. Measure serving latency and sustained pressure/TDR. After
   verifier parity, screen [query-row reuse](docs/adreno.md#kv-reuse-across-verifier-query-rows)
   or native `rsq4kvf` only for measured KV traffic, with separate quality gates.
-- [ ] **#41** Fit PQ2/PTQ1 packing and IOVA placement to queried VTCM. Check
-  lossless transcode, DSP discovery, map retries, 4096/128 alignment and
-  host release and rebinding with CPU prefill disabled. Test fallback and
-  release-gated `SB2HQ2C1` cache integrity with 4 MiB buffered SHA-256 reads.
-  Compare cold NEON packing with scalar bytes, parallel packing and cache hits.
-- [ ] **#42** After NPU-3 through NPU-5 and `#43`, compare [DMA overlap](tools/hexagon/packed-projection.md#dma-overlap-preparation)
-  with unchanged arithmetic, including v81 double buffering, HVX unpack, HMX
-  ABI, tails and drain. Gate FP16 GDN separately with CPU/HVX fallback.
-  Require a reproducible [T15 certificate](docs/open-math-conjectures.md#gated-deltanet-non-normal-stability-and-recurrent-state-capacity)
-  within tolerance before admitting truncated Neumann approximations.
-- [ ] **#43** Extend range dependencies and completion fences to asynchronous
-  Adreno and signed Hexagon transfers. Validate staging banks, DMA32 strides,
-  aliases, large offsets and terminal ownership through partial submission,
-  timeout and cancellation before mapped access or release.
-- [ ] **#44** Compare waits versus polling (FastRPC 0–500 ms) and sustained
-  versus burst power separately on each family. Check full latency, thermal
-  behavior, throttling and responsiveness. Require valid energy telemetry
-  for energy claims and record charge change separately.
 
 ## Conditional research
 
@@ -1135,6 +1148,10 @@ hardware. Keep sustained claims pending when work cannot fit its allowance.
   requests and has a compatible published draft. Admit the full resource cost.
   Try scheduling or overlap only after a fixed chain saves net work and
   latency with spare capacity.
+
+  Screen DFlash2 and `#35` embedding/head sharing only with compatible
+  published Bonsai weights. Verify model, tokenizer, basis, scale, adapter,
+  feature order and mask identity, atomic rollback and full two-model costs.
 - [ ] **Evaluate [learned retrieval](docs/research-register.md#conditional-learned-corpus-retrieval)**
   only after frozen labels expose a relevance gap and search or indexing
   becomes a measured bottleneck. Compare Recall@k, nDCG@k, cluster balance,
