@@ -1,6 +1,8 @@
 //! Hosted public reconstruction orchestration with one original absolute budget.
 
-use super::{decode, digest, formats, integer, read, read_json, read_match, require, text, write_json};
+use super::{
+    decode, digest, formats, integer, read, read_json, read_match, require, text, write_json,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -134,7 +136,10 @@ fn canonical_directory(path: &Path) -> crate::Result<PathBuf> {
 }
 
 pub(super) fn directories(data: &Path, evidence: &Path, temporary: &Path) -> crate::Result<()> {
-    require(temporary.is_dir(), "runner temporary directory does not exist")?;
+    require(
+        temporary.is_dir(),
+        "runner temporary directory does not exist",
+    )?;
     let normalize = |path: &Path| {
         path.components()
             .map(|part| {

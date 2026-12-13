@@ -85,7 +85,8 @@ fn public_reference_rejects_aliased_and_git_output_directories() -> crate::Resul
     }
     let checkout = temporary.join("checkout");
     std::fs::create_dir(&checkout).map_err(|error| error.to_string())?;
-    std::fs::write(checkout.join(".git"), b"gitdir: fixture\n").map_err(|error| error.to_string())?;
+    std::fs::write(checkout.join(".git"), b"gitdir: fixture\n")
+        .map_err(|error| error.to_string())?;
     assert!(super::public::directories(&data, &checkout.join("evidence"), &temporary).is_err());
     assert!(!data.exists() && !evidence.exists());
     Ok(())
