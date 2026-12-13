@@ -462,6 +462,11 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
     wall-time, and working-set deltas), `mode: "heldout-pair"` (paired held-out
     projector comparison from `capture-projector` + U5 reviews), and
     `mode: "heldout-promotion"` (full U5 promotion comparison).
+    Discovery screens require the same recorded host and launch profile,
+    confirmed teardown and matching AC and battery saver observations across
+    both workloads and every request. A missing working-set peak leaves the
+    peak and its comparison delta null. Explicitly pinned source-built ZwZ2
+    servers remain eligible only for exploratory comparisons.
   - `compare-composition` and `readiness` (`track: "zwz2-projector"`): verify
     DaisyRose + ZwZ2 projector composition preservation and evaluate the 7-gate
     fail-closed readiness checklist (`apache2LicenseAndLock`,

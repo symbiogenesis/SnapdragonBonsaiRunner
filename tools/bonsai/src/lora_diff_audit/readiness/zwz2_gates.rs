@@ -329,57 +329,9 @@ pub(in super::super) fn replay_tokenizer(request: Value) -> crate::Result<Value>
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ProjectorDiscoveryInput {
-    receipt_path: PathBuf,
-    receipt_sha256: String,
-    helper_sha256: String,
-    #[serde(default)]
-    source_build_server_sha256: Option<String>,
-}
-
-impl ProjectorDiscoveryInput {
-    fn verify_and_read(
-        &self,
-        expected_projector: VisionProjector,
-    ) -> crate::Result<(Value, Value)> {
-        let pin_json = json!({
-            "receiptPath": self.receipt_path,
-            "receiptSha256": self.receipt_sha256,
-            "helperSha256": self.helper_sha256,
-            "sourceBuildServerSha256": self.source_build_server_sha256,
-        });
-        let pin: DiscoveryPin =
-            serde_json::from_value(pin_json).map_err(|e| crate::cli::bounded_json_error(&e))?;
-        let summary = pin.verify()?;
-        if summary["status"] == "unresolved" || summary["repeatableGap"].is_null() {
-            return Err(
-                "Projector discovery comparison requires completed discovery receipts.".into(),
-            );
-        }
-        let doc = read_verified_json(
-            &self.receipt_path,
-            &self.receipt_sha256,
-            "discovery receipt",
-        )?;
-        let receipt = doc.get("discovery").unwrap_or(&doc).clone();
-        let actual_variant = receipt
-            .get("projectorVariant")
-            .and_then(Value::as_str)
-            .unwrap_or("bonsai");
-        if actual_variant != expected_projector.as_str() {
-            return Err(format!(
-                "Expected projectorVariant '{}' in discovery receipt, got '{actual_variant}'.",
-                expected_projector.as_str()
-            ));
-        }
-        verify_power_pair(&receipt["ownerPowerBefore"], &receipt["ownerPowerAfter"])?;
-        Ok((summary, receipt))
-    }
-}
-
-fn discovery_metrics(receipt: &Value) -> crate::Result<(usize, usize, u64, u64, Vec<Value>)> {
+fn discovery_metrics(
+    receipt: &Value,
+) -> crate::Result<(usize, usize, u64, Option<u64>, Vec<Value>)> {
     let cases = crate::zwz2::cases("discovery")?;
     let rows = receipt["cases"]
         .as_array()
@@ -411,8 +363,7 @@ fn discovery_metrics(receipt: &Value) -> crate::Result<(usize, usize, u64, u64, 
             case_matched += hit;
             let wall = attempt["wallMilliseconds"]
                 .as_u64()
-                .or_else(|| attempt["requestWallMilliseconds"].as_u64())
-                .unwrap_or(0);
+                .ok_or("Missing discovery request time.")?;
             case_wall = case_wall.saturating_add(wall);
         }
         total_facts += case_total;
@@ -428,7 +379,7 @@ fn discovery_metrics(receipt: &Value) -> crate::Result<(usize, usize, u64, u64, 
     }
     let peak_ws = receipt["serverMemory"]["lifetimePeakWorkingSetBytes"]
         .as_u64()
-        .unwrap_or(0);
+        .filter(|&bytes| bytes > 0);
     Ok((matched_facts, total_facts, total_wall_ms, peak_ws, per_case))
 }
 
@@ -653,19 +604,31 @@ fn compare_projector_discovery_screen(request: Value) -> crate::Result<Value> {
         schema_version: u32,
         operation: String,
         mode: String,
-        bonsai: ProjectorDiscoveryInput,
-        zwz2: ProjectorDiscoveryInput,
+        bonsai: DiscoveryPin,
+        zwz2: DiscoveryPin,
     }
     let req: Req =
         serde_json::from_value(request).map_err(|e| crate::cli::bounded_json_error(&e))?;
     let _ = (req.schema_version, &req.operation, &req.mode);
-    let (bonsai_summary, bonsai_receipt) = req.bonsai.verify_and_read(VisionProjector::Bonsai)?;
-    let (zwz2_summary, zwz2_receipt) = req.zwz2.verify_and_read(VisionProjector::Zwz2)?;
-    if bonsai_summary["deviceModel"] != zwz2_summary["deviceModel"] {
+    let (bonsai_summary, bonsai_receipt) = verified_projector_discovery(&req.bonsai)?;
+    let (zwz2_summary, zwz2_receipt) = verified_projector_discovery(&req.zwz2)?;
+    if bonsai_summary["projectorVariant"] != VisionProjector::Bonsai.as_str()
+        || zwz2_summary["projectorVariant"] != VisionProjector::Zwz2.as_str()
+    {
+        return Err("Expected a Bonsai baseline and a ZwZ2 candidate.".into());
+    }
+    if bonsai_receipt["hostIdentity"] != zwz2_receipt["hostIdentity"]
+        || bonsai_summary["profile"] != zwz2_summary["profile"]
+        || bonsai_receipt["serverLaunchSettings"] != zwz2_receipt["serverLaunchSettings"]
+    {
         return Err(
-            "Projector discovery comparison requires the same Snapdragon device family.".into(),
+            "Projector discovery comparison requires matching host and launch profile.".into(),
         );
     }
+    verify_power_pair(
+        &bonsai_receipt["ownerPowerBefore"],
+        &zwz2_receipt["ownerPowerBefore"],
+    )?;
     let (b_hits, b_total, b_wall, b_mem, b_cases) = discovery_metrics(&bonsai_receipt)?;
     let (z_hits, z_total, z_wall, z_mem, z_cases) = discovery_metrics(&zwz2_receipt)?;
     let mut per_case_deltas = Vec::with_capacity(b_cases.len());
@@ -686,7 +649,9 @@ fn compare_projector_discovery_screen(request: Value) -> crate::Result<Value> {
         _ => None,
     };
     let fact_delta = i64::try_from(z_hits).unwrap_or(0) - i64::try_from(b_hits).unwrap_or(0);
-    let mem_delta = i64::try_from(z_mem).unwrap_or(0) - i64::try_from(b_mem).unwrap_or(0);
+    let mem_delta = z_mem
+        .zip(b_mem)
+        .and_then(|(z, b)| i64::try_from(i128::from(z) - i128::from(b)).ok());
     Ok(json!({
         "schemaVersion": 1,
         "operation": "compare-projector",
@@ -694,7 +659,7 @@ fn compare_projector_discovery_screen(request: Value) -> crate::Result<Value> {
         "deviceModel": bonsai_summary["deviceModel"],
         "promotionEligible": false,
         "bonsai": {
-            "receiptSha256": req.bonsai.receipt_sha256,
+            "receiptSha256": bonsai_summary["receiptSha256"],
             "matchedFacts": b_hits,
             "totalFacts": b_total,
             "totalWallMilliseconds": b_wall,
@@ -702,7 +667,7 @@ fn compare_projector_discovery_screen(request: Value) -> crate::Result<Value> {
             "repeatableGap": bonsai_summary["repeatableGap"],
         },
         "zwz2": {
-            "receiptSha256": req.zwz2.receipt_sha256,
+            "receiptSha256": zwz2_summary["receiptSha256"],
             "matchedFacts": z_hits,
             "totalFacts": z_total,
             "totalWallMilliseconds": z_wall,
@@ -4668,6 +4633,83 @@ mod tests {
     }
 
     #[test]
+    fn discovery_screen_requires_matched_inputs_and_power() -> crate::Result<()> {
+        use super::super::super::dr_g2_capture::{DiscoveryProfile, VisionMemoryStage};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .ok_or("Missing repo root.")?;
+        let dir = temp_dir("projector-discovery")?;
+        let baseline = stage_completed_x2_discovery(root, &dir)?;
+        let mut candidate = strict_dr_g2_json::<Value>(
+            &fs::read(dir.join("x2-discovery.json")).map_err(|e| e.to_string())?,
+        )?;
+        candidate["projectorVariant"] = json!("zwz2");
+        candidate["projectorIdentity"] = json!({
+            "sha256": bonsai_cpu_policy::ZWZ2_MMPROJ_SHA256,
+            "bytes": bonsai_cpu_policy::ZWZ2_MMPROJ_BYTES,
+        });
+        candidate["serverMemory"] = json!({"lifetimePeakWorkingSetBytes": 8_000_000_000_u64});
+        let compare = |receipt: &Value, swap: bool| -> crate::Result<Value> {
+            let (path, sha) = write_pinned(&dir, "candidate.json", receipt)?;
+            let mut pin = json!({
+                "receiptPath": path, "receiptSha256": sha, "helperSha256": baseline["helperSha256"]
+            });
+            if receipt["serverPinScope"] == "source-built-trial" {
+                pin["sourceBuildServerSha256"] = receipt["serverIdentity"]["sha256"].clone();
+            }
+            let (bonsai, zwz2) = if swap {
+                (&pin, &baseline)
+            } else {
+                (&baseline, &pin)
+            };
+            compare_projector(json!({
+                "schemaVersion": 1, "operation": "compare-projector", "mode": "discovery-screen",
+                "bonsai": bonsai, "zwz2": zwz2,
+            }))
+        };
+        let screen = compare(&candidate, false)?;
+        assert_eq!(screen["wallTimeRatio"], 1.0);
+        assert_eq!(screen["promotionEligible"], false);
+        assert_eq!(screen["zwz2"]["peakWorkingSetBytes"], 8_000_000_000_u64);
+        assert_eq!(screen.get("peakMemoryDeltaBytes"), Some(&Value::Null));
+        assert!(compare(&candidate, true).is_err());
+        let trial = compare(&source_trial_candidate(candidate.clone()), false)?;
+        assert_eq!(trial["promotionEligible"], false);
+        assert_eq!(trial["zwz2"]["serverPinScope"], "source-built-trial");
+
+        let mut changed = candidate.clone();
+        changed["hostIdentity"]["processor_identifier"] = json!("different processor");
+        assert!(compare(&changed, false).is_err_and(|e| e.contains("matching host")));
+        // A valid non-tiled observation is ineligible against this tiled baseline.
+        let profile = DiscoveryProfile::SingleImage;
+        let mut untiled = candidate.clone();
+        untiled["schemaVersion"] = json!(2);
+        untiled["profile"] = json!("single-image");
+        untiled["serverLaunchSettings"] = profile.launch_settings()?;
+        untiled["memoryBeforeIntake"] =
+            profile.memory_admission(25_000_000_000, VisionMemoryStage::Selection)?;
+        untiled["memoryAdmission"] =
+            profile.memory_admission(25_000_000_000, VisionMemoryStage::BeforeSpawn)?;
+        assert!(compare(&untiled, false).is_err_and(|e| e.contains("matching host")));
+
+        let battery = bonsai_cpu_policy::power::observed_snapshot(Some(false), false, Some(55));
+        candidate["cases"][0]["attempts"][0]["powerAfter"] = battery.clone();
+        assert!(compare(&candidate, false).is_err_and(|e| e.contains("power")));
+        // All endpoints match within each receipt but the two workloads disagree.
+        candidate["ownerPowerBefore"] = battery.clone();
+        candidate["ownerPowerAfter"] = battery.clone();
+        for case in candidate["cases"].as_array_mut().ok_or("Missing cases.")? {
+            for attempt in case["attempts"].as_array_mut().ok_or("Missing attempts.")? {
+                attempt["powerBefore"] = battery.clone();
+                attempt["powerAfter"] = battery.clone();
+            }
+        }
+        assert!(compare(&candidate, false).is_err_and(|e| e.contains("power")));
+        fs::remove_dir_all(&dir).map_err(|e| e.to_string())
+    }
+
+    #[test]
     fn discovery_metrics_aggregates_matched_facts_and_wall_times() -> crate::Result<()> {
         let cases = crate::zwz2::cases("discovery")?;
         let rows: Vec<Value> = cases
@@ -4693,7 +4735,7 @@ mod tests {
         assert_eq!(total, 12);
         assert_eq!(hits, 10);
         assert_eq!(wall, 6_600);
-        assert_eq!(mem, 8_000_000_000);
+        assert_eq!(mem, Some(8_000_000_000));
         assert_eq!(per_case.len(), 3);
         Ok(())
     }
