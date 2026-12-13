@@ -32,10 +32,11 @@ use super::{
     loopback_http_exchange, validate_output_path, validate_owner_clock_config,
 };
 
-pub(super) const TEXT_PARITY_PROMPT_ID: &str = "pq2-projector-text-parity";
-pub(super) const TEXT_PARITY_PROMPT_TEXT: &str = "Reply with exactly the single word READY.";
-pub(super) const TEXT_PARITY_MAX_TOKENS: u32 = 64;
-pub(super) const HELDOUT_IMAGE_MAX_TOKENS: u32 = COMPLETION_CAP;
+pub(in crate::lora_diff_audit) const TEXT_PARITY_PROMPT_ID: &str = "pq2-projector-text-parity";
+pub(in crate::lora_diff_audit) const TEXT_PARITY_PROMPT_TEXT: &str =
+    "Reply with exactly the single word READY.";
+pub(in crate::lora_diff_audit) const TEXT_PARITY_MAX_TOKENS: u32 = 64;
+pub(in crate::lora_diff_audit) const HELDOUT_IMAGE_MAX_TOKENS: u32 = COMPLETION_CAP;
 const FIXED_IMAGE_REQUESTS: u32 = 6;
 const FIXED_TEXT_REQUESTS: u32 = 2;
 const TEXT_CONTROL_ESTIMATE: Duration = Duration::from_secs(15);
@@ -72,7 +73,7 @@ impl AdapterMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ProjectorCaptureProfile {
+pub(in crate::lora_diff_audit) enum ProjectorCaptureProfile {
     SingleImage,
     SingleImageTiled,
 }
@@ -85,7 +86,7 @@ impl ProjectorCaptureProfile {
         }
     }
 
-    fn parse(raw: Option<&str>) -> crate::Result<Self> {
+    pub(in crate::lora_diff_audit) fn parse(raw: Option<&str>) -> crate::Result<Self> {
         match raw.unwrap_or("single-image-tiled") {
             "single-image-tiled" => Ok(Self::SingleImageTiled),
             "single-image" => Ok(Self::SingleImage),
@@ -95,7 +96,10 @@ impl ProjectorCaptureProfile {
         }
     }
 
-    pub(super) fn discovery_profile(self, prefill_row_workers: u8) -> DiscoveryProfile {
+    pub(in crate::lora_diff_audit) fn discovery_profile(
+        self,
+        prefill_row_workers: u8,
+    ) -> DiscoveryProfile {
         match self {
             Self::SingleImage => DiscoveryProfile::SingleImage,
             Self::SingleImageTiled => DiscoveryProfile::SingleImageTiled {
