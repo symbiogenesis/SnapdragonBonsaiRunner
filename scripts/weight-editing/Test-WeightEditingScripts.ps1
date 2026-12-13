@@ -669,6 +669,24 @@ Invoke-TestCase -Name 'Steering receipt paths respect PowerShell location and pr
     }
 }
 
+Invoke-TestCase -Name 'Steering capture tool lookup failure records both power observations' -Body {
+    $steerScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-SteeringPipeline.ps1'
+    $summary = Join-Path ([System.IO.Path]::GetTempPath()) "steering-failure-$([Guid]::NewGuid().ToString('N')).json"
+    try {
+        # The missing explicit tools path fails resolution before any native process can start.
+        Assert-Throws -Message 'Failed capture must still throw' -ExpectedPattern 'BonsaiToolsPath.*Power observations' -Action {
+            [void](& $steerScript -Operation Capture -BonsaiToolsPath "$summary.missing" -SummaryOutputPath $summary `
+                -ModelPath $steerScript -SwiftModelCheckPath $steerScript -ExpectedCheckerSha256 ('a' * 64) `
+                -TokenIds @(1, 2) -OutputPath "$summary.sb2cap01")
+        }
+        $failed = Get-Content -LiteralPath $summary -Raw -Encoding utf8 | ConvertFrom-Json -Depth 32
+        Assert-True ($failed.failure.stage -ceq 'residual-capture' -and $null -eq $failed.capture -and $null -eq $failed.captureInvocation) 'A failed arm cannot supply capture evidence.'
+        Assert-True ($null -ne $failed.power.before.acConnected -and $null -ne $failed.power.after.acConnected) 'Both power observations must be recorded even if unknown.'
+    } finally {
+        if (Test-Path -LiteralPath $summary -PathType Leaf) { Remove-Item -LiteralPath $summary -Force }
+    }
+}
+
 Invoke-TestCase -Name 'Steering capture uses matching writer sites, pins and fit masks' -Body {
     $steerScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-SteeringPipeline.ps1'
     $pin = 'b' * 64

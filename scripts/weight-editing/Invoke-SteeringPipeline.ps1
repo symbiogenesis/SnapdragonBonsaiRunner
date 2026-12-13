@@ -312,6 +312,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256) -and $ExpectedSha256 -cno
 
 $captureReceipt = $null
 $captureInvocation = $null
+$captureFailure = $null
 $steeringReceipt = $null
 $compareReceipt = $null
 
@@ -456,9 +457,16 @@ switch ($Operation) {
                 request    = $request
             }
         } else {
-            $captureResult = Invoke-BonsaiToolsJson -Command 'steering-extract' -Request $request -BonsaiToolsPath $BonsaiToolsPath
-            $captureReceipt = $captureResult.capture
-            $captureInvocation = $captureResult.captureInvocation
+            try {
+                $captureResult = Invoke-BonsaiToolsJson -Command 'steering-extract' -Request $request -BonsaiToolsPath $BonsaiToolsPath
+                $captureReceipt = $captureResult.capture
+                $captureInvocation = $captureResult.captureInvocation
+            } catch {
+                # Collect the ending power observation before propagating the failure.
+                $captureFailure = $_
+                $captureReceipt = $null
+                $captureInvocation = $null
+            }
         }
     }
 
@@ -797,7 +805,13 @@ switch ($Operation) {
 
 $powerAfter = Get-HostPowerSnapshot
 $powerCheck = Test-PowerEligibility -Snapshots @($powerBefore, $powerAfter)
-$finalBudget = Assert-WithinBudget -Tracker $tracker -Stage 'summary'
+$power = [ordered]@{ before = $powerBefore; after = $powerAfter; eligibility = $powerCheck }
+try {
+    $finalBudget = Assert-WithinBudget -Tracker $tracker -Stage 'summary'
+} catch {
+    $detail = if ($captureFailure) { $captureFailure.Exception.Message } else { '' }
+    throw "$($_.Exception.Message) $detail Power observations $($power | ConvertTo-Json -Compress)"
+}
 
 $summary = [ordered]@{
     schemaVersion        = 1
@@ -805,15 +819,14 @@ $summary = [ordered]@{
     operation            = $Operation.ToLowerInvariant()
     printRequestOnly     = [bool]$PrintRequestOnly
     budget               = $finalBudget
-    power                = [ordered]@{
-        before      = $powerBefore
-        after       = $powerAfter
-        eligibility = $powerCheck
-    }
+    power                = $power
     capture              = $captureReceipt
     captureInvocation    = $captureInvocation
     steeringExtract      = $steeringReceipt
     teacherForcedCompare = $compareReceipt
+}
+if ($captureFailure) {
+    $summary.failure = [ordered]@{ stage = 'residual-capture'; message = $captureFailure.Exception.Message }
 }
 
 $jsonOut = $summary | ConvertTo-Json -Depth 32
@@ -825,5 +838,8 @@ if (-not [string]::IsNullOrWhiteSpace($SummaryOutputPath)) {
     } finally {
         $stream.Dispose()
     }
+}
+if ($captureFailure) {
+    throw "$($captureFailure.Exception.Message) Power observations $($power | ConvertTo-Json -Compress)"
 }
 $jsonOut
