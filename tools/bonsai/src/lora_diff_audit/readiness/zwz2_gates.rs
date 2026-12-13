@@ -11,6 +11,8 @@ use bonsai_cpu_policy::{
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Value, json};
 
+mod projector_replay;
+
 use super::{
     BaseModelProfile, BlindKeyEntry, BlindKeyFile, BlindResponseEntry, BlindReviewItem,
     BlindReviewPacket, DrG2AppliedReviewReceipt, DrG2Evidence, DrG2PromotionReview,
@@ -829,7 +831,8 @@ fn verify_projector_pair_capture(
     cap: &Value,
     prism_lock_json: &str,
 ) -> crate::Result<(SnapdragonFamily, &'static str, bool, bool)> {
-    if cap["operation"] != "capture-projector"
+    if cap["schemaVersion"] != 1
+        || cap["operation"] != "capture-projector"
         || cap["status"] != "capture-completed"
         || cap["completed"] != true
         || cap["budgetExceeded"] != false
@@ -841,14 +844,13 @@ fn verify_projector_pair_capture(
             "Projector capture receipt failed completeness, budget, or teardown checks.".into(),
         );
     }
-    verify_power_pair(&cap["ownerPowerBefore"], &cap["ownerPowerAfter"])?;
     let host = &cap["hostIdentity"];
     let family = host["processor_name"]
         .as_str()
         .and_then(SnapdragonFamily::from_processor_name)
         .ok_or("Capture host identity missing supported Snapdragon family.")?;
-    if host["status"] != "observed" {
-        return Err("Capture host identity was not observed.".into());
+    if host["status"] != "observed" || cap["deviceModel"] != family.device_model() {
+        return Err("Projector capture requires an observed host matching deviceModel.".into());
     }
     verify_dr_g2_digest(
         "capture helper",
@@ -856,15 +858,11 @@ fn verify_projector_pair_capture(
         &req.helper_sha256,
     )?;
     let pq2 = Bonsai25Variant::Pq2;
-    if cap["modelIdentity"]["sha256"] != pq2.sha256() {
-        return Err("Projector capture model identity differs from locked Bonsai 2.5 PQ2.".into());
-    }
-    if let Some(bytes) = cap["modelIdentity"].get("bytes").and_then(Value::as_u64)
-        && bytes != pq2.weight_bytes()
+    if cap["modelIdentity"]["sha256"] != pq2.sha256()
+        || cap["modelIdentity"]["bytes"] != pq2.weight_bytes()
+        || cap["modelIdentity"]["matchedExpectedSha256"] != true
     {
-        return Err(
-            "Projector capture model byte count differs from locked Bonsai 2.5 PQ2.".into(),
-        );
+        return Err("Projector capture model identity differs from locked Bonsai 2.5 PQ2.".into());
     }
     let receipt_dir = req
         .capture_receipt_path
@@ -879,81 +877,47 @@ fn verify_projector_pair_capture(
         || pair_id["baseline"]["bytes"] != expected_bonsai.bytes
         || pair_id["candidate"]["sha256"] != expected_zwz2.sha256
         || pair_id["candidate"]["bytes"] != expected_zwz2.bytes
-        || pair_id["baseline"]
-            .get("variant")
-            .is_some_and(|v| v != VisionProjector::Bonsai.as_str())
-        || pair_id["candidate"]
-            .get("variant")
-            .is_some_and(|v| v != VisionProjector::Zwz2.as_str())
-        || pair_id["baseline"]
-            .get("matchedExpectedSha256")
-            .is_some_and(|v| v != true)
-        || pair_id["candidate"]
-            .get("matchedExpectedSha256")
-            .is_some_and(|v| v != true)
+        || pair_id["baseline"]["variant"] != VisionProjector::Bonsai.as_str()
+        || pair_id["candidate"]["variant"] != VisionProjector::Zwz2.as_str()
+        || pair_id["baseline"]["matchedExpectedSha256"] != true
+        || pair_id["candidate"]["matchedExpectedSha256"] != true
     {
         return Err(
             "Projector capture pair identity differs from Bonsai baseline and ZwZ2 candidate."
                 .into(),
         );
     }
-    let launch_baseline = &cap["serverLaunchSettings"]["baseline"];
-    if !launch_baseline.is_object()
-        || launch_baseline
-            .as_object()
-            .is_some_and(serde_json::Map::is_empty)
-        || launch_baseline != &cap["serverLaunchSettings"]["candidate"]
-    {
-        return Err(
-            "Projector capture baseline and candidate server launch settings disagree.".into(),
-        );
-    }
+    projector_replay::verify_launch(cap, family)?;
     if cap["adapterMode"] != req.expected_adapter_mode {
         return Err("Projector capture adapterMode disagrees with expectedAdapterMode.".into());
+    }
+    if req.expected_adapter_mode == "none" && !cap["adapterIdentity"].is_null() {
+        return Err("Adapter-free projector capture cannot carry a loaded adapter.".into());
     }
     if req.expected_adapter_mode == "daisyrose" {
         let lock = bonsai_cpu_policy::DaisyRoseLoraLock::compiled()?;
         let adapter_id = &cap["adapterIdentity"];
-        if adapter_id["sha256"] != lock.sha256 {
-            return Err(
-                "Projector capture DaisyRose adapter SHA-256 differs from compiled lock.".into(),
-            );
-        }
-        if let Some(bytes) = adapter_id.get("bytes").and_then(Value::as_u64)
-            && bytes != lock.bytes
+        if adapter_id["sha256"] != lock.sha256
+            || adapter_id["bytes"] != lock.bytes
+            || adapter_id["matchedExpectedSha256"] != true
+            || adapter_id["mode"] != "daisyrose"
         {
             return Err(
-                "Projector capture DaisyRose adapter byte count differs from compiled lock.".into(),
+                "Projector capture DaisyRose adapter identity differs from compiled lock.".into(),
             );
         }
-        let scale_values: Vec<f64> = [
-            adapter_id.get("scale").and_then(Value::as_f64),
-            cap.get("scale").and_then(Value::as_f64),
-            cap.get("adapterScale").and_then(Value::as_f64),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        if scale_values.is_empty()
-            || scale_values
-                .into_iter()
-                .any(|s| s.to_bits() != 1.0_f64.to_bits())
+        if adapter_id["scale"].as_f64() != Some(1.0)
+            || ["scale", "adapterScale"].iter().any(|key| {
+                cap.get(*key)
+                    .is_some_and(|scale| scale.as_f64() != Some(1.0))
+            })
         {
             return Err("Projector capture DaisyRose adapter scale must be 1.0.".into());
         }
     }
-    let text_parity_top = cap["textParityMatched"]
+    let text_parity_matched = cap["textParityMatched"]
         .as_bool()
         .ok_or("Projector capture missing boolean textParityMatched.")?;
-    let text_parity_control = cap["textParityControl"]["matched"]
-        .as_bool()
-        .ok_or("Projector capture missing boolean textParityControl.matched.")?;
-    if text_parity_top != text_parity_control {
-        return Err(
-            "Projector capture textParityMatched disagrees with textParityControl.matched.".into(),
-        );
-    }
-    let text_parity_matched = text_parity_top && text_parity_control;
     let zwz2_lock: Value = serde_json::from_str(ZWZ2_MMPROJ_LOCK).map_err(|e| e.to_string())?;
     let min_ver = zwz2_lock["minPrismVersion"].as_str().unwrap_or("0.1.55");
     let (server_sha, server_bytes, revision, prism_ver) = parse_prism_lock_server(prism_lock_json)?;
@@ -971,17 +935,15 @@ fn verify_projector_pair_capture(
             }
             if cap["serverIdentity"]["sha256"] != server_sha
                 || cap["serverIdentity"]["bytes"] != server_bytes
-                || cap["serverIdentity"]
-                    .get("matchedExpectedSha256")
-                    .is_some_and(|v| v != true)
+                || cap["serverIdentity"]["matchedExpectedSha256"] != true
+                || cap["serverIdentity"]["sourceBuildTrial"] != false
+                || !cap["baselineServerIdentity"].is_null()
             {
                 return Err(
                     "Projector capture serverIdentity differs from compiled Prism lock.".into(),
                 );
             }
-            if let Some(expected_rev) = cap.get("expectedPrismRevision").filter(|v| !v.is_null())
-                && expected_rev != &json!(revision)
-            {
+            if cap["expectedPrismRevision"] != revision {
                 return Err(
                     "Projector capture expectedPrismRevision differs from compiled Prism lock."
                         .into(),
@@ -990,12 +952,12 @@ fn verify_projector_pair_capture(
             let cap_promo = cap["promotionEligible"]
                 .as_bool()
                 .ok_or("Missing boolean promotionEligible in compiled-prism-lock capture.")?;
-            if cap_promo != runtime_ok {
+            if cap_promo != (runtime_ok && text_parity_matched) {
                 return Err(format!(
-                    "Projector capture promotionEligible ({cap_promo}) disagrees with compiled Prism lock support ({prism_ver} >= {min_ver} is {runtime_ok})."
+                    "Projector capture promotionEligible ({cap_promo}) disagrees with runtime support ({runtime_ok}) or text parity ({text_parity_matched})."
                 ));
             }
-            ("compiled-prism-lock", runtime_ok)
+            ("compiled-prism-lock", cap_promo)
         }
         "source-built-trial" => {
             let expected_server = req
@@ -2006,6 +1968,7 @@ pub(in super::super) fn prepare_projector_review(request: Value) -> crate::Resul
         return Err("Evidence contractSha256 disagrees with capture receipt.".into());
     }
     let _heldout_cases = validate_raw_projector_evidence(&evidence)?;
+    projector_replay::verify_observations(&cap, &evidence.multimodal_prompts)?;
 
     let expected_responses_sha = cap["responsesSha256"]
         .as_str()
@@ -2205,6 +2168,7 @@ pub(in super::super) fn apply_projector_review(request: Value) -> crate::Result<
         return Err("Evidence contractSha256 disagrees with capture receipt.".into());
     }
     let _heldout_cases = validate_raw_projector_evidence(&evidence)?;
+    projector_replay::verify_observations(&cap, &evidence.multimodal_prompts)?;
     if adapter_mode == "daisyrose"
         && let Some(expected_adapter) = cap["adapterIdentity"]["sha256"].as_str()
         && evidence.candidate_adapter_sha256 != expected_adapter
@@ -2448,6 +2412,7 @@ fn verify_legacy_dr_g2_heldout_pair(
         );
     }
 
+    projector_replay::verify_observations(cap, &evidence.multimodal_prompts)?;
     let mut b_scores = Vec::with_capacity(evidence.multimodal_prompts.len());
     let mut z_scores = Vec::with_capacity(evidence.multimodal_prompts.len());
     let mut z_min = f64::INFINITY;
@@ -2525,6 +2490,7 @@ fn verify_applied_projector_heldout_pair(
                 .into(),
         );
     }
+    projector_replay::verify_observations(cap, &scored.multimodal_prompts)?;
     let (summary, fact_results) = verify_and_score_projector_reviews(
         &scored.multimodal_prompts,
         &scored.answers,
@@ -3548,6 +3514,68 @@ mod tests {
         image_cases: [PairImageCase; 3],
     }
 
+    fn add_captured_requests(cap: &mut Value, responses: &Value) -> crate::Result<()> {
+        use crate::lora_diff_audit::dr_g2_capture::{
+            DiscoveryProfile,
+            projector_capture::{
+                HELDOUT_IMAGE_MAX_TOKENS, TEXT_PARITY_MAX_TOKENS, TEXT_PARITY_PROMPT_ID,
+                TEXT_PARITY_PROMPT_TEXT,
+            },
+        };
+        let power = cap["ownerPowerBefore"].clone();
+        let response = |text: &str| {
+            json!({
+                "answer": text,
+                "responseSha256": crate::identity::sha256(text.as_bytes()),
+                "answerStatus": "complete",
+                "finishReason": "stop",
+                "requestWallMilliseconds": 1_000,
+                "powerBefore": power,
+                "powerAfter": power,
+            })
+        };
+        let matched = cap["textParityMatched"] == true;
+        cap["textParityControl"] = json!({
+            "promptId": TEXT_PARITY_PROMPT_ID,
+            "promptSha256": crate::identity::sha256(TEXT_PARITY_PROMPT_TEXT.as_bytes()),
+            "maxCompletionTokens": TEXT_PARITY_MAX_TOKENS, "enableThinking": false,
+            "temperature": 0.0, "seed": 42, "matched": matched,
+            "baseline": response("READY"),
+            "candidate": response(if matched { "READY" } else { "DIFFERENT" }),
+        });
+        let mut rows = Vec::new();
+        for case in crate::zwz2::cases("heldout")? {
+            let answers = &responses[&case.prompt_id];
+            rows.push(json!({
+                "promptId": case.prompt_id,
+                "promptSha256": case.prompt_sha256(),
+                "imageSha256": case.image_sha256,
+                "maxCompletionTokens": HELDOUT_IMAGE_MAX_TOKENS,
+                "baseline": response(answers["baselineText"].as_str().ok_or("Missing baseline answer.")?),
+                "candidate": response(answers["candidateText"].as_str().ok_or("Missing candidate answer.")?),
+            }));
+        }
+        cap["heldoutDiagnosticFacts"] = json!(rows);
+        cap["timeBudgetSeconds"] = json!(300);
+        cap["estimatedTotalSeconds"] = json!(220);
+        cap["ownerElapsedMilliseconds"] = json!(15_000);
+        cap["deviceModel"] = json!(SnapdragonFamily::X2EliteExtreme.device_model());
+        cap["profile"] = json!("single-image");
+        let settings = DiscoveryProfile::SingleImage.launch_settings()?;
+        cap["serverLaunchSettings"] = json!({"baseline": settings, "candidate": settings});
+        cap["serverStopError"] = json!({"baseline": null, "candidate": null});
+        let samples = json!({"powerBefore": power, "powerAfter": power});
+        cap["serverPower"] = json!({"baseline": samples, "candidate": samples});
+        cap["modelIdentity"]["matchedExpectedSha256"] = json!(true);
+        if cap["adapterMode"] == "daisyrose" {
+            cap["adapterIdentity"]["mode"] = json!("daisyrose");
+            cap["adapterIdentity"]["matchedExpectedSha256"] = json!(true);
+        }
+        cap["serverIdentity"]["sourceBuildTrial"] =
+            json!(cap["serverPinScope"] == "source-built-trial");
+        Ok(())
+    }
+
     fn build_heldout_pair_fixture(
         root_dir: &Path,
         spec: PairFixtureSpec<'_>,
@@ -3931,13 +3959,8 @@ mod tests {
                     "matchedExpectedSha256": true,
                 },
             },
-            "serverLaunchSettings": {
-                "baseline": { "seed": "42", "contextTokens": "4352" },
-                "candidate": { "seed": "42", "contextTokens": "4352" },
-            },
             "adapterMode": spec.adapter_mode,
             "textParityMatched": spec.text_parity_matched,
-            "textParityControl": { "matched": spec.text_parity_matched },
             "serverPinScope": spec.server_pin_scope,
             "serverIdentity": {
                 "sha256": if is_trial { source_server_sha.clone() } else { server_sha },
@@ -3957,6 +3980,7 @@ mod tests {
                 "scale": 1.0,
             });
         }
+        add_captured_requests(&mut capture_doc, &responses)?;
         let (capture_path, capture_sha) =
             write_pinned(&dir, "capture-projector.json", &capture_doc)?;
         let mut request = json!({
@@ -4027,7 +4051,7 @@ mod tests {
         assert_eq!(pass_res["minCandidateScore"], 4.0);
 
         // A legitimate X1 screen is still not an X2 held-out win.
-        let mut x1 = read_verified_json(
+        let capture = read_verified_json(
             Path::new(
                 pass_fx.request["captureReceiptPath"]
                     .as_str()
@@ -4038,6 +4062,7 @@ mod tests {
                 .ok_or("Missing capture hash.")?,
             "test capture",
         )?;
+        let mut x1 = capture.clone();
         x1["hostIdentity"]["processor_name"] =
             json!("Snapdragon(R) X Elite - X1E80100 - Qualcomm Oryon(TM) CPU");
         x1["deviceModel"] = json!(SnapdragonFamily::XElite.device_model());
@@ -4052,6 +4077,55 @@ mod tests {
                 .as_str()
                 .is_some_and(|detail| detail.contains("X2 Elite Extreme"))
         );
+
+        // Re-pin changed bytes to exercise the observation replay itself.
+        let rejects = |doc: &Value, expected: &str| -> crate::Result<()> {
+            let (path, sha) = write_pinned(&dir, "changed-capture.json", doc)?;
+            let mut request = pass_fx.request.clone();
+            request["captureReceiptPath"] = json!(path);
+            request["captureReceiptSha256"] = json!(sha);
+            let result = compare_projector_with_lock(request, &lock_0_1_55);
+            assert!(
+                matches!(&result, Err(err) if err.contains(expected)),
+                "{result:?}"
+            );
+            Ok(())
+        };
+        let mut changed = capture.clone();
+        changed["heldoutDiagnosticFacts"][1]["candidate"]["powerAfter"]["ac_online"] = json!(false);
+        rejects(&changed, "power endpoints")?;
+        let mut changed = capture.clone();
+        changed["textParityControl"]["baseline"]["powerBefore"] = Value::Null;
+        rejects(&changed, "power endpoints")?;
+        let mut changed = capture.clone();
+        changed["serverPower"]["candidate"]["powerBefore"]["battery_saver"] = json!(true);
+        rejects(&changed, "power endpoints")?;
+        let mut changed = capture.clone();
+        changed["serverPower"]["baseline"]["powerAfter"] = Value::Null;
+        rejects(&changed, "power endpoints")?;
+        let mut changed = capture.clone();
+        changed["textParityControl"]["candidate"]["answer"] = json!("Changed");
+        changed["textParityControl"]["candidate"]["responseSha256"] =
+            json!(crate::identity::sha256(b"Changed"));
+        rejects(&changed, "text parity")?;
+        let mut changed = capture.clone();
+        changed["heldoutDiagnosticFacts"][0]["baseline"] =
+            capture["heldoutDiagnosticFacts"][0]["candidate"].clone();
+        rejects(&changed, "Reviewed baseline response")?;
+        let mut changed = capture.clone();
+        changed["ownerElapsedMilliseconds"] = json!(7_999);
+        rejects(&changed, "request durations")?;
+        let mut changed = capture.clone();
+        changed["expectedPrismRevision"] = Value::Null;
+        rejects(&changed, "expectedPrismRevision")?;
+        let mut changed = capture.clone();
+        changed["serverStopError"]["candidate"] = json!("shutdown failed");
+        rejects(&changed, "server teardown")?;
+        let mut changed = capture;
+        for arm in ["baseline", "candidate"] {
+            changed["serverLaunchSettings"][arm]["seed"] = json!("17");
+        }
+        rejects(&changed, "launch settings")?;
 
         // 2. Visual tie/loss failure in adapterMode "none".
         let tie_fx = build_heldout_pair_fixture(
@@ -4133,7 +4207,7 @@ mod tests {
                 adapter_mode: "none",
                 server_pin_scope: "compiled-prism-lock",
                 prism_lock_json: &lock_0_1_55,
-                promotion_eligible_in_cap: true,
+                promotion_eligible_in_cap: false,
                 text_parity_matched: false,
                 image_cases: win_cases,
             },
@@ -4141,6 +4215,7 @@ mod tests {
         let parity_res = compare_projector_with_lock(parity_fx.request, &lock_0_1_55)?;
         assert_eq!(parity_res["visualPassed"], true);
         assert_eq!(parity_res["textParityMatched"], false);
+        assert_eq!(parity_res["promotionEligible"], false);
         assert_eq!(parity_res["passed"], false);
 
         // 6. source-built-trial forces promotionEligible: false.
@@ -4944,13 +5019,8 @@ mod tests {
                     "matchedExpectedSha256": true,
                 },
             },
-            "serverLaunchSettings": {
-                "baseline": { "seed": "42", "contextTokens": "4352" },
-                "candidate": { "seed": "42", "contextTokens": "4352" },
-            },
             "adapterMode": spec.adapter_mode,
             "textParityMatched": spec.text_parity_matched,
-            "textParityControl": { "matched": spec.text_parity_matched },
             "serverPinScope": spec.server_pin_scope,
             "serverIdentity": {
                 "sha256": if is_trial { source_server_sha.clone() } else { server_sha },
@@ -4971,6 +5041,7 @@ mod tests {
                 "scale": 1.0,
             });
         }
+        add_captured_requests(&mut capture_doc, &responses)?;
         let (capture_path, capture_sha) =
             write_pinned(&dir, "capture-projector.json", &capture_doc)?;
 
