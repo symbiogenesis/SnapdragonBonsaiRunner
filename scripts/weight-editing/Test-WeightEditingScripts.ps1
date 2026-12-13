@@ -646,6 +646,29 @@ Invoke-TestCase -Name 'Invoke-SteeringPipeline.ps1 -PrintRequestOnly across Capt
     }
 }
 
+Invoke-TestCase -Name 'Steering receipt paths respect PowerShell location and protect existing evidence' -Body {
+    $steerScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-SteeringPipeline.ps1'
+    $name = "steering-$([Guid]::NewGuid().ToString('N')).json"
+    $summary = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath $name
+    Push-Location -LiteralPath ([System.IO.Path]::GetTempPath())
+    try {
+        Assert-Throws -Message 'Summary cannot overwrite artifact' -ExpectedPattern 'must differ' -Action {
+            [void](& $steerScript -Operation Capture -OutputPath ".\$name" -SummaryOutputPath $summary -PrintRequestOnly)
+        }
+        $json = & $steerScript -Operation Extract -PositiveCapturePaths '.\positive.sb2cap01' -OutputPath '.\out.sb2str02' -SummaryOutputPath $name -PrintRequestOnly
+        $preview = $json | ConvertFrom-Json -Depth 32
+        Assert-True ($preview.steeringExtract.request.outputPath -eq (Join-Path $PWD 'out.sb2str02')) 'Resolve outputs using the current PowerShell location.'
+        Assert-True ($preview.steeringExtract.request.positiveCapturePaths[0] -eq (Join-Path $PWD 'positive.sb2cap01')) 'Resolve inputs using the same location.'
+        Assert-Throws -Message 'Summary cannot overwrite evidence' -ExpectedPattern 'new file' -Action {
+            [void](& $steerScript -Operation Inspect -SummaryOutputPath $summary -PrintRequestOnly)
+        }
+        Assert-True ([System.IO.File]::ReadAllText($summary) -ceq $json) 'Previous receipt must stay unchanged.'
+    } finally {
+        Pop-Location
+        if (Test-Path -LiteralPath $summary -PathType Leaf) { Remove-Item -LiteralPath $summary -Force }
+    }
+}
+
 Invoke-TestCase -Name 'Steering capture uses matching writer sites, pins and fit masks' -Body {
     $steerScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-SteeringPipeline.ps1'
     $pin = 'b' * 64

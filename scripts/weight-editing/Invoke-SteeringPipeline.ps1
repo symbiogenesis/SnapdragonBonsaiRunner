@@ -15,6 +15,7 @@ with earlier checkers.
 For Compare, supply the matching residual direction file for each arm that
 loaded one, including loaded-zero controls. Pin both stdout digests to bind
 the settings reported by the checker.
+Use a fresh -SummaryOutputPath for each run to preserve the receipt pins.
 .EXAMPLE
 ./scripts/weight-editing/Invoke-SteeringPipeline.ps1 -Operation Extract -Rank 2 -CastGate -PrintRequestOnly
 .EXAMPLE
@@ -191,7 +192,7 @@ function Resolve-CapturePathList {
         if ([string]::IsNullOrWhiteSpace($p)) {
             throw "$Label contains an empty path."
         }
-        $full = [System.IO.Path]::GetFullPath($p)
+        $full = $shellPaths.GetUnresolvedProviderPathFromPSPath($p)
         if ($RequireExisting -and -not (Test-Path -LiteralPath $full -PathType Leaf)) {
             throw "$Label file not found: '$full'."
         }
@@ -239,6 +240,26 @@ $deadlineTick = [Diagnostics.Stopwatch]::GetTimestamp() + [long]$BudgetSeconds *
 $tracker = New-BudgetTracker -BudgetSeconds $BudgetSeconds
 $powerBefore = Get-HostPowerSnapshot
 
+# PowerShell location can differ from the process working directory after Set-Location.
+$shellPaths = $ExecutionContext.SessionState.Path
+if ($BonsaiToolsPath) {
+    $BonsaiToolsPath = $shellPaths.GetUnresolvedProviderPathFromPSPath($BonsaiToolsPath)
+}
+if (-not [string]::IsNullOrWhiteSpace($SummaryOutputPath)) {
+    $summaryFile = $shellPaths.GetUnresolvedProviderPathFromPSPath($SummaryOutputPath)
+    $parentDir = Split-Path -LiteralPath $summaryFile
+    if (-not (Test-Path -LiteralPath $parentDir -PathType Container)) {
+        throw "SummaryOutputPath parent directory does not exist: '$parentDir'."
+    }
+    if (Test-Path -LiteralPath $summaryFile) {
+        throw "SummaryOutputPath must be a new file: '$summaryFile'."
+    }
+    foreach ($artifact in $OutputPath, $ExportV1Path) {
+        if ($artifact -and $shellPaths.GetUnresolvedProviderPathFromPSPath($artifact) -eq $summaryFile) {
+            throw 'SummaryOutputPath must differ from the capture or direction output.'
+        }
+    }
+}
 if ($Operation -ne 'Activate' -and ($DataDirectory -or $PrimaryPath -or $ReplaceExisting)) {
     throw '-DataDirectory, -PrimaryPath and -ReplaceExisting apply only to -Operation Activate.'
 }
@@ -306,7 +327,7 @@ switch ($Operation) {
             $variant = ($ModelProfile.ToLowerInvariant() -split '-')[-1]
         }
         $resolvedSmc = if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath)) {
-            $full = [System.IO.Path]::GetFullPath($SwiftModelCheckPath)
+            $full = $shellPaths.GetUnresolvedProviderPathFromPSPath($SwiftModelCheckPath)
             if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $full -PathType Leaf)) {
                 throw "SwiftModelCheckPath not found: '$full'."
             }
@@ -318,7 +339,7 @@ switch ($Operation) {
         }
 
         $resolvedModel = if (-not [string]::IsNullOrWhiteSpace($ModelPath)) {
-            $full = [System.IO.Path]::GetFullPath($ModelPath)
+            $full = $shellPaths.GetUnresolvedProviderPathFromPSPath($ModelPath)
             if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $full -PathType Leaf)) {
                 throw "ModelPath not found: '$full'."
             }
@@ -332,7 +353,7 @@ switch ($Operation) {
         }
 
         $resolvedOutput = if (-not [string]::IsNullOrWhiteSpace($OutputPath)) {
-            [System.IO.Path]::GetFullPath($OutputPath)
+            $shellPaths.GetUnresolvedProviderPathFromPSPath($OutputPath)
         } elseif ($PrintRequestOnly) {
             'C:\External\Captures\residual-capture.sb2cap01'
         } else {
@@ -342,7 +363,7 @@ switch ($Operation) {
         $effectiveTokens = @(if ($TokenIds.Count -gt 0) {
             @($TokenIds)
         } elseif (-not [string]::IsNullOrWhiteSpace($TokenIdsPath)) {
-            $tFull = [System.IO.Path]::GetFullPath($TokenIdsPath)
+            $tFull = $shellPaths.GetUnresolvedProviderPathFromPSPath($TokenIdsPath)
             if (-not (Test-Path -LiteralPath $tFull -PathType Leaf)) {
                 throw "TokenIdsPath not found: '$tFull'."
             }
@@ -389,7 +410,7 @@ switch ($Operation) {
             deadlineUnixMs = $tracker.startedUtc.AddSeconds($BudgetSeconds).ToUnixTimeMilliseconds()
         }
         if (-not [string]::IsNullOrWhiteSpace($MultiRankAdapterPath)) {
-            $adapterFull = [System.IO.Path]::GetFullPath($MultiRankAdapterPath)
+            $adapterFull = $shellPaths.GetUnresolvedProviderPathFromPSPath($MultiRankAdapterPath)
             if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $adapterFull -PathType Leaf)) {
                 throw "MultiRankAdapterPath not found: '$adapterFull'."
             }
@@ -484,7 +505,7 @@ switch ($Operation) {
                 throw 'Activate selects the Bonsai base from capture evidence. Omit -ModelProfile.'
             }
         } elseif (-not [string]::IsNullOrWhiteSpace($OutputPath)) {
-            $resolvedOutput = [System.IO.Path]::GetFullPath($OutputPath)
+            $resolvedOutput = $shellPaths.GetUnresolvedProviderPathFromPSPath($OutputPath)
         } elseif ($PrintRequestOnly) {
             $resolvedOutput = 'C:\External\Artifacts\steering-bundle.sb2str02'
         } else {
@@ -537,7 +558,7 @@ switch ($Operation) {
         if ($null -ne $ThresholdQuantile) { $request['thresholdQuantile'] = [double]$ThresholdQuantile }
         if ($null -ne $CastThresholdQuantile) { $request['castThresholdQuantile'] = [double]$CastThresholdQuantile }
         if (-not [string]::IsNullOrWhiteSpace($ExportV1Path)) {
-            $resolvedV1 = [System.IO.Path]::GetFullPath($ExportV1Path)
+            $resolvedV1 = $shellPaths.GetUnresolvedProviderPathFromPSPath($ExportV1Path)
             if ($resolvedV1 -eq $resolvedOutput) {
                 throw 'ExportV1Path must differ from OutputPath.'
             }
@@ -548,11 +569,11 @@ switch ($Operation) {
             $request = [ordered]@{
                 schemaVersion   = 1
                 operation       = 'activate-steering'
-                dataDirectory   = [System.IO.Path]::GetFullPath($DataDirectory)
+                dataDirectory   = $shellPaths.GetUnresolvedProviderPathFromPSPath($DataDirectory)
                 replaceExisting = [bool]$ReplaceExisting
                 extract         = $request
             }
-            if ($PrimaryPath) { $request.primaryPath = [System.IO.Path]::GetFullPath($PrimaryPath) }
+            if ($PrimaryPath) { $request.primaryPath = $shellPaths.GetUnresolvedProviderPathFromPSPath($PrimaryPath) }
         } else {
             $request.operation = 'extract'
             $request.outputPath = $resolvedOutput
@@ -565,7 +586,7 @@ switch ($Operation) {
 
     'Inspect' {
         $resolvedInspect = if (-not [string]::IsNullOrWhiteSpace($InspectPath)) {
-            $full = [System.IO.Path]::GetFullPath($InspectPath)
+            $full = $shellPaths.GetUnresolvedProviderPathFromPSPath($InspectPath)
             if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $full -PathType Leaf)) {
                 throw "InspectPath file not found: '$full'."
             }
@@ -640,10 +661,10 @@ switch ($Operation) {
             baseAlpha     = $BaseAlpha
         }
         if (-not [string]::IsNullOrWhiteSpace($ExportV1Path)) {
-            $request['v1Path'] = [System.IO.Path]::GetFullPath($ExportV1Path)
+            $request['v1Path'] = $shellPaths.GetUnresolvedProviderPathFromPSPath($ExportV1Path)
         }
         if (-not [string]::IsNullOrWhiteSpace($OutputPath)) {
-            $request['v2Path'] = [System.IO.Path]::GetFullPath($OutputPath)
+            $request['v2Path'] = $shellPaths.GetUnresolvedProviderPathFromPSPath($OutputPath)
         }
 
         [void](Assert-WithinBudget -Tracker $tracker -Stage 'steering-extract-plan')
@@ -658,7 +679,7 @@ switch ($Operation) {
         }
         $compareRequest = $null
         if (-not [string]::IsNullOrWhiteSpace($CompareRequestPath)) {
-            $cFull = [System.IO.Path]::GetFullPath($CompareRequestPath)
+            $cFull = $shellPaths.GetUnresolvedProviderPathFromPSPath($CompareRequestPath)
             if (-not (Test-Path -LiteralPath $cFull -PathType Leaf)) {
                 throw "CompareRequestPath file not found: '$cFull'."
             }
@@ -667,7 +688,7 @@ switch ($Operation) {
             $effectiveTokens = @(if ($TokenIds.Count -gt 0) {
                 @($TokenIds)
             } elseif (-not [string]::IsNullOrWhiteSpace($TokenIdsPath)) {
-                $tFull = [System.IO.Path]::GetFullPath($TokenIdsPath)
+                $tFull = $shellPaths.GetUnresolvedProviderPathFromPSPath($TokenIdsPath)
                 if (-not (Test-Path -LiteralPath $tFull -PathType Leaf)) {
                     throw "TokenIdsPath not found: '$tFull'."
                 }
@@ -682,7 +703,7 @@ switch ($Operation) {
             }
 
             $resolvedRefDir = if (-not [string]::IsNullOrWhiteSpace($ReferenceDir)) {
-                $full = [System.IO.Path]::GetFullPath($ReferenceDir)
+                $full = $shellPaths.GetUnresolvedProviderPathFromPSPath($ReferenceDir)
                 if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $full -PathType Container)) {
                     throw "ReferenceDir directory not found: '$full'."
                 }
@@ -694,7 +715,7 @@ switch ($Operation) {
             }
 
             $resolvedCandDir = if (-not [string]::IsNullOrWhiteSpace($CandidateDir)) {
-                $full = [System.IO.Path]::GetFullPath($CandidateDir)
+                $full = $shellPaths.GetUnresolvedProviderPathFromPSPath($CandidateDir)
                 if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $full -PathType Container)) {
                     throw "CandidateDir directory not found: '$full'."
                 }
@@ -705,8 +726,8 @@ switch ($Operation) {
                 throw '-CandidateDir is required for live -Operation Compare.'
             }
 
-            $defaultCheckerSha = if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath) -and (Test-Path -LiteralPath ([System.IO.Path]::GetFullPath($SwiftModelCheckPath)) -PathType Leaf)) {
-                (Get-FileHash -LiteralPath ([System.IO.Path]::GetFullPath($SwiftModelCheckPath)) -Algorithm SHA256).Hash.ToLowerInvariant()
+            $defaultCheckerSha = if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath) -and (Test-Path -LiteralPath $SwiftModelCheckPath -PathType Leaf)) {
+                (Get-FileHash -LiteralPath $SwiftModelCheckPath -Algorithm SHA256).Hash.ToLowerInvariant()
             } else { $null }
 
             $withSteering = $ReferenceResidualDirectionPath -or $CandidateResidualDirectionPath
@@ -762,10 +783,10 @@ switch ($Operation) {
                 }
             }
             if ($ReferenceResidualDirectionPath) {
-                $compareRequest.reference.residualDirectionPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReferenceResidualDirectionPath)
+                $compareRequest.reference.residualDirectionPath = $shellPaths.GetUnresolvedProviderPathFromPSPath($ReferenceResidualDirectionPath)
             }
             if ($CandidateResidualDirectionPath) {
-                $compareRequest.candidate.residualDirectionPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CandidateResidualDirectionPath)
+                $compareRequest.candidate.residualDirectionPath = $shellPaths.GetUnresolvedProviderPathFromPSPath($CandidateResidualDirectionPath)
             }
         }
 
@@ -797,11 +818,12 @@ $summary = [ordered]@{
 
 $jsonOut = $summary | ConvertTo-Json -Depth 32
 if (-not [string]::IsNullOrWhiteSpace($SummaryOutputPath)) {
-    $outFull = [System.IO.Path]::GetFullPath($SummaryOutputPath)
-    $parentDir = Split-Path -LiteralPath $outFull
-    if (-not (Test-Path -LiteralPath $parentDir -PathType Container)) {
-        throw "SummaryOutputPath parent directory does not exist: '$parentDir'."
+    $stream = [System.IO.File]::Open($summaryFile, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write)
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($jsonOut)
+        $stream.Write($bytes, 0, $bytes.Length)
+    } finally {
+        $stream.Dispose()
     }
-    [System.IO.File]::WriteAllText($outFull, $jsonOut, [System.Text.UTF8Encoding]::new($false))
 }
 $jsonOut
