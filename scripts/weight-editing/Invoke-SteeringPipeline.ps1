@@ -2,18 +2,22 @@
 
 <#
 .SYNOPSIS
-Pure-Rust surgical steering capture, extraction, inspection, bounded AC X2 planning, and teacher-forced comparison wrapper.
+Run Bonsai steering capture, extraction, opt-in activation, inspection, planning or comparison.
 .DESCRIPTION
 Wraps `swift_model_check residual-capture` (`Capture`), `bonsai-tools steering-extract` (`Extract`,
-`Inspect`, and `Plan`), and `bonsai-tools teacher-forced-compare` (`Compare`) using
+`Activate`, `Inspect`, and `Plan`), and `bonsai-tools teacher-forced-compare` (`Compare`) using
 WeightEditing.Common.psm1 budget tracking and host power snapshots, with zero Python.
+Activate replays the extraction recipe for the Bonsai base identified by the
+capture evidence. Only -ReplaceExisting may override a prior local choice.
 .EXAMPLE
 ./scripts/weight-editing/Invoke-SteeringPipeline.ps1 -Operation Extract -Rank 2 -CastGate -PrintRequestOnly
+.EXAMPLE
+./scripts/weight-editing/Invoke-SteeringPipeline.ps1 -Operation Activate -DataDirectory C:\Bonsai -CaptureEvidencePath C:\Edits\evidence.json -PositiveCapturePaths C:\Edits\target.sb2cap01 -NegativeCapturePaths C:\Edits\contrast.sb2cap01 -PrintRequestOnly
 #>
 [CmdletBinding()]
 [OutputType([string])]
 param(
-    [ValidateSet('Capture', 'Extract', 'Inspect', 'Plan', 'Compare')]
+    [ValidateSet('Capture', 'Extract', 'Activate', 'Inspect', 'Plan', 'Compare')]
     [string]$Operation = 'Extract',
 
     [ValidateRange(1, 4)]
@@ -63,6 +67,10 @@ param(
 
     [string[]]$PreserveCapturePaths = @(),
     [string]$CaptureEvidencePath,
+
+    [string]$DataDirectory,
+    [string]$PrimaryPath,
+    [switch]$ReplaceExisting,
 
     [string]$InspectPath,
 
@@ -219,6 +227,9 @@ $deadlineTick = [Diagnostics.Stopwatch]::GetTimestamp() + [long]$BudgetSeconds *
 $tracker = New-BudgetTracker -BudgetSeconds $BudgetSeconds
 $powerBefore = Get-HostPowerSnapshot
 
+if ($Operation -ne 'Activate' -and ($DataDirectory -or $PrimaryPath -or $ReplaceExisting)) {
+    throw '-DataDirectory, -PrimaryPath and -ReplaceExisting apply only to -Operation Activate.'
+}
 if ($null -ne $NullSpaceRidge) {
     Assert-FiniteDouble -Value $NullSpaceRidge -Name 'NullSpaceRidge'
     if ($NullSpaceRidge -le 0.0) {
@@ -394,11 +405,22 @@ switch ($Operation) {
         }
     }
 
-    'Extract' {
-        $resolvedOutput = if (-not [string]::IsNullOrWhiteSpace($OutputPath)) {
-            [System.IO.Path]::GetFullPath($OutputPath)
+    { $_ -in 'Extract', 'Activate' } {
+        $activate = $Operation -eq 'Activate'
+        if ($activate) {
+            if ([string]::IsNullOrWhiteSpace($DataDirectory) -or [string]::IsNullOrWhiteSpace($CaptureEvidencePath)) {
+                throw '-Operation Activate requires -DataDirectory and -CaptureEvidencePath.'
+            }
+            if ($OutputPath -or $ExportV1Path) {
+                throw 'Activate owns the bundle output. Omit -OutputPath and -ExportV1Path.'
+            }
+            if ($PSBoundParameters.ContainsKey('ModelProfile')) {
+                throw 'Activate selects the Bonsai base from capture evidence. Omit -ModelProfile.'
+            }
+        } elseif (-not [string]::IsNullOrWhiteSpace($OutputPath)) {
+            $resolvedOutput = [System.IO.Path]::GetFullPath($OutputPath)
         } elseif ($PrintRequestOnly) {
-            'C:\External\Artifacts\steering-bundle.sb2str02'
+            $resolvedOutput = 'C:\External\Artifacts\steering-bundle.sb2str02'
         } else {
             throw '-OutputPath is required for -Operation Extract.'
         }
@@ -408,7 +430,7 @@ switch ($Operation) {
         } elseif ($PrintRequestOnly) {
             @('C:\External\Captures\positive.sb2cap01')
         } else {
-            throw '-PositiveCapturePaths is required for live -Operation Extract.'
+            throw "-PositiveCapturePaths is required for live -Operation $Operation."
         }
 
         $negPaths = if ($NegativeCapturePaths.Count -gt 0) {
@@ -416,24 +438,22 @@ switch ($Operation) {
         } elseif ($PrintRequestOnly) {
             @('C:\External\Captures\negative.sb2cap01')
         } else {
-            throw '-NegativeCapturePaths is required for live -Operation Extract.'
+            throw "-NegativeCapturePaths is required for live -Operation $Operation."
         }
 
         $request = [ordered]@{
             schemaVersion         = 1
-            operation             = 'extract'
             positiveCapturePaths  = @($posPaths)
             negativeCapturePaths  = @($negPaths)
             rank                  = $Rank
             biproject             = $Biproject
             siteMask              = $SiteMask
-            depthCurve            = $DepthCurve
+            depthCurve            = $DepthCurve.ToLowerInvariant()
             baseAlpha             = $BaseAlpha
             rectified             = $Rectified
             castGate              = [bool]$CastGate
             withdrawalTokens      = $WithdrawalTokens
             defaultNormPreserving = $DefaultNormPreserving
-            outputPath            = $resolvedOutput
         }
         if ($CaptureEvidencePath) {
             $request.captureEvidence = Get-Content -Raw -Encoding utf8 -LiteralPath $CaptureEvidencePath | ConvertFrom-Json -Depth 16
@@ -458,7 +478,21 @@ switch ($Operation) {
             $request['exportV1Path'] = $resolvedV1
         }
 
-        [void](Assert-WithinBudget -Tracker $tracker -Stage 'steering-extract-extract')
+        if ($activate) {
+            $request = [ordered]@{
+                schemaVersion   = 1
+                operation       = 'activate-steering'
+                dataDirectory   = [System.IO.Path]::GetFullPath($DataDirectory)
+                replaceExisting = [bool]$ReplaceExisting
+                extract         = $request
+            }
+            if ($PrimaryPath) { $request.primaryPath = [System.IO.Path]::GetFullPath($PrimaryPath) }
+        } else {
+            $request.operation = 'extract'
+            $request.outputPath = $resolvedOutput
+        }
+
+        [void](Assert-WithinBudget -Tracker $tracker -Stage "steering-extract-$($request.operation)")
         $steeringReceipt = Invoke-BonsaiToolsJson -Command 'steering-extract' -Request $request `
             -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
     }

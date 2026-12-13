@@ -646,6 +646,62 @@ Invoke-TestCase -Name 'Invoke-SteeringPipeline.ps1 -PrintRequestOnly across Capt
     }
 }
 
+Invoke-TestCase -Name 'Steering activation replays the pinned extraction recipe only on explicit request' -Body {
+    $steerScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-SteeringPipeline.ps1'
+    $evidencePath = [System.IO.Path]::GetTempFileName()
+    try {
+        $evidence = @{
+            modelSha256 = 'a' * 64
+            checkerSha256 = 'b' * 64
+            graphIdentity = 'fixture'
+            backend = 'neon'
+            rowWorkers = 4
+            positive = @(@{ path = 'C:\Edits\target.json'; sha256 = '1' * 64; promptTokensSha256 = '2' * 64 })
+            negative = @(@{ path = 'C:\Edits\contrast.json'; sha256 = '3' * 64; promptTokensSha256 = '4' * 64 })
+        }
+        [System.IO.File]::WriteAllText($evidencePath, ($evidence | ConvertTo-Json -Depth 8))
+        $recipe = @{
+            CaptureEvidencePath = $evidencePath
+            PositiveCapturePaths = @('C:\Edits\target.sb2cap01')
+            NegativeCapturePaths = @('C:\Edits\contrast.sb2cap01')
+            Rank = 2
+            DepthCurve = 'Cosine'
+            CastGate = $true
+            WithdrawalTokens = 32
+            DefaultNormPreserving = $false
+            PrintRequestOnly = $true
+        }
+        $preview = (& $steerScript -Operation Activate -DataDirectory 'C:\Bonsai' @recipe) | ConvertFrom-Json -Depth 32
+        $request = $preview.steeringExtract.request
+        Assert-True ($request.operation -ceq 'activate-steering' -and $request.dataDirectory -ceq 'C:\Bonsai') 'Expected activation request.'
+        Assert-True ($request.replaceExisting -eq $false -and $null -eq $request.PSObject.Properties['primaryPath']) 'Preserve local choices by default.'
+        $nested = $request.extract
+        foreach ($field in 'operation', 'outputPath', 'exportV1Path') {
+            Assert-True ($null -eq $nested.PSObject.Properties[$field]) "Unexpected $field in internal recipe."
+        }
+        Assert-True ($nested.captureEvidence.positive[0].promptTokensSha256 -ceq ('2' * 64)) 'Expected original prompt pin.'
+        Assert-True ($nested.negativeCapturePaths[0] -ceq 'C:\Edits\contrast.sb2cap01') 'Expected original contrast path.'
+        Assert-True ($nested.rank -eq 2 -and $nested.depthCurve -ceq 'cosine' -and $nested.castGate) 'Expected replayed fit options.'
+        Assert-True ($nested.withdrawalTokens -eq 32 -and $nested.defaultNormPreserving -eq $false) 'Expected replayed runtime controls.'
+        $replace = (& $steerScript -Operation Activate -DataDirectory 'C:\Bonsai' -PrimaryPath 'C:\Edits\primary.gguf' -ReplaceExisting @recipe) | ConvertFrom-Json -Depth 32
+        Assert-True ($replace.steeringExtract.request.replaceExisting -and $replace.steeringExtract.request.primaryPath -ceq 'C:\Edits\primary.gguf') 'Expected explicit replacement and primary adapter.'
+        Assert-Throws -Message 'Activation cannot use unpinned inputs' -ExpectedPattern 'CaptureEvidencePath' -Action {
+            [void](& $steerScript -Operation Activate -DataDirectory 'C:\Bonsai' -PrintRequestOnly)
+        }
+        Assert-Throws -Message 'Activation cannot direct output' -ExpectedPattern 'owns the bundle' -Action {
+            [void](& $steerScript -Operation Activate -DataDirectory 'C:\Bonsai' -OutputPath 'C:\Edits\bad' @recipe)
+        }
+        Assert-Throws -Message 'Activation cannot override base' -ExpectedPattern 'ModelProfile' -Action {
+            [void](& $steerScript -Operation Activate -DataDirectory 'C:\Bonsai' -ModelProfile 'bonsai-2-5-ptq1' @recipe)
+        }
+        Assert-Throws -Message 'Ordinary extraction cannot activate' -ExpectedPattern 'apply only' -Action {
+            [void](& $steerScript -Operation Extract -ReplaceExisting @recipe)
+        }
+    } finally {
+        Remove-Item -LiteralPath $evidencePath -Force
+    }
+}
+
 Invoke-TestCase -Name 'Invoke-Zwz2ProjectorScreen.ps1 -PrintRequestOnly across all 8 modes, external staging, UTC format, and budget bounds' -Body {
     $zwz2Script = Join-Path -Path $scriptsDir -ChildPath 'Invoke-Zwz2ProjectorScreen.ps1'
 
