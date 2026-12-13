@@ -2862,6 +2862,39 @@ fn exchange_with_hooks(
     ))
 }
 
+// Serde's derived struct visitor also accepts positional arrays. Only named
+// fields on the wire can authorize a resend or publish a streamed response.
+#[derive(Default)]
+struct JsonObject<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for JsonObject<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+        use std::{fmt, marker::PhantomData};
+
+        struct ObjectVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+            type Value = JsonObject<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(JsonObject)
+            }
+        }
+
+        deserializer.deserialize_map(ObjectVisitor(PhantomData))
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ResponseKind {
     Stream,
@@ -2985,7 +3018,7 @@ impl<R: Read> HttpBody<R> {
         #[serde(deny_unknown_fields)]
         struct Envelope<'a> {
             #[serde(borrow)]
-            error: ErrorCode<'a>,
+            error: JsonObject<ErrorCode<'a>>,
         }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -3001,8 +3034,10 @@ impl<R: Read> HttpBody<R> {
             }
             error.extend_from_slice(bytes);
         }
-        let envelope: Envelope<'_> = serde_json::from_slice(&error).map_err(|_| invalid)?;
-        kind.failure(&envelope.error.code).ok_or(invalid)
+        let JsonObject(envelope): JsonObject<Envelope<'_>> =
+            serde_json::from_slice(&error).map_err(|_| invalid)?;
+        let JsonObject(error) = envelope.error;
+        kind.failure(&error.code).ok_or(invalid)
     }
 
     fn next_payload(&mut self) -> Result<Option<&[u8]>> {
@@ -3990,6 +4025,8 @@ mod tests {
                     matches!(HttpBody::new(Fragmented(&wire)), Err(actual) if actual != failure)
                 );
                 for invalid in [
+                    format!(r#"[{{"code":"{code}"}}]"#),
+                    format!(r#"{{"error":["{code}"]}}"#),
                     format!(r#"{{"error":{{"code":"{code}","code":"{code}"}}}}"#),
                     format!(r#"{{"error":{{"code":"{code}","message":"untrusted text"}}}}"#),
                     r#"{"error":{"code":"unknown"}}"#.to_owned(),
@@ -4099,6 +4136,9 @@ mod tests {
         }
         for invalid in [
             br#"{"error":{"code":"unknown"}}"#.as_slice(),
+            br#"[["context_length_exceeded"]]"#,
+            br#"[{"code":"context_length_exceeded"}]"#,
+            br#"{"error":["context_length_exceeded"]}"#,
             br#"{"error":{"code":"context_length_exceeded","message":"untrusted text"}}"#,
             br#"{"error":{"code":"context_length_exceeded","code":"context_length_exceeded"}}"#,
             b"not JSON",

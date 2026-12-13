@@ -228,6 +228,9 @@ The native SSE client accepts fragmented UTF-8 BOM, CR/LF/CRLF line endings and
 UTF-8 charset media parameters. Success requires terminal `finish_reason`,
 `[DONE]` and complete HTTP framing. `length` retains partial text with token-limit
 status; unsupported terminal reasons, error events and incomplete completion reject.
+The client requires JSON objects for streamed chunks, individual choices, deltas,
+the sampled logprob entry, and both levels of a broker error reply. Positional
+arrays in their place cannot publish text, complete a reply or authorize a resend.
 Only bounded, fully framed HTTP 413/400/429 with their matching exact codes above
 permit recovery without restarting the model; 429 also requires singleton
 `Retry-After: 1`. On an exact pre-generation size or context rejection, the
