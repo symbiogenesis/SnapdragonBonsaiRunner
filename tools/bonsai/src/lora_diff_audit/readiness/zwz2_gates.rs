@@ -2864,7 +2864,10 @@ struct ReadinessRequest {
 fn verify_readiness_discovery(pin_value: Value, family: SnapdragonFamily) -> crate::Result<Value> {
     let pin: DiscoveryPin =
         serde_json::from_value(pin_value).map_err(|e| crate::cli::bounded_json_error(&e))?;
-    let (summary, document) = pin.verify_for_readiness()?;
+    let (summary, _) = verified_projector_discovery(&pin)?;
+    if summary["serverPinScope"] != "compiled-prism-lock" {
+        return Err("Projector readiness requires discovery on the locked Prism server.".into());
+    }
     if summary["deviceModel"] != family.device_model() {
         return Err(format!(
             "Expected discovery on {}, got '{}'.",
@@ -2877,18 +2880,21 @@ fn verify_readiness_discovery(pin_value: Value, family: SnapdragonFamily) -> cra
     {
         return Err("The X2 baseline requires the Bonsai projector.".into());
     }
-    // Replay already verified workload completion and cleanup. For a new resource
-    // decision require known, matching power across the workload and all six arms.
+    Ok(summary)
+}
+
+fn verified_projector_discovery(pin: &DiscoveryPin) -> crate::Result<(Value, Value)> {
+    let (summary, mut document) = pin.verify_completed_document()?;
     let receipt = document.get("discovery").unwrap_or(&document);
-    if receipt
-        .get("serverPinScope")
-        .is_some_and(|v| v != &summary["serverPinScope"])
-        || receipt
-            .get("projectorVariant")
-            .is_some_and(|v| v != &summary["projectorVariant"])
-    {
-        return Err("Invalid discovery server scope or projector identity.".into());
+    for field in ["profile", "serverPinScope", "projectorVariant"] {
+        if receipt.get(field).is_some_and(|v| v != &summary[field]) {
+            return Err(format!("Invalid discovery {field}."));
+        }
     }
+    if receipt.get("serverStopError") != Some(&Value::Null) {
+        return Err("Missing successful discovery server teardown.".into());
+    }
+    // Require known, matching power across the workload and all six arms.
     let before = &receipt["ownerPowerBefore"];
     verify_power_pair(before, &receipt["ownerPowerAfter"])?;
     if document.get("discovery").is_some() {
@@ -2919,7 +2925,11 @@ fn verify_readiness_discovery(pin_value: Value, family: SnapdragonFamily) -> cra
     {
         return Err("Discovery completion times exceed the measured workload duration.".into());
     }
-    Ok(summary)
+    let receipt = match document.get_mut("discovery") {
+        Some(native) => native.take(),
+        None => document,
+    };
+    Ok((summary, receipt))
 }
 
 fn evaluate_discovery_gate(pin: Option<Value>, family: SnapdragonFamily) -> Value {
@@ -4309,6 +4319,18 @@ mod tests {
         }))
     }
 
+    fn source_trial_candidate(mut receipt: Value) -> Value {
+        receipt["serverPinScope"] = json!("source-built-trial");
+        receipt["expectedPrismRevision"] = Value::Null;
+        receipt["serverIdentity"]["sha256"] = json!("cd".repeat(32));
+        receipt["projectorVariant"] = json!("zwz2");
+        receipt["projectorIdentity"] = json!({
+            "sha256": bonsai_cpu_policy::ZWZ2_MMPROJ_SHA256,
+            "bytes": bonsai_cpu_policy::ZWZ2_MMPROJ_BYTES,
+        });
+        receipt
+    }
+
     #[test]
     fn readiness_zwz2_projector_evaluates_all_seven_gates_coherently_and_blocks_fail_closed()
     -> crate::Result<()> {
@@ -4326,7 +4348,6 @@ mod tests {
             u5_pins.push(json!({ "path": dest, "sha256": crate::identity::sha256(&bytes) }));
         }
         let discovery_pin = stage_completed_x2_discovery(root, &dir)?;
-        let lock_0_1_55 = simulated_prism_lock("0.1.55")?;
 
         let none_win_cases = [PairImageCase {
             baseline_correct: false,
@@ -4415,7 +4436,7 @@ mod tests {
                 subdir: "pass-none",
                 adapter_mode: "none",
                 server_pin_scope: "compiled-prism-lock",
-                prism_lock_json: &lock_0_1_55,
+                prism_lock_json: PRISM_LOCK,
                 promotion_eligible_in_cap: true,
                 text_parity_matched: true,
                 image_cases: none_win_cases,
@@ -4427,7 +4448,7 @@ mod tests {
                 subdir: "pass-daisy",
                 adapter_mode: "daisyrose",
                 server_pin_scope: "compiled-prism-lock",
-                prism_lock_json: &lock_0_1_55,
+                prism_lock_json: PRISM_LOCK,
                 promotion_eligible_in_cap: true,
                 text_parity_matched: true,
                 image_cases: daisy_tie_cases,
@@ -4445,7 +4466,7 @@ mod tests {
             "x1Verified": true,
         });
         let check_blocker = |request: &Value, gate: &str, status: &str| -> crate::Result<()> {
-            let result = readiness_with_prism_lock(request.clone(), &lock_0_1_55)?;
+            let result = readiness(request.clone())?;
             assert_eq!(result["defaultMayFlip"], false);
             assert_eq!(result["gates"][gate]["status"], status);
             assert_eq!(
@@ -4486,12 +4507,36 @@ mod tests {
         lingering["lingeringServerCount"] = json!(1);
         let mut untimed = receipt.clone();
         untimed["cases"][0]["attempts"][0]["wallMilliseconds"] = Value::Null;
-        let mut overrun = receipt;
+        let mut overrun = receipt.clone();
         overrun["cases"][0]["attempts"][0]["wallMilliseconds"] = json!(u64::MAX);
-        for bad in [unresolved, cleanup, lingering, untimed, overrun] {
+        let mut missing_stop = receipt.clone();
+        missing_stop
+            .as_object_mut()
+            .ok_or("Missing X1 receipt.")?
+            .remove("serverStopError");
+        let mut changed_power = receipt.clone();
+        changed_power["cases"][2]["attempts"][1]["powerAfter"]["battery_saver"] = json!(true);
+        let mut wrong_profile = receipt.clone();
+        wrong_profile["profile"] = json!("single-image");
+        for bad in [
+            unresolved,
+            cleanup,
+            lingering,
+            untimed,
+            overrun,
+            missing_stop,
+            changed_power,
+            wrong_profile,
+            source_trial_candidate(receipt),
+        ] {
             let (path, sha) = write_pinned(&dir, "blocked-x1.json", &bad)?;
+            request["x1DiscoveryReceipt"] = x1_pin.clone();
             request["x1DiscoveryReceipt"]["receiptPath"] = json!(path);
             request["x1DiscoveryReceipt"]["receiptSha256"] = json!(sha);
+            if bad["serverPinScope"] == "source-built-trial" {
+                request["x1DiscoveryReceipt"]["sourceBuildServerSha256"] =
+                    bad["serverIdentity"]["sha256"].clone();
+            }
             check_blocker(&request, resource, "failed")?;
         }
 
@@ -4512,7 +4557,7 @@ mod tests {
         });
         check_blocker(&request, "x2DiscoveryBaseline", "failed")?;
         request["discoveryReceipt"] = discovery_pin;
-        let ready_res = readiness_with_prism_lock(request.clone(), &lock_0_1_55)?;
+        let ready_res = readiness(request.clone())?;
         assert_eq!(ready_res["defaultEnabledInLock"], false);
         assert_eq!(ready_res["defaultMayFlip"], true);
         assert_eq!(ready_res["lockConsistent"], true);
@@ -4538,7 +4583,7 @@ mod tests {
                 subdir: "fail-none",
                 adapter_mode: "none",
                 server_pin_scope: "compiled-prism-lock",
-                prism_lock_json: &lock_0_1_55,
+                prism_lock_json: PRISM_LOCK,
                 promotion_eligible_in_cap: true,
                 text_parity_matched: true,
                 image_cases: daisy_tie_cases,
@@ -5470,14 +5515,7 @@ mod tests {
         arm["powerAfter"] = battery;
         reject(&changed)?;
 
-        let mut trial = receipt;
-        trial["serverPinScope"] = json!("source-built-trial");
-        trial["projectorVariant"] = json!("zwz2");
-        trial["projectorIdentity"] = json!({
-            "sha256": bonsai_cpu_policy::ZWZ2_MMPROJ_SHA256,
-            "bytes": bonsai_cpu_policy::ZWZ2_MMPROJ_BYTES,
-        });
-        reject(&trial)?;
+        reject(&source_trial_candidate(receipt))?;
 
         fs::remove_dir_all(&dir).map_err(|e| e.to_string())
     }

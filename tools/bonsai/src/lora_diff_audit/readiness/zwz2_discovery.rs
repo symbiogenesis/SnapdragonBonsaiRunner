@@ -45,18 +45,13 @@ impl DiscoveryPin {
         self.replay(&self.read_document()?)
     }
 
-    /// Reuse the exact replayed bytes for the additional checks on a new default decision.
-    pub(super) fn verify_for_readiness(&self) -> crate::Result<(Value, Value)> {
+    /// Return the exact replayed bytes for additional projector review checks.
+    pub(super) fn verify_completed_document(&self) -> crate::Result<(Value, Value)> {
         bonsai_artifacts::validate_external_path(&self.receipt_path).map_err(|e| e.to_string())?;
         let document = self.read_document()?;
         let summary = self.replay(&document)?;
         if !summary["repeatableGap"].is_boolean() {
             return Err("Discovery receipt is unresolved.".into());
-        }
-        if summary["serverPinScope"] != "compiled-prism-lock" {
-            return Err(
-                "Projector readiness requires discovery on the locked Prism server.".into(),
-            );
         }
         Ok((summary, document))
     }
@@ -198,15 +193,13 @@ impl DiscoveryPin {
             return Err("Discovery gap verdict differs from the six replayed answers.".into());
         }
         let (total_wall_ms, longest_wall_ms, mean_wall_ms) = aggregate_timing_telemetry(receipt);
-        let profile_name =
-            receipt
-                .get("profile")
-                .and_then(Value::as_str)
-                .unwrap_or(match profile {
-                    DiscoveryProfile::Legacy8k => "legacy-8k",
-                    DiscoveryProfile::SingleImage => "single-image",
-                    DiscoveryProfile::SingleImageTiled { .. } => "single-image-tiled",
-                });
+        // The launch settings checked above establish the profile, including for
+        // earlier receipts that did not emit a label.
+        let profile_name = match profile {
+            DiscoveryProfile::Legacy8k => "legacy-8k",
+            DiscoveryProfile::SingleImage => "single-image",
+            DiscoveryProfile::SingleImageTiled { .. } => "single-image-tiled",
+        };
         summary["status"] = json!(status);
         summary["repeatableGap"] = json!(gap);
         summary["repeatedMissedFacts"] = json!(facts);
