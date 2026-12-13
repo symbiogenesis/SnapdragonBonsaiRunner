@@ -192,7 +192,6 @@ impl LocalChatService {
     /// Returns a value-free [`ServiceError`] for invalid policy or bind failure.
     #[expect(
         clippy::unused_async,
-        clippy::unused_async_trait_impl,
         reason = "Preserve the existing asynchronous service-binding API."
     )]
     pub async fn bind(
