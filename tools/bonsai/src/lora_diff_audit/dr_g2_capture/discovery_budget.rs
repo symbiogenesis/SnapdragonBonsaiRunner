@@ -4,10 +4,14 @@ use std::time::Duration;
 
 #[cfg(any(windows, test))]
 use bonsai_cpu_policy::Bonsai25Variant;
+use bonsai_cpu_policy::hardware::SnapdragonFamily;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{CLEANUP_RESERVE_SECONDS, MAX_TIME_BUDGET_SECONDS, MIN_TIME_BUDGET_SECONDS};
+use super::{
+    CLEANUP_RESERVE_SECONDS, DiscoveryProfile, MAX_TIME_BUDGET_SECONDS, MIN_TIME_BUDGET_SECONDS,
+    VisionMemoryStage, vision_memory_observation,
+};
 
 pub(in crate::lora_diff_audit) const REQUESTS: u32 = 6;
 const X2_RECEIPT: &[u8] =
@@ -64,12 +68,11 @@ impl TimingReference {
         Self::load_receipt(X2_TILED_RECEIPT)
     }
 
-    #[cfg(any(windows, test))]
-    pub(super) fn for_profile(profile: super::DiscoveryProfile) -> crate::Result<Self> {
+    pub(super) fn for_profile(profile: DiscoveryProfile) -> crate::Result<Self> {
         match profile {
-            super::DiscoveryProfile::SingleImage => Self::x2(),
-            super::DiscoveryProfile::SingleImageTiled { .. } => Self::x2_tiled(),
-            super::DiscoveryProfile::Legacy8k => Err("Legacy discovery is replay-only.".into()),
+            DiscoveryProfile::SingleImage => Self::x2(),
+            DiscoveryProfile::SingleImageTiled { .. } => Self::x2_tiled(),
+            DiscoveryProfile::Legacy8k => Err("Legacy discovery is replay-only.".into()),
         }
     }
 
@@ -144,11 +147,23 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
         return Err("Expected a schema-1 discovery plan with a positive setupAndControlSeconds estimate and a 30..=900 second allowance.".into());
     }
     let profile = plan.profile.as_deref().unwrap_or("single-image");
-    if !matches!(profile, "single-image" | "single-image-tiled") {
-        return Err(format!(
-            "Unsupported discovery plan profile '{profile}'; expected 'single-image' or 'single-image-tiled'."
-        ));
-    }
+    let (capture_profile, receipt_bytes) = match profile {
+        "single-image" => (DiscoveryProfile::SingleImage, X2_RECEIPT),
+        "single-image-tiled" => (
+            DiscoveryProfile::SingleImageTiled {
+                prefill_row_workers: SnapdragonFamily::default_native_row_worker_budget(Some(
+                    SnapdragonFamily::X2EliteExtreme,
+                ))
+                .1,
+            },
+            X2_TILED_RECEIPT,
+        ),
+        _ => {
+            return Err(format!(
+                "Unsupported discovery plan profile '{profile}'; expected 'single-image' or 'single-image-tiled'."
+            ));
+        }
+    };
     if plan.measured_pace_milliseconds == Some(0) {
         return Err("measuredPaceMilliseconds must be positive.".into());
     }
@@ -158,11 +173,7 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
                 .into(),
         );
     }
-    let (reference, receipt_bytes) = if profile == "single-image-tiled" {
-        (TimingReference::x2_tiled()?, X2_TILED_RECEIPT)
-    } else {
-        (TimingReference::x2()?, X2_RECEIPT)
-    };
+    let reference = TimingReference::for_profile(capture_profile)?;
     let (pace, pace_source) = match (profile, plan.measured_pace_milliseconds) {
         ("single-image", None) => (reference.longest, "x2-reference-single-image"),
         ("single-image-tiled", Some(millis)) => (Duration::from_millis(millis), "measured-tiled"),
@@ -178,6 +189,18 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
         + u128::from(reserve);
     let total = u64::try_from(total).map_err(|_| "Discovery estimate overflow.")?;
     let receipt = &reference.receipt;
+    let config = capture_profile.config("projector".into());
+    // Replay the policy with the historical snapshot. Only the required
+    // footprint belongs in a plan. Live availability is checked at capture.
+    let required_bytes = |stage, field: &str| -> crate::Result<u64> {
+        let historical = receipt[field]["observedAvailablePhysicalBytes"]
+            .as_u64()
+            .ok_or("Missing X2 reference memory snapshot.")?;
+        Ok(vision_memory_observation(&config, None, historical, stage)?
+            .required_available_physical_bytes)
+    };
+    let before_intake = required_bytes(VisionMemoryStage::Selection, "memoryBeforeIntake")?;
+    let before_spawn = required_bytes(VisionMemoryStage::BeforeSpawn, "memoryAdmission")?;
     Ok(json!({
         "schemaVersion": 1, "operation": "plan-discovery",
         "profile": profile,
@@ -189,6 +212,8 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
         "modelSha256": receipt["modelIdentity"]["sha256"],
         "projectorSha256": receipt["projectorIdentity"]["sha256"],
         "serverLaunchSettings": receipt["serverLaunchSettings"],
+        "requiredAvailablePhysicalBytesBeforeIntake": before_intake,
+        "requiredAvailablePhysicalBytesBeforeSpawn": before_spawn,
         "referencePowerBefore": receipt["ownerPowerBefore"], "referencePowerAfter": receipt["ownerPowerAfter"],
         "observedCompletions": reference.completed,
         "longestObservedCompletionMilliseconds": reference.longest.as_millis(),
@@ -220,6 +245,14 @@ mod tests {
         assert_eq!(short["longestObservedCompletionMilliseconds"], 116870);
         assert_eq!(short["estimatedCompletionMilliseconds"], 701220);
         assert_eq!(short["estimatedTotalSeconds"], 787);
+        assert_eq!(
+            short["requiredAvailablePhysicalBytesBeforeIntake"],
+            17_616_429_056_u64
+        );
+        assert_eq!(
+            short["requiredAvailablePhysicalBytesBeforeSpawn"],
+            17_347_993_600_u64
+        );
         assert_eq!(short["estimateFits"], false);
         assert_eq!(plan(request(787))?["estimateFits"], true);
         assert!(plan(request(901)).is_err());
@@ -228,8 +261,6 @@ mod tests {
 
     #[test]
     fn zwz2_discovery_projects_the_selected_x2_profile_across_release_pins() -> crate::Result<()> {
-        use super::super::DiscoveryProfile;
-        use bonsai_cpu_policy::hardware::SnapdragonFamily;
         let x2 = json!(SnapdragonFamily::X2EliteExtreme.device_model());
         let x1 = json!(SnapdragonFamily::XElite.device_model());
         for (profile, millis) in [
@@ -337,6 +368,14 @@ mod tests {
         assert_eq!(unmeasured["measuredPaceMilliseconds"], Value::Null);
         assert_eq!(unmeasured["estimatedCompletionMilliseconds"], 654_576);
         assert_eq!(unmeasured["estimatedTotalSeconds"], 740);
+        assert_eq!(
+            unmeasured["requiredAvailablePhysicalBytesBeforeIntake"],
+            17_661_714_432_u64
+        );
+        assert_eq!(
+            unmeasured["requiredAvailablePhysicalBytesBeforeSpawn"],
+            17_393_278_976_u64
+        );
         assert_eq!(unmeasured["estimateFits"], true);
 
         let measured = plan(json!({
