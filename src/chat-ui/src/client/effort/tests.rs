@@ -225,11 +225,12 @@ fn effort_stages_use_fresh_original_context() -> Result<()> {
     let stages: Vec<_> = notifications
         .iter()
         .filter_map(|event| match event {
-            Event::Stage(label) => Some(*label),
+            Event::WorkingStage(label) => Some((*label, false)),
+            Event::Stage(label) => Some((*label, true)),
             _ => None,
         })
         .collect();
-    assert_eq!(stages, [PLAN, DRAFT, REVIEW]);
+    assert_eq!(stages, [(PLAN, false), (DRAFT, false), (REVIEW, true)]);
     assert!(
         notifications
             .iter()
@@ -1334,11 +1335,11 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
             .as_str()
             .is_some_and(|s| s.contains("Draft ends at boundary. Draft finishes."))
     );
-    // Verify Event::Continuing(2) occurs after Event::Stage(DRAFT) and before Draft part-2 Event::Text
+    // The continuation follows the working draft stage and precedes its next text.
     let evs1: Vec<_> = out1.try_iter().collect();
     let draft_stage_idx = evs1
         .iter()
-        .position(|e| matches!(e, Event::Stage(DRAFT)))
+        .position(|e| matches!(e, Event::WorkingStage(DRAFT)))
         .ok_or_else(|| Failure::Message("missing DRAFT stage"))?;
     let cont_idx = evs1
         .iter()
@@ -1690,7 +1691,7 @@ fn sequential_thinking_runs_steps_streams_ledger_and_resumes_with_stripped_conte
     let mut streamed_reasoning = String::new();
     for event in outgoing.try_iter() {
         match event {
-            Event::Stage(label) => streamed_stages.push(label),
+            Event::WorkingStage(label) | Event::Stage(label) => streamed_stages.push(label),
             Event::Reasoning(chunk) => streamed_reasoning.push_str(&chunk),
             _ => {}
         }

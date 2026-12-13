@@ -109,7 +109,7 @@ impl EventSender {
                 .events
                 .iter_mut()
                 .rev()
-                .take_while(|queued| !matches!(queued, Event::Stage(_)))
+                .take_while(|queued| !matches!(queued, Event::Stage(_) | Event::WorkingStage(_)))
                 .find(|queued| matches!(queued, Event::Continuing(_)))
             {
                 *existing = Event::Continuing(part);

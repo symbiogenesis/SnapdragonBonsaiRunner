@@ -1078,6 +1078,8 @@ fn fail_transport(
     ready_tx: &watch::Sender<ReadyState>,
     pool: &BufferPool,
 ) {
+    // Revoke admission before waking any in-flight exchange.
+    let _ = ready_tx.send(ReadyState::Failed);
     {
         let mut rx = lock_unpoisoned(rx_state);
         rx.failed = true;
@@ -1095,7 +1097,6 @@ fn fail_transport(
     state.fail_and_drain(pool);
     drop(state);
     tx.writer_ready.notify_one();
-    let _ = ready_tx.send(ReadyState::Failed);
 }
 
 fn handle_reader_frame<R: Read>(
@@ -1109,13 +1110,23 @@ fn handle_reader_frame<R: Read>(
     let (stream_id, kind, len) = decode_header(header);
     match kind {
         KIND_SERVER_READY => {
-            if stream_id != 0 || len != 0 || *ready_tx.borrow() != ReadyState::Pending {
+            // A writer failure may race the first ready frame. Test and set
+            // under the same watch lock so Failed can never become Ready.
+            if stream_id != 0
+                || len != 0
+                || !ready_tx.send_if_modified(|state| {
+                    if *state != ReadyState::Pending {
+                        return false;
+                    }
+                    *state = ReadyState::Ready;
+                    true
+                })
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "unexpected broker-pipe server ready frame",
                 ));
             }
-            let _ = ready_tx.send(ReadyState::Ready);
         }
         KIND_DATA => {
             if stream_id == 0 || !(1..=MAX_FRAME_PAYLOAD).contains(&len) {
@@ -2379,6 +2390,62 @@ mod tests {
             let n = stream.read_to_end(&mut out).await?;
             assert_eq!(n, CHANNEL_CAPACITY);
             assert_eq!(out, vec![b'z'; CHANNEL_CAPACITY]);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn duplicate_server_ready_revokes_open_stream_and_blocks_new_connections() -> io::Result<()> {
+        run_async(async {
+            let (backend, _reader, mut writer) = ready_memory_backend().await?;
+            let mut stream = backend
+                .connect(Instant::now() + Duration::from_secs(2))
+                .await
+                .map_err(|_| io::Error::other("connect failed"))?;
+            let receiver_done = Arc::clone(&lock_unpoisoned(&backend.closer.threads).rx_done);
+            write_frame(&mut writer, 0, KIND_SERVER_READY, &[])?;
+            assert!(receiver_done.wait_exited(Duration::from_secs(2)));
+            assert_eq!(
+                stream.read(&mut [0]).await.err().map(|e| e.kind()),
+                Some(io::ErrorKind::BrokenPipe)
+            );
+            drop(stream);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            assert_eq!(
+                backend.wait_server_ready(deadline).await,
+                Err(BackendError::Io)
+            );
+            assert!(matches!(
+                backend.connect(deadline).await,
+                Err(BackendError::Io)
+            ));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn late_server_ready_cannot_restore_failed_writer() -> io::Result<()> {
+        run_async(async {
+            let (mut writer, reader) = memory_channel();
+            // A fixed, empty output slice fails the writer's first handshake write.
+            let backend = PipeBackend::from_io(reader, io::Cursor::new([0_u8; 0]), VALID_KEY)
+                .map_err(|_| io::Error::other("from_io failed"))?;
+            let receiver_done = Arc::clone(&lock_unpoisoned(&backend.closer.threads).rx_done);
+            assert_eq!(
+                backend
+                    .wait_server_ready(Instant::now() + Duration::from_secs(2))
+                    .await,
+                Err(BackendError::Io)
+            );
+            writer.write_all(HANDSHAKE_RESPONSE_MAGIC)?;
+            write_frame(&mut writer, 0, KIND_SERVER_READY, &[])?;
+            assert!(receiver_done.wait_exited(Duration::from_secs(2)));
+            assert_eq!(
+                backend
+                    .wait_server_ready(Instant::now() + Duration::from_secs(2))
+                    .await,
+                Err(BackendError::Io)
+            );
             Ok(())
         })
     }

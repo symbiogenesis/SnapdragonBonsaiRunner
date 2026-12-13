@@ -461,7 +461,7 @@ fn response_controls_preserve_limits_recover_composer_and_retain_complete_draft(
     assert!(state.model.is_generating());
     assert_eq!(state.input, "");
     assert_eq!(state.transcript.messages.len(), 2);
-    state.model_event(Event::Stage("Draft"));
+    state.model_event(Event::WorkingStage("Draft"));
     state.model_event(Event::Text("A complete draft.".to_owned()));
     state.model_event(Event::Draft("A complete draft.".to_owned()));
     state.model_event(Event::Stage("Review"));

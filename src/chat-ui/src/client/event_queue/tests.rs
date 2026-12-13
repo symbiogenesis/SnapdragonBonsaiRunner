@@ -352,7 +352,7 @@ fn continuing_coalesces_per_stage_without_consuming_control_reserve() -> Result<
     // Stage-boundary isolation: Review's Continuing never overwrites Draft's undrained Continuing.
     let (sender_stage, receiver_stage) = channel();
     for event in [
-        Event::Stage("Draft"),
+        Event::WorkingStage("Draft"),
         Event::Text("d1".into()),
         Event::Continuing(2),
         Event::Draft("d1 d2".into()),
@@ -365,7 +365,7 @@ fn continuing_coalesces_per_stage_without_consuming_control_reserve() -> Result<
     }
     let events: Vec<_> = receiver_stage.try_iter().collect();
     assert_eq!(events.len(), 7);
-    assert!(matches!(events[0], Event::Stage("Draft")));
+    assert!(matches!(events[0], Event::WorkingStage("Draft")));
     assert!(matches!(&events[1], Event::Text(t) if t == "d1"));
     assert!(matches!(events[2], Event::Continuing(2)));
     assert!(matches!(&events[3], Event::Draft(t) if t == "d1 d2"));

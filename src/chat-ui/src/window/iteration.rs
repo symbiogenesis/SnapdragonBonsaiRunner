@@ -370,6 +370,7 @@ impl State {
             );
         let settings = (
             self.extra_effort,
+            self.cognitive,
             self.auto_continue,
             self.enable_thinking,
             self.streaming_read_aloud,
@@ -400,6 +401,7 @@ impl State {
         self.committed = history;
         (
             self.extra_effort,
+            self.cognitive,
             self.auto_continue,
             self.enable_thinking,
             self.streaming_read_aloud,
@@ -1169,6 +1171,92 @@ mod tests {
     }
 
     #[test]
+    fn interruption_keeps_working_stages_out_of_retry_and_recovered_history() -> std::io::Result<()>
+    {
+        for reviewing in [false, true] {
+            let (mut state, commands) = fixture();
+            let prefix = state.committed.clone();
+            state.input = "Same question".into();
+            state.submit();
+            assert!(matches!(commands.try_recv(), Ok(Command::Send { .. })));
+            let prompt = state.transcript.messages[4].id;
+            state.model_event(client::Event::WorkingStage("Plan"));
+            state.model_event(client::Event::Text("Planning notes".into()));
+            state.model_event(client::Event::WorkingStage("Draft"));
+            state.model_event(client::Event::Text("Intermediate draft".into()));
+            if reviewing {
+                state.model_event(client::Event::Draft("Intermediate draft".into()));
+                state.model_event(client::Event::Stage("Review"));
+            }
+
+            let (mut recovered, incoming) = fixture();
+            recovered.restore_workspace(&state.workspace_bytes()?)?;
+            assert!(recovered.committed == prefix);
+            assert!(incoming.try_recv().is_err());
+
+            state.stop_generation();
+            assert!(matches!(commands.try_recv(), Ok(Command::Stop)));
+            state.model_event(client::Event::Stopping("Same question".into()));
+            state.model_event(client::Event::Stopped);
+            assert_eq!(state.input, "Same question");
+            assert!(state.committed == prefix);
+            assert!(state.transcript.plain_text().contains("Intermediate draft"));
+            assert!(commands.try_recv().is_err());
+            recovered.restore_workspace(&state.workspace_bytes()?)?;
+            assert!(recovered.committed == prefix);
+            state.message_action(MessageAction::Retry(prompt));
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(Command::Send { text, .. }) if text == "Same question"
+            ));
+            assert_eq!(state.transcript.messages[4].id, prompt);
+            assert_eq!(state.transcript.messages.len(), 6);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn retry_response_keeps_the_capped_card_when_commit_wins_stop() {
+        for stop_before_commit in [false, true] {
+            let (mut state, commands) = fixture();
+            let prefix = state.committed.clone();
+            state.input = "Same question".into();
+            state.submit();
+            assert!(matches!(commands.try_recv(), Ok(Command::Send { .. })));
+            let mut committed = prefix.clone();
+            committed.extend_from_slice(&prefix[..2]);
+            if stop_before_commit {
+                state.stop_generation();
+            } else {
+                state.model_event(client::Event::Text("First answer".into()));
+            }
+            state.model_event(client::Event::Committed(committed));
+            if !stop_before_commit {
+                state.stop_generation();
+            }
+            assert!(matches!(commands.try_recv(), Ok(Command::Stop)));
+            state.model_event(client::Event::Complete(client::Completion::TokenLimit));
+            let answer = state.transcript.messages[5].id;
+            state.message_action(MessageAction::Retry(answer));
+            assert!(commands.try_recv().is_err());
+            assert!(state.model.is_stopping());
+            state.model_event(client::Event::Stopping("Same question".into()));
+            state.model_event(client::Event::Stopped);
+            assert!(state.input.is_empty());
+            state.message_action(MessageAction::Retry(answer));
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(Command::RestoreChat(history)) if history == prefix
+            ));
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(Command::Send { text, .. }) if text == "Same question"
+            ));
+            assert!(commands.try_recv().is_err());
+        }
+    }
+
+    #[test]
     fn retry_response_branches_partial_answer_from_original_prefix_and_keeps_source() {
         let (mut state, commands) = fixture();
         let source = state.active_conversation;
@@ -1204,6 +1292,13 @@ mod tests {
     #[test]
     fn iteration_regenerates_selected_duplicate_turn_in_a_branch_with_exact_prefix() {
         let (mut state, commands) = fixture();
+        let settings = client::CognitiveOptions {
+            reasoning_effort: client::ReasoningEffort::Medium,
+            thinking_budget: client::ThinkingBudgetMode::Concise,
+            sampling_preset: client::SamplingPreset::Creative,
+            extra_effort_strategy: client::ExtraEffortStrategy::SequentialThinking,
+        };
+        state.cognitive = settings;
         let source = state.active_conversation;
         let answer = state.transcript.messages[3].id;
         state.message_action(MessageAction::Regenerate(answer));
@@ -1213,11 +1308,21 @@ mod tests {
         assert!(
             matches!(commands.try_recv(), Ok(Command::RestoreChat(history)) if history.len() == 2)
         );
-        assert!(
-            matches!(commands.try_recv(), Ok(Command::Send { text, enable_thinking: true, extra_effort: true, max_completion_tokens: 1024, .. }) if text == "Same question")
-        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::Send {
+                text,
+                cognitive,
+                enable_thinking: true,
+                extra_effort: true,
+                max_completion_tokens: 1024,
+                ..
+            }) if text == "Same question" && cognitive == settings
+        ));
+        assert_eq!(state.cognitive, settings);
         assert_eq!(state.conversations[0].id, state.active_conversation);
         let original = state.conversations[1].saved.as_ref();
+        assert!(original.is_some_and(|saved| saved.cognitive == settings));
         assert!(original.is_some_and(
             |saved| saved.committed.len() == 4 && saved.input == "Unsent source draft 🌱"
         ));
@@ -1976,7 +2081,7 @@ mod tests {
         st.input = "Extra effort task".into();
         st.submit();
         assert!(matches!(cmds2.try_recv(), Ok(Command::Send { .. })));
-        st.model_event(client::Event::Stage("Extra effort: Drafting (2/3)"));
+        st.model_event(client::Event::WorkingStage("Extra effort: Drafting (2/3)"));
         st.model_event(client::Event::Text("D1".into()));
         st.model_event(client::Event::Continuing(2));
         assert_eq!(

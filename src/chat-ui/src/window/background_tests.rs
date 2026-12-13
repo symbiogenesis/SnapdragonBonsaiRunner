@@ -37,6 +37,91 @@ fn completed_history() -> Vec<client::Message> {
 }
 
 #[test]
+fn conversation_ownership_across_large_workspace_and_failure() {
+    fn matches(state: &mut State, query: &str) -> Vec<u64> {
+        query.clone_into(&mut state.conversation_search.text);
+        state.conversation_search.update(
+            &mut state.conversations,
+            state.active_conversation,
+            &state.transcript,
+        );
+        state
+            .conversation_search
+            .rows
+            .iter()
+            .map(|&index| state.conversations[index].id)
+            .collect()
+    }
+
+    let (commands, incoming) = mpsc::channel();
+    let (_events, incoming_events) = client::event_channel();
+    let mut state = State::create(commands, incoming_events, None, None);
+    state.preview = false;
+    state.model = ModelLifecycle::Preparing;
+    let owner = state.active_conversation;
+    state.input = "Original question".into();
+    for index in 0..20 {
+        state.new_chat();
+        state.input = format!("Draft {index}");
+        state.conversations[0].title = format!("Notebook [{index}]");
+    }
+    let selected = state.active_conversation;
+    assert_eq!(matches(&mut state, "NOTEBOOK [19]"), [selected]);
+    state.switch_conversation(owner);
+    state.remove_conversation(selected - 1);
+    assert_eq!(state.conversations.len(), 20);
+    assert_eq!(state.input, "Original question");
+    assert!(incoming.try_recv().is_err());
+    state.model_event(Event::Ready);
+    assert!(matches!(incoming.try_recv(), Ok(Command::RestoreChat(history)) if history.is_empty()));
+    state.streaming_read_aloud = true;
+    state.submit();
+    assert!(matches!(incoming.try_recv(), Ok(Command::Send { .. })));
+
+    state.new_chat();
+    let temporary = state.active_conversation;
+    state.switch_conversation(selected);
+    state.remove_conversation(temporary);
+    state.remove_conversation(owner);
+    assert_eq!(state.conversations.len(), 20);
+    assert_eq!(
+        state.background_generation_title(),
+        Some("Original question")
+    );
+    state.speech_event(speech::Event::Capabilities {
+        input: true,
+        output: true,
+    });
+    state.model_event(Event::Text("Orch".into()));
+    assert!(matches(&mut state, "orchid").is_empty());
+    state.model_event(Event::Text("id 🌱".into()));
+    assert_eq!(matches(&mut state, "orchid"), [owner]);
+    assert!(!state.speaking && !state.streaming_active);
+    state.model_event(Event::Rejected {
+        message: "Connection lost".into(),
+        text: "Original question".into(),
+        retry_required: true,
+    });
+    assert!(state.background_generation_title().is_none());
+    state.model_event(Event::Retryable("Stopped".into()));
+    assert_eq!(state.model, ModelLifecycle::Retryable);
+    assert_eq!(state.active_conversation, selected);
+    assert_eq!(state.input, "Draft 19");
+    assert!(state.transcript.messages.is_empty() && state.committed.is_empty());
+    assert_eq!(matches(&mut state, "orchid"), [owner]);
+    state.switch_conversation(owner);
+    assert_eq!(state.committed[1].content.as_ref(), "Orchid 🌱");
+    assert!(state.transcript.latest_interrupted(&state.committed));
+    state.new_chat();
+    state.remove_conversation(owner);
+    assert!(matches(&mut state, "orchid").is_empty());
+    state.switch_conversation(selected);
+    assert_eq!(state.input, "Draft 19");
+    assert!(state.speech_output && state.audio_file_input);
+    assert!(incoming.try_recv().is_err());
+}
+
+#[test]
 fn other_conversation_search_respects_the_background_owner_and_current_workspace() {
     let (mut state, _commands, _events, owner) = background();
     let selected = state.active_conversation;
@@ -562,6 +647,7 @@ fn background_owner_queue_dispatches_without_disturbing_active_draft_or_speech()
     assert!(state.speaking);
 
     state.input = "Active browsing draft".into();
+    state.attachment_notice = Some(("Selected file was too large".into(), true));
     state.place_composer_cursor(6);
     state.focus_composer = false;
     let cursor = (state.composer_cursor, state.pending_cursor);
@@ -575,6 +661,10 @@ fn background_owner_queue_dispatches_without_disturbing_active_draft_or_speech()
     assert_eq!(state.model, ModelLifecycle::Generating);
     assert!(state.queued_messages.is_empty());
     assert_eq!(state.input, "Active browsing draft");
+    assert!(matches!(
+        &state.attachment_notice,
+        Some((notice, true)) if notice == "Selected file was too large"
+    ));
     assert_eq!((state.composer_cursor, state.pending_cursor), cursor);
     assert!(!state.focus_composer);
     assert!(state.speaking);
@@ -592,6 +682,46 @@ fn background_owner_queue_dispatches_without_disturbing_active_draft_or_speech()
         Ok(Command::RestoreChat(history)) if history.is_empty()
     ));
     assert_uninterrupted_readout(&mut state, &speech_commands, "Selected existing answer")
+}
+
+#[test]
+fn deferred_hidden_queue_cannot_change_selected_worker_history() {
+    let (mut state, commands, _events, _) = background();
+    let selected = state.active_conversation;
+    state.input = "Original question".into();
+    state.queue_draft();
+    state.new_chat();
+    let hidden = state.active_conversation;
+    // This draft is editable, but becomes empty during prompt compaction.
+    let raw = " \u{feff}\r\n ";
+    state.input = raw.into();
+    state.queue_draft();
+    state.switch_conversation(selected);
+    state.model_event(Event::Complete(Completion::Finished));
+    assert!(matches!(commands.try_recv(), Ok(Command::RestoreChat(history)) if history.is_empty()));
+    assert!(matches!(commands.try_recv(), Ok(Command::Send { .. })));
+    assert_eq!(state.request_conversation, Some(selected));
+    assert!(!state.restore_history);
+
+    state.model_event(Event::Reasoning("Reasoning".into()));
+    state.model_event(Event::Text("Finished answer".into()));
+    state.model_event(Event::Committed(completed_history()));
+    state.model_event(Event::Complete(Completion::Finished));
+    assert!(state.queue_paused);
+    assert_eq!(state.model, ModelLifecycle::Ready);
+    assert!(matches!(commands.try_recv(), Ok(Command::RestoreChat(history)) if history.is_empty()));
+    assert!(matches!(
+        commands.try_recv(), Ok(Command::RestoreChat(history)) if history == completed_history()
+    ));
+    assert!(commands.try_recv().is_err());
+    let id = state.queued_messages[0].id;
+    state.edit_queued_message(id);
+    state.remove_queued_message(id);
+    assert_eq!(state.queued_count_for(hidden), 1);
+    assert!(state.input.is_empty());
+    state.switch_conversation(hidden);
+    state.edit_queued_message(id);
+    assert_eq!(state.input, raw);
 }
 
 #[test]

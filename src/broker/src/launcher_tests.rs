@@ -195,6 +195,27 @@ fn startup_checks_the_same_stop_signal_again_after_admission() -> io::Result<()>
 }
 
 #[test]
+fn startup_stop_wins_during_the_final_readiness_poll() -> io::Result<()> {
+    check(async {
+        let stop = Cell::new(false);
+        let shutdown = poll_fn(|_| {
+            if stop.get() {
+                Poll::Ready(Ok(()))
+            } else {
+                Poll::Pending
+            }
+        });
+        let result = run_startup_with_timeout(Instant::now() + STARTUP_TIMEOUT, shutdown, async {
+            stop.set(true);
+            Ok(())
+        })
+        .await;
+        assert_eq!(result, Err(LaunchError::Cancelled));
+        Ok(())
+    })
+}
+
+#[test]
 fn memory_retry_uses_only_remaining_startup_time() -> io::Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_time()

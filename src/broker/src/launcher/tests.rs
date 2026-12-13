@@ -165,6 +165,15 @@ fn installed_weight_edits_follow_base_and_yield_to_explicit_choices() -> std::io
             .map_err(std::io::Error::other)?
     );
     assert_eq!(config.installed_edits, Some(stack));
+    let mut trial = args.clone();
+    trial.extend(["--placement", "vulkan", "--vulkan-compact-sampled-top-k"].map(OsString::from));
+    assert_eq!(
+        LaunchConfig::parse_for_host_with_all_capabilities(
+            trial, None, None, true, true, true, true
+        )
+        .err(),
+        Some(LaunchError::Arguments)
+    );
     let mut ptq1 = args.clone();
     ptq1.pop();
     ptq1.push("ptq1".into());
@@ -1279,6 +1288,7 @@ fn accelerator_trials_require_reviewed_release_and_matching_placement() -> Resul
     use crate::inference::AcceleratorTrial;
     let mut base = arguments();
     base.extend(["--profile", "native-chat", "--bonsai-2-5", "pq2"].map(OsString::from));
+    base.push("--no-daisyrose-lora".into());
     let parse = |args: Vec<OsString>, admitted| {
         LaunchConfig::parse_for_host_with_all_capabilities(
             args, None, None, true, true, true, admitted,
@@ -1307,7 +1317,17 @@ fn accelerator_trials_require_reviewed_release_and_matching_placement() -> Resul
     ] {
         let mut selected = base.clone();
         selected.extend(flags.into_iter().map(OsString::from));
+        // Exercise production parsing with the compiled pin. Ordinary placements
+        // remain usable, but neither trial is approved for the current release.
+        assert_eq!(
+            LaunchConfig::parse(selected.clone())?.accelerator_trial,
+            None
+        );
         selected.push(trial.flag().into());
+        assert_eq!(
+            LaunchConfig::parse(selected.clone()).err(),
+            Some(LaunchError::NativeRuntime)
+        );
         assert_eq!(
             parse(selected.clone(), false).err(),
             Some(LaunchError::NativeRuntime)
@@ -1362,15 +1382,6 @@ fn accelerator_trials_require_reviewed_release_and_matching_placement() -> Resul
         selected.extend(flags.into_iter().map(OsString::from));
         assert_eq!(parse(selected, true).err(), Some(LaunchError::Arguments));
     }
-    // Production parsing uses the reviewed release allowlist, not the injected
-    // test capability or an arbitrary newer version number.
-    let mut selected = base;
-    selected
-        .extend(["--placement", "vulkan", "--vulkan-compact-sampled-top-k"].map(OsString::from));
-    assert_eq!(
-        LaunchConfig::parse(selected).err(),
-        (!crate::inference::supports_accelerator_trial_cli()).then_some(LaunchError::NativeRuntime)
-    );
     Ok(())
 }
 
@@ -2014,6 +2025,39 @@ fn child_startup_stderr_classification_maps_value_free_stages_and_resets_worker_
     assert!(!dir.join("backend.stderr").exists());
     assert!(dir.join("frontend.key").is_file());
     assert!(dir.join("backend.key").is_file());
+    Ok(())
+}
+
+#[test]
+fn child_startup_memory_retry_requires_one_complete_bounded_marker() -> std::io::Result<()> {
+    use super::{ChildStartupStage, MAX_CHILD_STDERR_CLASSIFY_BYTES, refine_backend_startup_error};
+
+    let dir = crate::test_util::TempDir::new("Bonsai-retry-marker")?;
+    let path = dir.path().join("backend.stderr");
+    let prefix = "private-inference-startup-failed stage=memory errorKind=Other osCode=";
+    let memory = format!("{prefix}none\n");
+    let limit = usize::try_from(MAX_CHILD_STDERR_CLASSIFY_BYTES).map_err(std::io::Error::other)?;
+    let at_limit = format!("{}\n{memory}", "x".repeat(limit - memory.len() - 1));
+    std::fs::write(&path, &at_limit)?;
+    assert_eq!(
+        refine_backend_startup_error(LaunchError::Backend, &path),
+        (LaunchError::Memory, Some(ChildStartupStage::Memory))
+    );
+    for rejected in [
+        format!("{prefix}none"),
+        format!("{prefix}-\n"),
+        format!("{prefix}2147483648\n"),
+        format!("{memory}{memory}"),
+        format!("{memory}{}", memory.replace("stage=memory", "stage=key")),
+        format!("x{at_limit}"),
+        format!("{at_limit}x"),
+    ] {
+        std::fs::write(&path, rejected)?;
+        assert_eq!(
+            refine_backend_startup_error(LaunchError::Backend, &path),
+            (LaunchError::Backend, None)
+        );
+    }
     Ok(())
 }
 

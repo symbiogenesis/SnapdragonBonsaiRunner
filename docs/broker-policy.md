@@ -141,12 +141,15 @@ sampler and reasoning settings. Ordinary requests keep the default sampler.
 The `--vulkan-compact-sampled-top-k` and `--serial-hybrid-prefill` development
 broker options admit the verified Prism v0.1.53 release commit
 `31d60fab05d9806b117878c33920a5f99c8629cf` only when the compiled runtime lock
-matches it. The previous v0.1.52 pin and other unreviewed commits continue to
-reject either option. A newer version alone is not admission. The broker
+matches it. The v0.1.56 pin (`9628b2a`) and other unreviewed commits reject
+both options. Review the source and bundle, check argument and authenticated
+readiness controls and verify [serving access](adreno.md#backend-and-device-boundaries)
+on the selected host before enabling either trial. The broker
 requires the selected trial's active-only
 `vulkan_compact_sampled_top_k: true` or `serial_hybrid_prefill: true` fact,
 rejecting missing, unsolicited, conflicting or malformed facts. The sampled
-Vulkan trial, once admitted, additionally requires the compact top-one fact
+Vulkan trial, once admitted, additionally requires the compact top-one fact,
+excludes extra LoRAs and compacted FFN plans even from installed selections,
 and permits explicit `top_k` values 1 through 20 without broadening other
 sampler or reasoning overrides. The hybrid trial requires explicit composite
 placement, sequential CPU prefill tiles, no suffix speculation and
@@ -478,9 +481,13 @@ listener PID matches the owned process. Probes have bounded headers/body,
 strict framing and short absolute I/O deadlines. Pipe readiness and subsequent
 probes share the startup deadline. The clock starts before the first worker
 attempt, after artifact verification and credential setup. Memory recovery
-attempts use the time remaining on that clock. Process creation checks for
-Stop and remaining time after synchronous launch admission. Readiness at
-expiry is rejected and worker output closure revokes it. Same-user/admin
+attempts use the time remaining on that clock. A generic backend failure can
+trigger a memory retry only when the stopped child's stderr fits in 64 KiB
+and contains a single complete, well-formed memory failure marker. Process creation checks for
+Stop and remaining time after synchronous launch admission. Stop wins if it
+arrives during the final readiness poll. Readiness at expiry is rejected.
+A duplicate ready frame or either pipe worker failing permanently revokes
+readiness, including when the final model response is already buffered. Same-user/admin
 interference remains outside this development assurance.
 
 Startup and serving monitor process exit, private bytes, working set and the

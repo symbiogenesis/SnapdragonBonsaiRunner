@@ -1092,6 +1092,7 @@ impl State {
             return Err(attachments);
         }
         if !self.is_routing_request() {
+            self.attachment_notice = None;
             if self.dictation_requested {
                 self.stop_speech();
             } else {
@@ -1100,7 +1101,6 @@ impl State {
         }
         clear_and_shrink_buffer(&mut self.last_answer);
         clear_and_shrink_buffer(&mut self.retained_draft);
-        self.attachment_notice = None;
         self.stage = None;
         self.answer_complete = false;
         self.streaming_svg_filter.reset();
@@ -1275,18 +1275,18 @@ impl State {
                     state.bind_weight_edit_settings();
                     state.restore_extra_adapter_settings();
                 }
-                match state.send_prepared_turn(queued.text, queued.attachments, TurnSubmission::Draft) {
-                    Ok(()) => {
-                        state.restore_history = target_id != state.active_conversation;
-                    }
-                    Err(attachments) => {
-                        deferred = Some(QueuedMessage {
-                            id,
-                            conversation_id,
-                            text: text_backup,
-                            attachments,
-                        });
-                    }
+                // The worker already owns the target history even if prompt
+                // compaction leaves nothing to send and the queue pauses.
+                state.restore_history = target_id != state.active_conversation;
+                if let Err(attachments) =
+                    state.send_prepared_turn(queued.text, queued.attachments, TurnSubmission::Draft)
+                {
+                    deferred = Some(QueuedMessage {
+                        id,
+                        conversation_id,
+                        text: text_backup,
+                        attachments,
+                    });
                 }
             });
             if let Some(undispatched) = deferred.or(item_slot) {
@@ -1380,7 +1380,8 @@ impl State {
     }
 
     pub(super) fn remove_queued_message(&mut self, id: u64) {
-        self.queued_messages.retain(|item| item.id != id);
+        self.queued_messages
+            .retain(|item| item.id != id || item.conversation_id != self.active_conversation);
         if self.queued_messages.is_empty() {
             self.queue_paused = false;
         }
@@ -2120,13 +2121,14 @@ impl State {
                 self.recovery_flush_now = true;
             }
             Event::HistoryLimited => self.transcript.history_limited = true,
-            Event::Stage(label) => {
+            Event::WorkingStage(label) | Event::Stage(label) => {
                 self.replace_streaming_stage();
                 self.stage = Some(label);
                 clear_and_shrink_buffer(&mut self.last_answer);
                 self.answer_complete = false;
                 self.awaiting_first_token = true;
-                self.transcript.begin_response_stage();
+                self.transcript
+                    .begin_response_stage(matches!(event, Event::Stage(_)));
                 self.set_status(label, false);
                 self.touch_conversation(self.active_or_routed_conversation());
             }
@@ -2157,9 +2159,17 @@ impl State {
             }
             Event::Committed(history) => {
                 self.commit_history(history);
+                self.answer_complete = true;
                 self.touch_conversation(self.active_or_routed_conversation());
                 if !self.model.is_generating() {
                     self.recovery_flush_now = true;
+                }
+            }
+            Event::Complete(Completion::TokenLimit) if self.model.is_stopping() => {
+                // Completion can win the worker's commit race. Preserve Retry
+                // on that exact card without unlocking Send before Stop settles.
+                if self.answer_complete && !self.showing_retained_draft() {
+                    self.transcript.mark_token_limit(&self.committed);
                 }
             }
             Event::Complete(completion) => {
@@ -2174,10 +2184,7 @@ impl State {
                         self.set_status("Ready when you are.", false);
                         self.touch_conversation(self.active_or_routed_conversation());
                     }
-                    Completion::TokenLimit
-                        if !self.retained_draft.is_empty()
-                            && self.last_answer == self.retained_draft =>
-                    {
+                    Completion::TokenLimit if self.showing_retained_draft() => {
                         self.finish_streaming_speech();
                         self.set_status(
                             "Review did not finish. Your complete draft is retained.",
@@ -2204,6 +2211,10 @@ impl State {
         }
     }
 
+    fn showing_retained_draft(&self) -> bool {
+        !self.retained_draft.is_empty() && self.last_answer == self.retained_draft
+    }
+
     fn append_answer_text(&mut self, text: String) {
         if !text.is_empty() {
             self.awaiting_first_token = false;
@@ -2228,7 +2239,6 @@ impl State {
                 .replace_response(&answer.content, answer.reasoning_content.as_deref());
             answer.content.as_ref().clone_into(&mut self.last_answer);
             shrink_excess_buffer(&mut self.last_answer);
-            self.answer_complete = true;
         }
         self.transcript.bind_committed(&self.committed, &history);
         self.committed = history;
@@ -2245,8 +2255,7 @@ impl State {
         } else {
             ModelLifecycle::StoppingGeneration
         };
-        let adopted = self.adopt_interrupted();
-        if !adopted {
+        if !self.answer_complete && !self.adopt_interrupted() {
             self.restore_rejected_draft_into_active(Some(text));
         }
         self.transcript.remove_empty_response();

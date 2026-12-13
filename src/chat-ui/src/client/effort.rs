@@ -359,7 +359,7 @@ where
 
     fn plan_draft_review(&mut self, pending: &[Message]) -> Result<(Message, Completion)> {
         check_commands(self.commands)?;
-        notify(self.events, Event::Stage(PLAN))?;
+        notify(self.events, Event::WorkingStage(PLAN))?;
         let plan = bounded_stage_messages(
             pending,
             "Make a compact plan for the original task: identify its constraints and consider distinct \
@@ -383,7 +383,7 @@ where
         }
 
         check_commands(self.commands)?;
-        notify(self.events, Event::Stage(DRAFT))?;
+        notify(self.events, Event::WorkingStage(DRAFT))?;
         let draft = bounded_stage_messages(
             pending,
             "Write a complete draft answering the original task. Consult the generated plan as \
@@ -476,7 +476,7 @@ where
             ));
         }
         check_commands(self.commands)?;
-        notify(self.events, Event::Stage(RSA_DRAFT_A))?;
+        notify(self.events, Event::WorkingStage(RSA_DRAFT_A))?;
         let opt_a = ResponseOptions {
             request_logprobs: self.options.cognitive_controls,
             temperature_nudge: 0.0,
@@ -499,7 +499,7 @@ where
         }
 
         check_commands(self.commands)?;
-        notify(self.events, Event::Stage(RSA_DRAFT_B))?;
+        notify(self.events, Event::WorkingStage(RSA_DRAFT_B))?;
         let opt_b = ResponseOptions {
             request_logprobs: self.options.cognitive_controls,
             temperature_nudge: if self.options.cognitive_controls {
@@ -636,7 +636,7 @@ where
             check_commands(self.commands)?;
             notify(
                 self.events,
-                Event::Stage(SEQ_STEPS[session.calls().min(SEQ_STEPS.len() - 1)]),
+                Event::WorkingStage(SEQ_STEPS[session.calls().min(SEQ_STEPS.len() - 1)]),
             )?;
             let prompt = session.prompt();
             let mut sections = vec![WorkingSection {
