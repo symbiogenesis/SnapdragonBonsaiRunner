@@ -878,7 +878,8 @@ fn saved_weight_edit_settings_follow_the_full_loaded_identity_and_branch() -> io
             fingerprint: "c".repeat(64),
         }])
     };
-    let mut original = Fixture::new(false).app;
+    let mut fixture = Fixture::new(false);
+    let original = &mut fixture.app;
     original.model = ModelLifecycle::Preparing;
     original.model_event(primary(1));
     original.model_event(steering(1));
@@ -890,10 +891,15 @@ fn saved_weight_edit_settings_follow_the_full_loaded_identity_and_branch() -> io
     original.residual_projection.layer_max = Some(8);
     original.residual_projection.norm_preserving = false;
     assert!(original.branch_history(0, "Copy"));
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Ok(Command::RestoreChat(_))
+    ));
     assert_eq!(original.effective_extra_loras()[0].scale, 0.0);
     let saved = original.workspace_bytes()?;
     for (p, s) in [(1, 1), (2, 1), (1, 2)] {
-        let mut restored = Fixture::new(false).app;
+        let mut restored_fixture = Fixture::new(false);
+        let restored = &mut restored_fixture.app;
         restored.model = ModelLifecycle::Preparing;
         restored.restore_workspace(&saved)?;
         restored.model_event(primary(p));
@@ -928,24 +934,34 @@ fn extra_adapter_defaults_follow_verified_weights_and_preserve_saved_opt_out() -
             .map(|entry| (entry.id, entry.scale))
             .collect::<Vec<_>>()
     };
-    let mut app = Fixture::new(false).app;
+    let mut fixture = Fixture::new(false);
+    let app = &mut fixture.app;
     app.model = ModelLifecycle::Preparing;
     app.model_event(stack('a', 'b'));
-    assert_eq!(scales(&app), [(1, 1.0), (2, 1.0)]);
+    assert_eq!(scales(app), [(1, 1.0), (2, 1.0)]);
     app.extra_lora_states[0].enabled = false;
     app.extra_lora_states[1].scale = 0.5;
     let saved = app.workspace_bytes()?;
 
-    let mut restored = Fixture::new(false).app;
+    let mut restored_fixture = Fixture::new(false);
+    let restored = &mut restored_fixture.app;
     restored.model = ModelLifecycle::Preparing;
     restored.restore_workspace(&saved)?;
     restored.model_event(stack('b', 'a'));
-    assert_eq!(scales(&restored), [(1, 0.5), (2, 0.0)]);
+    assert_eq!(scales(restored), [(1, 0.5), (2, 0.0)]);
     restored.model_event(stack('c', 'a'));
-    assert_eq!(scales(&restored), [(1, 1.0), (2, 0.0)]);
+    assert_eq!(scales(restored), [(1, 1.0), (2, 0.0)]);
     restored.model_event(Event::Ready);
+    assert!(matches!(
+        restored_fixture.commands.try_recv(),
+        Ok(Command::RestoreChat(_))
+    ));
     restored.new_chat();
-    assert_eq!(scales(&restored), [(1, 1.0), (2, 1.0)]);
+    assert!(matches!(
+        restored_fixture.commands.try_recv(),
+        Ok(Command::NewChat)
+    ));
+    assert_eq!(scales(restored), [(1, 1.0), (2, 1.0)]);
 
     let mut legacy: serde_json::Value = serde_json::from_slice(&saved)?;
     for state in legacy["active"]["extra_lora_states"]
@@ -960,7 +976,7 @@ fn extra_adapter_defaults_follow_verified_weights_and_preserve_saved_opt_out() -
     restored.model = ModelLifecycle::Preparing;
     restored.model_event(stack('a', 'b'));
     restored.restore_workspace(&serde_json::to_vec(&legacy)?)?;
-    assert_eq!(scales(&restored), [(1, 0.0), (2, 0.5)]);
+    assert_eq!(scales(restored), [(1, 0.0), (2, 0.5)]);
     Ok(())
 }
 
