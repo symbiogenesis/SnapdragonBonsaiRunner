@@ -1328,6 +1328,9 @@ fn validate_extract_request(req: &ExtractRequest) -> crate::Result<()> {
     if !(1..=15).contains(&req.site_mask) {
         return Err("siteMask must be in 1..=15.".into());
     }
+    if let Some(evidence) = &req.capture_evidence {
+        evidence.validate_mask(req.site_mask)?;
+    }
     if !req.base_alpha.is_finite() || !(0.0..=MAX_ALPHA).contains(&req.base_alpha) {
         return Err("baseAlpha must be finite and in 0.0..=2.0.".into());
     }
@@ -1854,6 +1857,7 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
         "entryCount": bundle.entries.len(),
         "rank": req.rank,
         "siteMask": req.site_mask,
+        "captureSite": req.capture_evidence.as_ref().map(|e| e.capture_site),
         "depthCurve": req.depth_curve.as_str(),
         "rectified": req.rectified,
         "castGate": req.cast_gate,
@@ -2301,6 +2305,71 @@ mod tests {
         request["negativeCapturePaths"] = request["positiveCapturePaths"].clone();
         assert!(run(request).is_err_and(|e| e.contains("repeated SB2CAP01")));
         assert_eq!(std::fs::read(output).map_err(|e| e.to_string())?, published);
+        Ok(())
+    }
+
+    #[test]
+    fn writer_calibration_binds_each_role_to_one_unsteered_site_and_mask() -> crate::Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SteerWriters")?;
+        for (site, mask) in [("ffn-down", 8), ("attention", 6)] {
+            let mut request = capture_fixture(scratch.path(), &"b".repeat(64), 2, 1)?;
+            let output = scratch.join(format!("{site}.sb2str02"));
+            request["operation"] = json!("extract");
+            request["outputPath"] = json!(output);
+            request["siteMask"] = json!(mask);
+            request["captureEvidence"]["captureSite"] = json!(site);
+            let pin = |request: &mut Value, role: &str, receipt: &Value| -> crate::Result<()> {
+                let raw = receipt.to_string();
+                std::fs::write(scratch.join(format!("{role}.json")), &raw)
+                    .map_err(|e| e.to_string())?;
+                request["captureEvidence"][role][0]["sha256"] =
+                    json!(crate::identity::sha256(raw.as_bytes()));
+                Ok(())
+            };
+            for role in ["positive", "negative"] {
+                let path = scratch.join(format!("{role}.json"));
+                let mut receipt: Value = crate::bounded_input::read_json_bytes(
+                    &std::fs::read(path).map_err(|e| e.to_string())?,
+                )?;
+                receipt["capture"]["captureSite"] = json!(site);
+                receipt["captureInvocation"]["captureSite"] = json!(site);
+                receipt["captureInvocation"]["residualDirectionLoaded"] = json!(false);
+                if role == "negative" {
+                    // Re-pin each mutation so the digest alone cannot reject it.
+                    for (section, field, value) in [
+                        ("capture", "captureSite", json!("post-block")),
+                        ("captureInvocation", "captureSite", json!("post-block")),
+                        ("captureInvocation", "residualDirectionLoaded", json!(true)),
+                        ("captureInvocation", "residualDirectionLoaded", Value::Null),
+                        ("capture", "identity", json!("model:residual-proj-v2:abc")),
+                    ] {
+                        let mut changed = receipt.clone();
+                        changed[section][field] = value;
+                        pin(&mut request, role, &changed)?;
+                        assert!(run(request.clone()).is_err_and(|e| {
+                            e.contains("captureSite") || e.contains("unsteered")
+                        }));
+                        assert!(!output.exists());
+                    }
+                }
+                pin(&mut request, role, &receipt)?;
+            }
+            let mut wrong_mask = request.clone();
+            wrong_mask["siteMask"] = json!(14);
+            assert!(run(wrong_mask).is_err_and(|e| e.contains("siteMask")));
+            let mut unpinned = request.clone();
+            unpinned["captureEvidence"]
+                .as_object_mut()
+                .ok_or("evidence")?
+                .remove("captureSite");
+            assert!(run(unpinned).is_err_and(|e| e.contains("captureSite")));
+            assert!(!output.exists());
+            let result = run(request)?;
+            assert_eq!(result["captureSite"], site);
+            assert_eq!(result["captureInventory"]["producer"]["captureSite"], site);
+            let bytes = std::fs::read(output).map_err(|e| e.to_string())?;
+            assert_eq!(decode_sb2str02(&bytes)?.0.entries[0].site_mask, mask);
+        }
         Ok(())
     }
 
