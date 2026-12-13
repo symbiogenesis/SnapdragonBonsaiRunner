@@ -468,6 +468,34 @@ fn background_worker_disconnect_keeps_pending_work_with_its_owner() {
 }
 
 #[test]
+fn failed_queued_send_preserves_the_completed_owner() {
+    let (mut state, commands, _events, owner) = background();
+    let selected = state.active_conversation;
+    state.switch_conversation(owner);
+    state.input = "Queued follow-up".into();
+    state.queue_draft();
+    state.input = "Owner's next draft".into();
+    state.switch_conversation(selected);
+
+    state.model_event(Event::Text("Finished answer".into()));
+    state.model_event(Event::Committed(completed_history()));
+    drop(commands);
+    state.model_event(Event::Complete(Completion::Finished));
+
+    assert_eq!(state.model, ModelLifecycle::Unavailable);
+    assert!(state.queue_paused);
+    assert_eq!(state.queued_count_for(owner), 1);
+    assert_eq!(state.queued_messages[0].text, "Queued follow-up");
+    assert_eq!(state.input, "Browsing draft 🌱");
+    assert!(state.transcript.messages.is_empty());
+    state.switch_conversation(owner);
+    assert_eq!(state.input, "Owner's next draft");
+    assert_eq!(state.last_answer, "Finished answer");
+    assert!(state.answer_complete);
+    assert!(state.committed == completed_history());
+}
+
+#[test]
 fn rejected_turn_restores_attachments_only_into_an_empty_composer() {
     use crate::attachment_import::Attachment;
 

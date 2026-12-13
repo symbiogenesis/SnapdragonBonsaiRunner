@@ -1092,19 +1092,6 @@ impl State {
         if text.is_empty() && attachments.is_empty() {
             return Err(attachments);
         }
-        if !self.is_routing_request() {
-            self.attachment_notice = None;
-            if self.dictation_requested {
-                self.stop_speech();
-            } else {
-                self.stop_speech_output();
-            }
-        }
-        clear_and_shrink_buffer(&mut self.last_answer);
-        clear_and_shrink_buffer(&mut self.retained_draft);
-        self.stage = None;
-        self.answer_complete = false;
-        self.streaming_svg_filter.reset();
         let max_completion_tokens = OUTPUT_TOKENS
             .get(self.output_budget)
             .copied()
@@ -1115,8 +1102,6 @@ impl State {
         let turn_appendix = memory.triggered_appendix.map(std::sync::Arc::<str>::from);
         let conversation_id = self.active_or_routed_conversation();
         let search_conversations = self.memory.search_conversations && self.conversations.len() > 1;
-        self.daisyrose_customized = true;
-        self.residual_projection.customized = true;
         if self
             .commands
             .send(Command::Send {
@@ -1139,6 +1124,23 @@ impl State {
             self.fail("The model worker stopped. Close and restart the app.");
             return Err(attachments);
         }
+        // The command may lose a race with worker exit. Keep the previous
+        // reply and its completion state until the follow-up has an owner.
+        if !self.is_routing_request() {
+            self.attachment_notice = None;
+            if self.dictation_requested {
+                self.stop_speech();
+            } else {
+                self.stop_speech_output();
+            }
+        }
+        clear_and_shrink_buffer(&mut self.last_answer);
+        clear_and_shrink_buffer(&mut self.retained_draft);
+        self.stage = None;
+        self.answer_complete = false;
+        self.streaming_svg_filter.reset();
+        self.daisyrose_customized = true;
+        self.residual_projection.customized = true;
         if let Some(conversation) = self
             .conversations
             .iter_mut()
