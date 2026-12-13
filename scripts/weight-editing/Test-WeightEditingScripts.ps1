@@ -839,6 +839,7 @@ Invoke-TestCase -Name 'Invoke-Zwz2ProjectorScreen.ps1 -PrintRequestOnly across a
     Assert-True ($pair.compareProjector.request.operation -ceq 'compare-projector' -and $pair.compareProjector.request.mode -ceq 'discovery-screen') 'Expected discovery-screen compare-projector request.'
     Assert-True ($pair.compareProjector.request.zwz2.sourceBuildServerSha256 -cmatch '^[0-9a-f]{64}$') 'Expected sourceBuildServerSha256 when Zwz2 arm is a source-build trial.'
     Assert-True ($pair.readiness.request.operation -ceq 'readiness' -and $pair.readiness.request.track -ceq 'zwz2-projector') 'Expected zwz2-projector readiness request.'
+    Assert-True ($pair.readiness.request.zwz2DiscoveryReceipt.receiptPath -ceq $pair.compareProjector.request.zwz2.receiptPath) 'Readiness must replay the same donor as CompareDiscovery.'
 
     $singleBonsai = (& $zwz2Script -Mode DiscoveryBonsai -Profile single-image -AllowanceSeconds 780 -EstimatedTotalSeconds 700 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($singleBonsai.discoverBonsai.request.profile -ceq 'single-image') 'Expected single-image profile.'
@@ -932,10 +933,17 @@ Invoke-TestCase -Name 'Invoke-Zwz2ProjectorScreen.ps1 -PrintRequestOnly across a
     Assert-True ($ready.readiness.request.u5Bravo.sha256 -cmatch '^[0-9a-f]{64}$') 'Expected U5 Bravo sha256.'
 
     $readyExt = (& $zwz2Script -Mode Readiness -Track zwz2-projector `
+        -BonsaiDiscoveryReceiptPath $baseline -Zwz2DiscoveryReceiptPath 'C:\External\x2-zwz2.json' `
         -X1DiscoveryReceiptPath 'C:\External\x1-disc.json' `
+        -X1Zwz2DiscoveryReceiptPath 'C:\External\x1-zwz2.json' `
         -HeldoutProjectorComparePath 'C:\External\none-cmp.json' `
         -HeldoutDaisyroseComparePath 'C:\External\daisy-cmp.json' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($readyExt.readiness.request.track -ceq 'zwz2-projector') 'Expected readiness track zwz2-projector.'
+    Assert-True ($readyExt.readiness.request.discoveryReceipt.receiptPath -like '*discovery-bonsai-receipt.json') 'Expected a staged X2 Bonsai pin.'
+    Assert-True ($readyExt.readiness.request.zwz2DiscoveryReceipt.receiptPath -like '*x2-zwz2.json') 'Expected the X2 donor pin.'
+    Assert-True ($readyExt.readiness.request.x1Zwz2DiscoveryReceipt.receiptPath -like '*x1-zwz2.json') 'Expected the X1 donor pin.'
+    $onlyDonor = (& $zwz2Script -Mode Readiness -Zwz2DiscoveryReceiptPath 'C:\External\donor.json' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True (-not $onlyDonor.readiness.request.PSObject.Properties['discoveryReceipt']) 'A donor cannot fill the X2 baseline slot.'
     Assert-True ($readyExt.readiness.request.x1DiscoveryReceipt.receiptPath -like '*x1-disc.json') 'Expected x1DiscoveryReceipt.'
     Assert-True ($readyExt.readiness.request.x1DiscoveryReceipt.receiptSha256 -cmatch '^[0-9a-f]{64}$') 'Expected x1DiscoveryReceipt sha256.'
     Assert-True ($readyExt.readiness.request.heldoutProjectorCompare.operation -ceq 'compare-projector' -and $readyExt.readiness.request.heldoutProjectorCompare.mode -ceq 'heldout-pair' -and $readyExt.readiness.request.heldoutProjectorCompare.expectedAdapterMode -ceq 'none') 'Expected heldoutProjectorCompare none payload.'

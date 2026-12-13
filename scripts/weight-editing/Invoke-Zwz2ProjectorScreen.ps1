@@ -58,6 +58,8 @@ param(
 
     [string]$X1DiscoveryReceiptPath,
 
+    [string]$X1Zwz2DiscoveryReceiptPath,
+
     [string]$CaptureReceiptPath,
 
     [string]$EvidencePath,
@@ -654,12 +656,12 @@ if ($PrintRequestOnly) {
         Join-Path -Path $effectiveOutputDir -ChildPath 'discovery-zwz2.json'
     }
 
-    $bonsaiComparePreviewPath = if ($Mode -ceq 'CompareDiscovery') {
+    $bonsaiComparePreviewPath = if ($Mode -in 'CompareDiscovery', 'Readiness') {
         Resolve-PreviewStagedPath -Path $bonsaiReceiptPreviewPath -StageRoot $stageRoot -StageName 'discovery-bonsai-receipt.json'
     } else {
         $bonsaiReceiptPreviewPath
     }
-    $zwz2ComparePreviewPath = if ($Mode -ceq 'CompareDiscovery') {
+    $zwz2ComparePreviewPath = if ($Mode -in 'CompareDiscovery', 'Readiness') {
         Resolve-PreviewStagedPath -Path $zwz2ReceiptPreviewPath -StageRoot $stageRoot -StageName 'discovery-zwz2-receipt.json'
     } else {
         $zwz2ReceiptPreviewPath
@@ -835,8 +837,9 @@ if ($PrintRequestOnly) {
     }
     if ($Mode -ceq 'DiscoveryPair' -or -not [string]::IsNullOrWhiteSpace($BonsaiDiscoveryReceiptPath)) {
         $readinessReq['discoveryReceipt'] = $bonsaiPinPreview
-    } elseif (-not [string]::IsNullOrWhiteSpace($Zwz2DiscoveryReceiptPath)) {
-        $readinessReq['discoveryReceipt'] = $zwz2PinPreview
+    }
+    if ($Mode -ceq 'DiscoveryPair' -or -not [string]::IsNullOrWhiteSpace($Zwz2DiscoveryReceiptPath)) {
+        $readinessReq['zwz2DiscoveryReceipt'] = $zwz2PinPreview
     }
     if (-not [string]::IsNullOrWhiteSpace($X1DiscoveryReceiptPath)) {
         $x1Full = [System.IO.Path]::GetFullPath($X1DiscoveryReceiptPath)
@@ -844,6 +847,14 @@ if ($PrintRequestOnly) {
         $readinessReq['x1DiscoveryReceipt'] = [ordered]@{
             receiptPath   = $x1Staged
             receiptSha256 = (Resolve-PreviewFileDigest -Path $x1Full -FallbackDigest ('f' * 64))
+            helperSha256  = $helperShaPreview
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($X1Zwz2DiscoveryReceiptPath)) {
+        $x1Donor = [System.IO.Path]::GetFullPath($X1Zwz2DiscoveryReceiptPath)
+        $readinessReq['x1Zwz2DiscoveryReceipt'] = [ordered]@{
+            receiptPath   = (Resolve-PreviewStagedPath -Path $x1Donor -StageRoot $stageRoot -StageName 'discovery-x1-zwz2-receipt.json')
+            receiptSha256 = (Resolve-PreviewFileDigest -Path $x1Donor -FallbackDigest ('0' * 64))
             helperSha256  = $helperShaPreview
         }
     }
@@ -1226,6 +1237,7 @@ try {
                             u5Alpha          = [ordered]@{ path = $u5.alpha.path; sha256 = $u5.alpha.sha256 }
                             u5Bravo          = [ordered]@{ path = $u5.bravo.path; sha256 = $u5.bravo.sha256 }
                             discoveryReceipt = $bonsaiPin
+                            zwz2DiscoveryReceipt = $zwz2ComparePin
                         }
                         $rdRun = Invoke-StagedZwz2Screen -ExePath $stagedTool.path -StageRoot $stageRoot -RequestName 'readiness' -Request $readinessReq
                         $readinessResult = if ($rdRun.exitCode -eq 0) { $rdRun.response } else { [ordered]@{ error = $rdRun.stderrText; exitCode = $rdRun.exitCode } }
@@ -1535,15 +1547,21 @@ try {
                 $resolvedDisc = Get-DiscoveryPinFromReceiptFile -ReceiptPath $BonsaiDiscoveryReceiptPath `
                     -StageRoot $stageRoot -StageName 'discovery-bonsai-receipt.json'
                 $req['discoveryReceipt'] = $resolvedDisc.pin
-            } elseif (-not [string]::IsNullOrWhiteSpace($Zwz2DiscoveryReceiptPath)) {
+            }
+            if (-not [string]::IsNullOrWhiteSpace($Zwz2DiscoveryReceiptPath)) {
                 $resolvedDisc = Get-DiscoveryPinFromReceiptFile -ReceiptPath $Zwz2DiscoveryReceiptPath `
                     -StageRoot $stageRoot -StageName 'discovery-zwz2-receipt.json'
-                $req['discoveryReceipt'] = $resolvedDisc.pin
+                $req['zwz2DiscoveryReceipt'] = $resolvedDisc.pin
             }
             if (-not [string]::IsNullOrWhiteSpace($X1DiscoveryReceiptPath)) {
                 $resolvedX1 = Get-DiscoveryPinFromReceiptFile -ReceiptPath $X1DiscoveryReceiptPath `
                     -StageRoot $stageRoot -StageName 'discovery-x1-receipt.json'
                 $req['x1DiscoveryReceipt'] = $resolvedX1.pin
+            }
+            if (-not [string]::IsNullOrWhiteSpace($X1Zwz2DiscoveryReceiptPath)) {
+                $resolvedX1Donor = Get-DiscoveryPinFromReceiptFile -ReceiptPath $X1Zwz2DiscoveryReceiptPath `
+                    -StageRoot $stageRoot -StageName 'discovery-x1-zwz2-receipt.json'
+                $req['x1Zwz2DiscoveryReceipt'] = $resolvedX1Donor.pin
             }
             if (-not [string]::IsNullOrWhiteSpace($HeldoutProjectorComparePath)) {
                 $req['heldoutProjectorCompare'] = Resolve-HeldoutComparePayload -SourcePath $HeldoutProjectorComparePath `
