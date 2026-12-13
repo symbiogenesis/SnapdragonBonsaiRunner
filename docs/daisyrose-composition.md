@@ -754,9 +754,8 @@ inference, quality and low-rank transfer remain unmeasured.
      `scripts/weight-editing/Invoke-Zwz2ProjectorScreen.ps1` (`-Mode` values
      `DiscoveryBonsai`, `DiscoveryZwz2`, `DiscoveryPair`, `CompareDiscovery`,
      `HeldoutPair`, `PrepareReview`, `ApplyAndCompare`, or `Readiness`, using
-     `-SourceBuildTrial` / `-CandidateSourceBuildTrial` when Arm 2 uses a
-     source-built `>= 0.1.55` server while Arm 1 uses the locked `0.1.54`
-     server).
+     `-SourceBuildTrial` / `-CandidateSourceBuildTrial` only for exploratory
+     comparisons of a source-built donor server with the pinned baseline).
    - Generate salt-randomized blinded packets and a private integrity-hashed
      key for U5 Alpha/Bravo image-capable reviewers from a `capture-projector`
      receipt/responses bundle with `operation: "prepare-projector-review"`
@@ -819,32 +818,33 @@ inference, quality and low-rank transfer remain unmeasured.
    candidate default) until `readiness` reports `defaultMayFlip: true`.
    [Validation and retention](validation.md#evidence-retention)
 
-#### Prism `0.1.55` Release & ZwZ2 Default-Flip Runbook
+#### Compare discovery on the pinned release
 
-After local X2 discovery completes, execute the promotion sequence in exact
-order:
+The [older X2 tiled receipt](evidence/zwz2-pq2-x2-tiled-discovery.json)
+records Prism `68146286` with a 10,014,720-byte server and SHA-256 beginning
+`621ce91a`. The [0.1.56 lock](../config/prism-inference.lock.json) pins
+`9628b2a2` with a 10,097,664-byte server and digest beginning `8611987c`.
+The [comparison](../tools/bonsai/src/lora_diff_audit/readiness/zwz2_gates.rs)
+calls [discovery replay](../tools/bonsai/src/lora_diff_audit/readiness/zwz2_discovery.rs),
+which requires the exact revision, size and full digest. This source review
+rules out the old baseline for a current comparison. Preserve the original
+receipt for its historical scope. The current pin already meets the minimum
+version for projector support.
 
-1. **Release Prism `0.1.55` and Runner together**: Run
-   [`Invoke-CoordinatedRelease.ps1`](../scripts/release/Invoke-CoordinatedRelease.ps1)
-   from reviewed `main` in both `prism-inference` and Runner so
-   `config/prism-inference.lock.json` pins `>= 0.1.55` and satisfies
-   `prismRuntimeSupport` ([release guide](releases.md#release-prism-crates-and-runner-together)).
-2. **Capture X2 `HeldoutPair` and score blinded U5 reviews**: Against the
-   released `0.1.55` server, run `Invoke-Zwz2ProjectorScreen.ps1 -Mode
-   HeldoutPair` for both `-AdapterMode none` and `-AdapterMode daisyrose`, run
-   `-Mode PrepareReview` (`prepare-projector-review`), collect independent
-   blinded U5 Alpha and Bravo reviews with reversed arm order and exact
-   normalized PNG inputs, and run `-Mode ApplyAndCompare`
-   (`apply-projector-review` + `compare-projector`).
-3. **Capture X1 discovery**: On the target Snapdragon X1 device, run
-   `Invoke-Zwz2ProjectorScreen.ps1` (`-Mode DiscoveryBonsai` / `-Mode
-   DiscoveryZwz2`, or `-Mode DiscoveryPair`, optionally followed by `-Mode
-   CompareDiscovery`) to seal the X1 discovery/resource evidence.
-4. **Verify readiness and flip default**: Run extended `-Mode Readiness`
-   (`zwz2-screen` `operation: "readiness"`) with the U5 calibration controls,
-   X2 `discoveryReceipt`, `x1DiscoveryReceipt`, and both `ApplyAndCompare`
-   comparisons; once `defaultMayFlip: true`, set `"defaultEnabled": true` in
-   [`config/zwz2-mmproj.lock.json`](../config/zwz2-mmproj.lock.json).
+1. **Establish a current X2 baseline.** Start with `DiscoveryBonsai` on the
+   pinned server. Check the [workload allowance](../AGENTS.md#owner-device-execution-budgets)
+   before admitting six requests. Compare against `DiscoveryZwz2` with
+   `CompareDiscovery` only with matching device, profile, release and power.
+2. **Review X2 held-out pairs.** Use `HeldoutPair` with `-AdapterMode none`
+   and `-AdapterMode daisyrose`. Use `PrepareReview` for independent blinded
+   U5 Alpha and Bravo reviews with reversed order and the exact normalized
+   PNGs, then `ApplyAndCompare` for each pair.
+3. **Check X1 separately.** Start with `DiscoveryBonsai` and assess donor
+   throughput and resources separately within the same admission rules.
+4. **Review all seven gates.** Supply the original receipt files outside
+   Git, the U5 controls and both comparisons to `-Mode Readiness`. Keep
+   [the default](../config/zwz2-mmproj.lock.json) off until `defaultMayFlip`
+   is true and the independent device and quality requirements pass.
 
 ## GGUF multi-rank adapter contract
 
