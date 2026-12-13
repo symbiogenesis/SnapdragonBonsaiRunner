@@ -666,18 +666,27 @@ pwsh -NoLogo -NoProfile -File tools/ci/check_owned_languages.ps1
 
 ### Recipe F: Runtime steering v2 pipeline (`Capture` -> `Extract` -> `Inspect` -> `Compare`)
 
-See [Residual steering and abliteration](residual-steering.md) for the full
-`prism.residual_steering.v2` binary, mathematical, and UI contract. Compose
-Bonsai-2.5-native activation capture (`swift_model_check residual-capture`),
-pure-Rust `bonsai-tools steering-extract`, and `teacher-forced-compare` with
-`scripts/weight-editing/Invoke-SteeringPipeline.ps1`:
+See [Residual steering and abliteration](residual-steering.md) for the
+`prism.residual_steering.v2` format, writer selectors and qualification rules.
+These PowerShell 7.6+ previews use example token IDs. A live writer capture
+requires the updated prebuilt Prism checker. Freeze actual rendered tokens,
+the checker digest, the model and the role of each example first.
 
 ```powershell
-pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-SteeringPipeline.ps1 `
-    -Operation Capture -ModelProfile bonsai-2-5-pq2 -RowWorkers 8 -LayerMin 24 -LayerMax 47 -TokenIds @(1,2,3,4) -PrintRequestOnly
-pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-SteeringPipeline.ps1 -Operation Extract -PrintRequestOnly
-pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-SteeringPipeline.ps1 -Operation Compare -TokenIds @(1,2,3,4) -PrintRequestOnly
+$pipeline = './scripts/weight-editing/Invoke-SteeringPipeline.ps1'
+& $pipeline -Operation Capture -ModelProfile bonsai-2-5-pq2 -RowWorkers 4 `
+    -CaptureSite ffn-down -LayerSelection '24-47' -TokenIds @(1,2,3,4) -PrintRequestOnly
+& $pipeline -Operation Extract -CaptureSite ffn-down -PrintRequestOnly
+& $pipeline -Operation Compare -TokenIds @(1,2,3,4) `
+    -CandidateResidualDirectionPath 'C:\Edits\steering.sb2str02' -PrintRequestOnly
 ```
+
+For live `Compare`, pin both stdout digests. Add
+`-ReferenceResidualDirectionPath` if the reference also loaded a direction.
+For opt-in local installation, use `-Operation Activate` with the same
+capture evidence, input files and recipe as `Extract`, plus `-DataDirectory`.
+Leave out the output paths. Verify the regenerated digest and activation
+result. Only use `-ReplaceExisting` to intentionally change a saved selection.
 
 ## Mandatory pre-trial checklists
 

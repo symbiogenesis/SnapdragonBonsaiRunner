@@ -5,6 +5,7 @@ work and links to the acceptance contracts.
 
 ## 2026-12-12
 
+- Added [W9 writer capture, calibration and exact bypass replay](residual-steering.md), opt-in activation from PowerShell and draft rebinding. The six-answer PQ2 screen found one factual omission and no explicit refusals. Native chat now asks for direct answers. Behavioral qualification remains open.
 - Required named JSON fields before [native chat](broker-policy.md#native-client-completion-and-recovery) can resend a prompt, display streamed text or accept a terminal reply.
 - Made [conversation saving](development-guide.md#optional-recovery-and-preview) changes take effect promptly during generation and finish interrupted opt-out cleanup before saving resumes.
 - Kept [resumable downloads](development-guide.md#inventory-and-provisioning) intact when a server ignores the requested range and fails before supplying the first writable block.

@@ -635,12 +635,17 @@ and compare ordinary controls and constant steering at the same site.
   explicit primary selection or opt-out, compacted FFN and state invalidation.
   Bind packaged promotion to W3/W5 and standard profile acceptance.
 - [ ] **W9 — Qualify opt-in [residual steering](docs/residual-steering.md).**
-  Verify pinned capture, v2 extraction, 1–4 directions, norm preservation,
-  threshold and withdrawal controls, activation and digest changes through
-  packaged UI and broker on CPU and separately Adreno. Require hosted checks
-  and an AC X2 trial with at least 16 GiB free RAM for exact zero bypass,
-  full rollback, DaisyRose and separate NariQ composition and DR-G2 quality.
-  Keep steering off by default. Reserve sub-10 MiB LoRAs for unresolved defects.
+  Recheck the [observed omission](docs/residual-steering.md#pq2-diagnosis-on-2026-12-12)
+  under the original and revised chat instructions. Obtain reproducible
+  explicit refusals separately. Compare ordinary controls and same-site
+  constant steering before fitting. Use pinned writer captures from the
+  updated Prism checker. Verify live v2 ranks 1–4, norms, thresholds,
+  withdrawal, activation and digest changes through packaged UI and broker
+  on CPU and separately Adreno. Require hosted checks and AC X2 evidence
+  with at least 16 GiB free RAM for loaded-zero parity, full rollback,
+  DaisyRose and separate NariQ composition and blind DR-G2 quality. Check
+  every held-out answer for refusals, evasion and omissions. Keep steering
+  off by default. Reserve sub-10 MiB LoRAs for unresolved defects.
 
 #### Chat and speech adapter improvements
 
