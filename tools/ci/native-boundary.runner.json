@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "8023b7abe540ba78f6d061fc4aaab0104311243e",
+  "sourceRevision": "3a65ba960292aa67c8f9a9f2d4d8e395bb1757e3",
   "exclusions": [
     {
       "path": ".git",
@@ -201,8 +201,8 @@
     },
     {
       "path": "tools/bonsai/src/hexagon_tools/public_control/windows.rs",
-      "bytes": 35142,
-      "sha256": "1eb370b67cabfb8a6ca5b448c94b89b8590e37a7e7622ed4c9cb16166716611a",
+      "bytes": 35138,
+      "sha256": "ca6ceb53b79c249b322d3b9a5d711f8588382dc2c620463d095f83e08b4388e6",
       "family": "hexagon-qaic"
     },
     {
