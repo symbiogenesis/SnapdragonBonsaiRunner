@@ -2854,68 +2854,95 @@ struct ReadinessRequest {
     donor_license_and_revision_verified: bool,
     #[serde(default)]
     dr_c1_verified: bool,
-    #[serde(default)]
-    x1_verified: bool,
+    // Accept legacy schema-1 requests, but a declaration cannot stand in for a receipt.
+    #[serde(default, rename = "x1Verified")]
+    _legacy_x1_verified: bool,
     #[serde(default)]
     x1_discovery_receipt: Option<Value>,
 }
 
-fn verify_x1_discovery_pin(pin_value: Value) -> crate::Result<()> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct PinPaths {
-        receipt_path: PathBuf,
-        receipt_sha256: String,
-    }
-    let pin_paths: PinPaths = serde_json::from_value(pin_value.clone())
-        .map_err(|e| crate::cli::bounded_json_error(&e))?;
+fn verify_readiness_discovery(pin_value: Value, family: SnapdragonFamily) -> crate::Result<Value> {
     let pin: DiscoveryPin =
         serde_json::from_value(pin_value).map_err(|e| crate::cli::bounded_json_error(&e))?;
-    let summary = pin.verify()?;
-    if summary["status"] == "unresolved" {
-        return Err("X1 discovery receipt is unresolved.".into());
-    }
-    if summary["deviceModel"] != SnapdragonFamily::XElite.device_model() {
+    let (summary, document) = pin.verify_for_readiness()?;
+    if summary["deviceModel"] != family.device_model() {
         return Err(format!(
-            "X1 resource acceptance requires Snapdragon X Elite discovery receipt, got '{}'.",
+            "Expected discovery on {}, got '{}'.",
+            family.device_model(),
             summary["deviceModel"].as_str().unwrap_or("unknown")
         ));
     }
-    let doc = read_verified_json(
-        &pin_paths.receipt_path,
-        &pin_paths.receipt_sha256,
-        "X1 discovery receipt",
-    )?;
-    let receipt = doc.get("discovery").unwrap_or(&doc);
-    verify_power_pair(&receipt["ownerPowerBefore"], &receipt["ownerPowerAfter"])?;
-    if receipt["lingeringServerCount"] != 0 || receipt["scratchRemoved"] != true {
-        return Err(
-            "X1 discovery receipt did not confirm zero lingering servers and scratch removal."
-                .into(),
-        );
+    if family == SnapdragonFamily::X2EliteExtreme
+        && summary["projectorVariant"] != VisionProjector::Bonsai.as_str()
+    {
+        return Err("The X2 baseline requires the Bonsai projector.".into());
     }
-    Ok(())
-}
-
-fn evaluate_x1_resource_gate(x1_discovery_receipt: Option<Value>, x1_verified: bool) -> Value {
-    match x1_discovery_receipt {
-        Some(pin_value) => match verify_x1_discovery_pin(pin_value) {
-            Ok(()) => gate(
-                "passed",
-                "X1 and X2 resource acceptance verified from pinned X1 discovery receipt.",
-            ),
-            Err(err) => gate("failed", err),
-        },
-        None => {
-            if x1_verified {
-                gate("passed", "X1 and X2 resource acceptance verified.")
-            } else {
-                gate(
-                    "pending",
-                    "X1 device resource/throughput acceptance remains pending.",
-                )
+    // Replay already verified workload completion and cleanup. For a new resource
+    // decision require known, matching power across the workload and all six arms.
+    let receipt = document.get("discovery").unwrap_or(&document);
+    if receipt
+        .get("serverPinScope")
+        .is_some_and(|v| v != &summary["serverPinScope"])
+        || receipt
+            .get("projectorVariant")
+            .is_some_and(|v| v != &summary["projectorVariant"])
+    {
+        return Err("Invalid discovery server scope or projector identity.".into());
+    }
+    let before = &receipt["ownerPowerBefore"];
+    verify_power_pair(before, &receipt["ownerPowerAfter"])?;
+    if document.get("discovery").is_some() {
+        verify_power_pair(before, &document["operatorPowerBefore"])?;
+        verify_power_pair(before, &document["operatorPowerAfter"])?;
+    }
+    for case in receipt["cases"]
+        .as_array()
+        .ok_or("Missing discovery cases.")?
+    {
+        for arm in case["attempts"]
+            .as_array()
+            .ok_or("Missing discovery attempts.")?
+        {
+            verify_power_pair(before, &arm["powerBefore"])?;
+            verify_power_pair(before, &arm["powerAfter"])?;
+            if arm["wallMilliseconds"].as_u64().is_none_or(|ms| ms == 0) {
+                return Err("Missing discovery completion time.".into());
             }
         }
+    }
+    let total = summary["totalWallMilliseconds"]
+        .as_u64()
+        .ok_or("Missing total discovery time.")?;
+    if receipt["ownerElapsedMilliseconds"]
+        .as_u64()
+        .is_none_or(|elapsed| elapsed < total)
+    {
+        return Err("Discovery completion times exceed the measured workload duration.".into());
+    }
+    Ok(summary)
+}
+
+fn evaluate_discovery_gate(pin: Option<Value>, family: SnapdragonFamily) -> Value {
+    let Some(pin) = pin else {
+        let field = match family {
+            SnapdragonFamily::XElite => "x1DiscoveryReceipt",
+            SnapdragonFamily::X2EliteExtreme => "discoveryReceipt",
+        };
+        return gate(
+            "pending",
+            format!("Missing {field} for {}.", family.device_model()),
+        );
+    };
+    match verify_readiness_discovery(pin, family) {
+        Ok(summary) => gate(
+            "passed",
+            format!(
+                "Verified pinned discovery on {} (repeatableGap={}).",
+                family.device_model(),
+                summary["repeatableGap"]
+            ),
+        ),
+        Err(err) => gate("failed", err),
     }
 }
 
@@ -3184,28 +3211,10 @@ fn readiness_with_prism_lock(request: Value, prism_lock_json: &str) -> crate::Re
 
             gates.insert("u5GraderCalibration".into(), u5_gate);
 
-            let discovery_gate = match req.discovery_receipt {
-                None => gate(
-                    "pending",
-                    "X2 plain-PQ2 discovery receipt pin not supplied.",
-                ),
-                Some(pin) => match serde_json::from_value::<DiscoveryPin>(pin)
-                    .map_err(|e| crate::cli::bounded_json_error(&e))
-                    .and_then(|p| p.verify())
-                {
-                    Ok(summary) if summary["status"] != "unresolved" => gate(
-                        "passed",
-                        format!(
-                            "Discovery completed on {} (repeatableGap={}).",
-                            summary["deviceModel"].as_str().unwrap_or("unknown"),
-                            summary["repeatableGap"]
-                        ),
-                    ),
-                    Ok(_) => gate("failed", "Discovery receipt is unresolved."),
-                    Err(err) => gate("failed", err),
-                },
-            };
-            gates.insert("x2DiscoveryBaseline".into(), discovery_gate);
+            gates.insert(
+                "x2DiscoveryBaseline".into(),
+                evaluate_discovery_gate(req.discovery_receipt, SnapdragonFamily::X2EliteExtreme),
+            );
 
             gates.insert(
                 "heldoutProjectorWin".into(),
@@ -3222,7 +3231,7 @@ fn readiness_with_prism_lock(request: Value, prism_lock_json: &str) -> crate::Re
 
             gates.insert(
                 "x1AndX2ResourceAcceptance".into(),
-                evaluate_x1_resource_gate(req.x1_discovery_receipt, req.x1_verified),
+                evaluate_discovery_gate(req.x1_discovery_receipt, SnapdragonFamily::XElite),
             );
             &PROJECTOR_GATE_ORDER
         }
@@ -4244,7 +4253,7 @@ mod tests {
         receipt["memoryAdmission"] =
             profile.memory_admission(25_000_000_000, VisionMemoryStage::BeforeSpawn)?;
         let cases = crate::zwz2::cases("discovery")?;
-        let power = bonsai_cpu_policy::power::unknown_snapshot();
+        let power = receipt["ownerPowerBefore"].clone();
         let rows: Vec<Value> = cases
             .iter()
             .enumerate()
@@ -4274,7 +4283,7 @@ mod tests {
                         "completionTokens": 40,
                         "powerBefore": power,
                         "powerAfter": power,
-                        "wallMilliseconds": 1_000 * arm_idx,
+                        "wallMilliseconds": 100 * arm_idx,
                     })
                 };
                 Ok(json!({
@@ -4399,8 +4408,7 @@ mod tests {
             "pending"
         );
 
-        // Under simulated 0.1.55 with passing heldout-pair (none + daisyrose) and x1Verified=true,
-        // all 7 gates pass coherently without requiring any nonexistent donor LoRA!
+        // Hold the other six gates open while varying the evidence for X1.
         let pass_none = build_heldout_pair_fixture(
             &dir,
             PairFixtureSpec {
@@ -4425,20 +4433,86 @@ mod tests {
                 image_cases: daisy_tie_cases,
             },
         )?;
-        let ready_res = readiness_with_prism_lock(
-            json!({
-                "schemaVersion": 1,
-                "operation": "readiness",
-                "track": "zwz2-projector",
-                "u5Alpha": u5_pins[0],
-                "u5Bravo": u5_pins[1],
-                "discoveryReceipt": discovery_pin,
-                "heldoutProjectorCompare": pass_none.request,
-                "heldoutDaisyroseProjectorCompare": pass_daisy.request,
-                "x1Verified": true,
-            }),
-            &lock_0_1_55,
+        let mut request = json!({
+            "schemaVersion": 1,
+            "operation": "readiness",
+            "track": "zwz2-projector",
+            "u5Alpha": u5_pins[0],
+            "u5Bravo": u5_pins[1],
+            "discoveryReceipt": discovery_pin,
+            "heldoutProjectorCompare": pass_none.request,
+            "heldoutDaisyroseProjectorCompare": pass_daisy.request,
+            "x1Verified": true,
+        });
+        let check_blocker = |request: &Value, gate: &str, status: &str| -> crate::Result<()> {
+            let result = readiness_with_prism_lock(request.clone(), &lock_0_1_55)?;
+            assert_eq!(result["defaultMayFlip"], false);
+            assert_eq!(result["gates"][gate]["status"], status);
+            assert_eq!(
+                result["remainingBlockers"].as_array().map(Vec::len),
+                Some(1)
+            );
+            assert_eq!(
+                result["defaultFlipChecklist"].as_array().map(Vec::len),
+                Some(7)
+            );
+            Ok(())
+        };
+        let resource = "x1AndX2ResourceAcceptance";
+        check_blocker(&request, resource, "pending")?;
+        request["x1DiscoveryReceipt"] = Value::Null;
+        check_blocker(&request, resource, "pending")?;
+        request["x1DiscoveryReceipt"] = discovery_pin.clone();
+        check_blocker(&request, resource, "failed")?;
+
+        let x1_pin = stage_completed_x1_discovery(root, &dir)?;
+        let receipt = read_verified_json(
+            Path::new(x1_pin["receiptPath"].as_str().ok_or("Missing X1 path.")?),
+            x1_pin["receiptSha256"]
+                .as_str()
+                .ok_or("Missing X1 digest.")?,
+            "X1 test receipt",
         )?;
+        request["x1DiscoveryReceipt"] = x1_pin.clone();
+        request["x1DiscoveryReceipt"]["receiptSha256"] = json!("0".repeat(64));
+        check_blocker(&request, resource, "failed")?;
+        // Re-pin the altered bytes so these checks reach the actual replay and teardown rules.
+        let mut unresolved = receipt.clone();
+        unresolved["status"] = json!("unresolved");
+        unresolved["repeatableGap"] = Value::Null;
+        let mut cleanup = receipt.clone();
+        cleanup["scratchRemoved"] = json!(false);
+        let mut lingering = receipt.clone();
+        lingering["lingeringServerCount"] = json!(1);
+        let mut untimed = receipt.clone();
+        untimed["cases"][0]["attempts"][0]["wallMilliseconds"] = Value::Null;
+        let mut overrun = receipt;
+        overrun["cases"][0]["attempts"][0]["wallMilliseconds"] = json!(u64::MAX);
+        for bad in [unresolved, cleanup, lingering, untimed, overrun] {
+            let (path, sha) = write_pinned(&dir, "blocked-x1.json", &bad)?;
+            request["x1DiscoveryReceipt"]["receiptPath"] = json!(path);
+            request["x1DiscoveryReceipt"]["receiptSha256"] = json!(sha);
+            check_blocker(&request, resource, "failed")?;
+        }
+
+        request["x1DiscoveryReceipt"] = x1_pin.clone();
+        request["discoveryReceipt"] = x1_pin;
+        check_blocker(&request, "x2DiscoveryBaseline", "failed")?;
+        let mut candidate = strict_dr_g2_json::<Value>(
+            &fs::read(dir.join("x2-discovery.json")).map_err(|e| e.to_string())?,
+        )?;
+        candidate["projectorVariant"] = json!("zwz2");
+        candidate["projectorIdentity"] = json!({
+            "sha256": bonsai_cpu_policy::ZWZ2_MMPROJ_SHA256,
+            "bytes": bonsai_cpu_policy::ZWZ2_MMPROJ_BYTES,
+        });
+        let (path, sha) = write_pinned(&dir, "candidate-x2.json", &candidate)?;
+        request["discoveryReceipt"] = json!({
+            "receiptPath": path, "receiptSha256": sha, "helperSha256": discovery_pin["helperSha256"]
+        });
+        check_blocker(&request, "x2DiscoveryBaseline", "failed")?;
+        request["discoveryReceipt"] = discovery_pin;
+        let ready_res = readiness_with_prism_lock(request.clone(), &lock_0_1_55)?;
         assert_eq!(ready_res["defaultEnabledInLock"], false);
         assert_eq!(ready_res["defaultMayFlip"], true);
         assert_eq!(ready_res["lockConsistent"], true);
@@ -4470,25 +4544,8 @@ mod tests {
                 image_cases: daisy_tie_cases,
             },
         )?;
-        let failed_res = readiness_with_prism_lock(
-            json!({
-                "schemaVersion": 1,
-                "operation": "readiness",
-                "track": "zwz2-projector",
-                "u5Alpha": u5_pins[0],
-                "u5Bravo": u5_pins[1],
-                "discoveryReceipt": discovery_pin,
-                "heldoutProjectorCompare": fail_none.request,
-                "heldoutDaisyroseProjectorCompare": pass_daisy.request,
-                "x1Verified": true,
-            }),
-            &lock_0_1_55,
-        )?;
-        assert_eq!(failed_res["defaultMayFlip"], false);
-        assert_eq!(
-            failed_res["gates"]["heldoutProjectorWin"]["status"],
-            "failed"
-        );
+        request["heldoutProjectorCompare"] = fail_none.request;
+        check_blocker(&request, "heldoutProjectorWin", "failed")?;
 
         fs::remove_dir_all(&dir).map_err(|e| e.to_string())
     }
@@ -5018,7 +5075,7 @@ mod tests {
         receipt["memoryAdmission"] =
             profile.memory_admission(25_000_000_000, VisionMemoryStage::BeforeSpawn)?;
         let cases = crate::zwz2::cases("discovery")?;
-        let power = bonsai_cpu_policy::power::unknown_snapshot();
+        let power = receipt["ownerPowerBefore"].clone();
         let rows: Vec<Value> = cases
             .iter()
             .map(|case| -> crate::Result<Value> {
@@ -5039,7 +5096,7 @@ mod tests {
                         "completionTokens": 40,
                         "powerBefore": power,
                         "powerAfter": power,
-                        "wallMilliseconds": 1_000 * arm_idx,
+                        "wallMilliseconds": 100 * arm_idx,
                     })
                 };
                 Ok(json!({
@@ -5350,15 +5407,13 @@ mod tests {
     }
 
     #[test]
-    fn readiness_gate7_verifies_x1_discovery_receipt_and_rejects_x2_masquerade() -> crate::Result<()>
-    {
+    fn readiness_gate7_requires_matching_arm_power_and_a_released_server() -> crate::Result<()> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .nth(2)
             .ok_or("Missing repo root.")?;
         let dir = temp_dir("gate7-x1")?;
         let x1_pin = stage_completed_x1_discovery(root, &dir)?;
-        let x2_pin = stage_completed_x2_discovery(root, &dir)?;
 
         let passed = readiness(json!({
             "schemaVersion": 1,
@@ -5370,68 +5425,59 @@ mod tests {
             passed["gates"]["x1AndX2ResourceAcceptance"]["status"],
             "passed"
         );
-        assert_eq!(
-            passed["gates"]["x1AndX2ResourceAcceptance"]["detail"],
-            "X1 and X2 resource acceptance verified from pinned X1 discovery receipt."
-        );
+        assert_eq!(passed["gates"]["x2DiscoveryBaseline"]["status"], "pending");
+        assert_eq!(passed["defaultMayFlip"], false);
 
-        // X2 receipt masquerading as X1 must fail Gate 7 even if x1Verified is true.
-        let masquerade = readiness(json!({
-            "schemaVersion": 1,
-            "operation": "readiness",
-            "track": "zwz2-projector",
-            "x1Verified": true,
-            "x1DiscoveryReceipt": x2_pin,
-        }))?;
-        assert_eq!(
-            masquerade["gates"]["x1AndX2ResourceAcceptance"]["status"],
-            "failed"
-        );
-
-        // X1 receipt with unknown power endpoints must fail Gate 7.
-        let x1_path_str = x1_pin["receiptPath"].as_str().ok_or("Missing x1 path.")?;
-        let mut unknown_power_doc: Value =
-            strict_dr_g2_json(&fs::read(x1_path_str).map_err(|e| e.to_string())?)?;
+        let reject = |receipt: &Value| -> crate::Result<()> {
+            let (path, sha) = write_pinned(&dir, "x1-ineligible.json", receipt)?;
+            let mut pin = json!({
+                "receiptPath": path,
+                "receiptSha256": sha,
+                "helperSha256": x1_pin["helperSha256"],
+            });
+            if receipt["serverPinScope"] == "source-built-trial" {
+                pin["sourceBuildServerSha256"] = receipt["serverIdentity"]["sha256"].clone();
+            }
+            // These records remain valid for historical replay, but cannot qualify a default.
+            let historical: DiscoveryPin = serde_json::from_value(pin.clone())
+                .map_err(|e| crate::cli::bounded_json_error(&e))?;
+            assert_eq!(historical.verify()?["status"], "no-repeatable-gap");
+            let result = readiness(json!({
+                "schemaVersion": 1,
+                "operation": "readiness",
+                "track": "zwz2-projector",
+                "x1Verified": true,
+                "x1DiscoveryReceipt": pin,
+            }))?;
+            assert_eq!(
+                result["gates"]["x1AndX2ResourceAcceptance"]["status"],
+                "failed"
+            );
+            Ok(())
+        };
+        let x1_path = x1_pin["receiptPath"].as_str().ok_or("Missing X1 path.")?;
+        let receipt: Value = strict_dr_g2_json(&fs::read(x1_path).map_err(|e| e.to_string())?)?;
+        let mut unknown_power_doc = receipt.clone();
         let unknown_power = bonsai_cpu_policy::power::unknown_snapshot();
         unknown_power_doc["ownerPowerBefore"] = unknown_power.clone();
         unknown_power_doc["ownerPowerAfter"] = unknown_power;
-        let (bad_pow_path, bad_pow_sha) =
-            write_pinned(&dir, "x1-unknown-power.json", &unknown_power_doc)?;
-        let bad_power_res = readiness(json!({
-            "schemaVersion": 1,
-            "operation": "readiness",
-            "track": "zwz2-projector",
-            "x1DiscoveryReceipt": {
-                "receiptPath": bad_pow_path,
-                "receiptSha256": bad_pow_sha,
-                "helperSha256": x1_pin["helperSha256"],
-            },
-        }))?;
-        assert_eq!(
-            bad_power_res["gates"]["x1AndX2ResourceAcceptance"]["status"],
-            "failed"
-        );
+        reject(&unknown_power_doc)?;
 
-        // X1 receipt with lingeringServerCount != 0 must fail Gate 7.
-        let mut lingering_doc: Value =
-            strict_dr_g2_json(&fs::read(x1_path_str).map_err(|e| e.to_string())?)?;
-        lingering_doc["lingeringServerCount"] = json!(1);
-        let (bad_ling_path, bad_ling_sha) =
-            write_pinned(&dir, "x1-lingering.json", &lingering_doc)?;
-        let bad_ling_res = readiness(json!({
-            "schemaVersion": 1,
-            "operation": "readiness",
-            "track": "zwz2-projector",
-            "x1DiscoveryReceipt": {
-                "receiptPath": bad_ling_path,
-                "receiptSha256": bad_ling_sha,
-                "helperSha256": x1_pin["helperSha256"],
-            },
-        }))?;
-        assert_eq!(
-            bad_ling_res["gates"]["x1AndX2ResourceAcceptance"]["status"],
-            "failed"
-        );
+        let mut changed = receipt.clone();
+        let arm = &mut changed["cases"][1]["attempts"][0];
+        let battery = bonsai_cpu_policy::power::observed_snapshot(Some(false), false, Some(60));
+        arm["powerBefore"] = battery.clone();
+        arm["powerAfter"] = battery;
+        reject(&changed)?;
+
+        let mut trial = receipt;
+        trial["serverPinScope"] = json!("source-built-trial");
+        trial["projectorVariant"] = json!("zwz2");
+        trial["projectorIdentity"] = json!({
+            "sha256": bonsai_cpu_policy::ZWZ2_MMPROJ_SHA256,
+            "bytes": bonsai_cpu_policy::ZWZ2_MMPROJ_BYTES,
+        });
+        reject(&trial)?;
 
         fs::remove_dir_all(&dir).map_err(|e| e.to_string())
     }

@@ -42,6 +42,26 @@ pub(in crate::lora_diff_audit) struct DiscoveryPin {
 
 impl DiscoveryPin {
     pub(in crate::lora_diff_audit) fn verify(&self) -> crate::Result<Value> {
+        self.replay(&self.read_document()?)
+    }
+
+    /// Reuse the exact replayed bytes for the additional checks on a new default decision.
+    pub(super) fn verify_for_readiness(&self) -> crate::Result<(Value, Value)> {
+        bonsai_artifacts::validate_external_path(&self.receipt_path).map_err(|e| e.to_string())?;
+        let document = self.read_document()?;
+        let summary = self.replay(&document)?;
+        if !summary["repeatableGap"].is_boolean() {
+            return Err("Discovery receipt is unresolved.".into());
+        }
+        if summary["serverPinScope"] != "compiled-prism-lock" {
+            return Err(
+                "Projector readiness requires discovery on the locked Prism server.".into(),
+            );
+        }
+        Ok((summary, document))
+    }
+
+    fn read_document(&self) -> crate::Result<Value> {
         let file = crate::bounded_input::open_plain_regular_file(&self.receipt_path)?;
         let bytes = crate::bounded_input::read_open_file(
             file,
@@ -53,8 +73,7 @@ impl DiscoveryPin {
             &crate::identity::sha256(&bytes),
             &self.receipt_sha256,
         )?;
-        let document: Value = strict_dr_g2_json(&bytes)?;
-        self.replay(&document)
+        strict_dr_g2_json(&bytes)
     }
 
     fn replay(&self, document: &Value) -> crate::Result<Value> {

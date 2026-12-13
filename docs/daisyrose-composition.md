@@ -796,15 +796,24 @@ inference, quality and low-rank transfer remain unmeasured.
       (`0.1.55`).
    3. `u5GraderCalibration`: U5 Alpha/Bravo 12/12 anchor control replay
       (`review-controls`).
-   4. `x2DiscoveryBaseline`: completed X2 plain-PQ2 discovery baseline.
+   4. `x2DiscoveryBaseline` requires the X2 plain-PQ2 Bonsai projector baseline
+      in `discoveryReceipt` (`-BonsaiDiscoveryReceiptPath`).
    5. `heldoutProjectorWin`: passing U5 held-out projector comparison
       (`compare-projector` `heldout-pair` / `heldout-promotion`).
    6. `daisyRoseComposition`: passing DaisyRose + ZwZ2 composition preservation
       (`compare-composition` / composed `daisyrose` held-out comparison).
-   7. `x1AndX2ResourceAcceptance`: verified X1 and X2 device
-      resource/throughput acceptance (supplying `x1DiscoveryReceipt` alongside
-      the X2 `discoveryReceipt` pin in `readiness` and extended
-      `Invoke-Zwz2ProjectorScreen.ps1 -Mode Readiness`).
+   7. `x1AndX2ResourceAcceptance` requires a separate X1 discovery pin in
+      `x1DiscoveryReceipt` (`-X1DiscoveryReceiptPath` in
+      `Invoke-Zwz2ProjectorScreen.ps1 -Mode Readiness`). The legacy
+      `x1Verified` flag has no effect. Missing evidence leaves the gate pending.
+      Unresolved, wrong-family or unclean discoveries fail the gate.
+
+   Both discovery pins must replay on the locked Prism server with confirmed
+   teardown and known, matching AC and battery-saver observations across each
+   workload and its six requests. Each completion needs a positive elapsed time
+   and the six times must fit within the measured workload. Equal endpoints do
+   not establish uninterrupted power or a performance win. Source-built trials
+   remain replayable and ineligible for a default change.
 
    Keep `defaultEnabled: false` in `config/zwz2-mmproj.lock.json` (and any
    candidate default) until `readiness` reports `defaultMayFlip: true`.
