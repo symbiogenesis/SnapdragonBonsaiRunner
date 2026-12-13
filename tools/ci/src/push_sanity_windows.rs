@@ -1950,6 +1950,19 @@ impl PushCheckSession {
 
             if scope.run_hexagon || scope.run_release {
                 let mut tools_args = test_cargo_args();
+                // The workspace's wildcard dependency override otherwise builds
+                // these generated kernels at O2 even with test.opt-level=0.
+                // Keep the full tools feature graph and every selected test.
+                for package in [
+                    "nano-gemm-c32",
+                    "nano-gemm-c64",
+                    "nano-gemm-f32",
+                    "nano-gemm-f64",
+                    "faer",
+                ] {
+                    tools_args.push("--config".into());
+                    tools_args.push(format!("profile.test.package.{package}.opt-level=0").into());
+                }
                 tools_args.extend([
                     "-p".into(),
                     "bonsai-tools".into(),

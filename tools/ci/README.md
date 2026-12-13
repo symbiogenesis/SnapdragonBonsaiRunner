@@ -1182,6 +1182,10 @@ Edits to portable packaging, publication, their submodules or release
 scripts select both packaging and release tool library tests in one Cargo
 invocation, even when a script selects no Cargo package. These use local
 fixtures for publication, notice collection, manifest checks and recovery.
+The local tools regression command also sets test optimization to zero for
+`faer` and the four generated `nano-gemm` kernel crates. The workspace's
+dependency override otherwise optimizes them even in an unoptimized test
+build. Features, test filters and the aggregate work limit stay the same.
 Trusted assertions and support come from committed checking policy; adapter
 inputs come from each immutable outgoing snapshot, including non-HEAD/historical
 tips. Candidate fixture scripts cannot replace those assertions. Basic
