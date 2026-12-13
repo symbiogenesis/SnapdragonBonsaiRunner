@@ -53,13 +53,6 @@ gates pending.
   stale, missing, duplicate or conflicting evidence even on cache hits. Produce
   a read-only report of passes, failures, measured no-go outcomes, allowed
   skips and pending work. List missing inputs and owner decisions separately.
-- [ ] **Automate review under U5.** Qualify each method independently under the
-  [decision protocol](docs/validation.md#mechanical-and-agent-decidable-gates).
-  Automate packet preparation, blinding, score validation and threshold checks
-  for runtime promotion, DR-G2, weight edits and compressed KV. Use two
-  qualified independent reviewers for residual judgments on actual evidence.
-  Keep disagreements unresolved and replay old receipts under their original
-  policy.
 
 ## Publication and qualification prerequisites
 
@@ -68,17 +61,31 @@ gates pending.
 - [ ] **C1 — Verify the published Runner revision.** Obtain owner-operated
   Source checks, Foundation and dependency-audit verdicts under the
   [current source contract](tools/ci/README.md#current-source-acceptance-contract).
-  Check Cargo lane and feature routing, the pinned nightly, bundled LLD,
-  isolated host/target outputs, static CRT, PE/PDB and process cleanup.
-  Exercise cold, exact-hit and mutated inputs across build, check and shared
-  planner caches, including multiline overrides and Release reuse.
-- [ ] **Reconcile hosted coverage and timing.** Compare expected jobs and named
-  cases with authenticated results, including orchestration with no Windows
-  lane, parallel CLI/package/reference checks, merged Tools replay cases and
-  both ASR jobs. Reject duplicate test executables and ambiguous or missing
-  verdicts. Confirm the pinned RustSec binary checks all three locks against
-  fresh advisories. Compare audit setup, Windows starts and end-to-end gate
-  times on [matched images](tools/ci/README.md#hosted-build-timing).
+
+  - **Hosted coverage and timing.** Compare expected jobs and named cases with
+    authenticated results. Include orchestration with no Windows lane,
+    parallel CLI/package/reference checks, merged Tools replay cases and both
+    ASR jobs. Reject duplicate test executables and ambiguous or missing
+    verdicts. Confirm the pinned RustSec binary checks all three locks against
+    fresh advisories. Compare audit setup, Windows starts and end-to-end gate
+    times on [matched images](tools/ci/README.md#hosted-build-timing).
+  - **Builds and caches.** Check Cargo lane and feature routing, the pinned
+    nightly, bundled LLD, isolated host/target outputs, static CRT, PE/PDB and
+    process cleanup. Exercise cold, exact-hit and mutated inputs across build,
+    check and shared planner caches, including multiline overrides and Release
+    reuse.
+  - **Owning CI lanes.** Require compiler, analyzer and
+    [focused regression results](docs/validation.md#focused-local-checks) on the
+    final source in each lane. Cover UI bounded reads, atomic settings,
+    transcript edits, popup ownership and Unicode console captures. Include
+    object-only speech intake and deadlines, ASR discovery, geometry and cache
+    identity, TTS projection and sampler limits, shared LoRA validation and
+    48 kHz fallback. Check startup diagnostics, PE and release probes, Hexagon
+    aliases, locked file publication, Qwen reference selection and the
+    feature-gated runtime probe. Use the
+    [broker and native chat transport controls](#isolation-transport-and-recovery)
+    for HTTP and SSE coverage.
+
 - [ ] **L1 — Verify the Rust and PowerShell migration.** Reconcile migrated
   fixture inventories, language checks, PE closure, independent SDK, wire,
   source-ledger and Windows ABI verdicts. Check CPU packet/evaluator and P1
@@ -86,21 +93,6 @@ gates pending.
   Verify prebuilt sandbox, acceptance and X2 helper handoffs across cache
   hits, inherited clocks, unknown initial power, failed cleanup and replay.
   [Tooling standards](docs/validation.md#standards)
-- [ ] **Check the final source in each CI lane.** Require compiler, analyzer
-  and [focused regression results](docs/validation.md#focused-local-checks).
-  Cover UI bounded reads, atomic settings, transcript edits, popup ownership
-  and Unicode console captures. Include object-only speech intake and deadlines,
-  ASR discovery, geometry and cache identity, TTS projection and sampler
-  limits, shared LoRA validation and 48 kHz fallback. Check startup diagnostics,
-  PE and release probes, Hexagon aliases, locked file publication, Qwen
-  reference selection and the feature-gated runtime probe.
-- [ ] **Verify HTTP and streaming through the broker and native chat.** Test
-  request intake, authorization before body reads, independent byte/time caps,
-  surplus input, cancellation and borrowed TCP halves on disconnect/reset.
-  Cover SSE prefix forwarding on partial writes, coalescing and terminal
-  framing. Compare borrowed single-line payloads with fragmented, multiline,
-  mixed-ending and invalid UTF-8 events through native chat, including named
-  errors and direct `memchr` scans. [Stream limits](docs/streaming-resources.md)
 - [ ] **Activate [candidate admission](tools/ci/README.md#admit-a-candidate-before-updating-main).**
   Verify the isolated App, credentials and workflow on a controlled branch.
   Prove one blocked and one allowed fast-forward, stale base/attempt/audit
@@ -123,6 +115,11 @@ gates pending.
 - [ ] **R1 — Verify the released Runner and pinned Prism bundle.** Match the
   original operation, registry and GitHub records, tag object, full-lock hash,
   manifest and asset digests to the publishing run and its smoke receipt.
+  Reconcile shipped bytes, dependencies and licenses against independent policy
+  and primary notices. Resolve unexplained changes before admission. The
+  [portable release](docs/releases.md#download-and-open) is unsigned. For signed
+  distribution, verify signatures and clean-machine install, upgrade and
+  rollback against the approved publisher identity.
   Bind model, state, resource, quality and device results to that package.
 - [ ] **Check the [single executable](docs/development-guide.md#build-a-single-executable).**
   Build from source and double-click on clean Windows ARM64 without a separate
@@ -131,11 +128,6 @@ gates pending.
   Race concurrent extraction and publication, tamper with cached versions and
   cancel during copy or activation. Preserve the prior selection, remove
   unpublished stages and verify retry. Measure X1 cold launch to first frame.
-- [ ] **Verify distribution provenance and notices.** Reconcile shipped bytes,
-  dependencies and licenses against independent policy and primary notices.
-  Resolve unexplained changes before admission. The [portable release](docs/releases.md#download-and-open)
-  is unsigned. For signed distribution, verify signatures and clean-machine
-  install, upgrade and rollback against the approved publisher identity.
 
 ### Setup and updates
 
@@ -799,6 +791,11 @@ and compare ordinary controls and constant steering at the same site.
   modalities. A missed mandatory defect or gate-changing mismatch
   blocks use. Requalify changes to judge, configuration, instructions, rubric
   or context. Obtain separate approval for external services or dependencies.
+  Automate packet preparation, blinding, score validation and threshold checks
+  for runtime promotion, DR-G2, weight edits and compressed KV. Qualify each
+  method independently. Use two qualified independent reviewers for residual
+  judgments on actual evidence. Keep disagreements unresolved and replay old
+  receipts under their original policy.
 - [ ] **U1 — Freeze [calibration groups](tools/bonsai/README.md#bonsai-25-calibration-manifest).**
   Independently verify rendered tokens, template, positions, effort, basis,
   profile, category and history coverage. Reject fit/development/held-out
