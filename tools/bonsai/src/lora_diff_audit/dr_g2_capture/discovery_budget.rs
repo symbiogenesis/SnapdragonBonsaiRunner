@@ -65,6 +65,22 @@ impl TimingReference {
     }
 
     #[cfg(any(windows, test))]
+    pub(super) fn for_profile(profile: super::DiscoveryProfile) -> crate::Result<Self> {
+        match profile {
+            super::DiscoveryProfile::SingleImage => Self::x2(),
+            super::DiscoveryProfile::SingleImageTiled { .. } => Self::x2_tiled(),
+            super::DiscoveryProfile::Legacy8k => Err("Legacy discovery is replay-only.".into()),
+        }
+    }
+
+    // A new Prism pin cannot match a historical run. Keep the X2 projection
+    // for admission only, separate from the exact-match telemetry below.
+    #[cfg(any(windows, test))]
+    pub(super) fn projected_pace(&self, device: &Value) -> Option<Duration> {
+        (device == &self.receipt["deviceModel"]).then_some(self.longest)
+    }
+
+    #[cfg(any(windows, test))]
     pub(super) fn matching_pace(
         &self,
         host: &Value,
@@ -179,7 +195,7 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
         "fixedRequests": REQUESTS, "estimatedCompletionMilliseconds": requests.as_millis(),
         "setupAndControlSeconds": plan.setup_and_control_seconds, "cleanupReserveSeconds": reserve,
         "estimatedTotalSeconds": total, "timeBudgetSeconds": budget, "estimateFits": total <= budget,
-        "scope": "Planning projection from five X2 completions at 60–65 output tokens. Supply conservative time for setup, intake, reset, token-count calls and possible longer replies. Cleanup and retention are reserved separately."
+        "scope": "Planning projection for six completions using the selected pace. Supply conservative time for setup, intake, reset, token-count calls and possible longer replies. Cleanup and retention are reserved separately."
     }))
 }
 
@@ -207,6 +223,48 @@ mod tests {
         assert_eq!(short["estimateFits"], false);
         assert_eq!(plan(request(787))?["estimateFits"], true);
         assert!(plan(request(901)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn zwz2_discovery_projects_the_selected_x2_profile_across_release_pins() -> crate::Result<()> {
+        use super::super::DiscoveryProfile;
+        use bonsai_cpu_policy::hardware::SnapdragonFamily;
+        let x2 = json!(SnapdragonFamily::X2EliteExtreme.device_model());
+        let x1 = json!(SnapdragonFamily::XElite.device_model());
+        for (profile, millis) in [
+            (DiscoveryProfile::SingleImage, 116_870),
+            (
+                DiscoveryProfile::SingleImageTiled {
+                    prefill_row_workers: 16,
+                },
+                109_096,
+            ),
+        ] {
+            let reference = TimingReference::for_profile(profile)?;
+            let pace = reference
+                .projected_pace(&x2)
+                .ok_or("Missing X2 projection.")?;
+            assert_eq!(pace, Duration::from_millis(millis));
+            assert_eq!(reference.projected_pace(&x1), None);
+            let receipt = &reference.receipt;
+            assert_eq!(
+                reference.matching_pace(
+                    &receipt["hostIdentity"],
+                    &receipt["ownerPowerBefore"],
+                    "different-server",
+                    receipt["projectorIdentity"]["sha256"]
+                        .as_str()
+                        .ok_or("Missing projector digest.")?,
+                    &receipt["serverLaunchSettings"],
+                ),
+                None
+            );
+            let workload = pace * REQUESTS;
+            assert!(admit_remaining(pace, REQUESTS, workload).is_err());
+            assert!(admit_remaining(pace, REQUESTS, workload + Duration::from_millis(1)).is_ok());
+        }
+        assert!(TimingReference::for_profile(DiscoveryProfile::Legacy8k).is_err());
         Ok(())
     }
 

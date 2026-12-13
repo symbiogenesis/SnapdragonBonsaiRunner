@@ -235,12 +235,12 @@ fn run(
     let _awake = SystemAwakeGuard::acquire().map_err(|e| e.to_string())?;
     let (helper_bytes, helper_sha) = verify_helper(checkpoint)?;
     receipt["helperIdentity"] = json!({"bytes":helper_bytes, "sha256":helper_sha});
-    let reference = TimingReference::x2()?;
+    let reference = TimingReference::for_profile(profile)?;
     let projector_path = config
         .mmproj_path
         .as_deref()
         .ok_or("Missing discovery projector path.")?;
-    let pace = reference.matching_pace(
+    let matched = reference.matching_pace(
         &receipt["hostIdentity"],
         &receipt["ownerPowerBefore"],
         config
@@ -251,8 +251,13 @@ fn run(
             .sha256,
         &profile.launch_settings()?,
     );
-    if let Some(pace) = pace {
+    let pace = matched.or_else(|| reference.projected_pace(&receipt["deviceModel"]));
+    if let Some(pace) = matched {
         receipt["referenceCompletionMilliseconds"] = json!(pace.as_millis());
+    } else if let Some(pace) = pace {
+        receipt["projectedCompletionMilliseconds"] = json!(pace.as_millis());
+    }
+    if let Some(pace) = pace {
         admit_remaining(
             pace,
             REQUESTS,
