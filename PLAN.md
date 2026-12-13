@@ -317,381 +317,178 @@ gates pending.
 
 ### Isolation, transport and recovery
 
-- [ ] Qualify the [input capability boundary](docs/sandboxing.md#input-capabilities):
-  exact selected-file/ancestor lifetime, offline same-executable MXC decoder,
-  native Media Foundation under Win32k denial, denied unrelated files/devices/
-  networking, malformed/flooded/truncated pipes, Stop/close and confirmed teardown
-  or bounded quarantine. Cover portable and installed app identities and Windows
-  microphone consent/revocation independently; no in-process decoder fallback.
-  Qualify AppContainer `--attachment-import-worker` WIC image normalization and
-  Media Foundation sequential video keyframe extraction independently of audio
-  decoding. For both attachment modalities, verify Win32k, network and
-  unrelated-file denial, multi-file COM picker bounds, bounded pipe framing,
-  cancellation/deadlines and confirmed Job teardown.
-- [ ] Qualify [negligible boundary overhead](docs/validation.md#boundary-overhead-acceptance)
-  for existing microphone/file, process, artifact/credential and authenticated
-  transport paths as well as new isolation. Measure cold setup separately from
-  representative warm operations, with the 1% warm-operation target, identical
-  inputs, independent correctness and eligible power conditions. Source work/
-  allocation controls and removed duplicate probes alone provide no timing verdict.
-  Include directly written broker-pipe frame batches for long canonical count
-  and generation requests. Verify wire parity, queue bounds, backpressure,
-  buffer reuse, flush and reset, including full 64 KiB writes with a shortened
-  fourth frame. Verify directly filled reply packets across split and back-to-back
-  frames, truncated payloads and buffer recycling. Measure transfer to the start
-  of prefill and streamed reply delivery with matched X1 power. Independently
-  qualify Prism's direct large private request intake (`13fbb30`) for count,
-  generation and warm requests. Verify fragmented and coalesced bodies, declared
-  lengths, truncation, trailing bytes, deadlines and exact canonical parity over
-  the broker pipe. Include the broker's content-based canonical buffer reservation
-  for compact, escaped and whitespace-padded prompts in long-request intake timing.
-  Measure long-request intake on X2 with matched power.
-- [ ] Establish [restricted inference authority](docs/sandboxing.md#worker-authority):
-  approved read-only artifacts, bounded private cache/temp, denied unrelated
-  files/credentials and egress, broker-only communication and no same-user bypass.
-  Offline `--broker-pipe` transport (`SB2PIPE1`/`SB2OKAY1`, `KIND_SERVER_READY`,
-  `KIND_RESET`, `KIND_VERIFIED_SECTION`), `PrivateCredentials::create_frontend_only`,
-  `OwnedProcess::start_sandboxed_broker_pipe_with_sections` (`SandboxNetwork::Offline`,
-  6-entry minimal environment, pre-resume kernel `TokenIsAppContainer`/`GetAppContainerFolderPath`
-  verification, `64 MiB`/`1_024`-entry private storage ceiling), `BROKER_PIPE_RELEASE`
-  (`0.1.35`), and `inference-authority-v1` fixture/tooling support are wired
-  end-to-end. Qualify `inference-authority-v1` in sandbox CI and verify actual-model
-  X1/MXC loading, atomic Job limits and exact identity without weaker fallback.
-  Evaluate typed effective-policy, case and teardown receipts against the reviewed
-  authority matrix. Require the matching sandbox and actual-model verdicts;
-  changed permissions outside the declared matrix or unexplained results fail
-  admission rather than relying on an informal sign-off.
-- [ ] Qualify trusted-host artifact ancestor sharing and nested rename/DELETE
-  regressions through native/AppContainer integration; host guards must outlive
-  contained readers and preserve their narrower rights. Exercise successful
-  sibling publication while host guards are retained. Compare Codex's
-  [no-reparse handle controls](docs/research-register.md#reliability-and-distribution-references)
-  as an independent review source for staging/ancestor mutation races.
-- [ ] Qualify parent-drained stdout/stderr's hard 16 MiB per-stream cap,
-  read/write/panic failure, complete tail retention and shared-deadline cleanup.
-  Qualify the separate source-bound `log-capture-v1` workload for stdout/stderr
-  flood and normal-exit tail/file release, preserving the original six-case
-  authority workload and each original deadline. Independently bound scratch and
-  PSEC-private temp storage; qualify exhaustion, diagnostic/credential retention
-  and owner-loss cleanup.
-- [ ] Qualify the [broker contract](docs/broker-policy.md): authentication, numeric
-  loopback, Host/Origin/routes, rejected tools/loading/overrides, queue/byte/token
-  bounds, rate limits, absolute operation deadlines and disconnect/stalled-consumer
-  cancellation. Cover complete 429 responses, constant-space draining and explicit
-  resend without replay; ordinary generation retains no elapsed-time cap. Include
-  the `#8` queue-wait cancellation (`AcceptedChat::serve`, `poll_peek`), broker
-  schedule model and UI `50 ms` TCP connect slices in owning compiled checks,
-  with live long-prefill HTTP Stop/disconnect and UI cancellation in actual-model
-  acceptance.
-- [ ] Qualify actual-model [streaming/audio resources](docs/streaming-resources.md):
-  ready prefixes, chat/speech overlap, PCM/WASAPI reuse, final-storage intake,
-  fragmented framing, caps/tails/truncation, failed writes, device invalidation,
-  Stop/recovery, task latency and peak memory. Include `#8` `Worker::settled_within`
-  and the `speech-tts` cooperative `CancelHook`, plus `#50` incremental TTS
-  segmentation, in owning compiled checks and actual-model use.
-- [ ] Generate and independently verify exact-artifact Bonsai 2.5 and NariQ
-  inventories with [`gguf` control-inventory](tools/bonsai/README.md#control-token-inventory).
-  Use the compiled exact-set comparison to verify both directions against the
-  broker's independently pinned guard fixture. Classify new or reclassified
-  spellings from immutable tokenizer metadata, template use and independent
-  parser/tokenizer controls; bind each agent decision and its source evidence to
-  positive and negative regression cases. Leave unexplained differences pending.
-  Qualify native count/generation sessions for escaped and
-  split text, history and reasoning, accepted lookalikes, fixed-400 recovery and
-  canonical request parity. Retain the existing 33-spelling Swift fixture for
-  its bound tokenizer and keep the Qwen reference vocabulary controls independent.
-  See the [token contract](docs/prism-upstream-tests.md#chat-parser-and-tokenizer-contracts).
-- [ ] Qualify load/allocation/backend-loss recovery, bounded restore attempts and
-  unchanged workspace on failure, with no restart loops, silent profile changes,
-  corruption or automatic cloud fallback.
+- [ ] Verify both packaged [import workers](src/chat-ui/src/isolated_worker.rs)
+  start in offline AppContainers with Win32k denied. Test Media Foundation
+  audio, sequential video keyframes and WIC images separately. Check portable
+  and installed [input capabilities](docs/sandboxing.md#input-capabilities),
+  picker limits, microphone consent and revocation, denial of unrelated files,
+  devices and networking, malformed or flooded pipes, Stop, deadlines and Job
+  teardown or quarantine. Forbid in-process fallback.
+- [ ] Run `authority-v1` and `inference-authority-v1` as separate
+  [sandbox workloads](.github/workflows/sandbox-qualification.yml) on their
+  original budgets. Match grants and teardown receipts to
+  [worker policy](docs/sandboxing.md#worker-authority). Confirm X1 MXC model
+  loading, identity, atomic Job limits and broker-only access. Close any
+  same-user bypass or unexplained grant before accepting isolation.
+- [ ] Run `log-capture-v1` separately. Verify the 16 MiB per-stream cap, flood,
+  read/write failure, panic, tail drain and file release within the deadline.
+  Test exhaustion and owner loss across scratch and PSEC temp (64 MiB and
+  1,024 entries combined), including credential and diagnostic cleanup.
+- [ ] Verify host file and ancestor guards outlive contained readers. Reject
+  nested rename, deletion and reparse races while allowing sibling publication.
+- [ ] Test [broker admission and recovery](docs/broker-policy.md) under queue
+  pressure and stalled consumers. Check complete 429 replies, bounded drains and
+  explicit resend. Cover `#8` queue abandonment, scheduling and 50 ms UI connect
+  slices in CI. Exercise disconnect and Stop during long prefill without
+  imposing a generation deadline.
+- [ ] Check canonical count, generation and warm request bytes across broker
+  pipes and direct Prism intake. Cover compact, escaped and padded prompts,
+  split and coalesced frames, 64 KiB writes with a short fourth frame,
+  length errors, deadlines, backpressure, buffer reuse, flush and reset.
+- [ ] Measure [boundary overhead](docs/validation.md#boundary-overhead-acceptance)
+  on every path with matched power. Target ≤1% per warm operation and report
+  cold costs separately. Time transfer to prefill and streamed replies on X1
+  and long-request intake on X2.
+- [ ] Verify [streaming and audio](docs/streaming-resources.md) in CI and live
+  chat with speech. Cover ready prefixes, fragmented and failed I/O, PCM/WASAPI
+  reuse, device loss, `#8` cancellation and worker teardown, `#50` incremental
+  segmentation, recovery, latency and peak memory.
+- [ ] Compare the Bonsai 2.5 and NariQ [token inventories](tools/bonsai/README.md#control-token-inventory)
+  both ways against the broker fixture. Resolve each difference with tokenizer,
+  template and parser evidence and positive and negative tests. Verify native
+  [count, generation and 400 recovery](docs/prism-upstream-tests.md#chat-parser-and-tokenizer-contracts).
+- [ ] Bound recovery attempts after load, allocation and backend failure.
+  Preserve the workspace and profile. Prevent restart loops and automatic
+  cloud fallback.
 
 ### Durable qualification evidence
 
-- [ ] Qualify durable offline retrieval and independent replay for the
-  [inventoried consumers](docs/validation.md#historical-scorer-replay).
-  Recover a complete authenticated packet, verify independent input and
-  evaluator digests, execute the recorded invocation on the producing revision,
-  and verify changed-input rejection. Script this handoff before removing
-  current-checkout replay-only tools. Preserve the current-source X1/X2
-  comparison and its independent replay controls.
-- [ ] Deploy native `evidence-archive` selection/seal/restore to durable owner
-  storage, finish CLI/analyzer/guard acceptance, capture selected required bytes
-  before artifact expiry and rehearse digest-verified retrieval without the
-  original runner. Follow [evidence retention](docs/validation.md#evidence-retention)
-  and retain independent reviews and losing/no-go outcomes. Qualify the packaged
-  rejection replay, ambiguous archive input, slash-form UNC path rejection and
-  scorer/restore tamper controls in owning CI. Use the original evaluator and
-  authentic packet for the independent offline handoff.
-  Validate typed records against the native selection from each reviewed
-  consumer inventory before sealing. Require allowed credential-free fields
-  and known replay consumers; exclude unstructured or potentially sensitive
-  output until independently classified from its exact bytes. Never treat a
-  redaction scan as authorization to retain private data; if required replay
-  bytes cannot be admitted, keep the associated gate pending.
-  Verify retrieval and independent replay with the separately retained manifest
-  digest. Keep required raw bytes, including review inputs and losing outcomes.
+- [ ] Deploy [`evidence-archive`](tools/bonsai/README.md#evidence-archive) to
+  durable owner storage. Check typed, credential-free selections against
+  [consumer inventories](docs/validation.md#evidence-retention) and seal
+  required bytes before artifact expiry.
+  Keep the gate pending if required replay bytes cannot be retained safely.
+  Qualify CLI and analyzer checks, packaged rejection replay, ambiguous input,
+  slash-form UNC paths and tampering in CI.
+- [ ] Before retiring scorers, automate [offline replay](docs/validation.md#historical-scorer-replay)
+  without the original runner. Restore a real packet per consumer using the
+  separate manifest digest. Verify evaluator and inputs, reproduce the verdict
+  on the producing revision and reject changed inputs. Preserve independent
+  current-source X1/X2 replay.
 
 ## Runtime and correctness
 
-- [ ] **R2 — Qualify settled Prism source.** Complete pinned-compiler Foundation
-  checks for all 12 crates: strict Release Clippy/rustdoc, tests, builds and
-  public-reference intake/lifetime controls under [Prism conformance](docs/prism-upstream-tests.md).
-  Retain the Windows ARM64 verdict for `stream_index_reads_sparse_gguf_across_four_gib`,
-  including mapped/buffered reads and truncation rejection.
-  Verify Foundation scheduling and source-package/Hexagon caches on matching
-  hosted images, preserving complete correctness, input mutation, packaging
-  and independent ABI/SDK obligations. Compare named reference cases, inputs,
-  geometry and order, numerical tolerances, exclusions and unsupported outcomes
-  with independently pinned inventories. Report changed coverage and assumptions
-  as explicit differences; require independent source-backed justification and
-  counterexamples before admitting a revised inventory, or retain the original
-  gate. Preserve the linked gates' independent execution and replay.
-- [ ] Qualify released private HTTP and internal-worker counting, adapter
-  readiness/scales, active-graph cancellation, reset/rollback and stale-state
-  rejection, with independently retained Prism-owned receipts.
-- [ ] Run `swift_model_check rollback` on a source-bound Bonsai 2.5 PQ2 build.
-  Compare every token/logit and complete KV/GDN/convolution bits before reset,
-  then compare continuation against fresh computation under the
-  [runtime contract](docs/native-rust-engine.md).
-- [ ] Qualify scalar/NEON full-context and output behavior, multi-rank writer
-  basis, no-adapter/zero-scale identity, nonzero effect, sampling, termination
-  and full-state lifecycle for the selected Bonsai 2.5 profile.
-- [ ] **R3 — Share complete-state/fault tooling.** Complete the [independent
-  restore, transfer and rendered-token controls](docs/validation.md#r3-restore-and-cache-hit-controls)
-  for each supported path, with logits, KV/GDN/convolution, sampler, adapter and
-  resource verdicts. Attribute state-copy traffic before removing copies.
-- [ ] Use batch-one attribution to select allocation/copy work. Qualify existing
-  reset checkpoints, top-20/finite-logit checks, adapter/attention changes,
-  immutable logits and BPE/special parsing under the
-  [engine contract](docs/native-rust-engine.md) and
-  [Hexagon execution contract](docs/hexagon.md).
-  Verify borrowed Swift prompt rendering preserves exact rendered bytes and
-  token IDs, role rewrites, variable overrides and input bounds. Verify request
-  sampler setup preserves seeded tokens and rollback after cancelled delivery
-  with one fewer snapshot. Verify the joined Swift top-p cutoff and draw-weight
-  sum against the separate steps, including retained and discarded probability
-  bits, singleton draws, reset and fallback. Attribute any complete-request
-  benefit separately. Include Prism's ARM64 block-maximum filter (`063d330`)
-  in top-k and greedy sampling comparisons with sparse and dense contenders.
-- [ ] Qualify tiled CPU prefill (8/16/32/64 tokens), spin-then-park workers,
-  grouped packed-KV attention, `--cpu-prefill-gdn wy-f32` and mixed placement
-  with resident Hexagon decode. Bind the runtime, packing, cache, worker policy
-  and adapter. Verify scratch/admission, complete state, cancellation, fallback
-  and whole-request benefit on X1/X2. Extend tiled consumers only when runtime
-  correctness and current-source CPU comparisons establish a gap. Preserve
-  transformed bases, causal state, bounded scratch and rollback.
-- [ ] Qualify six-head/paired-token score/value reuse. Extend score/value or
-  online-softmax work only if selected-context attention is a measured bottleneck.
-  (Prism commit `9dca673` additionally added zero-spill 2-pass `dot_pair_six_neon` /
-  2-key `dot_two_keys_six_neon` decode, once-per-group F16 score pre-packing, and 2D
-  `(token_chunk, kv_head)` prefill parallelism (`0 ULP`).)
-- [ ] Qualify explicit [latest-prefix reuse](docs/native-rust-engine.md#latest-prefix-reuse) across service,
-  broker and UI: edited/switched histories, scale changes, cancellation/faults,
-  fresh-state parity, bounded eviction/resources and repeated-history benefit.
-  Include the [vLLM checkpoint review cases](docs/inference-algorithms.md#hybrid-cache-reuse-and-speculative-state):
-  allocated-but-unwritten checkpoints, complete recurrent/convolution history,
-  and shared attention prefixes without a usable matching recurrent checkpoint.
-- [ ] After `latest-prefix reuse` acceptance, qualify the exposed sparse
-  multi-branch checkpoints (`--prompt-reuse prompt-end-and-latest`,
-  `--prompt-reuse-checkpoints 1..=8`, `--prompt-reuse-checkpoint-bytes`) on
-  edited, regenerated and switched conversations. Check count and byte limits,
-  complete recurrent-state restoration, bounded RAM and multi-turn TTFT.
-  After reuse and tiled-prefill parity, use the
-  [split-and-resume baseline](docs/inference-algorithms.md#split-and-resume-prefill-checkpoints)
-  to decide whether to prototype interior exports. Keep state-only stops and the
-  split fallback, and require fresh-state, continuation and retained-byte checks.
-- [ ] Qualify the batched verifier and sampled suffix on Bonsai 2.5: per-position
-  logits, sampler/RNG progression, checkpoint admission, accepted-prefix
-  restoration, EOS/Stop/failure and complete-cycle benefit.
-  Compare `#30`–`#34` and `#36` against single-token decode on X1/X2 before
-  default enablement. Retain `SpeculativeStats` proposed/verified/accepted
-  histograms, `replay_steps` and `VerificationLimits` stop/cap truncation.
-  Qualify the broker's authenticated `speculative.n_max` override with the
-  pinned runtime. Cover omission, serial opt-out and the admitted width cap,
-  identical count/generate requests and schema rejection on a serial launch.
-  Compare Prism's leading-draw short circuit against the prior verifier on
-  matched source and sampling inputs. Verify that a leading mismatch or Stop
-  skips an unused tile when the target logits are ready, with exact RNG and
-  committed state. Cover both carried recurrent state and pending correction
-  anchors, and reconcile target evaluation counts with executed work.
-  Include the exact suffix index without empirical continuation counts
-  (`ac14d8e`). Verify proposal source positions and cursor decisions across
-  extensions, branch switches and failed delivery, including multimodal history.
-  Attribute index setup and update cost separately from target verification.
-  Qualify the later source's direct GDN and convolution commit for fully
-  accepted tiles against deferred replay, including tiles after a carried
-  prefix, mixed acceptance, Stop and cancellation. Compare the fused final
-  prompt tile at short tails, exact tile boundaries and reused prompts.
-  Attribute replay savings to decode and the fused prompt pass to first-token
-  latency on matched-power X1/X2 complete requests.
-  Qualify request-local suffix index updates at long occupied contexts, across
-  edited prompts, rollback and serial bursts. Compare proposals, emitted tokens,
-  sampler state and complete graph state with full-prefix synchronization.
-  Under the [speculative replay contract](docs/inference-algorithms.md#speculative-suffix-replay-folding-and-adaptive-gating),
-  compare folded replay state and logits with eager replay, including flush on
-  serial exit, Stop, cancellation, deadline and checkpoint capture. Check the
-  moving source cursor, adaptive break-even gate and exact sampler/RNG order.
-  Before enablement, measure matched-power whole-request benefit separately for
-  standalone Bonsai 2.5 creative prose and DaisyRose coding/copying.
-  Qualify folded GDN carry without the duplicate state-matrix scan. Check exact
-  state bits, poisoned scratch, invalid extents and late nonfinite results on
-  native ARM64 and the feature-disabled path. Measure matched-power complete
-  requests that exercise carried replay on X1/X2.
-  Qualify single-token correction blocks that publish carried GDN/convolution
-  state and correction logits together. Compare against flush-then-decode at
-  the output cap, before serial bursts and after an unmatched lookup. Confirm
-  exact sampler continuation, checkpoint state and cancellation rollback.
-  Include transactional grammar speculation (`#38`) in owning hosted CI and
-  actual-model parity. Bind grammar cursor and rejection-sampling masks to
-  atomic KV/GDN/convolution/sampler rollback on rejection, Stop and failure.
-- [ ] After fixed-width sampled and folded replay parity, compare short suffix
-  chains and bounded adaptive widths under the
-  [full-cycle screen](docs/inference-algorithms.md#full-cycle-verifier-width-screen).
-  Screen a published Bonsai DFlash2 drafter separately when compatible weights
-  are available. Charge target features, shared embeddings/head,
-  adapters/tokenizers, both models and rejected work under
-  [speculation contracts](docs/inference-algorithms.md#hybrid-cache-reuse-and-speculative-state).
-  Consider `#35` embedding/head sharing only for a compatible Bonsai 2.5
-  drafter, with exact target weight, tokenizer, transformed basis, scale,
-  adapter, feature order and mask identities. Require atomic
-  KV/GDN/convolution/sampler rollback and complete-cycle benefit.
-- [ ] Apply reviewed [cache/batch/transfer planning](docs/inference-algorithms.md#cache-batch-and-transfer-planning)
-  to selected consumers: complete page identities, one cache owner, bounded
-  transfer queues, terminal completion and cancellation before publication/reuse.
-  Qualify fault paths, resources and whole-request benefit.
-- [ ] Consider FP32 factor buffers or SpecLA/TreeWY/RecoverSSM recovery only for
-  measured state/checkpoint cost; preserve complete checkpoints and numerical scope,
-  and require a `T15` Crouzeix numerical-range error certificate
-  ([open math conjectures](docs/open-math-conjectures.md#gated-deltanet-non-normal-stability-and-recurrent-state-capacity))
-  before implementing any truncated-Neumann / multiplication-only GDN inverse approximation.
-  Consider `#37` delayed recurrent updates (`ReplaySSM`) only for measured
-  state-copy traffic. Bind ring cursors, pending inputs, materialization
-  boundaries and weight/feature/mask identity to the checkpoint. Require atomic
-  KV/GDN/convolution/sampler rollback and complete-cycle benefit.
+- [ ] **R2 — Verify Prism Foundation against the pinned workspace.** Reconcile
+  every crate and lane with the reviewed source. Require strict Release
+  Clippy, rustdoc, builds, tests and independent [reference checks](docs/prism-upstream-tests.md)
+  with the pinned compiler. Verify scheduling, source/Hexagon cache hits and
+  mutations on matched images with independent package, ABI and SDK verdicts.
+  Require independent justification and counterexamples for coverage changes.
+  Verify both mapped and buffered reads across 4 GiB in the sparse GGUF
+  fixture, including truncation rejection.
+- [ ] Retain Prism receipts for HTTP and worker token counts, adapter readiness,
+  scales, mid-graph cancellation, reset and stale-state rejection.
+- [ ] Run `swift_model_check rollback` on source-bound PQ2. Compare all token,
+  logit and KV/GDN/convolution bits before reset, then compare continuation
+  with fresh execution. Check scalar and NEON at full context, termination
+  and multi-rank writer basis. Verify zero scale reproduces adapter-free
+  output and nonzero scale has the expected effect.
+- [ ] **R3 — Share restore and fault checks.** Complete the
+  [independent controls](docs/validation.md#r3-restore-and-cache-hit-controls)
+  for each supported path. Attribute batch-one copies and allocations before
+  removing them. Check the [runtime contract](docs/native-rust-engine.md),
+  rendered bytes and IDs across role and variable changes, seeded rollback,
+  joined top-p weight and cutoff bits, sparse/dense top-k and greedy maxima.
+- [ ] Compare 8/16/32/64-token CPU prefill, `wy-f32`, spin-then-park workers,
+  grouped packed KV and resident Hexagon decode on X1/X2. Verify admission,
+  scratch, fallback and complete-request benefit. Require 0 ULP for six-head
+  and paired-token score/value reuse. Extend tiles or online softmax only for
+  a measured gap at the selected context.
+- [ ] Qualify [latest-prefix reuse](docs/native-rust-engine.md#latest-prefix-reuse)
+  across service, broker and UI, then `prompt-end-and-latest` with 1–8 saved
+  checkpoints and a byte limit. Compare edits and switches with fresh execution,
+  including incomplete saves, regeneration, scale changes and faults.
+  Measure RAM and multi-turn first-token latency. After reuse and tiled parity,
+  use [split and resume](docs/inference-algorithms.md#split-and-resume-prefill-checkpoints)
+  to decide whether interior checkpoint exports reduce first-token latency.
+- [ ] **`#30`–`#34`, `#36` — Verify sampled suffixes against serial decode.**
+  Compare every logit, sampler draw and committed state through rejection,
+  Stop, caps and failed delivery. Verify authenticated `speculative.n_max`
+  omission, opt-out, launch cap, serial rejection and count/generate parity.
+  Check incremental suffix positions against full indexing at long contexts,
+  after edits, multimodal switches, rollback and serial bursts.
+- [ ] Compare [folded replay](docs/inference-algorithms.md#speculative-suffix-replay-folding-and-adaptive-gating)
+  with eager replay. Check leading mismatch and Stop, accepted tile commits,
+  carried corrections, flush boundaries and fused final tiles on short,
+  exact-width and reused prompts. Separate replay savings from first-token
+  latency and indexing from verification cost.
+  Exercise poisoned scratch, bad extents and late nonfinite results with ARM64
+  features enabled and disabled. Verify `#38` grammar cursor and mask rollback
+  with the complete graph and sampler in CI and on actual models.
+- [ ] After fixed-width and folded parity, compare
+  [adaptive widths](docs/inference-algorithms.md#full-cycle-verifier-width-screen).
+  Reconcile proposal, verification, acceptance, replay and truncation counts.
+  Require matched-power X1/X2 whole-request gains separately for standalone
+  prose and DaisyRose coding/copying before enabling speculation.
+- [ ] Screen DFlash2 and `#35` embedding/head sharing only with compatible
+  published Bonsai weights. Verify model, tokenizer, basis, scale, adapter,
+  feature order and mask identity, atomic rollback and full two-model costs.
+- [ ] For selected [cache and transfer paths](docs/inference-algorithms.md#cache-batch-and-transfer-planning),
+  verify page identity, single ownership, queue bounds and terminal completion
+  before reuse, including cancellation. Check whole-request benefit.
+- [ ] Consider factor recovery or `#37` delayed updates only for measured
+  state-copy costs. Checkpoint pending inputs, cursors and materialization
+  state. Require
+  a [T15 Crouzeix bound](docs/open-math-conjectures.md#gated-deltanet-non-normal-stability-and-recurrent-state-capacity)
+  before implementing a truncated Neumann approximation to a GDN inverse.
 
 ## Complete C++ retirement
 
-- [ ] **S1 — Qualify Rust TTS.** Compare pinned Q8/Q4 models against independent
-  complete graph/cache/code/PCM observations using the
-  [speech acceptance workloads](docs/cpp-retirement.md#speech-acceptance).
-  Close tokenizer/sampler, voice identity, Design/Base lifetime, cancellation,
-  recovery, audio quality and resources; diagnose the latency regression with
-  matched power. Apply objective spoken-coverage, waveform, gap/underrun and
-  timing checks to the complete clips and live playback under the [speech
-  packet](docs/daily-use-review.md#speech-listening-packet). Apply the existing
-  rubric to the remaining intelligibility, pronunciation, prosody, voice
-  consistency and audible continuity dimensions using independent blinded
-  audio-capable agent review of exact audio. Use fixed pronunciation targets,
-  independent transcript/word-error and segment timing checks where applicable;
-  qualify residual audio graders in U5 on reference clips and controlled defects.
-  Absent suitable audio observations remain pending. Mathematical controls and
-  replay tooling do not close model acceptance.
-  Include owning compiled CI and actual-model validation of `#8` (`synthesize_*_cancellable`)
-  and `#45`–`#48` (`sampling.rs` finite/`f64`/`Option<usize>` greedy and repetition-penalty
-  ordering, GGUF `TYPE_BOOL`/UTF-8/`INT32` `general.alignment`/bounds, and scalar-boundary
-  multibyte Unicode whitespace scanning).
-- [ ] Qualify the [native Q8 transport](tools/hexagon/native_rpc/README.md#q8-matrix-preparation-and-immutable-placement)
-  under contained HTP0 execution and owning hosted compilation. Bind Q8
-  tensor/solver mapping and exact source/model/package/catalog/driver/VTCM/
-  loaded-DSP admission; qualify signed arithmetic, correlated completions,
-  buffers, cancellation, teardown and TTS/shared-KV integration. Simulated native
-  transport, fixed F32 and guarded-Q2 controls do not qualify speech state.
-  First supply a reviewed session-bound provider for exact loaded-DSP bytes and
-  effective usable VTCM; package/URI selection and capacity attributes cannot
-  supply those missing observations. `Q8HvxQuantizationOracle` covers independent
-  host HVX (`0x2008` binary16/QF16) quantization arithmetic controls; still derive
-  and freeze independently justified scalar projection-error tolerances for
-  ordinary speech activations from numerical/reference controls before capture,
-  then qualify actual signed-path error on device independently of the exact diagnostic
-  subset. Verify cancellation and the original absolute work deadline through
-  controlled oracle preparation and final review, preserving native cleanup reserves.
-- [ ] **S2 — Qualify Rust ASR for production.** Compare the default Rust graph
-  and service against independent pinned Qwen3-ASR 1.7B observations. Complete
-  the owning hosted Rust-only build/link and preserve independent frontend,
-  numerical and tokenizer controls. Qualify transcript/state, microphone-to-chat
-  submission, quality, cancellation, lifecycle and resources on X1 and X2.
-  Supply a reviewed upstream numerical observation ABI and capture every generation
-  step's raw logits and complete all-layer committed KV through the bounded packet
-  writer; current debug output and device argmax cannot populate the complete
-  independent replay.
-  Qualify the prebuilt source-bound replay consumer with actual independent
-  packets, matching provider identities and the original owner clock/power scope.
-  Keep `ProductionQualified: false` until this acceptance is complete.
-- [ ] **S3 — Qualify speech & kernel Tier 2 performance, memory, and reliability lifts.**
-  Cover the [speech kernel and mapping controls](docs/cpu-kernels.md#speech-kernel-mapping-and-k-quant-source-controls-pending-modeldevice-qualification),
-  including exact and disabled-feature projection paths, verified model mapping,
-  worker and workspace reuse, packed KV, fused and tiled speech graphs, TTS
-  streaming codec and speaker conditioning, and ASR frontend, encoder and live
-  transcription behavior. Qualify paired TTS GQA key-score and value-row tiles
-  with ARM64 and fallback bit parity,
-  including score maxima, signed zero and uneven tails. Qualify reused stochastic
-  weights and cumulative draw boundaries against the captured sampler controls.
-  Qualify the single-dispatch DAC residual convolution across chunk lengths, scalar/ARM64
-  paths and channel-parallel dispatch. Verify warm Base TTS assistant-role
-  projection reuse, including exact token keys, boundary-token misses, prompt
-  parity and cancellation. Qualify borrowed DAC PCM in 1/2/4/8-frame streaming
-  callbacks, complete and overlapping decode, and cancellation before delivery.
-  Verify fused DAC stage activations against separate passes for PCM and streaming
-  state bits, including short chunks and scalar/parallel paths.
-  Qualify fused ASR query/key RMS normalization and rotary embedding for single
-  decode and causal prefill, including exact rounding, tails, nonfinite rejection
-  and rollback. Qualify TTS prefill's caller-side widened K/V scratch reuse while
-  staging worker output, including retained memory and complete-clip latency.
-  Include paired key and value loads during two-head prefill (`caebb542`).
-  Verify exact dot, softmax and value bits against independent head execution
-  through short tails, causal prefixes and serial and parallel dispatch. Measure
-  complete-clip and first-audio latency on matched X1 and X2 profiles.
-  In the Rust ASR qualification graph, verify mapped
-  Q8_0 scale checks during layer and tied embedding packing, exact packed and
-  decoded rows, truncated strips, malformed scales and raw fallback. Verify
-  in-place binary16 convolution input rounding through full chunks, short tails,
-  invalid activations and encoder output parity. Verify SIMD transposition from
-  convolution output to projection rows across batch boundaries, partial chunks,
-  scalar fallback and cancellation. Measure X1 first audio, streaming
-  supply gaps, Rust ASR model intake and long-clip encoder peak memory and latency
-  with matched power. Complete compiled CI,
-  actual-model `fp64`/teacher-forced/S1 audio quality and X1/X2 device gates before
-  promotion. Score paired ASR transcripts with the [offline word error rate
-  scorer](tools/bonsai/README.md#offline-asr-word-error-rate) against independently
-  pinned known spoken scripts or separately verified reference transcriptions
-  (never the ASR under test). Keep ambiguous or unverified references pending.
-- [ ] Retire the remaining Windows queue ABI, Prism reference and external
-  reference runtime native/DLL families
-  [file by file](docs/cpp-retirement.md): replace source assertions, geometry IDs,
-  codec/ABI, state and fallback obligations with independent controls, then remove
-  compiler/provisioning/build paths. Qualify the Prism Rust providers in
-  owning CI with all approved green IDs and all 22,817 ordered backend geometries.
-  For the Windows queue ABI, retain an owning hosted schema-2 C observation
-  and its negative controls before removing the C lane. Qualify the hosted Rust
-  PTQ1 checker package and preserve the original numerical archive and replay.
-  Replace the separate `b11840` Qwen comparison runtime for the exact pinned
-  `Qwen3.8-27B-UD-Q3_K_XL.gguf`. Preserve the quantization mix, chat template,
-  sampler and explicit server switches. Capture independent original results
-  before migrating its Foundation and maintenance consumers.
-  Retain required replay data and qualify owning hosted builds without a project
-  C++ toolchain. Capture original selected compiled/preprocessed/generated inputs
-  and the complete schema-3 compilation database for independent native evidence;
-  run source and [link/package verification](tools/bonsai/README.md#selected-native-link-and-package-capture)
-  on those actual captures in owning CI.
-  Qualify the retained-artifact collector and explicit live compiler-capture route
-  on actual owning-build selections; retain original supported Clang/clang-cl
-  argument arrays at execution, with explicit outputs and complete dependencies.
-  Do not rewrite shell command strings or historical relative-output databases
-  into admitted evidence.
-  For independent native-reference replay, inventory the restored original
-  publisher archive after fresh exact-byte intake in owning CI. Cover implicit
-  directory aliases and duplicate central directory names and preserve the
-  [historical intake record](docs/evidence/native-source-archives/summary.json).
-- [ ] Replace the [MSVC startup/panic runtime boundary](docs/cpp-retirement.md#msvc-startup-and-panic-runtime)
-  with a qualified Rust provider while preserving preparation-peer recovery,
-  worker draining and scoped cleanup. Static CRT linkage alone does not retire
-  the embedded C++ exception runtime; a blanket abort profile changes recovery.
-  Qualify schema-5 COFF, exact-image PE runtime-symbol, retained ordinal/forwarder
-  and recursive dependency-import observations on actual link/package inputs.
-  Qualify the replacement's startup, TLS initialization,
-  exit mapping, panic payload, scoped cleanup and worker recovery in owning builds.
-  Keep provider replacement, selected library members, API-set routing and source
-  ancestry separate from those observations.
+- [ ] **S1 — Qualify Rust TTS.** Compare pinned Q8/Q4 graph, cache, code and
+  PCM against [independent observations](src/speech-tts/README.md#independent-graph-observations).
+  Diagnose the latency regression under matched power. Apply the
+  [speech workloads](docs/cpp-retirement.md#speech-acceptance) and U5 blinded
+  listening to complete clips and playback. Include compiled and live `#8` and
+  `#45`–`#48` cancellation, sampler ordering, GGUF bounds and INT32 alignment,
+  UTF-8 and Unicode whitespace controls.
+- [ ] Before [native Q8 transport](tools/hexagon/native_rpc/README.md#q8-matrix-preparation-and-immutable-placement)
+  capture, bind loaded DSP bytes and usable VTCM to the signed session. Freeze
+  independently derived projection error limits for ordinary speech. Verify
+  hosted compilation and contained HTP0 arithmetic, tensor mapping, completions,
+  shared KV, cancellation and teardown under the original deadline.
+- [ ] **S2 — Qualify Rust ASR.** Supply an independent Qwen3-ASR 1.7B observation
+  ABI for every step's raw logits and all-layer committed KV. Verify the
+  [prebuilt replay consumer](src/speech-asr/README.md#prebuilt-independent-replay-consumer)
+  with actual packets. Keep `ProductionQualified` false pending Rust-only hosted
+  linking, frontend, tokenizer, numerical and transcript checks and X1/X2
+  microphone-to-chat quality, cancellation, lifecycle and resource acceptance.
+- [ ] **S3 — Measure speech kernels on X1/X2.** Require CI, scalar fallback and
+  [actual-model parity](docs/cpu-kernels.md#speech-kernel-mapping-and-k-quant-source-controls-pending-modeldevice-qualification)
+  against FP64 and teacher-forced controls before promotion. Verify TTS paired
+  GQA, sampler boundaries, K/V scratch and role reuse, DAC convolution, fused
+  activations and borrowed PCM over 1/2/4/8 frames. Measure first audio, gaps
+  and full-clip latency with S1 quality. Verify ASR mapped Q8 scales and rows,
+  half rounding, transposition and fused RMS/RoPE across tails and rollback.
+  Measure intake, long-clip encoder memory and latency. Score
+  [word error rate](tools/bonsai/README.md#offline-asr-word-error-rate)
+  against independent scripts or verified transcripts.
+- [ ] Apply the [file-by-file retirement rules](docs/cpp-retirement.md) to
+  Windows queue ABI, Prism and external references. Retain hosted schema-2 C
+  observations and negatives before deleting the C lane. Verify Prism green IDs
+  and all 22,817 ordered geometries. Verify the Rust PTQ1 package and original
+  replay. Capture independent `b11840` results against the [Qwen pin](config/runtime.lock.json)
+  before replacing Foundation and maintenance consumers.
+- [ ] Verify retained and live [native build captures](tools/bonsai/README.md#selected-native-link-and-package-capture)
+  in CI with original schema-3 compiler argument arrays, inputs, dependencies,
+  outputs and package bytes. After verified retrieval, inventory the
+  [publisher archive](docs/evidence/native-source-archives/summary.json)
+  including directory aliases and duplicate names.
+  Confirm clean hosted builds without a project C++ toolchain.
+- [ ] Replace the [MSVC startup and panic runtime](docs/cpp-retirement.md#msvc-startup-and-panic-runtime)
+  in Rust. Verify entry, TLS, exit, panic payloads, cleanup, peer recovery and
+  worker draining. Qualify schema-5 COFF, PE and recursive import checks on
+  actual packages. Establish selected library members, API-set routing and
+  provider ancestry independently.
 
 ## Creative quality, adapters and memory
 
