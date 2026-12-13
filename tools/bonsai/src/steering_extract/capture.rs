@@ -7,7 +7,11 @@ use bonsai_cpu_policy::{Bonsai25Variant, NariqVariant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{MAX_CAPTURE_BYTES, parse_sb2cap01, read_validated_binary, validate_output_file_path};
+use super::capture_evidence::CaptureSite;
+use super::{
+    BONSAI_25_DIM, BONSAI_25_NUM_LAYERS, SB2CAP01_HEADER_BYTES, parse_sb2cap01,
+    read_validated_binary, validate_output_file_path,
+};
 use crate::{bounded_input, fs_guard, identity, startup_process};
 
 #[derive(Deserialize)]
@@ -54,6 +58,63 @@ impl CaptureRequest {
     }
 }
 
+fn parse_layers(selection: &str) -> crate::Result<Vec<u32>> {
+    let index = |value: &str| {
+        value
+            .parse::<u32>()
+            .ok()
+            .filter(|&i| i < BONSAI_25_NUM_LAYERS)
+            .ok_or_else(|| "Invalid residual capture layer index.".to_owned())
+    };
+    if selection == "all" {
+        return Ok((0..BONSAI_25_NUM_LAYERS).collect());
+    }
+    if let Some((lo, hi)) = selection.split_once('-') {
+        let (lo, hi) = (index(lo)?, index(hi)?);
+        if lo > hi {
+            return Err("Invalid residual capture layer range.".into());
+        }
+        return Ok((lo..=hi).collect());
+    }
+    let mut layers = Vec::new();
+    for part in selection.split(',') {
+        let layer = index(part)?;
+        if layers.last().is_some_and(|&prev| layer <= prev) {
+            return Err("Residual capture layers must be strictly ascending.".into());
+        }
+        layers.push(layer);
+    }
+    Ok(layers)
+}
+
+fn parse_selection(selection: &str, steered: bool) -> crate::Result<(CaptureSite, Vec<u32>)> {
+    let (site, layers) = match selection.split_once('@') {
+        None => (CaptureSite::PostBlock, selection),
+        Some(("ffn-down", layers)) => (CaptureSite::FfnDown, layers),
+        Some(("attention", layers)) => (CaptureSite::Attention, layers),
+        Some(_) => return Err("Invalid residual capture site prefix.".into()),
+    };
+    if steered && site != CaptureSite::PostBlock {
+        return Err("Writer capture cannot use residualDirection.".into());
+    }
+    Ok((site, parse_layers(layers)?))
+}
+
+fn validate_event_origin(event: &Value, site: CaptureSite, steered: bool) -> crate::Result<()> {
+    let actual = match event.get("captureSite") {
+        None => CaptureSite::PostBlock,
+        Some(value) => CaptureSite::deserialize(value).map_err(|e| e.to_string())?,
+    };
+    if site != actual {
+        return Err("Residual-capture event disagrees with the requested captureSite.".into());
+    }
+    let identity = event["identity"]
+        .as_str()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or("Residual-capture event requires a graph identity.")?;
+    site.validate_origin(identity, Some(steered))
+}
+
 pub(super) fn run(value: Value) -> crate::Result<Value> {
     let req: CaptureRequest = serde_json::from_value(value).map_err(|e| e.to_string())?;
     let checkpoint = || {
@@ -61,6 +122,8 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
         req.remaining().map(|_| ())
     };
     checkpoint()?;
+    let steered = req.residual_direction.is_some();
+    let (site, layers) = parse_selection(&req.layer_selection, steered)?;
     validate_output_file_path(&req.output_path, "outputPath")?;
     let model_pin = bounded_input::open_plain_regular_file(&req.model_path)?;
     let mut checker = bounded_input::open_plain_regular_file(&req.checker_path)?;
@@ -73,7 +136,6 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
     if !matches!(req.backend.as_str(), "scalar" | "auto" | "neon")
         || req.row_workers > 18
         || !(1..=8192).contains(&req.tokens.len())
-        || req.layer_selection.is_empty()
         || !req.adapter_scale.is_finite()
         || !(0.0..=2.0).contains(&req.adapter_scale)
         || (req.adapter_path.is_none() && (req.sparse_a || req.adapter_scale != 0.0))
@@ -151,17 +213,27 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
         }
     }
     let mut capture = capture.ok_or("Checker omitted the residual-capture event.")?;
-    let bytes = read_validated_binary(&staged, MAX_CAPTURE_BYTES, "residual capture")?;
+    validate_event_origin(&capture, site, steered)?;
+    // The pinned checker requests just the final prompt token, one f32
+    // vector per selected layer plus the layer-index table.
+    let size = u64::try_from(SB2CAP01_HEADER_BYTES).map_err(|e| e.to_string())?
+        + u64::try_from(layers.len()).map_err(|e| e.to_string())?
+            * 4
+            * (1 + u64::from(BONSAI_25_DIM));
+    let bytes = read_validated_binary(&staged, size, "residual capture")?;
     let cap = parse_sb2cap01(&bytes)?;
     let digest = identity::sha256(&bytes);
     if !identity::is_lower_hex(&digest, 64)
         || capture["sha256"] != digest
         || capture["bytes"] != bytes.len()
+        || cap.dim != BONSAI_25_DIM
+        || cap.num_layers != BONSAI_25_NUM_LAYERS
+        || cap.layer_indices != layers
+        || cap.per_layer_vectors[0].len() != 1
         || capture["dim"] != cap.dim
         || capture["layers"] != json!(cap.layer_indices)
         || capture["tokenCount"] != cap.per_layer_vectors[0].len()
         || capture["promptTokenCount"] != req.tokens.len()
-        || capture["identity"].as_str().is_none_or(str::is_empty)
         || capture["model_sha256"] != model_sha256
     {
         return Err("Residual-capture event disagrees with published bytes or invocation.".into());
@@ -175,6 +247,58 @@ pub(super) fn run(value: Value) -> crate::Result<Value> {
     capture["output_path"] = json!(req.output_path);
     Ok(json!({"capture": capture, "captureInvocation": {
         "checkerSha256": checker_sha256, "promptTokensSha256": identity::sha256(tokens.as_bytes()),
+        "captureSite": site, "residualDirectionLoaded": steered,
         "backend": req.backend, "rowWorkers": req.row_workers
     }}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writer_prefixes_require_matching_unsteered_events() -> crate::Result<()> {
+        let legacy = json!({"identity": "graph"});
+        assert_eq!(
+            parse_selection("24", true)?,
+            (CaptureSite::PostBlock, vec![24])
+        );
+        validate_event_origin(&legacy, CaptureSite::PostBlock, true)?;
+        for (label, site) in [
+            ("ffn-down", CaptureSite::FfnDown),
+            ("attention", CaptureSite::Attention),
+        ] {
+            let selection = format!("{label}@24-25");
+            assert_eq!(parse_selection(&selection, false)?, (site, vec![24, 25]));
+            assert!(parse_selection(&selection, true).is_err());
+            assert!(validate_event_origin(&legacy, site, false).is_err());
+            let mut event = json!({"identity": "graph", "captureSite": label});
+            validate_event_origin(&event, site, false)?;
+            assert!(validate_event_origin(&event, CaptureSite::PostBlock, false).is_err());
+            event["identity"] = json!("graph:residual-proj-v1:abc");
+            assert!(validate_event_origin(&event, site, false).is_err());
+        }
+        for invalid in [
+            "ffn-down@",
+            "attention@64",
+            "attn@1",
+            "post-block@1",
+            "attention@ffn-down@1",
+        ] {
+            assert!(parse_selection(invalid, false).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pin_ordered_layer_selection_before_requesting_capture() -> crate::Result<()> {
+        assert_eq!(parse_layers("all")?, (0..64).collect::<Vec<_>>());
+        assert_eq!(parse_layers("24-26")?, [24, 25, 26]);
+        assert_eq!(parse_layers("0,24,63")?, [0, 24, 63]);
+        assert_eq!(parse_layers("63")?, [63]);
+        for invalid in ["", "64", "0-64", "30-24", "0,,1", "4,4", "7,3", "0-2,5"] {
+            assert!(parse_layers(invalid).is_err(), "{invalid}");
+        }
+        Ok(())
+    }
 }

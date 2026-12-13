@@ -371,6 +371,9 @@ struct LayerExtractionDiagnostics {
     positive_count: usize,
     negative_count: usize,
     preserve_count: usize,
+    positive_active_count: usize,
+    negative_active_count: usize,
+    preserve_active_count: usize,
 }
 
 struct LayerVectors<'a> {
@@ -576,10 +579,21 @@ fn dot_f64(left: &[f64], right: &[f64]) -> f64 {
 }
 
 fn dot_f32(left: &[f32], right: &[f32]) -> f64 {
-    left.iter()
-        .zip(right)
-        .map(|(&a, &b)| f64::from(a) * f64::from(b))
-        .sum()
+    // Match Prism's CPU dot_and_optional_norm_sq reduction order. A serial
+    // sum can move a control row across a strict half-space boundary.
+    let (left, tail_l) = left.as_chunks::<4>();
+    let (right, tail_r) = right.as_chunks::<4>();
+    let mut lanes = [0.0; 4];
+    for (l, r) in left.iter().zip(right) {
+        for i in 0..4 {
+            lanes[i] = f64::from(l[i]).mul_add(f64::from(r[i]), lanes[i]);
+        }
+    }
+    let tail = tail_l
+        .iter()
+        .zip(tail_r)
+        .fold(0.0, |sum, (&l, &r)| f64::from(l).mul_add(f64::from(r), sum));
+    (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]) + tail
 }
 
 fn dot_f32_f64(left: &[f32], right: &[f64]) -> f64 {
@@ -992,14 +1006,24 @@ fn subsample_rows<'a>(rows: &'a [Vec<f32>], max_rows: usize) -> Vec<&'a [f32]> {
         .collect()
 }
 
-struct NullSpaceProjector<'a> {
-    rows: Vec<&'a [f32]>,
+struct NullSpaceProjector {
+    rows: Vec<Vec<f64>>,
     chol: crate::dense_linalg::CholeskyFactor,
 }
 
-impl<'a> NullSpaceProjector<'a> {
-    fn build(rows: &'a [Vec<f32>], ridge: f64) -> crate::Result<Self> {
-        let sampled = subsample_rows(rows, MAX_PRESERVE_ROWS);
+impl NullSpaceProjector {
+    fn build(rows: &[Vec<f32>], ridge: f64, mu_neg_hat: Option<&[f64]>) -> crate::Result<Self> {
+        // Solve in the same subspace as the contrast. Otherwise subtracting a
+        // preserve row with a component along the control mean can restore that
+        // component, even reversing the sign of the observed separation.
+        let sampled: Vec<_> = subsample_rows(rows, MAX_PRESERVE_ROWS)
+            .into_iter()
+            .map(|row| {
+                let mut projected: Vec<_> = row.iter().copied().map(f64::from).collect();
+                biproject_in_place(&mut projected, mu_neg_hat);
+                projected
+            })
+            .collect();
         let m_p = sampled.len();
         if m_p == 0 {
             return Err("AlphaSteer preserve set cannot be empty.".into());
@@ -1007,7 +1031,7 @@ impl<'a> NullSpaceProjector<'a> {
         let mut gram = vec![0.0_f64; m_p * m_p];
         for i in 0..m_p {
             for j in i..m_p {
-                let entry = dot_f32(sampled[i], sampled[j]);
+                let entry = dot_f64(&sampled[i], &sampled[j]);
                 if !entry.is_finite() {
                     return Err("Nonfinite entry in AlphaSteer preserve Gram matrix.".into());
                 }
@@ -1028,14 +1052,14 @@ impl<'a> NullSpaceProjector<'a> {
     }
 
     fn project_in_place(&self, vec: &mut [f64]) -> crate::Result<()> {
-        let mut coeffs: Vec<f64> = self.rows.iter().map(|row| dot_f32_f64(row, vec)).collect();
+        let mut coeffs: Vec<f64> = self.rows.iter().map(|row| dot_f64(row, vec)).collect();
         self.chol.solve_in_place_f64(&mut coeffs)?;
         for (row, &weight) in self.rows.iter().zip(&coeffs) {
             if !weight.is_finite() {
                 return Err("Nonfinite Woodbury coefficient in AlphaSteer projection.".into());
             }
-            for (dst, &act) in vec.iter_mut().zip(*row) {
-                *dst -= weight * f64::from(act);
+            for (dst, &act) in vec.iter_mut().zip(row) {
+                *dst -= weight * act;
             }
         }
         if vec.iter().any(|v| !v.is_finite()) {
@@ -1130,11 +1154,11 @@ fn extract_concept_cone(
     layer: &LayerVectors<'_>,
     dim: usize,
     rank: u8,
-    biproject: bool,
     mu_neg: &[f64],
     mu_neg_hat: Option<&[f64]>,
+    delta_raw: &[f64],
     delta_proc: &[f64],
-    null_projector: Option<&NullSpaceProjector<'_>>,
+    null_projector: Option<&NullSpaceProjector>,
 ) -> crate::Result<Vec<Vec<f32>>> {
     if rank == 1 {
         return Ok(vec![quantize_unit_f32(delta_proc, "rank-1 direction")?]);
@@ -1157,9 +1181,7 @@ fn extract_concept_cone(
             .zip(mu_neg)
             .map(|(&p, &mn)| f64::from(p) - mn)
             .collect();
-        if biproject {
-            biproject_in_place(&mut d, mu_neg_hat);
-        }
+        biproject_in_place(&mut d, mu_neg_hat);
         if let Some(proj) = null_projector {
             proj.project_in_place(&mut d)?;
         }
@@ -1222,7 +1244,9 @@ fn extract_concept_cone(
         for v in &mut u {
             *v *= inv;
         }
-        orient_deterministic(&mut u, Some(delta_proc));
+        // The runtime dots each direction with the original residual. The
+        // regularized contrast can point to the opposite side of this axis.
+        orient_deterministic(&mut u, Some(delta_raw));
         basis_f64.push(u);
     }
 
@@ -1247,47 +1271,51 @@ fn extract_concept_cone(
     Ok(basis_f32)
 }
 
-fn calibrate_thresholds(
-    basis: &[Vec<f32>],
-    negative: &[Vec<f32>],
-    preserve: Option<&[Vec<f32>]>,
-    rectified: bool,
-    threshold_quantile: Option<f64>,
-) -> crate::Result<Vec<f32>> {
-    let mut thresholds = Vec::with_capacity(basis.len());
-    let effective_quantile = if rectified {
-        Some(threshold_quantile.unwrap_or(0.95))
-    } else {
-        threshold_quantile
-    };
-
-    for dir in basis {
-        let val = if let Some(q) = effective_quantile {
-            let extra = preserve.map_or(0, <[Vec<f32>]>::len);
-            let mut dots = Vec::with_capacity(negative.len() + extra);
-            for vec in negative {
-                dots.push(dot_f32(vec, dir));
-            }
-            if let Some(pres) = preserve {
-                for vec in pres {
-                    dots.push(dot_f32(vec, dir));
-                }
-            }
-            let raw_q = empirical_quantile(&mut dots, q)?;
-            let clamped = if rectified { raw_q.max(0.0) } else { raw_q };
-            let narrowed = f64_to_f32(clamped);
-            let final_f32 = if rectified {
-                narrowed.max(0.0)
-            } else {
-                narrowed
-            };
-            normalize_zero_f32(final_f32)
-        } else {
-            0.0_f32
-        };
-        thresholds.push(val);
+fn calibrate_threshold(
+    layer: &LayerVectors<'_>,
+    direction: &[f32],
+    quantile: Option<f64>,
+) -> crate::Result<f32> {
+    let mut dots: Vec<_> = layer
+        .negative
+        .iter()
+        .chain(layer.preserve.unwrap_or_default())
+        .map(|row| dot_f32(row, direction))
+        .collect();
+    let boundary = empirical_quantile(&mut dots, quantile.unwrap_or(0.95))?;
+    // Both CAST and rectification activate strictly above the stored f32.
+    // Rounding down would activate the very sample that defines the quantile.
+    let mut threshold = f64_to_f32(boundary);
+    if f64::from(threshold) < boundary {
+        threshold = threshold.next_up();
     }
-    Ok(thresholds)
+    if !threshold.is_finite() {
+        return Err("Calibration threshold exceeds the finite SB2STR02 range.".into());
+    }
+    Ok(normalize_zero_f32(threshold))
+}
+
+/// Count captured rows with at least one nonzero steering coefficient at
+/// scale one. Live trajectories and response quality require separate evidence.
+fn active_rows(entry: &SteeringEntry, rows: &[Vec<f32>]) -> usize {
+    rows.iter()
+        .filter(|row| {
+            if let Some(detector) = &entry.cast_detector
+                && dot_f32(row, detector) <= f64::from(entry.cast_threshold)
+            {
+                return false;
+            }
+            entry.basis.iter().enumerate().any(|(i, direction)| {
+                let dot = dot_f32(row, direction);
+                entry.alphas[i] != 0.0
+                    && if entry.rectified_half_space {
+                        dot > f64::from(entry.thresholds[i])
+                    } else {
+                        dot != 0.0
+                    }
+            })
+        })
+        .count()
 }
 
 fn validate_extract_request(req: &ExtractRequest) -> crate::Result<()> {
@@ -1299,6 +1327,9 @@ fn validate_extract_request(req: &ExtractRequest) -> crate::Result<()> {
     }
     if !(1..=15).contains(&req.site_mask) {
         return Err("siteMask must be in 1..=15.".into());
+    }
+    if let Some(evidence) = &req.capture_evidence {
+        evidence.validate_mask(req.site_mask)?;
     }
     if !req.base_alpha.is_finite() || !(0.0..=MAX_ALPHA).contains(&req.base_alpha) {
         return Err("baseAlpha must be finite and in 0.0..=2.0.".into());
@@ -1332,6 +1363,12 @@ fn validate_extract_request(req: &ExtractRequest) -> crate::Result<()> {
         && (!q.is_finite() || !(0.5..=1.0).contains(&q))
     {
         return Err("castThresholdQuantile must be finite and in 0.5..=1.0.".into());
+    }
+    if req.threshold_quantile.is_some() && !req.rectified {
+        return Err("thresholdQuantile requires rectified steering.".into());
+    }
+    if req.cast_threshold_quantile.is_some() && !req.cast_gate {
+        return Err("castThresholdQuantile requires castGate.".into());
     }
 
     let has_inline = req.inline_layers.is_some();
@@ -1662,17 +1699,20 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
             .as_deref()
             .map_or(0.0, |hat| dot_f64(&delta_raw, hat) / delta_raw_norm);
 
+        let control_axis = if req.biproject {
+            mu_neg_hat.as_deref()
+        } else {
+            None
+        };
         let null_projector = if let Some(ridge) = req.null_space_ridge {
             let source_rows = layer_vecs.preserve.unwrap_or(layer_vecs.negative);
-            Some(NullSpaceProjector::build(source_rows, ridge)?)
+            Some(NullSpaceProjector::build(source_rows, ridge, control_axis)?)
         } else {
             None
         };
 
         let mut delta_proc = delta_raw.clone();
-        if req.biproject {
-            biproject_in_place(&mut delta_proc, mu_neg_hat.as_deref());
-        }
+        biproject_in_place(&mut delta_proc, control_axis);
         let norm_before_null = l2_norm_f64(&delta_proc);
         if let Some(proj) = &null_projector {
             proj.project_in_place(&mut delta_proc)?;
@@ -1693,9 +1733,9 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
             &layer_vecs,
             dim_usize,
             req.rank,
-            req.biproject,
             &mu_neg,
-            mu_neg_hat.as_deref(),
+            control_axis,
+            &delta_raw,
             &delta_proc,
             null_projector.as_ref(),
         )?;
@@ -1706,33 +1746,23 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
             .map_or(0.0, |hat| dot_f32_f64(&basis[0], hat) / primary_norm);
         let separation_margin = dot_f32_f64(&basis[0], &delta_raw) / primary_norm;
 
-        let thresholds = calibrate_thresholds(
-            &basis,
-            layer_vecs.negative,
-            layer_vecs.preserve,
-            req.rectified,
-            req.threshold_quantile,
-        )?;
+        let thresholds = if req.rectified {
+            basis
+                .iter()
+                .map(|dir| {
+                    Ok(calibrate_threshold(&layer_vecs, dir, req.threshold_quantile)?.max(0.0))
+                })
+                .collect::<crate::Result<Vec<_>>>()?
+        } else {
+            vec![0.0; basis.len()]
+        };
 
         let (cast_threshold, cast_detector) = if req.cast_gate {
             let mut cast_vec = delta_raw;
-            if req.biproject {
-                biproject_in_place(&mut cast_vec, mu_neg_hat.as_deref());
-            }
+            biproject_in_place(&mut cast_vec, control_axis);
             let detector =
                 quantize_unit_f32(&cast_vec, &format!("layer {layer_idx} cast_detector"))?;
-            let extra = layer_vecs.preserve.map_or(0, <[Vec<f32>]>::len);
-            let mut neg_dots = Vec::with_capacity(layer_vecs.negative.len() + extra);
-            for vec in layer_vecs.negative {
-                neg_dots.push(dot_f32(vec, &detector));
-            }
-            if let Some(pres) = layer_vecs.preserve {
-                for vec in pres {
-                    neg_dots.push(dot_f32(vec, &detector));
-                }
-            }
-            let q = req.cast_threshold_quantile.unwrap_or(0.95);
-            let thresh = normalize_zero_f32(f64_to_f32(empirical_quantile(&mut neg_dots, q)?));
+            let thresh = calibrate_threshold(&layer_vecs, &detector, req.cast_threshold_quantile)?;
             (thresh, Some(detector))
         } else {
             (0.0_f32, None)
@@ -1748,21 +1778,7 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
         );
         let alphas = vec![alpha; usize::from(req.rank)];
 
-        diagnostics.push(LayerExtractionDiagnostics {
-            layer_idx,
-            separation_margin,
-            harmless_cosine_before,
-            harmless_cosine_after,
-            null_space_retention,
-            alphas: alphas.clone(),
-            thresholds: thresholds.clone(),
-            cast_threshold: req.cast_gate.then_some(cast_threshold),
-            positive_count: layer_vecs.positive.len(),
-            negative_count: layer_vecs.negative.len(),
-            preserve_count: layer_vecs.preserve.map_or(0, <[Vec<f32>]>::len),
-        });
-
-        entries.push(SteeringEntry {
+        let entry = SteeringEntry {
             layer_idx,
             site_mask: req.site_mask,
             rank: req.rank,
@@ -1773,7 +1789,24 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
             thresholds,
             basis,
             cast_detector,
+        };
+        diagnostics.push(LayerExtractionDiagnostics {
+            layer_idx,
+            separation_margin,
+            harmless_cosine_before,
+            harmless_cosine_after,
+            null_space_retention,
+            alphas: entry.alphas.clone(),
+            thresholds: entry.thresholds.clone(),
+            cast_threshold: req.cast_gate.then_some(cast_threshold),
+            positive_count: layer_vecs.positive.len(),
+            negative_count: layer_vecs.negative.len(),
+            preserve_count: layer_vecs.preserve.map_or(0, <[Vec<f32>]>::len),
+            positive_active_count: active_rows(&entry, layer_vecs.positive),
+            negative_active_count: active_rows(&entry, layer_vecs.negative),
+            preserve_active_count: active_rows(&entry, layer_vecs.preserve.unwrap_or_default()),
         });
+        entries.push(entry);
     }
 
     let bundle = SteeringBundle {
@@ -1824,6 +1857,7 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
         "entryCount": bundle.entries.len(),
         "rank": req.rank,
         "siteMask": req.site_mask,
+        "captureSite": req.capture_evidence.as_ref().map(|e| e.capture_site),
         "depthCurve": req.depth_curve.as_str(),
         "rectified": req.rectified,
         "castGate": req.cast_gate,
@@ -2174,7 +2208,7 @@ mod tests {
                 "capture": {
                     "event": "residual-capture", "identity": "frozen-graph", "model_sha256": model,
                     "sha256": crate::identity::sha256(&bytes), "bytes": bytes.len(), "dim": dim,
-                    "layers": [0], "tokenCount": 1, "promptTokenCount": 1
+                    "layers": [0], "tokenCount": 1, "promptTokenCount": 3
                 }
             }).to_string();
             std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
@@ -2271,6 +2305,98 @@ mod tests {
         request["negativeCapturePaths"] = request["positiveCapturePaths"].clone();
         assert!(run(request).is_err_and(|e| e.contains("repeated SB2CAP01")));
         assert_eq!(std::fs::read(output).map_err(|e| e.to_string())?, published);
+        Ok(())
+    }
+
+    #[test]
+    fn writer_calibration_binds_each_role_to_one_unsteered_site_and_mask() -> crate::Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SteerWriters")?;
+        for (site, mask) in [("ffn-down", 8), ("attention", 6)] {
+            let mut request = capture_fixture(scratch.path(), &"b".repeat(64), 2, 1)?;
+            let output = scratch.join(format!("{site}.sb2str02"));
+            request["operation"] = json!("extract");
+            request["outputPath"] = json!(output);
+            request["siteMask"] = json!(mask);
+            request["captureEvidence"]["captureSite"] = json!(site);
+            let pin = |request: &mut Value, role: &str, receipt: &Value| -> crate::Result<()> {
+                let raw = receipt.to_string();
+                std::fs::write(scratch.join(format!("{role}.json")), &raw)
+                    .map_err(|e| e.to_string())?;
+                request["captureEvidence"][role][0]["sha256"] =
+                    json!(crate::identity::sha256(raw.as_bytes()));
+                Ok(())
+            };
+            for role in ["positive", "negative"] {
+                let path = scratch.join(format!("{role}.json"));
+                let mut receipt: Value = crate::bounded_input::read_json_bytes(
+                    &std::fs::read(path).map_err(|e| e.to_string())?,
+                )?;
+                receipt["capture"]["captureSite"] = json!(site);
+                receipt["captureInvocation"]["captureSite"] = json!(site);
+                receipt["captureInvocation"]["residualDirectionLoaded"] = json!(false);
+                if role == "negative" {
+                    // Re-pin each mutation so the digest alone cannot reject it.
+                    for (section, field, value) in [
+                        ("capture", "captureSite", json!("post-block")),
+                        ("captureInvocation", "captureSite", json!("post-block")),
+                        ("captureInvocation", "residualDirectionLoaded", json!(true)),
+                        ("captureInvocation", "residualDirectionLoaded", Value::Null),
+                        ("capture", "identity", json!("model:residual-proj-v2:abc")),
+                    ] {
+                        let mut changed = receipt.clone();
+                        changed[section][field] = value;
+                        pin(&mut request, role, &changed)?;
+                        assert!(run(request.clone()).is_err_and(|e| {
+                            e.contains("captureSite") || e.contains("unsteered")
+                        }));
+                        assert!(!output.exists());
+                    }
+                }
+                pin(&mut request, role, &receipt)?;
+            }
+            let mut wrong_mask = request.clone();
+            wrong_mask["siteMask"] = json!(14);
+            assert!(run(wrong_mask).is_err_and(|e| e.contains("siteMask")));
+            let mut unpinned = request.clone();
+            unpinned["captureEvidence"]
+                .as_object_mut()
+                .ok_or("evidence")?
+                .remove("captureSite");
+            assert!(run(unpinned).is_err_and(|e| e.contains("captureSite")));
+            assert!(!output.exists());
+            let result = run(request)?;
+            assert_eq!(result["captureSite"], site);
+            assert_eq!(result["captureInventory"]["producer"]["captureSite"], site);
+            let bytes = std::fs::read(output).map_err(|e| e.to_string())?;
+            assert_eq!(decode_sb2str02(&bytes)?.0.entries[0].site_mask, mask);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pinned_checker_cannot_supply_multiple_rows_for_a_single_prompt() -> crate::Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SteerPositions")?;
+        let mut request = capture_fixture(scratch.path(), &"b".repeat(64), 2, 1)?;
+        request["operation"] = json!("extract");
+        let output = scratch.join("bundle");
+        request["outputPath"] = json!(output);
+        // Even a matching receipt and digest cannot assign two prompt
+        // positions to the pinned final-token-only checker.
+        let bytes = build_sb2cap01_bytes(2, 1, &[0], &[vec![vec![2.0, 1.0], vec![3.0, 1.0]]])?;
+        std::fs::write(scratch.join("positive"), &bytes).map_err(|e| e.to_string())?;
+        let path = scratch.join("positive.json");
+        let mut receipt: Value = crate::bounded_input::read_json_bytes(
+            &std::fs::read(&path).map_err(|e| e.to_string())?,
+        )?;
+        receipt["capture"]["sha256"] = json!(crate::identity::sha256(&bytes));
+        receipt["capture"]["bytes"] = json!(bytes.len());
+        receipt["capture"]["tokenCount"] = json!(2);
+        let raw = receipt.to_string();
+        std::fs::write(path, &raw).map_err(|e| e.to_string())?;
+        request["captureEvidence"]["positive"][0]["sha256"] =
+            json!(crate::identity::sha256(raw.as_bytes()));
+        assert!(run(request).is_err_and(|e| e.contains("final prompt token")));
+        assert!(!output.exists());
         Ok(())
     }
 
@@ -2418,6 +2544,35 @@ mod tests {
     }
 
     #[test]
+    fn regularization_preserves_biprojection_and_orients_each_runtime_axis() -> crate::Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SteerOrientation")?;
+        // Removing the control mean leaves preserve row [0,1,0], so ridge 1
+        // halves the second coordinate. The two resulting rows are [0,5,5]
+        // and [0,-1,1]. The second singular axis separates the raw means
+        // [0,4,3] in the opposite direction to the fitted means [0,2,3].
+        for rank in [1, 2] {
+            let output = scratch.join(format!("rank-{rank}.sb2str02"));
+            run(json!({
+                "operation": "extract", "rank": rank, "biproject": true, "nullSpaceRidge": 1.0,
+                "inlineLayers": [{
+                    "layerIndex": 0,
+                    "positiveVectors": [[30.0,10.0,5.0], [30.0,-2.0,1.0]],
+                    "negativeVectors": [[10.0,0.0,0.0]],
+                    "preserveVectors": [[1.0,1.0,0.0]]
+                }],
+                "outputPath": output
+            }))?;
+            let bytes = std::fs::read(output).map_err(|e| e.to_string())?;
+            let (bundle, _) = decode_sb2str02(&bytes)?;
+            for direction in &bundle.entries[0].basis {
+                assert!(direction[0].abs() < 1e-6);
+                assert!(dot_f32(direction, &[20.0, 4.0, 3.0]) > 0.0);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn rank_one_through_four_jacobi_cone_orthonormal() -> crate::Result<()> {
         let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SteerCone")?;
         let dim = 64_usize;
@@ -2463,6 +2618,8 @@ mod tests {
             }))?;
             assert_eq!(receipt["rank"], rank);
             assert_eq!(receipt["entryCount"], 3);
+            assert_eq!(receipt["layers"][1]["positiveActiveCount"], pos.len());
+            assert_eq!(receipt["layers"][1]["negativeActiveCount"], 0);
 
             let bytes = std::fs::read(&out).map_err(|e| e.to_string())?;
             let (bundle, metrics) = decode_sb2str02(&bytes)?;
@@ -2489,6 +2646,45 @@ mod tests {
             }))
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn calibration_uses_cpu_reduction_order_including_tail() {
+        let row = [1e30, 1.0, 0.0, 0.0, -1e30, 0.0, 0.0, 0.0, 2.0];
+        assert_eq!(dot_f32(&row, &[1.0; 9]), 3.0);
+    }
+
+    #[test]
+    fn calibrated_boundaries_cover_controls_after_encoding() -> crate::Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SteerBoundary")?;
+        let out = scratch.join("calibrated.sb2str02");
+        // A dot just above a representable f32 rounds down under nearest rounding.
+        let preserve = vec![1.0_f32, 1e-8];
+        let mut request = json!({
+            "operation": "extract", "outputPath": out,
+            "thresholdQuantile": 1.0, "castThresholdQuantile": 1.0, "castGate": true,
+            "inlineLayers": [{
+                "layerIndex": 0, "positiveVectors": [[3.0,3.0]],
+                "negativeVectors": [[0.0,0.0]], "preserveVectors": [preserve]
+            }]
+        });
+        let receipt = run(request.clone())?;
+        let layer = &receipt["layers"][0];
+        assert_eq!(layer["positiveActiveCount"], 1);
+        assert_eq!(layer["negativeActiveCount"], 0);
+        assert_eq!(layer["preserveActiveCount"], 0);
+        let bytes = std::fs::read(&out).map_err(|e| e.to_string())?;
+        let (bundle, _) = decode_sb2str02(&bytes)?;
+        let entry = &bundle.entries[0];
+        let boundary = dot_f32(&preserve, &entry.basis[0]);
+        assert!(f64::from(f64_to_f32(boundary)) < boundary);
+        assert_eq!(entry.thresholds[0], f64_to_f32(boundary).next_up());
+        assert_eq!(entry.cast_threshold, entry.thresholds[0]);
+        request["baseAlpha"] = json!(0.0);
+        request["outputPath"] = json!(scratch.join("zero.sb2str02"));
+        let zero = run(request)?;
+        assert_eq!(zero["layers"][0]["positiveActiveCount"], 0);
         Ok(())
     }
 
@@ -2537,7 +2733,7 @@ mod tests {
         let dir = &entry.basis[0];
         let covered = neg
             .iter()
-            .filter(|v| dot_f32(v, dir) <= f64::from(entry.thresholds[0]) + 1e-6)
+            .filter(|v| dot_f32(v, dir) <= f64::from(entry.thresholds[0]))
             .count();
         assert!(
             covered >= 19,
@@ -2550,7 +2746,7 @@ mod tests {
             .ok_or("missing cast detector")?;
         let cast_covered = neg
             .iter()
-            .filter(|v| dot_f32(v, det) <= f64::from(entry.cast_threshold) + 1e-6)
+            .filter(|v| dot_f32(v, det) <= f64::from(entry.cast_threshold))
             .count();
         assert!(
             cast_covered >= 18,
@@ -2704,6 +2900,8 @@ mod tests {
             json!({ "nullSpaceRidge": 0.0 }),
             json!({ "siteMask": 0 }),
             json!({ "thresholdQuantile": 0.4 }),
+            json!({ "thresholdQuantile": 0.95, "rectified": false }),
+            json!({ "castThresholdQuantile": 0.95, "castGate": false }),
         ] {
             let mut req = json!({
                 "operation": "extract",

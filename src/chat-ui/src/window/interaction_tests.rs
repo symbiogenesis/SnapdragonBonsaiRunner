@@ -753,6 +753,104 @@ fn weight_edit_controls_bypass_and_restore_all_loaded_slots_without_resetting_th
 }
 
 #[test]
+fn weight_edit_drafts_parked_before_readiness_get_the_selected_bundle_on_first_send() {
+    let mut fixture = Fixture::new(false);
+    let app = &mut fixture.app;
+    app.model = ModelLifecycle::Preparing;
+    let parked = app.active_conversation;
+    app.input = "Draft from setup".into();
+    app.new_chat();
+    app.model_event(Event::DaisyRoseAvailable(client::DaisyRoseReadiness {
+        available: true,
+        default_scale_tenths: 10,
+        max_rank: Some(16),
+        fingerprint: Some("a".repeat(64)),
+    }));
+    app.model_event(Event::ResidualProjectionAvailable(
+        client::ResidualProjectionReadiness {
+            available: true,
+            is_v2: true,
+            default_enabled: true,
+            default_scale_tenths: 10,
+            default_norm_preserving: false,
+            threshold_supported: false,
+            fingerprint: Some("b".repeat(64)),
+        },
+    ));
+    app.model_event(Event::Ready);
+    app.bypass_weight_edits();
+    app.switch_conversation(parked);
+    app.submit();
+    assert!(fixture.commands.try_iter().any(|command| matches!(
+        command,
+        Command::Send { text, daisyrose_scale, residual_projection, .. }
+            if text == "Draft from setup"
+                && daisyrose_scale == 1.0
+                && residual_projection.scale == 1.0
+                && !residual_projection.norm_preserving
+    )));
+}
+
+#[test]
+fn queued_weight_edits_rebind_only_changed_digests_before_background_send() {
+    for changed in [false, true] {
+        let mut fixture = Fixture::new(false);
+        let app = &mut fixture.app;
+        let load = |app: &mut State, revision: u8| {
+            app.model = ModelLifecycle::Preparing;
+            app.model_event(Event::Starting);
+            app.model_event(Event::ResidualProjectionAvailable(
+                client::ResidualProjectionReadiness {
+                    available: true,
+                    is_v2: true,
+                    default_enabled: true,
+                    default_scale_tenths: 10,
+                    default_norm_preserving: false,
+                    threshold_supported: false,
+                    fingerprint: Some(format!("{}{revision}", "a".repeat(63))),
+                },
+            ));
+            app.model_event(Event::ExtraAdaptersAvailable(vec![
+                client::ExtraAdapterReadiness {
+                    slot_id: 1,
+                    max_rank: 4,
+                    fingerprint: format!("{}{revision}", "b".repeat(63)),
+                },
+            ]));
+            app.model_event(Event::Ready);
+        };
+        load(app, 1);
+        app.residual_projection.scale = 0.0;
+        app.residual_projection.norm_preserving = true;
+        app.residual_projection.layer_min = Some(25);
+        app.residual_projection.customized = true;
+        app.extra_lora_states[0].enabled = false;
+        app.model = ModelLifecycle::Generating;
+        app.input = "Queued before reload".into();
+        app.queue_draft();
+        app.new_chat();
+        load(app, if changed { 2 } else { 1 });
+        app.input = "Keep this draft".into();
+        app.dispatch_next_queued_message();
+        let expected = if changed { 1.0 } else { 0.0 };
+        assert!(fixture.commands.try_iter().any(|command| matches!(
+            command,
+            Command::Send { text, residual_projection, extra_loras, .. }
+                if text == "Queued before reload"
+                    && residual_projection.scale == expected
+                    && residual_projection.norm_preserving != changed
+                    && residual_projection.layer_min == (!changed).then_some(25)
+                    && extra_loras[0].scale == expected
+        )));
+        assert_eq!(app.input, "Keep this draft");
+        assert!(!app.residual_projection.customized);
+        assert!(!app.daisyrose_customized);
+        assert_eq!(app.effective_residual_projection().scale, 1.0);
+        assert_eq!(app.effective_extra_loras()[0].scale, 1.0);
+    }
+}
+
+#[test]
 fn saved_weight_edit_settings_follow_the_full_loaded_identity_and_branch() -> io::Result<()> {
     let primary = |last| {
         Event::DaisyRoseAvailable(client::DaisyRoseReadiness {

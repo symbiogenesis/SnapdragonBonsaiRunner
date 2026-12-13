@@ -8,6 +8,33 @@ use serde_json::{Value, json};
 use super::{CaptureData, read_validated_binary};
 use crate::identity::{is_lower_hex, sha256};
 
+/// SB2CAP01 has no site field. Bind every row to its checker event,
+/// invocation and the independently pinned site before fitting.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum CaptureSite {
+    #[default]
+    PostBlock,
+    FfnDown,
+    Attention,
+}
+
+impl CaptureSite {
+    pub(super) fn validate_origin(
+        self,
+        graph_identity: &str,
+        residual_direction_loaded: Option<bool>,
+    ) -> crate::Result<()> {
+        if self != Self::PostBlock
+            && (residual_direction_loaded != Some(false)
+                || graph_identity.contains(":residual-proj-"))
+        {
+            return Err("Writer capture requires an unsteered graph and invocation.".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum CaptureRole {
@@ -39,6 +66,8 @@ struct ReceiptPin {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct CaptureEvidence {
     pub(super) model_sha256: String,
+    #[serde(default)]
+    pub(super) capture_site: CaptureSite,
     checker_sha256: String,
     graph_identity: String,
     backend: String,
@@ -50,6 +79,19 @@ pub(super) struct CaptureEvidence {
 }
 
 impl CaptureEvidence {
+    pub(super) fn validate_mask(&self, mask: u8) -> crate::Result<()> {
+        let expected = match self.capture_site {
+            CaptureSite::PostBlock => return Ok(()),
+            CaptureSite::FfnDown => 8,
+            // A layer has either a full-attention or recurrent writer.
+            CaptureSite::Attention => 2 | 4,
+        };
+        if mask != expected {
+            return Err(format!("Writer captureSite requires siteMask {expected}."));
+        }
+        Ok(())
+    }
+
     fn pins(&self, role: CaptureRole) -> &[ReceiptPin] {
         match role {
             CaptureRole::Positive => &self.positive,
@@ -74,6 +116,9 @@ struct Summary {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Invocation {
+    #[serde(default)]
+    capture_site: CaptureSite,
+    residual_direction_loaded: Option<bool>,
     checker_sha256: String,
     prompt_tokens_sha256: String,
     backend: String,
@@ -83,6 +128,8 @@ struct Invocation {
 #[derive(Deserialize)]
 struct Event {
     event: String,
+    #[serde(default, rename = "captureSite")]
+    capture_site: CaptureSite,
     model_sha256: String,
     identity: String,
     sha256: String,
@@ -154,6 +201,16 @@ impl<'a> CaptureInventory<'a> {
             let summary: Summary = crate::bounded_input::read_json_bytes(&summary)?;
             let event = summary.capture;
             let invocation = summary.capture_invocation;
+            if event.capture_site != e.capture_site || invocation.capture_site != e.capture_site {
+                return Err(
+                    "Capture event or invocation differs from the pinned captureSite.".into(),
+                );
+            }
+            e.capture_site
+                .validate_origin(&event.identity, invocation.residual_direction_loaded)?;
+            if event.token_count != 1 || cap.per_layer_vectors[0].len() != 1 {
+                return Err("Pinned residual capture requires only the final prompt token.".into());
+            }
             if summary.schema_version != 1
                 || summary.kind != "weight-editing-steering-pipeline-receipt"
                 || summary.operation != "capture"
@@ -168,9 +225,7 @@ impl<'a> CaptureInventory<'a> {
                 || event.bytes != bytes.len()
                 || event.dim != cap.dim
                 || event.layers != cap.layer_indices
-                || event.token_count != cap.per_layer_vectors[0].len()
                 || !(1..=8192).contains(&event.prompt_token_count)
-                || event.token_count > event.prompt_token_count
             {
                 return Err("Capture producer, graph, invocation or SB2CAP01 bytes differ from the declared evidence.".into());
             }
@@ -192,6 +247,7 @@ impl<'a> CaptureInventory<'a> {
         json!({
             "producer": self.evidence.map(|e| json!({
                 "checkerSha256": e.checker_sha256, "modelSha256": e.model_sha256,
+                "captureSite": e.capture_site,
                 "graphIdentity": e.graph_identity, "backend": e.backend, "rowWorkers": e.row_workers
             })),
             "captures": self.records
