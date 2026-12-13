@@ -194,6 +194,13 @@ fn target_rustflags(config: &Path) -> crate::Result<String> {
     {
         return Err("Source builds require isolated host/target bundled LLD configuration.".into());
     }
+    if let Some(flags) = config
+        .host
+        .get(ARM64_TARGET)
+        .and_then(|host| host.rustflags.as_ref())
+    {
+        check_nightly_analyses(flags.iter().map(String::as_str))?;
+    }
     let flags = config
         .target
         .get(ARM64_TARGET)
@@ -271,32 +278,7 @@ fn effective_rustflags(
         return Err("Application builds cannot disable the portable static CRT.".into());
     }
     let arguments: Vec<_> = flags.split('\u{1f}').collect();
-    let z_flags = arguments.iter().enumerate().filter_map(|(index, &arg)| {
-        arg.strip_prefix("-Z")
-            .filter(|rest| !rest.is_empty())
-            .or_else(|| {
-                (arg == "-Z")
-                    .then(|| arguments.get(index + 1).copied())
-                    .flatten()
-            })
-    });
-    for flag in z_flags {
-        if flag
-            .strip_prefix("next-solver=")
-            .is_some_and(|mode| mode != "globally")
-        {
-            return Err(
-                "Application builds require the default next-generation trait solver.".into(),
-            );
-        }
-        if flag == "polonius"
-            || flag
-                .strip_prefix("polonius=")
-                .is_some_and(|mode| mode != "next")
-        {
-            return Err("Application builds require the default Polonius borrow analysis.".into());
-        }
-    }
+    check_nightly_analyses(arguments.iter().copied())?;
     let has_static_crt = arguments.contains(&"-Ctarget-feature=+crt-static")
         || arguments
             .array_windows::<2>()
@@ -308,6 +290,41 @@ fn effective_rustflags(
         flags.push_str("-C\u{1f}target-feature=+crt-static");
     }
     Ok(flags)
+}
+
+fn check_nightly_analyses<'a>(mut arguments: impl Iterator<Item = &'a str>) -> crate::Result<()> {
+    while let Some(arg) = arguments.next() {
+        // rustc accepts grouped short switches (-OgZ...), joined and split
+        // -Z values, and either hyphens or underscores in option names.
+        let Some(value) = arg
+            .strip_prefix('-')
+            .and_then(|short| short.trim_start_matches(['O', 'g', 'v']).strip_prefix('Z'))
+        else {
+            continue;
+        };
+        let flag = if value.is_empty() {
+            arguments.next().ok_or("Missing rustc -Z option.")?
+        } else {
+            value
+        };
+        let (name, mode) = flag
+            .split_once('=')
+            .map_or((flag, None), |(name, mode)| (name, Some(mode)));
+        match name {
+            "next-solver" | "next_solver" if mode.is_some_and(|mode| mode != "globally") => {
+                return Err(
+                    "Application builds require the default next-generation trait solver.".into(),
+                );
+            }
+            "polonius" if mode != Some("next") => {
+                return Err(
+                    "Application builds require the default Polonius borrow analysis.".into(),
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn default_build_jobs() -> String {
@@ -585,10 +602,14 @@ mod tests {
             "-Znext-solver=no",
             "-Znext-solver=coherence",
             "-Z next-solver=coherence",
+            "-Znext_solver=coherence",
+            "-OgZ next_solver=coherence",
             "-Zpolonius",
             "-Z polonius",
             "-Zpolonius=off",
             "-Z polonius=off",
+            "-gZpolonius=legacy",
+            "-OZpolonius=off",
         ] {
             assert!(
                 effective_rustflags(defaults.clone(), |name| (name == "RUSTFLAGS")
@@ -597,6 +618,14 @@ mod tests {
                 "{disabled}"
             );
         }
+        assert!(
+            effective_rustflags(defaults.clone(), |name| match name {
+                "CARGO_ENCODED_RUSTFLAGS" => Some("-Z\u{1f}next_solver=coherence".into()),
+                "RUSTFLAGS" => Some("-Znext-solver=globally".into()),
+                _ => None,
+            })
+            .is_err()
+        );
         assert_eq!(
             effective_rustflags(defaults, |name| (name == "RUSTFLAGS")
                 .then(|| "-Znext-solver=globally -Z polonius=next".into()))?,
@@ -620,6 +649,7 @@ mod tests {
         for altered in [
             original.replace("host-config = true", "host-config = false"),
             original.replacen("linker = \"rust-lld\"", "linker = \"other-linker\"", 1),
+            original.replacen("rustflags = [", "rustflags = [\"-Zpolonius=off\", ", 1),
             original.replace("linker = \"rust-lld\"", "linker = \"other-linker\""),
         ] {
             fs::write(&config, altered).map_err(|error| error.to_string())?;
