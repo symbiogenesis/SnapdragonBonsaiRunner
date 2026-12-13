@@ -473,6 +473,12 @@ gates pending.
   Measure intake, long-clip encoder memory and latency. Score
   [word error rate](tools/bonsai/README.md#offline-asr-word-error-rate)
   against independent scripts or verified transcripts.
+
+  Qualify [shared Talker/CodePredictor scratch](docs/streaming-resources.md#native-speech-generation-and-streaming)
+  in Release analysis, linking and workspace CI. Check literal Q8/Q4 and adapter
+  outputs, poisoned storage, width changes, allocation reuse, failures,
+  cancellation and unwind. Measure capacity through callbacks and warm
+  utterances with complete-request latency and process memory on both families.
 - [ ] Apply the [file-by-file retirement rules](docs/cpp-retirement.md) to
   Windows queue ABI, Prism and external references. Retain hosted schema-2 C
   observations and negatives before deleting the C lane. Verify Prism green IDs
@@ -508,17 +514,14 @@ gates pending.
   and underruns on real playback. Exercise punctuation, clause cuts, retained
   paragraphs, 5 ms fades and exact-packet endings in live read-aloud. Require
   blinded audio review of complete clips with each dimension at least 3/4.
-- [ ] Verify `bonsai-audio` [loudness and true peak](docs/performance-expectations.md#q4-speech-resource-comparison)
+
+  Independently verify `bonsai-audio`
+  [loudness and true peak](docs/performance-expectations.md#q4-speech-resource-comparison)
   against BS.1770-4 / EBU R128 controls, including PCM16 rounding and ceilings.
   Keep matched listening copies traceable to the original numerical samples.
 - [ ] Test chat, warm TTS and ASR alone and overlapping. Exercise 30-second
   leases, idle monitoring, Stop and wake against frozen input-to-frame,
   stall, idle-work, thread, memory, temperature and throttling limits.
-- [ ] Qualify [shared Talker/CodePredictor scratch](docs/streaming-resources.md#native-speech-generation-and-streaming)
-  in Release analysis, linking and workspace CI. Check literal Q8/Q4 and
-  adapter outputs, poisoned storage, width changes, allocation reuse, failures,
-  cancellation and unwind. Measure capacity through callbacks and warm utterances
-  alongside X1/X2 complete-request latency and process memory.
 - [ ] After Q4 acceptance, screen a licensed 48 kHz decoder with compatible
   locked weights, reference audio, PCM and UI support. Evaluate ternary Talker
   separately once runtime and Hadamard artifacts exist. Reapply Q1 to each
@@ -723,9 +726,6 @@ and compare ordinary controls and constant steering at the same site.
   on explicit adapter-free PQ2 and PTQ1. Verify checker intake and started
   receipts with zero phase work and unset outcomes. Reconcile final receipts
   in one bounded source session per selected profile.
-- [ ] Rank creative, daily, long-context and battery profiles using
-  [frozen policy](docs/hardware-capabilities.md#automatic-profile-selection)
-  for full-request memory, energy, latency, responsiveness and thermal limits.
 - [ ] **NQ-1 — Qualify [NariQ](docs/model-selection.md#opt-in-qwen38-27b-nariq-trellis-representations)**
   on opt-in native CPU at 2.0, 2.5 and 3.0 bpw. Verify text-only admission,
   placement rejection and cache/adapter isolation. Compare Q1 quality, RAM
@@ -854,7 +854,9 @@ and compare ordinary controls and constant steering at the same site.
   offline against independent evidence and live memory limits. Admit only
   exact-source backend verdicts to serving. Show requested and effective
   placement in native Auto controls, explain fallback and reject unsupported
-  strict requests. Qualify CPU fallback independently.
+  strict requests. Qualify CPU fallback independently. Apply the frozen
+  full-request memory, energy, latency, responsiveness and thermal limits
+  when ranking creative, daily, long-context and battery profiles.
 - [ ] On each family, test clean install, upgrade, rollback, pressure, driver
   change and device loss. Invalidate profiles at request boundaries and prove
   complete state migration or explicit failure without silent replay.
