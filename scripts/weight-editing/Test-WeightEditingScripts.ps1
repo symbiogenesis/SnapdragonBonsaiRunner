@@ -956,6 +956,11 @@ Invoke-TestCase -Name 'Invoke-Zwz2ProjectorScreen.ps1 -PrintRequestOnly across a
 
     $readyDonor = (& $zwz2Script -Mode Readiness -Track zwz2-donor-lora -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($readyDonor.readiness.request.track -ceq 'zwz2-donor-lora') 'Expected readiness track zwz2-donor-lora.'
+    $tokenizer = $readyDonor.readiness.request.tokenizerReceipt
+    $pq2Receipt = Join-Path $resolvedRoot 'docs/evidence/zwz2-pq2-tokenizer.json'
+    Assert-True ($tokenizer.operation -ceq 'replay-tokenizer' -and $tokenizer.mode -ceq 'pq2') 'Donor readiness must replay the measured PQ2 tokenizer failure.'
+    Assert-True ($tokenizer.receiptSha256 -ceq (Get-FileHash -LiteralPath $pq2Receipt -Algorithm SHA256).Hash.ToLowerInvariant()) 'Tokenizer receipt pin drifted.'
+    Assert-True (-not $ready.readiness.request.PSObject.Properties['tokenizerReceipt']) 'Projector readiness must remain independent of weight-donor parity.'
 
     Assert-Throws -Message 'Reject EstimatedTotalSeconds > AllowanceSeconds' -ExpectedPattern 'must be within 1\.\.' -Action {
         [void](& $zwz2Script -AllowanceSeconds 300 -EstimatedTotalSeconds 301 -PrintRequestOnly)

@@ -575,6 +575,17 @@ $defaultBravoSource = if (-not [string]::IsNullOrWhiteSpace($U5BravoPath)) {
     Join-Path -Path $repoRoot -ChildPath 'docs/evidence/zwz2-u5-bravo.json'
 }
 
+# Preserve the closed PQ2 weight-donor decision. Replay the original bytes
+# and helper identity through the native tokenizer verifier.
+$donorTokenizer = [ordered]@{
+    schemaVersion = 1
+    operation     = 'replay-tokenizer'
+    mode          = 'pq2'
+    receiptPath   = (Join-Path $stageRoot 'zwz2-pq2-tokenizer.json')
+    receiptSha256 = '1df8fef302d8d824825d35dcc8352080fe450fc35927acfd19b9204188a37b2c'
+    helperSha256  = '96c06aa61317f0f11e280f86af4c9d10352c4a64ec552974d1784f50187ffda2'
+}
+
 if ($PrintRequestOnly) {
     $stagedToolPreview = Join-Path -Path $stageRoot -ChildPath 'bonsai-tools.exe'
     $stagedBonsaiServerPreview = if (-not [string]::IsNullOrWhiteSpace($BonsaiServerPath)) {
@@ -838,6 +849,9 @@ if ($PrintRequestOnly) {
         track         = $effectiveReadinessTrack
         u5Alpha       = [ordered]@{ path = $stagedAlphaPreview; sha256 = $alphaShaPreview }
         u5Bravo       = [ordered]@{ path = $stagedBravoPreview; sha256 = $bravoShaPreview }
+    }
+    if ($effectiveReadinessTrack -ceq 'zwz2-donor-lora') {
+        $readinessReq['tokenizerReceipt'] = $donorTokenizer
     }
     if ($Mode -ceq 'DiscoveryPair' -or -not [string]::IsNullOrWhiteSpace($BonsaiDiscoveryReceiptPath)) {
         $readinessReq['discoveryReceipt'] = $bonsaiPinPreview
@@ -1545,6 +1559,11 @@ try {
                 track         = $Track
                 u5Alpha       = [ordered]@{ path = $u5.alpha.path; sha256 = $u5.alpha.sha256 }
                 u5Bravo       = [ordered]@{ path = $u5.bravo.path; sha256 = $u5.bravo.sha256 }
+            }
+            if ($Track -ceq 'zwz2-donor-lora') {
+                $null = Copy-FileToExternalStage -SourcePath (Join-Path $repoRoot 'docs/evidence/zwz2-pq2-tokenizer.json') `
+                    -StageRoot $stageRoot -RelativeDestination 'zwz2-pq2-tokenizer.json' -Label 'PQ2 tokenizer receipt'
+                $req['tokenizerReceipt'] = $donorTokenizer
             }
             if (-not [string]::IsNullOrWhiteSpace($BonsaiDiscoveryReceiptPath)) {
                 $resolvedDisc = Get-DiscoveryPinFromReceiptFile -ReceiptPath $BonsaiDiscoveryReceiptPath `
