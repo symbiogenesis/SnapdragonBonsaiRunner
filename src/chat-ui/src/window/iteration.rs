@@ -1216,6 +1216,47 @@ mod tests {
     }
 
     #[test]
+    fn retry_response_keeps_the_capped_card_when_commit_wins_stop() {
+        for stop_before_commit in [false, true] {
+            let (mut state, commands) = fixture();
+            let prefix = state.committed.clone();
+            state.input = "Same question".into();
+            state.submit();
+            assert!(matches!(commands.try_recv(), Ok(Command::Send { .. })));
+            let mut committed = prefix.clone();
+            committed.extend_from_slice(&prefix[..2]);
+            if stop_before_commit {
+                state.stop_generation();
+            } else {
+                state.model_event(client::Event::Text("First answer".into()));
+            }
+            state.model_event(client::Event::Committed(committed));
+            if !stop_before_commit {
+                state.stop_generation();
+            }
+            assert!(matches!(commands.try_recv(), Ok(Command::Stop)));
+            state.model_event(client::Event::Complete(client::Completion::TokenLimit));
+            let answer = state.transcript.messages[5].id;
+            state.message_action(MessageAction::Retry(answer));
+            assert!(commands.try_recv().is_err());
+            assert!(state.model.is_stopping());
+            state.model_event(client::Event::Stopping("Same question".into()));
+            state.model_event(client::Event::Stopped);
+            assert!(state.input.is_empty());
+            state.message_action(MessageAction::Retry(answer));
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(Command::RestoreChat(history)) if history == prefix
+            ));
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(Command::Send { text, .. }) if text == "Same question"
+            ));
+            assert!(commands.try_recv().is_err());
+        }
+    }
+
+    #[test]
     fn retry_response_branches_partial_answer_from_original_prefix_and_keeps_source() {
         let (mut state, commands) = fixture();
         let source = state.active_conversation;

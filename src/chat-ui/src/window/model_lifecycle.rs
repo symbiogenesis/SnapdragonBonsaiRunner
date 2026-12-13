@@ -89,8 +89,12 @@ impl ModelLifecycle {
             | Event::Stage(_)
             | Event::Draft(_)
             | Event::RetainedAnswer(_)
-            | Event::Complete(_) => matches!(self, Self::Generating),
-            Event::Committed(_) | Event::Stopping(_) => {
+            | Event::Complete(crate::client::Completion::Finished) => {
+                matches!(self, Self::Generating)
+            }
+            Event::Committed(_)
+            | Event::Stopping(_)
+            | Event::Complete(crate::client::Completion::TokenLimit) => {
                 matches!(
                     self,
                     Self::Generating | Self::StoppingGeneration | Self::StoppingModel
