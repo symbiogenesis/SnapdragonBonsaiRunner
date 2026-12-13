@@ -104,6 +104,18 @@ impl TimingReference {
     }
 }
 
+#[cfg(any(windows, test))]
+pub(super) fn admit_estimate(pace: Duration, estimated_work_seconds: u64) -> crate::Result<()> {
+    let requests = pace.saturating_mul(REQUESTS).as_millis().div_ceil(1000);
+    // Like the planner, require at least one whole second for setup and controls.
+    if requests >= u128::from(estimated_work_seconds) {
+        return Err(format!(
+            "The declared discovery estimate leaves {estimated_work_seconds} seconds after cleanup reserve. Six projected completions need {requests} seconds plus setup and controls."
+        ));
+    }
+    Ok(())
+}
+
 // A planning estimate can decline an arm; only completed answers decide the gap.
 #[cfg(any(windows, test))]
 pub(super) fn admit_remaining(
@@ -296,6 +308,15 @@ mod tests {
             assert!(admit_remaining(pace, REQUESTS, workload + Duration::from_millis(1)).is_ok());
         }
         assert!(TimingReference::for_profile(DiscoveryProfile::Legacy8k).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn zwz2_discovery_requires_room_for_six_requests_in_each_arm_estimate() -> crate::Result<()> {
+        let pace = TimingReference::x2_tiled()?.longest;
+        assert!(admit_estimate(pace, 330 - CLEANUP_RESERVE_SECONDS).is_err());
+        assert!(admit_estimate(pace, 685 - CLEANUP_RESERVE_SECONDS).is_err());
+        assert!(admit_estimate(pace, 686 - CLEANUP_RESERVE_SECONDS).is_ok());
         Ok(())
     }
 

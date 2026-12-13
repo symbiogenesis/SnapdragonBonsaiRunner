@@ -18,7 +18,7 @@ use super::super::{
     MAX_TIME_BUDGET_SECONDS, MIN_TIME_BUDGET_SECONDS, VisionMemoryStage,
     capture_projector_artifact,
     discovery::collect,
-    discovery_budget::{REQUESTS, TimingReference, admit_remaining},
+    discovery_budget::{REQUESTS, TimingReference, admit_estimate, admit_remaining},
     wait_endpoint_ready,
 };
 use super::{
@@ -181,6 +181,7 @@ pub(in crate::lora_diff_audit::dr_g2_capture) fn discover(value: Value) -> crate
             &config,
             expected_server_bytes,
             &scratch,
+            request.estimated_total_seconds.saturating_sub(reserve),
             inference,
             shutdown,
             &mut receipt,
@@ -220,6 +221,7 @@ fn run(
     config: &DrG2CaptureConfig,
     expected_server_bytes: Option<u64>,
     scratch: &CaptureScratchRoot,
+    estimated_work_seconds: u64,
     inference: Instant,
     shutdown: Instant,
     receipt: &mut Value,
@@ -258,6 +260,7 @@ fn run(
         receipt["projectedCompletionMilliseconds"] = json!(pace.as_millis());
     }
     if let Some(pace) = pace {
+        admit_estimate(pace, estimated_work_seconds)?;
         admit_remaining(
             pace,
             REQUESTS,
