@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -15,7 +16,8 @@ use crate::Result;
 #[path = "source_readiness/artifacts.rs"]
 mod artifacts;
 
-pub(super) const USAGE: &str = "bonsai-ci source-readiness --root PATH --revision SHA [--source-checks ID/ATTEMPT] [--foundation ID/ATTEMPT] [--prism-foundation ID/ATTEMPT]";
+pub(super) const USAGE: &str = "bonsai-ci source-readiness --root PATH --revision SHA [--source-checks ID/ATTEMPT] [--foundation ID/ATTEMPT [--foundation-archives DIRECTORY]] [--prism-foundation ID/ATTEMPT]";
+const FOUNDATION_ARCHIVES: &str = "--foundation-archives";
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Scope {
@@ -58,9 +60,23 @@ struct Attempt {
     run_attempt: u64,
 }
 
-fn selections(cursor: &mut super::ArgCursor<'_>) -> Result<BTreeMap<Scope, Attempt>> {
-    let mut selected = BTreeMap::new();
+#[derive(Default)]
+struct Selections<'a> {
+    attempts: BTreeMap<Scope, Attempt>,
+    foundation_archives: Option<&'a Path>,
+}
+
+fn selections<'a>(cursor: &mut super::ArgCursor<'a>) -> Result<Selections<'a>> {
+    let mut selected = Selections::default();
     while let Some(flag) = cursor.next_flag()? {
+        if flag == FOUNDATION_ARCHIVES {
+            let directory = Path::new(cursor.next_os()?);
+            if directory.as_os_str().is_empty() || selected.foundation_archives.is_some() {
+                return Err(USAGE.into());
+            }
+            selected.foundation_archives = Some(directory);
+            continue;
+        }
         let scope = SCOPES.into_iter().find(|s| s.flag() == flag).ok_or(USAGE)?;
         let (id, attempt) = cursor.next_str()?.split_once('/').ok_or(USAGE)?;
         let positive = |s: &str| {
@@ -73,9 +89,13 @@ fn selections(cursor: &mut super::ArgCursor<'_>) -> Result<BTreeMap<Scope, Attem
             run_id: positive(id)?,
             run_attempt: positive(attempt)?,
         };
-        if selected.insert(scope, value).is_some() {
+        if selected.attempts.insert(scope, value).is_some() {
             return Err(USAGE.into());
         }
+    }
+    if selected.foundation_archives.is_some() && !selected.attempts.contains_key(&Scope::Foundation)
+    {
+        return Err(USAGE.into());
     }
     Ok(selected)
 }
@@ -393,7 +413,7 @@ fn inspect(
     mut fetch_run: impl FnMut(&str) -> Result<Run>,
     mut fetch_latest: impl FnMut(&str) -> Result<Runs>,
     fetch_page: impl FnMut(&str) -> Result<Jobs>,
-    fetch_artifacts: impl FnMut(&str) -> Result<Value>,
+    check_artifacts: impl FnOnce(&Run, &[Job], &mut Coverage) -> Result<()>,
 ) -> Result<Inspection> {
     let route = format!("actions/runs/{}", attempt.run_id);
     let mut read = || -> Result<Run> {
@@ -438,7 +458,7 @@ fn inspect(
     let jobs = read_job_pages(&run, revision, fetch_page)?;
     let mut report = reconcile(scope, run.event == "push", &jobs);
     if scope == Scope::Foundation {
-        artifacts::check(&run, revision, &jobs, &mut report, fetch_artifacts)?;
+        check_artifacts(&run, &jobs, &mut report)?;
     }
     let after = read()?;
     if after.event != run.event || !after.succeeded()? {
@@ -458,6 +478,10 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
     let selected = selections(&mut cursor)?;
     let prism = committed_prism_revision(root, revision)?;
     let mut missing_inputs = Vec::new();
+    if selected.attempts.contains_key(&Scope::Foundation) && selected.foundation_archives.is_none()
+    {
+        missing_inputs.push(FOUNDATION_ARCHIVES);
+    }
     let mut inspections = Vec::new();
     for scope in SCOPES {
         let repo = scope.repository();
@@ -466,7 +490,7 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
         } else {
             revision
         };
-        let attempt = selected.get(&scope).copied();
+        let attempt = selected.attempts.get(&scope).copied();
         let entry = json!({
             "repository": repo,
             "workflow": scope.workflow(),
@@ -482,7 +506,16 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
                 |route| github_read(root, repo, route),
                 |route| github_read(root, repo, route),
                 |route| github_read(root, repo, route),
-                |route| github_read(root, repo, route),
+                |run, jobs, report| {
+                    artifacts::check(
+                        run,
+                        sha,
+                        jobs,
+                        report,
+                        selected.foundation_archives,
+                        |route| github_read(root, repo, route),
+                    )
+                },
             )
         });
         inspections.push((scope, entry, inspection));
@@ -512,7 +545,7 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
         "missingInputs": missing_inputs,
         "ownerDecisions": [],
         "pending": [
-            "C1 compiler, artifacts, cache and timing evidence",
+            "C1 compiler, artifact contents, cache and timing evidence",
             "L1 case and independent reference receipts",
             "R2 package, case and backend receipts"
         ]
@@ -677,7 +710,11 @@ mod tests {
                 serde_json::from_value(json!({"total_count":jobs.len(), "jobs":jobs}))
                     .map_err(|error| error.to_string())
             },
-            |_| Ok(json!({"total_count":0, "artifacts":[]})),
+            |run, jobs, report| {
+                artifacts::check(run, REVISION, jobs, report, None, |_| {
+                    Ok(json!({"total_count":0, "artifacts":[]}))
+                })
+            },
         )
     }
 
@@ -899,5 +936,20 @@ mod tests {
         }
         let args = ["--source-checks", "15/2", "--source-checks", "15/3"].map(OsString::from);
         assert!(selections(&mut super::super::ArgCursor::new(&args, USAGE)).is_err());
+
+        let args = [FOUNDATION_ARCHIVES, "archive staging"].map(OsString::from);
+        assert!(selections(&mut super::super::ArgCursor::new(&args, USAGE)).is_err());
+        let args = [
+            "--foundation",
+            "15/2",
+            FOUNDATION_ARCHIVES,
+            "archive staging",
+        ]
+        .map(OsString::from);
+        let selected = selections(&mut super::super::ArgCursor::new(&args, USAGE)).ok();
+        assert_eq!(
+            selected.and_then(|input| input.foundation_archives),
+            Some(Path::new("archive staging"))
+        );
     }
 }

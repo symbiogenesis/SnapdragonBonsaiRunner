@@ -56,9 +56,25 @@ SHA-256 digest and matching run and source. Creation must fall inside the
 successful producer job on the selected attempt. The run inventory can
 contain uploads from earlier attempts. Duplicate, expired or unexpected
 uploads leave the report incomplete, including extra fallback builds on a
-partial push. Review the reported IDs against independent archive bytes,
-tool identities and case receipts. Job timestamps alone cannot establish
-which attempt produced an archive.
+partial push. Job timestamps alone cannot establish which attempt produced an
+archive.
+
+To check the uploaded bytes, use the artifact IDs from that report to stage the
+raw GitHub archive bytes as `<artifact-id>.zip` in a local directory. For each
+matched ID, the owner can use the artifact API in PowerShell 7.6 or later and
+check that the download succeeded.
+
+```powershell
+gh api "repos/symbiogenesis/SnapdragonBonsaiRunner/actions/artifacts/$artifactId/zip" > (Join-Path $archiveDirectory "$artifactId.zip")
+```
+
+Repeat the same review with `--foundation-archives $archiveDirectory` and the
+same `--foundation` selection. The command matches the exact length and SHA-256
+of each raw archive against authenticated metadata, then rechecks the selected
+run and attempt. `jobs.artifactMetadata.archiveVerification` reports verified
+IDs, missing files and mismatches. The field is absent when the owner omits the
+directory. Review producer, tool and case receipts from the verified archives
+independently before qualifying C1 or L1.
 
 After reading all selections the report applies the [candidate audit time
 limit](../tools/ci/README.md#admit-a-candidate-before-updating-main).

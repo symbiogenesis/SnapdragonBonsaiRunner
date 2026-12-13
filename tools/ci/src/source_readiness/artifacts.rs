@@ -3,14 +3,18 @@
 //! window, but cannot authenticate the archive contents or replace a receipt.
 
 use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind};
+use std::path::Path;
 
+use bonsai_native_hash::hash_reader;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{Coverage, Job, Result, Run};
 use crate::command::candidate_attestation::audit_time_seconds;
 use crate::command::release_prerequisites::{fetch_run_artifacts, named_job};
-use crate::impact::workspace::is_lower_hex;
+use crate::impact::workspace::{is_link, is_lower_hex};
 
 #[derive(Deserialize)]
 struct Origin {
@@ -42,16 +46,101 @@ struct Match {
 }
 
 #[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Metadata {
     matched: BTreeMap<String, Match>,
     missing: Vec<String>,
     failures: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archive_verification: Option<ArchiveVerification>,
 }
 
 impl Metadata {
     pub(super) fn complete(&self) -> bool {
-        self.missing.is_empty() && self.failures.is_empty()
+        self.missing.is_empty()
+            && self.failures.is_empty()
+            && self
+                .archive_verification
+                .as_ref()
+                .is_none_or(|report| report.complete)
     }
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ArchiveVerification {
+    complete: bool,
+    verified: BTreeMap<String, u64>,
+    missing: BTreeMap<String, u64>,
+    failures: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    directory_error: Option<String>,
+}
+
+fn verify_archive(path: &Path, upload: &Match, buffer: &mut [u8]) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || is_link(&metadata) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "Expected a plain archive file.",
+        ));
+    }
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.share_mode(1).custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let mut file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || is_link(&metadata) || metadata.len() != upload.bytes {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!("Expected a plain archive of {} bytes.", upload.bytes),
+        ));
+    }
+    let hash = hash_reader(&mut file, upload.bytes, buffer, &mut || Ok(()))?;
+    if upload.digest.strip_prefix("sha256:") != Some(const_hex::encode(hash).as_str()) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "Archive SHA-256 differs from GitHub metadata.",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_archives(directory: &Path, metadata: &Metadata) -> ArchiveVerification {
+    let mut report = ArchiveVerification::default();
+    match fs::symlink_metadata(directory) {
+        Ok(directory) if directory.is_dir() && !is_link(&directory) => {}
+        Ok(_) => {
+            report.directory_error = Some("Expected a plain archive directory.".into());
+            return report;
+        }
+        Err(error) => {
+            report.directory_error = Some(error.to_string());
+            return report;
+        }
+    }
+    let mut buffer = [0; 16 * 1024];
+    for (name, upload) in &metadata.matched {
+        let path = directory.join(format!("{}.zip", upload.id));
+        match verify_archive(&path, upload, &mut buffer) {
+            Ok(()) => {
+                report.verified.insert(name.clone(), upload.id);
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                report.missing.insert(name.clone(), upload.id);
+            }
+            Err(error) => {
+                report.failures.insert(name.clone(), error.to_string());
+            }
+        }
+    }
+    report.complete =
+        metadata.complete() && report.missing.is_empty() && report.failures.is_empty();
+    report
 }
 
 // Full coverage requires every reviewed lane even when the planner chose
@@ -137,6 +226,7 @@ pub(super) fn check(
     revision: &str,
     jobs: &[Job],
     report: &mut Coverage,
+    archive_directory: Option<&Path>,
     mut fetch: impl FnMut(&str) -> Result<Value>,
 ) -> Result<()> {
     let uploads = fetch_run_artifacts(run.id, &mut fetch, |upload: &Upload| upload.id)?;
@@ -165,6 +255,9 @@ pub(super) fn check(
         }
     }
     metadata.missing.extend(required.into_keys());
+    if let Some(directory) = archive_directory {
+        metadata.archive_verification = Some(verify_archives(directory, &metadata));
+    }
     report.artifact_metadata = Some(metadata);
     Ok(())
 }
@@ -176,6 +269,7 @@ mod tests {
         tests::{REVISION, job, workflow},
     };
     use super::*;
+    use crate::impact::workspace::ScratchDir;
     use serde_json::json;
 
     fn uploads(push: bool) -> Vec<Value> {
@@ -223,6 +317,14 @@ mod tests {
     }
 
     fn review(push: bool, artifacts: &[Value]) -> Result<Coverage> {
+        review_with_archives(push, artifacts, None)
+    }
+
+    fn review_with_archives(
+        push: bool,
+        artifacts: &[Value],
+        directory: Option<&Path>,
+    ) -> Result<Coverage> {
         let scope = Scope::Foundation;
         let mut run = workflow(scope);
         if push {
@@ -240,11 +342,55 @@ mod tests {
             })
             .collect::<Result<Vec<Job>>>()?;
         let mut coverage = reconcile(scope, push, &jobs);
-        check(&run, REVISION, &jobs, &mut coverage, |route| {
+        check(&run, REVISION, &jobs, &mut coverage, directory, |route| {
             assert_eq!(route, "actions/runs/13/artifacts?per_page=100&page=1");
             Ok(json!({"total_count":artifacts.len(),"artifacts":artifacts}))
         })?;
         Ok(coverage)
+    }
+
+    #[test]
+    fn archives_require_bytes_for_each_unambiguous_artifact_id() -> Result<()> {
+        let staging = ScratchDir::new("Bonsai-ReadinessArchives")?;
+        let mut items = uploads(false);
+        for (index, upload) in items.iter_mut().enumerate() {
+            let artifact_id = index + 1;
+            let bytes = format!("archive payload {artifact_id}");
+            let digest = bonsai_native_hash::hash_bytes(bytes.as_bytes())
+                .map_err(|error| error.to_string())?;
+            upload["digest"] = json!(format!("sha256:{}", const_hex::encode(digest)));
+            upload["size_in_bytes"] = json!(bytes.len());
+            fs::write(staging.join(format!("{artifact_id}.zip")), bytes)
+                .map_err(|error| error.to_string())?;
+        }
+        let review = |items: &[Value]| -> Result<ArchiveVerification> {
+            review_with_archives(false, items, Some(staging.path()))?
+                .artifact_metadata
+                .and_then(|metadata| metadata.archive_verification)
+                .ok_or_else(|| "Missing archive verification report.".into())
+        };
+        let report = review(&items)?;
+        assert!(report.complete);
+        assert_eq!(report.verified.len(), items.len());
+
+        let mut stale = items.clone();
+        stale[0]["workflow_run"]["run_attempt"] = json!(1);
+        let report = review(&stale)?;
+        assert!(!report.complete);
+        assert_eq!(report.verified.len(), items.len() - 1);
+
+        fs::write(staging.join("2.zip"), "archive payload 1").map_err(|error| error.to_string())?;
+        fs::write(staging.join("3.zip"), b"short").map_err(|error| error.to_string())?;
+        fs::remove_file(staging.join("4.zip")).map_err(|error| error.to_string())?;
+        fs::create_dir(staging.join("4.zip")).map_err(|error| error.to_string())?;
+        fs::remove_file(staging.join("5.zip")).map_err(|error| error.to_string())?;
+        let report = review(&items)?;
+        assert!(!report.complete);
+        assert_eq!(report.verified.len(), items.len() - 4);
+        assert_eq!(report.failures.len(), 3);
+        assert_eq!(report.missing.values().copied().collect::<Vec<_>>(), [5]);
+        assert!(!review_with_archives(false, &items, Some(staging.path()))?.complete());
+        Ok(())
     }
 
     #[test]
