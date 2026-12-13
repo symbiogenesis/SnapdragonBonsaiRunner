@@ -6,7 +6,9 @@ use bonsai_cpu_policy::{Bonsai25Variant, VisionProjector, hardware::SnapdragonFa
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::super::dr_g2_capture::{DiscoveryProfile, VisionMemoryStage};
+use super::super::dr_g2_capture::{
+    DiscoveryProfile, VisionMemoryStage, discovery_budget::REQUESTS,
+};
 use super::{
     MAX_DR_G2_EVIDENCE_BYTES,
     capture_admission::{OwnerClock, locked_server},
@@ -192,7 +194,7 @@ impl DiscoveryPin {
         if receipt["repeatableGap"] != gap || receipt["status"] != status {
             return Err("Discovery gap verdict differs from the six replayed answers.".into());
         }
-        let (total_wall_ms, longest_wall_ms, mean_wall_ms) = aggregate_timing_telemetry(receipt);
+        replay_timing_telemetry(receipt, &mut summary)?;
         // The launch settings checked above establish the profile, including for
         // earlier receipts that did not emit a label.
         let profile_name = match profile {
@@ -203,35 +205,64 @@ impl DiscoveryPin {
         summary["status"] = json!(status);
         summary["repeatableGap"] = json!(gap);
         summary["repeatedMissedFacts"] = json!(facts);
-        summary["totalWallMilliseconds"] = json!(total_wall_ms);
-        summary["longestRequestWallMilliseconds"] = json!(longest_wall_ms);
-        summary["meanRequestWallMilliseconds"] = json!(mean_wall_ms);
         summary["profile"] = json!(profile_name);
         Ok(summary)
     }
 }
 
-fn aggregate_timing_telemetry(receipt: &Value) -> (u64, u64, u64) {
+fn replay_timing_telemetry(receipt: &Value, summary: &mut Value) -> crate::Result<()> {
     let mut total_wall_ms = 0_u64;
     let mut longest_wall_ms = 0_u64;
-    let mut attempt_count = 0_u64;
-    if let Some(rows) = receipt["cases"].as_array() {
-        for row in rows {
-            if let Some(attempts) = row["attempts"].as_array() {
-                for attempt in attempts {
-                    let wall = attempt["wallMilliseconds"]
-                        .as_u64()
-                        .or_else(|| attempt["requestWallMilliseconds"].as_u64())
-                        .unwrap_or(0);
-                    total_wall_ms = total_wall_ms.saturating_add(wall);
-                    longest_wall_ms = longest_wall_ms.max(wall);
-                    attempt_count += 1;
-                }
+    let mut attempt_count = 0;
+    let mut total_request_ms = 0_u64;
+    let mut all_requests_timed = true;
+    let mut total_tokens = Some(0_u64);
+    for row in receipt["cases"]
+        .as_array()
+        .ok_or("Missing discovery cases.")?
+    {
+        for attempt in row["attempts"]
+            .as_array()
+            .ok_or("Missing discovery attempts.")?
+        {
+            // Earlier receipts can lack one timer. Preserve their replay while
+            // requiring complete end-to-end timings for throughput evidence.
+            let request = attempt["requestWallMilliseconds"].as_u64();
+            let wall = attempt["wallMilliseconds"]
+                .as_u64()
+                .or(request)
+                .unwrap_or(0);
+            if request.is_some_and(|ms| ms < wall) {
+                return Err("Discovery request time is shorter than its completion.".into());
             }
+            all_requests_timed &= request.is_some_and(|ms| ms > 0);
+            total_request_ms = total_request_ms
+                .checked_add(request.unwrap_or(wall))
+                .ok_or("Discovery request times overflow.")?;
+            total_wall_ms += wall;
+            longest_wall_ms = longest_wall_ms.max(wall);
+            total_tokens = total_tokens
+                .zip(attempt["completionTokens"].as_u64().filter(|n| *n > 0))
+                .and_then(|(sum, tokens)| sum.checked_add(tokens));
+            attempt_count += 1;
         }
     }
-    let mean_wall_ms = total_wall_ms.checked_div(attempt_count).unwrap_or(0);
-    (total_wall_ms, longest_wall_ms, mean_wall_ms)
+    if attempt_count != REQUESTS {
+        return Err("Discovery timing requires six requests.".into());
+    }
+    if receipt["ownerElapsedMilliseconds"]
+        .as_u64()
+        .is_none_or(|elapsed| elapsed < total_request_ms)
+    {
+        return Err("Discovery requests exceed the measured workload duration.".into());
+    }
+    summary["requestCount"] = json!(attempt_count);
+    summary["totalRequestWallMilliseconds"] = json!(all_requests_timed.then_some(total_request_ms));
+    summary["totalCompletionTokens"] = json!(total_tokens);
+    summary["totalWallMilliseconds"] = json!(total_wall_ms);
+    summary["longestRequestWallMilliseconds"] = json!(longest_wall_ms);
+    summary["meanRequestWallMilliseconds"] = json!(total_wall_ms / u64::from(REQUESTS));
+    Ok(())
 }
 
 fn power_recorded(snapshot: &Value) -> bool {
@@ -542,6 +573,7 @@ mod tests {
         receipt["expectedPrismRevision"] = json!(revision);
         let profile = DiscoveryProfile::SingleImage;
         receipt["schemaVersion"] = json!(2);
+        receipt["ownerElapsedMilliseconds"] = json!(14_000);
         receipt["serverLaunchSettings"] = profile.launch_settings()?;
         receipt["lingeringServerCount"] = json!(0);
         receipt["serverStopError"] = Value::Null;
@@ -568,13 +600,31 @@ mod tests {
             let summary = pin.replay(&receipt)?;
             assert_eq!(summary["repeatableGap"], missed);
             assert_eq!(summary["performanceQualified"], false);
+            assert_eq!(summary["requestCount"], 6);
+            assert_eq!(summary["totalRequestWallMilliseconds"], 13_500);
+            assert_eq!(summary["totalCompletionTokens"], 240);
             assert_eq!(summary["totalWallMilliseconds"], 12_000);
             assert_eq!(summary["longestRequestWallMilliseconds"], 3_000);
             assert_eq!(summary["meanRequestWallMilliseconds"], 2_000);
             assert_eq!(summary["profile"], "single-image");
         }
+        let mut partial = receipt.clone();
+        partial["cases"][0]["attempts"][0]["requestWallMilliseconds"] = Value::Null;
+        partial["cases"][2]["attempts"][1]["completionTokens"] = json!(0);
+        let replay = pin.replay(&partial)?;
+        assert_eq!(
+            replay.get("totalRequestWallMilliseconds"),
+            Some(&Value::Null)
+        );
+        assert_eq!(replay.get("totalCompletionTokens"), Some(&Value::Null));
         for (path, value) in [
             ("/schemaVersion", json!(1)),
+            ("/ownerElapsedMilliseconds", json!(13_499)),
+            ("/cases/0/attempts/0/requestWallMilliseconds", json!(999)),
+            (
+                "/cases/1/attempts/1/requestWallMilliseconds",
+                json!(u64::MAX),
+            ),
             ("/serverLaunchSettings/contextTokens", json!("8192")),
             ("/cases/0/attempts/1/responseSha256", json!("00".repeat(32))),
             ("/cases/0/attempts/1/answer", json!("{}")),
