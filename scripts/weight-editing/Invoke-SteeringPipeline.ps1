@@ -9,6 +9,9 @@ Wraps `swift_model_check residual-capture` (`Capture`), `bonsai-tools steering-e
 WeightEditing.Common.psm1 budget tracking and host power snapshots, with zero Python.
 Activate replays the extraction recipe for the Bonsai base identified by the
 capture evidence. Only -ReplaceExisting may override a prior local choice.
+For Compare, supply the matching residual direction file for each arm that
+loaded one, including loaded-zero controls. Pin both stdout digests to bind
+the settings reported by the checker.
 .EXAMPLE
 ./scripts/weight-editing/Invoke-SteeringPipeline.ps1 -Operation Extract -Rank 2 -CastGate -PrintRequestOnly
 .EXAMPLE
@@ -101,12 +104,16 @@ param(
     [string]$TokenizerMetadataSha256,
     [string]$TemplateSha256,
     [string]$ReferenceDir,
+    [ValidateNotNullOrEmpty()]
+    [string]$ReferenceResidualDirectionPath,
     [string]$ReferenceStdoutSha256,
     [string]$ReferenceCheckerSha256,
     [string]$ReferenceSourceCommit,
     [ValidateSet('pq2', 'ptq1')]
     [string]$ReferenceVariant = 'pq2',
     [string]$CandidateDir,
+    [ValidateNotNullOrEmpty()]
+    [string]$CandidateResidualDirectionPath,
     [string]$CandidateStdoutSha256,
     [string]$CandidateCheckerSha256,
     [string]$CandidateSourceCommit,
@@ -229,6 +236,10 @@ $powerBefore = Get-HostPowerSnapshot
 
 if ($Operation -ne 'Activate' -and ($DataDirectory -or $PrimaryPath -or $ReplaceExisting)) {
     throw '-DataDirectory, -PrimaryPath and -ReplaceExisting apply only to -Operation Activate.'
+}
+if (($ReferenceResidualDirectionPath -or $CandidateResidualDirectionPath) -and
+    ($Operation -ne 'Compare' -or $CompareRequestPath)) {
+    throw 'Supply per-arm residual direction paths only for Compare without -CompareRequestPath.'
 }
 if ($null -ne $NullSpaceRidge) {
     Assert-FiniteDouble -Value $NullSpaceRidge -Name 'NullSpaceRidge'
@@ -587,6 +598,9 @@ switch ($Operation) {
 
     'Compare' {
         [void](Assert-WithinBudget -Tracker $tracker -Stage 'teacher-forced-compare')
+        if ($ResidualDirectionSpec) {
+            throw 'For Compare, supply -ReferenceResidualDirectionPath or -CandidateResidualDirectionPath for each loaded arm.'
+        }
         $compareRequest = $null
         if (-not [string]::IsNullOrWhiteSpace($CompareRequestPath)) {
             $cFull = [System.IO.Path]::GetFullPath($CompareRequestPath)
@@ -640,9 +654,10 @@ switch ($Operation) {
                 (Get-FileHash -LiteralPath ([System.IO.Path]::GetFullPath($SwiftModelCheckPath)) -Algorithm SHA256).Hash.ToLowerInvariant()
             } else { $null }
 
+            $withSteering = $ReferenceResidualDirectionPath -or $CandidateResidualDirectionPath
             $refStdoutSha = if (-not [string]::IsNullOrWhiteSpace($ReferenceStdoutSha256)) {
                 Resolve-HexDigestOrTemplate -Value $ReferenceStdoutSha256 -Length 64 -Label 'ReferenceStdoutSha256' -TemplateSeed 'ref-stdout' -AllowPlaceholder:$PrintRequestOnly
-            } elseif (-not $PrintRequestOnly -and (Test-Path -LiteralPath (Join-Path $resolvedRefDir 'stdout.txt') -PathType Leaf)) {
+            } elseif (-not $withSteering -and -not $PrintRequestOnly -and (Test-Path -LiteralPath (Join-Path $resolvedRefDir 'stdout.txt') -PathType Leaf)) {
                 (Get-FileHash -LiteralPath (Join-Path $resolvedRefDir 'stdout.txt') -Algorithm SHA256).Hash.ToLowerInvariant()
             } else {
                 Resolve-HexDigestOrTemplate -Value '' -Length 64 -Label 'ReferenceStdoutSha256' -TemplateSeed 'ref-stdout' -AllowPlaceholder:$PrintRequestOnly
@@ -650,7 +665,7 @@ switch ($Operation) {
 
             $candStdoutSha = if (-not [string]::IsNullOrWhiteSpace($CandidateStdoutSha256)) {
                 Resolve-HexDigestOrTemplate -Value $CandidateStdoutSha256 -Length 64 -Label 'CandidateStdoutSha256' -TemplateSeed 'cand-stdout' -AllowPlaceholder:$PrintRequestOnly
-            } elseif (-not $PrintRequestOnly -and (Test-Path -LiteralPath (Join-Path $resolvedCandDir 'stdout.txt') -PathType Leaf)) {
+            } elseif (-not $withSteering -and -not $PrintRequestOnly -and (Test-Path -LiteralPath (Join-Path $resolvedCandDir 'stdout.txt') -PathType Leaf)) {
                 (Get-FileHash -LiteralPath (Join-Path $resolvedCandDir 'stdout.txt') -Algorithm SHA256).Hash.ToLowerInvariant()
             } else {
                 Resolve-HexDigestOrTemplate -Value '' -Length 64 -Label 'CandidateStdoutSha256' -TemplateSeed 'cand-stdout' -AllowPlaceholder:$PrintRequestOnly
@@ -659,10 +674,10 @@ switch ($Operation) {
             $refCheckerSha = Resolve-HexDigestOrTemplate -Value $(if ($ReferenceCheckerSha256) { $ReferenceCheckerSha256 } else { $defaultCheckerSha }) `
                 -Length 64 -Label 'ReferenceCheckerSha256' -TemplateSeed 'ref-checker' -AllowPlaceholder:$PrintRequestOnly
             $candCheckerSha = Resolve-HexDigestOrTemplate -Value $(if ($CandidateCheckerSha256) { $CandidateCheckerSha256 } else { $defaultCheckerSha }) `
-                -Length 64 -Label 'CandidateCheckerSha256' -TemplateSeed 'cand-checker' -AllowPlaceholder:$PrintRequestOnly
+                -Length 64 -Label 'CandidateCheckerSha256' -TemplateSeed 'ref-checker' -AllowPlaceholder:$PrintRequestOnly
 
             $refCommit = Resolve-HexDigestOrTemplate -Value $ReferenceSourceCommit -Length 40 -Label 'ReferenceSourceCommit' -TemplateSeed 'ref-commit' -AllowPlaceholder:$PrintRequestOnly
-            $candCommit = Resolve-HexDigestOrTemplate -Value $CandidateSourceCommit -Length 40 -Label 'CandidateSourceCommit' -TemplateSeed 'cand-commit' -AllowPlaceholder:$PrintRequestOnly
+            $candCommit = Resolve-HexDigestOrTemplate -Value $CandidateSourceCommit -Length 40 -Label 'CandidateSourceCommit' -TemplateSeed 'ref-commit' -AllowPlaceholder:$PrintRequestOnly
 
             $renderedDigest = Resolve-HexDigestOrTemplate -Value $RenderedInputSha256 -Length 64 -Label 'RenderedInputSha256' -TemplateSeed 'rendered-input' -AllowPlaceholder:$PrintRequestOnly
             $tokDigest = Resolve-HexDigestOrTemplate -Value $TokenizerMetadataSha256 -Length 64 -Label 'TokenizerMetadataSha256' -TemplateSeed 'tokenizer-metadata' -AllowPlaceholder:$PrintRequestOnly
@@ -671,7 +686,7 @@ switch ($Operation) {
             $compareRequest = [ordered]@{
                 schemaVersion           = 1
                 sampleId                = $SampleId
-                category                = $Category
+                category                = $Category.ToLowerInvariant()
                 renderedInputSha256     = $renderedDigest
                 tokenizerMetadataSha256 = $tokDigest
                 templateSha256          = $tplDigest
@@ -681,15 +696,21 @@ switch ($Operation) {
                     stdoutSha256      = $refStdoutSha
                     checkerSha256     = $refCheckerSha
                     prismSourceCommit = $refCommit
-                    variant           = $ReferenceVariant
+                    variant           = $ReferenceVariant.ToLowerInvariant()
                 }
                 candidate               = [ordered]@{
                     directory         = $resolvedCandDir
                     stdoutSha256      = $candStdoutSha
                     checkerSha256     = $candCheckerSha
                     prismSourceCommit = $candCommit
-                    variant           = $CandidateVariant
+                    variant           = $CandidateVariant.ToLowerInvariant()
                 }
+            }
+            if ($ReferenceResidualDirectionPath) {
+                $compareRequest.reference.residualDirectionPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReferenceResidualDirectionPath)
+            }
+            if ($CandidateResidualDirectionPath) {
+                $compareRequest.candidate.residualDirectionPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CandidateResidualDirectionPath)
             }
         }
 

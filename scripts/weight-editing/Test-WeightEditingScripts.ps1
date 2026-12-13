@@ -646,6 +646,36 @@ Invoke-TestCase -Name 'Invoke-SteeringPipeline.ps1 -PrintRequestOnly across Capt
     }
 }
 
+Invoke-TestCase -Name 'Steering comparison binds each loaded direction including loaded-zero controls' -Body {
+    $steerScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-SteeringPipeline.ps1'
+    $direction = 'C:\Edits\candidate.sb2str02'
+    $preview = (& $steerScript -Operation Compare -CandidateResidualDirectionPath $direction -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    $pair = $preview.teacherForcedCompare.request
+    Assert-True ($pair.candidate.residualDirectionPath -ceq $direction) 'Expected candidate direction path.'
+    Assert-True ($null -eq $pair.reference.PSObject.Properties['residualDirectionPath']) 'Unloaded baseline must omit the steering artifact.'
+    Assert-True ($pair.reference.checkerSha256 -ceq $pair.candidate.checkerSha256) 'Expected matched checker in preview.'
+    $pairArgs = @{
+        Operation = 'Compare'
+        ReferenceResidualDirectionPath = $direction
+        CandidateResidualDirectionPath = $direction
+        ReferenceStdoutSha256 = '1' * 64
+        CandidateStdoutSha256 = '2' * 64
+        ReferenceVariant = 'PQ2'
+        CandidateVariant = 'PQ2'
+    }
+    $loaded = (& $steerScript @pairArgs -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    $pair = $loaded.teacherForcedCompare.request
+    Assert-True ($pair.reference.residualDirectionPath -ceq $direction -and $pair.candidate.residualDirectionPath -ceq $direction) 'Both loaded arms require the direction.'
+    Assert-True ($pair.reference.stdoutSha256 -ceq ('1' * 64) -and $pair.candidate.stdoutSha256 -ceq ('2' * 64)) 'Expected distinct stdout pins.'
+    Assert-True ($pair.reference.variant -ceq 'pq2' -and $pair.candidate.variant -ceq 'pq2') 'Expected canonical variant names.'
+    Assert-Throws -Message 'No silent override of comparison request' -ExpectedPattern 'CompareRequestPath' -Action {
+        [void](& $steerScript @pairArgs -CompareRequestPath 'C:\Edits\request.json' -PrintRequestOnly)
+    }
+    Assert-Throws -Message 'Steering comparison needs frozen stdout identities' -ExpectedPattern 'ReferenceStdoutSha256 is required' -Action {
+        [void](& $steerScript -Operation Compare -CandidateResidualDirectionPath $direction -ReferenceDir $scriptsDir -CandidateDir $scriptsDir -TokenIds @(1, 2))
+    }
+}
+
 Invoke-TestCase -Name 'Steering activation replays the pinned extraction recipe only on explicit request' -Body {
     $steerScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-SteeringPipeline.ps1'
     $evidencePath = [System.IO.Path]::GetTempFileName()
