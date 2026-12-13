@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "9a34a29f047b88a118f303a5ff9b6ae9f6479f75",
+  "sourceRevision": "f36ea90003b96964a83fca1cfd742ace5a177fe5",
   "exclusions": [
     {
       "path": ".git",
@@ -118,13 +118,13 @@
     {
       "path": "Cargo.lock",
       "bytes": 146284,
-      "sha256": "0c30a94fd3f50d199cb1c14109bfc394bcecb91e31d36a7899617b9eddda28ab",
+      "sha256": "7a5ee041b212e86087205f86c8010a422258002d989ed7621073f780c8cec18c",
       "family": "native-asr"
     },
     {
       "path": "Cargo.toml",
       "bytes": 7619,
-      "sha256": "e09f7466e9f5f2b778a4d022e66986fb5449eb9e0aaad17a419656112c7693d8",
+      "sha256": "5851f4a6c86987debbbc50b06c9d6d65e1c4428fe2aa67490a9e7805a6e63efd",
       "family": "msvc-unwind"
     },
     {
@@ -304,7 +304,7 @@
     {
       "path": "tools/native-reference/pins.json",
       "bytes": 708,
-      "sha256": "128272a3e26cf6a576c7c228ca020b4348a17bf7aa6cd4c870e9595c7494f3c0",
+      "sha256": "b970bcb3611636737f5d01bf6f0d0e2d42a990f262727d4308a199b3f97f5207",
       "family": "publisher-runtime"
     }
   ]
