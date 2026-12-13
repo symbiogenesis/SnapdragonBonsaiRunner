@@ -1295,17 +1295,41 @@ fn calibrate_threshold(
     Ok(normalize_zero_f32(threshold))
 }
 
+// Only pinned writer captures guarantee one aligned row per prompt at the
+// actual projection site. A large layer total could be the same prompt every time.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WriterCoverage {
+    positive_active_layers: Vec<usize>,
+    negative_active_layers: Vec<usize>,
+    preserve_active_layers: Vec<usize>,
+}
+
+impl WriterCoverage {
+    fn for_evidence(evidence: Option<&CaptureEvidence>, inputs: &LoadedInputs) -> Option<Self> {
+        if evidence?.capture_site == capture_evidence::CaptureSite::PostBlock {
+            return None;
+        }
+        Some(Self {
+            positive_active_layers: vec![0; inputs.positive[0].len()],
+            negative_active_layers: vec![0; inputs.negative[0].len()],
+            preserve_active_layers: vec![0; inputs.preserve.as_ref().map_or(0, |v| v[0].len())],
+        })
+    }
+}
+
 /// Count captured rows with at least one nonzero steering coefficient at
 /// scale one. Live trajectories and response quality require separate evidence.
-fn active_rows(entry: &SteeringEntry, rows: &[Vec<f32>]) -> usize {
+fn active_rows(entry: &SteeringEntry, rows: &[Vec<f32>], mut hits: Option<&mut [usize]>) -> usize {
     rows.iter()
-        .filter(|row| {
+        .enumerate()
+        .filter(|&(index, row)| {
             if let Some(detector) = &entry.cast_detector
                 && dot_f32(row, detector) <= f64::from(entry.cast_threshold)
             {
                 return false;
             }
-            entry.basis.iter().enumerate().any(|(i, direction)| {
+            let active = entry.basis.iter().enumerate().any(|(i, direction)| {
                 let dot = dot_f32(row, direction);
                 entry.alphas[i] != 0.0
                     && if entry.rectified_half_space {
@@ -1313,7 +1337,11 @@ fn active_rows(entry: &SteeringEntry, rows: &[Vec<f32>]) -> usize {
                     } else {
                         dot != 0.0
                     }
-            })
+            });
+            if active && let Some(counts) = hits.as_deref_mut() {
+                counts[index] += 1;
+            }
+            active
         })
         .count()
 }
@@ -1645,6 +1673,7 @@ fn select_v1_layer_pos(selected_layers: &[u32], peak_layer: Option<f64>) -> usiz
 fn extract(req: &ExtractRequest) -> crate::Result<Value> {
     validate_extract_request(req)?;
     let inputs = load_extract_inputs(req)?;
+    let mut coverage = WriterCoverage::for_evidence(req.capture_evidence.as_ref(), &inputs);
     if req.export_v1_path.is_some() && inputs.dim != V1_DIM {
         return Err(format!(
             "exportV1Path requires model hidden dim == {V1_DIM}, got {}.",
@@ -1802,9 +1831,27 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
             positive_count: layer_vecs.positive.len(),
             negative_count: layer_vecs.negative.len(),
             preserve_count: layer_vecs.preserve.map_or(0, <[Vec<f32>]>::len),
-            positive_active_count: active_rows(&entry, layer_vecs.positive),
-            negative_active_count: active_rows(&entry, layer_vecs.negative),
-            preserve_active_count: active_rows(&entry, layer_vecs.preserve.unwrap_or_default()),
+            positive_active_count: active_rows(
+                &entry,
+                layer_vecs.positive,
+                coverage
+                    .as_mut()
+                    .map(|c| c.positive_active_layers.as_mut_slice()),
+            ),
+            negative_active_count: active_rows(
+                &entry,
+                layer_vecs.negative,
+                coverage
+                    .as_mut()
+                    .map(|c| c.negative_active_layers.as_mut_slice()),
+            ),
+            preserve_active_count: active_rows(
+                &entry,
+                layer_vecs.preserve.unwrap_or_default(),
+                coverage
+                    .as_mut()
+                    .map(|c| c.preserve_active_layers.as_mut_slice()),
+            ),
         });
         entries.push(entry);
     }
@@ -1865,6 +1912,7 @@ fn extract(req: &ExtractRequest) -> crate::Result<Value> {
         "withdrawalTokens": bundle.withdrawal_tokens,
         "exportV1": export_v1,
         "captureInventory": inputs.capture_inventory,
+        "writerCoverage": coverage,
         "layers": diagnostics
     }))
 }
@@ -2276,6 +2324,7 @@ mod tests {
         request["operation"] = json!("extract");
         request["outputPath"] = json!(output);
         let receipt = run(request.clone())?;
+        assert!(receipt["writerCoverage"].is_null());
         assert_eq!(
             receipt["captureInventory"]["producer"]["modelSha256"],
             model
@@ -2364,7 +2413,17 @@ mod tests {
                 .remove("captureSite");
             assert!(run(unpinned).is_err_and(|e| e.contains("captureSite")));
             assert!(!output.exists());
+            let mut zero = request.clone();
+            zero["baseAlpha"] = json!(0.0);
+            let disabled = run(zero)?;
+            assert_eq!(
+                disabled["writerCoverage"]["positiveActiveLayers"],
+                json!([0])
+            );
             let result = run(request)?;
+            assert_eq!(result["writerCoverage"]["positiveActiveLayers"], json!([1]));
+            assert_eq!(result["writerCoverage"]["negativeActiveLayers"], json!([0]));
+            assert_eq!(result["writerCoverage"]["preserveActiveLayers"], json!([]));
             assert_eq!(result["captureSite"], site);
             assert_eq!(result["captureInventory"]["producer"]["captureSite"], site);
             let bytes = std::fs::read(output).map_err(|e| e.to_string())?;
