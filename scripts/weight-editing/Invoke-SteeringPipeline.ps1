@@ -9,8 +9,9 @@ Wraps `swift_model_check residual-capture` (`Capture`), `bonsai-tools steering-e
 WeightEditing.Common.psm1 budget tracking and host power snapshots, with zero Python.
 Activate replays the extraction recipe for the Bonsai base identified by the
 capture evidence. Only -ReplaceExisting may override a prior local choice.
-For writer captures, repeat -CaptureSite on Extract and Activate to select the
-matching site mask. The default post-block format works with earlier checkers.
+For writer captures, declare captureSite in the evidence. Extract and Activate
+select the corresponding site mask. The default post-block capture format works
+with earlier checkers.
 For Compare, supply the matching residual direction file for each arm that
 loaded one, including loaded-zero controls. Pin both stdout digests to bind
 the settings reported by the checker.
@@ -296,6 +297,9 @@ $compareReceipt = $null
 switch ($Operation) {
     'Capture' {
         [void](Assert-WithinBudget -Tracker $tracker -Stage 'swift-model-check-residual-capture')
+        if ($CaptureSite -ne 'post-block' -and $ResidualDirectionSpec) {
+            throw 'Writer calibration requires an unsteered capture. Omit -ResidualDirectionSpec.'
+        }
         $checkerPin = Resolve-HexDigestOrTemplate -Value $ExpectedCheckerSha256 -Length 64 -Label 'ExpectedCheckerSha256' -TemplateSeed 'capture-checker' -AllowPlaceholder:$PrintRequestOnly
         if ($PrintRequestOnly) {
             $isNariq = $ModelProfile -like 'nariq-*'
@@ -439,6 +443,23 @@ switch ($Operation) {
 
     { $_ -in 'Extract', 'Activate' } {
         $activate = $Operation -eq 'Activate'
+        if ($CaptureEvidencePath) {
+            $captureEvidence = Get-Content -Raw -Encoding utf8 -LiteralPath $CaptureEvidencePath | ConvertFrom-Json -Depth 16 -NoEnumerate
+            if ($null -eq $captureEvidence) {
+                throw '-CaptureEvidencePath must contain a capture evidence object.'
+            }
+            $pinnedSite = if ($captureEvidence.PSObject.Properties['captureSite']) {
+                $captureEvidence.captureSite
+            } else {
+                'post-block'
+            }
+            if ($PSBoundParameters.ContainsKey('CaptureSite') -and $CaptureSite -ne $pinnedSite) {
+                throw '-CaptureSite conflicts with captureEvidence.captureSite.'
+            }
+            $CaptureSite = $pinnedSite
+        } elseif ($CaptureSite -ne 'post-block' -and -not $PrintRequestOnly) {
+            throw 'Writer calibration requires -CaptureEvidencePath with captureSite.'
+        }
         if ($CaptureSite -ne 'post-block') {
             $writerMask = if ($CaptureSite -eq 'attention') { 6 } else { 8 }
             if ($PSBoundParameters.ContainsKey('SiteMask') -and $SiteMask -ne $writerMask) {
@@ -501,7 +522,7 @@ switch ($Operation) {
             defaultNormPreserving = $DefaultNormPreserving
         }
         if ($CaptureEvidencePath) {
-            $request.captureEvidence = Get-Content -Raw -Encoding utf8 -LiteralPath $CaptureEvidencePath | ConvertFrom-Json -Depth 16
+            $request.captureEvidence = $captureEvidence
         }
 
         if ($PreserveCapturePaths.Count -gt 0) {

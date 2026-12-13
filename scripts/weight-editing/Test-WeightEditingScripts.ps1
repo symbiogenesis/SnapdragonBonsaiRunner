@@ -672,6 +672,12 @@ Invoke-TestCase -Name 'Steering capture uses matching writer sites, pins and fit
     Assert-Throws -Message 'Conflicting layer and writer arguments' -ExpectedPattern 'only layers' -Action {
         [void](& $steerScript -Operation Capture -CaptureSite attention -LayerSelection 'ffn-down@all' -PrintRequestOnly)
     }
+    Assert-Throws -Message 'Writer capture cannot apply a prior direction' -ExpectedPattern 'unsteered' -Action {
+        [void](& $steerScript -Operation Capture -CaptureSite attention -ResidualDirectionSpec 'C:\Edits\prior.bin:0.0' -PrintRequestOnly)
+    }
+    Assert-Throws -Message 'Writer fitting requires evidence' -ExpectedPattern 'CaptureEvidencePath' -Action {
+        [void](& $steerScript -Operation Extract -CaptureSite attention)
+    }
     Assert-Throws -Message 'Drop no CAST threshold' -ExpectedPattern 'requires -CastGate' -Action {
         [void](& $steerScript -Operation Extract -CastThresholdQuantile 0.9 -PrintRequestOnly)
     }
@@ -718,6 +724,7 @@ Invoke-TestCase -Name 'Steering activation replays the pinned extraction recipe 
             modelSha256 = 'a' * 64
             checkerSha256 = 'b' * 64
             graphIdentity = 'fixture'
+            captureSite = 'attention'
             backend = 'neon'
             rowWorkers = 4
             positive = @(@{ path = 'C:\Edits\target.json'; sha256 = '1' * 64; promptTokensSha256 = '2' * 64 })
@@ -726,7 +733,6 @@ Invoke-TestCase -Name 'Steering activation replays the pinned extraction recipe 
         [System.IO.File]::WriteAllText($evidencePath, ($evidence | ConvertTo-Json -Depth 8))
         $recipe = @{
             CaptureEvidencePath = $evidencePath
-            CaptureSite = 'attention'
             PositiveCapturePaths = @('C:\Edits\target.sb2cap01')
             NegativeCapturePaths = @('C:\Edits\contrast.sb2cap01')
             Rank = 2
@@ -746,6 +752,9 @@ Invoke-TestCase -Name 'Steering activation replays the pinned extraction recipe 
         }
         Assert-True ($nested.captureEvidence.positive[0].promptTokensSha256 -ceq ('2' * 64)) 'Expected original prompt pin.'
         Assert-True ($nested.siteMask -eq 6) 'Expected the attention mask in activation.'
+        Assert-Throws -Message 'Wrong writer in capture evidence' -ExpectedPattern 'captureEvidence.captureSite' -Action {
+            [void](& $steerScript -Operation Extract -CaptureSite ffn-down @recipe)
+        }
         Assert-True ($nested.negativeCapturePaths[0] -ceq 'C:\Edits\contrast.sb2cap01') 'Expected original contrast path.'
         Assert-True ($nested.rank -eq 2 -and $nested.depthCurve -ceq 'cosine' -and $nested.castGate) 'Expected replayed fit options.'
         Assert-True ($nested.withdrawalTokens -eq 32 -and $nested.defaultNormPreserving -eq $false) 'Expected replayed runtime controls.'
@@ -762,6 +771,10 @@ Invoke-TestCase -Name 'Steering activation replays the pinned extraction recipe 
         }
         Assert-Throws -Message 'Ordinary extraction cannot activate' -ExpectedPattern 'apply only' -Action {
             [void](& $steerScript -Operation Extract -ReplaceExisting @recipe)
+        }
+        [System.IO.File]::WriteAllText($evidencePath, 'null')
+        Assert-Throws -Message 'Explicit evidence cannot fall back to unbound extraction' -ExpectedPattern 'evidence object' -Action {
+            [void](& $steerScript -Operation Extract @recipe)
         }
     } finally {
         Remove-Item -LiteralPath $evidencePath -Force
