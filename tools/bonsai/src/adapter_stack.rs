@@ -379,18 +379,18 @@ fn parse_lora_adapter_gguf(path: &Path, label: &str) -> Result<ParsedAdapter> {
         }
     }
 
-    let mut pairs_by_base: BTreeMap<String, (Option<&str>, Option<&str>)> = BTreeMap::new();
-    for tensor_name in index.tensors.keys() {
+    let mut pairs_by_base = BTreeMap::<&str, (Option<_>, Option<_>)>::new();
+    for (tensor_name, descriptor) in &index.tensors {
         let Some((base, factor @ ("lora_a" | "lora_b"))) = tensor_name.rsplit_once('.') else {
             return Err(format!(
                 "Unsupported tensor suffix '{tensor_name}' in {label}; expected .lora_a or .lora_b."
             ));
         };
-        let entry = pairs_by_base.entry(base.to_owned()).or_default();
+        let entry = pairs_by_base.entry(base).or_default();
         if factor == "lora_a" {
-            entry.0 = Some(tensor_name.as_str());
+            entry.0 = Some(descriptor);
         } else {
-            entry.1 = Some(tensor_name.as_str());
+            entry.1 = Some(descriptor);
         }
     }
     if pairs_by_base.is_empty() {
@@ -403,19 +403,11 @@ fn parse_lora_adapter_gguf(path: &Path, label: &str) -> Result<ParsedAdapter> {
     let mut targets = Vec::with_capacity(pairs_by_base.len());
 
     for (base_name, (maybe_a, maybe_b)) in pairs_by_base {
-        let (Some(a_name), Some(b_name)) = (maybe_a, maybe_b) else {
+        let (Some(a_desc), Some(b_desc)) = (maybe_a, maybe_b) else {
             return Err(format!(
                 "Incomplete LoRA A/B pair for '{base_name}' in {label}."
             ));
         };
-        let a_desc = index
-            .tensors
-            .get(a_name)
-            .ok_or_else(|| format!("Missing tensor descriptor '{a_name}'."))?;
-        let b_desc = index
-            .tensors
-            .get(b_name)
-            .ok_or_else(|| format!("Missing tensor descriptor '{b_name}'."))?;
         if a_desc.dimensions.len() != 2 || b_desc.dimensions.len() != 2 {
             return Err(format!(
                 "LoRA tensors for '{base_name}' must be 2D in {label}."
@@ -427,7 +419,7 @@ fn parse_lora_adapter_gguf(path: &Path, label: &str) -> Result<ParsedAdapter> {
             ));
         }
 
-        let (layer, family, category) = classify_target_family(&base_name)?;
+        let (layer, family, category) = classify_target_family(base_name)?;
         let (in_features, out_features, rank) = if base_name == "token_embd.weight" {
             let r_a =
                 usize::try_from(a_desc.dimensions[0]).map_err(|_| "Dimension exceeds usize.")?;
@@ -518,11 +510,11 @@ fn parse_lora_adapter_gguf(path: &Path, label: &str) -> Result<ParsedAdapter> {
         };
         let sparse_a_savings_bytes = a_dense_bytes.saturating_sub(effective_a_bytes);
         let swift_dims_match = swift_dims
-            .get(&base_name)
+            .get(base_name)
             .map(|&(exp_in, exp_out, _)| exp_in == in_features && exp_out == out_features);
 
         targets.push(ParsedAdapterTarget {
-            base_name,
+            base_name: base_name.to_owned(),
             layer,
             family,
             category,
@@ -864,14 +856,14 @@ struct OverlapSummary {
 fn compute_stack_interference(adapters: &[ParsedAdapter]) -> Result<OverlapSummary> {
     let mut target_maps: Vec<BTreeMap<&str, &ParsedAdapterTarget>> =
         Vec::with_capacity(adapters.len());
-    let mut target_holders: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut target_holders: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
 
     for (idx, adapter) in adapters.iter().enumerate() {
         let mut map = BTreeMap::new();
         for target in &adapter.targets {
             map.insert(target.base_name.as_str(), target);
             target_holders
-                .entry(target.base_name.clone())
+                .entry(target.base_name.as_str())
                 .or_default()
                 .push(idx);
         }
@@ -2111,6 +2103,12 @@ mod tests {
         assert_eq!(out["adapters"][3]["envelope"]["hasSsmOut"], true);
         assert_eq!(out["adapters"][3]["envelope"]["hasOutput"], true);
         assert_eq!(out["overlappingTargetCount"], 1);
+        assert_eq!(
+            out["overlappingTargets"],
+            json!([{"target":"blk.0.ffn_down.weight","adapterIndices":[0,1]}])
+        );
+        assert_eq!(out["highInterferenceSites"][0]["rankA"], 2);
+        assert_eq!(out["highInterferenceSites"][0]["rankB"], 1);
         assert_eq!(out["highInterferenceCount"], 1);
         let b_ov = out["highInterferenceSites"][0]["bFrobeniusOverlap"]
             .as_f64()
