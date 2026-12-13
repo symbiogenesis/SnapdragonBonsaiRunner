@@ -186,6 +186,9 @@ a local Git tag ahead of CI. CI creates remote tags during publication.
 After an interruption, inspect the reported run and resolve its failure.
 Resume with `-Publish` and the original operation name. An unnamed `-Publish`
 follows the active reservation even after the local version changed.
+If either repository still has a preparation ref or an older preparation
+receipt, the coordinator requires the original `plan.json` even before Runner
+reserves `main`. Restore that plan from a trusted copy before resuming.
 Transient GitHub reads use bounded backoff. An ambiguous dispatch is recovered
 by looking up the original run without submitting another request.
 If Runner changed before preparation, review `-RefreshRunnerSource` on that

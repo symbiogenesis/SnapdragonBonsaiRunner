@@ -978,11 +978,13 @@ Every request and redirect requires a credential-free HTTPS URL; artifact reques
 follow at most ten redirects within the caller's existing aggregate deadline.
 The client requests identity encoding, streams bounded buffers into an exclusively
 owned partial, and validates resumed `Content-Range` and response lengths against
-the locked total before appending. A server that ignores Range can restart from
-its full response only after safely truncating that same owned partial. Network
-resolution and connection each have a five-second limit. Artifact header and
-individual read/write waits allow up to 60 seconds without restarting the aggregate
-deadline. The caller polls cancellation and that deadline every 50 ms, shuts down
+the locked total before appending. If the server ignores Range, the client
+checks space for a full restart and keeps the partial until it has a valid
+first block to write. Once the restart begins, only bytes from the new response
+remain in the partial. Network resolution and connection each have a five-second
+limit. Artifact header and individual read/write waits allow up to 60 seconds
+without restarting the aggregate deadline. The caller polls cancellation and
+that deadline every 50 ms, shuts down
 the client's sockets when either fires, and joins the scoped HTTP worker before
 returning. Resolution and connection already in progress retain their shorter
 limits; no HTTP worker is detached. Windows uses Schannel and the system trust store.
