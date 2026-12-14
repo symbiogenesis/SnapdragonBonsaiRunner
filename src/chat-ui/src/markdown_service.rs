@@ -38,6 +38,7 @@ const STARTUP_LIMIT: Duration = Duration::from_secs(10);
 const REQUEST_LIMIT: Duration = Duration::from_secs(2);
 const CLEANUP_LIMIT: Duration = Duration::from_secs(5);
 const MAX_WORKER_RESTARTS: usize = 2;
+const STORAGE_CHECK_INTERVAL_POLLS: u32 = 10;
 
 static SLOT: WorkerSlot = WorkerSlot::new();
 
@@ -656,15 +657,23 @@ fn supervise(shared: &Shared, requests: &Receiver<Request>, image: &Path) {
             );
             break;
         };
-        let startup_event = await_event(shared, &process, &events, startup);
-        let ready = matches!(startup_event, Some(protocol::Event::Ready));
-        let mut protocol_error = startup_event.is_some() && !ready;
+        let startup_event = await_event(shared, &process, &prepared, &events, startup);
+        let ready = matches!(startup_event, AwaitOutcome::Event(protocol::Event::Ready));
+        let mut protocol_error = matches!(
+            startup_event,
+            AwaitOutcome::StorageExhausted | AwaitOutcome::Event(_)
+        ) && !ready;
         if ready {
             shared.ready();
             let mut request = initial.or_else(|| next_request(shared, requests, false));
             while let Some(current) = request {
                 if !shared.cancelled.load(Ordering::Acquire) && shared.pending(current.ticket) {
                     let ticket = current.ticket;
+                    if prepared.check_storage_budget(&process).is_err() {
+                        protocol_error = true;
+                        shared.fail_ticket(ticket);
+                        break;
+                    }
                     let markdown_request = match &current.kind {
                         RequestKind::Markdown { source, decode } => {
                             Some((Arc::clone(source), *decode))
@@ -684,8 +693,10 @@ fn supervise(shared: &Shared, requests: &Receiver<Request>, image: &Path) {
                         break;
                     }
                     let deadline = Instant::now() + REQUEST_LIMIT;
-                    match await_event(shared, &process, &events, deadline) {
-                        Some(protocol::Event::Response(actual, bytes)) if actual == ticket => {
+                    match await_event(shared, &process, &prepared, &events, deadline) {
+                        AwaitOutcome::Event(protocol::Event::Response(actual, bytes))
+                            if actual == ticket =>
+                        {
                             if let Some((source, decode)) = markdown_request {
                                 if decode {
                                     if let Some(decoded) = wire::decode(&source, &bytes) {
@@ -703,12 +714,15 @@ fn supervise(shared: &Shared, requests: &Receiver<Request>, image: &Path) {
                                 shared.complete(ticket, bytes);
                             }
                         }
-                        Some(protocol::Event::Response(_, _) | protocol::Event::Ready) => {
+                        AwaitOutcome::Event(
+                            protocol::Event::Response(_, _) | protocol::Event::Ready,
+                        )
+                        | AwaitOutcome::StorageExhausted => {
                             protocol_error = true;
                             shared.fail_ticket(ticket);
                             break;
                         }
-                        None => {
+                        AwaitOutcome::Closed => {
                             shared.fail_ticket(ticket);
                             break;
                         }
@@ -718,6 +732,9 @@ fn supervise(shared: &Shared, requests: &Receiver<Request>, image: &Path) {
             }
         } else if let Some(unserved) = initial {
             shared.fail_ticket(unserved.ticket);
+        }
+        if !protocol_error && prepared.check_storage_budget(&process).is_err() {
+            protocol_error = true;
         }
         // Release channel waiters before terminating the exact process: a hostile
         // worker may have stalled either a pipe read or a pipe write.
@@ -746,23 +763,41 @@ fn supervise(shared: &Shared, requests: &Receiver<Request>, image: &Path) {
     }
 }
 
+enum AwaitOutcome {
+    Event(protocol::Event),
+    StorageExhausted,
+    Closed,
+}
+
 fn await_event(
     shared: &Shared,
     process: &OwnedProcess,
+    prepared: &ownership::Prepared,
     events: &Receiver<protocol::Event>,
     deadline: Instant,
-) -> Option<protocol::Event> {
+) -> AwaitOutcome {
+    let mut poll_tick = 0_u32;
     while !shared.cancelled.load(Ordering::Acquire) && Instant::now() < deadline {
+        if poll_tick == 0 && prepared.check_storage_budget(process).is_err() {
+            return AwaitOutcome::StorageExhausted;
+        }
         match events.recv_timeout(POLL.min(deadline.saturating_duration_since(Instant::now()))) {
-            Ok(event) => return Some(event),
-            Err(RecvTimeoutError::Disconnected) => return None,
+            Ok(event) => {
+                return if prepared.check_storage_budget(process).is_err() {
+                    AwaitOutcome::StorageExhausted
+                } else {
+                    AwaitOutcome::Event(event)
+                };
+            }
+            Err(RecvTimeoutError::Disconnected) => return AwaitOutcome::Closed,
             Err(RecvTimeoutError::Timeout) => {}
         }
         if !matches!(process.try_wait(), Ok(None)) {
-            return None;
+            return AwaitOutcome::Closed;
         }
+        poll_tick = (poll_tick + 1) % STORAGE_CHECK_INTERVAL_POLLS;
     }
-    None
+    AwaitOutcome::Closed
 }
 
 #[cfg(test)]

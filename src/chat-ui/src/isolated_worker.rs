@@ -17,7 +17,10 @@ use std::{
 };
 
 use bonsai_windows_credentials::PrivateDirectory;
-use bonsai_windows_process::{OwnedProcess, ProcessSpec, SandboxNetwork, SandboxPolicy};
+use bonsai_windows_process::{
+    MAX_WORKER_PRIVATE_STORAGE_BYTES, MAX_WORKER_PRIVATE_STORAGE_ENTRIES, OwnedProcess,
+    ProcessSpec, SandboxNetwork, SandboxPolicy, check_private_storage_roots,
+};
 
 /// Opened directory ancestors plus leaf handle preventing path rebinding through worker teardown.
 pub(crate) struct PathLock {
@@ -160,6 +163,49 @@ impl Drop for WorkerScratch {
     }
 }
 
+/// Verifies a [`WorkerScratch`] tree stays within the 64 MiB and 1,024-entry private storage caps.
+pub(crate) fn check_scratch_private_storage(scratch: &WorkerScratch) -> io::Result<(u64, usize)> {
+    let root = scratch.path()?.to_path_buf();
+    check_private_storage_roots(
+        std::slice::from_ref(&root),
+        MAX_WORKER_PRIVATE_STORAGE_BYTES,
+        MAX_WORKER_PRIVATE_STORAGE_ENTRIES,
+    )
+}
+
+/// Enforces the 64 MiB and 1,024-entry private storage caps across the worker's
+/// contained storage roots and private scratch directory.
+pub(crate) fn check_worker_private_storage(
+    process: &OwnedProcess,
+    scratch: &WorkerScratch,
+) -> io::Result<(u64, usize)> {
+    let budget = process.check_private_storage_budget(
+        MAX_WORKER_PRIVATE_STORAGE_BYTES,
+        MAX_WORKER_PRIVATE_STORAGE_ENTRIES,
+    )?;
+    let _scratch_budget = check_scratch_private_storage(scratch)?;
+    Ok(budget)
+}
+
+/// Live storage-budget verifier bound to an active sandboxed worker and its scratch tree.
+pub(crate) struct WorkerStorage<'a> {
+    process: &'a OwnedProcess,
+    scratch: &'a WorkerScratch,
+    error: &'static str,
+}
+
+impl WorkerStorage<'_> {
+    /// Fails closed when private scratch or AppContainer storage exceeds 64 MiB or 1,024 entries.
+    pub(crate) fn check<E>(&self) -> Result<(), E>
+    where
+        E: From<&'static str>,
+    {
+        check_worker_private_storage(self.process, self.scratch)
+            .map(|_| ())
+            .map_err(|_| E::from(self.error))
+    }
+}
+
 struct Quarantined {
     _source: Option<PathLock>,
     _executable: PathLock,
@@ -296,6 +342,7 @@ pub(crate) struct WorkerErrors {
     pub(crate) reboot_pending: &'static str,
     pub(crate) unavailable: &'static str,
     pub(crate) protocol: &'static str,
+    pub(crate) storage: &'static str,
     pub(crate) cleanup: &'static str,
 }
 
@@ -306,7 +353,7 @@ pub(crate) fn run_sandboxed_piped<R, E, H>(
     cleanup_limit: Duration,
     errors: WorkerErrors,
     start_reader: impl FnOnce(File, File) -> io::Result<(JoinHandle<()>, H)>,
-    relay: impl FnOnce(H) -> Result<R, E>,
+    relay: impl FnOnce(H, &WorkerStorage<'_>) -> Result<R, E>,
 ) -> Result<R, E>
 where
     E: From<&'static str>,
@@ -341,9 +388,32 @@ where
             return Err(E::from(errors.cleanup));
         }
         drop(process);
+        if launch.scratch.cleanup().is_err() {
+            slot.close_admission();
+            return Err(E::from(errors.cleanup));
+        }
         return Err(E::from(errors.isolation));
     };
-    let result = relay(host_state);
+    let mut result = {
+        let storage = WorkerStorage {
+            process: &process,
+            scratch: &launch.scratch,
+            error: errors.storage,
+        };
+        let mut relay_result = match storage.check::<E>() {
+            Ok(()) => relay(host_state, &storage),
+            Err(storage_err) => {
+                drop(host_state);
+                Err(storage_err)
+            }
+        };
+        if relay_result.is_ok()
+            && let Err(storage_err) = storage.check::<E>()
+        {
+            relay_result = Err(storage_err);
+        }
+        relay_result
+    };
     // `host_state` (channel endpoints) is dropped before exit/stop so the reader wakes cleanly.
     let teardown = finish_worker_teardown(&result, &process, cleanup_limit);
     if matches!(teardown, TeardownOutcome::QuarantineNeeded) {
@@ -356,7 +426,9 @@ where
         drop(process);
         return Err(E::from(errors.cleanup));
     }
-    reader.join().map_err(|_| E::from(errors.protocol))?;
+    if reader.join().is_err() && result.is_ok() {
+        result = Err(E::from(errors.protocol));
+    }
     drop(process);
     if launch.scratch.cleanup().is_err() {
         slot.close_admission();
@@ -412,19 +484,30 @@ fn finish_worker_teardown<R, E>(
     decide_teardown(relay_ok, wait_clean, || process.stop(cleanup_limit).is_ok())
 }
 
-/// Polls a bounded worker channel until an item arrives, `deadline` expires, or `cancelled` is set.
+const STORAGE_CHECK_INTERVAL_POLLS: u32 = 10;
+
+/// Polls a bounded worker channel until an item arrives, `deadline` expires, `cancelled` is set, or storage exceeds bounds.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Carries explicit channel, cancellation, deadline, poll cadence, storage check, and failure mappers."
+)]
 pub(crate) fn recv_until<T, E>(
     receiver: &Receiver<Result<T, E>>,
     cancelled: &AtomicBool,
     deadline: Instant,
     poll: Duration,
+    mut check_storage: impl FnMut() -> Result<(), E>,
     on_cancel: impl FnOnce() -> E,
     on_timeout: impl FnOnce() -> E,
     on_disconnect: impl FnOnce() -> E,
 ) -> Result<T, E> {
+    let mut poll_tick = 0_u32;
     loop {
         if cancelled.load(Ordering::Acquire) {
             return Err(on_cancel());
+        }
+        if poll_tick == 0 {
+            check_storage()?;
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -432,15 +515,18 @@ pub(crate) fn recv_until<T, E>(
         }
         match receiver.recv_timeout(poll.min(remaining)) {
             Ok(result) => {
-                return if cancelled.load(Ordering::Acquire) {
-                    Err(on_cancel())
-                } else {
-                    result
-                };
+                if cancelled.load(Ordering::Acquire) {
+                    return Err(on_cancel());
+                }
+                if result.is_ok() {
+                    check_storage()?;
+                }
+                return result;
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Err(on_disconnect()),
         }
+        poll_tick = (poll_tick + 1) % STORAGE_CHECK_INTERVAL_POLLS;
     }
 }
 
@@ -462,7 +548,26 @@ pub(crate) fn le_u64(bytes: &[u8], offset: usize) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{TeardownOutcome, decide_teardown};
+    use super::{
+        MAX_WORKER_PRIVATE_STORAGE_BYTES, MAX_WORKER_PRIVATE_STORAGE_ENTRIES, PathLock,
+        TeardownOutcome, WorkerScratch, check_private_storage_roots, check_scratch_private_storage,
+        decide_teardown,
+    };
+    use std::{
+        fs::{self, File},
+        io,
+        path::PathBuf,
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    struct TempDirCleanup(PathBuf);
+
+    impl Drop for TempDirCleanup {
+        fn drop(&mut self) {
+            let _removed = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn teardown_stops_worker_before_deciding_quarantine_on_unclean_exit() {
@@ -521,5 +626,175 @@ mod tests {
             TeardownOutcome::Confirmed
         );
         assert_eq!(stop_calls, 5);
+    }
+
+    #[test]
+    fn worker_scratch_budget_rejects_byte_and_entry_exhaustion_and_cleans_up_on_drop()
+    -> io::Result<()> {
+        let scratch = WorkerScratch::create(Some("worker.stderr"))?;
+        let scratch_path = scratch.path()?.to_path_buf();
+        let worker_dir = scratch.worker_dir()?;
+        assert_eq!(check_scratch_private_storage(&scratch)?, (0, 1));
+        assert_eq!(
+            check_private_storage_roots(
+                std::slice::from_ref(&worker_dir),
+                MAX_WORKER_PRIVATE_STORAGE_BYTES,
+                MAX_WORKER_PRIVATE_STORAGE_ENTRIES,
+            )?,
+            (0, 0)
+        );
+
+        let stderr_path = scratch_path.join("worker.stderr");
+        fs::write(&stderr_path, b"diagnostic tail\n")?;
+        assert_eq!(check_scratch_private_storage(&scratch)?, (16, 2));
+
+        // Byte exhaustion (> 64 MiB) rejects via both the scratch helper and direct root check.
+        let oversized = worker_dir.join("oversized.bin");
+        let file = File::create(&oversized)?;
+        file.set_len(MAX_WORKER_PRIVATE_STORAGE_BYTES + 1)?;
+        drop(file);
+        assert_eq!(
+            check_scratch_private_storage(&scratch)
+                .err()
+                .map(|err| err.kind()),
+            Some(io::ErrorKind::InvalidInput)
+        );
+        assert_eq!(
+            check_private_storage_roots(
+                std::slice::from_ref(&worker_dir),
+                MAX_WORKER_PRIVATE_STORAGE_BYTES,
+                MAX_WORKER_PRIVATE_STORAGE_ENTRIES,
+            )
+            .err()
+            .map(|err| err.kind()),
+            Some(io::ErrorKind::InvalidInput)
+        );
+        fs::remove_file(&oversized)?;
+        assert_eq!(check_scratch_private_storage(&scratch)?, (16, 2));
+
+        // Entry exhaustion (> 1,024 entries) rejects via both checks.
+        for idx in 0..=MAX_WORKER_PRIVATE_STORAGE_ENTRIES {
+            File::create(worker_dir.join(format!("e{idx}.tmp")))?;
+        }
+        assert_eq!(
+            check_scratch_private_storage(&scratch)
+                .err()
+                .map(|err| err.kind()),
+            Some(io::ErrorKind::InvalidInput)
+        );
+        assert_eq!(
+            check_private_storage_roots(
+                std::slice::from_ref(&worker_dir),
+                MAX_WORKER_PRIVATE_STORAGE_BYTES,
+                MAX_WORKER_PRIVATE_STORAGE_ENTRIES,
+            )
+            .err()
+            .map(|err| err.kind()),
+            Some(io::ErrorKind::InvalidInput)
+        );
+        for idx in 0..=MAX_WORKER_PRIVATE_STORAGE_ENTRIES {
+            fs::remove_file(worker_dir.join(format!("e{idx}.tmp")))?;
+        }
+        assert_eq!(check_scratch_private_storage(&scratch)?, (16, 2));
+
+        // Dropping WorkerScratch removes stderr, worker, and private root cleanly.
+        drop(scratch);
+        assert!(!scratch_path.exists());
+
+        // Explicit cleanup is also complete and idempotent.
+        let mut explicit = WorkerScratch::create(Some("worker.stderr"))?;
+        let explicit_path = explicit.path()?.to_path_buf();
+        fs::write(explicit_path.join("worker.stderr"), b"tail")?;
+        explicit.cleanup()?;
+        assert!(!explicit_path.exists());
+        explicit.cleanup()?;
+
+        // Unexpected files left inside worker fail cleanup closed without recursive traversal.
+        let mut dirty = WorkerScratch::create(None)?;
+        let dirty_path = dirty.path()?.to_path_buf();
+        let _guard = TempDirCleanup(dirty_path.clone());
+        fs::write(dirty.worker_dir()?.join("unexpected.bin"), b"stray")?;
+        assert!(dirty.cleanup().is_err());
+        assert!(dirty_path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn path_lock_blocks_nested_rename_deletion_and_reparse_while_allowing_sibling_publication()
+    -> io::Result<()> {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        let root = std::env::temp_dir().join(format!(
+            "Bonsai-PathLock-{}-{}",
+            std::process::id(),
+            stamp.as_nanos()
+        ));
+        fs::create_dir(&root)?;
+        let _cleanup = TempDirCleanup(root.clone());
+
+        let outer = root.join("outer");
+        let inner = outer.join("inner");
+        fs::create_dir_all(&inner)?;
+        let locked_file = inner.join("locked.bin");
+        fs::write(&locked_file, b"locked-payload")?;
+
+        let target_dir = root.join("junction-target");
+        fs::create_dir(&target_dir)?;
+        let target_leaf = target_dir.join("leaf.bin");
+        fs::write(&target_leaf, b"target-data")?;
+        let junction_dir = root.join("junction-link");
+        let comspec =
+            std::env::var_os("ComSpec").ok_or_else(|| io::Error::other("Missing ComSpec"))?;
+        let mklink = Command::new(comspec)
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&junction_dir)
+            .arg(&target_dir)
+            .output()?;
+        if !mklink.status.success() {
+            return Err(io::Error::other("mklink /J failed in test fixture"));
+        }
+
+        let lock = PathLock::open_nonempty(&locked_file, Some(64))?;
+        assert_eq!(lock.len(), 14);
+
+        // Locked leaf cannot be written, renamed, or deleted while PathLock is held.
+        assert!(fs::write(&locked_file, b"tamper").is_err());
+        assert!(fs::rename(&locked_file, inner.join("renamed.bin")).is_err());
+        assert!(fs::remove_file(&locked_file).is_err());
+
+        // Immediate parent and nested ancestor directories cannot be renamed or deleted.
+        assert!(fs::rename(&inner, outer.join("inner-moved")).is_err());
+        assert!(fs::remove_dir(&inner).is_err());
+        assert!(fs::rename(&outer, root.join("outer-moved")).is_err());
+        assert!(fs::remove_dir(&outer).is_err());
+        assert!(fs::remove_dir_all(&outer).is_err());
+
+        // Reparse/junction ancestors and leaves are rejected by PathLock.
+        assert!(PathLock::open(&junction_dir.join("leaf.bin")).is_err());
+        assert!(PathLock::open(&junction_dir).is_err());
+
+        // Sibling publication in the same parent directory remains allowed.
+        let sibling_tmp = inner.join("sibling.tmp");
+        let sibling_pub = inner.join("sibling.pub");
+        fs::write(&sibling_tmp, b"sibling-v1")?;
+        fs::rename(&sibling_tmp, &sibling_pub)?;
+        assert_eq!(fs::read(&sibling_pub)?, b"sibling-v1");
+        fs::remove_file(&sibling_pub)?;
+        assert_eq!(fs::read(&locked_file)?, b"locked-payload");
+
+        // After dropping PathLock, renaming, deleting, and full directory cleanup succeed.
+        drop(lock);
+        let unlocked_file = inner.join("unlocked.bin");
+        fs::rename(&locked_file, &unlocked_file)?;
+        fs::remove_file(&unlocked_file)?;
+        let inner_moved = outer.join("inner-moved");
+        fs::rename(&inner, &inner_moved)?;
+        let outer_moved = root.join("outer-moved");
+        fs::rename(&outer, &outer_moved)?;
+        fs::remove_dir(&junction_dir)?;
+        fs::remove_dir_all(&root)?;
+        assert!(!root.exists());
+        Ok(())
     }
 }

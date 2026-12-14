@@ -14,8 +14,8 @@ use std::{
 };
 
 use crate::isolated_worker::{
-    SandboxedLaunch, SlotError, WorkerErrors, WorkerSlot, le_u32, le_u64, recv_until,
-    run_sandboxed_piped,
+    SandboxedLaunch, SlotError, WorkerErrors, WorkerSlot, WorkerStorage, le_u32, le_u64,
+    recv_until, run_sandboxed_piped,
 };
 
 use super::{
@@ -40,6 +40,7 @@ const ISOLATION_FAILURE: &str = "Windows could not start the isolated audio deco
 const SANDBOX_REBOOT_PENDING_FAILURE: &str = "Windows Update has a pending restart required for the isolated audio decoder. Restart Windows, then reopen Bonsai. Your draft was kept.";
 const SANDBOX_UNAVAILABLE_FAILURE: &str = "This Windows build lacks the required Windows sandbox (PSEC 1.1) for the isolated audio decoder. Install the latest Windows updates, restart Windows, and reopen Bonsai. Your draft was kept.";
 const PROTOCOL_FAILURE: &str = "The isolated audio decoder returned invalid or incomplete audio. Transcription stopped. Your draft was kept.";
+const STORAGE_FAILURE: &str = "The isolated audio decoder exceeded its private storage limit. Transcription stopped. Your draft was kept.";
 const TIMEOUT: &str = "Windows did not finish decoding the next audio segment. Try converting the recording to WAV. Your draft was kept.";
 const CLEANUP_FAILURE: &str = "Windows could not confirm isolated audio decoder cleanup. Restart the app before importing another file. Your draft was kept.";
 const SOURCE_FAILURE: &str = "Choose a nonempty regular audio file on a local drive. The file must stay unchanged until transcription finishes. Your draft was kept.";
@@ -48,6 +49,7 @@ const ERRORS: WorkerErrors = WorkerErrors {
     reboot_pending: SANDBOX_REBOOT_PENDING_FAILURE,
     unavailable: SANDBOX_UNAVAILABLE_FAILURE,
     protocol: PROTOCOL_FAILURE,
+    storage: STORAGE_FAILURE,
     cleanup: CLEANUP_FAILURE,
 };
 static SLOT: WorkerSlot = WorkerSlot::new();
@@ -97,7 +99,9 @@ pub(super) fn convert(
                 .spawn(move || read_frames(input, output, &frames, &permits))?;
             Ok((reader, (advance, received)))
         },
-        |(advance, received)| relay(&advance, &received, shared, sender, next, deadline),
+        |(advance, received), storage| {
+            relay(&advance, &received, shared, sender, next, deadline, storage)
+        },
     )?;
     // Final output is admitted only after verified native teardown and scratch
     // cleanup. This prevents a terminal audio result from hiding failed cleanup.
@@ -147,10 +151,11 @@ fn relay(
     sender: &SyncSender<ImportResult>,
     next: &Receiver<()>,
     initial_deadline: Instant,
+    storage: &WorkerStorage<'_>,
 ) -> Result<Chunk, &'static str> {
     let mut deadline = initial_deadline;
     loop {
-        let chunk = receive_frame(frames, shared, deadline)?;
+        let chunk = receive_frame(frames, shared, deadline, storage)?;
         if chunk.last {
             return Ok(chunk);
         }
@@ -161,6 +166,7 @@ fn relay(
         if shared.cancelled.load(std::sync::atomic::Ordering::Acquire) {
             return Err(CANCELLED);
         }
+        storage.check()?;
         // Native writes stay on the supervised IO thread too: a compromised
         // helper may produce frames without consuming its stdin permits.
         advance.try_send(()).map_err(|_| PROTOCOL_FAILURE)?;
@@ -172,12 +178,14 @@ fn receive_frame(
     frames: &Receiver<Result<Chunk, &'static str>>,
     shared: &Shared,
     deadline: Instant,
+    storage: &WorkerStorage<'_>,
 ) -> Result<Chunk, &'static str> {
     recv_until(
         frames,
         &shared.cancelled,
         deadline,
         POLL,
+        || storage.check(),
         || CANCELLED,
         || TIMEOUT,
         || PROTOCOL_FAILURE,

@@ -1,7 +1,7 @@
 //! Immutable executable grants and private scratch retained through worker death.
 use super::SLOT;
-use crate::isolated_worker::{PathLock, WorkerScratch};
-use bonsai_windows_process::{ProcessSpec, SandboxPolicy};
+use crate::isolated_worker::{PathLock, WorkerScratch, check_worker_private_storage};
+use bonsai_windows_process::{OwnedProcess, ProcessSpec, SandboxPolicy};
 use std::{ffi::OsString, io, path::Path, thread::JoinHandle};
 
 const PROCESS_COMMIT_BYTES: usize = 256 * 1024 * 1024;
@@ -38,6 +38,10 @@ impl Prepared {
             executable,
             scratch,
         })
+    }
+
+    pub(super) fn check_storage_budget(&self, process: &OwnedProcess) -> io::Result<(u64, usize)> {
+        check_worker_private_storage(process, &self.scratch)
     }
 
     pub(super) fn cleanup(&mut self) -> io::Result<()> {

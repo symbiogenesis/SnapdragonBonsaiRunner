@@ -40,6 +40,8 @@ const SANDBOX_REBOOT_PENDING_FAILURE: &str = "Windows Update has a pending resta
 const SANDBOX_UNAVAILABLE_FAILURE: &str = "This Windows build lacks the required Windows sandbox (PSEC 1.1) for the isolated attachment decoder. Install the latest Windows updates, restart Windows, and reopen Bonsai. Your draft was kept.";
 const PROTOCOL_FAILURE: &str =
     "The isolated attachment decoder returned invalid media data. Your draft was kept.";
+const STORAGE_FAILURE: &str =
+    "The isolated attachment decoder exceeded its private storage limit. Your draft was kept.";
 const TIMEOUT_FAILURE: &str =
     "Windows did not finish decoding this media file in time. Your draft was kept.";
 const CLEANUP_FAILURE: &str = "Windows could not confirm isolated media decoder cleanup. Restart the app before importing more media.";
@@ -56,6 +58,7 @@ const ERRORS: WorkerErrors = WorkerErrors {
     reboot_pending: SANDBOX_REBOOT_PENDING_FAILURE,
     unavailable: SANDBOX_UNAVAILABLE_FAILURE,
     protocol: PROTOCOL_FAILURE,
+    storage: STORAGE_FAILURE,
     cleanup: CLEANUP_FAILURE,
 };
 
@@ -110,12 +113,13 @@ pub(super) fn import_media(
                 })?;
             Ok((reader, done_rx))
         },
-        |done_rx| {
+        |done_rx, storage| {
             recv_until(
                 &done_rx,
                 &shared.cancelled,
                 deadline,
                 POLL,
+                || storage.check(),
                 || "Attachment import cancelled.".to_owned(),
                 || TIMEOUT_FAILURE.to_owned(),
                 || PROTOCOL_FAILURE.to_owned(),
