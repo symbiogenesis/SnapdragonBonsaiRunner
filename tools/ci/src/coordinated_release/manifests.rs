@@ -691,7 +691,7 @@ fn prism_updates(
         if manifest == ROOT_MANIFEST {
             edit_git_rev_pins(
                 root_table,
-                "symbiogenesis/SnapdragonBonsaiRunner",
+                super::RUNNER,
                 &PRISM_WINDOWS_CRATES,
                 runner_revision,
                 &mut edits,
@@ -706,14 +706,14 @@ fn prism_updates(
 
 fn edit_git_rev_pins_in_group(
     group: &DeTable<'_>,
-    repo_needle: &str,
+    repository: &str,
     packages: &[&str],
     new_rev: &str,
     edits: &mut Vec<Edit>,
 ) -> Result<(), String> {
     if !super::is_lower_hex(new_rev, 40) {
         return Err(format!(
-            "Expected 40-hex git rev for {repo_needle}, got {new_rev}"
+            "Expected 40-hex git rev for {repository}, got {new_rev}"
         ));
     }
     for (name, item) in group {
@@ -730,15 +730,18 @@ fn edit_git_rev_pins_in_group(
         let Some(git_url) = settings.get("git").and_then(|git| git.get_ref().as_str()) else {
             continue;
         };
-        if !git_url.contains(repo_needle) {
-            continue;
+        if git_url.strip_prefix("https://github.com/") != Some(repository) {
+            return Err(format!(
+                "Git dependency {actual_name} must use https://github.com/{repository}."
+            ));
         }
         let Some((rev_item, current)) = settings
             .get("rev")
             .and_then(|item| item.get_ref().as_str().map(|value| (item, value)))
+            .filter(|(_, value)| super::is_lower_hex(value, 40))
         else {
             return Err(format!(
-                "Git dependency {actual_name} on {git_url} must pin an explicit rev."
+                "Git dependency {actual_name} on {git_url} must pin a full commit."
             ));
         };
         edit_value(rev_item, current, new_rev, edits);
@@ -748,19 +751,19 @@ fn edit_git_rev_pins_in_group(
 
 fn edit_git_rev_pins(
     root: &DeTable<'_>,
-    repo_needle: &str,
+    repository: &str,
     packages: &[&str],
     new_rev: &str,
     edits: &mut Vec<Edit>,
 ) -> Result<(), String> {
     for group in DEPENDENCY_GROUPS {
         if let Some(group) = table(root, group) {
-            edit_git_rev_pins_in_group(group, repo_needle, packages, new_rev, edits)?;
+            edit_git_rev_pins_in_group(group, repository, packages, new_rev, edits)?;
         }
     }
     for (section, name) in [("workspace", "dependencies"), ("patch", "crates-io")] {
         if let Some(group) = table(root, section).and_then(|section| table(section, name)) {
-            edit_git_rev_pins_in_group(group, repo_needle, packages, new_rev, edits)?;
+            edit_git_rev_pins_in_group(group, repository, packages, new_rev, edits)?;
         }
     }
     Ok(())
@@ -799,7 +802,7 @@ pub(super) fn edit_runner_prism_pins(
         let mut edits = Vec::new();
         edit_git_rev_pins(
             document.get_ref(),
-            "symbiogenesis/prism-inference",
+            super::PRISM,
             &RUNNER_PRISM_CRATES,
             prism_revision,
             &mut edits,
@@ -1137,6 +1140,35 @@ mod tests {
         assert!(check(&stale, &pins).is_err());
         assert!(check(&pins, "").is_err());
         assert!(check(&pins, &pins.replace("inference", "inference-copy")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_to_repin_lookalike_git_sources_and_floating_revisions() -> Result<(), String> {
+        let pin = "a".repeat(40);
+        let url = "https://github.com/symbiogenesis/prism-inference";
+        let manifest =
+            format!("[workspace.dependencies]\nbonsai-gguf = {{ git = '{url}', rev = '{pin}' }}\n");
+        for invalid in [
+            manifest.replace("github.com", "example.invalid"),
+            manifest.replace(url, &format!("{url}-fork")),
+            manifest.replace(&pin, "main"),
+            manifest.replace(&pin, "abcdef0"),
+        ] {
+            let doc = parse_manifest(&invalid, "test")?;
+            let mut edits = Vec::new();
+            assert!(
+                edit_git_rev_pins(
+                    doc.get_ref(),
+                    super::super::PRISM,
+                    &RUNNER_PRISM_CRATES,
+                    &"b".repeat(40),
+                    &mut edits,
+                )
+                .is_err()
+            );
+            assert!(edits.is_empty());
+        }
         Ok(())
     }
 
