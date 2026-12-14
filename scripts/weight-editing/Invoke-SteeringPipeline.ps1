@@ -473,7 +473,7 @@ switch ($Operation) {
         } else {
             try {
                 if (Test-MutableCargoTargetPath -Path $resolvedSmc) {
-                    $pinState.smc = Pin-RevisionExecutable -ExecutablePath $resolvedSmc -ExpectedSha256 $checkerPin
+                    $pinState.smc = Protect-RevisionExecutable -ExecutablePath $resolvedSmc -ExpectedSha256 $checkerPin
                     $request.checkerPath = $pinState.smc.PinnedPath
                 }
                 $toolsPin = Get-EffectiveSteeringTools

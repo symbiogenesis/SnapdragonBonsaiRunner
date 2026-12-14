@@ -499,7 +499,7 @@ if ($UseNativeExecute) {
     }
 
     if (-not $PrintRequestOnly -and $null -ne $resolvedSmc -and (Test-MutableCargoTargetPath -Path $resolvedSmc)) {
-        $pinState.smc = Pin-RevisionExecutable -ExecutablePath $resolvedSmc -ExpectedSha256 $CheckerSha256
+        $pinState.smc = Protect-RevisionExecutable -ExecutablePath $resolvedSmc -ExpectedSha256 $CheckerSha256
         if ($executeRequest -is [System.Collections.IDictionary]) {
             $executeRequest['swiftModelCheckPath'] = $pinState.smc.PinnedPath
         } else {
@@ -693,7 +693,7 @@ if ($useSwiftModelCheck) {
 $rawArmExecutions = [System.Collections.Generic.List[object]]::new()
 if (($useSwiftModelCheck -or ($null -ne $effectiveArmCommands -and $effectiveArmCommands.Count -gt 0)) -and -not $PrintRequestOnly) {
     if ($useSwiftModelCheck -and (Test-MutableCargoTargetPath -Path $swiftLaunchCtx.smc)) {
-        $pinState.smc = Pin-RevisionExecutable -ExecutablePath $swiftLaunchCtx.smc -ExpectedSha256 $CheckerSha256
+        $pinState.smc = Protect-RevisionExecutable -ExecutablePath $swiftLaunchCtx.smc -ExpectedSha256 $CheckerSha256
         $swiftLaunchCtx.smc = $pinState.smc.PinnedPath
     }
     $seqIndex = 0

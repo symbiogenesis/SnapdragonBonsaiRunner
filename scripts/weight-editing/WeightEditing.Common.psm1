@@ -160,7 +160,7 @@ function Resolve-ExecutableRevisionLabel {
 function Remove-PinnedExecutable {
     <#
     .SYNOPSIS
-    Clears read-only attributes and removes a temporary pin directory created by Pin-RevisionExecutable.
+    Clears read-only attributes and removes a temporary pin directory created by Protect-RevisionExecutable.
     #>
     [CmdletBinding(DefaultParameterSetName = 'ByRecord')]
     param(
@@ -221,7 +221,7 @@ function Remove-PinnedExecutable {
     }
 }
 
-function Pin-RevisionExecutable {
+function Protect-RevisionExecutable {
     <#
     .SYNOPSIS
     Pins an executable into a revision- and digest-specific immutable external directory.
@@ -363,7 +363,7 @@ function Resolve-PinnedBonsaiToolsExe {
 
     $resolvedExe = Resolve-BonsaiToolsExe -BonsaiToolsPath $BonsaiToolsPath -RepoRoot $RepoRoot
     if ($AlwaysPin -or (Test-MutableCargoTargetPath -Path $resolvedExe)) {
-        return (Pin-RevisionExecutable -ExecutablePath $resolvedExe -ExpectedSha256 $ExpectedSha256 -Revision $Revision -PinRoot $PinRoot)
+        return (Protect-RevisionExecutable -ExecutablePath $resolvedExe -ExpectedSha256 $ExpectedSha256 -Revision $Revision -PinRoot $PinRoot)
     }
 
     $expectedLower = $null
@@ -1148,7 +1148,7 @@ function Merge-ArmObservations {
 Export-ModuleMember -Function @(
     'Resolve-BonsaiToolsExe',
     'Resolve-PinnedBonsaiToolsExe',
-    'Pin-RevisionExecutable',
+    'Protect-RevisionExecutable',
     'Remove-PinnedExecutable',
     'Test-MutableCargoTargetPath',
     'Invoke-BonsaiToolsJson',

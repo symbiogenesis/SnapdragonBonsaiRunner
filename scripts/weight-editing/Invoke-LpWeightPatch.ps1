@@ -322,7 +322,7 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
         }
     } else {
         $probeExeToRun = if (Test-MutableCargoTargetPath -Path $resolvedProbeExe) {
-            $pinState.probe = Pin-RevisionExecutable -ExecutablePath $resolvedProbeExe
+            $pinState.probe = Protect-RevisionExecutable -ExecutablePath $resolvedProbeExe
             $pinState.probe.PinnedPath
         } else {
             $resolvedProbeExe

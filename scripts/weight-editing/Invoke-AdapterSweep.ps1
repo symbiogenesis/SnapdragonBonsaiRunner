@@ -425,7 +425,7 @@ switch ($Mode) {
                 $smcPin = $null
                 try {
                     $smcExe = if (Test-MutableCargoTargetPath -Path $resolvedSmc) {
-                        $smcPin = Pin-RevisionExecutable -ExecutablePath $resolvedSmc
+                        $smcPin = Protect-RevisionExecutable -ExecutablePath $resolvedSmc
                         $smcPin.PinnedPath
                     } else {
                         $resolvedSmc

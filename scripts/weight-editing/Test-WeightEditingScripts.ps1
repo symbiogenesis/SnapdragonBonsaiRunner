@@ -194,7 +194,7 @@ Invoke-TestCase -Name 'Resolve-BonsaiToolsExe fails clearly on missing binary an
 }
 
 # 6b. Revision-specific executable pinning, source overwrite isolation, fail-closed SHA-256, and cleanup
-Invoke-TestCase -Name 'Pin-RevisionExecutable isolates target/ binaries, survives source overwrite, and Remove-PinnedExecutable cleans up' -Body {
+Invoke-TestCase -Name 'Protect-RevisionExecutable isolates target/ binaries, survives source overwrite, and Remove-PinnedExecutable cleans up' -Body {
     $tmpRoot = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("wt_pin_" + [Guid]::NewGuid().ToString('N'))
     $targetDir = Join-Path -Path $tmpRoot -ChildPath 'target\release'
     $pinRoot = Join-Path -Path $tmpRoot -ChildPath 'pins'
@@ -208,7 +208,7 @@ Invoke-TestCase -Name 'Pin-RevisionExecutable isolates target/ binaries, survive
 
         Assert-True (Test-MutableCargoTargetPath -Path $sourceExe) 'Source inside target/release must be detected as mutable target path.'
 
-        $pin = Pin-RevisionExecutable -ExecutablePath $sourceExe -ExpectedSha256 $expectedSha -Revision 'rev123456789' -PinRoot $pinRoot
+        $pin = Protect-RevisionExecutable -ExecutablePath $sourceExe -ExpectedSha256 $expectedSha -Revision 'rev123456789' -PinRoot $pinRoot
         try {
             Assert-True ($pin.CreatedPin -eq $true) 'Expected CreatedPin=true.'
             Assert-True ($pin.Sha256 -ceq $expectedSha) 'Pinned SHA-256 mismatch.'
@@ -241,7 +241,7 @@ Invoke-TestCase -Name 'Pin-RevisionExecutable isolates target/ binaries, survive
         # Auto-detected revision: git rev-parse in repo, or unversioned outside git; and ByDirectory cleanup.
         Push-Location -LiteralPath $tmpRoot
         try {
-            $unverPin = Pin-RevisionExecutable -ExecutablePath $sourceExe -PinRoot $pinRoot
+            $unverPin = Protect-RevisionExecutable -ExecutablePath $sourceExe -PinRoot $pinRoot
             try {
                 Assert-True ($unverPin.Revision -ceq 'unversioned') "Expected 'unversioned' outside git repo, got '$($unverPin.Revision)'."
                 Assert-True (Test-Path -LiteralPath $unverPin.PinnedPath -PathType Leaf) 'Expected pinned file.'
@@ -277,8 +277,8 @@ Invoke-TestCase -Name 'Pinning and Invoke-BonsaiToolsJson fail closed on mismatc
         [System.IO.File]::WriteAllBytes($fakeExe, [System.Text.Encoding]::UTF8.GetBytes('not-a-real-pe-binary'))
         $wrongSha = '0' * 64
 
-        Assert-Throws -Message 'Pin-RevisionExecutable rejects mismatched ExpectedSha256' -ExpectedPattern 'SHA-256 mismatch' -Action {
-            [void](Pin-RevisionExecutable -ExecutablePath $fakeExe -ExpectedSha256 $wrongSha -PinRoot $pinRoot)
+        Assert-Throws -Message 'Protect-RevisionExecutable rejects mismatched ExpectedSha256' -ExpectedPattern 'SHA-256 mismatch' -Action {
+            [void](Protect-RevisionExecutable -ExecutablePath $fakeExe -ExpectedSha256 $wrongSha -PinRoot $pinRoot)
         }
         Assert-True (@(Get-ChildItem -LiteralPath $pinRoot -Force).Count -eq 0) 'Failed pin must not leave directories behind.'
 

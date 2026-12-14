@@ -606,7 +606,7 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
     $resolvedProbeExe = Resolve-ExistingFileOrTemplate -Path $FfnProbePath -Label 'FfnProbePath' `
         -TemplateDefault 'C:\External\Tools\ffn_patch_probe.exe' -AllowPlaceholder:$PrintRequestOnly
     if (-not $PrintRequestOnly -and (Test-MutableCargoTargetPath -Path $resolvedProbeExe)) {
-        $probePin = Pin-RevisionExecutable -ExecutablePath $resolvedProbeExe
+        $probePin = Protect-RevisionExecutable -ExecutablePath $resolvedProbeExe
         $resolvedProbeExe = $probePin.PinnedPath
     }
 
