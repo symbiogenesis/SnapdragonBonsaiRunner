@@ -51,7 +51,7 @@ httparse = "=1.10.1"
 latex-rust = { version = "=3.0.3", default-features = false, features = ["std"] }
 markdown-syntax = { version = "=0.8.0", default-features = false }
 memchr = "=2.8.3"
-object = { version = "=0.41.0", default-features = false, features = ["read_core", "pe"] }
+object = { version = "=0.41.0", default-features = false, features = ["pe"] }
 png = { version = "=0.18.1", default-features = false }
 resvg = { version = "=0.50.0", default-features = false, features = ["text"] }
 serde = { version = "=1.0.230", features = ["rc"] }
