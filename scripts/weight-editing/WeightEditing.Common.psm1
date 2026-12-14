@@ -72,6 +72,337 @@ function Resolve-BonsaiToolsExe {
         "never compile during a trial.")
 }
 
+function Test-MutableCargoTargetPath {
+    <#
+    .SYNOPSIS
+    Returns true when a path resides inside a mutable Cargo target/ directory tree.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    $full = [System.IO.Path]::GetFullPath($Path)
+    $dir = if (Test-Path -LiteralPath $full -PathType Container) {
+        $full
+    } else {
+        [System.IO.Path]::GetDirectoryName($full)
+    }
+    while (-not [string]::IsNullOrWhiteSpace($dir)) {
+        $leaf = [System.IO.Path]::GetFileName($dir)
+        if ([string]::Equals($leaf, 'target', [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+        $parent = [System.IO.Path]::GetDirectoryName($dir)
+        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -ceq $dir) {
+            break
+        }
+        $dir = $parent
+    }
+    return $false
+}
+
+function Resolve-ExecutableRevisionLabel {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [string]$Revision,
+        [string]$ExecutablePath
+    )
+
+    $raw = if (-not [string]::IsNullOrWhiteSpace($Revision)) {
+        $Revision.Trim()
+    } else {
+        $gitRev = $null
+        $gitCmd = Get-Command -Name 'git' -ErrorAction SilentlyContinue
+        if ($null -ne $gitCmd) {
+            $prevNativePref = $PSNativeCommandUseErrorActionPreference
+            $PSNativeCommandUseErrorActionPreference = $false
+            try {
+                $probeDirs = [System.Collections.Generic.List[string]]::new()
+                if (-not [string]::IsNullOrWhiteSpace($ExecutablePath)) {
+                    $exeDir = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($ExecutablePath))
+                    if (-not [string]::IsNullOrWhiteSpace($exeDir) -and (Test-Path -LiteralPath $exeDir -PathType Container)) {
+                        $probeDirs.Add($exeDir)
+                    }
+                }
+                $cwdPath = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath
+                if (-not [string]::IsNullOrWhiteSpace($cwdPath) -and -not ($probeDirs -contains $cwdPath)) {
+                    $probeDirs.Add($cwdPath)
+                }
+                foreach ($dir in $probeDirs) {
+                    try {
+                        $out = & $gitCmd.Source -C $dir rev-parse --short=12 HEAD 2>$null
+                        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace([string]$out)) {
+                            $gitRev = ([string]$out).Trim()
+                            break
+                        }
+                    } catch {
+                        # Fall through to next probe directory or 'unversioned'.
+                    }
+                }
+            } finally {
+                $PSNativeCommandUseErrorActionPreference = $prevNativePref
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($gitRev)) { $gitRev } else { 'unversioned' }
+    }
+
+    $sanitized = [regex]::Replace($raw, '[^A-Za-z0-9._-]', '_')
+    if ([string]::IsNullOrWhiteSpace($sanitized)) {
+        return 'unversioned'
+    }
+    return $sanitized
+}
+
+function Remove-PinnedExecutable {
+    <#
+    .SYNOPSIS
+    Clears read-only attributes and removes a temporary pin directory created by Pin-RevisionExecutable.
+    #>
+    [CmdletBinding(DefaultParameterSetName = 'ByRecord')]
+    param(
+        [Parameter(ParameterSetName = 'ByRecord', Position = 0, ValueFromPipeline)]
+        $PinRecord,
+
+        [Parameter(ParameterSetName = 'ByDirectory', Mandatory)]
+        [string]$PinDirectory,
+
+        [Parameter(ParameterSetName = 'ByDirectory')]
+        [bool]$CreatedPin = $true
+    )
+
+    process {
+        $dir = $null
+        $shouldRemove = $false
+        if ($PSCmdlet.ParameterSetName -eq 'ByDirectory') {
+            $dir = $PinDirectory
+            $shouldRemove = $CreatedPin
+        } else {
+            if ($null -eq $PinRecord) { return }
+            if ($PinRecord -is [System.Collections.IDictionary]) {
+                $dir = if ($PinRecord.Contains('PinDirectory')) { [string]$PinRecord['PinDirectory'] } else { $null }
+                $shouldRemove = if ($PinRecord.Contains('CreatedPin')) { [bool]$PinRecord['CreatedPin'] } else { $false }
+            } else {
+                $dir = if ($PinRecord.PSObject.Properties['PinDirectory']) { [string]$PinRecord.PinDirectory } else { $null }
+                $shouldRemove = if ($PinRecord.PSObject.Properties['CreatedPin']) { [bool]$PinRecord.CreatedPin } else { $false }
+            }
+        }
+
+        if (-not $shouldRemove -or [string]::IsNullOrWhiteSpace($dir)) {
+            return
+        }
+        $dirFull = [System.IO.Path]::GetFullPath($dir)
+        if (-not (Test-Path -LiteralPath $dirFull -PathType Container)) {
+            return
+        }
+
+        foreach ($item in @(Get-ChildItem -LiteralPath $dirFull -Recurse -Force -ErrorAction SilentlyContinue)) {
+            try {
+                $attrs = [System.IO.File]::GetAttributes($item.FullName)
+                if (($attrs -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
+                    [System.IO.File]::SetAttributes($item.FullName, ($attrs -band (-bnot [System.IO.FileAttributes]::ReadOnly)))
+                }
+            } catch {
+                # Best-effort attribute clearing before deletion.
+            }
+        }
+        try {
+            $dirAttrs = [System.IO.File]::GetAttributes($dirFull)
+            if (($dirAttrs -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
+                [System.IO.File]::SetAttributes($dirFull, ($dirAttrs -band (-bnot [System.IO.FileAttributes]::ReadOnly)))
+            }
+        } catch {
+            # Best-effort directory attribute clearing.
+        }
+        Remove-Item -LiteralPath $dirFull -Recurse -Force -ErrorAction Stop
+    }
+}
+
+function Pin-RevisionExecutable {
+    <#
+    .SYNOPSIS
+    Pins an executable into a revision- and digest-specific immutable external directory.
+    .DESCRIPTION
+    Computes SHA-256 and byte length while holding a read-shared lock on the source file,
+    validates -ExpectedSha256 if provided (fail closed on mismatch), copies the binary into
+    Bonsai-PinnedTools-<revision>-<sha12>-<guid>\<filename> outside any mutable Cargo target/
+    directory, re-verifies SHA-256 and byte length, and marks the pinned binary read-only.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string]$ExecutablePath,
+
+        [string]$ExpectedSha256,
+
+        [string]$Revision,
+
+        [string]$PinRoot
+    )
+
+    $sourceFull = [System.IO.Path]::GetFullPath($ExecutablePath)
+    if (-not (Test-Path -LiteralPath $sourceFull -PathType Leaf)) {
+        throw "Executable to pin was not found: '$sourceFull'."
+    }
+
+    $expectedLower = $null
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256)) {
+        $expectedLower = $ExpectedSha256.Trim().ToLowerInvariant()
+        if ($expectedLower -cnotmatch '^[0-9a-f]{64}$') {
+            throw "ExpectedSha256 must be 64 hexadecimal characters, got '$ExpectedSha256'."
+        }
+    }
+
+    $effectivePinRoot = if (-not [string]::IsNullOrWhiteSpace($PinRoot)) {
+        [System.IO.Path]::GetFullPath($PinRoot)
+    } else {
+        [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
+    }
+    if (Test-MutableCargoTargetPath -Path $effectivePinRoot) {
+        throw "PinRoot must be outside any mutable Cargo target/ directory: '$effectivePinRoot'."
+    }
+
+    $pinDir = $null
+    $sourceStream = [System.IO.File]::Open($sourceFull, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    try {
+        $sourceBytes = [long]$sourceStream.Length
+        $sha256Obj = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $hashBytes = $sha256Obj.ComputeHash($sourceStream)
+        } finally {
+            $sha256Obj.Dispose()
+        }
+        $actualSha256 = [System.Convert]::ToHexString($hashBytes).ToLowerInvariant()
+
+        if ($null -ne $expectedLower -and $actualSha256 -cne $expectedLower) {
+            throw "Executable SHA-256 mismatch for '$sourceFull': expected '$expectedLower', got '$actualSha256'."
+        }
+
+        $revLabel = Resolve-ExecutableRevisionLabel -Revision $Revision -ExecutablePath $sourceFull
+        $sha12 = $actualSha256.Substring(0, 12)
+        $guid = [Guid]::NewGuid().ToString('N')
+        $pinDir = Join-Path -Path $effectivePinRoot -ChildPath "Bonsai-PinnedTools-$revLabel-$sha12-$guid"
+        $fileName = [System.IO.Path]::GetFileName($sourceFull)
+        $pinnedPath = Join-Path -Path $pinDir -ChildPath $fileName
+
+        [void][System.IO.Directory]::CreateDirectory($pinDir)
+        $sourceStream.Position = 0
+        $destStream = [System.IO.File]::Open($pinnedPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        try {
+            $sourceStream.CopyTo($destStream)
+            $destStream.Flush($true)
+        } finally {
+            $destStream.Dispose()
+        }
+    } catch {
+        $sourceStream.Dispose()
+        if ($null -ne $pinDir) {
+            Remove-PinnedExecutable -PinDirectory $pinDir -CreatedPin $true
+        }
+        throw
+    }
+    $sourceStream.Dispose()
+
+    try {
+        $verifyStream = [System.IO.File]::Open($pinnedPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+        try {
+            $copiedBytes = [long]$verifyStream.Length
+            $shaVerify = [System.Security.Cryptography.SHA256]::Create()
+            try {
+                $copiedHashBytes = $shaVerify.ComputeHash($verifyStream)
+            } finally {
+                $shaVerify.Dispose()
+            }
+            $copiedSha256 = [System.Convert]::ToHexString($copiedHashBytes).ToLowerInvariant()
+        } finally {
+            $verifyStream.Dispose()
+        }
+
+        if ($copiedBytes -ne $sourceBytes -or $copiedSha256 -cne $actualSha256) {
+            throw "Pinned executable verification failed for '$pinnedPath' (bytes $copiedBytes vs $sourceBytes, sha256 $copiedSha256 vs $actualSha256)."
+        }
+
+        $pinnedInfo = [System.IO.FileInfo]::new($pinnedPath)
+        $pinnedInfo.IsReadOnly = $true
+
+        return [pscustomobject]@{
+            PinnedPath   = $pinnedPath
+            SourcePath   = $sourceFull
+            Sha256       = $actualSha256
+            Bytes        = $sourceBytes
+            Revision     = $revLabel
+            PinDirectory = $pinDir
+            CreatedPin   = $true
+        }
+    } catch {
+        Remove-PinnedExecutable -PinDirectory $pinDir -CreatedPin $true
+        throw
+    }
+}
+
+function Resolve-PinnedBonsaiToolsExe {
+    <#
+    .SYNOPSIS
+    Resolves bonsai-tools.exe and pins mutable Cargo target/ executables to an external revision directory.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [string]$BonsaiToolsPath,
+        [string]$RepoRoot,
+        [string]$ExpectedSha256,
+        [string]$Revision,
+        [string]$PinRoot,
+        [switch]$AlwaysPin
+    )
+
+    $resolvedExe = Resolve-BonsaiToolsExe -BonsaiToolsPath $BonsaiToolsPath -RepoRoot $RepoRoot
+    if ($AlwaysPin -or (Test-MutableCargoTargetPath -Path $resolvedExe)) {
+        return (Pin-RevisionExecutable -ExecutablePath $resolvedExe -ExpectedSha256 $ExpectedSha256 -Revision $Revision -PinRoot $PinRoot)
+    }
+
+    $expectedLower = $null
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256)) {
+        $expectedLower = $ExpectedSha256.Trim().ToLowerInvariant()
+        if ($expectedLower -cnotmatch '^[0-9a-f]{64}$') {
+            throw "ExpectedSha256 must be 64 hexadecimal characters, got '$ExpectedSha256'."
+        }
+    }
+
+    $stream = [System.IO.File]::Open($resolvedExe, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    try {
+        $bytesLen = [long]$stream.Length
+        $sha256Obj = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $hashBytes = $sha256Obj.ComputeHash($stream)
+        } finally {
+            $sha256Obj.Dispose()
+        }
+        $actualSha256 = [System.Convert]::ToHexString($hashBytes).ToLowerInvariant()
+    } finally {
+        $stream.Dispose()
+    }
+
+    if ($null -ne $expectedLower -and $actualSha256 -cne $expectedLower) {
+        throw "Executable SHA-256 mismatch for '$resolvedExe': expected '$expectedLower', got '$actualSha256'."
+    }
+
+    return [pscustomobject]@{
+        PinnedPath   = $resolvedExe
+        SourcePath   = $resolvedExe
+        Sha256       = $actualSha256
+        Bytes        = $bytesLen
+        Revision     = (Resolve-ExecutableRevisionLabel -Revision $Revision -ExecutablePath $resolvedExe)
+        PinDirectory = $null
+        CreatedPin   = $false
+    }
+}
+
 function Invoke-BonsaiToolsJson {
     <#
     .SYNOPSIS
@@ -90,6 +421,12 @@ function Invoke-BonsaiToolsJson {
         [string]$BonsaiToolsPath,
 
         [string]$RepoRoot,
+
+        [string]$ExpectedToolsSha256,
+
+        [string]$PinRoot,
+
+        [string]$Revision,
 
         [switch]$DryRun,
 
@@ -115,70 +452,77 @@ function Invoke-BonsaiToolsJson {
         }
     }
 
-    $exePath = Resolve-BonsaiToolsExe -BonsaiToolsPath $BonsaiToolsPath -RepoRoot $RepoRoot
-    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-
-    $psi = [System.Diagnostics.ProcessStartInfo]::new()
-    $psi.FileName = $exePath
-    $psi.Arguments = "$Command --request -"
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.RedirectStandardInput = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.StandardInputEncoding = $utf8NoBom
-    $psi.StandardOutputEncoding = $utf8NoBom
-    $psi.StandardErrorEncoding = $utf8NoBom
-
-    $process = [System.Diagnostics.Process]::new()
-    $process.StartInfo = $psi
+    $pinRecord = Resolve-PinnedBonsaiToolsExe -BonsaiToolsPath $BonsaiToolsPath -RepoRoot $RepoRoot `
+        -ExpectedSha256 $ExpectedToolsSha256 -Revision $Revision -PinRoot $PinRoot
     try {
-        if (-not $process.Start()) {
-            throw "Failed to launch '$exePath $Command --request -'."
-        }
+        $exePath = $pinRecord.PinnedPath
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
-        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $psi = [System.Diagnostics.ProcessStartInfo]::new()
+        $psi.FileName = $exePath
+        $psi.Arguments = "$Command --request -"
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardInputEncoding = $utf8NoBom
+        $psi.StandardOutputEncoding = $utf8NoBom
+        $psi.StandardErrorEncoding = $utf8NoBom
 
-        $process.StandardInput.Write($jsonText)
-        $process.StandardInput.Flush()
-        $process.StandardInput.Close()
+        $process = [System.Diagnostics.Process]::new()
+        $process.StartInfo = $psi
+        try {
+            if (-not $process.Start()) {
+                throw "Failed to launch '$exePath $Command --request -'."
+            }
 
-        if ($TimeoutSeconds -gt 0) {
-            $finished = $process.WaitForExit($TimeoutSeconds * 1000)
-            if (-not $finished) {
-                try {
-                    $process.Kill($true)
-                } catch {
-                    # Best-effort cleanup after timeout expiration.
+            $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+            $stderrTask = $process.StandardError.ReadToEndAsync()
+
+            $process.StandardInput.Write($jsonText)
+            $process.StandardInput.Flush()
+            $process.StandardInput.Close()
+
+            if ($TimeoutSeconds -gt 0) {
+                $finished = $process.WaitForExit($TimeoutSeconds * 1000)
+                if (-not $finished) {
+                    try {
+                        $process.Kill($true)
+                        [void]$process.WaitForExit(5000)
+                    } catch {
+                        # Best-effort cleanup after timeout expiration.
+                    }
+                    throw "bonsai-tools $Command exceeded timeout of ${TimeoutSeconds}s."
                 }
-                throw "bonsai-tools $Command exceeded timeout of ${TimeoutSeconds}s."
-            }
-        } else {
-            $process.WaitForExit()
-        }
-
-        $stdoutText = $stdoutTask.GetAwaiter().GetResult()
-        $stderrText = $stderrTask.GetAwaiter().GetResult()
-
-        if ($process.ExitCode -ne 0) {
-            $detail = if (-not [string]::IsNullOrWhiteSpace($stderrText)) {
-                $stderrText.Trim()
-            } elseif (-not [string]::IsNullOrWhiteSpace($stdoutText)) {
-                $stdoutText.Trim()
             } else {
-                "exit code $($process.ExitCode)"
+                $process.WaitForExit()
             }
-            throw "bonsai-tools $Command failed (exit $($process.ExitCode)): $detail"
-        }
 
-        if ([string]::IsNullOrWhiteSpace($stdoutText)) {
-            throw "bonsai-tools $Command exited 0 but emitted empty stdout."
-        }
+            $stdoutText = $stdoutTask.GetAwaiter().GetResult()
+            $stderrText = $stderrTask.GetAwaiter().GetResult()
 
-        return ($stdoutText | ConvertFrom-Json -Depth 64)
+            if ($process.ExitCode -ne 0) {
+                $detail = if (-not [string]::IsNullOrWhiteSpace($stderrText)) {
+                    $stderrText.Trim()
+                } elseif (-not [string]::IsNullOrWhiteSpace($stdoutText)) {
+                    $stdoutText.Trim()
+                } else {
+                    "exit code $($process.ExitCode)"
+                }
+                throw "bonsai-tools $Command failed (exit $($process.ExitCode)): $detail"
+            }
+
+            if ([string]::IsNullOrWhiteSpace($stdoutText)) {
+                throw "bonsai-tools $Command exited 0 but emitted empty stdout."
+            }
+
+            return ($stdoutText | ConvertFrom-Json -Depth 64)
+        } finally {
+            $process.Dispose()
+        }
     } finally {
-        $process.Dispose()
+        Remove-PinnedExecutable -PinRecord $pinRecord
     }
 }
 
@@ -803,6 +1147,10 @@ function Merge-ArmObservations {
 
 Export-ModuleMember -Function @(
     'Resolve-BonsaiToolsExe',
+    'Resolve-PinnedBonsaiToolsExe',
+    'Pin-RevisionExecutable',
+    'Remove-PinnedExecutable',
+    'Test-MutableCargoTargetPath',
     'Invoke-BonsaiToolsJson',
     'Get-HostPowerSnapshot',
     'Test-PowerEligibility',

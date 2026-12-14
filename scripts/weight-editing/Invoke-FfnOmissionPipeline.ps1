@@ -93,6 +93,7 @@ param(
     [ValidateRange(1, 900)]
     [int]$BudgetSeconds = 300,
     [string]$BonsaiToolsPath,
+    [Alias('ExpectedToolsSha256')]
     [ValidatePattern('^[0-9a-f]{64}$')]
     [string]$BonsaiToolsSha256,
     [switch]$PrintRequestOnly
@@ -102,7 +103,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
-Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath 'WeightEditing.Common.psm1') -Force
+Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath 'WeightEditing.Common.psm1') -Force -DisableNameChecking
 
 function Get-TemplateSha256 {
     param([string]$Seed)
@@ -199,6 +200,8 @@ $powerBefore = Get-HostPowerSnapshot
 $tickFrequency = [System.Diagnostics.Stopwatch]::Frequency
 $ownerDeadlineTick = $originTick + [long]$BudgetSeconds * $tickFrequency
 $toolGuard = $null
+$pinnedTools = $null
+$probePin = $null
 $summaryCommitted = $false
 $stageName = 'preflight'
 # Keep the independently usable outcome identities even when a later stage
@@ -226,12 +229,9 @@ if ($SummaryOutputPath) {
     }
 }
 if (-not $PrintRequestOnly) {
-    $BonsaiToolsPath = Resolve-BonsaiToolsExe -BonsaiToolsPath $BonsaiToolsPath
+    $pinnedTools = Resolve-PinnedBonsaiToolsExe -BonsaiToolsPath $BonsaiToolsPath -ExpectedSha256 $BonsaiToolsSha256
+    $BonsaiToolsPath = $pinnedTools.PinnedPath
     $toolGuard = [IO.File]::Open($BonsaiToolsPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-    $actualToolsSha = (Get-FileHash -InputStream $toolGuard -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actualToolsSha -cne $BonsaiToolsSha256) {
-        throw 'Prebuilt bonsai-tools differs from the independently reviewed executable.'
-    }
 }
 
 function Invoke-SupervisedW8Probe {
@@ -252,7 +252,7 @@ function Invoke-SupervisedW8Probe {
         parentProcessId = $PID
         parentCreationTimeFileTime = (Get-Process -Id $PID).StartTime.ToFileTimeUtc()
     }
-    $arm = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -BonsaiToolsPath $BonsaiToolsPath -Request $nativeReq
+    $arm = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -BonsaiToolsPath $BonsaiToolsPath -ExpectedToolsSha256 $BonsaiToolsSha256 -Request $nativeReq
     $stageLedger[$LedgerKey] = [ordered]@{
         status = $arm.status
         requestSha256 = $arm.requestSha256
@@ -429,7 +429,7 @@ if ($PlanSchemaVersion -eq 1) {
 }
 
 $planReceipt = Invoke-BonsaiToolsJson -Command 'ffn-plan' -Request $planRequest `
-    -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+    -BonsaiToolsPath $BonsaiToolsPath -ExpectedToolsSha256 $BonsaiToolsSha256 -PrintRequestOnly:$PrintRequestOnly
 if (-not $PrintRequestOnly -and $PlanSchemaVersion -eq 2) {
     $stageLedger['sensitivity'] = [ordered]@{
         expectedSelectionInputSha256 = $SensitivityInputSha256
@@ -560,7 +560,7 @@ if ($null -eq $calibReq) {
 }
 
 $calibrationReceipt = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -Request $calibReq `
-    -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+    -BonsaiToolsPath $BonsaiToolsPath -ExpectedToolsSha256 $BonsaiToolsSha256 -PrintRequestOnly:$PrintRequestOnly
 
 # 2b. Optional ffn_patch_probe ffn-group-omission capture hook
 $ffnProbeCaptureReceipt = $null
@@ -585,7 +585,7 @@ $fitPlanReq = [ordered]@{
     controls = $fitControls
 }
 $fitPlanReceipt = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -Request $fitPlanReq `
-    -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+    -BonsaiToolsPath $BonsaiToolsPath -ExpectedToolsSha256 $BonsaiToolsSha256 -PrintRequestOnly:$PrintRequestOnly
 $fitPlanDigest = if ($FitPlanSha256) { $FitPlanSha256 } elseif ($PrintRequestOnly) { Get-TemplateSha256 -Seed 'fit-plan' }
 if (-not $PrintRequestOnly -and $fitPlanReceipt.fitPlanSha256 -cne $fitPlanDigest) {
     throw 'Selected W8 geometry or fitting controls differ from the independently reviewed fit plan.'
@@ -605,6 +605,10 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
     $probeBudget = Assert-WithinBudget -Tracker $tracker -Stage 'ffn-probe-group-omission'
     $resolvedProbeExe = Resolve-ExistingFileOrTemplate -Path $FfnProbePath -Label 'FfnProbePath' `
         -TemplateDefault 'C:\External\Tools\ffn_patch_probe.exe' -AllowPlaceholder:$PrintRequestOnly
+    if (-not $PrintRequestOnly -and (Test-MutableCargoTargetPath -Path $resolvedProbeExe)) {
+        $probePin = Pin-RevisionExecutable -ExecutablePath $resolvedProbeExe
+        $resolvedProbeExe = $probePin.PinnedPath
+    }
 
     $remMs = [Math]::Min(240000, [int][Math]::Floor($probeBudget.remainingSeconds * 1000))
     $deadlineMs = [Math]::Min($tracker.startedUtc.AddSeconds($BudgetSeconds).ToUnixTimeMilliseconds(), [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $remMs)
@@ -729,7 +733,7 @@ $fitReq = [ordered]@{
     }
 }
 $surrogateReceipt = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -Request $fitReq `
-    -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+    -BonsaiToolsPath $BonsaiToolsPath -ExpectedToolsSha256 $BonsaiToolsSha256 -PrintRequestOnly:$PrintRequestOnly
 if (-not $PrintRequestOnly -and ($surrogateReceipt.ownerDeadlineTick -ne $ownerDeadlineTick -or
     $surrogateReceipt.clockFrequency -ne $tickFrequency)) {
     throw 'The native fitting receipt does not bind the original owner deadline.'
@@ -802,7 +806,7 @@ if ($wantsCompensatedReplay -and ($PrintRequestOnly -or $gateVerification.allGat
         # before admitting it; otherwise preserve the completed capture and
         # stop with an incomplete/rejected handoff.
         [void](Assert-WithinBudget -Tracker $tracker -Stage 'check-replay' -RequiredRemainingSeconds 45)
-        $replayCheck = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -BonsaiToolsPath $BonsaiToolsPath -Request ([ordered]@{
+        $replayCheck = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -BonsaiToolsPath $BonsaiToolsPath -ExpectedToolsSha256 $BonsaiToolsSha256 -Request ([ordered]@{
             schemaVersion = 1
             operation = 'check-replay'
             manifestPath = $manifestPath
@@ -904,4 +908,6 @@ if (-not $PrintRequestOnly -and -not $gateVerification.allGatesPassed -and -not 
     if ($null -ne $toolGuard) {
         $toolGuard.Dispose()
     }
+    Remove-PinnedExecutable -PinRecord $probePin
+    Remove-PinnedExecutable -PinRecord $pinnedTools
 }

@@ -77,7 +77,7 @@ Invoke-TestCase -Name 'AST parse and #Requires -Version 7.6 check' -Body {
 }
 
 # 2. Import module
-Import-Module -Name (Join-Path -Path $scriptsDir -ChildPath 'WeightEditing.Common.psm1') -Force
+Import-Module -Name (Join-Path -Path $scriptsDir -ChildPath 'WeightEditing.Common.psm1') -Force -DisableNameChecking
 
 # 3. Split manifest & disjointness unit tests
 Invoke-TestCase -Name 'New-SplitManifest and Test-SplitDisjointness valid splits' -Body {
@@ -191,6 +191,117 @@ Invoke-TestCase -Name 'Resolve-BonsaiToolsExe fails clearly on missing binary an
     $dry = Invoke-BonsaiToolsJson -Command 'ffn-plan' -Request @{ schemaVersion = 1 } -DryRun
     Assert-True ($dry.status -ceq 'dry-run') 'DryRun status expected.'
     Assert-True ($dry.command -ceq 'ffn-plan') 'DryRun command mismatch.'
+}
+
+# 6b. Revision-specific executable pinning, source overwrite isolation, fail-closed SHA-256, and cleanup
+Invoke-TestCase -Name 'Pin-RevisionExecutable isolates target/ binaries, survives source overwrite, and Remove-PinnedExecutable cleans up' -Body {
+    $tmpRoot = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("wt_pin_" + [Guid]::NewGuid().ToString('N'))
+    $targetDir = Join-Path -Path $tmpRoot -ChildPath 'target\release'
+    $pinRoot = Join-Path -Path $tmpRoot -ChildPath 'pins'
+    [void](New-Item -Path $targetDir -ItemType Directory -Force)
+    [void](New-Item -Path $pinRoot -ItemType Directory -Force)
+    try {
+        $sourceExe = Join-Path -Path $targetDir -ChildPath 'bonsai-tools.exe'
+        $originalBytes = [System.Text.Encoding]::UTF8.GetBytes('pinned-bonsai-tools-payload-v1')
+        [System.IO.File]::WriteAllBytes($sourceExe, $originalBytes)
+        $expectedSha = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($originalBytes)).ToLowerInvariant()
+
+        Assert-True (Test-MutableCargoTargetPath -Path $sourceExe) 'Source inside target/release must be detected as mutable target path.'
+
+        $pin = Pin-RevisionExecutable -ExecutablePath $sourceExe -ExpectedSha256 $expectedSha -Revision 'rev123456789' -PinRoot $pinRoot
+        try {
+            Assert-True ($pin.CreatedPin -eq $true) 'Expected CreatedPin=true.'
+            Assert-True ($pin.Sha256 -ceq $expectedSha) 'Pinned SHA-256 mismatch.'
+            Assert-True ($pin.Bytes -eq $originalBytes.Length) 'Pinned byte length mismatch.'
+            Assert-True ($pin.Revision -ceq 'rev123456789') 'Pinned revision mismatch.'
+            Assert-True ($pin.PinDirectory -like "*Bonsai-PinnedTools-rev123456789-$($expectedSha.Substring(0, 12))-*") 'Unexpected PinDirectory naming.'
+            Assert-True (-not (Test-MutableCargoTargetPath -Path $pin.PinnedPath)) 'Pinned binary must reside outside target/.'
+            Assert-True (Test-Path -LiteralPath $pin.PinnedPath -PathType Leaf) 'Pinned binary must exist on disk.'
+            Assert-True (([System.IO.FileInfo]::new($pin.PinnedPath)).IsReadOnly -eq $true) 'Pinned binary must be marked read-only.'
+
+            # Overwrite the mutable source binary in target/; the pinned copy must retain the original bytes.
+            $overwrittenBytes = [System.Text.Encoding]::UTF8.GetBytes('concurrent-cargo-rebuild-overwrote-source-v2')
+            [System.IO.File]::WriteAllBytes($sourceExe, $overwrittenBytes)
+            $pinnedBytesAfterOverwrite = [System.IO.File]::ReadAllBytes($pin.PinnedPath)
+            $pinnedShaAfterOverwrite = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($pinnedBytesAfterOverwrite)).ToLowerInvariant()
+            Assert-True ($pinnedBytesAfterOverwrite.Length -eq $originalBytes.Length) 'Pinned byte length changed after source overwrite.'
+            Assert-True ($pinnedShaAfterOverwrite -ceq $expectedSha) 'Pinned bytes changed after source overwrite.'
+
+            # Passing the already-pinned path to Resolve-PinnedBonsaiToolsExe reuses it without creating a second pin.
+            $reused = Resolve-PinnedBonsaiToolsExe -BonsaiToolsPath $pin.PinnedPath -ExpectedSha256 $expectedSha
+            Assert-True ($reused.CreatedPin -eq $false) 'Already-pinned external path must not create another pin.'
+            Assert-True ($reused.PinnedPath -ceq $pin.PinnedPath) 'Reused PinnedPath mismatch.'
+            Remove-PinnedExecutable -PinRecord $reused
+            Assert-True (Test-Path -LiteralPath $pin.PinDirectory -PathType Container) 'Non-owning Remove-PinnedExecutable must not remove caller pin.'
+        } finally {
+            Remove-PinnedExecutable -PinRecord $pin
+        }
+        Assert-True (-not (Test-Path -LiteralPath $pin.PinDirectory)) 'Remove-PinnedExecutable must remove temporary pin directory cleanly.'
+
+        # Auto-detected revision: git rev-parse in repo, or unversioned outside git; and ByDirectory cleanup.
+        Push-Location -LiteralPath $tmpRoot
+        try {
+            $unverPin = Pin-RevisionExecutable -ExecutablePath $sourceExe -PinRoot $pinRoot
+            try {
+                Assert-True ($unverPin.Revision -ceq 'unversioned') "Expected 'unversioned' outside git repo, got '$($unverPin.Revision)'."
+                Assert-True (Test-Path -LiteralPath $unverPin.PinnedPath -PathType Leaf) 'Expected pinned file.'
+            } finally {
+                Remove-PinnedExecutable -PinDirectory $unverPin.PinDirectory -CreatedPin $true
+            }
+            Assert-True (-not (Test-Path -LiteralPath $unverPin.PinDirectory)) 'ByDirectory Remove-PinnedExecutable must remove read-only pinned file and directory.'
+        } finally {
+            Pop-Location
+        }
+
+        $repoPin = Resolve-PinnedBonsaiToolsExe -BonsaiToolsPath $sourceExe -PinRoot $pinRoot
+        try {
+            Assert-True ($repoPin.CreatedPin -eq $true) 'Resolve-PinnedBonsaiToolsExe must pin mutable target/ path.'
+            Assert-True (-not [string]::IsNullOrWhiteSpace($repoPin.Revision) -and $repoPin.Revision -cne 'unversioned') 'Expected git revision inside repo.'
+        } finally {
+            Remove-PinnedExecutable -PinRecord $repoPin
+        }
+        Assert-True (-not (Test-Path -LiteralPath $repoPin.PinDirectory)) 'Cleanup after Resolve-PinnedBonsaiToolsExe failed.'
+    } finally {
+        Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Invoke-TestCase -Name 'Pinning and Invoke-BonsaiToolsJson fail closed on mismatched ExpectedSha256' -Body {
+    $tmpRoot = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("wt_pin_fail_" + [Guid]::NewGuid().ToString('N'))
+    $targetDir = Join-Path -Path $tmpRoot -ChildPath 'target\debug'
+    $pinRoot = Join-Path -Path $tmpRoot -ChildPath 'pins'
+    [void](New-Item -Path $targetDir -ItemType Directory -Force)
+    [void](New-Item -Path $pinRoot -ItemType Directory -Force)
+    try {
+        $fakeExe = Join-Path -Path $targetDir -ChildPath 'bonsai-tools.exe'
+        [System.IO.File]::WriteAllBytes($fakeExe, [System.Text.Encoding]::UTF8.GetBytes('not-a-real-pe-binary'))
+        $wrongSha = '0' * 64
+
+        Assert-Throws -Message 'Pin-RevisionExecutable rejects mismatched ExpectedSha256' -ExpectedPattern 'SHA-256 mismatch' -Action {
+            [void](Pin-RevisionExecutable -ExecutablePath $fakeExe -ExpectedSha256 $wrongSha -PinRoot $pinRoot)
+        }
+        Assert-True (@(Get-ChildItem -LiteralPath $pinRoot -Force).Count -eq 0) 'Failed pin must not leave directories behind.'
+
+        Assert-Throws -Message 'Invoke-BonsaiToolsJson rejects mismatched ExpectedToolsSha256 before execution' -ExpectedPattern 'SHA-256 mismatch' -Action {
+            [void](Invoke-BonsaiToolsJson -Command 'ffn-plan' -Request @{ schemaVersion = 1 } -BonsaiToolsPath $fakeExe -ExpectedToolsSha256 $wrongSha -PinRoot $pinRoot)
+        }
+        Assert-True (@(Get-ChildItem -LiteralPath $pinRoot -Force).Count -eq 0) 'Failed Invoke-BonsaiToolsJson pin must not leave directories behind.'
+
+        $externalExe = Join-Path -Path $tmpRoot -ChildPath 'external-bonsai-tools.exe'
+        [System.IO.File]::WriteAllBytes($externalExe, [System.Text.Encoding]::UTF8.GetBytes('external-binary'))
+        Assert-Throws -Message 'Resolve-PinnedBonsaiToolsExe rejects mismatched ExpectedSha256 on external binary' -ExpectedPattern 'SHA-256 mismatch' -Action {
+            [void](Resolve-PinnedBonsaiToolsExe -BonsaiToolsPath $externalExe -ExpectedSha256 $wrongSha)
+        }
+
+        $dryWithPin = Invoke-BonsaiToolsJson -Command 'ffn-plan' -Request @{ schemaVersion = 1 } -ExpectedToolsSha256 $wrongSha -DryRun
+        Assert-True ($dryWithPin.status -ceq 'dry-run') 'DryRun must still succeed without requiring an existing binary.'
+
+        $sweepScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-AdapterSweep.ps1'
+        $drySweep = (& $sweepScript -Mode OrcaBand -Operation inspect -ExpectedToolsSha256 $wrongSha -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+        Assert-True ($drySweep.printRequestOnly -eq $true) 'Driver -PrintRequestOnly must succeed without requiring an existing binary.'
+    } finally {
+        Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # 7. -PrintRequestOnly end-to-end checks and schema/live-guard tests for all 5 workflow scripts

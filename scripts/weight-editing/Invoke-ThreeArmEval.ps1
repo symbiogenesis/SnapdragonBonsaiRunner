@@ -66,6 +66,7 @@ param(
 
     [string]$SummaryOutputPath,
     [string]$BonsaiToolsPath,
+    [string]$ExpectedToolsSha256,
     [switch]$PrintRequestOnly
 )
 
@@ -73,7 +74,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
-Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath 'WeightEditing.Common.psm1') -Force
+Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath 'WeightEditing.Common.psm1') -Force -DisableNameChecking
 
 function Read-OptionalJson {
     param([string]$Path, [string]$Label)
@@ -366,6 +367,18 @@ $resolvedFfnComp = if (-not [string]::IsNullOrWhiteSpace($FfnCompensationPath)) 
     Resolve-ExistingFilePath -Path $FfnCompensationPath -Label 'FfnCompensationPath' -TemplateDefault '' -AllowPlaceholder:$PrintRequestOnly
 } else { $null }
 
+$pinState = @{ tools = $null; smc = $null }
+function Get-EffectiveEvalTools {
+    if ($PrintRequestOnly) {
+        return [pscustomobject]@{ PinnedPath = $BonsaiToolsPath; Sha256 = $ExpectedToolsSha256 }
+    }
+    if ($null -eq $pinState.tools) {
+        $pinState.tools = Resolve-PinnedBonsaiToolsExe -BonsaiToolsPath $BonsaiToolsPath -ExpectedSha256 $ExpectedToolsSha256
+    }
+    return $pinState.tools
+}
+
+try {
 if ($UseNativeExecute) {
     [void](Assert-WithinBudget -Tracker $tracker -Stage 'weight-edit-eval-execute')
     $executeRequest = Read-OptionalJson -Path $ExecuteRequestPath -Label 'ExecuteRequest'
@@ -485,8 +498,18 @@ if ($UseNativeExecute) {
         }
     }
 
+    if (-not $PrintRequestOnly -and $null -ne $resolvedSmc -and (Test-MutableCargoTargetPath -Path $resolvedSmc)) {
+        $pinState.smc = Pin-RevisionExecutable -ExecutablePath $resolvedSmc -ExpectedSha256 $CheckerSha256
+        if ($executeRequest -is [System.Collections.IDictionary]) {
+            $executeRequest['swiftModelCheckPath'] = $pinState.smc.PinnedPath
+        } else {
+            $executeRequest | Add-Member -NotePropertyName 'swiftModelCheckPath' -NotePropertyValue $pinState.smc.PinnedPath -Force
+        }
+    }
+
+    $toolsPin = Get-EffectiveEvalTools
     $executeReceipt = Invoke-BonsaiToolsJson -Command 'weight-edit-eval' -Request $executeRequest `
-        -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+        -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
 
     $powerAfter = Get-HostPowerSnapshot
     $powerSnapshots.Add($powerAfter)
@@ -605,8 +628,9 @@ if ($null -eq $planRequest) {
     }
 }
 
+$toolsPin = Get-EffectiveEvalTools
 $planReceipt = Invoke-BonsaiToolsJson -Command 'weight-edit-eval' -Request $planRequest `
-    -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+    -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
 
 # 2. Per-arm execution with before/after power + budget enforcement
 $armOrderList = @($armsSchedule)
@@ -668,6 +692,10 @@ if ($useSwiftModelCheck) {
 
 $rawArmExecutions = [System.Collections.Generic.List[object]]::new()
 if (($useSwiftModelCheck -or ($null -ne $effectiveArmCommands -and $effectiveArmCommands.Count -gt 0)) -and -not $PrintRequestOnly) {
+    if ($useSwiftModelCheck -and (Test-MutableCargoTargetPath -Path $swiftLaunchCtx.smc)) {
+        $pinState.smc = Pin-RevisionExecutable -ExecutablePath $swiftLaunchCtx.smc -ExpectedSha256 $CheckerSha256
+        $swiftLaunchCtx.smc = $pinState.smc.PinnedPath
+    }
     $seqIndex = 0
     foreach ($armName in $armOrderList) {
         $commandSpec = if ($useSwiftModelCheck) {
@@ -818,8 +846,9 @@ if ($null -eq $scoreRequest) {
     if ($null -ne $InfrastructureValid) { $scoreRequest['infrastructureValid'] = $InfrastructureValid }
 }
 
+$toolsPin = Get-EffectiveEvalTools
 $scoreReceipt = Invoke-BonsaiToolsJson -Command 'weight-edit-eval' -Request $scoreRequest `
-    -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+    -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
 
 $finalBudget = Assert-WithinBudget -Tracker $tracker -Stage 'summary'
 
@@ -855,3 +884,7 @@ if (-not [string]::IsNullOrWhiteSpace($SummaryOutputPath)) {
     [System.IO.File]::WriteAllText($outFull, $jsonOut, [System.Text.UTF8Encoding]::new($false))
 }
 $jsonOut
+} finally {
+    Remove-PinnedExecutable -PinRecord $pinState.smc
+    Remove-PinnedExecutable -PinRecord $pinState.tools
+}

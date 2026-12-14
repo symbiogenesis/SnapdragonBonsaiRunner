@@ -135,6 +135,8 @@ param(
 
     [string]$BonsaiToolsPath,
 
+    [string]$ExpectedToolsSha256,
+
     [switch]$PrintRequestOnly
 )
 
@@ -142,7 +144,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
-Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath 'WeightEditing.Common.psm1') -Force
+Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath 'WeightEditing.Common.psm1') -Force -DisableNameChecking
 
 function Assert-FiniteDouble {
     param(
@@ -310,12 +312,24 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256) -and $ExpectedSha256 -cno
     throw "ExpectedSha256 must be 64 lowercase hex characters, got '$ExpectedSha256'."
 }
 
+$pinState = @{ tools = $null; smc = $null }
+function Get-EffectiveSteeringTools {
+    if ($PrintRequestOnly) {
+        return [pscustomobject]@{ PinnedPath = $BonsaiToolsPath; Sha256 = $ExpectedToolsSha256 }
+    }
+    if ($null -eq $pinState.tools) {
+        $pinState.tools = Resolve-PinnedBonsaiToolsExe -BonsaiToolsPath $BonsaiToolsPath -ExpectedSha256 $ExpectedToolsSha256
+    }
+    return $pinState.tools
+}
+
 $captureReceipt = $null
 $captureInvocation = $null
 $captureFailure = $null
 $steeringReceipt = $null
 $compareReceipt = $null
 
+try {
 switch ($Operation) {
     'Capture' {
         [void](Assert-WithinBudget -Tracker $tracker -Stage 'swift-model-check-residual-capture')
@@ -458,7 +472,12 @@ switch ($Operation) {
             }
         } else {
             try {
-                $captureResult = Invoke-BonsaiToolsJson -Command 'steering-extract' -Request $request -BonsaiToolsPath $BonsaiToolsPath
+                if (Test-MutableCargoTargetPath -Path $resolvedSmc) {
+                    $pinState.smc = Pin-RevisionExecutable -ExecutablePath $resolvedSmc -ExpectedSha256 $checkerPin
+                    $request.checkerPath = $pinState.smc.PinnedPath
+                }
+                $toolsPin = Get-EffectiveSteeringTools
+                $captureResult = Invoke-BonsaiToolsJson -Command 'steering-extract' -Request $request -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256
                 $captureReceipt = $captureResult.capture
                 $captureInvocation = $captureResult.captureInvocation
             } catch {
@@ -588,8 +607,9 @@ switch ($Operation) {
         }
 
         [void](Assert-WithinBudget -Tracker $tracker -Stage "steering-extract-$($request.operation)")
+        $toolsPin = Get-EffectiveSteeringTools
         $steeringReceipt = Invoke-BonsaiToolsJson -Command 'steering-extract' -Request $request `
-            -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+            -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
     }
 
     'Inspect' {
@@ -615,8 +635,9 @@ switch ($Operation) {
         }
 
         [void](Assert-WithinBudget -Tracker $tracker -Stage 'steering-extract-inspect')
+        $toolsPin = Get-EffectiveSteeringTools
         $steeringReceipt = Invoke-BonsaiToolsJson -Command 'steering-extract' -Request $request `
-            -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+            -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
     }
 
     'Plan' {
@@ -676,8 +697,9 @@ switch ($Operation) {
         }
 
         [void](Assert-WithinBudget -Tracker $tracker -Stage 'steering-extract-plan')
+        $toolsPin = Get-EffectiveSteeringTools
         $steeringReceipt = Invoke-BonsaiToolsJson -Command 'steering-extract' -Request $request `
-            -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+            -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
     }
 
     'Compare' {
@@ -798,9 +820,14 @@ switch ($Operation) {
             }
         }
 
+        $toolsPin = Get-EffectiveSteeringTools
         $compareReceipt = Invoke-BonsaiToolsJson -Command 'teacher-forced-compare' -Request $compareRequest `
-            -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+            -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
     }
+}
+} finally {
+    Remove-PinnedExecutable -PinRecord $pinState.smc
+    Remove-PinnedExecutable -PinRecord $pinState.tools
 }
 
 $powerAfter = Get-HostPowerSnapshot

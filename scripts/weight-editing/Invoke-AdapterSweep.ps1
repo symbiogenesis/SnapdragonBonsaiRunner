@@ -119,6 +119,7 @@ param(
     [ValidateRange(1, 900)]
     [int]$BudgetSeconds = 300,
     [string]$BonsaiToolsPath,
+    [string]$ExpectedToolsSha256,
     [switch]$PrintRequestOnly
 )
 
@@ -126,7 +127,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
-Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath 'WeightEditing.Common.psm1') -Force
+Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath 'WeightEditing.Common.psm1') -Force -DisableNameChecking
 
 function Read-JsonPath {
     param([string]$Path, [string]$Label)
@@ -421,19 +422,27 @@ switch ($Mode) {
                     outputPath = $sensitivityOut
                 }
             } else {
+                $smcPin = $null
                 try {
-                    $smcStdout = & $resolvedSmc @smcArgs
+                    $smcExe = if (Test-MutableCargoTargetPath -Path $resolvedSmc) {
+                        $smcPin = Pin-RevisionExecutable -ExecutablePath $resolvedSmc
+                        $smcPin.PinnedPath
+                    } else {
+                        $resolvedSmc
+                    }
+                    $smcStdout = & $smcExe @smcArgs
                     if ($LASTEXITCODE -ne 0) {
                         throw "swift_model_check site-sensitivity exited with code $LASTEXITCODE."
                     }
                     $sensitivityCapture = Read-JsonPath -Path $sensitivityOut -Label 'SiteSensitivityOutput'
                     $siteSensitivityReceipt = [pscustomobject]@{
                         status     = 'completed'
-                        executable = $resolvedSmc
+                        executable = $smcExe
                         outputPath = $sensitivityOut
                         siteCount  = @($sensitivityCapture.siteSensitivities).Count
                     }
                 } finally {
+                    Remove-PinnedExecutable -PinRecord $smcPin
                     if ($tempSensCreated) {
                         Remove-Item -LiteralPath $sensitivityOut -Force -ErrorAction SilentlyContinue
                     }
@@ -706,38 +715,51 @@ switch ($Mode) {
     }
 }
 
-[void](Assert-WithinBudget -Tracker $tracker -Stage "adapter-sweep-$Mode")
-$editReceipt = Invoke-BonsaiToolsJson -Command $sweepCommand -Request $sweepRequest `
-    -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
-
+$pinnedTools = $null
 $verifyReceipt = $null
-$editPublished = $PrintRequestOnly -or ($null -ne $editReceipt -and $editReceipt.PSObject.Properties['published'] -and $editReceipt.published -eq $true)
-if ($expectsPublishedGguf -and $editPublished) {
-    [void](Assert-WithinBudget -Tracker $tracker -Stage 'verify-adapter')
-    $verifyPolicy = [ordered]@{
-        requireNpuFriendly  = $verifyNpuStrict
-        requireNoGroupedSsm = $verifyNpuStrict
+try {
+    $effectiveToolsPath = $BonsaiToolsPath
+    $effectiveToolsSha256 = $ExpectedToolsSha256
+    if (-not $PrintRequestOnly) {
+        $pinnedTools = Resolve-PinnedBonsaiToolsExe -BonsaiToolsPath $BonsaiToolsPath -ExpectedSha256 $ExpectedToolsSha256
+        $effectiveToolsPath = $pinnedTools.PinnedPath
+        $effectiveToolsSha256 = $pinnedTools.Sha256
     }
-    if (-not $PrintRequestOnly -and $null -ne $editReceipt) {
-        $expectedSha = if ($editReceipt.PSObject.Properties['candidateSha256'] -and -not [string]::IsNullOrWhiteSpace([string]$editReceipt.candidateSha256)) {
-            [string]$editReceipt.candidateSha256
-        } elseif ($editReceipt.PSObject.Properties['sha256'] -and -not [string]::IsNullOrWhiteSpace([string]$editReceipt.sha256)) {
-            [string]$editReceipt.sha256
-        } else {
-            $null
+
+    [void](Assert-WithinBudget -Tracker $tracker -Stage "adapter-sweep-$Mode")
+    $editReceipt = Invoke-BonsaiToolsJson -Command $sweepCommand -Request $sweepRequest `
+        -BonsaiToolsPath $effectiveToolsPath -ExpectedToolsSha256 $effectiveToolsSha256 -PrintRequestOnly:$PrintRequestOnly
+
+    $editPublished = $PrintRequestOnly -or ($null -ne $editReceipt -and $editReceipt.PSObject.Properties['published'] -and $editReceipt.published -eq $true)
+    if ($expectsPublishedGguf -and $editPublished) {
+        [void](Assert-WithinBudget -Tracker $tracker -Stage 'verify-adapter')
+        $verifyPolicy = [ordered]@{
+            requireNpuFriendly  = $verifyNpuStrict
+            requireNoGroupedSsm = $verifyNpuStrict
         }
-        if ($null -ne $expectedSha) {
-            $verifyPolicy['expectedSha256'] = $expectedSha
+        if (-not $PrintRequestOnly -and $null -ne $editReceipt) {
+            $expectedSha = if ($editReceipt.PSObject.Properties['candidateSha256'] -and -not [string]::IsNullOrWhiteSpace([string]$editReceipt.candidateSha256)) {
+                [string]$editReceipt.candidateSha256
+            } elseif ($editReceipt.PSObject.Properties['sha256'] -and -not [string]::IsNullOrWhiteSpace([string]$editReceipt.sha256)) {
+                [string]$editReceipt.sha256
+            } else {
+                $null
+            }
+            if ($null -ne $expectedSha) {
+                $verifyPolicy['expectedSha256'] = $expectedSha
+            }
         }
+        $verifyReq = [ordered]@{
+            schemaVersion = 1
+            operation     = 'verify-adapter'
+            adapterPath   = $resolvedOutput
+            verifyPolicy  = $verifyPolicy
+        }
+        $verifyReceipt = Invoke-BonsaiToolsJson -Command 'lora-diff-audit' -Request $verifyReq `
+            -BonsaiToolsPath $effectiveToolsPath -ExpectedToolsSha256 $effectiveToolsSha256 -PrintRequestOnly:$PrintRequestOnly
     }
-    $verifyReq = [ordered]@{
-        schemaVersion = 1
-        operation     = 'verify-adapter'
-        adapterPath   = $resolvedOutput
-        verifyPolicy  = $verifyPolicy
-    }
-    $verifyReceipt = Invoke-BonsaiToolsJson -Command 'lora-diff-audit' -Request $verifyReq `
-        -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+} finally {
+    Remove-PinnedExecutable -PinRecord $pinnedTools
 }
 
 $powerAfter = Get-HostPowerSnapshot

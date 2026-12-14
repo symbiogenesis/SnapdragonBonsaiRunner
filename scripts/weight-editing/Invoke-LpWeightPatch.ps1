@@ -85,6 +85,7 @@ param(
     [ValidateRange(1, 900)]
     [int]$BudgetSeconds = 300,
     [string]$BonsaiToolsPath,
+    [string]$ExpectedToolsSha256,
     [switch]$PrintRequestOnly
 )
 
@@ -92,7 +93,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
-Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath 'WeightEditing.Common.psm1') -Force
+Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath 'WeightEditing.Common.psm1') -Force -DisableNameChecking
 
 function Read-OptionalJsonFile {
     param([string]$Path, [string]$Label)
@@ -209,9 +210,27 @@ if ($KeepNumerator -gt 0 -and ($KeepNumerator -gt $KeepDenominator -or $KeepDeno
     throw "KeepNumerator/KeepDenominator must satisfy 1 <= num <= den <= 1024, got $KeepNumerator/$KeepDenominator."
 }
 
-# 1b. Optional ffn_patch_probe capture hook
+$pinState = @{ tools = $null; probe = $null }
+function Get-EffectiveLpTools {
+    if ($PrintRequestOnly) {
+        return [pscustomobject]@{ PinnedPath = $BonsaiToolsPath; Sha256 = $ExpectedToolsSha256 }
+    }
+    if ($null -eq $pinState.tools) {
+        $pinState.tools = Resolve-PinnedBonsaiToolsExe -BonsaiToolsPath $BonsaiToolsPath -ExpectedSha256 $ExpectedToolsSha256
+    }
+    return $pinState.tools
+}
+
 $ffnProbeReceipt = $null
 $probeCaptureObj = $null
+$directionReceipt = $null
+$fitReceipt = $null
+$postFitReceipt = $null
+$verifyAdapterReceipt = $null
+$verifyEditReplayReceipt = $null
+
+try {
+# 1b. Optional ffn_patch_probe capture hook
 if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
     $budgetSnap = Assert-WithinBudget -Tracker $tracker -Stage 'ffn-patch-probe'
     $resolvedProbeExe = [System.IO.Path]::GetFullPath($FfnProbePath)
@@ -302,11 +321,17 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
             request    = $probeReq
         }
     } else {
+        $probeExeToRun = if (Test-MutableCargoTargetPath -Path $resolvedProbeExe) {
+            $pinState.probe = Pin-RevisionExecutable -ExecutablePath $resolvedProbeExe
+            $pinState.probe.PinnedPath
+        } else {
+            $resolvedProbeExe
+        }
         $probeReqJson = $probeReq | ConvertTo-Json -Depth 32 -Compress
         $tempProbeReqPath = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("ffn_probe_req_" + [Guid]::NewGuid().ToString('N') + ".json")
         [System.IO.File]::WriteAllText($tempProbeReqPath, $probeReqJson, [System.Text.UTF8Encoding]::new($false))
         try {
-            $probeStdout = & $resolvedProbeExe $tempProbeReqPath
+            $probeStdout = & $probeExeToRun $tempProbeReqPath
             if ($LASTEXITCODE -ne 0) {
                 throw "ffn_patch_probe exited with code $LASTEXITCODE."
             }
@@ -441,8 +466,9 @@ if ($null -ne $directionObj) {
         rows          = @($rowsObj)
         controls      = $controlsObj
     }
+    $toolsPin = Get-EffectiveLpTools
     $directionReceipt = Invoke-BonsaiToolsJson -Command 'weight-patch' -Request $dirRequest `
-        -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+        -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
     if (-not $PrintRequestOnly) {
         $directionVector = $directionReceipt.direction
         $directionSourceSha256 = $directionReceipt.directionSourceSha256
@@ -473,12 +499,10 @@ $fitRequest = [ordered]@{
     outputPath            = $resolvedPatchOut
 }
 
+$toolsPin = Get-EffectiveLpTools
 $fitReceipt = Invoke-BonsaiToolsJson -Command 'weight-patch' -Request $fitRequest `
-    -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+    -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
 
-$postFitReceipt = $null
-$verifyAdapterReceipt = $null
-$verifyEditReplayReceipt = $null
 $fitPublished = $PrintRequestOnly -or ($null -ne $fitReceipt -and $fitReceipt.PSObject.Properties['published'] -and $fitReceipt.published -eq $true)
 
 if ($PostFitAction -ne 'none' -and $fitPublished) {
@@ -525,8 +549,9 @@ if ($PostFitAction -ne 'none' -and $fitPublished) {
             outputPath      = $resolvedAdapterOut
             foldPatchConfig = $foldCfg
         }
+        $toolsPin = Get-EffectiveLpTools
         $postFitReceipt = Invoke-BonsaiToolsJson -Command 'lora-diff-audit' -Request $foldReq `
-            -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+            -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
     } elseif ($PostFitAction -eq 'refit-a') {
         if ([string]::IsNullOrWhiteSpace($resolvedAdapterIn)) {
             throw '-AdapterPath is required for PostFitAction refit-a.'
@@ -634,8 +659,9 @@ if ($PostFitAction -ne 'none' -and $fitPublished) {
             outputPath    = $resolvedAdapterOut
             refitAConfig  = $refitCfg
         }
+        $toolsPin = Get-EffectiveLpTools
         $postFitReceipt = Invoke-BonsaiToolsJson -Command 'lora-diff-audit' -Request $refitReq `
-            -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+            -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
     }
 
     $postFitPublished = $PrintRequestOnly -or ($null -ne $postFitReceipt -and $postFitReceipt.PSObject.Properties['published'] -and $postFitReceipt.published -eq $true)
@@ -663,9 +689,14 @@ if ($PostFitAction -ne 'none' -and $fitPublished) {
             adapterPath   = $resolvedAdapterOut
             verifyPolicy  = $verifyPolicy
         }
+        $toolsPin = Get-EffectiveLpTools
         $verifyAdapterReceipt = Invoke-BonsaiToolsJson -Command 'lora-diff-audit' -Request $verifyReq `
-            -BonsaiToolsPath $BonsaiToolsPath -PrintRequestOnly:$PrintRequestOnly
+            -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
     }
+}
+} finally {
+    Remove-PinnedExecutable -PinRecord $pinState.probe
+    Remove-PinnedExecutable -PinRecord $pinState.tools
 }
 
 $powerAfter = Get-HostPowerSnapshot
