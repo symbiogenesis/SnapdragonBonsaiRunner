@@ -19,6 +19,8 @@ use std::thread;
 
 use serde::{Deserialize, Serialize};
 
+use self::registry_audit::GitPins;
+
 use crate::Result;
 use crate::impact::workspace::{is_lower_hex, read_bounded};
 
@@ -663,9 +665,13 @@ fn audit_runner_locks(root: &Path, prism: &Path) -> Result<()> {
         )
     })?;
     registry_audit::verify(&[
-        ("Runner Cargo.lock", &runner_lock),
-        ("Hexagon SDK reader Cargo.lock", &sdk_lock),
-        ("Pinned Prism runtime Cargo.lock", &prism_lock),
+        ("Runner Cargo.lock", &runner_lock, GitPins::Prism(&revision)),
+        ("Hexagon SDK reader Cargo.lock", &sdk_lock, GitPins::None),
+        (
+            "Pinned Prism runtime Cargo.lock",
+            &prism_lock,
+            GitPins::Runner(None),
+        ),
     ])
 }
 
@@ -936,7 +942,7 @@ fn deploy(
             |root| manifests::edit_prism(root, plan, push_base),
             |root| {
                 let lock = read_input(root, "Cargo.lock")?;
-                registry_audit::verify(&[("Prism Cargo.lock", &lock)])?;
+                registry_audit::verify(&[("Prism Cargo.lock", &lock, GitPins::Runner(Some(push_base)))])?;
                 #[cfg(windows)]
                 {
                     log("Checking the staged Prism runtime's exact native Release analyzer selection before pushing.")?;

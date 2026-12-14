@@ -1,4 +1,4 @@
-//! Check release locks against the current crates.io sparse index.
+//! Check reciprocal Git pins and the current crates.io sparse index.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -20,6 +20,45 @@ const WORKERS: usize = 8;
 const AUDIT_ALLOWANCE: Duration = Duration::from_secs(120);
 const REQUEST_ALLOWANCE: Duration = Duration::from_secs(12);
 const MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+pub(super) enum GitPins<'a> {
+    None,
+    Prism(&'a str),
+    // An already published Prism lock carries its own historical Runner revision.
+    Runner(Option<&'a str>),
+}
+
+pub(super) type ReleaseLock<'a> = (&'a str, &'a str, GitPins<'a>);
+
+impl GitPins<'_> {
+    fn accepts(self, name: &str, source: &str) -> bool {
+        let (repo, packages, expected) = match self {
+            Self::None => return false,
+            Self::Prism(rev) => (
+                super::PRISM,
+                super::manifests::RUNNER_PRISM_CRATES.as_slice(),
+                Some(rev),
+            ),
+            Self::Runner(rev) => (
+                super::RUNNER,
+                super::manifests::PRISM_WINDOWS_CRATES.as_slice(),
+                rev,
+            ),
+        };
+        let Some((url, rev)) = source.split_once("?rev=") else {
+            return false;
+        };
+        let Some((rev, commit)) = rev.split_once('#') else {
+            return false;
+        };
+        packages.contains(&name)
+            && url.strip_prefix("git+https://github.com/") == Some(repo)
+            && is_lower_hex(rev, 40)
+            && rev == commit
+            && expected.is_none_or(|pin| rev == pin)
+    }
+}
 
 #[derive(Deserialize)]
 struct Lockfile {
@@ -73,7 +112,7 @@ fn valid_version(version: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'+' | b'-'))
 }
 
-fn collect_crates<'a>(locks: &[(&'a str, &str)]) -> Result<BTreeMap<String, CrateRequest<'a>>> {
+fn collect_crates<'a>(locks: &[ReleaseLock<'a>]) -> Result<BTreeMap<String, CrateRequest<'a>>> {
     if !(1..=MAX_LOCKS).contains(&locks.len()) {
         return Err(
             "Release registry audit requires one to eight labeled Cargo.lock files.".into(),
@@ -81,7 +120,7 @@ fn collect_crates<'a>(locks: &[(&'a str, &str)]) -> Result<BTreeMap<String, Crat
     }
     let mut crates = BTreeMap::<String, CrateRequest<'a>>::new();
     let mut seen_labels = BTreeSet::new();
-    for &(label, lock) in locks {
+    for &(label, lock, pins) in locks {
         if label.is_empty() || !seen_labels.insert(label) || lock.len() > MAX_LOCK_BYTES {
             return Err(format!("{label}: invalid Cargo.lock label or byte length."));
         }
@@ -94,19 +133,27 @@ fn collect_crates<'a>(locks: &[(&'a str, &str)]) -> Result<BTreeMap<String, Crat
                 "{label}: unsupported Cargo.lock version or package count."
             ));
         }
+        let mut git_source = None;
         for package in document.packages {
             let source = package.source.as_deref();
             let name = package.name;
             let version = package.version;
-            if !matches!(source, Some(CRATES_IO_SOURCE | CRATES_IO_SPARSE)) {
-                if package.checksum.is_some()
-                    || source.is_some_and(|value| !value.starts_with("git+"))
-                {
+            match source {
+                Some(CRATES_IO_SOURCE | CRATES_IO_SPARSE) => {}
+                None if package.checksum.is_none() => continue,
+                Some(url) if package.checksum.is_none() && pins.accepts(&name, url) => {
+                    // Both sides pin one revision for all packages from their peer.
+                    if git_source.is_some() && git_source != package.source {
+                        return Err(format!("{label}: inconsistent Git revisions for {name}."));
+                    }
+                    git_source = package.source;
+                    continue;
+                }
+                _ => {
                     return Err(format!(
-                        "{label}: {name} {version} uses an unsupported registry source."
+                        "{label}: {name} {version} has an unsupported source or Git pin."
                     ));
                 }
-                continue;
             }
             let checksum = package
                 .checksum
@@ -273,7 +320,7 @@ fn verify_crate(
 }
 
 fn verify_with(
-    locks: &[(&str, &str)],
+    locks: &[ReleaseLock<'_>],
     fetch: impl Fn(&str, Duration) -> Result<String> + Sync,
 ) -> Result<()> {
     let crates: Vec<_> = collect_crates(locks)?.into_iter().collect();
@@ -387,7 +434,7 @@ pub(super) fn fetch_sparse_index(name: &str, timeout: Duration) -> Result<String
 }
 
 /// Verify exact locked checksums and current yank flags without a stale local index.
-pub(super) fn verify(locks: &[(&str, &str)]) -> Result<()> {
+pub(super) fn verify(locks: &[ReleaseLock<'_>]) -> Result<()> {
     #[cfg(feature = "github-api")]
     {
         let agent = sparse_agent();
@@ -423,7 +470,11 @@ mod tests {
         let second = lock("Example", "2.0.0-rc.1", CRATES_IO_SPARSE, &checksum);
         let calls = AtomicUsize::new(0);
         verify_with(
-            &[("Runner", &first), ("Prism", &first), ("SDK", &second)],
+            &[
+                ("Runner", &first, GitPins::None),
+                ("Prism", &first, GitPins::None),
+                ("SDK", &second, GitPins::None),
+            ],
             |path, timeout| {
                 assert_eq!(path, "ex/am/example");
                 assert!(!timeout.is_zero() && timeout <= REQUEST_ALLOWANCE);
@@ -461,7 +512,9 @@ mod tests {
                 "invalid crates.io",
             ),
         ] {
-            let result = verify_with(&[("Runner Cargo.lock", &locked)], |_, _| Ok(index.clone()));
+            let result = verify_with(&[("Runner Cargo.lock", &locked, GitPins::None)], |_, _| {
+                Ok(index.clone())
+            });
             assert!(
                 result.is_err_and(|error| error.contains("Runner Cargo.lock")
                     && error.contains("example")
@@ -471,13 +524,68 @@ mod tests {
     }
 
     #[test]
+    fn only_matching_reciprocal_git_pins_bypass_registry_lookups() -> Result<()> {
+        let rev = "a".repeat(40);
+        let other = "b".repeat(40);
+        let source = |repository, revision| {
+            format!("git+https://github.com/{repository}?rev={revision}#{revision}")
+        };
+        let entry = |name, url| {
+            format!("[[package]]\nname = '{name}'\nversion = '0.1.0'\nsource = '{url}'\n")
+        };
+        let prism = source(super::super::PRISM, &rev);
+        let runner = source(super::super::RUNNER, &rev);
+        let helper = entry("bonsai-gguf", &prism);
+        let process = entry("bonsai-windows-process", &runner);
+        let check = |packages: &str, pins| {
+            let lock = format!("version = 4\n{packages}");
+            verify_with(&[("Test", &lock, pins)], |_, _| {
+                Err("unexpected request".into())
+            })
+        };
+        check(&helper, GitPins::Prism(&rev))?;
+        check(&process, GitPins::Runner(Some(&rev)))?;
+        check(&process, GitPins::Runner(None))?;
+        assert!(check(&helper, GitPins::None).is_err());
+        assert!(check(&helper, GitPins::Runner(None)).is_err());
+        assert!(check(&process, GitPins::Runner(Some(&other))).is_err());
+        for invalid in [
+            helper.replace("bonsai-gguf", "foreign"),
+            helper.replace("github.com/", "github.com.example/"),
+            helper.replace("?rev=", "?branch="),
+            helper.replace(&rev, "abc123"),
+            helper.replace(&rev, &other),
+            helper.replace(&format!("#{rev}"), &format!("#{other}")),
+            format!("{helper}checksum = '{}'\n", "a".repeat(64)),
+        ] {
+            assert!(
+                check(&invalid, GitPins::Prism(&rev))
+                    .is_err_and(|error| error.contains("unsupported source"))
+            );
+        }
+        let credentials = entry(
+            "bonsai-windows-credentials",
+            &source(super::super::RUNNER, &other),
+        );
+        assert!(
+            check(&format!("{process}{credentials}"), GitPins::Runner(None))
+                .is_err_and(|error| error.contains("inconsistent Git revisions"))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn rejects_invalid_locks_before_any_network_work() {
         let first = lock("example", "1.0.0", CRATES_IO_SOURCE, &"a".repeat(64));
         let changed = lock("example", "1.0.0", CRATES_IO_SOURCE, &"b".repeat(64));
         assert!(
-            verify_with(&[("Runner", &first), ("Prism", &changed)], |_, _| {
-                Err("unexpected request".into())
-            })
+            verify_with(
+                &[
+                    ("Runner", &first, GitPins::None),
+                    ("Prism", &changed, GitPins::None)
+                ],
+                |_, _| { Err("unexpected request".into()) }
+            )
             .is_err_and(
                 |error| error.contains("Prism: example 1.0.0 has a different checksum in Runner")
             )
@@ -492,10 +600,12 @@ mod tests {
         let path_like = lock("../unsafe", "1.0.0", CRATES_IO_SOURCE, &"a".repeat(64));
         for invalid in [&foreign, &path_like] {
             assert!(
-                verify_with(&[("SDK", invalid)], |_, _| Err("unexpected request".into()))
-                    .is_err_and(
-                        |error| error.starts_with("SDK:") && !error.contains("unexpected request")
-                    )
+                verify_with(&[("SDK", invalid, GitPins::None)], |_, _| Err(
+                    "unexpected request".into()
+                ))
+                .is_err_and(
+                    |error| error.starts_with("SDK:") && !error.contains("unexpected request")
+                )
             );
         }
     }
