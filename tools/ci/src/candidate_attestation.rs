@@ -153,6 +153,10 @@ fn verified_receipt<'a>(
         ),
         (
             AUDIT,
+            "Check the independent ZwZ2 tokenizer lockfile against fresh advisories",
+        ),
+        (
+            AUDIT,
             "Select the source commit of the distributed Prism bundle",
         ),
         (AUDIT, "Check out the exact Prism source lockfile"),
@@ -392,7 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn issues_only_an_exact_fresh_attempt_with_three_independent_audits() -> Result<()> {
+    fn issues_only_an_exact_fresh_attempt_with_four_independent_audits() -> Result<()> {
         let request = Request {
             base: BASE,
             candidate: CANDIDATE,
@@ -400,14 +404,16 @@ mod tests {
             app_id: 13,
         };
         let completed = audit_time_seconds(COMPLETED_AT).ok_or("Expected valid date.")?;
-        for (bad_title, bad_audit, changed_attempt, advanced_main) in [
-            (false, false, false, false),
-            (true, false, false, false),
-            (false, true, false, false),
-            (false, false, true, false),
-            (false, false, false, true),
+        for (bad_title, skipped_audit, changed_attempt, advanced_main) in [
+            (false, None, false, false),
+            (true, None, false, false),
+            (false, Some(3_usize), false, false),
+            (false, Some(6), false, false),
+            (false, None, true, false),
+            (false, None, false, true),
         ] {
-            let should_issue = !(bad_title || bad_audit || changed_attempt || advanced_main);
+            let should_issue =
+                !(bad_title || skipped_audit.is_some() || changed_attempt || advanced_main);
             let mut run_reads = 0;
             let mut main_reads = 0;
             let mut issued = false;
@@ -444,13 +450,14 @@ mod tests {
                                 "Verify the candidate dependency checkout",
                                 "Check the complete workspace lockfile against fresh advisories",
                                 "Check the independent SDK reader lockfile against fresh advisories",
+                                "Check the independent ZwZ2 tokenizer lockfile against fresh advisories",
                                 "Select the source commit of the distributed Prism bundle",
                                 "Check out the exact Prism source lockfile",
                                 "Check the distributed Prism lockfile against fresh advisories",
                             ],
                         );
-                        if bad_audit {
-                            audit["steps"][5]["conclusion"] = json!("skipped");
+                        if let Some(index) = skipped_audit {
+                            audit["steps"][index]["conclusion"] = json!("skipped");
                         }
                         return Ok(json!({"total_count": 4, "jobs": [
                             job(1, "Candidate plan", &[

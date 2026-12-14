@@ -1132,41 +1132,68 @@ fn check_source_checks_files(source_checks: &Workflow, foundation: &Workflow) ->
     }
 
     let audit = jobs.get("audit").ok_or("missing audit job")?;
-    let mut locks = BTreeSet::new();
-    let prefix = "audit --file \"$AUDIT_ROOT/";
-    let suffix = "\" --deny yanked";
-    for step in &audit.steps {
-        let mut search = step.run.as_deref().unwrap_or_default();
-        while let Some(pos) = search.find(prefix) {
-            let after = &search[pos + prefix.len()..];
-            if let Some(end) = after.find(suffix) {
-                locks.insert(&after[..end]);
-                search = &after[end + suffix.len()..];
-            } else {
-                break;
-            }
-        }
+    let locks = [
+        "Cargo.lock",
+        "tools/hexagon/sdk-reader/Cargo.lock",
+        "tools/native-reference/zwz2-tokenizer/Cargo.lock",
+    ];
+    let candidate = audit
+        .steps
+        .iter()
+        .find(|step| step.with_str("path") == Some("target/audit-candidate"))
+        .and_then(|step| step.with_str("sparse-checkout"))
+        .ok_or("Missing candidate audit checkout.")?;
+    let verify_candidate = audit
+        .steps
+        .iter()
+        .find(|step| step.name.as_deref() == Some("Verify the candidate dependency checkout"))
+        .ok_or("Missing candidate audit input check.")?;
+    for path in locks
+        .into_iter()
+        .chain(["config/prism-inference.lock.json"])
+    {
+        require(
+            candidate
+                .lines()
+                .any(|line| line.strip_prefix('/') == Some(path))
+                && verify_candidate.contains_in_run(&format!("'{path}'")),
+            format!("Missing candidate audit input: {path}."),
+        )?;
     }
-    let expected_locks: BTreeSet<&str> =
-        ["Cargo.lock", "tools/hexagon/sdk-reader/Cargo.lock"].into();
+    let mut expected: BTreeSet<_> = locks.into_iter().collect();
+    let prefix = r#""$RUNNER_TEMP/cargo-audit/bin/cargo-audit" audit --file "$AUDIT_ROOT/"#;
+    for step in &audit.steps {
+        let Some(script) = step
+            .run
+            .as_deref()
+            .filter(|s| s.contains("audit --file \"$AUDIT_ROOT/"))
+        else {
+            continue;
+        };
+        let lock = script
+            .strip_prefix(prefix)
+            .and_then(|s| s.strip_suffix("\" --deny yanked"))
+            .ok_or("Expected one verified cargo-audit invocation per Runner lockfile.")?;
+        require(
+            expected.remove(lock),
+            format!("Unexpected or repeated audit for {lock}."),
+        )?;
+        let guarded = if lock == "Cargo.lock" {
+            step.id.as_deref() == Some("workspace-audit") && step.if_cond.is_none()
+        } else {
+            step.if_cond.as_ref().and_then(YamlScalar::as_str)
+                == Some(
+                    "${{ !cancelled() && (steps.workspace-audit.outcome == 'success' || steps.workspace-audit.outcome == 'failure') }}",
+                )
+        };
+        require(
+            guarded,
+            format!("Incorrect audit outcome guard for {lock}."),
+        )?;
+    }
     require(
-        locks == expected_locks,
-        format!("source-checks audit locks mismatch: {locks:?} != {expected_locks:?}"),
-    )?;
-    require(
-        audit
-            .steps
-            .iter()
-            .any(|step| step.id.as_deref() == Some("workspace-audit")),
-        "audit job missing step id `workspace-audit`.",
-    )?;
-    require(
-        audit.steps.iter().any(|step| {
-            step.if_cond.as_ref().is_some_and(|cond| {
-                cond.contains("!cancelled() && (steps.workspace-audit.outcome == 'success' || steps.workspace-audit.outcome == 'failure')")
-            })
-        }),
-        "audit job missing workspace-audit summary/outcome gate.",
+        expected.is_empty(),
+        format!("Missing source-checks audits: {expected:?}"),
     )?;
     require(
         audit.steps.iter().any(|step| {
@@ -3552,6 +3579,20 @@ mod tests {
         assert_ne!(exit_zero_raw, source_checks_raw);
         let exit_zero: Workflow = parse_yaml(&exit_zero_raw, "exit zero source-checks")?;
         assert!(check_source_checks_files(&exit_zero, &foundation).is_err());
+
+        for token in [
+            "/tools/native-reference/zwz2-tokenizer/Cargo.lock",
+            "'tools/native-reference/zwz2-tokenizer/Cargo.lock'",
+            "$AUDIT_ROOT/tools/native-reference/zwz2-tokenizer/Cargo.lock",
+        ] {
+            let changed = source_checks_raw.replacen(token, "omitted", 1);
+            assert_ne!(changed, source_checks_raw);
+            let omitted: Workflow = parse_yaml(&changed, "missing tokenizer audit input")?;
+            assert!(
+                check_source_checks_files(&omitted, &foundation).is_err(),
+                "{token}"
+            );
+        }
         Ok(())
     }
 }

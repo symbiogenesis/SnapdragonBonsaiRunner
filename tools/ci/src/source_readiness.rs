@@ -136,6 +136,7 @@ fn inventory(scope: Scope, push: bool) -> Inventory {
                     "Install the verified RustSec ARM64 release",
                     "Check the complete workspace lockfile against fresh advisories",
                     "Check the independent SDK reader lockfile against fresh advisories",
+                    "Check the independent ZwZ2 tokenizer lockfile against fresh advisories",
                     "Select the source commit of the distributed Prism bundle",
                     "Check out the exact Prism source lockfile",
                     "Check the distributed Prism lockfile against fresh advisories",
@@ -779,6 +780,7 @@ mod tests {
         for step in [
             "Check the complete workspace lockfile against fresh advisories",
             "Check the independent SDK reader lockfile against fresh advisories",
+            "Check the independent ZwZ2 tokenizer lockfile against fresh advisories",
             "Check the distributed Prism lockfile against fresh advisories",
         ] {
             for steps in [vec![], vec![step, step]] {
