@@ -12,6 +12,8 @@ mod syntax;
 mod wire;
 
 #[cfg(test)]
+mod fixed_document_tests;
+#[cfg(test)]
 mod tests;
 
 pub use protocol::serve;

@@ -842,7 +842,10 @@ mod tests {
         Biquad, LoudnessError, build_loudness_matched_listening_wav, measure_loudness_f32,
         measure_loudness_mono_pcm16_wav,
     };
-    use crate::{WavError, encode_pcm16le_into, mono_pcm16_header_checked};
+    use crate::{
+        WavError, decode_pcm16le_into, encode_pcm16le_into, mono_pcm16_data_checked,
+        mono_pcm16_header_checked,
+    };
 
     #[expect(
         clippy::as_conversions,
@@ -1444,6 +1447,190 @@ mod tests {
                 quiet_oracle.true_peak_dbtp,
                 0.25,
             )?;
+        }
+        Ok(())
+    }
+
+    fn verify_listening_copy_with_oracle(
+        label: &str,
+        samples: &[f32],
+        rate: u32,
+        target_lufs: f64,
+        ceiling_dbtp: f64,
+        expect_clamped: bool,
+    ) -> Result<super::LoudnessObservation, String> {
+        let original = samples.to_vec();
+        let listening =
+            build_loudness_matched_listening_wav(samples, rate, target_lufs, ceiling_dbtp)
+                .map_err(|err| format!("{label}: build failed: {err}"))?;
+        if samples != original.as_slice() {
+            return Err(format!("{label}: input samples were mutated"));
+        }
+        if listening.true_peak_clamped != expect_clamped {
+            return Err(format!(
+                "{label}: true_peak_clamped={} expected={expect_clamped}",
+                listening.true_peak_clamped
+            ));
+        }
+
+        let input_oracle = run_ebur128_oracle(samples, rate)?;
+        let input_oracle_i = input_oracle
+            .integrated_lufs
+            .is_finite()
+            .then_some(input_oracle.integrated_lufs);
+        check_close(
+            &format!("{label} input integrated"),
+            listening.observation.integrated_lufs,
+            input_oracle_i,
+            0.05,
+        )?;
+        check_close(
+            &format!("{label} input max_momentary"),
+            listening.observation.max_momentary_lufs,
+            input_oracle.max_momentary_lufs,
+            0.05,
+        )?;
+        check_close(
+            &format!("{label} input max_short_term"),
+            listening.observation.max_short_term_lufs,
+            input_oracle.max_short_term_lufs,
+            0.05,
+        )?;
+        check_close(
+            &format!("{label} input sample_peak"),
+            listening.observation.sample_peak_dbfs,
+            input_oracle.sample_peak_dbfs,
+            1.0e-9,
+        )?;
+        check_close(
+            &format!("{label} input true_peak"),
+            listening.observation.true_peak_dbtp,
+            input_oracle.true_peak_dbtp,
+            0.25,
+        )?;
+
+        let max_samples = u32::try_from(samples.len()).map_err(|err| err.to_string())?;
+        let pcm = mono_pcm16_data_checked(&listening.wav_bytes, rate, max_samples)
+            .map_err(|err| format!("{label}: WAV validation failed: {err}"))?;
+        let mut decoded = Vec::new();
+        decode_pcm16le_into(pcm, &mut decoded)
+            .map_err(|err| format!("{label}: PCM16 decode failed: {err}"))?;
+        if decoded.len() != original.len() {
+            return Err(format!(
+                "{label}: decoded len {} != original len {}",
+                decoded.len(),
+                original.len()
+            ));
+        }
+
+        let decoded_oracle = run_ebur128_oracle(&decoded, rate)?;
+        if !expect_clamped {
+            let decoded_i = decoded_oracle
+                .integrated_lufs
+                .is_finite()
+                .then_some(decoded_oracle.integrated_lufs);
+            check_close(
+                &format!("{label} decoded integrated"),
+                decoded_i,
+                Some(target_lufs),
+                0.1,
+            )?;
+        }
+        let decoded_tp = decoded_oracle
+            .true_peak_dbtp
+            .ok_or_else(|| format!("{label}: decoded oracle missing true peak"))?;
+        if decoded_tp > ceiling_dbtp {
+            return Err(format!(
+                "{label}: decoded oracle true peak {decoded_tp} exceeded ceiling {ceiling_dbtp}"
+            ));
+        }
+
+        let linear_gain = 10.0_f64.powf(listening.applied_gain_db / 20.0);
+        let max_pcm16_pos = 32_767.0_f64 / 32_768.0_f64;
+        let sample_tol = 1.0_f64 / 32_768.0_f64 + 1.0e-5_f64;
+        for (idx, (&orig, &dec)) in original.iter().zip(decoded.iter()).enumerate() {
+            let expected = (f64::from(orig) * linear_gain).clamp(-1.0, max_pcm16_pos);
+            let diff = (f64::from(dec) - expected).abs();
+            if diff > sample_tol {
+                return Err(format!(
+                    "{label}: sample {idx} traceability mismatch: decoded={dec} expected={expected} diff={diff}"
+                ));
+            }
+        }
+
+        measure_loudness_f32(&decoded, rate).map_err(|err| format!("{label}: {err}"))
+    }
+
+    #[test]
+    fn ebur128_oracle_verifies_listening_copy_pcm16_rounding_ceiling_and_traceability()
+    -> Result<(), String> {
+        let amp_minus_28_lufs = 10.0_f64.powf((-28.0 + 3.010_299_956_639_812) / 20.0);
+        let amp_minus_30_lufs = 10.0_f64.powf((-30.0 + 3.010_299_956_639_812) / 20.0);
+
+        for rate in [16_000_u32, 24_000_u32, 48_000_u32] {
+            // 1. Unclamped loudness matching (-18.0 LUFS, -1.0 dBTP ceiling).
+            let unclamped_input = sine_wave(1_000.0, amp_minus_28_lufs, rate, 4.0);
+            let _ = verify_listening_copy_with_oracle(
+                &format!("rate={rate} unclamped"),
+                &unclamped_input,
+                rate,
+                -18.0,
+                -1.0,
+                false,
+            )?;
+
+            // 2. True-peak-clamped burst (-30 LUFS sine + -3 dBTP fs/4 burst, -1.0 dBTP ceiling).
+            let mut clamped_input = sine_wave(997.0, amp_minus_30_lufs, rate, 1.5);
+            let burst_start = clamped_input.len() / 2;
+            for idx in 0..32 {
+                clamped_input[burst_start + idx] = if idx % 4 < 2 { 0.5 } else { -0.5 };
+            }
+            let clamped_obs = verify_listening_copy_with_oracle(
+                &format!("rate={rate} clamped_burst"),
+                &clamped_input,
+                rate,
+                -14.0,
+                -1.0,
+                true,
+            )?;
+            let clamped_tp = clamped_obs
+                .true_peak_dbtp
+                .ok_or_else(|| format!("rate={rate} clamped_burst missing true peak"))?;
+            if clamped_tp > -1.0 {
+                return Err(format!(
+                    "rate={rate} clamped_burst bonsai true peak {clamped_tp} exceeded -1.0 dBTP"
+                ));
+            }
+
+            // 3. Near-ceiling PCM16 rounding case: ceiling matches input true peak directly.
+            let sample_count = usize::try_from(rate).map_err(|err| err.to_string())?;
+            let mut rounding_input = vec![0.124_99_f32; sample_count];
+            for frame in rounding_input.chunks_exact_mut(4) {
+                frame[2] = -frame[2];
+                frame[3] = -frame[3];
+            }
+            let rounding_obs =
+                measure_loudness_f32(&rounding_input, rate).map_err(|err| err.to_string())?;
+            let ceiling = rounding_obs
+                .true_peak_dbtp
+                .ok_or_else(|| format!("rate={rate} rounding missing true peak"))?;
+            let decoded_rounding_obs = verify_listening_copy_with_oracle(
+                &format!("rate={rate} pcm16_rounding"),
+                &rounding_input,
+                rate,
+                -10.0,
+                ceiling,
+                true,
+            )?;
+            let decoded_rounding_tp = decoded_rounding_obs
+                .true_peak_dbtp
+                .ok_or_else(|| format!("rate={rate} decoded rounding missing true peak"))?;
+            if decoded_rounding_tp > ceiling || decoded_rounding_tp <= ceiling - 0.01 {
+                return Err(format!(
+                    "rate={rate} rounding true peak {decoded_rounding_tp} outside ({}, {ceiling}]",
+                    ceiling - 0.01
+                ));
+            }
         }
         Ok(())
     }
