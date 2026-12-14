@@ -600,7 +600,7 @@ fn fixed_document_covers_markdown_latex_svg_source_preservation_and_inert_refs()
     let Segment::Text(outro) = &doc.segments[6] else {
         return Err(io::Error::other("expected trailing Text segment"));
     };
-    assert_eq!(outro.text, "Trailing export line.");
+    assert_eq!(outro.text, "Trailing export line.\n");
 
     // 8. Persistent worker framing (`serve`) serves the document and rejects hostile SVGs.
     let mut requests = markdown_frame(1, source.as_bytes())?;
