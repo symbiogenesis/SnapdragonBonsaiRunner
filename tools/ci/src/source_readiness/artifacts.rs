@@ -53,6 +53,8 @@ pub(super) struct Metadata {
     failures: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     archive_verification: Option<ArchiveVerification>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt_verification: Option<super::receipts::ArchiveReceiptVerification>,
 }
 
 impl Metadata {
@@ -63,18 +65,22 @@ impl Metadata {
                 .archive_verification
                 .as_ref()
                 .is_none_or(|report| report.complete)
+            && self
+                .receipt_verification
+                .as_ref()
+                .is_none_or(|report| report.complete)
     }
 }
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ArchiveVerification {
-    complete: bool,
-    verified: BTreeMap<String, u64>,
-    missing: BTreeMap<String, u64>,
-    failures: BTreeMap<String, String>,
+pub(super) struct ArchiveVerification {
+    pub(super) complete: bool,
+    pub(super) verified: BTreeMap<String, u64>,
+    pub(super) missing: BTreeMap<String, u64>,
+    pub(super) failures: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    directory_error: Option<String>,
+    pub(super) directory_error: Option<String>,
 }
 
 fn verify_archive(path: &Path, upload: &Match, buffer: &mut [u8]) -> io::Result<()> {
@@ -257,7 +263,15 @@ pub(super) fn check(
     }
     metadata.missing.extend(required.into_keys());
     if let Some(directory) = archive_directory {
-        metadata.archive_verification = Some(verify_archives(directory, &metadata));
+        let archive_verification = verify_archives(directory, &metadata);
+        let receipt_verification = super::receipts::verify_foundation_archives(
+            directory,
+            run,
+            revision,
+            &archive_verification,
+        );
+        metadata.archive_verification = Some(archive_verification);
+        metadata.receipt_verification = Some(receipt_verification);
     }
     report.artifact_metadata = Some(metadata);
     Ok(())

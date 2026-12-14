@@ -15,9 +15,12 @@ use crate::Result;
 
 #[path = "source_readiness/artifacts.rs"]
 mod artifacts;
+#[path = "source_readiness/receipts.rs"]
+mod receipts;
 
-pub(super) const USAGE: &str = "bonsai-ci source-readiness --root PATH --revision SHA [--source-checks ID/ATTEMPT] [--foundation ID/ATTEMPT [--foundation-archives DIRECTORY]] [--prism-foundation ID/ATTEMPT]";
+pub(super) const USAGE: &str = "bonsai-ci source-readiness --root PATH --revision SHA [--source-checks ID/ATTEMPT] [--foundation ID/ATTEMPT [--foundation-archives DIRECTORY]] [--prism-foundation ID/ATTEMPT] [--receipt-reviews DIRECTORY]";
 const FOUNDATION_ARCHIVES: &str = "--foundation-archives";
+const RECEIPT_REVIEWS: &str = "--receipt-reviews";
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Scope {
@@ -64,6 +67,7 @@ struct Attempt {
 struct Selections<'a> {
     attempts: BTreeMap<Scope, Attempt>,
     foundation_archives: Option<&'a Path>,
+    receipt_reviews: Option<&'a Path>,
 }
 
 fn selections<'a>(cursor: &mut super::ArgCursor<'a>) -> Result<Selections<'a>> {
@@ -75,6 +79,14 @@ fn selections<'a>(cursor: &mut super::ArgCursor<'a>) -> Result<Selections<'a>> {
                 return Err(USAGE.into());
             }
             selected.foundation_archives = Some(directory);
+            continue;
+        }
+        if flag == RECEIPT_REVIEWS {
+            let directory = Path::new(cursor.next_os()?);
+            if directory.as_os_str().is_empty() || selected.receipt_reviews.is_some() {
+                return Err(USAGE.into());
+            }
+            selected.receipt_reviews = Some(directory);
             continue;
         }
         let scope = SCOPES.into_iter().find(|s| s.flag() == flag).ok_or(USAGE)?;
@@ -539,20 +551,34 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
         }
         workflows.push(entry);
     }
-    serde_json::to_string_pretty(&json!({
+    let receipt_reviews = selected
+        .receipt_reviews
+        .map(|directory| receipts::ingest_receipt_reviews(directory, revision, &prism));
+    let pending_items = [
+        "C1 compiler, artifact contents, cache and timing evidence",
+        "L1 case and independent reference receipts",
+        "R2 package, case and backend receipts",
+    ];
+    let readiness_summary = receipts::build_readiness_summary(
+        &workflows,
+        &missing_inputs,
+        receipt_reviews.as_ref(),
+        &pending_items,
+    );
+    let mut report = json!({
         "schemaVersion": 1,
         "scope": "hosted-job-coverage",
         "checkedAtUnixSeconds": checked_at,
         "workflows": workflows,
         "missingInputs": missing_inputs,
-        "ownerDecisions": [],
-        "pending": [
-            "C1 compiler, artifact contents, cache and timing evidence",
-            "L1 case and independent reference receipts",
-            "R2 package, case and backend receipts"
-        ]
-    }))
-    .map_err(|error| error.to_string())
+        "ownerDecisions": readiness_summary.owner_decisions,
+        "pending": pending_items,
+        "readinessSummary": readiness_summary
+    });
+    if let Some(reviews) = receipt_reviews {
+        report["receiptReviews"] = json!(reviews);
+    }
+    serde_json::to_string_pretty(&report).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -956,12 +982,27 @@ mod tests {
             "15/2",
             FOUNDATION_ARCHIVES,
             "archive staging",
+            RECEIPT_REVIEWS,
+            "review staging",
         ]
         .map(OsString::from);
         let selected = selections(&mut super::super::ArgCursor::new(&args, USAGE)).ok();
         assert_eq!(
-            selected.and_then(|input| input.foundation_archives),
+            selected
+                .as_ref()
+                .and_then(|input| input.foundation_archives),
             Some(Path::new("archive staging"))
         );
+        assert_eq!(
+            selected.and_then(|input| input.receipt_reviews),
+            Some(Path::new("review staging"))
+        );
+        for invalid_reviews in [
+            vec![RECEIPT_REVIEWS, ""],
+            vec![RECEIPT_REVIEWS, "a", RECEIPT_REVIEWS, "b"],
+        ] {
+            let args: Vec<OsString> = invalid_reviews.into_iter().map(OsString::from).collect();
+            assert!(selections(&mut super::super::ArgCursor::new(&args, USAGE)).is_err());
+        }
     }
 }
