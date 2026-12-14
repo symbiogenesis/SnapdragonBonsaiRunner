@@ -1,5 +1,5 @@
 //! Reject duplicate members before JSON object construction can erase them.
-use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use serde_core::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
 use std::fmt;
 
