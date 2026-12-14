@@ -5,6 +5,7 @@ use bonsai_markdown_wire::{MAX_MARKDOWN_BYTES, STYLE_SYNTAX_SHIFT, SyntaxToken};
 use std::ops::Range;
 
 mod markdown;
+mod math;
 mod protocol;
 mod svg;
 mod syntax;
@@ -75,6 +76,7 @@ struct Mapping {
     source: Range<usize>,
     display: Range<usize>,
     verbatim: bool,
+    equation: Option<Box<math::Equation>>,
 }
 
 struct Layout {
@@ -232,6 +234,7 @@ impl LayoutBuffer {
         }
         if !source_range.is_empty() && line_display_start < self.text.len() {
             self.mappings.push(Mapping {
+                equation: None,
                 verbatim: source_text.get(source_range.clone()) == Some(line),
                 source: source_range,
                 display: line_display_start..self.text.len(),
@@ -287,6 +290,7 @@ impl LayoutBuffer {
         }
         if let Some(source) = source {
             self.mappings.push(Mapping {
+                equation: None,
                 verbatim: source_text.get(source.clone()) == Some(text),
                 source,
                 display: display_start..display_start + text.len(),
@@ -350,6 +354,7 @@ fn repeated_slice<'a>(
 
 struct Builder<'a> {
     source: &'a str,
+    math: math::Budget,
     scratch: String,
     out: LayoutBuffer,
 }
@@ -444,6 +449,7 @@ fn plain(body: &str) -> Layout {
             style: Style::NORMAL,
         }],
         mappings: vec![Mapping {
+            equation: None,
             source: 0..body.len(),
             display: 0..body.len(),
             verbatim: true,
@@ -471,6 +477,7 @@ fn parse_document(body: &str) -> DocumentLayout {
     let max_rendered_bytes = MAX_RENDERED_BYTES.min(body.len().saturating_mul(4));
     let mut builder = Builder {
         source: body,
+        math: math::Budget::default(),
         scratch: String::new(),
         out: LayoutBuffer {
             text: String::with_capacity(body.len()),

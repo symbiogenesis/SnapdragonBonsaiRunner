@@ -14,6 +14,22 @@ pub const MAX_MARKDOWN_BYTES: usize = 256 * 1024;
 pub const MAX_SVG_BYTES: usize = 256 * 1024;
 /// Maximum bytes in a Markdown response payload.
 pub const MAX_MARKDOWN_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+/// Single inline object in the text mapped to a typeset formula.
+pub const MATH_OBJECT: &str = "\u{fffc}";
+/// Mapping tags following the two byte ranges. 0 and 1 remain normalized and verbatim text.
+pub const MATH_INLINE: u8 = 2;
+/// Display equation on its own line.
+pub const MATH_DISPLAY: u8 = 3;
+/// Coverage masks use a fixed resolution independent of the user's reading size.
+pub const MATH_PIXELS_PER_EM: u16 = 40;
+/// Maximum accepted coverage mask width.
+pub const MAX_MATH_WIDTH: u16 = 2048;
+/// Maximum accepted coverage mask height.
+pub const MAX_MATH_HEIGHT: u16 = 640;
+/// Total single-channel coverage bytes per Markdown response.
+pub const MAX_MATH_PIXELS: usize = 384 * 1024;
+/// Maximum equations per Markdown response.
+pub const MAX_EQUATIONS: usize = 48;
 /// Identity of a single-text Markdown response payload.
 pub const MARKDOWN_TEXT_MAGIC: &[u8; 4] = b"BMD1";
 /// Identity of a segmented text/image Markdown response payload.

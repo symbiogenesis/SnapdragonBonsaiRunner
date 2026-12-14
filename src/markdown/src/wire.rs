@@ -1,12 +1,12 @@
-//! Only inert text, bounded native styles, source ranges and validated SVG bounds leave the parser.
+//! Inert text, native styles, source ranges, equation masks and validated SVG bounds.
 use super::{
     DocumentLayout, ImageBlock, Layout, MAX_MARKDOWN_BYTES, MAX_RENDERED_BYTES, MAX_STYLE_SPANS,
     Segment, svg,
 };
 use bonsai_markdown_wire::{
-    MARKDOWN_SEGMENTED_MAGIC as MAGIC_SEGMENTED, MARKDOWN_TEXT_MAGIC as MAGIC, MAX_LANGUAGE_BYTES,
-    MAX_MARKDOWN_RESPONSE_BYTES as MAX_FRAME_BYTES, MAX_SEGMENTS, SEGMENT_BLOCK_QUOTE,
-    SEGMENT_CODE_BLOCK, SEGMENT_IMAGE, SEGMENT_TEXT, is_valid_language_byte,
+    MARKDOWN_SEGMENTED_MAGIC as MAGIC_SEGMENTED, MARKDOWN_TEXT_MAGIC as MAGIC, MATH_DISPLAY,
+    MATH_INLINE, MAX_LANGUAGE_BYTES, MAX_MARKDOWN_RESPONSE_BYTES as MAX_FRAME_BYTES, MAX_SEGMENTS,
+    SEGMENT_BLOCK_QUOTE, SEGMENT_CODE_BLOCK, SEGMENT_IMAGE, SEGMENT_TEXT, is_valid_language_byte,
 };
 use std::ops::Range;
 
@@ -25,10 +25,18 @@ fn push_range(bytes: &mut Vec<u8>, range: &Range<usize>) -> Option<()> {
 }
 
 fn text_section_bytes(layout: &Layout) -> Option<usize> {
-    12_usize
+    let mut bytes = 12_usize
         .checked_add(layout.text.len())?
         .checked_add(layout.sections.len().checked_mul(SECTION_BYTES)?)?
-        .checked_add(layout.mappings.len().checked_mul(MAPPING_BYTES)?)
+        .checked_add(layout.mappings.len().checked_mul(MAPPING_BYTES)?)?;
+    for equation in layout
+        .mappings
+        .iter()
+        .filter_map(|mapping| mapping.equation.as_ref())
+    {
+        bytes = bytes.checked_add(6)?.checked_add(equation.alpha.len())?;
+    }
+    Some(bytes)
 }
 
 fn encode_text_section(
@@ -56,7 +64,19 @@ fn encode_text_section(
         *previous_source_end = mapping.source.end;
         push_range(bytes, &mapping.source)?;
         push_range(bytes, &mapping.display)?;
-        bytes.push(u8::from(mapping.verbatim));
+        if let Some(equation) = &mapping.equation {
+            bytes.push(if equation.display {
+                MATH_DISPLAY
+            } else {
+                MATH_INLINE
+            });
+            for value in [equation.width, equation.height, equation.baseline] {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            bytes.extend_from_slice(&equation.alpha);
+        } else {
+            bytes.push(u8::from(mapping.verbatim));
+        }
     }
     Some(())
 }

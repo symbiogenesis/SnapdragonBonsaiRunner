@@ -195,7 +195,7 @@ fn parse_tree_with_cache(
     Some(guard.insert(hash, trimmed, parsed))
 }
 
-fn parse_tree(svg: &str) -> Option<Arc<resvg::usvg::Tree>> {
+pub(super) fn parse_tree(svg: &str) -> Option<Arc<resvg::usvg::Tree>> {
     parse_tree_with_cache(&PARSE_TREE_CACHE, svg)
 }
 
