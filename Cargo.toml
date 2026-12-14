@@ -54,11 +54,13 @@ memchr = "=2.8.3"
 object = { version = "=0.41.0", default-features = false, features = ["read_core", "pe"] }
 png = { version = "=0.18.1", default-features = false }
 resvg = { version = "=0.50.0", default-features = false, features = ["text"] }
+# Unify the UI's rc and the broker's raw_value features across check and test builds.
 serde = { version = "=1.0.230", features = ["rc"] }
 serde-saphyr = { version = "=2.2.0", default-features = false, features = ["deserialize"] }
 serde_json = { version = "=1.0.157", features = ["raw_value"] }
 sha2 = { version = "=0.11.3", default-features = false }
-subtle = "=2.6.1"
+# Constant-time comparisons use byte slices only.
+subtle = { version = "=2.6.1", default-features = false }
 thiserror = "=2.0.21"
 tokio = "=1.54.1"
 toml = { version = "=1.2.3", default-features = false, features = ["parse", "serde", "std"] }
