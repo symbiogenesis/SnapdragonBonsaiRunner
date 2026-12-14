@@ -846,7 +846,7 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
             }
         };
         let raw = match entry.name() {
-            Ok(name) => name.to_owned(),
+            Ok(name) => name.into_owned(),
             Err(error) => {
                 push_archive_failure(
                     report,
