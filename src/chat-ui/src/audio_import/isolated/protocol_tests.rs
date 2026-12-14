@@ -216,12 +216,17 @@ fn isolated_receive_cancellation_deadline_and_disconnect_preserve_queued_input()
         .map_err(|_| io::Error::other("Frame receiver closed"))?;
     shared.cancelled.store(true, Ordering::Release);
     assert!(matches!(
-        receive_frame(&frames, &shared, Instant::now() + Duration::from_secs(1)),
+        receive_frame(
+            &frames,
+            &shared,
+            Instant::now() + Duration::from_secs(1),
+            None
+        ),
         Err(CANCELLED)
     ));
     shared.cancelled.store(false, Ordering::Release);
     assert!(matches!(
-        receive_frame(&frames, &shared, Instant::now()),
+        receive_frame(&frames, &shared, Instant::now(), None),
         Err(TIMEOUT)
     ));
     assert_eq!(
@@ -235,12 +240,22 @@ fn isolated_receive_cancellation_deadline_and_disconnect_preserve_queued_input()
     // A live but silent producer reaches the existing absolute deadline; this
     // asserts an outcome, not a machine-specific latency threshold.
     assert!(matches!(
-        receive_frame(&frames, &shared, Instant::now() + Duration::from_millis(1)),
+        receive_frame(
+            &frames,
+            &shared,
+            Instant::now() + Duration::from_millis(1),
+            None
+        ),
         Err(TIMEOUT)
     ));
     drop(send);
     assert!(matches!(
-        receive_frame(&frames, &shared, Instant::now() + Duration::from_secs(1)),
+        receive_frame(
+            &frames,
+            &shared,
+            Instant::now() + Duration::from_secs(1),
+            None
+        ),
         Err(PROTOCOL_FAILURE)
     ));
     Ok(())
@@ -334,6 +349,7 @@ fn isolated_relay_grants_once_and_keeps_final_audio_out_of_ui_delivery() -> io::
         &ui,
         &consumed,
         Instant::now() + Duration::from_secs(1),
+        None,
     )
     .map_err(io::Error::other)?;
     assert!(final_frame.last);
@@ -372,6 +388,7 @@ fn isolated_relay_cancellation_during_backpressure_grants_no_further_decode() ->
             &ui,
             &consumed,
             Instant::now() + Duration::from_secs(1),
+            None,
         )
     });
     let result = (|| {

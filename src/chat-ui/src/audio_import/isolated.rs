@@ -100,7 +100,15 @@ pub(super) fn convert(
             Ok((reader, (advance, received)))
         },
         |(advance, received), storage| {
-            relay(&advance, &received, shared, sender, next, deadline, storage)
+            relay(
+                &advance,
+                &received,
+                shared,
+                sender,
+                next,
+                deadline,
+                Some(storage),
+            )
         },
     )?;
     // Final output is admitted only after verified native teardown and scratch
@@ -151,7 +159,7 @@ fn relay(
     sender: &SyncSender<ImportResult>,
     next: &Receiver<()>,
     initial_deadline: Instant,
-    storage: &WorkerStorage<'_>,
+    storage: Option<&WorkerStorage<'_>>,
 ) -> Result<Chunk, &'static str> {
     let mut deadline = initial_deadline;
     loop {
@@ -166,7 +174,9 @@ fn relay(
         if shared.cancelled.load(std::sync::atomic::Ordering::Acquire) {
             return Err(CANCELLED);
         }
-        storage.check()?;
+        if let Some(storage) = storage {
+            storage.check::<&'static str>()?;
+        }
         // Native writes stay on the supervised IO thread too: a compromised
         // helper may produce frames without consuming its stdin permits.
         advance.try_send(()).map_err(|_| PROTOCOL_FAILURE)?;
@@ -178,14 +188,14 @@ fn receive_frame(
     frames: &Receiver<Result<Chunk, &'static str>>,
     shared: &Shared,
     deadline: Instant,
-    storage: &WorkerStorage<'_>,
+    storage: Option<&WorkerStorage<'_>>,
 ) -> Result<Chunk, &'static str> {
     recv_until(
         frames,
         &shared.cancelled,
         deadline,
         POLL,
-        || storage.check(),
+        || storage.map_or(Ok(()), WorkerStorage::check::<&'static str>),
         || CANCELLED,
         || TIMEOUT,
         || PROTOCOL_FAILURE,
