@@ -77,6 +77,7 @@ fn fallback() -> egui::FontDefinitions {
         .cloned()
         .unwrap_or_default();
     for name in [
+        crate::window::transcript::formatting::math::FAMILY,
         STRONG_FAMILY,
         SEMIBOLD_FAMILY,
         ITALIC_FAMILY,

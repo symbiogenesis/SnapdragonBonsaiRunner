@@ -3,10 +3,11 @@
 use super::{MAX_MARKDOWN_BYTES, MAX_RENDERED_BYTES, MAX_STYLE_SPANS, Mapping, SourceMap};
 use crate::window::image_cache::PrehashedSvg;
 use bonsai_markdown_wire::{
-    MARKDOWN_SEGMENTED_MAGIC as MAGIC_SEGMENTED, MARKDOWN_TEXT_MAGIC as MAGIC, MAX_LANGUAGE_BYTES,
-    MAX_MARKDOWN_RESPONSE_BYTES as MAX_FRAME_BYTES, MAX_SEGMENTS, SEGMENT_BLOCK_QUOTE,
-    SEGMENT_CODE_BLOCK, SEGMENT_IMAGE, SEGMENT_TEXT, STYLE_SYNTAX_MASK, STYLE_SYNTAX_SHIFT,
-    SyntaxToken, is_valid_language_byte,
+    MARKDOWN_SEGMENTED_MAGIC as MAGIC_SEGMENTED, MARKDOWN_TEXT_MAGIC as MAGIC, MATH_DISPLAY,
+    MATH_INLINE, MATH_OBJECT, MAX_EQUATIONS, MAX_LANGUAGE_BYTES,
+    MAX_MARKDOWN_RESPONSE_BYTES as MAX_FRAME_BYTES, MAX_MATH_HEIGHT, MAX_MATH_PIXELS,
+    MAX_MATH_WIDTH, MAX_SEGMENTS, SEGMENT_BLOCK_QUOTE, SEGMENT_CODE_BLOCK, SEGMENT_IMAGE,
+    SEGMENT_TEXT, STYLE_SYNTAX_MASK, STYLE_SYNTAX_SHIFT, SyntaxToken, is_valid_language_byte,
 };
 use std::{ops::Range, sync::Arc};
 
@@ -30,7 +31,6 @@ pub(super) struct StyleSpan {
 }
 
 impl StyleSpan {
-    #[cfg(test)]
     pub(super) const fn plain(start: usize, end: usize) -> Self {
         Self {
             start,
@@ -117,6 +117,9 @@ pub(crate) struct Document {
 struct Reader<'a> {
     bytes: &'a [u8],
     position: usize,
+    equations: usize,
+    pixels: usize,
+    exhausted: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -129,6 +132,40 @@ impl<'a> Reader<'a> {
 
     fn byte(&mut self) -> Option<u8> {
         self.take(1)?.first().copied()
+    }
+
+    fn short(&mut self) -> Option<u16> {
+        Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
+    }
+
+    fn equation(
+        &mut self,
+        source: &str,
+        display: bool,
+    ) -> Option<Option<Arc<super::math::Equation>>> {
+        let width = self.short()?;
+        let height = self.short()?;
+        let baseline = self.short()?;
+        if !(1..=MAX_MATH_WIDTH).contains(&width)
+            || !(1..=MAX_MATH_HEIGHT).contains(&height)
+            || baseline > height
+            || self.equations >= MAX_EQUATIONS
+        {
+            return None;
+        }
+        let count = usize::from(width) * usize::from(height);
+        self.pixels = self.pixels.checked_add(count)?;
+        if self.pixels > MAX_MATH_PIXELS {
+            return None;
+        }
+        self.equations += 1;
+        let alpha = self.take(count)?;
+        if !alpha.iter().any(|&a| a != 0) {
+            return None;
+        }
+        let mask = super::math::Equation::new(source, display, width, height, baseline, alpha);
+        self.exhausted |= mask.is_none();
+        Some(mask)
     }
 
     fn bits(&mut self) -> Option<u32> {
@@ -232,11 +269,8 @@ fn decode_text_segment(
     for _ in 0..mapping_count {
         let source_range = reader.range()?;
         let display_range = reader.range()?;
-        let verbatim = match reader.byte()? {
-            0 => false,
-            1 => true,
-            _ => return None,
-        };
+        let tag = reader.byte()?;
+        let verbatim = tag == 1;
         if !content_range(source, &source_range, *previous_source_end)
             || !content_range(text, &display_range, previous_display_end)
             || (verbatim && source.get(source_range.clone())? != text.get(display_range.clone())?)
@@ -245,7 +279,19 @@ fn decode_text_segment(
         }
         *previous_source_end = source_range.end;
         previous_display_end = display_range.end;
+        let equation = match tag {
+            0 | 1 => None,
+            MATH_INLINE | MATH_DISPLAY if text.get(display_range.clone()) == Some(MATH_OBJECT) => {
+                let index = spans.partition_point(|span| span.end <= display_range.start);
+                if spans.get(index)?.is_code() {
+                    return None;
+                }
+                reader.equation(source.get(source_range.clone())?, tag == MATH_DISPLAY)?
+            }
+            _ => return None,
+        };
         entries.push(Mapping {
+            equation,
             source: source_range,
             display: display_range,
             verbatim,
@@ -332,7 +378,29 @@ pub(crate) fn decode(source: &str, bytes: &[u8]) -> Option<Document> {
     if source.len() > MAX_MARKDOWN_BYTES || bytes.len() > MAX_FRAME_BYTES {
         return None;
     }
-    let mut reader = Reader { bytes, position: 0 };
+    let mut reader = Reader {
+        bytes,
+        position: 0,
+        pixels: 0,
+        equations: 0,
+        exhausted: false,
+    };
+    let doc = decode_document(source, &mut reader)?;
+    // Global coverage storage can fill while browsing long histories. A
+    // valid response still completes without terminating the parser session.
+    if reader.exhausted {
+        return Some(Document {
+            segments: vec![Segment::Text(TextSegment {
+                text: source.to_owned(),
+                spans: vec![StyleSpan::plain(0, source.len())],
+                source_map: SourceMap::verbatim(0..source.len(), source.len()),
+            })],
+        });
+    }
+    Some(doc)
+}
+
+fn decode_document(source: &str, reader: &mut Reader<'_>) -> Option<Document> {
     let magic = reader.take(MAGIC.len())?;
     let text_budget = MAX_RENDERED_BYTES.min(source.len().saturating_mul(4));
     let mut previous_source_end = 0;
@@ -341,7 +409,7 @@ pub(crate) fn decode(source: &str, bytes: &[u8]) -> Option<Document> {
     if magic == MAGIC {
         let segment = decode_text_segment(
             source,
-            &mut reader,
+            reader,
             &mut previous_source_end,
             &mut rendered_bytes,
             &mut span_count,
@@ -368,7 +436,7 @@ pub(crate) fn decode(source: &str, bytes: &[u8]) -> Option<Document> {
         match reader.byte()? {
             SEGMENT_TEXT => segments.push(Segment::Text(decode_text_segment(
                 source,
-                &mut reader,
+                reader,
                 &mut previous_source_end,
                 &mut rendered_bytes,
                 &mut span_count,
@@ -377,13 +445,13 @@ pub(crate) fn decode(source: &str, bytes: &[u8]) -> Option<Document> {
             )?)),
             SEGMENT_IMAGE => segments.push(Segment::Image(decode_image_segment(
                 source,
-                &mut reader,
+                reader,
                 &mut previous_source_end,
                 &mut images,
             )?)),
             SEGMENT_CODE_BLOCK => segments.push(Segment::CodeBlock(decode_code_block_segment(
                 source,
-                &mut reader,
+                reader,
                 &mut previous_source_end,
                 &mut rendered_bytes,
                 &mut span_count,
@@ -391,7 +459,7 @@ pub(crate) fn decode(source: &str, bytes: &[u8]) -> Option<Document> {
             )?)),
             SEGMENT_BLOCK_QUOTE => segments.push(Segment::BlockQuote(decode_text_segment(
                 source,
-                &mut reader,
+                reader,
                 &mut previous_source_end,
                 &mut rendered_bytes,
                 &mut span_count,
@@ -574,6 +642,30 @@ mod tests {
         assert_eq!(segment.source_map.entries.len(), 3);
         assert!(decode("", &packet("", &[], &[])).is_some());
         Ok(())
+    }
+
+    #[test]
+    fn latex_wire_requires_bounded_nonempty_masks_on_exact_object_ranges() {
+        let mut valid = packet(MATH_OBJECT, &[(0, 3, 0, 16)], &[(0, 3, 0, 3, MATH_INLINE)]);
+        let header = valid.len();
+        valid.extend_from_slice(&[2, 0, 1, 0, 1, 0, 0, 255]);
+        assert!(decode("$x$", &valid).is_some());
+        for end in header..valid.len() {
+            assert!(decode("$x$", &valid[..end]).is_none());
+        }
+        for (offset, value) in [
+            (header, 0),
+            (header + 1, 255),
+            (header + 2, 0),
+            (header + 4, 2),
+            (header + 7, 0),
+        ] {
+            let mut forged = valid.clone();
+            forged[offset] = value;
+            assert!(decode("$x$", &forged).is_none());
+        }
+        valid[8..11].copy_from_slice(b"abc");
+        assert!(decode("$x$", &valid).is_none());
     }
 
     #[test]

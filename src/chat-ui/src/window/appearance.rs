@@ -71,6 +71,7 @@ pub(super) fn prepare_fonts() {
 
 pub(super) fn configure_fonts(ctx: &egui::Context) {
     fonts::configure(ctx);
+    ctx.add_glyph_rasterizer(super::transcript::formatting::math::spacer());
     mark_strong_font_ready(ctx, true);
 }
 
@@ -237,6 +238,7 @@ pub(super) fn configure_with_fonts(ctx: &egui::Context, fonts: egui::FontDefinit
         .families
         .contains_key(&egui::FontFamily::Name(Arc::clone(&STRONG_FAMILY)));
     ctx.set_fonts(fonts);
+    ctx.add_glyph_rasterizer(super::transcript::formatting::math::spacer());
     mark_strong_font_ready(ctx, has_strong);
     configure_style(ctx);
 }

@@ -5,6 +5,7 @@ use crate::window::image_cache::PrehashedSvg;
 use bonsai_markdown_wire::MAX_MARKDOWN_BYTES;
 use std::{ops::Range, sync::Arc};
 
+pub(in crate::window) mod math;
 mod pending;
 pub(in crate::window) mod presentation;
 pub(crate) mod wire;
@@ -37,6 +38,7 @@ struct Mapping {
     source: Range<usize>,
     display: Range<usize>,
     verbatim: bool,
+    equation: Option<Arc<math::Equation>>,
 }
 
 /// Ordered content runs, avoiding a per-byte map for long responses.
@@ -95,8 +97,9 @@ impl SourceMap {
             .partition_point(|entry| entry.source.start < source.end);
         first < last
             && self.entries[first..last].iter().all(|entry| {
-                entry.verbatim
-                    || (source.start <= entry.source.start && source.end >= entry.source.end)
+                entry.equation.is_none()
+                    && (entry.verbatim
+                        || (source.start <= entry.source.start && source.end >= entry.source.end))
             })
     }
 
@@ -112,6 +115,7 @@ impl SourceMap {
     pub(super) fn verbatim(source: Range<usize>, display_bytes: usize) -> Arc<Self> {
         Arc::new(Self {
             entries: vec![Mapping {
+                equation: None,
                 source,
                 display: 0..display_bytes,
                 verbatim: true,
@@ -330,11 +334,17 @@ fn fence_marker(line: &str) -> Option<(u8, usize, &str)> {
     }
     let rest = &line[spaces..];
     let first = *rest.as_bytes().first()?;
-    if first != b'`' && first != b'~' {
+    if first != b'`' && first != b'~' && first != b'$' {
         return None;
     }
     let count = rest.bytes().take_while(|&byte| byte == first).count();
-    (count >= 3).then_some((first, count, &rest[count..]))
+    let after = &rest[count..];
+    let valid = if first == b'$' {
+        count == 2 && !after.contains('$')
+    } else {
+        count >= 3
+    };
+    valid.then_some((first, count, after))
 }
 
 fn top_level_block_ranges(text: &str) -> Vec<(usize, usize)> {
@@ -604,7 +614,7 @@ fn render_parsed_text_segment(
         &mut span_cursor,
         &mut match_cursor,
         |run, effective| {
-            presentation::append(&mut job, &parsed.text[run], effective, style.text_size);
+            math::append(&mut job, parsed, run, effective, style);
             true
         },
     );
@@ -619,17 +629,9 @@ fn render_parsed_text_segment(
             true,
             &mut job,
         );
-        let mut entries: Vec<Mapping> = parsed
-            .source_map
-            .entries
-            .iter()
-            .map(|entry| Mapping {
-                source: entry.source.clone(),
-                display: entry.display.clone(),
-                verbatim: entry.verbatim,
-            })
-            .collect();
+        let mut entries = parsed.source_map.entries.clone();
         entries.push(Mapping {
+            equation: None,
             source: tail_start..body_prefix.len(),
             display: tail_display_start..job.text.len(),
             verbatim: true,
@@ -804,8 +806,7 @@ fn rebase_source_map(map: &mut Arc<SourceMap>, offset: usize) {
             .iter()
             .map(|entry| Mapping {
                 source: (entry.source.start + offset)..(entry.source.end + offset),
-                display: entry.display.clone(),
-                verbatim: entry.verbatim,
+                ..entry.clone()
             })
             .collect();
         *map = Arc::new(SourceMap {
@@ -822,8 +823,7 @@ fn clone_text_segment_with_offset(seg: &wire::TextSegment, offset: usize) -> wir
         .iter()
         .map(|entry| Mapping {
             source: (entry.source.start + offset)..(entry.source.end + offset),
-            display: entry.display.clone(),
-            verbatim: entry.verbatim,
+            ..entry.clone()
         })
         .collect();
     wire::TextSegment {
@@ -1025,14 +1025,7 @@ fn slice_text_segment_prefix(
     if spans.last().is_none_or(|span| span.end != display_end) {
         return None;
     }
-    let entries = seg.source_map.entries[..map_end]
-        .iter()
-        .map(|entry| Mapping {
-            source: entry.source.clone(),
-            display: entry.display.clone(),
-            verbatim: entry.verbatim,
-        })
-        .collect();
+    let entries = seg.source_map.entries[..map_end].to_vec();
     Some(wire::TextSegment {
         text,
         spans,
@@ -1315,6 +1308,7 @@ fn visit_chunk_mappings(
             source,
             display: (d_start - display.start)..(d_end - display.start),
             verbatim: entry.verbatim,
+            equation: entry.equation.clone(),
         };
         if !visit(mapped) {
             return false;
@@ -1342,6 +1336,7 @@ fn build_parsed_chunk_source_map(
     });
     if let Some((source, display)) = tail {
         out.push(Mapping {
+            equation: None,
             source,
             display,
             verbatim: true,
@@ -1566,6 +1561,10 @@ impl<'a> ChunkRenderer<'a> {
                 hasher.write_usize(mapped.display.start);
                 hasher.write_usize(mapped.display.end);
                 hasher.write_u8(u8::from(mapped.verbatim));
+                if let Some(eq) = mapped.equation {
+                    hasher.write_str(&eq.source);
+                    hasher.write_u8(u8::from(eq.display));
+                }
                 mapping_count += 1;
                 true
             },
@@ -1696,12 +1695,7 @@ impl<'a> ChunkRenderer<'a> {
             &mut cursors.span,
             &mut cursors.highlight,
             |run, effective| {
-                presentation::append(
-                    &mut job,
-                    &self.parsed.text[run],
-                    effective,
-                    self.style.text_size,
-                );
+                math::append(&mut job, self.parsed, run, effective, self.style);
                 true
             },
         );
@@ -2345,6 +2339,51 @@ mod streaming_tests {
     }
 
     #[test]
+    fn latex_streaming_retains_math_when_rebasing_mixed_segments() -> Result<(), &'static str> {
+        assert!(safe_top_level_splits("$$\nx+y\n\n+z").is_empty());
+        let prefix = "Intro 界\n\n";
+        let suffix = "A $x^2$.\n\n> See \\(y_1\\).\n\n```text\n$x$\n```";
+        let source = format!("{prefix}{suffix}");
+        let tail = rebase_document(decode_doc(suffix), prefix.len());
+        let parsed = Arc::new(ParsedDocument::from_parts(&[decode_doc(prefix)], tail));
+        let layout = layout_document(
+            &source,
+            true,
+            420.0,
+            16.0,
+            &egui::Visuals::dark(),
+            &[],
+            Some((&parsed, source.len())),
+            None,
+            true,
+            None,
+            None,
+        );
+        let Some(BodySegment::Text(text)) = layout.tail.get(1) else {
+            return Err("missing inline equation");
+        };
+        assert_eq!(
+            math::copy_text(&text.job.text, &text.source_map),
+            "A $x^2$."
+        );
+        let mapped = text
+            .source_map
+            .entries
+            .iter()
+            .find(|entry| entry.equation.is_some())
+            .ok_or("unmapped equation")?;
+        assert_eq!(&source[mapped.source.clone()], "$x^2$");
+        assert!(
+            matches!(layout.tail.get(2), Some(BodySegment::BlockQuote(quote))
+            if math::copy_text(&quote.job.text, &quote.source_map) == r"See \(y_1\).")
+        );
+        assert!(
+            matches!(layout.tail.get(3), Some(BodySegment::CodeBlock {layout, ..}) if layout.job.text == "$x$")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn settled_prefix_splitting_respects_fences_lists_blockquotes_and_tables() {
         // Open fenced code block with blank line inside must NOT split prematurely.
         assert!(safe_top_level_splits("```rust\nlet x = 1;\n\nlet y = 2;").is_empty());
@@ -2586,6 +2625,7 @@ mod streaming_tests {
                 if let (Some(job), Some(source_map)) = (job_opt.take(), source_map_opt.take()) {
                     let body = ui.fonts_mut(|fonts| fonts.layout_job(job));
                     cache_slot = Some(super::super::TextSegmentCache {
+                        equations: Arc::default(),
                         code_panels: code_panels(&body),
                         body,
                         source_map,

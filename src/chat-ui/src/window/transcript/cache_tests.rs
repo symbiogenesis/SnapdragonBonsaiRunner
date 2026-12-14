@@ -42,6 +42,7 @@ fn find_offset_segment_boundary_matches_mapped_and_unmapped_blocks() {
             });
             let text = |source_map| {
                 CachedSegment::Text(TextSegmentCache {
+                    equations: Arc::default(),
                     body: Arc::clone(&body),
                     code_panels: Arc::default(),
                     source_map,

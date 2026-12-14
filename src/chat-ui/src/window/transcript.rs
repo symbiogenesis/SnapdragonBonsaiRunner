@@ -64,6 +64,7 @@ pub(super) enum Role {
 
 pub(super) struct TextSegmentCache {
     pub(super) body: Arc<egui::Galley>,
+    equations: Arc<[formatting::math::Placed]>,
     pub(super) code_panels: Arc<[egui::Rect]>,
     pub(in crate::window::transcript) source_map: Arc<formatting::SourceMap>,
     pub(super) underline: Vec<[egui::Pos2; 2]>,
@@ -74,6 +75,7 @@ impl TextSegmentCache {
     pub(in crate::window::transcript) fn clone_settled(&self) -> Self {
         Self {
             body: Arc::clone(&self.body),
+            equations: Arc::clone(&self.equations),
             code_panels: Arc::clone(&self.code_panels),
             source_map: Arc::clone(&self.source_map),
             underline: Vec::new(),
@@ -1734,6 +1736,7 @@ impl Message {
                         (body, code_panels)
                     };
                     cached.push(CachedSegment::Text(TextSegmentCache {
+                        equations: formatting::math::place(&body, &layout.source_map),
                         body,
                         code_panels,
                         source_map: layout.source_map,
@@ -1798,6 +1801,7 @@ impl Message {
                         language,
                         text: TextSegmentCache {
                             body,
+                            equations: Arc::default(),
                             code_panels: Arc::default(),
                             source_map: layout.source_map,
                             underline: Vec::new(),
@@ -1857,6 +1861,7 @@ impl Message {
                     };
                     cached.push(CachedSegment::BlockQuote {
                         text: TextSegmentCache {
+                            equations: formatting::math::place(&body, &layout.source_map),
                             body,
                             code_panels,
                             source_map: layout.source_map,
@@ -2388,6 +2393,7 @@ fn render_text_segment(
         response
     };
     let offset = response.rect.min.to_vec2();
+    formatting::math::paint(ui, &response, &text.equations);
     for line in &text.underline {
         let p0 = line[0] + offset;
         let p1 = line[1] + offset;
@@ -2647,7 +2653,9 @@ fn render_block_quote_segment(
             weak_color.gamma_multiply(0.6)
         })
         .tooltip("Copy quote")
-        .show(&mut copy_ui, || text.body.job.text.clone());
+        .show(&mut copy_ui, || {
+            formatting::math::copy_text(&text.body.job.text, &text.source_map)
+        });
 
     found_rect
 }
