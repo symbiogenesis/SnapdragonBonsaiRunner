@@ -1655,19 +1655,9 @@ pub(super) fn ingest_receipt_reviews(
             }
         };
 
-        let artifact = match unique_field(
+        let artifact_name = match unique_field(
             &object,
-            &[
-                "artifact",
-                "artifactName",
-                "file",
-                "package",
-                "artifactSha256",
-                "manifestSha256",
-                "executableSha256",
-                "sha256",
-                "Sha256",
-            ],
+            &["artifact", "artifactName", "file", "package"],
             "artifact",
         ) {
             Ok(Some((_, value))) => match parse_non_empty_ascii(value, "artifact") {
@@ -1677,18 +1667,42 @@ pub(super) fn ingest_receipt_reviews(
                     continue;
                 }
             },
-            Ok(None) => {
-                if object.contains_key("Files") || object.contains_key("files") {
-                    Some("files-manifest".into())
-                } else {
-                    None
-                }
-            }
+            Ok(None) => None,
             Err(error) => {
                 report.failures.push(format!("{relative}: {error}"));
                 continue;
             }
         };
+
+        let artifact_digest = match unique_field(
+            &object,
+            &[
+                "artifactSha256",
+                "manifestSha256",
+                "executableSha256",
+                "sha256",
+                "Sha256",
+            ],
+            "artifact digest",
+        ) {
+            Ok(Some((_, value))) => match parse_non_empty_ascii(value, "artifact digest") {
+                Ok(text) => Some(text),
+                Err(error) => {
+                    report.failures.push(format!("{relative}: {error}"));
+                    continue;
+                }
+            },
+            Ok(None) => None,
+            Err(error) => {
+                report.failures.push(format!("{relative}: {error}"));
+                continue;
+            }
+        };
+
+        let artifact = artifact_name.or(artifact_digest).or_else(|| {
+            (object.contains_key("Files") || object.contains_key("files"))
+                .then(|| "files-manifest".into())
+        });
 
         if domain == ReviewDomain::R1 && artifact.is_none() {
             report.failures.push(format!(
