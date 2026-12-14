@@ -1,8 +1,10 @@
 # Dependency policy and choices
 
-[Cargo.toml](../Cargo.toml), package manifests, [Cargo.lock](../Cargo.lock) and the
-[SDK reader lockfile](../tools/hexagon/sdk-reader/Cargo.lock) own the exact dependency
-selection. [PLAN.md](../PLAN.md#deferred-dependency-experiments)
+[Cargo.toml](../Cargo.toml), package manifests and three lockfiles own the
+dependency selection for the [workspace](../Cargo.lock),
+[SDK reader](../tools/hexagon/sdk-reader/Cargo.lock) and
+[ZwZ2 tokenizer](../tools/native-reference/zwz2-tokenizer/Cargo.lock).
+[PLAN.md](../PLAN.md#deferred-dependency-experiments)
 owns pending alternatives. This guide explains current responsibilities and acceptance
 requirements; prior audit snapshots and prototype results belong in Git history.
 
@@ -16,7 +18,7 @@ ZIP disables defaults and enables only `deflate-flate2-zlib-rs`. Bounded custom
 extraction remains necessary; upstream hardening does not replace Runner policy.
 
 [The source-checks audit job](../.github/workflows/source-checks.yml) runs for relevant
-main pushes, weekly and manually. Pinned cargo-audit checks both Runner lockfiles
+main pushes, weekly and manually. Pinned cargo-audit checks all three Runner lockfiles
 and the third-party packages in the lockfile at the exact
 [distributed Prism source commit](../config/prism-inference.lock.json) against
 fresh RustSec advisories. Vulnerabilities and yanked packages fail the job, and
@@ -26,12 +28,68 @@ The job verifies the SHA-256 of the [official Linux ARM64 cargo-audit archive](h
 before extracting the executable. Update the release version and reviewed
 digest together. The job fetches advisories fresh as before.
 
+The [coordinated release audit](../tools/ci/src/coordinated_release/registry_audit.rs)
+checks registry checksums and yank status against the live sparse index for
+Runner, the SDK reader and the distributed Prism source. The independent
+tokenizer stays outside the release. Runner accepts Git sources only for its
+four Prism helpers at the bundle commit. A new Prism release accepts the two
+Windows helpers at the planned Runner commit. A published Prism lock keeps its
+historical Runner commit. Each Git source must use the expected GitHub URL and
+the same full commit in both `rev` and the resolved fragment. The SDK reader
+allows no Git dependencies.
+
+### Trusted Publishing review
+
+Prefer [Trusted Publishing](https://blog.rust-lang.org/2026/01/21/crates-io-development-update/)
+with a public workflow when evaluating otherwise suitable crates. Check the
+exact version's registry checksum against the lock and confirm the expected
+repository, commit and run ID in the
+[GitHub publisher record](https://github.com/rust-lang/crates.io/blob/main/crates/crates_io_database/src/models/trustpub/data.rs#L11-L21).
+Inspect the publishing workflow at that commit, including action pins, permissions
+and the code selected for publication. A crate's repository link alone gives
+no evidence of how that version was uploaded.
+
+The following records match the locked checksums. The workflow links point
+to public source at the recorded commits. Run IDs come from crates.io.
+
+| Registry record | Workflow source | Reported run |
+| --- | --- | --- |
+| [`const-hex 1.20.0`](https://crates.io/api/v1/crates/const-hex/1.20.0) | [DaniPopes/const-hex](https://github.com/DaniPopes/const-hex/blob/ff37dd697cb17898b5ebddd36b7aaa7763bd13d7/.github/workflows/release.yml) | [45672988114](https://github.com/DaniPopes/const-hex/actions/runs/45672988114) |
+| [`flate2 1.1.11`](https://crates.io/api/v1/crates/flate2/1.1.11) | [rust-lang/flate2-rs](https://github.com/rust-lang/flate2-rs/blob/e3a3423a16facde6218ed18fd68c0cdd5df68545/.github/workflows/publish.yml) | [42194278107](https://github.com/rust-lang/flate2-rs/actions/runs/42194278107) |
+| [`serde-saphyr 2.2.0`](https://crates.io/api/v1/crates/serde-saphyr/2.2.0) | [bourumir-wyngs/serde-saphyr](https://github.com/bourumir-wyngs/serde-saphyr/blob/c0b737af68b8b4bca625bcafb7e228f110e57a48/.github/workflows/release.yml) | [44174882099](https://github.com/bourumir-wyngs/serde-saphyr/actions/runs/44174882099) |
+| [`sha2 0.11.3`](https://crates.io/api/v1/crates/sha2/0.11.3) | [RustCrypto/hashes](https://github.com/RustCrypto/hashes/blob/9efc7ca3478f4618751e7ad3391f86e774d753f1/.github/workflows/publish.yml) | [46447344746](https://github.com/RustCrypto/hashes/actions/runs/46447344746) |
+| [`tar 0.4.46`](https://crates.io/api/v1/crates/tar/0.4.46) | [composefs/tar-rs](https://github.com/composefs/tar-rs/blob/fc459c149f83bf4daceaa52e17d351989002e1a9/.github/workflows/cratesio-release.yml) | [26053912962](https://github.com/composefs/tar-rs/actions/runs/26053912962) |
+| [`zeroize 1.9.2`](https://crates.io/api/v1/crates/zeroize/1.9.2) | [RustCrypto/utils](https://github.com/RustCrypto/utils/blob/c66481d9952cb8f363e7140c7122e3d238581ca6/.github/workflows/publish.yml) | [44106433886](https://github.com/RustCrypto/utils/actions/runs/44106433886) |
+| [`zip 9.9.0`](https://crates.io/api/v1/crates/zip/9.9.0) | [zip-rs/zip2](https://github.com/zip-rs/zip2/blob/14ded2960736eac53da02675114679892cf686b3/.github/workflows/release-plz.yml) | [46088103175](https://github.com/zip-rs/zip2/actions/runs/46088103175) |
+
+The offline [`github_published_archives_match_the_reviewed_pins` test](../tools/ci/src/coordinated_release/registry_audit.rs)
+checks these names, sources, versions and SHA-256 digests across all three
+Runner locks. Review replacement archives before changing the test and this
+table, including a coordinated `sha2` update. Keep both reviewed versions
+while separate locks need them. Run the check with
+`cargo test --locked -p bonsai-ci --lib command::coordinated_release::registry_audit::tests::github_published_archives_match_the_reviewed_pins -- --exact`.
+
+The [registry field](https://github.com/rust-lang/crates.io/blob/main/crates/crates_io_api_types/src/lib.rs#L957-L967)
+is optional and unstable. The test uses reviewed identities without fetching
+live metadata. Other crates, including `serde`, do not all have publisher
+records. This review authenticates the reported upload channel. It does
+not verify a workflow attempt, prove that an archive reproduces from source
+or establish code safety.
+
 ## Dependency footprint and duplication
 
 Assess normal/build/dev dependencies and enabled features for each shipped executable
 and target. All-target lockfile counts include foreign platforms; package counts do
 not measure linked code, binary size, build cost or runtime speed. Cargo feature
 unification can broaden a dependency even when Runner disables its defaults.
+
+The standalone SDK reader uses the `serde_core` traits already supplied by
+`serde_json`. Its ARM64 build skips the separate `serde` crate and build script.
+Chat's portable prompt compaction needs only `memchr`. Windows owns the UI
+serialization, HTTP, error and grapheme dependencies. In the process helper,
+`vulkan` enables the Direct3D adapter bindings and `containment` selects the
+additional authorization, isolation, COM and pipe bindings. Consumers such as
+the credential helper may independently need authorization.
 
 MXC 1.1.0 supplies the required PSEC environment and schema APIs. Its default-free
 closure still includes full Tokio, URL/ICU, and ureq's bundled TLS roots. Runner's
@@ -62,15 +120,15 @@ not evidence of a browser frontend.
 | --- | --- |
 | `serde`, `serde_json`, `tokio` | Retain: [JSON](#json-selection)/[runtime](#runtime-screening) screens did not qualify replacements. Tokio explicitly enables io-util/net/rt/signal/sync/time; test-util is dev-only, while MXC broadens features. |
 | `httparse` | Bounded wire parsing paired with crate-local broker head/response types and no general web framework or direct `http` crate dependency. |
-| `subtle` | Constant-time comparisons for bearer tokens, credential provisioning and mapped chunk digests. Preserve disabled release debug assertions. |
-| `sha2`, `zip` | Artifact verification (`bonsai-artifacts` default features) and minimal deflate extraction at ZIP 9.9.0 gated behind `bonsai-artifacts`'s opt-in `archive` feature (`default = []`, enabled by `bonsai-broker` and `bonsai-tools` so speech crates never pull `zip`); custom extraction policy remains necessary. |
+| `subtle` | Constant-time byte-slice comparisons for bearer tokens, credential provisioning and mapped chunk digests need neither `std` nor `i128`. Preserve disabled release debug assertions. |
+| `sha2`, `zip` | `sha2` supplies an independent test reference and the standalone SDK reader's hashes. The broker and tools opt into `bonsai-artifacts/archive` for bounded ZIP verification and extraction. Speech builds omit ZIP. |
 | `windows-sys` | Retained at `=0.61.2` for process/credential APIs in `bonsai-windows-process` and `bonsai-windows-credentials` (and Prism helpers): `windows-sys = "=0.101.0"` pulls `windows-link 0.101.0` alongside `windows-link 0.2.1` still required by `tokio`, `mio`, and `socket2`, failing Prism's `multiple_crate_versions` check without reducing `Cargo.lock` duplicates; reopen after upstream runtime crates migrate off `0.61.2`. Broker pre-bind options use Tokio's `TcpSocket` and the native exclusive-address helper; `socket2` is transitive through Tokio. |
 | `windows`, `windows-future` | Win32, COM, and WinRT APIs in `bonsai-chat` (consolidated off `windows-sys`), including microphone permission/capture, clipboard/shell dialogs, contrast palette, and window placement. Retain `windows-future` 0.3.2 with `windows` 0.62.2; 0.100 is incompatible. |
 | `eframe`, `wgpu` | Native UI, accessibility, clipboard, fallback/system fonts and all three explicit Windows backends. |
 | `markdown-syntax` | Exact `=0.8.0`, default features disabled: shared dependency-free Markdown AST parser for `bonsai-markdown` (native response rendering; no HTML renderer or web frontend) and `bonsai-ci` (`push_markdown` AST walker replacing hand-rolled fence/link scanning, with explicit container-safe unclosed-fence checks). See [Markdown parsing](#native-markdown-parsing) for the reviewed scope and limits. |
 | `faer` | Exact `=0.24.4`, `default-features = false`, `features = ["std", "linalg"]`. Pure-Rust (AArch64 NEON via `pulp`) dense linear algebra backend in `bonsai-tools` (`dense_linalg`). The default `linalg` feature also enables local DaisyRose preparation. The source package builder explicitly enables it for `bonsai-launcher`. Shared MGS/QR, Jacobi SVD/eigen, Cholesky and GEMM helpers serve `adapter_stack`, `lora_diff_audit`, `speech_lora`, `steering_extract`, `weight_patch` and `ffn_surrogate` with deterministic `Par::Seq`, bounded `f32->f64` panels, explicit non-finite checks and preserved work/deadline accounting. |
 | `serde-saphyr` | Exact `=2.2.0`, `default-features = false`, `features = ["deserialize"]`: panic-free YAML 1.2 deserializer in CI-only `bonsai-ci` (`workflow_contracts`) with `strict_booleans: true` and duplicate-key rejection, replacing fragile indentation/line slicing. |
-| `object` | Exact `=0.41.0`, `default-features = false`, `features = ["read_core", "pe"]`: zero-alloc PE32+ POD header/section/directory/descriptor decoding in `bonsai-tools` (`pe_format`) and Prism `prism-release-check`, wrapped by explicit fail-closed bounds, section non-overlap, RVA/header/tail checks, terminating descriptor checks, and `SeekSource` streaming caps without `ReadCache`. |
+| `object` | Runner selects only `pe` (implies `coff`) at `=0.41.0` with defaults disabled. `pe_format` uses the raw PE32+ types and retains bounds, section overlap, RVA, descriptor termination and streaming checks. Prism manages its own reader features. |
 | `const-hex` | Exact `=1.20.0`, `default-features = false`, `features = ["alloc"]`: actively maintained drop-in replacement for `hex 0.4.3` across `bonsai-artifacts`, `bonsai-speech-asr`, `bonsai-windows-credentials`, `bonsai-windows-process`, `bonsai-tools`, `bonsai-ci`, and Prism (`alloc` + `core-error`). Uses NEON SIMD internally; strict raw-hex parsers (`parse_sha256_hex`) retain explicit length/character pre-checks so `0x` prefixes remain rejected. |
 | `unicase` | Exact `=2.10.0`: zero-dependency Unicode 18.0.0 full case-folding (`UniCase::unicode(...).to_folded_case()`) in standalone `tools/hexagon/sdk-reader`, replacing unmaintained `caseless` and dropping `unicode-normalization`/`tinyvec`. |
 | `thiserror`, `unicode-segmentation` | Exact `=2.0.21` and `=1.13.3` (already in `Cargo.lock` via `wgpu`/`egui`): used in `bonsai-chat` for concrete `Display`/`Error` derives (`DiffError`, `SendError`, `UnconfirmedCleanup`) without relaxing value-free boundaries, UAX #29 grapheme tokenization in `branch_diff`, and grapheme-aligned undo diff bounds in `draft_buffer::Buffer::replace_with` (keeping `egui::TextBuffer` `CharIndex` scalar math intact). |
@@ -78,14 +136,14 @@ not evidence of a browser frontend.
 | `resvg` | Exact `=0.50.0`, defaults disabled, `text` feature only (no `svgz`, `raster-images`, `system-fonts` or `memmap-fonts`): dual MIT/Apache-2.0 pure Rust SVG rasterization inside the offline `--markdown-worker` container, using bundled `epaint_default_fonts` with external/data `href` resolvers disabled. |
 | `png` | Exact `=0.18.1`, `default-features = false`: dual MIT/Apache-2.0 pure Rust PNG encoder already in `Cargo.lock`, used in `bonsai-chat` for user-initiated `IFileSaveDialog` PNG export of rasterized generated SVGs. |
 | `egui_kittest`, `egui_system_font_provider` | Test harness/font checks; capture-only splitting offers little while production needs graphics. |
-| `toml` | CI-only manifest parsing (`parse`/`serde`/`std` features), including span-based surgical version and pin edits via `toml::de::DeTable` and `toml::Spanned` (replacing `toml_edit`). |
+| `toml` | Tools and CI parse Cargo configuration and manifests with `parse`, `serde` and `std`. CI edits individual version and pin spans with `toml::de::DeTable` and `toml::Spanned`. |
 | `ureq` | Synchronous HTTPS for native provisioning, updates and CI. Reuse the workspace pin with defaults, automatic compression and cookies disabled; Windows selects Schannel and system trust through native-tls-no-default and PlatformVerifier, portable checks select Rustls. No new async runtime is required. |
 | `fearless_simd` | Pinned safe SIMD (`=1.3.0` in Runner speech and the active external runtime, with independent locks). ASR uses it in `validate_pcm` and the Rust `frontend`/`encoder`/`decoder`/`packed` SIMD kernels; TTS uses it in the serving Rust `engine`/`codec` modules. |
-| `bonsai-gguf` | Exact published `crates.io` pin in the [workspace manifest](../Cargo.toml) with `default-features = false`. The checked `Read + Seek` index parser serves ASR and TTS. It validates tightly packed tensor extents and zero padding, with cancellation available to ASR. Speech keeps its model-specific policies and tensor validation. |
-| `bonsai-native-hash` | Exact published `crates.io` pin in the [workspace manifest](../Cargo.toml). Shared Windows CNG / portable SHA-256 streaming serves `bonsai-windows-credentials`, `bonsai-artifacts`, `bonsai-tools`, `bonsai-speech-asr`, `bonsai-speech-tts`, and `bonsai-ci`, avoiding duplicated CNG FFI handles and reducing direct `sha2` edges to independent dev-test verification. |
-| `bonsai-neon-dot` | Exact published `crates.io` pin in the [workspace manifest](../Cargo.toml). The dependency-free ARM64 `SDOT`/`I8MM`/`FCVTL`/`FCVTN` capability and `kquants` (`quantize_row_q8_0`, `quantize_row_q8_k`, row/4-row/repacked dot and GEMM) boundary serves `bonsai-windows-process`, `bonsai-speech-tts`, and `bonsai-speech-asr` (`widen_f16_four`, `widen_f16_eight`, `widen_f16_slice`, `narrow_f32_to_f16_slice`, `dot_q8_0_block`, `smmla_q8_0_4x2`, `has_dotprod`, `has_i8mm`). Retires direct workspace `half` usage alongside `bonsai-ternary` (`half` remains transitive-only in `Cargo.lock` via graphics/image crates). |
-| `bonsai-ternary` | Exact published `crates.io` pin in the [workspace manifest](../Cargo.toml). Dependency-free binary16 (`half_to_float`, `float_to_half`, `checked_float_to_half`) and quantized block primitives (`unpack_q4_k_scale_min`) serve `bonsai-windows-process`, `bonsai-speech-tts`, `bonsai-speech-asr`, and `bonsai-tools`. |
-| `memchr` | Direct (`default-features = false`) in `bonsai-broker`, `bonsai-chat`, and `bonsai-speech-service` for NEON-vectorized HTTP header, SSE line, multipart boundary, and ASCII folded Find scanning. |
+| `bonsai-gguf` | Pinned Prism Git revision in the [workspace manifest](../Cargo.toml) with `default-features = false`. The checked `Read + Seek` index parser serves ASR and TTS. It validates tightly packed tensor extents and zero padding, with cancellation available to ASR. Speech keeps its model-specific policies and tensor validation. |
+| `bonsai-native-hash` | Pinned Prism Git revision in the [workspace manifest](../Cargo.toml). Shared Windows CNG / portable SHA-256 streaming serves `bonsai-windows-credentials`, `bonsai-artifacts`, `bonsai-tools`, `bonsai-speech-asr`, `bonsai-speech-tts`, and `bonsai-ci`, avoiding duplicated CNG FFI handles and reducing direct `sha2` edges to independent dev-test verification. |
+| `bonsai-neon-dot` | Pinned Prism Git revision in the [workspace manifest](../Cargo.toml). The ARM64 `SDOT`/`I8MM`/`FCVTL`/`FCVTN` capability and `kquants` (`quantize_row_q8_0`, `quantize_row_q8_k`, row/4-row/repacked dot and GEMM) boundary serves `bonsai-windows-process`, `bonsai-speech-tts`, and `bonsai-speech-asr` (`widen_f16_four`, `widen_f16_eight`, `widen_f16_slice`, `narrow_f32_to_f16_slice`, `dot_q8_0_block`, `smmla_q8_0_4x2`, `has_dotprod`, `has_i8mm`). Retires direct workspace `half` usage alongside `bonsai-ternary` (`half` remains transitive-only in `Cargo.lock` via graphics/image crates). |
+| `bonsai-ternary` | Pinned Prism Git revision in the [workspace manifest](../Cargo.toml). Dependency-free binary16 (`half_to_float`, `float_to_half`, `checked_float_to_half`) and quantized block primitives (`unpack_q4_k_scale_min`) serve `bonsai-windows-process`, `bonsai-speech-tts`, `bonsai-speech-asr`, and `bonsai-tools`. |
+| `memchr` | Direct in `bonsai-broker`, `bonsai-chat`, and `bonsai-speech-service` for NEON-vectorized HTTP header, SSE line, multipart boundary, and ASCII folded Find scanning. |
 | Windows CNG | `bonsai-native-hash` owns streaming and stateless one-shot CNG SHA-256. CPU dispatch belongs to the Windows provider. These paths alone establish no device speedup. |
 | `mxc-sdk`, `flatbuffers` | Required security integration; pursue upstream modularity. |
 | Internal crates | Retain shared process/credential/audio/policy/artifact boundaries; no unused direct path edge found. |

@@ -464,6 +464,91 @@ mod tests {
     }
 
     #[test]
+    fn github_published_archives_match_the_reviewed_pins() -> Result<()> {
+        // Independent of the locks. Recheck the crates.io publisher and the
+        // workflow at its commit per docs/dependency-audit.md before updating.
+        let reviewed = [
+            (
+                "const-hex",
+                "1.20.0",
+                "dec64a10a1f3012c9950a1759c99e09444a61087441a9b1ced0039c21365f859",
+            ),
+            (
+                "flate2",
+                "1.1.11",
+                "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4",
+            ),
+            (
+                "serde-saphyr",
+                "2.2.0",
+                "969cde0349344dbbf58b5f9badbfb8f806db13969364eb8007c057ef687007d9",
+            ),
+            (
+                "sha2",
+                "0.11.3",
+                "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c",
+            ),
+            (
+                "tar",
+                "0.4.46",
+                "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840",
+            ),
+            (
+                "zeroize",
+                "1.9.2",
+                "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa",
+            ),
+            (
+                "zip",
+                "9.9.0",
+                "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9",
+            ),
+        ];
+        let root = crate::command::test_workspace_root();
+        let mut seen = BTreeSet::new();
+        for path in [
+            "Cargo.lock",
+            "tools/hexagon/sdk-reader/Cargo.lock",
+            "tools/native-reference/zwz2-tokenizer/Cargo.lock",
+        ] {
+            let text = super::super::read_input(&root, path)?;
+            let lock: Lockfile = toml::from_str(&text).map_err(|error| error.to_string())?;
+            for package in lock.packages {
+                let name = package.name.as_str();
+                if !reviewed
+                    .iter()
+                    .any(|&(crate_name, _, _)| crate_name == name)
+                {
+                    continue;
+                }
+                let identity = (
+                    name,
+                    package.version.as_str(),
+                    package.checksum.as_deref().unwrap_or_default(),
+                );
+                if !matches!(
+                    package.source.as_deref(),
+                    Some(CRATES_IO_SOURCE | CRATES_IO_SPARSE)
+                ) || !reviewed.contains(&identity)
+                {
+                    return Err(format!(
+                        "{path}: review the GitHub Trusted Publishing record for {name} {} per docs/dependency-audit.md",
+                        package.version
+                    ));
+                }
+                seen.insert(package.name);
+            }
+        }
+        for (name, _, _) in reviewed {
+            assert!(
+                seen.contains(name),
+                "Retire the unused publisher review for {name}."
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn shared_crate_versions_use_one_canonical_index_request() -> Result<()> {
         let checksum = "a".repeat(64);
         let first = lock("Example", "1.0.0", CRATES_IO_SOURCE, &checksum);
