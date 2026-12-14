@@ -47,14 +47,15 @@ licenses, Prism notices and pinned artifacts. Dependency terms apply independent
 | `wgpu` and its core/HAL/type crates 30.0.1 | MIT OR Apache-2.0 | Retain the selected license and attribution. |
 | `winit` 0.30.13, `accesskit_winit` 0.34.2 | Apache-2.0 | Retain the license and applicable notices; identify modified files. |
 | `accesskit` 0.25.2, `accesskit_consumer` 0.39.2, `accesskit_windows` 0.35.2 | MIT OR Apache-2.0 | Retain the selected license and attribution. |
-| `fontique` 0.13.0, `skrifa` 0.49.0, `read-fonts` 0.46.0, `font-types` 0.12.7 | MIT OR Apache-2.0 | Retain code licenses/notices independently of the fonts they load. |
+| `fontique` 0.13.0, `skrifa` 0.49.0 and 0.39.0, `read-fonts` 0.46.0 and 0.36.0, `font-types` 0.12.7 and 0.10.1 | MIT OR Apache-2.0 | Retain code licenses/notices independently of the fonts they load. |
 | `harfrust` 0.15.0 | MIT | Retain the HarfBuzz developers' and Yevhenii Reizner's copyright and permission notice. |
 | `arboard` 3.7.0 / `clipboard-win` 5.4.3 | MIT OR Apache-2.0 / BSL-1.0 | Retain applicable clipboard code licenses/notices. |
 | `epaint_default_fonts` 0.38.0 | (MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0 | Preserve the individual font notices described below; the crate's code license does not replace them. |
+| [`latex-rust` 3.0.3](https://docs.rs/crate/latex-rust/3.0.3) | MIT OR Apache-2.0 for Rust code | Retain the code licenses and `NOTICE`, plus the [math font and color table](#math-font-and-color-table) under their own terms. |
 | Prism/ggml codec, loader and native reference portions | MIT | Retain upstream MIT notices; Apache-2.0 does not replace them. |
 
-All reviewed code packages declare licenses with permissive options; fonts have
-separate terms.
+All reviewed code packages declare licenses with permissive options. Fonts and
+color data have separate terms.
 
 ### Native GUI fonts
 
@@ -87,6 +88,19 @@ files from the exact `epaint_default_fonts` package's `fonts/` directory:
 `system_fonts` uses `fontique` to locate and memory-map installed fonts; it does
 not bundle them or grant redistribution rights. Review each font's terms before
 shipping it. Font terms do not relicense the application code.
+
+### Math font and color table
+
+The offline math renderer embeds STIX Two Math 2.13 under the
+[SIL Open Font License 1.1](https://openfontlicense.org/open-font-license-official-text/).
+The release collector includes `fonts/stix-two-math/OFL.txt` from the locked
+`latex-rust` package with the font copyrights and license.
+
+The same package includes a modified table of dvips colors from the LaTeX
+graphics bundle under the [LaTeX Project Public License 1.3c](https://www.latex-project.org/lppl/lppl-1-3c/)
+or later. The collector includes the entire `data/dvipsnames.tsv` and the
+package's `NOTICE` in `THIRD-PARTY-NOTICES.txt`. These preserve the modification
+history, attribution and instructions for obtaining the original graphics bundle.
 
 ## External engines
 

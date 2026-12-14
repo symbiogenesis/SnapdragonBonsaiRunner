@@ -318,6 +318,14 @@ fn source(package: &Value) -> Result<Value> {
         .to_owned();
     let mut files = BTreeSet::new();
     collect(&root, &root, &mut files, &mut 0, 0)?;
+    if package["name"] == "latex-rust" {
+        // The embedded STIX font and modified dvips table have their own
+        // terms. Include the complete table with its provenance header and
+        // require the accompanying notices even if the archive changes.
+        files.insert(PathBuf::from("NOTICE"));
+        files.insert(PathBuf::from("fonts/stix-two-math/OFL.txt"));
+        files.insert(PathBuf::from("data/dvipsnames.tsv"));
+    }
     if let Some(license) = package["license_file"].as_str().filter(|s| !s.is_empty()) {
         let declared = PathBuf::from(license);
         let declared = if declared.is_absolute() {
@@ -418,6 +426,45 @@ pub(super) fn sources(value: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn release_notice_includes_latex_font_and_modified_color_table() -> Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "release-notice-latex-{}",
+            crate::startup_process::unique()
+        ));
+        fs::create_dir(&root).map_err(|error| error.to_string())?;
+        let _guard = crate::fs_guard::TempDirGuard::new(root.clone());
+        let mut package = json!({
+            "name":"latex-rust","version":"3.0.3","license":"MIT OR Apache-2.0",
+            "source":"registry+https://github.com/rust-lang/crates.io-index",
+            "manifest_path":root.join("Cargo.toml")
+        });
+        let table = "# Modified color table\nname\tc\tm\ty\tk\nRed\t0\t1\t1\t0\n";
+        let materials = [
+            ("NOTICE", "LaTeX attribution"),
+            ("fonts/stix-two-math/OFL.txt", "STIX font license"),
+            ("data/dvipsnames.tsv", table),
+        ];
+        for (file, content) in materials {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().ok_or("Missing notice directory.")?)
+                .and_then(|()| fs::write(path, content))
+                .map_err(|error| error.to_string())?;
+        }
+        let section = source(&package)?;
+        let included = text(&section, "text")?;
+        for (file, content) in materials {
+            assert_eq!(included.matches(content).count(), 1);
+            let path = root.join(file);
+            fs::remove_file(&path).map_err(|error| error.to_string())?;
+            assert!(source(&package).is_err());
+            fs::write(path, content).map_err(|error| error.to_string())?;
+        }
+        package["name"] = json!("other");
+        assert!(!text(&source(&package)?, "text")?.contains(table));
+        Ok(())
+    }
+
     #[test]
     fn release_notice_includes_exact_faer_root_license_with_archive_provenance() -> Result<()> {
         let root = std::env::temp_dir().join(format!(
