@@ -189,7 +189,7 @@ fn read_bounded_zip_entry<R: io::Read>(
 
 fn unique_field<'a>(
     object: &'a Map<String, Value>,
-    aliases: &[&str],
+    aliases: &[&'a str],
     label: &str,
 ) -> Result<Option<(&'a str, &'a Value)>> {
     let mut found: Option<(&'a str, &'a Value)> = None;
@@ -767,6 +767,25 @@ pub(super) struct ArchiveReceiptVerification {
     findings: Vec<ReceiptFinding>,
 }
 
+fn push_archive_failure(
+    report: &mut ArchiveReceiptVerification,
+    archive_name: &str,
+    entry: Option<String>,
+    message: String,
+) {
+    report
+        .failures
+        .entry(archive_name.to_owned())
+        .or_default()
+        .push(message.clone());
+    report.findings.push(ReceiptFinding {
+        archive: archive_name.to_owned(),
+        entry,
+        status: "failed".into(),
+        message,
+    });
+}
+
 pub(super) fn inspect_archive_receipts<R: Read + Seek>(
     reader: R,
     archive_name: &str,
@@ -776,29 +795,22 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
     consistency: &mut RunConsistency,
     report: &mut ArchiveReceiptVerification,
 ) {
-    let mut record_failure = |entry: Option<String>, message: String| {
-        report
-            .failures
-            .entry(archive_name.to_owned())
-            .or_default()
-            .push(message.clone());
-        report.findings.push(ReceiptFinding {
-            archive: archive_name.to_owned(),
-            entry,
-            status: "failed".into(),
-            message,
-        });
-    };
-
     let mut archive = match ZipArchive::new(reader) {
         Ok(archive) => archive,
         Err(error) => {
-            record_failure(None, format!("Malformed ZIP archive: {error}"));
+            push_archive_failure(
+                report,
+                archive_name,
+                None,
+                format!("Malformed ZIP archive: {error}"),
+            );
             return;
         }
     };
     if archive.is_empty() || archive.len() > MAX_ARCHIVE_ENTRIES || archive.offset() != 0 {
-        record_failure(
+        push_archive_failure(
+            report,
+            archive_name,
             None,
             format!(
                 "ZIP archive must have 1..={MAX_ARCHIVE_ENTRIES} entries and zero offset (found {}, offset {}).",
@@ -809,7 +821,9 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
         return;
     }
     if archive.has_duplicate_names() {
-        record_failure(
+        push_archive_failure(
+            report,
+            archive_name,
             None,
             "ZIP archive contains duplicate central directory entry names.".into(),
         );
@@ -822,14 +836,21 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
         let mut entry = match archive.by_index(index) {
             Ok(entry) => entry,
             Err(error) => {
-                record_failure(None, format!("Failed to read ZIP entry #{index}: {error}"));
+                push_archive_failure(
+                    report,
+                    archive_name,
+                    None,
+                    format!("Failed to read ZIP entry #{index}: {error}"),
+                );
                 return;
             }
         };
         let raw = match entry.name() {
-            Ok(name) => name,
+            Ok(name) => name.to_owned(),
             Err(error) => {
-                record_failure(
+                push_archive_failure(
+                    report,
+                    archive_name,
                     None,
                     format!("ZIP entry #{index} name is not valid UTF-8: {error}"),
                 );
@@ -838,6 +859,7 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
         };
         let name = raw.strip_suffix('/').unwrap_or(&raw);
         let directory = entry.is_dir();
+        let entry_size = entry.size();
         if !validate_repo_relative_path(name)
             || entry.is_symlink()
             || entry.encrypted()
@@ -850,7 +872,9 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
                 kind != 0 && kind != if directory { 0o040_000 } else { 0o100_000 }
             })
         {
-            record_failure(
+            push_archive_failure(
+                report,
+                archive_name,
                 Some(name.to_owned()),
                 format!("Unsafe, redirected, encrypted or unsupported ZIP entry '{name}'."),
             );
@@ -861,15 +885,19 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
             .insert(terminated.to_ascii_lowercase(), (terminated, directory))
             .is_some()
         {
-            record_failure(
+            push_archive_failure(
+                report,
+                archive_name,
                 Some(name.to_owned()),
                 format!("Duplicate or case-aliased ZIP entry '{name}'."),
             );
             return;
         }
         if directory {
-            if entry.size() != 0 {
-                record_failure(
+            if entry_size != 0 {
+                push_archive_failure(
+                    report,
+                    archive_name,
                     Some(name.to_owned()),
                     format!("Directory ZIP entry '{name}' has nonzero size."),
                 );
@@ -878,17 +906,17 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
             continue;
         }
         if name.to_ascii_lowercase().ends_with(".json") {
-            let bytes = match read_bounded_zip_entry(&mut entry, entry.size(), name) {
+            let bytes = match read_bounded_zip_entry(&mut entry, entry_size, name) {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    record_failure(Some(name.to_owned()), error);
+                    push_archive_failure(report, archive_name, Some(name.to_owned()), error);
                     return;
                 }
             };
             match parse_unique_json(&bytes) {
                 Ok(object) => json_entries.push((name.to_owned(), object)),
                 Err(error) => {
-                    record_failure(Some(name.to_owned()), error);
+                    push_archive_failure(report, archive_name, Some(name.to_owned()), error);
                     return;
                 }
             }
@@ -899,7 +927,9 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
         paths.iter().zip(paths.iter().skip(1))
     {
         if !*left_dir && right_key.starts_with(left_key) {
-            record_failure(
+            push_archive_failure(
+                report,
+                archive_name,
                 None,
                 format!("ZIP archive has file/directory collision between '{left}' and '{right}'."),
             );
@@ -914,7 +944,9 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
             .last()
             .unwrap_or(0);
         if left[..parent_len] != right[..parent_len] {
-            record_failure(
+            push_archive_failure(
+                report,
+                archive_name,
                 None,
                 "ZIP archive contains aliased directory casing.".into(),
             );
@@ -928,7 +960,9 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
         if role != ReceiptRole::Other
             && let Some(previous) = roles_seen.insert(role, entry_path.clone())
         {
-            record_failure(
+            push_archive_failure(
+                report,
+                archive_name,
                 Some(entry_path.clone()),
                 format!("Duplicate receipt role in archive: '{previous}' and '{entry_path}'."),
             );
@@ -971,7 +1005,7 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
                 }
             }
             Err(error) => {
-                record_failure(Some(entry_path.clone()), error);
+                push_archive_failure(report, archive_name, Some(entry_path.clone()), error);
                 for conflict in conflicts {
                     report.run_conflicts.push(conflict);
                 }
@@ -1208,21 +1242,22 @@ fn classify_review_outcome(object: &Map<String, Value>) -> Result<ReviewOutcome>
     .and_then(|(_, value)| value.as_bool())
     .unwrap_or(false);
 
-    let mut derived: Option<ReviewOutcome> = None;
-    let mut push_outcome = |candidate: ReviewOutcome| -> Result<()> {
-        match derived {
+    fn merge_outcome(derived: &mut Option<ReviewOutcome>, candidate: ReviewOutcome) -> Result<()> {
+        match *derived {
             Some(existing) if existing != candidate => {
                 Err("Conflicting outcome fields in review receipt.".into())
             }
             _ => {
-                derived = Some(candidate);
+                *derived = Some(candidate);
                 Ok(())
             }
         }
-    };
+    }
+
+    let mut derived: Option<ReviewOutcome> = None;
 
     if no_go_flag == Some(true) {
-        push_outcome(ReviewOutcome::MeasuredNoGo)?;
+        merge_outcome(&mut derived, ReviewOutcome::MeasuredNoGo)?;
     }
     for label in &labels {
         let outcome = if label == "no-go"
@@ -1252,16 +1287,16 @@ fn classify_review_outcome(object: &Map<String, Value>) -> Result<ReviewOutcome>
         } else {
             return Err(format!("Unsupported review receipt outcome '{label}'."));
         };
-        push_outcome(outcome)?;
+        merge_outcome(&mut derived, outcome)?;
     }
     if let Some(passed) = passed_flag {
         if passed {
-            push_outcome(ReviewOutcome::Pass)?;
+            merge_outcome(&mut derived, ReviewOutcome::Pass)?;
         } else if !matches!(
             derived,
             Some(ReviewOutcome::MeasuredNoGo | ReviewOutcome::AllowedSkip | ReviewOutcome::Pending)
         ) {
-            push_outcome(ReviewOutcome::Failure)?;
+            merge_outcome(&mut derived, ReviewOutcome::Failure)?;
         }
     }
     derived.ok_or_else(|| "Missing outcome/passed status in review receipt.".into())
@@ -1996,7 +2031,7 @@ mod tests {
     use std::io::{Cursor, Write as _};
 
     use serde_json::json;
-    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+    use zip::{ZipWriter, write::SimpleFileOptions};
 
     use super::super::tests::REVISION;
     use super::*;
