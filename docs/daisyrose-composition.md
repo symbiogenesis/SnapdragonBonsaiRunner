@@ -628,8 +628,11 @@ inference, quality and low-rank transfer remain unmeasured.
 
    For independent replay, build the reference ahead of the trial with
    `cargo build --locked --manifest-path tools/native-reference/zwz2-tokenizer/Cargo.toml --target aarch64-pc-windows-msvc`.
+   The [helper manifest](../tools/native-reference/zwz2-tokenizer/Cargo.toml)
+   now pins Prism `41e60cf4`. Historical receipts apply only to the binaries
+   measured. Both `68146286` and `41e60cf4` supply the same template bytes.
    Run `zwz2-tokenizer.exe SWIFT_TEMPLATE DONOR_TOKENIZER_JSON QWEN_TOKENIZER_JSON`
-   with Prism `68146286`'s `tests/fixtures/swift-chat-template.jinja` and the
+   with Prism's `tests/fixtures/swift-chat-template.jinja` and the
    two pinned tokenizer files above. The program checks each input digest
    and reports token counts, SHA-256 over little-endian u32 IDs, and the
    first difference for each turn. The result field is `allCaseIdsMatch`.
