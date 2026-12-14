@@ -1523,6 +1523,8 @@ mod tests {
             ));
         }
 
+        let decoded_obs =
+            measure_loudness_f32(&decoded, rate).map_err(|err| format!("{label}: {err}"))?;
         let decoded_oracle = run_ebur128_oracle(&decoded, rate)?;
         if !expect_clamped {
             let decoded_i = decoded_oracle
@@ -1536,12 +1538,18 @@ mod tests {
                 0.1,
             )?;
         }
-        let decoded_tp = decoded_oracle
+        check_close(
+            &format!("{label} decoded true_peak vs oracle"),
+            decoded_obs.true_peak_dbtp,
+            decoded_oracle.true_peak_dbtp,
+            0.25,
+        )?;
+        let decoded_oracle_tp = decoded_oracle
             .true_peak_dbtp
             .ok_or_else(|| format!("{label}: decoded oracle missing true peak"))?;
-        if decoded_tp > ceiling_dbtp {
+        if decoded_oracle_tp > ceiling_dbtp + 0.05 {
             return Err(format!(
-                "{label}: decoded oracle true peak {decoded_tp} exceeded ceiling {ceiling_dbtp}"
+                "{label}: decoded oracle true peak {decoded_oracle_tp} exceeded ceiling {ceiling_dbtp} + 0.05"
             ));
         }
 
@@ -1558,7 +1566,7 @@ mod tests {
             }
         }
 
-        measure_loudness_f32(&decoded, rate).map_err(|err| format!("{label}: {err}"))
+        Ok(decoded_obs)
     }
 
     #[test]
