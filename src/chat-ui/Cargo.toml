@@ -11,14 +11,15 @@ categories = ["gui"]
 description = "Native Rust desktop chat for the local Bonsai broker"
 
 [dependencies]
+# Prompt compaction is independent of the Windows UI.
+memchr.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json.workspace = true
 httparse.workspace = true
-memchr.workspace = true
 thiserror.workspace = true
 unicode-segmentation.workspace = true
-
-[target.'cfg(windows)'.dependencies]
 base64.workspace = true
 bonsai-audio.workspace = true
 bonsai-cpu-policy.workspace = true
