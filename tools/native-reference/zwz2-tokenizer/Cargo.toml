@@ -10,10 +10,10 @@ description = "Model-free reference comparison of the pinned ZwZ2 and Qwen token
 [workspace]
 
 [dependencies]
-bonsai-native-hash = { git = "https://github.com/symbiogenesis/prism-inference", rev = "68146286b4383c1892ff8c20779c9ec7927debbc" }
-prism-inference = { git = "https://github.com/symbiogenesis/prism-inference", rev = "68146286b4383c1892ff8c20779c9ec7927debbc", default-features = false, features = ["cli"] }
+bonsai-native-hash = { git = "https://github.com/symbiogenesis/prism-inference", rev = "41e60cf4db076fbbd6454c3bef684698f297bd78" }
+prism-inference = { git = "https://github.com/symbiogenesis/prism-inference", rev = "41e60cf4db076fbbd6454c3bef684698f297bd78", default-features = false, features = ["cli"] }
 const-hex = { version = "=1.20.0", default-features = false, features = ["alloc"] }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
 
 [target.'cfg(windows)'.dependencies]

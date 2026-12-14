@@ -51,7 +51,7 @@ httparse = "=1.10.1"
 latex-rust = { version = "=3.0.3", default-features = false, features = ["std"] }
 markdown-syntax = { version = "=0.8.0", default-features = false }
 memchr = "=2.8.3"
-object = { version = "=0.41.0", default-features = false, features = ["read_core", "pe"] }
+object = { version = "=0.41.0", default-features = false, features = ["pe"] }
 png = { version = "=0.18.1", default-features = false }
 resvg = { version = "=0.50.0", default-features = false, features = ["text"] }
 # Unify the UI's rc and the broker's raw_value features across check and test builds.

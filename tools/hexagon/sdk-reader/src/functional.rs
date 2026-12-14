@@ -24,7 +24,7 @@ pub(crate) fn ascii_json(value: &Value) -> Result<Vec<u8>> {
     Ok(ascii.into_bytes())
 }
 
-fn token_hash(tokens: &[impl serde::Serialize]) -> String {
+fn token_hash(tokens: &[impl serde_core::Serialize]) -> String {
     // Token strings have already been checked; serialization of strings cannot fail.
     let bytes = ascii_json(&json!(tokens)).unwrap_or_default();
     hex(&Sha256::digest(bytes))
