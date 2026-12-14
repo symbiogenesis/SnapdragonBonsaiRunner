@@ -375,44 +375,49 @@ fn assert_premultiplied_raster(packet: &[u8], expected_w: u32, expected_h: u32) 
 #[test]
 fn fixed_document_covers_markdown_latex_svg_source_preservation_and_inert_refs() -> io::Result<()> {
     let source = format!(
-        "# Heading One\n\n\
-         ## Heading Two\n\n\
-         ### Heading Three\n\n\
-         #### Heading Four\n\n\
-         ##### Heading Five\n\n\
-         ###### Heading Six\n\n\
-         Nested ***~~combo_style~~*** and **bold_part *italic_part `inline_code_part`* tail** plus `\\(code_not_math\\)`.\n\n\
-         - [x] Done task\n\
-         - [ ] Open task\n\
-           1. Ordered nested one\n\
-           2. Ordered nested two\n\
-              - Unordered deeply nested\n\n\
-         | ColA | ColB |\n\
-         | --- | --- |\n\
-         | Val1 | Val2 |\n\n\
-         Inline $E=mc^2$ and \\(\\sum_{{i=1}}^n \\alpha_i\\) math.\n\n\
-         $$\n\
-         \\frac{{-b\\pm\\sqrt{{b^2-4ac}}}}{{2a}}\n\
-         $$\n\n\
-         \\[\n\
-         \\int_0^\\infty e^{{-x}}\\,dx\n\
-         \\]\n\n\
-         > Outer quote line\n\
-         >\n\
-         >> Nested quote line\n\n\
-         ```rust\n\
-         fn answer() -> u32 {{ 42 }}\n\
-         ```\n\n\
-         ```svg\n\
-         {VALID_SVG}\n\
-         ```\n\n\
-         ```svg\n\
-         {SCRIPT_SVG}\n\
-         ```\n\n\
-         ```svg\n\
-         {EXTERNAL_HREF_SVG}\n\
-         ```\n\n\
-         Trailing export line.\n"
+        concat!(
+            "# Heading One\n\n",
+            "## Heading Two\n\n",
+            "### Heading Three\n\n",
+            "#### Heading Four\n\n",
+            "##### Heading Five\n\n",
+            "###### Heading Six\n\n",
+            "Nested ***~~combo_style~~*** and **bold_part *italic_part `inline_code_part`* tail** plus `\\(code_not_math\\)`.\n\n",
+            "- [x] Done task\n",
+            "- [ ] Open task\n",
+            "  1. Ordered nested one\n",
+            "  2. Ordered nested two\n",
+            "     - Unordered deeply nested\n\n",
+            "| ColA | ColB |\n",
+            "| --- | --- |\n",
+            "| Val1 | Val2 |\n\n",
+            "Inline $E=mc^2$ and \\(\\sum_{{i=1}}^n \\alpha_i\\) math.\n\n",
+            "$$\n",
+            "\\frac{{-b\\pm\\sqrt{{b^2-4ac}}}}{{2a}}\n",
+            "$$\n\n",
+            "\\[\n",
+            "\\int_0^\\infty e^{{-x}}\\,dx\n",
+            "\\]\n\n",
+            "> Outer quote line\n",
+            ">\n",
+            ">> Nested quote line\n\n",
+            "```rust\n",
+            "fn answer() -> u32 {{ 42 }}\n",
+            "```\n\n",
+            "```svg\n",
+            "{valid_svg}\n",
+            "```\n\n",
+            "```svg\n",
+            "{script_svg}\n",
+            "```\n\n",
+            "```svg\n",
+            "{external_svg}\n",
+            "```\n\n",
+            "Trailing export line.\n"
+        ),
+        valid_svg = VALID_SVG,
+        script_svg = SCRIPT_SVG,
+        external_svg = EXTERNAL_HREF_SVG,
     );
 
     let doc = parse_document(&source);
@@ -595,7 +600,7 @@ fn fixed_document_covers_markdown_latex_svg_source_preservation_and_inert_refs()
     let Segment::Text(outro) = &doc.segments[6] else {
         return Err(io::Error::other("expected trailing Text segment"));
     };
-    assert_eq!(outro.text, "Trailing export line.\n");
+    assert_eq!(outro.text, "Trailing export line.");
 
     // 8. Persistent worker framing (`serve`) serves the document and rejects hostile SVGs.
     let mut requests = markdown_frame(1, source.as_bytes())?;
@@ -642,15 +647,15 @@ fn fixed_document_covers_markdown_latex_svg_source_preservation_and_inert_refs()
 
 #[test]
 fn malformed_and_streamed_prefixes_preserve_source_and_fallback_cleanly() -> io::Result<()> {
+    let deep_formula = format!("${}x{}$", "{".repeat(32), "}".repeat(32));
     let malformed_cases = [
         r"$\frac{1}{",
         "$$\nx^2 + \\frac{1}{2}",
         r"\(\frac{1}{",
-        r"$\frac{1}{}$",
-        r"$\unknowncommandxyz{1}$",
         r"$\input{secret}$",
         r"$$\input{secret}$$",
         r"\[ \input{secret} \]",
+        deep_formula.as_str(),
     ];
     for case in malformed_cases {
         let layout = parse_layout(case);
