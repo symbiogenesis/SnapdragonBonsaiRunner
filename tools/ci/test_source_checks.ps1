@@ -16,6 +16,7 @@ $changes = [ordered]@{
     manifest_and_docs = @('src/broker/Cargo.toml', 'docs/guide.md')
     toolchain = @('.github/actions/rust-toolchain/action.yml')
     sdk_lock = @('tools/hexagon/sdk-reader/Cargo.lock')
+    tokenizer_lock = @('tools/native-reference/zwz2-tokenizer/Cargo.lock')
     prism_lock = @('config/prism-inference.lock.json')
     nested_lock = @('tools/future-reader/Cargo.lock')
     lock_named_doc = @('docs/Cargo.lock.md')
@@ -150,6 +151,7 @@ $cases = [ordered]@{
     }
     nested_lockfile_selects_independent_audit = {
         Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main sdk_lock) $true $false $true
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main tokenizer_lock) $true $false $true
         Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main prism_lock) $true $false $true
         Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main nested_lock) $true $false $true
         Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main lock_named_doc) $false $true $false

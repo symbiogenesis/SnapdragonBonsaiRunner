@@ -324,6 +324,7 @@ jobs:
           sparse-checkout: |
             /Cargo.lock
             /tools/hexagon/sdk-reader/Cargo.lock
+            /tools/native-reference/zwz2-tokenizer/Cargo.lock
             /config/prism-inference.lock.json
           sparse-checkout-cone-mode: false
       - name: Verify the candidate dependency checkout
@@ -336,7 +337,12 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $head -cne $env:CANDIDATE_REVISION) {
             throw 'Dependency audit checkout differs from the requested candidate.'
           }
-          foreach ($path in @('Cargo.lock', 'tools/hexagon/sdk-reader/Cargo.lock', 'config/prism-inference.lock.json')) {
+          foreach ($path in @(
+            'Cargo.lock'
+            'tools/hexagon/sdk-reader/Cargo.lock'
+            'tools/native-reference/zwz2-tokenizer/Cargo.lock'
+            'config/prism-inference.lock.json'
+          )) {
             $item = Get-Item -LiteralPath (Join-Path $env:AUDIT_ROOT $path) -ErrorAction Stop
             if ($item.PSIsContainer -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
               throw "Expected an ordinary candidate dependency file at $path."
@@ -372,10 +378,14 @@ jobs:
         # remain visible for every platform represented by the lockfile.
         run: '"$RUNNER_TEMP/cargo-audit/bin/cargo-audit" audit --file "$AUDIT_ROOT/Cargo.lock" --deny yanked'
       - name: Check the independent SDK reader lockfile against fresh advisories
-        # A failed workspace audit must not conceal the independent lockfile's result.
+        # Report each independent audit even after another lockfile fails.
         if: ${{ !cancelled() && (steps.workspace-audit.outcome == 'success' || steps.workspace-audit.outcome == 'failure') }}
         working-directory: ${{ runner.temp }}
         run: '"$RUNNER_TEMP/cargo-audit/bin/cargo-audit" audit --file "$AUDIT_ROOT/tools/hexagon/sdk-reader/Cargo.lock" --deny yanked'
+      - name: Check the independent ZwZ2 tokenizer lockfile against fresh advisories
+        if: ${{ !cancelled() && (steps.workspace-audit.outcome == 'success' || steps.workspace-audit.outcome == 'failure') }}
+        working-directory: ${{ runner.temp }}
+        run: '"$RUNNER_TEMP/cargo-audit/bin/cargo-audit" audit --file "$AUDIT_ROOT/tools/native-reference/zwz2-tokenizer/Cargo.lock" --deny yanked'
       - name: Select the source commit of the distributed Prism bundle
         id: prism-source
         if: ${{ !cancelled() && (steps.workspace-audit.outcome == 'success' || steps.workspace-audit.outcome == 'failure') }}

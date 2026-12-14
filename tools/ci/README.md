@@ -605,9 +605,9 @@ including cache transfer and storage costs. Measure ASR build timings with
 Cargo and keep qualification-only modules out of ordinary service builds.
 Preserve every selected analyzer, test, reference and integration verdict and
 keep O3 Release builds non-incremental. Include fresh
-advisory/yank checks for both Runner lockfiles and the exact distributed Prism
-lockfile. Replay the pinned SDK archive with the patched tar parser and Unicode
-16 collision checks. Verify
+advisory and yank checks for the Runner workspace, SDK reader, standalone
+ZwZ2 tokenizer and exact distributed Prism lockfiles. Replay the pinned SDK
+archive with the patched tar parser and Unicode 16 collision checks. Verify
 cold/hit/input-change paths, failed-regression recovery and independent push handoffs.
 Verify per-test timing reports, shared UI font discovery, native process-tree
 fixtures and concurrent/virtual-time broker controls in their owning lanes.
@@ -695,7 +695,7 @@ gh workflow run candidate-sanity.yml --ref main -f base=$base -f candidate=$cand
 The run checks out the trusted workflow base and the exact candidate
 separately. The reviewed impact policy selects portable Cargo compilation,
 Windows Rustdoc, full-tree Markdown and device-free Hexagon ledgers. The
-three-lock dependency audit always runs on the candidate. The verdict
+four-lock dependency audit always runs on the candidate. The verdict
 requires every selected job to succeed and verifies each deliberate skip.
 
 From a separately controlled, reviewed checker build, run the attester with

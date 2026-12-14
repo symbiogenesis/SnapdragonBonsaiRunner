@@ -66,7 +66,7 @@ gates pending.
     authenticated results. Include orchestration with no Windows lane,
     parallel CLI/package/reference checks, merged Tools replay cases and both
     ASR jobs. Reject duplicate test executables and ambiguous or missing
-    verdicts. Confirm the pinned RustSec binary checks all three locks against
+    verdicts. Confirm the pinned RustSec binary checks all four locks against
     fresh advisories. Compare audit setup, Windows starts and end-to-end gate
     times on [matched images](tools/ci/README.md#hosted-build-timing).
   - **Builds and caches.** Check Cargo lane and feature routing, the pinned
