@@ -46,7 +46,7 @@ const CASES: &[(&str, &str)] = &[
     ),
 ];
 const TOOLCHAIN: &str = "nightly-2026-12-12-aarch64-pc-windows-msvc";
-const MXC_SDK_VERSION: &str = "1.1.0";
+const MXC_SDK_VERSION: &str = "1.2.0";
 // Fixed controls contain different numbers of ten-second native waits. Keep
 // their conservative remaining estimates attached to the original case order.
 const CASE_SECONDS: &[u64] = &[45, 25, 15, 15, 50, 30];
@@ -500,7 +500,7 @@ mod tests {
         package_identity(&receipt, &"a".repeat(40), "123", "1", Workload::Authority)?;
         for (field, value) in [
             ("RunId", json!("124")),
-            ("MxcVersion", json!("1.0.1")),
+            ("MxcVersion", json!("1.1.0")),
             ("Cases", json!([])),
             ("ModelExecuted", json!(0)),
             ("Files", json!([])),

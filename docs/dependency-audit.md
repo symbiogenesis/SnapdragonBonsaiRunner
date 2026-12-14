@@ -91,11 +91,16 @@ serialization, HTTP, error and grapheme dependencies. In the process helper,
 additional authorization, isolation, COM and pipe bindings. Consumers such as
 the credential helper may independently need authorization.
 
-MXC 1.1.0 supplies the required PSEC environment and schema APIs. Its default-free
-closure still includes full Tokio, URL/ICU, and ureq's bundled TLS roots. Runner's
-own HTTPS client continues to select Windows system trust. A narrower upstream
-ProcessContainer feature needs the same suspended launch and Job membership,
-handle, network and teardown semantics on X1 and X2.
+MXC 1.2.0 adds [cleanup on failed PSEC creation](sandboxing.md#native-integration-contract).
+With defaults disabled, 1.1.0 and 1.2.0 both resolve 127 distinct dependency
+package/version pairs beneath `mxc-sdk` on Windows ARM64 (normal and build edges).
+Only MXC's version changed in the broker, chat and tools graphs. The
+[SDK features](https://github.com/microsoft/mxc/blob/v1.2.0/src/mxc-sdk/Cargo.toml#L36-L53)
+still offer no ProcessContainer-only build. Full Tokio, URL/ICU and ureq's bundled
+TLS roots remain. Runner's own HTTPS client continues to select Windows system
+trust. A narrower upstream feature needs the same suspended launch and Job
+membership, handle, network and teardown semantics on X1 and X2.
+
 Keep the current archive crate layout. Revisit a split only for a demonstrated
 need, with measured build or binary-size benefit and qualification of Windows
 ARM64 support, X1/X2 behavior and fallback. A separate supervisor or archive
@@ -175,14 +180,12 @@ executable requirement, but no binary-size, latency or throughput improvement is
 claimed without a matching measurement. [PLAN.md](../PLAN.md) owns live-network
 and device qualification.
 
-A screen to replace `ureq` with `windows-sys` WinHTTP on `cfg(windows)` is
-deferred: while `mxc-sdk` 1.1.0 remains in `bonsai-tools`, all 15 crates in
-`ureq`'s Windows closure remain linked via MXC (yielding zero crate savings in
-`bonsai-tools` or `Cargo.lock` and keeping `syn v2` via `zeroize_derive` /
-`windows-core`), and Microsoft forbids cross-thread `WinHttpCloseHandle` on
-synchronous handles (requiring `WINHTTP_FLAG_ASYNC` callback state with heap
-buffers and raw-pointer lifetimes inside a new `unsafe`-boundary crate plus dual
-Linux/Windows HTTP stacks). Reopen only if MXC drops `ureq` or live-network
+A switch from `ureq` to `windows-sys` WinHTTP on `cfg(windows)` remains deferred.
+MXC still pulls in `ureq` and its Windows dependencies in `bonsai-tools`.
+Microsoft forbids cross-thread `WinHttpCloseHandle` on synchronous handles.
+Cancellation would require `WINHTTP_FLAG_ASYNC` callback state with heap buffers
+and raw-pointer lifetimes inside a new `unsafe` boundary plus separate Linux and
+Windows HTTP stacks. Reopen only if MXC drops `ureq` or live-network
 qualification demonstrates an unfixable `ureq`/Schannel or PAC/WPAD proxy gap.
 Similarly deferred: `png = "=0.18.1"` in Prism vision decode (pulls
 `miniz_oxide 0.8` beside `flate2`'s `0.9` and relaxes strict `tRNS`/zlib-trailer

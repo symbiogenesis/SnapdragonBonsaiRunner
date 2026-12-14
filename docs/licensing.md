@@ -35,7 +35,7 @@ licenses, Prism notices and pinned artifacts. Dependency terms apply independent
 | `faer` 0.24.4 (`gemm`, `pulp`, `nano-gemm`, `dyn-stack`, `equator`) | MIT | Retain upstream copyright and MIT permission notices for offline `bonsai-tools` linear algebra. |
 | `ebur128` 0.1.11 (`dasp_frame`, `dasp_sample`) | MIT / MIT OR Apache-2.0 | Dev-dependency conformance oracle in `bonsai-audio`; conservatively retained in cargo metadata notice collection. |
 | `tokio` 1.54.1 | MIT | Retain copyright and permission notice. |
-| `mxc-sdk` 1.0.1 | MIT | Retain Microsoft copyright and MIT permission notice; the native PSEC integration is confined to the Windows process boundary. |
+| `mxc-sdk` 1.2.0 | MIT | Retain Microsoft copyright and MIT permission notice; the native PSEC integration is confined to the Windows process boundary. |
 | `flatbuffers` 25.12.19 | Apache-2.0 | Retain the selected license and notices for the fixed PSEC policy encoder. |
 | `fearless_simd` 1.2.0 (Runner), 1.1.0 (external runtime) | Apache-2.0 OR MIT | Retain the applicable license/attribution for each independently pinned selection. |
 | `subtle` 2.6.1 | BSD-3-Clause | Retain copyright, conditions and disclaimer; respect non-endorsement. |

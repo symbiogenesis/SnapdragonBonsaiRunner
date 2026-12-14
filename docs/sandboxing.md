@@ -2,8 +2,8 @@
 
 The native UI requires containment for owned inference, ASR, TTS, file-decoder and
 Markdown parser workers.
-`bonsai-windows-process` combines pinned **MXC 1.0.1** Process Security Environment
-(PSEC), suspended creation,
+`bonsai-windows-process` combines **MXC SDK 1.2.0** and the Windows Process
+Security Environment (PSEC) 1.1 contract with suspended creation,
 verified Job ownership before resume, exact worker PID, resource limits and
 restricted handle inheritance. Missing capabilities or rejected policies stop
 launch without an uncontained retry. Actual-model and broker-only isolation remain
@@ -148,7 +148,7 @@ performance acceptance requires optimization while keeping enforcement intact.
 
 ## Technology selection
 
-[MXC ProcessContainer](https://github.com/microsoft/mxc/tree/v1.1.0) contains the
+[MXC ProcessContainer](https://github.com/microsoft/mxc/tree/v1.2.0) contains the
 pinned Windows ARM64 workers. Separate-kernel VM isolation is an independent
 future boundary requiring model sharing, transport, resource and teardown
 qualification; see [PLAN.md](../PLAN.md#optional-agents).
@@ -205,7 +205,7 @@ The owned-worker policy grants:
 Host-loopback permission reaches services on the host's non-loopback addresses,
 even with all-address egress-deny rules.
 It **does not enforce broker-only communication** or deny all other local services.
-The [versioned networking contract](https://github.com/microsoft/mxc/blob/v1.1.0/docs/backends/process-container/networking.md)
+The [versioned networking contract](https://github.com/microsoft/mxc/blob/v1.2.0/docs/backends/process-container/networking.md)
 explains the coarse host-loopback grant. Retain numeric-loopback binding, bearer
 authentication, exact Host/routes and listener PID checks. A stricter boundary
 requires a separately proven brokered transport or accepted peer identity;
@@ -250,7 +250,7 @@ SDK backend dispatch, DACL augmentation, global loopback exemptions or weaker
 fallbacks. Host Firewall restrictions remain independent. The launcher's
 `--require-broker-pipe` flag binds to `BROKER_PIPE_RELEASE` (`0.1.34`).
 
-The supported [Rust V1 spawn API](https://github.com/microsoft/mxc/blob/v1.1.0/docs/api-reference/rust/v1/api.md)
+The supported [Rust V1 spawn API](https://github.com/microsoft/mxc/blob/v1.2.0/docs/api-reference/rust/v1/api.md)
 cannot accept Runner's existing Job and suspended-launch contract. The audited
 native boundary therefore uses the exact release's doc-hidden PSEC compatibility
 exports and generated FlatBuffer types to add the security-environment attribute
@@ -265,8 +265,14 @@ The [native terminate-on-close flag](https://learn.microsoft.com/en-us/windows/w
 also bounds the environment's lifetime. No executor wrapper is mistaken for the
 model PID.
 
+Both the availability probe and worker launch call
+[`ProcessSecurityEnvironmentApi::create`](https://github.com/microsoft/mxc/blob/v1.2.0/src/mxc-sdk/src/backends/process_container/common/secenv.rs#L727-L800).
+MXC 1.2.0 takes ownership of any non-null environment handle before checking the
+Windows result, so a failed creation also closes a returned handle. Runner keeps
+the original error and never retries with a modified policy.
+
 Microsoft marks those compatibility exports as unsupported SDK interfaces in the
-[SDK boundary](https://github.com/microsoft/mxc/blob/v1.1.0/src/mxc-sdk/src/lib.rs).
+[SDK boundary](https://github.com/microsoft/mxc/blob/v1.2.0/src/mxc-sdk/src/lib.rs).
 This is explicit compatibility debt: review the encoder, ABI, dependencies and
 actual enforcement before changing either exact pin. Current-main documentation
 must not substitute for the shipped release's behavior. Prefer a supported
