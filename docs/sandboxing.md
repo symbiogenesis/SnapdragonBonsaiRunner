@@ -41,7 +41,7 @@ with the headless policy requires native qualification.
 
 ### Markdown parser worker
 
-Assistant Markdown parsing and inline fenced-`svg` validation/rasterization run in
+Assistant Markdown parsing, LaTeX math layout and fenced-`svg` validation/rasterization run in
 one persistent offline MXC/PSEC worker, using a
 separate invocation of the configured headless `bonsai-broker` executable's
 private `--markdown-worker` entry point. It calls the pure Rust `bonsai-markdown`
@@ -57,8 +57,11 @@ outside the UI event loop. The trusted parent independently validates UTF-8,
 spans, style flags, sizes, monotonic source mappings, `BMD2` intrinsic bounds
 (`1e-3..=1e7`) and `BMG1` bitmap dimensions (`1..=2,560`, at most `4,194,304`
 pixels / `16 MiB`) plus premultiplied-RGBA8 channel invariants (`r, g, b <= a`)
-before constructing native text layout or uploading GPU textures. Any malformed
-frame permanently closes the worker session (`Service::reject`). See the
+before constructing native text layout or uploading GPU textures. Each equation
+must map exactly one non-code object marker to a source range. The parent checks
+the mask dimensions, baseline, coverage, count and cumulative pixel budget.
+Only the worker parses formulas and rasterizes the generated glyph paths.
+Any malformed frame permanently closes the worker session (`Service::reject`). See the
 [dependency audit](dependency-audit.md#offline-svg-parsing-and-rasterization) and
 [streaming contract](streaming-resources.md#native-chat-and-transcript) for limits.
 

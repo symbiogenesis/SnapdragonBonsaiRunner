@@ -175,6 +175,24 @@ threshold. That harness and empty named defect lists do not establish complete
 CommonMark conformance. Runner's supported-subset regressions and native device
 acceptance remain separate obligations in [PLAN.md](../PLAN.md).
 
+### Offline LaTeX math
+
+`bonsai-markdown` pins `latex-rust = "=3.0.3"` with defaults disabled and only
+`std` enabled. The worker uses its embedded STIX Two Math font and SVG path
+output. This adds `skrifa` 0.39.0, `read-fonts` 0.36.0 and `font-types` 0.10.1
+alongside the existing font stack. The release collector includes the
+[font and color table notices](licensing.md#math-font-and-color-table).
+The two unsafe pointer reads in `src/layout/engine_walk.rs` rely on boxed nodes
+remaining allocated in the append-only arena for the layout walk.
+
+There is no TeX installation, shell execution or package loading. The worker
+caps formula count, input bytes and depth, applies the static SVG policy to
+the generated paths and sends only the resulting alpha masks with source
+mappings. In `BMD1` and `BMD2`, mapping tags 2 and 3 denote inline and display
+math. Each carries three little-endian 16-bit fields (width, height and
+baseline) followed by one coverage byte per pixel. The parent enforces the
+[mask limits](streaming-resources.md#native-chat-and-transcript) before layout.
+
 ### Offline SVG parsing and rasterization
 
 `bonsai-markdown` pins `resvg = "=0.50.0"` (`default-features = false`,

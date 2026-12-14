@@ -319,7 +319,7 @@ When confirmed teardown makes a model failure retryable, **Retry model** remains
 in the composer after dismissing the model alert. Retry preserves the current
 draft and queued prompts for explicit submission.
 
-Markdown parsing and offline SVG rasterization use the same persistent [offline native sandbox worker](sandboxing.md#markdown-parser-worker),
+Markdown parsing, LaTeX math layout and SVG rasterization use the same persistent [offline native sandbox worker](sandboxing.md#markdown-parser-worker),
 with bounded background pipe I/O and trusted-parent validation (`BMD2` segmented
 parse responses and `BSMG0001`/`BMG1` premultiplied RGBA8 raster packets). The
 pure Rust `bonsai-markdown` and `resvg` libraries run in a separate private
@@ -339,6 +339,16 @@ progressive 24-texture GPU cache (`ImageCache`) sharpens previews on demand,
 double-clicking or `Expand` opens the near-full-window Lightbox (~94%×92%
 viewport, dismissed by `Escape`, `Close`, or scrim click), and `Save` writes
 `.png` or `.svg` files atomically via the native `IFileSaveDialog`.
+
+Assistant replies support [inline and display LaTeX math](development-guide.md)
+including scripts, roots, fractions, integrals and matrices. The worker typesets
+each formula with an embedded math font. The UI reserves one unbreakable glyph
+in the text layout, scales the validated coverage mask to fit the reading size
+and available width, then paints it in the current text color. Display equations
+occupy their own line. Unsupported or oversized formulas stay readable as
+source or fenced code. Hover reveals the source, and a Find hit touching a
+formula shows the original message. Message Copy and Copy quote retain the
+formula source. Text selection treats each equation as one embedded object.
 
 Markdown uses the current appearance theme and reading size: six heading sizes,
 native semibold/bold and true italic faces for headings, emphasis and table

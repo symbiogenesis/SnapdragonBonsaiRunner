@@ -5,6 +5,7 @@ work and links to the acceptance contracts.
 
 ## 2026-12-13
 
+- Added [native LaTeX math](ui-architecture.md) to assistant replies with offline typesetting, source fallback and bounded inline and display rendering.
 - Integrated Prism's [packed projections, GDN and short attention changes](cpu-kernels.md#short-verification-and-packed-projection-candidate) at `d159cb7` with 37 focused passes. X1/X2 timing and promotion remain open.
 - Established the [Prism 0.1.57 X2 Bonsai baseline](daisyrose-composition.md#compare-discovery-on-the-pinned-release) with six tiled requests and four of seven ZwZ2 gates passing. The paired resource checks and both blinded wins remain open.
 - Updated [ZwZ2 readiness](daisyrose-composition.md#compare-discovery-on-the-pinned-release) to require paired X1 and X2 resource measurements and two blinded X2 wins. The Prism 0.1.57 baseline lacked memory for intake, so only three of seven gates passed.

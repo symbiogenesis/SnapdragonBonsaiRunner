@@ -292,7 +292,8 @@ playback for a hidden response.
 | **F3 / Shift+F3** | Next / previous Find match; Enter/Shift+Enter does the same while Find is focused. |
 | **Close find / Escape** | Close Find and clear its highlights. A further Escape stops generation in the responding chat, or speech, when no popup or dialog owns it. |
 | **Latest / down arrow** | Return to the newest message. |
-| Message **Copy** | Copy exact source text, including Markdown. Assistant responses render supported Markdown natively; selecting text copies its displayed form. Generated links remain inert, HTML stays literal and code never executes. |
+| Message **Copy** | Copy exact source text, including Markdown and LaTeX. Text selection copies the displayed form, with an object marker for each equation. Generated links remain inert, HTML stays literal and code never executes. |
+| LaTeX math | In assistant replies, use `$x^2$` or `\(x^2\)` inline. Use `$$\frac{a}{b}$$`, `\[x^2\]` or a closed top-level `math`, `latex` or `tex` fence for display math. Hover over an equation to see its source. Find shows the source when a match touches an equation. User messages and ordinary code stay literal. |
 | **Copy thinking** | Copy a response's reasoning text and any embedded externalized sequential-thinking ledger block alongside **Show thinking / Hide thinking**. |
 | **Edit and resend / Regenerate** | Create and send a branch using the verified history prefix, preserving the original chat and draft. |
 | **Branch from here** | Create a branch without sending. A selected user message becomes the new draft. |

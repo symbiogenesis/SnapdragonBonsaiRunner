@@ -262,7 +262,8 @@ gates pending.
   Measure X1 frame work.
 - [ ] **Check rendered replies against fixed documents.** Verify message and
   thinking controls, all heading sizes, nested styling, lists, quotes, code,
-  task lists and tables across themes and reading sizes. Preserve exact source
+  task lists, tables and inline and display LaTeX across themes and reading
+  sizes. Check equation wrapping and source fallback. Preserve exact source
   for Copy, Find, export and recovery through malformed or streamed input.
   Exercise offline SVG rendering, bounded texture reuse, Lightbox and PNG/SVG
   export. Keep external references inert and rejected content readable.
