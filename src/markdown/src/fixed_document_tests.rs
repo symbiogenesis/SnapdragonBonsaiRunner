@@ -545,7 +545,7 @@ fn fixed_document_covers_markdown_latex_svg_source_preservation_and_inert_refs()
         [
             (false, "$E=mc^2$"),
             (false, r"\(\sum_{i=1}^n \alpha_i\)"),
-            (true, "$$\n\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a}\n$$"),
+            (true, "$$\n\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a}\n$$\n"),
             (true, "\\[\n\\int_0^\\infty e^{-x}\\,dx\n\\]"),
         ]
     );
