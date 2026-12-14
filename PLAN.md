@@ -41,7 +41,9 @@ gates pending.
 
 ## Automate qualification and review
 
-- [ ] **Report readiness from independent evidence.** Verify
+- [ ] **Report readiness from independent evidence.** Local `bonsai-ci source-readiness`
+  archive receipt inspection (`receipts.rs`), `--receipt-reviews`, and `readinessSummary`
+  passed offline controls (10/10). Verify
   [source-readiness](docs/daily-use-review.md#review-hosted-job-coverage)
   against owner-selected C1/L1/R2 runs, including partial pushes, reruns
   and cache hits. Use `--foundation-archives` to verify the Runner Foundation
@@ -260,13 +262,13 @@ gates pending.
   messages, images and changed Markdown tails. Cover plain-source recovery,
   cross-append matches, split CRLF, blank lines and `#50` dispatch delays.
   Measure X1 frame work.
-- [ ] **Check rendered replies against fixed documents.** Verify message and
-  thinking controls, all heading sizes, nested styling, lists, quotes, code,
-  task lists, tables and inline and display LaTeX across themes and reading
-  sizes. Check equation wrapping and source fallback. Preserve exact source
-  for Copy, Find, export and recovery through malformed or streamed input.
-  Exercise offline SVG rendering, bounded texture reuse, Lightbox and PNG/SVG
-  export. Keep external references inert and rejected content readable.
+- [ ] **Check rendered replies against fixed documents.** Offline fixed-document
+  Markdown, LaTeX, static SVG rasterization, `<script>`/external-URL rejection,
+  and malformed/streamed source-preservation controls passed in `bonsai-markdown`
+  (2/2). Still verify live message and thinking controls across UI themes and
+  reading sizes, equation wrapping, Copy/Find/export in the live window, bounded
+  texture reuse, Lightbox and PNG/SVG export. Keep external references inert
+  and rejected content readable.
 - [ ] **Qualify the [offline Markdown worker](docs/sandboxing.md).** Verify
   the prepared broker image, private entry, six-key environment, process and
   memory limits, denied capabilities and bounded IPC. Cover stale frames,
@@ -329,10 +331,16 @@ gates pending.
   Verify the 16 MiB per-stream cap in the packaged workload. Keep the
   separate compiled read/write error and panic cases in Foundation.
 - [ ] Independently bound scratch and PSEC temp storage to 64 MiB and 1,024
-  entries combined. Verify exhaustion and owner-loss cleanup, including
+  entries combined across real contained workloads. Private storage enforcement
+  is wired across all offline UI workers (`markdown_service`, `audio_import`,
+  `attachment_import`) alongside broker/speech, and model-free `WorkerScratch`
+  budget controls passed (`bonsai-windows-process` and `bonsai-chat`); qualify
+  exhaustion and owner-loss cleanup under real AppContainer execution, including
   credentials and diagnostics.
-- [ ] Verify host file and ancestor guards outlive contained readers. Reject
-  nested rename, deletion and reparse races while allowing sibling publication.
+- [ ] Verify real contained host file and ancestor guards outlive contained
+  readers on physical workloads. Model-free `PathLock` controls passed in
+  `bonsai-chat` for nested rename/deletion/reparse rejection while allowing
+  sibling publication.
 - [ ] Verify [broker admission](docs/broker-policy.md) and HTTP streaming
   through native chat. Check authentication, numeric loopback, Host, Origin,
   routes, rejected overrides and authorization before body reads. Cover request
@@ -373,11 +381,12 @@ gates pending.
   Keep the gate pending if required replay bytes cannot be retained safely.
   Qualify CLI and analyzer checks, packaged rejection replay, ambiguous input,
   slash-form UNC paths and tampering in CI.
-- [ ] Before retiring scorers, automate [offline replay](docs/validation.md#historical-scorer-replay)
-  without the original runner. Restore a real packet per consumer using the
-  separate manifest digest. Verify evaluator and inputs, reproduce the verdict
-  on the producing revision and reject changed inputs. Preserve independent
-  current-source X1/X2 replay.
+- [ ] Before retiring scorers, replay real historical packets per consumer using
+  [`evidence-archive offline-replay`](docs/validation.md#historical-scorer-replay)
+  without the original runner. Model-free manifest restore, PE/SHA-256 evaluator
+  binding, verdict matching and 1-byte changed-input rejection controls passed
+  (2/2); validate each real consumer packet from durable storage and preserve
+  independent current-source X1/X2 replay.
 
 ## Runtime and correctness
 
@@ -517,11 +526,6 @@ gates pending.
   and underruns on real playback. Exercise punctuation, clause cuts, retained
   paragraphs, 5 ms fades and exact-packet endings in live read-aloud. Require
   blinded audio review of complete clips with each dimension at least 3/4.
-
-  Independently verify `bonsai-audio`
-  [loudness and true peak](docs/performance-expectations.md#q4-speech-resource-comparison)
-  against BS.1770-4 / EBU R128 controls, including PCM16 rounding and ceilings.
-  Keep matched listening copies traceable to the original numerical samples.
 - [ ] Test chat, warm TTS and ASR alone and overlapping. Exercise 30-second
   leases, idle monitoring, Stop and wake against frozen input-to-frame,
   stall, idle-work, thread, memory, temperature and throttling limits.
@@ -552,11 +556,11 @@ Qualify the local W2 selection independently. For W8.4 and W9, first
 [diagnose a specific failure](docs/weight-space-programming.md#practical-investigation-order)
 and compare ordinary controls and constant steering at the same site.
 
-- [ ] Close outstanding Tools, native UI, Release and analyzer checks from the
-  [integration attempts](docs/completion-log.md) on pinned toolchains. Cover
-  tokenizer, FFN, W1 scoring, DR-G2 admission, stacking, saved launch choices
-  and both speech edits. Before W2 or ASR intake, pin each executable in a
-  revision-specific location so another build cannot replace it.
+- [ ] Close remaining Release-profile Clippy and hosted Foundation/Source checks
+  on pinned toolchains. Revision-specific executable pinning
+  (`Protect-RevisionExecutable`), focused tokenizer/FFN/W1/DR-G2/stacking/saved-launch/speech-edit
+  controls, and strict dev/test Clippy (`-D warnings`) across all six touched
+  crates passed locally (see [completion log](docs/completion-log.md)).
 
 #### Cheaper model execution with small weight edits
 
@@ -858,10 +862,11 @@ and compare ordinary controls and constant steering at the same site.
 
 ## Hardware selection
 
-- [ ] Verify Doctor's SKU against independent hardware evidence. Extend the
-  [inventory](docs/hardware-capabilities.md#host-inventory) with firmware,
-  runtime and signed backend readiness. Check the model-free deadline, bounded
-  output, receipt and Job teardown in Tools and on the pinned runtime.
+- [ ] Verify Doctor's SKU against independent hardware evidence and check the
+  model-free deadline, bounded output, receipt and Job teardown on the pinned
+  runtime. `Firmware`, `PinnedRuntimeInventory` and `SignedBackendReadiness`
+  [inventory](docs/hardware-capabilities.md#host-inventory) fields and bounded
+  controls passed in `bonsai-windows-process` and `bonsai-tools` (5/5).
 - [ ] Qualify [profile selection](docs/hardware-capabilities.md#automatic-profile-selection)
   offline against independent evidence and live memory limits. Admit only
   exact-source backend verdicts to serving. Show requested and effective
@@ -1169,9 +1174,6 @@ hardware. Keep sustained claims pending when work cannot fit its allowance.
 
 ## Future Qwen MoE migration
 
-- [ ] **Before Bonsai 3 ships**, collect the [model-free ARM64 results](docs/bonsai-3-launch.md#prepare-before-the-release).
-  Cover Prism `qwen4_` graph and tokenizer cases for prompt IDs, n-gram rows,
-  prefill, decode and replay.
 - [ ] **On release**, authenticate one text representation, including shards,
   tensors, tokenizer and template. Resolve unsupported components before an
   [opt-in CPU run](docs/bonsai-3-launch.md#admit-a-short-cpu-text-run).
