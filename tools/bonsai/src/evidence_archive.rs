@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 
 use crate::identity::{hash_reader_checked, is_lower_hex, sha256};
 
+mod replay;
+
 const MANIFEST: &str = "evidence-manifest.json";
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
 const FILE_LIMIT: u64 = 64 * 1024 * 1024;
@@ -56,6 +58,8 @@ enum Request {
         #[serde(rename = "outputDirectory")]
         output: PathBuf,
     },
+    #[serde(rename = "offline-replay")]
+    OfflineReplay(replay::OfflineReplayRequest),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -538,6 +542,15 @@ fn copy(
     inventory(output, manifest, true)
 }
 
+fn restore_verified(directory: &Path, digest: &str, output: &Path) -> crate::Result<Manifest> {
+    let (bytes, manifest, _manifest_guard) = read_manifest(directory, digest)?;
+    validate(&manifest)?;
+    let selection = guards(directory, &manifest)?;
+    inventory(directory, &manifest, true)?;
+    copy(&selection, output, &bytes, digest)?;
+    Ok(manifest)
+}
+
 fn receipt(digest: &str, manifest: &Manifest) -> crate::Result<Value> {
     Ok(
         json!({"schemaVersion":1,"kind":"bonsai-qualification-evidence-integrity",
@@ -604,13 +617,10 @@ pub fn run(request: Value) -> crate::Result<Value> {
             digest,
             output,
         } => {
-            let (bytes, manifest, _manifest_guard) = read_manifest(&directory, &digest)?;
-            validate(&manifest)?;
-            let selection = guards(&directory, &manifest)?;
-            inventory(&directory, &manifest, true)?;
-            copy(&selection, &output, &bytes, &digest)?;
+            let manifest = restore_verified(&directory, &digest, &output)?;
             receipt(&digest, &manifest)
         }
+        Request::OfflineReplay(replay_request) => replay::run(replay_request),
     }
 }
 
