@@ -1063,6 +1063,31 @@ pub fn computer_identity() -> io::Result<ComputerIdentity> {
     native::host::computer_identity()
 }
 
+/// Bounded BIOS/firmware identity fields from the fixed BIOS registry key, omitting serials and UUIDs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FirmwareIdentity {
+    /// Firmware-reported BIOS vendor string.
+    pub bios_vendor: Option<String>,
+    /// Firmware-reported BIOS version string.
+    pub bios_version: Option<String>,
+    /// Firmware-reported BIOS release date string.
+    pub bios_release_date: Option<String>,
+    /// Firmware-reported system version string.
+    pub system_version: Option<String>,
+    /// Firmware-reported baseboard product identifier, without serial numbers.
+    pub baseboard_product: Option<String>,
+}
+
+/// Returns bounded BIOS/firmware identity strings from `HKLM\HARDWARE\DESCRIPTION\System\BIOS` without WMI.
+///
+/// Missing, empty or malformed individual fields stay `None`. Serial numbers and UUIDs are never queried.
+///
+/// # Errors
+/// Returns `NotFound` when all five BIOS identity fields are unavailable, or `Unsupported` outside Windows.
+pub fn firmware_identity() -> io::Result<FirmwareIdentity> {
+    native::host::firmware_identity()
+}
+
 /// Current Windows power-source and battery-saver snapshot.
 ///
 /// These changing status values are neither energy telemetry nor immutable

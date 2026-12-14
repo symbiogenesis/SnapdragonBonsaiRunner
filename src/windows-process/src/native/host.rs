@@ -60,6 +60,34 @@ pub(crate) fn computer_identity() -> io::Result<crate::ComputerIdentity> {
     })
 }
 
+fn non_empty_firmware_identity(
+    identity: crate::FirmwareIdentity,
+) -> io::Result<crate::FirmwareIdentity> {
+    if identity.bios_vendor.is_none()
+        && identity.bios_version.is_none()
+        && identity.bios_release_date.is_none()
+        && identity.system_version.is_none()
+        && identity.baseboard_product.is_none()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "BIOS firmware identity is unavailable",
+        ));
+    }
+    Ok(identity)
+}
+
+pub(crate) fn firmware_identity() -> io::Result<crate::FirmwareIdentity> {
+    const BIOS: &str = "HARDWARE\\DESCRIPTION\\System\\BIOS";
+    non_empty_firmware_identity(crate::FirmwareIdentity {
+        bios_vendor: registry_text(BIOS, "BIOSVendor").ok(),
+        bios_version: registry_text(BIOS, "BIOSVersion").ok(),
+        bios_release_date: registry_text(BIOS, "BIOSReleaseDate").ok(),
+        system_version: registry_text(BIOS, "SystemVersion").ok(),
+        baseboard_product: registry_text(BIOS, "BaseBoardProduct").ok(),
+    })
+}
+
 fn registry_key_exists(subkey: &str) -> bool {
     use windows_sys::Win32::System::Registry::{
         HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, RegOpenKeyExW,
@@ -204,5 +232,33 @@ mod tests {
             "SOFTWARE\\SnapdragonBonsaiRunner\\NonexistentRebootProbeKey"
         ));
         let _pending = super::reboot_pending();
+    }
+
+    #[test]
+    fn firmware_identity_requires_at_least_one_observed_bios_field() -> std::io::Result<()> {
+        let empty = crate::FirmwareIdentity {
+            bios_vendor: None,
+            bios_version: None,
+            bios_release_date: None,
+            system_version: None,
+            baseboard_product: None,
+        };
+        let err = super::non_empty_firmware_identity(empty)
+            .err()
+            .ok_or_else(|| std::io::Error::other("all-missing firmware identity must fail"))?;
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+
+        let partial = crate::FirmwareIdentity {
+            bios_vendor: Some("Qualcomm".into()),
+            bios_version: None,
+            bios_release_date: None,
+            system_version: None,
+            baseboard_product: Some("X2-Reference".into()),
+        };
+        assert_eq!(
+            super::non_empty_firmware_identity(partial.clone())?,
+            partial
+        );
+        Ok(())
     }
 }

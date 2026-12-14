@@ -11,7 +11,11 @@ use bonsai_cpu_policy::hardware::SnapdragonFamily;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::pe_format::{PeProbeError, read_pe_machine};
+use crate::pe_format::{MACHINE_ARM64, PeProbeError, read_pe_machine};
+use crate::startup_process::ProcessOutput;
+
+const PRISM_INFERENCE_LOCK: &str = include_str!("../../../config/prism-inference.lock.json");
+const BIOS_SOURCE: &str = "HKLM/HARDWARE/DESCRIPTION/System/BIOS";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -22,10 +26,11 @@ struct Request {
     native_graphics: bool,
 }
 
-fn architecture(path: &Path) -> crate::Result<&'static str> {
-    let mut file = fs::File::open(path).map_err(|error| error.to_string())?;
-    let length = file.metadata().map_err(|error| error.to_string())?.len();
-    let machine = read_pe_machine(&mut file, length).map_err(|error| match error {
+fn pe_architecture(
+    reader: &mut (impl std::io::Read + std::io::Seek + ?Sized),
+    length: u64,
+) -> crate::Result<&'static str> {
+    let machine = read_pe_machine(reader, length).map_err(|error| match error {
         PeProbeError::DosRead(error) | PeProbeError::Io(error) => error.to_string(),
         PeProbeError::DosSignature | PeProbeError::Offset => {
             "Invalid native executable header.".into()
@@ -33,13 +38,19 @@ fn architecture(path: &Path) -> crate::Result<&'static str> {
         PeProbeError::PeSignature => "Invalid PE signature.".into(),
     })?;
     Ok(match machine {
-        0xaa64 => "Arm64",
+        MACHINE_ARM64 => "Arm64",
         0xa641 => "Arm64EC",
         0xa64e => "Arm64X",
         0x8664 => "X64",
         0x014c => "X86",
         _ => "unknown",
     })
+}
+
+fn architecture(path: &Path) -> crate::Result<&'static str> {
+    let mut file = fs::File::open(path).map_err(|error| error.to_string())?;
+    let length = file.metadata().map_err(|error| error.to_string())?.len();
+    pe_architecture(&mut file, length)
 }
 
 fn program_directories() -> Vec<PathBuf> {
@@ -120,6 +131,49 @@ fn version_arguments(executable: &str) -> Vec<OsString> {
     }
 }
 
+fn bounded_version_line(output: &ProcessOutput) -> Option<String> {
+    (output.code == 0)
+        .then(|| {
+            output
+                .stdout
+                .lines()
+                .chain(output.stderr.lines())
+                .find(|line| !line.trim().is_empty())
+                .map(|version| version.chars().take(1024).collect::<String>())
+        })
+        .flatten()
+}
+
+fn probe_tool_with_args(
+    name: &str,
+    path: &Path,
+    args: &[OsString],
+    log_name: &str,
+    working: &Path,
+    deadline: Instant,
+) -> Value {
+    let remaining = deadline
+        .saturating_duration_since(Instant::now())
+        .min(Duration::from_secs(10));
+    let output = if remaining.is_zero() {
+        None
+    } else {
+        crate::startup_process::run(
+            path.as_os_str(),
+            args,
+            working,
+            &BTreeMap::new(),
+            remaining,
+            &working.join(format!("{log_name}.log")),
+        )
+        .ok()
+    };
+    let version = output.as_ref().and_then(bounded_version_line);
+    json!({"Name": name, "Present": true, "Path": path,
+        "Architecture": architecture(path).unwrap_or("unknown"), "Version": version,
+        "VersionStatus": if version.is_some() { "reported" } else { "command-failed" }})
+}
+
 fn tool(
     name: &str,
     executable: &str,
@@ -131,36 +185,14 @@ fn tool(
         return json!({"Name": name, "Present": false, "Path": null,
             "Architecture": null, "Version": null, "VersionStatus": "not-found"});
     };
-    let remaining = deadline
-        .saturating_duration_since(Instant::now())
-        .min(Duration::from_secs(10));
-    let output = if remaining.is_zero() {
-        None
-    } else {
-        crate::startup_process::run(
-            path.as_os_str(),
-            &version_arguments(executable),
-            working,
-            &BTreeMap::new(),
-            remaining,
-            &working.join(format!("{executable}.log")),
-        )
-        .ok()
-    };
-    let version = output
-        .as_ref()
-        .filter(|output| output.code == 0)
-        .and_then(|output| {
-            output
-                .stdout
-                .lines()
-                .chain(output.stderr.lines())
-                .find(|line| !line.trim().is_empty())
-        })
-        .map(|version| version.chars().take(1024).collect::<String>());
-    json!({"Name": name, "Present": true, "Path": path,
-        "Architecture": architecture(&path).unwrap_or("unknown"), "Version": version,
-        "VersionStatus": if version.is_some() { "reported" } else { "command-failed" }})
+    probe_tool_with_args(
+        name,
+        &path,
+        &version_arguments(executable),
+        executable,
+        working,
+        deadline,
+    )
 }
 
 #[cfg(windows)]
@@ -217,9 +249,314 @@ fn computer() -> Value {
     #[cfg(windows)]
     if let Ok(identity) = bonsai_windows_process::computer_identity() {
         return json!({"Manufacturer": identity.manufacturer, "Model": identity.model,
-            "Source": "HKLM/HARDWARE/DESCRIPTION/System/BIOS"});
+            "Source": BIOS_SOURCE});
     }
     Value::Null
+}
+
+struct FirmwareFields {
+    bios_vendor: Option<String>,
+    bios_version: Option<String>,
+    bios_release_date: Option<String>,
+    system_version: Option<String>,
+    baseboard_product: Option<String>,
+}
+
+fn firmware_json(observed: Option<&FirmwareFields>) -> Value {
+    match observed {
+        Some(fields) => json!({
+            "status": "observed",
+            "source": BIOS_SOURCE,
+            "bios_vendor": fields.bios_vendor,
+            "bios_version": fields.bios_version,
+            "bios_release_date": fields.bios_release_date,
+            "system_version": fields.system_version,
+            "baseboard_product": fields.baseboard_product,
+            "serials_omitted": true,
+        }),
+        None => json!({
+            "status": "unknown",
+            "source": BIOS_SOURCE,
+            "bios_vendor": null,
+            "bios_version": null,
+            "bios_release_date": null,
+            "system_version": null,
+            "baseboard_product": null,
+            "serials_omitted": true,
+        }),
+    }
+}
+
+fn firmware() -> Value {
+    #[cfg(windows)]
+    if let Ok(identity) = bonsai_windows_process::firmware_identity() {
+        return firmware_json(Some(&FirmwareFields {
+            bios_vendor: identity.bios_vendor,
+            bios_version: identity.bios_version,
+            bios_release_date: identity.bios_release_date,
+            system_version: identity.system_version,
+            baseboard_product: identity.baseboard_product,
+        }));
+    }
+    firmware_json(None)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeLock {
+    version: String,
+    commit: String,
+    release: String,
+    target: String,
+    files: Vec<RuntimeLockFile>,
+}
+
+#[derive(Deserialize)]
+struct RuntimeLockFile {
+    name: String,
+    bytes: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RuntimeDirState {
+    Present,
+    Missing,
+    RedirectedOrInvalid,
+}
+
+fn check_runtime_directory(data_path: &Path, commit: &str, target: &str) -> RuntimeDirState {
+    let mut current = data_path.to_path_buf();
+    for segment in ["inference", commit, target] {
+        current.push(segment);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                if bonsai_artifacts::is_redirect(&metadata) || !metadata.is_dir() {
+                    return RuntimeDirState::RedirectedOrInvalid;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return RuntimeDirState::Missing;
+            }
+            Err(_) => return RuntimeDirState::RedirectedOrInvalid,
+        }
+    }
+    RuntimeDirState::Present
+}
+
+fn inspect_runtime_file(directory: &Path, entry: &RuntimeLockFile) -> (Value, bool, bool) {
+    let path = directory.join(&entry.name);
+    let is_exe = Path::new(&entry.name)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+    let Ok(metadata) = fs::symlink_metadata(&path) else {
+        return (
+            json!({
+                "name": entry.name,
+                "present": false,
+                "redirected": false,
+                "expectedBytes": entry.bytes,
+                "actualBytes": null,
+                "bytesMatch": false,
+                "expectedArm64Pe": is_exe,
+                "architecture": null,
+                "arm64Pe": if is_exe { json!(false) } else { Value::Null },
+                "matched": false,
+            }),
+            false,
+            false,
+        );
+    };
+    if bonsai_artifacts::is_redirect(&metadata) || !metadata.is_file() {
+        return (
+            json!({
+                "name": entry.name,
+                "present": false,
+                "redirected": bonsai_artifacts::is_redirect(&metadata),
+                "expectedBytes": entry.bytes,
+                "actualBytes": null,
+                "bytesMatch": false,
+                "expectedArm64Pe": is_exe,
+                "architecture": null,
+                "arm64Pe": if is_exe { json!(false) } else { Value::Null },
+                "matched": false,
+            }),
+            false,
+            false,
+        );
+    }
+    let actual_bytes = metadata.len();
+    let bytes_match = actual_bytes == entry.bytes;
+    let (architecture, arm64_pe) = if is_exe {
+        let detected = crate::bounded_input::open_regular_file(&path)
+            .and_then(|mut file| {
+                let length = file.metadata().map_err(|error| error.to_string())?.len();
+                pe_architecture(&mut file, length)
+            })
+            .ok();
+        let is_arm64 = detected == Some("Arm64");
+        (detected.map_or(Value::Null, Value::from), json!(is_arm64))
+    } else {
+        (Value::Null, Value::Null)
+    };
+    let matched = bytes_match && (!is_exe || arm64_pe == true);
+    (
+        json!({
+            "name": entry.name,
+            "present": true,
+            "redirected": false,
+            "expectedBytes": entry.bytes,
+            "actualBytes": actual_bytes,
+            "bytesMatch": bytes_match,
+            "expectedArm64Pe": is_exe,
+            "architecture": architecture,
+            "arm64Pe": arm64_pe,
+            "matched": matched,
+        }),
+        true,
+        matched,
+    )
+}
+
+fn pinned_runtime_inventory(data_path: Option<&Path>) -> crate::Result<Value> {
+    let lock: RuntimeLock =
+        serde_json::from_str(PRISM_INFERENCE_LOCK).map_err(|error| error.to_string())?;
+    let expected_count = lock.files.len();
+    let Some(data_path) = data_path else {
+        return Ok(json!({
+            "status": "not-selected",
+            "source": "config/prism-inference.lock.json",
+            "version": lock.version,
+            "commit": lock.commit,
+            "release": lock.release,
+            "target": lock.target,
+            "expectedFileCount": expected_count,
+            "presentFileCount": 0,
+            "matchedFileCount": 0,
+            "directory": null,
+            "directoryRedirected": false,
+            "files": null,
+            "digestsVerified": false,
+            "executionProbed": false,
+        }));
+    };
+    let runtime_dir = data_path
+        .join("inference")
+        .join(&lock.commit)
+        .join(&lock.target);
+    let dir_state = check_runtime_directory(data_path, &lock.commit, &lock.target);
+    let (status, present_count, matched_count, inspected_files, redirected) = match dir_state {
+        RuntimeDirState::Present => {
+            let mut present_count = 0_usize;
+            let mut matched_count = 0_usize;
+            let mut inspected = Vec::with_capacity(expected_count);
+            for entry in &lock.files {
+                let (record, present, matched) = inspect_runtime_file(&runtime_dir, entry);
+                if present {
+                    present_count += 1;
+                }
+                if matched {
+                    matched_count += 1;
+                }
+                inspected.push(record);
+            }
+            let status = if expected_count > 0 && matched_count == expected_count {
+                "observed"
+            } else if present_count > 0 {
+                "partial"
+            } else {
+                "missing"
+            };
+            (status, present_count, matched_count, inspected, false)
+        }
+        RuntimeDirState::Missing => ("missing", 0, 0, Vec::new(), false),
+        RuntimeDirState::RedirectedOrInvalid => ("missing", 0, 0, Vec::new(), true),
+    };
+    Ok(json!({
+        "status": status,
+        "source": "config/prism-inference.lock.json",
+        "version": lock.version,
+        "commit": lock.commit,
+        "release": lock.release,
+        "target": lock.target,
+        "expectedFileCount": expected_count,
+        "presentFileCount": present_count,
+        "matchedFileCount": matched_count,
+        "directory": runtime_dir,
+        "directoryRedirected": redirected,
+        "files": inspected_files,
+        "digestsVerified": false,
+        "executionProbed": false,
+    }))
+}
+
+fn sandbox_offline_available() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        Some(bonsai_windows_process::native_sandbox_offline_available().is_ok())
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+fn signed_backend_readiness_with(
+    sandbox_offline: Option<bool>,
+    native_graphics: bool,
+    gpu: &Value,
+    device_inventory: &Value,
+) -> Value {
+    let sandbox_status = match sandbox_offline {
+        Some(true) => "observed",
+        Some(false) => "unavailable",
+        None => "unknown",
+    };
+    let vulkan_status = if !native_graphics {
+        "not-selected"
+    } else if gpu["status"] == "observed" {
+        "observed"
+    } else {
+        "unknown"
+    };
+    let accelerator = &device_inventory["ComputeAccelerator"];
+    let hexagon_presence = if accelerator["Status"] == "observed"
+        && accelerator["Devices"]
+            .as_array()
+            .is_some_and(|devices| !devices.is_empty())
+    {
+        "observed"
+    } else {
+        "unknown"
+    };
+    json!({
+        "sandboxOffline": {
+            "status": sandbox_status,
+            "available": sandbox_offline,
+            "source": "bonsai_windows_process::native_sandbox_offline_available",
+        },
+        "vulkan": {
+            "backend_ready": false,
+            "status": vulkan_status,
+            "driver_signature": "unknown",
+            "source": "NativeGpuObservations",
+        },
+        "hexagon": {
+            "backend_ready": false,
+            "driver_presence": hexagon_presence,
+            "signed_package": "unverified",
+            "dsp_vtcm": "unverified",
+            "source": "NativeDeviceObservations.ComputeAccelerator",
+        },
+    })
+}
+
+fn signed_backend_readiness(native_graphics: bool, gpu: &Value, device_inventory: &Value) -> Value {
+    signed_backend_readiness_with(
+        sandbox_offline_available(),
+        native_graphics,
+        gpu,
+        device_inventory,
+    )
 }
 
 #[cfg(not(windows))]
@@ -317,12 +654,8 @@ pub fn run(value: Value) -> crate::Result<Value> {
     }
     let started = Instant::now();
     let deadline = started + Duration::from_secs(90);
-    let working = std::env::temp_dir().join(format!(
-        "Bonsai-Doctor-{}",
-        crate::startup_process::unique()
-    ));
-    validate_external_path(&working).map_err(|error| error.to_string())?;
-    fs::create_dir(&working).map_err(|error| error.to_string())?;
+    let mut working_guard = crate::fs_guard::TempDirGuard::staging("Doctor")?;
+    let working = working_guard.as_ref().to_path_buf();
     let cpu = crate::host_cpu::run(&json!({}))?;
     let memory = memory();
     let device_inventory =
@@ -353,6 +686,10 @@ pub fn run(value: Value) -> crate::Result<Value> {
     } else {
         Value::Null
     };
+    let firmware_info = firmware();
+    let pinned_runtime = pinned_runtime_inventory(request.data_path.as_deref())?;
+    let signed_readiness =
+        signed_backend_readiness(request.native_graphics, &gpu, &device_inventory);
     #[cfg(windows)]
     let available_disk = request
         .data_path
@@ -379,7 +716,10 @@ pub fn run(value: Value) -> crate::Result<Value> {
         "Processors": capabilities["cpu"]["identities"], "Graphics": capabilities["gpu"]["devices"],
         "NativeCpuObservations": cpu, "NativeGpuObservations": gpu, "NativeOpenClObservations": opencl,
         "SnapdragonSkuObservation": snapdragon_sku,
-        "Memory": memory, "Computer": computer(), "NativeDeviceObservations": device_inventory,
+        "Memory": memory, "Computer": computer(), "Firmware": firmware_info,
+        "NativeDeviceObservations": device_inventory,
+        "PinnedRuntimeInventory": pinned_runtime,
+        "SignedBackendReadiness": signed_readiness,
         "CpuCompatibilityIdentity": identity, "Tools": tools,
         "Storage": {"Selected": request.data_path.is_some(), "Path": request.data_path, "AvailableBytes": available_disk},
         "EvidenceDirectory": working, "ElapsedMilliseconds": started.elapsed().as_millis(), "Gaps": gaps,
@@ -387,6 +727,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
     if let Some(path) = request.output_path {
         crate::bounded_input::write_pretty_json_new(&path, &report)?;
     }
+    working_guard.disarm();
     Ok(report)
 }
 
@@ -506,5 +847,242 @@ mod tests {
         );
         fs::remove_file(path).map_err(|error| error.to_string())?;
         fs::remove_dir(root).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn doctor_firmware_and_signed_backend_readiness_stay_fail_closed() {
+        let missing_fw = firmware_json(None);
+        assert_eq!(missing_fw["status"], "unknown");
+        assert_eq!(missing_fw["source"], BIOS_SOURCE);
+        assert_eq!(missing_fw["serials_omitted"], true);
+        assert!(missing_fw["bios_vendor"].is_null());
+        assert!(missing_fw["bios_version"].is_null());
+        assert!(missing_fw["bios_release_date"].is_null());
+        assert!(missing_fw["system_version"].is_null());
+        assert!(missing_fw["baseboard_product"].is_null());
+
+        let observed_fw = firmware_json(Some(&FirmwareFields {
+            bios_vendor: Some("Qualcomm".into()),
+            bios_version: Some("1.0".into()),
+            bios_release_date: None,
+            system_version: Some("X2".into()),
+            baseboard_product: None,
+        }));
+        assert_eq!(observed_fw["status"], "observed");
+        assert_eq!(observed_fw["source"], BIOS_SOURCE);
+        assert_eq!(observed_fw["serials_omitted"], true);
+        assert_eq!(observed_fw["bios_vendor"], "Qualcomm");
+        assert_eq!(observed_fw["bios_version"], "1.0");
+        assert!(observed_fw["bios_release_date"].is_null());
+        assert_eq!(observed_fw["system_version"], "X2");
+        assert!(observed_fw["baseboard_product"].is_null());
+
+        let unselected = signed_backend_readiness_with(
+            Some(false),
+            false,
+            &Value::Null,
+            &json!({"ComputeAccelerator": {"Status": "unknown", "Devices": null}}),
+        );
+        assert_eq!(unselected["sandboxOffline"]["status"], "unavailable");
+        assert_eq!(unselected["sandboxOffline"]["available"], false);
+        assert_eq!(unselected["vulkan"]["backend_ready"], false);
+        assert_eq!(unselected["vulkan"]["status"], "not-selected");
+        assert_eq!(unselected["vulkan"]["driver_signature"], "unknown");
+        assert_eq!(unselected["hexagon"]["backend_ready"], false);
+        assert_eq!(unselected["hexagon"]["driver_presence"], "unknown");
+        assert_eq!(unselected["hexagon"]["signed_package"], "unverified");
+        assert_eq!(unselected["hexagon"]["dsp_vtcm"], "unverified");
+
+        let observed = signed_backend_readiness_with(
+            Some(true),
+            true,
+            &json!({"status": "observed"}),
+            &json!({"ComputeAccelerator": {"Status": "observed", "Devices": [{"Name": "Qualcomm Hexagon NPU"}]}}),
+        );
+        assert_eq!(observed["sandboxOffline"]["status"], "observed");
+        assert_eq!(observed["sandboxOffline"]["available"], true);
+        assert_eq!(observed["vulkan"]["backend_ready"], false);
+        assert_eq!(observed["vulkan"]["status"], "observed");
+        assert_eq!(observed["vulkan"]["driver_signature"], "unknown");
+        assert_eq!(observed["hexagon"]["backend_ready"], false);
+        assert_eq!(observed["hexagon"]["driver_presence"], "observed");
+        assert_eq!(observed["hexagon"]["signed_package"], "unverified");
+        assert_eq!(observed["hexagon"]["dsp_vtcm"], "unverified");
+
+        let unknown_platform = signed_backend_readiness_with(
+            None,
+            true,
+            &json!({"status": "unknown"}),
+            &json!({"ComputeAccelerator": {"Status": "observed", "Devices": []}}),
+        );
+        assert_eq!(unknown_platform["sandboxOffline"]["status"], "unknown");
+        assert!(unknown_platform["sandboxOffline"]["available"].is_null());
+        assert_eq!(unknown_platform["vulkan"]["backend_ready"], false);
+        assert_eq!(unknown_platform["vulkan"]["status"], "unknown");
+        assert_eq!(unknown_platform["hexagon"]["backend_ready"], false);
+        assert_eq!(unknown_platform["hexagon"]["driver_presence"], "unknown");
+    }
+
+    fn write_pe_fixture(path: &Path, total_bytes: u64, machine: u16) -> crate::Result<()> {
+        let mut header = [0_u8; 134];
+        header[0] = b'M';
+        header[1] = b'Z';
+        header[60..64].copy_from_slice(&128_u32.to_le_bytes());
+        header[128..132].copy_from_slice(&[b'P', b'E', 0, 0]);
+        header[132..134].copy_from_slice(&machine.to_le_bytes());
+        let mut file = fs::File::create(path).map_err(|error| error.to_string())?;
+        std::io::Write::write_all(&mut file, &header).map_err(|error| error.to_string())?;
+        file.set_len(total_bytes).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn doctor_pinned_runtime_inventory_checks_unselected_missing_and_staged_files()
+    -> crate::Result<()> {
+        let lock: RuntimeLock =
+            serde_json::from_str(PRISM_INFERENCE_LOCK).map_err(|error| error.to_string())?;
+
+        let unselected = pinned_runtime_inventory(None)?;
+        assert_eq!(unselected["status"], "not-selected");
+        assert_eq!(unselected["version"], lock.version);
+        assert_eq!(unselected["commit"], lock.commit);
+        assert_eq!(unselected["release"], lock.release);
+        assert_eq!(unselected["target"], lock.target);
+        assert_eq!(unselected["expectedFileCount"], lock.files.len());
+        assert!(unselected["directory"].is_null());
+
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-DoctorRuntime")?;
+        let missing = pinned_runtime_inventory(Some(&scratch))?;
+        assert_eq!(missing["status"], "missing");
+        assert_eq!(missing["presentFileCount"], 0);
+        assert_eq!(missing["matchedFileCount"], 0);
+
+        let runtime_dir = scratch
+            .join("inference")
+            .join(&lock.commit)
+            .join(&lock.target);
+        fs::create_dir_all(&runtime_dir).map_err(|error| error.to_string())?;
+
+        let first = lock.files.first().ok_or("Empty runtime lock inventory.")?;
+        if first.name.ends_with(".exe") {
+            write_pe_fixture(&runtime_dir.join(&first.name), first.bytes, MACHINE_ARM64)?;
+        } else {
+            let file = fs::File::create(runtime_dir.join(&first.name))
+                .map_err(|error| error.to_string())?;
+            file.set_len(first.bytes)
+                .map_err(|error| error.to_string())?;
+        }
+        let partial = pinned_runtime_inventory(Some(&scratch))?;
+        assert_eq!(partial["status"], "partial");
+        assert_eq!(partial["presentFileCount"], 1);
+        assert_eq!(partial["matchedFileCount"], 1);
+
+        for entry in &lock.files {
+            let file_path = runtime_dir.join(&entry.name);
+            if entry.name.ends_with(".exe") {
+                let machine = if entry.name == "prism-inference.exe" {
+                    0x8664
+                } else {
+                    MACHINE_ARM64
+                };
+                write_pe_fixture(&file_path, entry.bytes, machine)?;
+            } else {
+                let file = fs::File::create(&file_path).map_err(|error| error.to_string())?;
+                file.set_len(entry.bytes)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        let wrong_arch = pinned_runtime_inventory(Some(&scratch))?;
+        assert_eq!(wrong_arch["status"], "partial");
+        assert_eq!(wrong_arch["presentFileCount"], lock.files.len());
+        assert_eq!(wrong_arch["matchedFileCount"], lock.files.len() - 1);
+
+        let server = lock
+            .files
+            .iter()
+            .find(|entry| entry.name == "prism-inference.exe")
+            .ok_or("Missing prism-inference.exe in lock.")?;
+        write_pe_fixture(&runtime_dir.join(&server.name), server.bytes, MACHINE_ARM64)?;
+        let observed = pinned_runtime_inventory(Some(&scratch))?;
+        assert_eq!(observed["status"], "observed");
+        assert_eq!(observed["presentFileCount"], lock.files.len());
+        assert_eq!(observed["matchedFileCount"], lock.files.len());
+
+        #[cfg(windows)]
+        {
+            let redirected_root = crate::bounded_input::ScratchDir::new("Bonsai-DoctorRedirect")?;
+            let target_parent = redirected_root.join("inference").join(&lock.commit);
+            fs::create_dir_all(&target_parent).map_err(|error| error.to_string())?;
+            let junction = target_parent.join(&lock.target);
+            let mklink = std::process::Command::new("cmd")
+                .args([
+                    "/c",
+                    "mklink",
+                    "/J",
+                    &junction.to_string_lossy(),
+                    &runtime_dir.to_string_lossy(),
+                ])
+                .output()
+                .map_err(|error| error.to_string())?;
+            assert!(mklink.status.success(), "mklink /J failed");
+            let redirected = pinned_runtime_inventory(Some(&redirected_root))?;
+            fs::remove_dir(&junction).map_err(|error| error.to_string())?;
+            assert_eq!(redirected["status"], "missing");
+            assert_eq!(redirected["directoryRedirected"], true);
+            assert_eq!(redirected["matchedFileCount"], 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn doctor_enforces_bounded_tool_output_and_deadline_expiry() -> crate::Result<()> {
+        let oversized = ProcessOutput {
+            stdout: format!("\n   \n{}\nsecond line", "x".repeat(4096)),
+            stderr: String::new(),
+            code: 0,
+        };
+        let bounded = bounded_version_line(&oversized)
+            .ok_or("Expected bounded version line from zero-exit output.")?;
+        assert_eq!(bounded.chars().count(), 1024);
+
+        let failed = ProcessOutput {
+            stdout: "ignored".into(),
+            stderr: String::new(),
+            code: 1,
+        };
+        assert!(bounded_version_line(&failed).is_none());
+
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-DoctorToolBounds")?;
+        let current_exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        let expired = Instant::now();
+        std::thread::sleep(Duration::from_millis(2));
+        let expired_result = probe_tool_with_args(
+            "Self",
+            &current_exe,
+            &[OsString::from("--help")],
+            "expired-self",
+            &scratch,
+            expired,
+        );
+        assert_eq!(expired_result["Present"], true);
+        assert!(expired_result["Version"].is_null());
+        assert_eq!(expired_result["VersionStatus"], "command-failed");
+        assert!(!scratch.join("expired-self.log").exists());
+
+        let active_result = probe_tool_with_args(
+            "Self",
+            &current_exe,
+            &[OsString::from("--help")],
+            "active-self",
+            &scratch,
+            Instant::now() + Duration::from_secs(10),
+        );
+        assert_eq!(active_result["Present"], true);
+        assert_eq!(active_result["VersionStatus"], "reported");
+        let reported = active_result["Version"]
+            .as_str()
+            .ok_or("Expected reported version line from active tool probe.")?;
+        assert!(!reported.trim().is_empty());
+        assert!(reported.chars().count() <= 1024);
+        Ok(())
     }
 }
