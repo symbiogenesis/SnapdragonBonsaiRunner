@@ -1565,6 +1565,519 @@ pub fn deepconf_weighted_vote(
     )))
 }
 
+const MAX_CROUZEIX_DIM: usize = 256;
+const DEFAULT_CROUZEIX_HALF_ANGLE_SAMPLES: usize = 64;
+const MIN_CROUZEIX_HALF_ANGLE_SAMPLES: usize = 4;
+const MAX_CROUZEIX_HALF_ANGLE_SAMPLES: usize = 4096;
+const CROUZEIX_EDGE_SUBDIVISIONS: usize = 16;
+
+/// Complex point `(re, im)` in the numerical range `W(L)` of a real matrix.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ComplexPoint {
+    /// Real part.
+    pub re: f64,
+    /// Imaginary part.
+    pub im: f64,
+}
+
+/// Computable T15 Crouzeix numerical-range error-bound certificate for a truncated Neumann inverse
+/// `sum_{j=0}^{m} L^j` approximating `(I - L)^(-1)` of a strict lower-triangular matrix `L`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrouzeixNeumannCertificate {
+    /// Matrix dimension `n` of the `n x n` strict lower-triangular operator `L`.
+    pub dimension: usize,
+    /// Neumann truncation order `m` (`R_m(L) = L^(m+1) (I - L)^(-1)`).
+    pub truncation_order: usize,
+    /// Number of sampled angles across `[0, 2 * pi)`.
+    pub angle_samples: usize,
+    /// Sampled boundary support points `z_k = <L v_k, v_k>` in `W(L)`.
+    pub boundary_points: Vec<ComplexPoint>,
+    /// Maximum modulus across sampled inner boundary points of `W(L)`.
+    pub inner_numerical_radius: f64,
+    /// Rigorous outer-polygon upper bound on `sup_{z in W(L)} |z|`.
+    pub outer_numerical_radius: f64,
+    /// Outer-polygon upper bound on `sup_{z in W(L)} |z^(m+1) / (1 - z)|`.
+    pub sup_residual_on_numerical_range: f64,
+    /// Sharp Crouzeix operator-norm upper bound `||R_m(L)||_2 <= 2 * sup_{z in W(L)} |R_m(z)|`.
+    pub crouzeix_residual_bound: f64,
+}
+
+fn validate_strict_lower_triangular(lower_triangular: &[f64], dim: usize) -> Result<()> {
+    if dim == 0 || dim > MAX_CROUZEIX_DIM {
+        return Err(format!(
+            "T15 matrix dimension must be in 1..={MAX_CROUZEIX_DIM}, got {dim}."
+        ));
+    }
+    let expected_len = dim
+        .checked_mul(dim)
+        .ok_or_else(|| "T15 matrix element count overflowed usize.".to_owned())?;
+    if lower_triangular.len() != expected_len {
+        return Err(format!(
+            "T15 matrix length mismatch: expected {expected_len} for {dim}x{dim}, got {}.",
+            lower_triangular.len()
+        ));
+    }
+    for row in 0..dim {
+        for col in 0..dim {
+            let value = lower_triangular[row * dim + col];
+            if !value.is_finite() {
+                return Err(format!(
+                    "T15 matrix contains a non-finite entry at ({row}, {col}): {value}."
+                ));
+            }
+            if col >= row && value != 0.0 {
+                return Err(format!(
+                    "T15 matrix must be strictly lower-triangular; non-zero entry at ({row}, {col})."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn jacobi_symmetric_eigen(matrix: &mut [f64], dim: usize) -> Result<(Vec<f64>, Vec<f64>)> {
+    let expected_len = dim
+        .checked_mul(dim)
+        .ok_or_else(|| "Jacobi matrix dimension overflowed usize.".to_owned())?;
+    if matrix.len() != expected_len {
+        return Err("Jacobi matrix length mismatch.".to_owned());
+    }
+    let mut vecs = vec![0.0_f64; expected_len];
+    for idx in 0..dim {
+        vecs[idx * dim + idx] = 1.0;
+    }
+    let scale = matrix
+        .iter()
+        .copied()
+        .fold(0.0_f64, |acc, val| acc.max(val.abs()));
+    if !scale.is_finite() {
+        return Err("Jacobi solver received a non-finite matrix entry.".to_owned());
+    }
+    if dim > 1 && scale > 0.0 {
+        let sweep_tol = 1e-13 * scale;
+        let pivot_tol = 1e-15 * scale;
+        for _ in 0..100 {
+            let mut max_off = 0.0_f64;
+            for p in 0..dim {
+                for q in (p + 1)..dim {
+                    max_off = max_off.max(matrix[p * dim + q].abs());
+                }
+            }
+            if max_off <= sweep_tol {
+                break;
+            }
+            for p in 0..dim {
+                for q in (p + 1)..dim {
+                    let apq = matrix[p * dim + q];
+                    if apq.abs() <= pivot_tol {
+                        continue;
+                    }
+                    let app = matrix[p * dim + p];
+                    let aqq = matrix[q * dim + q];
+                    let tau = (aqq - app) / (2.0 * apq);
+                    let t = if tau >= 0.0 {
+                        1.0 / (tau + tau.hypot(1.0))
+                    } else {
+                        -1.0 / (-tau + tau.hypot(1.0))
+                    };
+                    let c = 1.0 / (1.0 + t * t).sqrt();
+                    let s = t * c;
+                    matrix[p * dim + p] = app - t * apq;
+                    matrix[q * dim + q] = aqq + t * apq;
+                    matrix[p * dim + q] = 0.0;
+                    matrix[q * dim + p] = 0.0;
+                    for r in 0..dim {
+                        if r == p || r == q {
+                            continue;
+                        }
+                        let arp = matrix[r * dim + p];
+                        let arq = matrix[r * dim + q];
+                        let new_rp = c * arp - s * arq;
+                        let new_rq = s * arp + c * arq;
+                        matrix[r * dim + p] = new_rp;
+                        matrix[p * dim + r] = new_rp;
+                        matrix[r * dim + q] = new_rq;
+                        matrix[q * dim + r] = new_rq;
+                    }
+                    for r in 0..dim {
+                        let vrp = vecs[r * dim + p];
+                        let vrq = vecs[r * dim + q];
+                        vecs[r * dim + p] = c * vrp - s * vrq;
+                        vecs[r * dim + q] = s * vrp + c * vrq;
+                    }
+                }
+            }
+        }
+    }
+    let mut evals = Vec::with_capacity(dim);
+    for idx in 0..dim {
+        let ev = matrix[idx * dim + idx];
+        if !ev.is_finite() {
+            return Err("Jacobi eigensolver produced a non-finite eigenvalue.".to_owned());
+        }
+        evals.push(ev);
+    }
+    for &v in &vecs {
+        if !v.is_finite() {
+            return Err("Jacobi eigensolver produced a non-finite eigenvector entry.".to_owned());
+        }
+    }
+    Ok((evals, vecs))
+}
+
+fn mat_vec_real(matrix: &[f64], dim: usize, vec: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0_f64; dim];
+    for row in 0..dim {
+        let mut sum = 0.0_f64;
+        let row_offset = row * dim;
+        for col in 0..dim {
+            sum += matrix[row_offset + col] * vec[col];
+        }
+        out[row] = sum;
+    }
+    out
+}
+
+fn rayleigh_quotient_real(
+    lower_triangular: &[f64],
+    dim: usize,
+    p: &[f64],
+    q: &[f64],
+) -> Result<ComplexPoint> {
+    let norm_sq: f64 =
+        p.iter().map(|&v| v * v).sum::<f64>() + q.iter().map(|&v| v * v).sum::<f64>();
+    let norm = norm_sq.sqrt();
+    if !norm.is_finite() || norm <= 0.0 {
+        return Err("Eigenvector normalization failed in T15 numerical-range solver.".to_owned());
+    }
+    let p_unit: Vec<f64> = p.iter().map(|&v| v / norm).collect();
+    let q_unit: Vec<f64> = q.iter().map(|&v| v / norm).collect();
+    let lp = mat_vec_real(lower_triangular, dim, &p_unit);
+    let lq = mat_vec_real(lower_triangular, dim, &q_unit);
+    let mut re = 0.0_f64;
+    let mut im = 0.0_f64;
+    for idx in 0..dim {
+        re += p_unit[idx] * lp[idx] + q_unit[idx] * lq[idx];
+        im += p_unit[idx] * lq[idx] - q_unit[idx] * lp[idx];
+    }
+    if !re.is_finite() || !im.is_finite() {
+        return Err("T15 numerical-range Rayleigh quotient produced non-finite values.".to_owned());
+    }
+    Ok(ComplexPoint { re, im })
+}
+
+fn pow_u64(mut base: f64, mut exp: u64) -> f64 {
+    let mut acc = 1.0_f64;
+    while exp > 0 {
+        if exp & 1 == 1 {
+            acc *= base;
+        }
+        exp >>= 1;
+        if exp > 0 {
+            base *= base;
+        }
+    }
+    acc
+}
+
+fn neumann_residual_modulus(point: ComplexPoint, exp: u64) -> Result<f64> {
+    let r = point.re.hypot(point.im);
+    let denom = (1.0 - point.re).hypot(point.im);
+    if !r.is_finite() || !denom.is_finite() || denom <= 0.0 {
+        return Err("T15 Crouzeix residual denominator collapsed near z = 1.".to_owned());
+    }
+    let value = pow_u64(r, exp) / denom;
+    if !value.is_finite() {
+        return Err("T15 Crouzeix residual modulus overflowed finite f64 bounds.".to_owned());
+    }
+    Ok(value)
+}
+
+fn support_point_for_angle(
+    lower_triangular: &[f64],
+    dim: usize,
+    cos_theta: f64,
+    sin_theta: f64,
+    real_only: bool,
+) -> Result<(f64, ComplexPoint)> {
+    if real_only {
+        let mut sym = vec![0.0_f64; dim * dim];
+        for row in 0..dim {
+            for col in 0..dim {
+                sym[row * dim + col] = cos_theta
+                    * 0.5
+                    * (lower_triangular[row * dim + col] + lower_triangular[col * dim + row]);
+            }
+        }
+        let (evals, vecs) = jacobi_symmetric_eigen(&mut sym, dim)?;
+        let mut best_idx = 0_usize;
+        let mut best_eval = f64::NEG_INFINITY;
+        for (idx, &ev) in evals.iter().enumerate() {
+            if ev > best_eval {
+                best_eval = ev;
+                best_idx = idx;
+            }
+        }
+        let p: Vec<f64> = (0..dim).map(|r| vecs[r * dim + best_idx]).collect();
+        let q = vec![0.0_f64; dim];
+        let point = rayleigh_quotient_real(lower_triangular, dim, &p, &q)?;
+        let support = best_eval.max(point.re * cos_theta - point.im * sin_theta);
+        return Ok((support, point));
+    }
+
+    let double_dim = dim * 2;
+    let mut block = vec![0.0_f64; double_dim * double_dim];
+    for row in 0..dim {
+        for col in 0..dim {
+            let l_ij = lower_triangular[row * dim + col];
+            let l_ji = lower_triangular[col * dim + row];
+            let c_ij = cos_theta * 0.5 * (l_ij + l_ji);
+            let s_ij = sin_theta * 0.5 * (l_ij - l_ji);
+            block[row * double_dim + col] = c_ij;
+            block[row * double_dim + (dim + col)] = -s_ij;
+            block[(dim + row) * double_dim + col] = s_ij;
+            block[(dim + row) * double_dim + (dim + col)] = c_ij;
+        }
+    }
+    let (evals, vecs) = jacobi_symmetric_eigen(&mut block, double_dim)?;
+    let mut best_idx = 0_usize;
+    let mut best_eval = f64::NEG_INFINITY;
+    for (idx, &ev) in evals.iter().enumerate() {
+        if ev > best_eval {
+            best_eval = ev;
+            best_idx = idx;
+        }
+    }
+    let p: Vec<f64> = (0..dim).map(|r| vecs[r * double_dim + best_idx]).collect();
+    let q: Vec<f64> = (0..dim)
+        .map(|r| vecs[(dim + r) * double_dim + best_idx])
+        .collect();
+    let point = rayleigh_quotient_real(lower_triangular, dim, &p, &q)?;
+    let support = best_eval.max(point.re * cos_theta - point.im * sin_theta);
+    Ok((support, point))
+}
+
+/// Computes the T15 Crouzeix numerical-range certificate for a truncated Neumann inverse
+/// `sum_{j=0}^{truncation_order} L^j` using `128` evenly spaced angle samples across `[0, 2 * pi)`.
+///
+/// # Errors
+/// Returns an error if `lower_triangular` has invalid dimensions, contains non-finite or upper/diagonal
+/// non-zero entries, or fails the `sup_{z in W(L)} |z| < 1` numerical-range admission gate.
+pub fn crouzeix_neumann_certificate(
+    lower_triangular: &[f64],
+    dim: usize,
+    truncation_order: usize,
+) -> Result<CrouzeixNeumannCertificate> {
+    crouzeix_neumann_certificate_with_samples(
+        lower_triangular,
+        dim,
+        truncation_order,
+        DEFAULT_CROUZEIX_HALF_ANGLE_SAMPLES,
+    )
+}
+
+/// Computes the T15 Crouzeix numerical-range certificate for a truncated Neumann inverse
+/// `sum_{j=0}^{truncation_order} L^j` using `2 * half_angle_samples` angles across `[0, 2 * pi)`.
+///
+/// Forms `H(theta) = (e^(i*theta) L + e^(-i*theta) L^T) / 2` via exact `2n x 2n` real-symmetric
+/// block equivalence and solves each Hermitian slice with a pure-Rust Jacobi eigensolver.
+/// Uses the intersecting supporting half-planes to bound `W(L)` from outside so discretization
+/// cannot underestimate `sup_{z in W(L)} |z|` or `sup_{z in W(L)} |z^(m+1) / (1 - z)|`.
+///
+/// # Errors
+/// Returns an error on invalid dimensions, invalid `half_angle_samples`, non-finite or non-strictly-
+/// lower-triangular entries, or when `sup_{z in W(L)} |z| >= 1.0`.
+pub fn crouzeix_neumann_certificate_with_samples(
+    lower_triangular: &[f64],
+    dim: usize,
+    truncation_order: usize,
+    half_angle_samples: usize,
+) -> Result<CrouzeixNeumannCertificate> {
+    validate_strict_lower_triangular(lower_triangular, dim)?;
+    if !(MIN_CROUZEIX_HALF_ANGLE_SAMPLES..=MAX_CROUZEIX_HALF_ANGLE_SAMPLES)
+        .contains(&half_angle_samples)
+    {
+        return Err(format!(
+            "T15 half_angle_samples must be in {MIN_CROUZEIX_HALF_ANGLE_SAMPLES}..={MAX_CROUZEIX_HALF_ANGLE_SAMPLES}, got {half_angle_samples}."
+        ));
+    }
+    let exp = u64::try_from(truncation_order)
+        .ok()
+        .and_then(|v| v.checked_add(1))
+        .ok_or_else(|| "T15 truncation_order + 1 overflowed u64.".to_owned())?;
+
+    let half_u32 = u32::try_from(half_angle_samples)
+        .map_err(|_| "T15 half_angle_samples overflowed u32.".to_owned())?;
+    let total_angles = half_angle_samples * 2;
+    let mut cos_sin = vec![(0.0_f64, 0.0_f64); total_angles];
+    let mut lambdas = vec![0.0_f64; total_angles];
+    let mut boundary_points = vec![ComplexPoint { re: 0.0, im: 0.0 }; total_angles];
+
+    for k in 0..=half_angle_samples {
+        let (cos_theta, sin_theta, real_only) = if k == 0 {
+            (1.0_f64, 0.0_f64, true)
+        } else if k == half_angle_samples {
+            (-1.0_f64, 0.0_f64, true)
+        } else {
+            let k_u32 =
+                u32::try_from(k).map_err(|_| "T15 angle index overflowed u32.".to_owned())?;
+            let theta = f64::from(k_u32) * std::f64::consts::PI / f64::from(half_u32);
+            let (s, c) = theta.sin_cos();
+            (c, s, false)
+        };
+        let (support, point) =
+            support_point_for_angle(lower_triangular, dim, cos_theta, sin_theta, real_only)?;
+        cos_sin[k] = (cos_theta, sin_theta);
+        lambdas[k] = support;
+        boundary_points[k] = point;
+        if k > 0 && k < half_angle_samples {
+            let mirror = total_angles - k;
+            cos_sin[mirror] = (cos_theta, -sin_theta);
+            lambdas[mirror] = support;
+            boundary_points[mirror] = ComplexPoint {
+                re: point.re,
+                im: -point.im,
+            };
+        }
+    }
+
+    let delta = std::f64::consts::PI / f64::from(half_u32);
+    let sin_delta = delta.sin();
+    if !sin_delta.is_finite() || sin_delta <= 0.0 {
+        return Err("T15 angular step sine became non-positive.".to_owned());
+    }
+
+    let mut outer_vertices = Vec::with_capacity(total_angles);
+    let mut outer_numerical_radius = 0.0_f64;
+    for k in 0..total_angles {
+        let next = (k + 1) % total_angles;
+        let (c0, s0) = cos_sin[k];
+        let (c1, s1) = cos_sin[next];
+        let l0 = lambdas[k];
+        let l1 = lambdas[next];
+        let re = (l0 * s1 - l1 * s0) / sin_delta;
+        let im = (l0 * c1 - l1 * c0) / sin_delta;
+        if !re.is_finite() || !im.is_finite() {
+            return Err("T15 outer numerical-range vertex overflowed finite bounds.".to_owned());
+        }
+        outer_numerical_radius = outer_numerical_radius.max(re.hypot(im));
+        outer_vertices.push(ComplexPoint { re, im });
+    }
+
+    let inner_numerical_radius = boundary_points
+        .iter()
+        .map(|p| p.re.hypot(p.im))
+        .fold(0.0_f64, f64::max);
+
+    if !outer_numerical_radius.is_finite() || outer_numerical_radius >= 1.0 {
+        return Err(format!(
+            "T15 Crouzeix admission failed: outer numerical-range radius {outer_numerical_radius} is not strictly less than 1.0."
+        ));
+    }
+
+    let mut sup_residual = 0.0_f64;
+    for &point in &boundary_points {
+        sup_residual = sup_residual.max(neumann_residual_modulus(point, exp)?);
+    }
+    let subdiv_u32 = u32::try_from(CROUZEIX_EDGE_SUBDIVISIONS)
+        .map_err(|_| "T15 edge subdivision count overflowed u32.".to_owned())?;
+    let subdiv_f64 = f64::from(subdiv_u32);
+    for k in 0..total_angles {
+        let v0 = outer_vertices[k];
+        let v1 = outer_vertices[(k + 1) % total_angles];
+        for step in 0..CROUZEIX_EDGE_SUBDIVISIONS {
+            let step_u32 =
+                u32::try_from(step).map_err(|_| "T15 edge step overflowed u32.".to_owned())?;
+            let t = f64::from(step_u32) / subdiv_f64;
+            let sample = ComplexPoint {
+                re: v0.re + t * (v1.re - v0.re),
+                im: v0.im + t * (v1.im - v0.im),
+            };
+            sup_residual = sup_residual.max(neumann_residual_modulus(sample, exp)?);
+        }
+    }
+
+    let crouzeix_residual_bound = 2.0 * sup_residual;
+    if !crouzeix_residual_bound.is_finite() {
+        return Err("T15 Crouzeix bound overflowed finite f64 bounds.".to_owned());
+    }
+
+    Ok(CrouzeixNeumannCertificate {
+        dimension: dim,
+        truncation_order,
+        angle_samples: total_angles,
+        boundary_points,
+        inner_numerical_radius,
+        outer_numerical_radius,
+        sup_residual_on_numerical_range: sup_residual,
+        crouzeix_residual_bound,
+    })
+}
+
+/// Computes the exact operator 2-norm `||R_m(L)||_2` of the Neumann truncation residual
+/// `R_m(L) = (I - L)^(-1) - sum_{j=0}^{m} L^j = sum_{j=m+1}^{n-1} L^j` for a strict
+/// lower-triangular `dim x dim` matrix `L`.
+///
+/// # Errors
+/// Returns an error if `lower_triangular` has invalid dimensions, contains non-finite entries, or is
+/// not strictly lower-triangular.
+pub fn strict_lower_neumann_residual_norm(
+    lower_triangular: &[f64],
+    dim: usize,
+    truncation_order: usize,
+) -> Result<f64> {
+    validate_strict_lower_triangular(lower_triangular, dim)?;
+    if truncation_order.saturating_add(1) >= dim {
+        return Ok(0.0);
+    }
+    let len = dim * dim;
+    let mut residual = vec![0.0_f64; len];
+    let mut power = lower_triangular.to_vec();
+    let mut next_power = vec![0.0_f64; len];
+
+    for degree in 1..dim {
+        if degree >= truncation_order + 1 {
+            for (acc, &val) in residual.iter_mut().zip(&power) {
+                *acc += val;
+            }
+        }
+        if degree + 1 < dim {
+            next_power.fill(0.0);
+            for row in 0..dim {
+                for mid in 0..dim {
+                    let lhs = power[row * dim + mid];
+                    if lhs == 0.0 {
+                        continue;
+                    }
+                    for col in 0..dim {
+                        next_power[row * dim + col] += lhs * lower_triangular[mid * dim + col];
+                    }
+                }
+            }
+            std::mem::swap(&mut power, &mut next_power);
+        }
+    }
+
+    let mut gram = vec![0.0_f64; len];
+    for i in 0..dim {
+        for j in i..dim {
+            let mut dot = 0.0_f64;
+            for r in 0..dim {
+                dot += residual[r * dim + i] * residual[r * dim + j];
+            }
+            gram[i * dim + j] = dot;
+            gram[j * dim + i] = dot;
+        }
+    }
+    let (evals, _) = jacobi_symmetric_eigen(&mut gram, dim)?;
+    let max_eval = evals.into_iter().fold(0.0_f64, f64::max).max(0.0);
+    let norm = max_eval.sqrt();
+    if !norm.is_finite() {
+        return Err("Exact Neumann residual norm overflowed finite f64 bounds.".to_owned());
+    }
+    Ok(norm)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1948,5 +2461,101 @@ mod tests {
             assert!(bad.is_err());
         }
         Ok(())
+    }
+
+    #[test]
+    fn crouzeix_t15_certificate_matches_jordan_block_exact_numerical_range_and_bounds() -> Result<()>
+    {
+        // 2x2 nilpotent Jordan block with off-diagonal 1.2:
+        // ||L||_2 = 1.2 > 1 and spectral radius is 0, yet W(L) is the disk |z| <= 0.6 < 1.
+        let jordan_2 = [0.0, 0.0, 1.2, 0.0];
+        let cert_2_m0 = crouzeix_neumann_certificate(&jordan_2, 2, 0)?;
+        assert_eq!(cert_2_m0.dimension, 2);
+        assert_eq!(cert_2_m0.truncation_order, 0);
+        assert_eq!(cert_2_m0.angle_samples, 128);
+        assert_eq!(cert_2_m0.boundary_points.len(), 128);
+        assert!((cert_2_m0.inner_numerical_radius - 0.6).abs() < 1e-12);
+        assert!(cert_2_m0.outer_numerical_radius >= 0.6 - 1e-12);
+        assert!(cert_2_m0.outer_numerical_radius < 0.601);
+        assert!(cert_2_m0.sup_residual_on_numerical_range >= 1.5 - 1e-12);
+        assert!((cert_2_m0.sup_residual_on_numerical_range - 1.5).abs() < 2e-3);
+        assert!((cert_2_m0.crouzeix_residual_bound - 3.0).abs() < 4e-3);
+        let exact_2_m0 = strict_lower_neumann_residual_norm(&jordan_2, 2, 0)?;
+        assert!((exact_2_m0 - 1.2).abs() < 1e-12);
+        assert!(exact_2_m0 <= cert_2_m0.crouzeix_residual_bound + 1e-12);
+
+        let cert_2_m1 = crouzeix_neumann_certificate(&jordan_2, 2, 1)?;
+        let exact_2_m1 = strict_lower_neumann_residual_norm(&jordan_2, 2, 1)?;
+        assert_eq!(exact_2_m1, 0.0);
+        assert!(exact_2_m1 <= cert_2_m1.crouzeix_residual_bound);
+
+        // 3x3 nilpotent Jordan block with subdiagonal 0.8:
+        // Exact numerical radius is 0.8 * cos(pi / 4) = 0.8 / sqrt(2).
+        let jordan_3 = [0.0, 0.0, 0.0, 0.8, 0.0, 0.0, 0.0, 0.8, 0.0];
+        let expected_r3 = 0.8 / 2.0_f64.sqrt();
+        for m in 0..=2_usize {
+            let cert = crouzeix_neumann_certificate(&jordan_3, 3, m)?;
+            assert!((cert.inner_numerical_radius - expected_r3).abs() < 1e-10);
+            assert!(cert.outer_numerical_radius >= cert.inner_numerical_radius - 1e-12);
+            assert!(cert.outer_numerical_radius < 1.0);
+            let exact = strict_lower_neumann_residual_norm(&jordan_3, 3, m)?;
+            if m == 1 {
+                assert!((exact - 0.64).abs() < 1e-12);
+            }
+            assert!(exact <= cert.crouzeix_residual_bound + 1e-12);
+        }
+
+        // Asymmetric 4x4 strict lower-triangular chunk transition matrix.
+        let asymmetric_4 = [
+            0.0, 0.0, 0.0, 0.0, 0.4, 0.0, 0.0, 0.0, -0.25, 0.5, 0.0, 0.0, 0.15, -0.3, 0.45, 0.0,
+        ];
+        for m in 0..=3_usize {
+            let cert = crouzeix_neumann_certificate_with_samples(&asymmetric_4, 4, m, 48)?;
+            assert_eq!(cert.angle_samples, 96);
+            assert!(cert.inner_numerical_radius <= cert.outer_numerical_radius + 1e-12);
+            assert!(cert.outer_numerical_radius < 1.0);
+            let exact = strict_lower_neumann_residual_norm(&asymmetric_4, 4, m)?;
+            assert!(exact <= cert.crouzeix_residual_bound + 1e-12);
+        }
+
+        // Degenerate zero strict lower-triangular operators (1x1 and 3x3).
+        let cert_1 = crouzeix_neumann_certificate(&[0.0], 1, 0)?;
+        assert_eq!(cert_1.inner_numerical_radius, 0.0);
+        assert_eq!(cert_1.outer_numerical_radius, 0.0);
+        assert_eq!(cert_1.crouzeix_residual_bound, 0.0);
+        assert_eq!(strict_lower_neumann_residual_norm(&[0.0], 1, 0)?, 0.0);
+
+        let zero_3 = [0.0_f64; 9];
+        let cert_zero_3 = crouzeix_neumann_certificate(&zero_3, 3, 0)?;
+        assert_eq!(cert_zero_3.outer_numerical_radius, 0.0);
+        assert_eq!(cert_zero_3.crouzeix_residual_bound, 0.0);
+        Ok(())
+    }
+
+    #[test]
+    fn crouzeix_t15_certificate_rejects_unadmitted_numerical_range_and_invalid_inputs() {
+        // sup_{z in W(L)} |z| == 1.0 (2x2 off-diagonal 2.0) and > 1.0 (2.5) must fail admission.
+        assert!(crouzeix_neumann_certificate(&[0.0, 0.0, 2.0, 0.0], 2, 0).is_err());
+        assert!(crouzeix_neumann_certificate(&[0.0, 0.0, 2.5, 0.0], 2, 0).is_err());
+        // 3x3 Jordan block with subdiagonal 1.5 -> numerical radius 1.5 / sqrt(2) > 1.0.
+        assert!(
+            crouzeix_neumann_certificate(&[0.0, 0.0, 0.0, 1.5, 0.0, 0.0, 0.0, 1.5, 0.0], 3, 1)
+                .is_err()
+        );
+
+        // Non-strict-lower-triangular matrices (diagonal or upper entry non-zero).
+        assert!(crouzeix_neumann_certificate(&[0.1, 0.0, 0.2, 0.0], 2, 0).is_err());
+        assert!(crouzeix_neumann_certificate(&[0.0, 0.1, 0.2, 0.0], 2, 0).is_err());
+        assert!(strict_lower_neumann_residual_norm(&[0.0, 0.1, 0.2, 0.0], 2, 0).is_err());
+
+        // Dimension, non-finite, and sample-count errors.
+        assert!(crouzeix_neumann_certificate(&[], 0, 0).is_err());
+        assert!(crouzeix_neumann_certificate(&[0.0, 0.0, 0.0], 2, 0).is_err());
+        assert!(crouzeix_neumann_certificate(&[0.0, 0.0, f64::NAN, 0.0], 2, 0).is_err());
+        assert!(crouzeix_neumann_certificate(&[0.0, 0.0, f64::INFINITY, 0.0], 2, 0).is_err());
+        assert!(crouzeix_neumann_certificate_with_samples(&[0.0, 0.0, 0.2, 0.0], 2, 0, 3).is_err());
+        assert!(
+            crouzeix_neumann_certificate_with_samples(&[0.0, 0.0, 0.2, 0.0], 2, 0, 5000).is_err()
+        );
     }
 }
