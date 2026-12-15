@@ -5,6 +5,9 @@ use serde_json::{Value, json};
 
 use crate::identity::Hasher;
 
+mod calibration;
+pub use calibration::{blind_packet, calibrate};
+
 const TIMED_TASK: &str = "timed-skill-exchange-v1";
 const MAX_ANSWER_BYTES: usize = 768 * 1024;
 const SCHEDULE_MINUTES: u32 = 120;
@@ -147,7 +150,18 @@ fn hash_bytes(bytes: &[u8]) -> crate::Result<String> {
     hash.finalize_hex()
 }
 
-fn score(capture: &Capture, policy: &Policy) -> crate::Result<Score> {
+struct ValidatedCapture<'a> {
+    outcome: Outcome,
+    prompt_sha256: Option<&'static str>,
+    answer: Option<&'a str>,
+    answer_sha256: Option<String>,
+}
+
+fn validate_capture<'a>(
+    capture: &'a Capture,
+    policy: &Policy,
+    require_complete_answer: bool,
+) -> crate::Result<ValidatedCapture<'a>> {
     if capture
         .prompt_sha256
         .as_deref()
@@ -168,17 +182,31 @@ fn score(capture: &Capture, policy: &Policy) -> crate::Result<Score> {
     {
         return Err("Captured creative review answer differs from its expected SHA-256.".into());
     }
-    let mut result = Score {
+    if require_complete_answer && matches!(capture.outcome, Outcome::Complete) {
+        let _ = answer
+            .filter(|text| !text.trim().is_empty())
+            .ok_or("A complete creative review capture requires a nonblank final answer.")?;
+    }
+    Ok(ValidatedCapture {
         outcome: capture.outcome,
         prompt_sha256: capture.prompt_sha256.as_ref().map(|_| policy.prompt_sha256),
+        answer,
         answer_sha256,
+    })
+}
+
+fn score(capture: &Capture, policy: &Policy) -> crate::Result<Score> {
+    let validated = validate_capture(capture, policy, true)?;
+    let mut result = Score {
+        outcome: validated.outcome,
+        prompt_sha256: validated.prompt_sha256,
+        answer_sha256: validated.answer_sha256,
         word_count: None,
         schedule: None,
     };
-    if matches!(capture.outcome, Outcome::Complete) {
-        let text = answer
-            .filter(|text| !text.trim().is_empty())
-            .ok_or("A complete creative review capture requires a nonblank final answer.")?;
+    if matches!(validated.outcome, Outcome::Complete)
+        && let Some(text) = validated.answer
+    {
         let count = text.split_whitespace().count();
         result.word_count = Some(WordCount {
             count,
@@ -209,11 +237,21 @@ fn change(baseline: Option<bool>, candidate: Option<bool>) -> &'static str {
     }
 }
 
-/// Scores two captured responses offline and reports changes in the objective checks.
+/// Scores two captured responses offline or runs U5 blinding and anchor-calibration controls.
 ///
 /// # Errors
-/// Rejects unsupported tasks, malformed requests, invalid captures and hashing failures.
+/// Rejects unsupported tasks or operations, malformed requests, invalid captures and hashing failures.
 pub fn run(request: Value) -> crate::Result<Value> {
+    if let Some(operation) = request.get("operation") {
+        let Some(operation) = operation.as_str() else {
+            return Err("Creative review operation must be a string.".into());
+        };
+        return match operation {
+            "blind-packet" => blind_packet(request),
+            "u5-calibrate" => calibrate(request),
+            _ => Err("Unsupported creative review operation.".into()),
+        };
+    }
     if !request["baseline"].is_object() || !request["candidate"].is_object() {
         return Err("Creative review requires baseline and candidate capture objects.".into());
     }
@@ -239,6 +277,14 @@ pub fn run(request: Value) -> crate::Result<Value> {
     let missing = captures
         .iter()
         .filter(|capture| matches!(capture.outcome, Outcome::Missing))
+        .count();
+    let model_failures = captures
+        .iter()
+        .filter(|capture| matches!(capture.outcome, Outcome::ModelFailure))
+        .count();
+    let infrastructure_failures = captures
+        .iter()
+        .filter(|capture| matches!(capture.outcome, Outcome::InfrastructureFailure))
         .count();
     let words = |score: &Score| {
         score
@@ -268,6 +314,10 @@ pub fn run(request: Value) -> crate::Result<Value> {
             "completed": completed,
             "scored": scored,
             "missing": missing,
+        },
+        "failureCounts": {
+            "modelFailures": model_failures,
+            "infrastructureFailures": infrastructure_failures,
         },
         "comparison": {
             "wordCount": change(words(&baseline), words(&candidate)),
