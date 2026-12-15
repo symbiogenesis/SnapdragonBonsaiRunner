@@ -909,3 +909,233 @@ fn message_actions_menu_stays_compact_and_uniform() {
         );
     }
 }
+
+#[test]
+fn desktop_stop_reload_and_retry_sequence_preserves_draft_history_and_paused_queue() {
+    for size in [[1180.0, 860.0], [480.0, 860.0]] {
+        for teardown_confirmed in [true, false] {
+            let mut chat = harness(size);
+            let prior_history = chat.state().app.committed.clone();
+            {
+                let app = &mut chat.state_mut().app;
+                app.model = ModelLifecycle::Preparing;
+                app.context_tokens = None;
+                app.input.clear();
+                app.set_status(
+                    "Preparing your local model… You can draft a message now.",
+                    false,
+                );
+            }
+            chat.run();
+
+            assert!(
+                chat.get_by_role_and_label(egui::Role::Button, "Send  ↑")
+                    .accesskit_node()
+                    .is_disabled(),
+                "size={size:?} Send must stay disabled during startup setup"
+            );
+            chat.get_by_role_and_label(egui::Role::MultilineTextInput, "Message")
+                .focus();
+            chat.run();
+            chat.get_by_role_and_label(egui::Role::MultilineTextInput, "Message")
+                .type_text("Drafted during startup setup 🌱");
+            chat.run();
+            chat.key_press(egui::Key::Enter);
+            chat.run();
+            assert_eq!(chat.state().app.input, "Drafted during startup setup 🌱");
+            assert!(matches!(
+                chat.state().commands.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+
+            chat.state_mut().app.model_event(Event::Starting);
+            chat.state_mut()
+                .app
+                .model_event(Event::ContextCapacity(131_072));
+            chat.state_mut().app.model_event(Event::Ready);
+            chat.run();
+            assert_eq!(chat.state().app.model, ModelLifecycle::Ready);
+            assert!(matches!(
+                chat.state().commands.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+            assert_eq!(chat.state().app.input, "Drafted during startup setup 🌱");
+            assert!(
+                !chat
+                    .get_by_role_and_label(egui::Role::Button, "Send  ↑")
+                    .accesskit_node()
+                    .is_disabled()
+            );
+
+            chat.get_by_role_and_label(egui::Role::Button, "Send  ↑")
+                .click();
+            chat.run();
+            assert!(matches!(
+                chat.state().commands.try_recv(),
+                Ok(Command::Send { text, .. }) if text == "Drafted during startup setup 🌱"
+            ));
+            assert!(matches!(
+                chat.state().commands.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+            assert_eq!(chat.state().app.model, ModelLifecycle::Generating);
+            assert!(chat.state().app.input.is_empty());
+
+            chat.get_by_role_and_label(egui::Role::MultilineTextInput, "Message")
+                .focus();
+            chat.run();
+            chat.get_by_role_and_label(egui::Role::MultilineTextInput, "Message")
+                .type_text("Queued prompt after stop");
+            chat.run();
+            chat.get_by_role_and_label(egui::Role::Button, "Queue  ↑")
+                .click();
+            chat.run();
+            assert_eq!(chat.state().app.queued_messages.len(), 1);
+            assert_eq!(
+                chat.state().app.queued_messages[0].text,
+                "Queued prompt after stop"
+            );
+            assert!(matches!(
+                chat.state().commands.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+
+            chat.get_by_role_and_label(egui::Role::MultilineTextInput, "Message")
+                .focus();
+            chat.run();
+            chat.get_by_role_and_label(egui::Role::MultilineTextInput, "Message")
+                .type_text("Keep my newer draft 🚀");
+            chat.run();
+            assert_eq!(chat.state().app.input, "Keep my newer draft 🚀");
+
+            chat.get_by_role_and_label(egui::Role::Button, "Stop")
+                .click();
+            chat.run();
+            assert!(matches!(
+                chat.state().commands.try_recv(),
+                Ok(Command::Stop)
+            ));
+            assert_eq!(chat.state().app.model, ModelLifecycle::StoppingGeneration);
+            assert!(chat.state().app.queue_paused);
+
+            // Pending teardown stays locked even if a stale Ready arrives.
+            chat.state_mut().app.model_event(Event::Rejected {
+                message: "Teardown awaiting confirmation.".into(),
+                text: "Drafted during startup setup 🌱".into(),
+                retry_required: true,
+            });
+            chat.state_mut().app.model_event(Event::Ready);
+            chat.run();
+            assert_eq!(chat.state().app.model, ModelLifecycle::AwaitingTeardown);
+            assert!(
+                chat.get_by_role_and_label(egui::Role::Button, "Send  ↑")
+                    .accesskit_node()
+                    .is_disabled()
+            );
+            for blocked in ["Reload model", "Retry model", "Retry response"] {
+                assert!(
+                    chat.query_by_role_and_label(egui::Role::Button, blocked)
+                        .is_none(),
+                    "size={size:?} {blocked} must remain hidden during AwaitingTeardown"
+                );
+            }
+
+            let verdict = if teardown_confirmed {
+                Event::Retryable("Broker and model teardown confirmed.".into())
+            } else {
+                Event::Failed("Owned teardown could not be verified.".into())
+            };
+            chat.state_mut().app.model_event(verdict);
+            chat.run();
+            assert!(chat.query_by_label("Model needs attention").is_some());
+            chat.get_by_role_and_label(egui::Role::Button, "Dismiss alert")
+                .click();
+            chat.run();
+            assert!(chat.query_by_label("Model needs attention").is_none());
+
+            if teardown_confirmed {
+                assert_eq!(chat.state().app.model, ModelLifecycle::Retryable);
+                assert!(
+                    chat.query_by_role_and_label(egui::Role::Button, "Retry response")
+                        .is_none()
+                );
+                let reload = chat.get_by_role_and_label(egui::Role::Button, "Reload model");
+                let reload_rect = reload.rect();
+                assert!(reload_rect.left() >= 0.0 && reload_rect.right() <= size[0]);
+                reload.click();
+                chat.run();
+                assert!(matches!(
+                    chat.state().commands.try_recv(),
+                    Ok(Command::Retry)
+                ));
+                assert_eq!(chat.state().app.model, ModelLifecycle::Restarting);
+
+                // Stale Ready before Starting must not unlock the session early.
+                chat.state_mut().app.model_event(Event::Ready);
+                chat.run();
+                assert_eq!(chat.state().app.model, ModelLifecycle::Restarting);
+
+                chat.state_mut().app.model_event(Event::Starting);
+                chat.state_mut()
+                    .app
+                    .model_event(Event::ContextCapacity(65_536));
+                chat.state_mut().app.model_event(Event::Ready);
+                chat.run();
+                assert_eq!(chat.state().app.model, ModelLifecycle::Ready);
+                assert_eq!(chat.state().app.context_tokens, Some(65_536));
+                // Ready after Reload must never auto-send the interrupted prompt or queued prompt.
+                assert!(matches!(
+                    chat.state().commands.try_recv(),
+                    Err(mpsc::TryRecvError::Empty)
+                ));
+                assert_eq!(chat.state().app.input, "Keep my newer draft 🚀");
+                assert!(chat.state().app.committed == prior_history);
+                assert!(chat.state().app.queue_paused);
+                assert_eq!(chat.state().app.queued_messages.len(), 1);
+                assert_eq!(
+                    chat.state().app.queued_messages[0].text,
+                    "Queued prompt after stop"
+                );
+
+                let retry = chat.get_by_role_and_label(egui::Role::Button, "Retry response");
+                let retry_rect = retry.rect();
+                assert!(retry_rect.left() >= 0.0 && retry_rect.right() <= size[0]);
+                retry.click();
+                chat.run();
+                assert!(matches!(
+                    chat.state().commands.try_recv(),
+                    Ok(Command::Send { text, .. }) if text == "Drafted during startup setup 🌱"
+                ));
+                assert!(matches!(
+                    chat.state().commands.try_recv(),
+                    Err(mpsc::TryRecvError::Empty)
+                ));
+            } else {
+                assert_eq!(chat.state().app.model, ModelLifecycle::Unavailable);
+                assert!(
+                    chat.get_by_role_and_label(egui::Role::Button, "Send  ↑")
+                        .accesskit_node()
+                        .is_disabled()
+                );
+                for unavailable in ["Reload model", "Retry model", "Retry response"] {
+                    assert!(
+                        chat.query_by_role_and_label(egui::Role::Button, unavailable)
+                            .is_none(),
+                        "size={size:?} {unavailable} must remain unavailable after unconfirmed teardown"
+                    );
+                }
+                assert!(matches!(
+                    chat.state().commands.try_recv(),
+                    Err(mpsc::TryRecvError::Empty)
+                ));
+            }
+
+            let app = &chat.state().app;
+            assert_eq!(app.input, "Keep my newer draft 🚀");
+            assert!(app.committed == prior_history);
+            assert!(app.queue_paused);
+            assert_eq!(app.queued_messages.len(), 1);
+            assert_eq!(app.queued_messages[0].text, "Queued prompt after stop");
+        }
+    }
+}
