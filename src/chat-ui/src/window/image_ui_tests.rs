@@ -726,7 +726,9 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
                 source: egui::MouseWheelSource::Trackpad,
                 modifiers: egui::Modifiers::NONE,
             });
-            chat.run();
+            chat.run_steps(4);
+            chat.hover_at(egui::pos2(2.0, 2.0));
+            chat.step();
 
             let actions_rect = chat
                 .get_by_role_and_label(egui::Role::Button, "Actions for message 2")
