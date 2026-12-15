@@ -724,8 +724,16 @@ pub fn run(value: Value) -> crate::Result<Value> {
         "Storage": {"Selected": request.data_path.is_some(), "Path": request.data_path, "AvailableBytes": available_disk},
         "EvidenceDirectory": working, "ElapsedMilliseconds": started.elapsed().as_millis(), "Gaps": gaps,
         "Qualification": "Inventory only; engine correctness, backend readiness, performance and daily security remain unqualified."});
-    if let Some(path) = request.output_path {
-        crate::bounded_input::write_pretty_json_new(&path, &report)?;
+    finalize_report(working_guard, request.output_path.as_deref(), report)
+}
+
+fn finalize_report(
+    mut working_guard: crate::fs_guard::TempDirGuard,
+    output_path: Option<&Path>,
+    report: Value,
+) -> crate::Result<Value> {
+    if let Some(path) = output_path {
+        crate::bounded_input::write_pretty_json_new(path, &report)?;
     }
     working_guard.disarm();
     Ok(report)
@@ -1083,6 +1091,178 @@ mod tests {
             .ok_or("Expected reported version line from active tool probe.")?;
         assert!(!reported.trim().is_empty());
         assert!(reported.chars().count() <= 1024);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "subprocess entry point; invoked only in a doctor probe fixture directory"]
+    fn hung_tool_probe_entrypoint() -> std::io::Result<()> {
+        let creation = bonsai_windows_process::current_process_creation_time()?;
+        fs::write(
+            "probe-pid.partial",
+            format!("{}\n{creation}", std::process::id()),
+        )?;
+        fs::rename("probe-pid.partial", "probe-pid.txt")?;
+        std::thread::sleep(Duration::from_secs(30));
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn doctor_terminates_hung_tool_probe_via_job_teardown() -> crate::Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-DoctorHungProbe")?;
+        let current_exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        let args = [
+            OsString::from("--exact"),
+            OsString::from("doctor::tests::hung_tool_probe_entrypoint"),
+            OsString::from("--ignored"),
+            OsString::from("--nocapture"),
+        ];
+        let result = probe_tool_with_args(
+            "HungProbe",
+            &current_exe,
+            &args,
+            "hung-probe",
+            &scratch,
+            Instant::now() + Duration::from_millis(1500),
+        );
+        assert_eq!(result["Name"], "HungProbe");
+        assert_eq!(result["Present"], true);
+        assert!(result["Version"].is_null());
+        assert_eq!(result["VersionStatus"], "command-failed");
+
+        let marker = scratch.join("probe-pid.txt");
+        assert!(
+            marker.is_file(),
+            "Hung child probe did not record its process identity before timeout."
+        );
+        let identity = fs::read_to_string(&marker).map_err(|error| error.to_string())?;
+        let (pid_text, creation_text) = identity
+            .split_once('\n')
+            .ok_or("Incomplete hung probe process identity.")?;
+        let pid: u32 = pid_text
+            .trim()
+            .parse()
+            .map_err(|error| format!("Invalid probe PID: {error}"))?;
+        let creation: u64 = creation_text
+            .trim()
+            .parse()
+            .map_err(|error| format!("Invalid probe creation time: {error}"))?;
+        let alive = bonsai_windows_process::ParentProcess::open(pid, creation)
+            .and_then(|process| process.ensure_alive());
+        assert!(
+            alive.is_err(),
+            "Hung child probe survived Job teardown after doctor deadline."
+        );
+
+        let log = fs::read_to_string(scratch.join("hung-probe.log"))
+            .map_err(|error| error.to_string())?;
+        assert!(log.contains("timed out"));
+        assert!(log.contains("Owned process cleanup: confirmed"));
+        Ok(())
+    }
+
+    #[test]
+    fn doctor_publishes_schema_v2_receipt_and_cleans_up_staging_on_error() -> crate::Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-DoctorReceipt")?;
+        let missing_parent = scratch.join("missing/doctor.json");
+        assert!(run(json!({"outputPath": missing_parent})).is_err());
+        assert!(!scratch.join("missing").exists());
+
+        let output_path = scratch.join("doctor-receipt.json");
+        let report = run(json!({"outputPath": &output_path}))?;
+        let evidence_dir = PathBuf::from(
+            report["EvidenceDirectory"]
+                .as_str()
+                .ok_or("Missing EvidenceDirectory in doctor receipt.")?,
+        );
+        assert!(evidence_dir.is_dir());
+        crate::fs_guard::remove_dir_all_with_retry(&evidence_dir)
+            .map_err(|error| error.to_string())?;
+
+        assert!(output_path.is_file());
+        let written_bytes = fs::read(&output_path).map_err(|error| error.to_string())?;
+        let disk_report: Value =
+            serde_json::from_slice(&written_bytes).map_err(|error| error.to_string())?;
+        assert_eq!(disk_report, report);
+        assert_eq!(report["SchemaVersion"], 2);
+        assert_eq!(report["Kind"], "runner-native-doctor");
+        assert_eq!(report["Runtime"]["Implementation"], "native Rust");
+        assert!(report["NativeGpuObservations"].is_null());
+        assert!(report["NativeOpenClObservations"].is_null());
+        assert_eq!(
+            report["SnapdragonSkuObservation"]["independently_verified"],
+            false
+        );
+        assert_eq!(report["Firmware"]["serials_omitted"], true);
+        assert_eq!(report["PinnedRuntimeInventory"]["status"], "not-selected");
+        assert_eq!(
+            report["PinnedRuntimeInventory"]["source"],
+            "config/prism-inference.lock.json"
+        );
+        assert_eq!(
+            report["SignedBackendReadiness"]["vulkan"]["status"],
+            "not-selected"
+        );
+        assert_eq!(report["Storage"]["Selected"], false);
+        assert!(
+            report["Tools"]
+                .as_array()
+                .is_some_and(|tools| tools.len() == 5)
+        );
+        assert!(
+            report["Gaps"]
+                .as_array()
+                .is_some_and(|gaps| !gaps.is_empty())
+        );
+        for key in [
+            "SchemaVersion",
+            "Kind",
+            "Capabilities",
+            "OperatingSystem",
+            "Runtime",
+            "Processors",
+            "Graphics",
+            "NativeCpuObservations",
+            "NativeGpuObservations",
+            "NativeOpenClObservations",
+            "SnapdragonSkuObservation",
+            "Memory",
+            "Computer",
+            "Firmware",
+            "NativeDeviceObservations",
+            "PinnedRuntimeInventory",
+            "SignedBackendReadiness",
+            "CpuCompatibilityIdentity",
+            "Tools",
+            "Storage",
+            "EvidenceDirectory",
+            "ElapsedMilliseconds",
+            "Gaps",
+            "Qualification",
+        ] {
+            assert!(
+                report.get(key).is_some(),
+                "Missing doctor schema v2 field: {key}"
+            );
+        }
+
+        assert!(run(json!({"outputPath": &output_path})).is_err());
+        assert_eq!(
+            fs::read(&output_path).map_err(|error| error.to_string())?,
+            written_bytes
+        );
+
+        let guard = crate::fs_guard::TempDirGuard::staging("DoctorErrCleanup")?;
+        let staged_dir = guard.as_ref().to_path_buf();
+        assert!(staged_dir.is_dir());
+        assert!(finalize_report(guard, Some(&output_path), json!({"SchemaVersion": 2})).is_err());
+        assert!(!staged_dir.exists());
+        assert_eq!(
+            fs::read(&output_path).map_err(|error| error.to_string())?,
+            written_bytes
+        );
         Ok(())
     }
 }
