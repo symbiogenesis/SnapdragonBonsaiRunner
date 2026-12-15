@@ -288,3 +288,229 @@ fn blinded_reviews_require_both_verdicts_and_independent_frozen_provenance() -> 
     assert!(evaluate(producer.clone(), refrozen_pins(&producer, pins)?).is_err());
     Ok(())
 }
+
+fn fixture_with_ceilings() -> crate::Result<(Value, Value, Value)> {
+    let (mut declaration, mut evidence, pins) = fixture()?;
+    declaration["responsivenessCeilings"] = json!({
+        "maxTtftMilliseconds": 400.0,
+        "maxEndToEndMilliseconds": 1200.0,
+        "minDecodeTokensPerSecond": 20.0
+    });
+    declaration["workloads"][0]["responsivenessCeilings"] = json!({
+        "maxTtftMilliseconds": 800.0,
+        "maxEndToEndMilliseconds": 1500.0
+    });
+    let plan = run(json!({"operation": "plan", "declaration": declaration}))?;
+    evidence["planSha256"] = plan["planSha256"].clone();
+    for pair in 0..3 {
+        evidence["pairs"][pair]["candidate"]["ttftMilliseconds"] =
+            json!(if pair == 0 { 650.0 } else { 250.0 });
+        evidence["pairs"][pair]["candidate"]["decodeTokensPerSecond"] = json!(24.5);
+    }
+    Ok((declaration, evidence, pins))
+}
+
+#[test]
+fn direct_responsiveness_ceilings_pass_and_gate_capacity_led_usability() -> crate::Result<()> {
+    // Backward-compatible schema-2 replay without declared ceilings keeps existing verdict
+    // while refusing to claim capacity-led usability without direct responsiveness checks.
+    let (legacy_decl, legacy_evidence, legacy_pins) = fixture()?;
+    let legacy = run(json!({
+        "operation": "review",
+        "declaration": legacy_decl,
+        "evidence": legacy_evidence,
+        "reviewPins": legacy_pins
+    }))?;
+    assert_eq!(legacy["status"], "packet-gates-met");
+    assert_eq!(legacy["directResponsivenessPassed"], Value::Null);
+    assert_eq!(legacy["capacityLedUsabilityPassed"], false);
+    assert_eq!(legacy["pairs"][0]["directResponsivenessRequired"], false);
+    assert_eq!(
+        legacy["pairs"][0]["directResponsivenessPassed"],
+        Value::Null
+    );
+
+    // Invalid ceiling declarations are rejected at plan time.
+    let (mut bad_decl, _, _) = fixture_with_ceilings()?;
+    for bad_ceiling in [
+        json!({}),
+        json!({"maxTtftMilliseconds": 0.0}),
+        json!({"maxEndToEndMilliseconds": -5.0}),
+        json!({"minDecodeTokensPerSecond": 0.0}),
+        json!({"maxTtftMilliseconds": 2000.0, "maxEndToEndMilliseconds": 1000.0}),
+    ] {
+        bad_decl["responsivenessCeilings"] = bad_ceiling;
+        assert!(run(json!({"operation": "plan", "declaration": bad_decl})).is_err());
+    }
+
+    let (declaration, evidence, pins) = fixture_with_ceilings()?;
+    let evaluate = |value| {
+        run(json!({
+            "operation": "review",
+            "declaration": declaration,
+            "evidence": value,
+            "reviewPins": pins
+        }))
+    };
+
+    let passing = evaluate(evidence.clone())?;
+    assert_eq!(passing["status"], "packet-gates-met");
+    assert_eq!(passing["packetGatesMet"], true);
+    assert_eq!(passing["directResponsivenessPassed"], true);
+    assert_eq!(passing["capacityLedUsabilityPassed"], true);
+    assert_eq!(passing["responsivenessEvidencePending"], false);
+    for pair in 0..3 {
+        assert_eq!(passing["pairs"][pair]["directResponsivenessRequired"], true);
+        assert_eq!(passing["pairs"][pair]["directResponsivenessPassed"], true);
+        assert_eq!(
+            passing["pairs"][pair]["directResponsiveness"]["eligiblePower"],
+            true
+        );
+        assert_eq!(
+            passing["pairs"][pair]["directResponsiveness"]["ttftPassed"],
+            true
+        );
+        assert_eq!(
+            passing["pairs"][pair]["directResponsiveness"]["endToEndPassed"],
+            true
+        );
+        assert_eq!(
+            passing["pairs"][pair]["directResponsiveness"]["decodeTokensPerSecondPassed"],
+            true
+        );
+    }
+
+    // When baseline power is unknown, comparative latency stays null/unresolved,
+    // while eligible candidate direct responsiveness unlocks capacity-led usability.
+    let mut baseline_unknown_power = evidence;
+    baseline_unknown_power["pairs"][0]["baseline"]["powerAfter"]["acConnected"] = Value::Null;
+    let capacity_led = evaluate(baseline_unknown_power)?;
+    assert_eq!(capacity_led["status"], "pending");
+    assert_eq!(capacity_led["packetGatesMet"], false);
+    assert_eq!(capacity_led["responsivenessEvidencePending"], true);
+    assert_eq!(
+        capacity_led["pairs"][0]["qualifiedLatencyPassed"],
+        Value::Null
+    );
+    assert_eq!(capacity_led["pairs"][0]["directResponsivenessPassed"], true);
+    assert_eq!(capacity_led["directResponsivenessPassed"], true);
+    assert_eq!(capacity_led["capacityLedUsabilityPassed"], true);
+    Ok(())
+}
+
+#[test]
+fn direct_responsiveness_ceiling_failure_returns_no_go_and_blocks_usability() -> crate::Result<()> {
+    let (declaration, evidence, pins) = fixture_with_ceilings()?;
+    let evaluate = |value| {
+        run(json!({
+            "operation": "review",
+            "declaration": declaration,
+            "evidence": value,
+            "reviewPins": pins
+        }))
+    };
+
+    for (pair, field, value) in [
+        (0_usize, "ttftMilliseconds", json!(850.0)),
+        (1, "endToEndMilliseconds", json!(1250.0)),
+        (2, "decodeTokensPerSecond", json!(19.5)),
+    ] {
+        let mut failing = evidence.clone();
+        failing["pairs"][pair]["candidate"][field] = value;
+        let result = evaluate(failing)?;
+        assert_eq!(result["status"], "no-go", "{field}");
+        assert_eq!(result["packetGatesMet"], false, "{field}");
+        assert_eq!(result["directResponsivenessPassed"], false, "{field}");
+        assert_eq!(result["capacityLedUsabilityPassed"], false, "{field}");
+        assert_eq!(
+            result["pairs"][pair]["directResponsivenessPassed"], false,
+            "{field}"
+        );
+        assert_eq!(result["pairs"][pair]["passed"], false, "{field}");
+    }
+
+    // Inconsistent or non-positive candidate timing observations are rejected.
+    for (field, value) in [
+        ("ttftMilliseconds", json!(0.0)),
+        ("ttftMilliseconds", json!(1200.0)),
+        ("decodeTokensPerSecond", json!(-1.0)),
+    ] {
+        let mut invalid = evidence.clone();
+        invalid["pairs"][1]["candidate"][field] = value;
+        assert!(evaluate(invalid).is_err(), "{field}");
+    }
+    Ok(())
+}
+
+#[test]
+fn ineligible_candidate_timing_keeps_latency_unresolved_and_blocks_capacity_led_usability()
+-> crate::Result<()> {
+    let (declaration, evidence, pins) = fixture_with_ceilings()?;
+    let evaluate = |value| {
+        run(json!({
+            "operation": "review",
+            "declaration": declaration,
+            "evidence": value,
+            "reviewPins": pins
+        }))
+    };
+
+    for (label, pointer, value) in [
+        (
+            "interrupted-power",
+            "/pairs/0/candidate/uninterruptedPowerObserved",
+            json!(false),
+        ),
+        (
+            "unknown-ac-after",
+            "/pairs/0/candidate/powerAfter/acConnected",
+            Value::Null,
+        ),
+        (
+            "battery-saver-changed",
+            "/pairs/0/candidate/powerAfter/batterySaver",
+            json!(true),
+        ),
+    ] {
+        let mut ineligible = evidence.clone();
+        *ineligible
+            .pointer_mut(pointer)
+            .ok_or("Missing fixture field.")? = value;
+        // Even with raw numbers above ceilings, ineligible timing remains unresolved (pending),
+        // comparative latency stays null, and capacity-led usability stays blocked.
+        ineligible["pairs"][0]["candidate"]["endToEndMilliseconds"] = json!(2500.0);
+        let result = evaluate(ineligible)?;
+        assert_eq!(result["status"], "pending", "{label}");
+        assert_eq!(result["packetGatesMet"], false, "{label}");
+        assert_eq!(result["responsivenessEvidencePending"], true, "{label}");
+        assert_eq!(result["capacityLedUsabilityPassed"], false, "{label}");
+        assert_eq!(
+            result["pairs"][0]["qualifiedLatencyPassed"],
+            Value::Null,
+            "{label}"
+        );
+        assert_eq!(
+            result["pairs"][0]["directResponsivenessPassed"],
+            Value::Null,
+            "{label}"
+        );
+        assert_eq!(
+            result["pairs"][0]["directResponsiveness"]["eligiblePower"], false,
+            "{label}"
+        );
+    }
+
+    // Missing required direct observation leaves direct responsiveness pending and blocks usability.
+    let mut missing_ttft = evidence;
+    missing_ttft["pairs"][1]["candidate"]["ttftMilliseconds"] = Value::Null;
+    let result = evaluate(missing_ttft)?;
+    assert_eq!(result["status"], "pending");
+    assert_eq!(result["responsivenessEvidencePending"], true);
+    assert_eq!(result["capacityLedUsabilityPassed"], false);
+    assert_eq!(result["pairs"][1]["qualifiedLatencyPassed"], true);
+    assert_eq!(
+        result["pairs"][1]["directResponsivenessPassed"],
+        Value::Null
+    );
+    Ok(())
+}

@@ -70,6 +70,19 @@ struct Declaration {
     candidate_author_id: String,
     capture_producer_id: String,
     workloads: [Workload; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    responsiveness_ceilings: Option<ResponsivenessCeilings>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ResponsivenessCeilings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_ttft_milliseconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_end_to_end_milliseconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    min_decode_tokens_per_second: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -110,6 +123,8 @@ struct Workload {
     prompt_sha256: String,
     rubric_sha256: String,
     objective_checks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    responsiveness_ceilings: Option<ResponsivenessCeilings>,
 }
 
 #[derive(Deserialize)]
@@ -164,7 +179,11 @@ struct Arm {
     peak_kv_bytes: u64,
     kv_observation_tokens: u32,
     extra_failed_or_retried_requests: u32,
+    #[serde(default)]
+    ttft_milliseconds: Option<f64>,
     end_to_end_milliseconds: Option<f64>,
+    #[serde(default)]
+    decode_tokens_per_second: Option<f64>,
     power_before: Power,
     power_after: Power,
     uninterrupted_power_observed: bool,
@@ -337,8 +356,51 @@ fn validate_identities(ids: &Identities) -> crate::Result<()> {
     )
 }
 
+fn validate_ceilings(ceilings: &ResponsivenessCeilings) -> crate::Result<()> {
+    let valid_positive = |value: Option<f64>| value.is_none_or(|v| v.is_finite() && v > 0.0);
+    require(
+        (ceilings.max_ttft_milliseconds.is_some()
+            || ceilings.max_end_to_end_milliseconds.is_some()
+            || ceilings.min_decode_tokens_per_second.is_some())
+            && valid_positive(ceilings.max_ttft_milliseconds)
+            && valid_positive(ceilings.max_end_to_end_milliseconds)
+            && valid_positive(ceilings.min_decode_tokens_per_second)
+            && ceilings
+                .max_ttft_milliseconds
+                .zip(ceilings.max_end_to_end_milliseconds)
+                .is_none_or(|(ttft, e2e)| ttft <= e2e),
+        "Predeclared direct responsiveness ceilings must be finite positive limits with TTFT <= end-to-end.",
+    )
+}
+
+fn effective_ceilings(
+    declaration: &Declaration,
+    workload: &Workload,
+) -> Option<ResponsivenessCeilings> {
+    match (
+        declaration.responsiveness_ceilings.as_ref(),
+        workload.responsiveness_ceilings.as_ref(),
+    ) {
+        (None, None) => None,
+        (Some(base), None) => Some(base.clone()),
+        (None, Some(task)) => Some(task.clone()),
+        (Some(base), Some(task)) => Some(ResponsivenessCeilings {
+            max_ttft_milliseconds: task.max_ttft_milliseconds.or(base.max_ttft_milliseconds),
+            max_end_to_end_milliseconds: task
+                .max_end_to_end_milliseconds
+                .or(base.max_end_to_end_milliseconds),
+            min_decode_tokens_per_second: task
+                .min_decode_tokens_per_second
+                .or(base.min_decode_tokens_per_second),
+        }),
+    }
+}
+
 fn policy(declaration: &Declaration) -> crate::Result<Value> {
     validate_identities(&declaration.identities)?;
+    if let Some(ceilings) = &declaration.responsiveness_ceilings {
+        validate_ceilings(ceilings)?;
+    }
     require(
         concrete(&declaration.candidate_author_id) && concrete(&declaration.capture_producer_id),
         "Declare the candidate author and capture producer before review.",
@@ -357,6 +419,12 @@ fn policy(declaration: &Declaration) -> crate::Result<Value> {
         "instructions",
         "creative-continuation",
     ]) {
+        if let Some(ceilings) = &workload.responsiveness_ceilings {
+            validate_ceilings(ceilings)?;
+        }
+        if let Some(effective) = effective_ceilings(declaration, workload) {
+            validate_ceilings(&effective)?;
+        }
         require(
             workload.id == expected
                 && is_lower_hex(&workload.prompt_sha256, 64)
@@ -444,9 +512,100 @@ fn validate_arm(arm: &Arm, ids: &Identities, profile: &str) -> crate::Result<()>
             .iter()
             .all(|charge| charge.is_none_or(|value| value <= 100))
             && arm
+                .ttft_milliseconds
+                .is_none_or(|value| value.is_finite() && value > 0.0)
+            && arm
                 .end_to_end_milliseconds
-                .is_none_or(|value| value.is_finite() && value > 0.0),
+                .is_none_or(|value| value.is_finite() && value > 0.0)
+            && arm
+                .decode_tokens_per_second
+                .is_none_or(|value| value.is_finite() && value > 0.0)
+            && arm
+                .ttft_milliseconds
+                .zip(arm.end_to_end_milliseconds)
+                .is_none_or(|(ttft, e2e)| ttft <= e2e),
         "Capture has invalid complete-task peak memory, power or latency observations.",
+    )
+}
+
+fn eligible_arm_power(arm: &Arm) -> bool {
+    arm.uninterrupted_power_observed
+        && arm.power_before.ac_connected.is_some()
+        && arm.power_before.battery_saver.is_some()
+        && arm.power_before.ac_connected == arm.power_after.ac_connected
+        && arm.power_before.battery_saver == arm.power_after.battery_saver
+}
+
+fn evaluate_direct_responsiveness(
+    candidate: &Arm,
+    ceilings: Option<&ResponsivenessCeilings>,
+) -> (Option<bool>, Value) {
+    let eligible_power = eligible_arm_power(candidate);
+    let Some(ceilings) = ceilings else {
+        return (
+            None,
+            json!({
+                "required": false,
+                "eligiblePower": eligible_power,
+            }),
+        );
+    };
+    let check = |limit: Option<f64>, observed: Option<f64>, passes: fn(f64, f64) -> bool| {
+        limit.map(|ceiling| {
+            if eligible_power {
+                observed.map(|value| passes(value, ceiling))
+            } else {
+                None
+            }
+        })
+    };
+    let ttft_passed = check(
+        ceilings.max_ttft_milliseconds,
+        candidate.ttft_milliseconds,
+        |value, ceiling| value <= ceiling,
+    );
+    let e2e_passed = check(
+        ceilings.max_end_to_end_milliseconds,
+        candidate.end_to_end_milliseconds,
+        |value, ceiling| value <= ceiling,
+    );
+    let decode_tps_passed = check(
+        ceilings.min_decode_tokens_per_second,
+        candidate.decode_tokens_per_second,
+        |value, ceiling| value >= ceiling,
+    );
+    let checks = [ttft_passed, e2e_passed, decode_tps_passed];
+    let overall = if checks
+        .into_iter()
+        .flatten()
+        .any(|result| result == Some(false))
+    {
+        Some(false)
+    } else if checks
+        .into_iter()
+        .flatten()
+        .all(|result| result == Some(true))
+    {
+        Some(true)
+    } else {
+        None
+    };
+    (
+        overall,
+        json!({
+            "required": true,
+            "eligiblePower": eligible_power,
+            "ceilings": ceilings,
+            "observed": {
+                "ttftMilliseconds": candidate.ttft_milliseconds,
+                "endToEndMilliseconds": candidate.end_to_end_milliseconds,
+                "decodeTokensPerSecond": candidate.decode_tokens_per_second,
+            },
+            "ttftPassed": ttft_passed.flatten(),
+            "endToEndPassed": e2e_passed.flatten(),
+            "decodeTokensPerSecondPassed": decode_tps_passed.flatten(),
+            "passed": overall,
+        }),
     )
 }
 
@@ -634,9 +793,10 @@ fn quality_result(
 fn pair_result(
     pair: &Pair,
     workload: &Workload,
-    ids: &Identities,
+    declaration: &Declaration,
     quality: &PairQuality,
 ) -> crate::Result<Value> {
+    let ids = &declaration.identities;
     require(
         pair.id == workload.id && sha256(pair.prompt.as_bytes()) == workload.prompt_sha256,
         "Capture prompt bytes or workload order differs from the declared held-out corpus.",
@@ -685,19 +845,31 @@ fn pair_result(
     } else {
         None
     };
-    let passed =
-        if quality_passed == Some(false) || !cache_memory || !deep_memory || latency == Some(false)
-        {
-            Some(false)
-        } else if quality_passed == Some(true) && latency == Some(true) {
-            Some(true)
-        } else {
-            None
-        };
+    let ceilings = effective_ceilings(declaration, workload);
+    let (direct_responsiveness, direct_responsiveness_details) =
+        evaluate_direct_responsiveness(&pair.candidate, ceilings.as_ref());
+    let passed = if quality_passed == Some(false)
+        || !cache_memory
+        || !deep_memory
+        || latency == Some(false)
+        || direct_responsiveness == Some(false)
+    {
+        Some(false)
+    } else if quality_passed == Some(true)
+        && latency == Some(true)
+        && (ceilings.is_none() || direct_responsiveness == Some(true))
+    {
+        Some(true)
+    } else {
+        None
+    };
     Ok(json!({"id": pair.id, "qualityPassed": quality_passed,
         "objectivePassed": objective_passed, "reviewVerdicts": quality.review_verdicts,
         "cacheMemoryPassed": cache_memory, "deepProcessMemoryPassed": deep_memory,
         "privateSavingsBytes": private_savings, "qualifiedLatencyPassed": latency,
+        "directResponsivenessRequired": ceilings.is_some(),
+        "directResponsivenessPassed": direct_responsiveness,
+        "directResponsiveness": direct_responsiveness_details,
         "baselineAnswerSha256": pair.baseline.answer_sha256,
         "candidateAnswerSha256": pair.candidate.answer_sha256,
         "power": {"baselineBefore": pair.baseline.power_before, "baselineAfter": pair.baseline.power_after,
@@ -745,9 +917,7 @@ fn review(
         .iter()
         .zip(&declaration.workloads)
         .zip(&qualities)
-        .map(|((pair, workload), quality)| {
-            pair_result(pair, workload, &declaration.identities, quality)
-        })
+        .map(|((pair, workload), quality)| pair_result(pair, workload, declaration, quality))
         .collect::<crate::Result<Vec<_>>>()?;
     // Three integer-usefulness pairs have a maximum total drop of 1, i.e.
     // mean <= 0.5. Never average away a failing assessment.
@@ -767,9 +937,33 @@ fn review(
     let passed = controls_pass
         && pairs.iter().all(|pair| pair["passed"] == true)
         && mean_quality_passed == Some(true);
-    let unqualified_latency = pairs
+    let direct_responsiveness_passed = if pairs
         .iter()
-        .any(|pair| pair["qualifiedLatencyPassed"].is_null());
+        .any(|pair| pair["directResponsivenessPassed"] == false)
+    {
+        Some(false)
+    } else if pairs.iter().all(|pair| {
+        pair["directResponsivenessRequired"] == true && pair["directResponsivenessPassed"] == true
+    }) {
+        Some(true)
+    } else {
+        None
+    };
+    let capacity_led_usability_passed = controls_pass
+        && mean_quality_passed == Some(true)
+        && direct_responsiveness_passed == Some(true)
+        && pairs.iter().all(|pair| {
+            pair["qualityPassed"] == true
+                && pair["objectivePassed"] == true
+                && pair["cacheMemoryPassed"] == true
+                && pair["deepProcessMemoryPassed"] == true
+                && pair["qualifiedLatencyPassed"] != false
+        });
+    let responsiveness_pending = pairs.iter().any(|pair| {
+        pair["qualifiedLatencyPassed"].is_null()
+            || (pair["directResponsivenessRequired"] == true
+                && pair["directResponsivenessPassed"].is_null())
+    });
     Ok(
         json!({"schemaVersion": 2, "planSha256": evidence.plan_sha256,
         "status": if no_go {"no-go"} else if passed {"packet-gates-met"} else {"pending"},
@@ -779,7 +973,9 @@ fn review(
         "worstAssessmentQualityDrop": quality_drops[0].zip(quality_drops[1]).map(|(first, second)| first.max(second)),
         "controlsPassed": controls_pass,
         "controls": controls, "pairs": pairs,
-        "responsivenessEvidencePending": unqualified_latency,
+        "directResponsivenessPassed": direct_responsiveness_passed,
+        "capacityLedUsabilityPassed": capacity_led_usability_passed,
+        "responsivenessEvidencePending": responsiveness_pending,
         "limits": "Offline packet integrity and bounded technical thresholds only; does not authenticate reviewer or producer provenance, prove independent review, collect trials, qualify releases or change defaults. Three prompts have limited statistical confidence. Unknown/mismatched or endpoint-only power provides no comparative timing/energy verdict; capacity-led usability remains pending until eligible direct responsiveness evidence meets frozen absolute limits. Preserve explicit FP16 recovery and existing context/admission bounds."}),
     )
 }
