@@ -1091,3 +1091,161 @@ fn context_limit_notice_stays_with_the_request_owner_until_its_next_send() {
     assert!(!state.transcript.history_limited);
     assert!(matches!(commands.try_recv(), Ok(Command::Send { .. })));
 }
+
+#[test]
+fn stop_and_opt_out_toggling_mid_background_reply_preserves_ownership_and_erasure() -> io::Result<()>
+{
+    // Part A: Controlled recovery verifies Stop + rapid opt-out toggling mid-background-reply
+    // never lets late model events or stale save/erase acks clear deletion intent.
+    {
+        let (mut state, commands, _events, owner) = background();
+        let selected = state.active_conversation;
+        let (store, controlled) = crate::recovery::Recovery::controlled();
+        state.recovery = Some(store);
+        state.save_conversations = true;
+
+        state.model_event(Event::Text("Partial background".into()));
+
+        state.save_conversations = false;
+        state.conversation_saving_changed();
+        assert!(state.recovery_erase_pending && state.recovery_flush_now && !state.recovery_dirty);
+        state.poll_recovery();
+        let first_erase = controlled.next_completion()?;
+        assert!(matches!(first_erase, crate::recovery::Event::Erased(_)));
+
+        // Re-enable briefly, queue a mid-reply save, then opt back out and Stop mid-reply.
+        state.save_conversations = true;
+        state.conversation_saving_changed();
+        state.poll_recovery();
+        let mid_save = controlled.next_completion()?;
+        assert!(matches!(mid_save, crate::recovery::Event::Saved(_)));
+
+        state.save_conversations = false;
+        state.conversation_saving_changed();
+        state.stop_generation();
+        assert!(matches!(commands.try_recv(), Ok(Command::Stop)));
+        state.model_event(Event::Text("Ignored after Stop".into()));
+        state.model_event(Event::Stopping("Original question".into()));
+        state.model_event(Event::Stopped);
+        assert!(!state.save_conversations);
+        assert!(state.recovery_erase_pending);
+
+        state.poll_recovery();
+        let final_erase = controlled.next_completion()?;
+        assert!(matches!(final_erase, crate::recovery::Event::Erased(_)));
+
+        controlled.complete(first_erase)?;
+        state.poll_recovery();
+        assert!(state.recovery_erase_pending);
+        controlled.complete(mid_save)?;
+        state.poll_recovery();
+        assert!(state.recovery_erase_pending);
+        controlled.complete(final_erase)?;
+        state.poll_recovery();
+        assert!(!state.recovery_erase_pending);
+        assert!(!state.save_conversations);
+        assert!(state.recovery_notice.contains("removed"));
+
+        // Even after elapsed autosave interval with `recovery_dirty` set by model events,
+        // opted-out state must never enqueue a Save.
+        state.last_recovery_save = Instant::now()
+            .checked_sub(Duration::from_secs(3))
+            .unwrap_or_else(Instant::now);
+        state.poll_recovery();
+        drop(controlled);
+
+        assert_eq!(state.model, ModelLifecycle::Ready);
+        assert_eq!(state.active_conversation, selected);
+        assert_eq!(state.input, "Browsing draft 🌱");
+        assert!(state.transcript.messages.is_empty() && state.committed.is_empty());
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::RestoreChat(history)) if history.is_empty()
+        ));
+
+        state.switch_conversation(owner);
+        assert_eq!(state.input, "Owner's next draft");
+        assert_eq!(state.committed.len(), 2);
+        assert_eq!(state.committed[1].content.as_ref(), "Partial background");
+        assert!(state.transcript.latest_interrupted(&state.committed));
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::RestoreChat(history)) if history.len() == 2
+        ));
+        assert!(commands.try_recv().is_err());
+    }
+
+    // Part B: Real DPAPI recovery erases existing artifacts and stays opted out across Stop + close.
+    let directory = crate::test_directory("bg-stop-optout")?;
+    let primary = directory.join("chat-recovery.dpapi");
+    let backup = directory.join("chat-recovery.backup.dpapi");
+    let preserved = directory.join("chat-recovery.preserved.dpapi");
+
+    {
+        let (commands, _incoming) = mpsc::channel();
+        let (_events, incoming_events) = client::event_channel();
+        let mut initial = State::create(commands, incoming_events, None, None);
+        initial.attach_recovery(crate::recovery::Recovery::open(&directory));
+        initial.memory.persistent_instructions = "Keep canon.".to_owned();
+        initial.recovery_dirty = true;
+        drop(initial);
+        assert!(primary.exists());
+    }
+
+    {
+        let (commands, incoming) = mpsc::channel();
+        let (_events, incoming_events) = client::event_channel();
+        let mut state = State::create(commands, incoming_events, None, None);
+        state.attach_recovery(crate::recovery::Recovery::open(&directory));
+        assert!(state.save_conversations);
+        assert_eq!(state.memory.persistent_instructions, "Keep canon.");
+        state.preview = false;
+        state.model = ModelLifecycle::Ready;
+        state.input = "Original question".into();
+        state.submit();
+        assert!(matches!(incoming.try_recv(), Ok(Command::Send { .. })));
+        let owner = state.active_conversation;
+        state.new_chat();
+        assert_ne!(state.active_conversation, owner);
+        state.input = "Browsing draft 🌱".into();
+        state.model_event(Event::Text("Partial background".into()));
+
+        state.save_conversations = false;
+        state.conversation_saving_changed();
+        state.stop_generation();
+        assert!(matches!(incoming.try_recv(), Ok(Command::Stop)));
+        state.model_event(Event::Stopping("Original question".into()));
+        state.model_event(Event::Stopped);
+        assert!(!state.save_conversations && state.recovery_erase_pending);
+        drop(state);
+    }
+
+    assert!(!primary.exists());
+    assert!(!backup.exists());
+    assert!(!preserved.exists());
+
+    {
+        let (commands, _incoming) = mpsc::channel();
+        let (_events, incoming_events) = client::event_channel();
+        let mut reopened = State::create(commands, incoming_events, None, None);
+        reopened.attach_recovery(crate::recovery::Recovery::open(&directory));
+        assert!(!reopened.save_conversations);
+        assert!(reopened.memory.is_default_empty());
+        assert!(reopened.committed.is_empty());
+        assert!(reopened.input.is_empty());
+        drop(reopened);
+    }
+
+    for name in [
+        "chat-recovery.dpapi",
+        "chat-recovery.backup.dpapi",
+        "chat-recovery.preserved.dpapi",
+        "chat-recovery.lock",
+    ] {
+        let path = directory.join(name);
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+    }
+    std::fs::remove_dir(directory)
+}

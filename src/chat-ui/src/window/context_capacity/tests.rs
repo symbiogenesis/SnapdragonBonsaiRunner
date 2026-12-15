@@ -860,3 +860,106 @@ fn incremental_context_history_matches_full_rescan_across_eviction_and_compactio
     assert!(!app.context_history.is_dirty());
     assert_eq!(app.context_history.rescans(), initial_rescans + 1);
 }
+
+#[test]
+fn context_ring_memory_estimate_aligns_with_memory_store_appendix_and_blank_line_boundaries()
+-> Result<(), &'static str> {
+    let (mut app, _commands) = state();
+    app.input = "keyword check".into();
+    let baseline = app.context_estimate();
+    assert_eq!(baseline.memory, 0);
+
+    // Each "[Context: X]\n<235 x's>" section is 512 eighth-token units (64 tokens).
+    // Joining two sections in one appendix adds "\n\n" (2 units -> 129 tokens).
+    let half_budget_body = "x".repeat(235);
+    app.memory.token_budget = crate::context_cards::MIN_TOKEN_BUDGET;
+    app.memory
+        .add_card("A", "keyword", &half_budget_body, true)?;
+    app.memory
+        .add_card("B", "keyword", &half_budget_body, true)?;
+    app.memory_revision = app.memory_revision.wrapping_add(1);
+
+    let same_appendix_capped = app.memory.resolve(&app.committed, &app.input);
+    assert_eq!(
+        same_appendix_capped.reports[1].decision,
+        crate::context_cards::CardDecision::SkippedBudgetExceeded
+    );
+    assert_eq!(same_appendix_capped.estimated_tokens, 64);
+    let est_capped = app.context_estimate();
+    assert_eq!(est_capped.memory, same_appendix_capped.estimated_tokens);
+    assert_eq!(
+        est_capped.total,
+        baseline.total + same_appendix_capped.estimated_tokens
+    );
+
+    // Raising the budget by 1 admits the "\n\n" separator + second pinned card.
+    app.memory.token_budget = crate::context_cards::MIN_TOKEN_BUDGET + 1;
+    app.memory_revision = app.memory_revision.wrapping_add(1);
+    let same_appendix_fits = app.memory.resolve(&app.committed, &app.input);
+    assert_eq!(
+        same_appendix_fits.reports[1].decision,
+        crate::context_cards::CardDecision::IncludedPinned
+    );
+    assert_eq!(same_appendix_fits.estimated_tokens, 129);
+    let est_joined = app.context_estimate();
+    assert_eq!(est_joined.memory, same_appendix_fits.estimated_tokens);
+    assert_eq!(
+        est_joined.total,
+        baseline.total + same_appendix_fits.estimated_tokens
+    );
+
+    // Splitting pinned vs triggered cards avoids joining across appendices, fitting in 128.
+    app.memory.token_budget = crate::context_cards::MIN_TOKEN_BUDGET;
+    app.memory.cards[1].pinned = false;
+    app.memory_revision = app.memory_revision.wrapping_add(1);
+    let split_appendix = app.memory.resolve(&app.committed, &app.input);
+    assert!(split_appendix.pinned_appendix.is_some());
+    assert!(split_appendix.triggered_appendix.is_some());
+    assert_eq!(split_appendix.estimated_tokens, 128);
+    let est_split = app.context_estimate();
+    assert_eq!(est_split.memory, split_appendix.estimated_tokens);
+    assert_eq!(
+        est_split.total,
+        baseline.total + split_appendix.estimated_tokens
+    );
+
+    // Exact capacity boundary reflects memory contribution in Pressure, remaining, and overflow.
+    app.context_tokens = Some(est_split.total);
+    let at_limit = app.context_estimate();
+    assert_eq!(at_limit.pressure(), Pressure::Near);
+    assert_eq!(at_limit.remaining(), 0);
+    assert_eq!(at_limit.overflow(), 0);
+    app.context_tokens = Some(est_split.total.saturating_sub(1));
+    let one_over = app.context_estimate();
+    assert_eq!(one_over.pressure(), Pressure::Over);
+    assert_eq!(one_over.overflow(), 1);
+
+    // Context Ring details popup displays Active memory and matching total.
+    let mut chat = harness([620.0, 640.0], "Question");
+    {
+        let app = &mut chat.state_mut().app;
+        app.input = "keyword check".into();
+        app.memory.token_budget = crate::context_cards::MIN_TOKEN_BUDGET;
+        app.memory
+            .add_card("A", "keyword", &half_budget_body, true)?;
+        app.memory
+            .add_card("B", "keyword", &half_budget_body, false)?;
+        app.memory_revision = app.memory_revision.wrapping_add(1);
+    }
+    let ui_estimate = chat.state_mut().app.context_estimate();
+    assert_eq!(ui_estimate.memory, 128);
+    let capacity = ui_estimate.total + 256;
+    chat.state_mut().app.context_tokens = Some(capacity);
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::Button, "Context")
+        .click();
+    chat.run();
+    assert!(chat.query_by_label("Active memory").is_some());
+    let expected_summary = format!(
+        "~{} / {} tokens",
+        tokens(ui_estimate.total),
+        tokens(capacity)
+    );
+    assert!(chat.query_by_label(expected_summary.as_str()).is_some());
+    Ok(())
+}

@@ -687,7 +687,7 @@ impl State {
         ))
     }
 
-    fn conversation_saving_changed(&mut self) {
+    pub(super) fn conversation_saving_changed(&mut self) {
         self.alerts
             .clear_dismissed(super::error_ui::AlertKind::Recovery);
         self.recovery_dirty = self.save_conversations;
@@ -3092,5 +3092,282 @@ mod tests {
         s.recovery_flush_now = false;
         s.model_event(client::Event::Failed("Synthetic failure".to_owned()));
         assert!(s.recovery_flush_now);
+    }
+
+    #[test]
+    fn memory_store_dpapi_encrypted_round_trip_and_opt_out_erase() -> io::Result<()> {
+        let directory = recovery_directory("memory-dpapi-optout")?;
+        let primary = directory.join("chat-recovery.dpapi");
+        let backup = directory.join("chat-recovery.backup.dpapi");
+
+        let mut original = state();
+        original.attach_recovery(crate::recovery::Recovery::open(&directory));
+        original.memory.persistent_instructions = "Use SI units and cite sources.".to_owned();
+        original.memory.token_budget = 1_536;
+        original.memory.search_conversations = true;
+        original
+            .memory
+            .add_card("Style", "rust, style", "Keep helpers pure.", true)
+            .map_err(io::Error::other)?;
+        original
+            .memory
+            .add_card("Domain", "zephyr", "Zephyr runs at 48 kHz.", false)
+            .map_err(io::Error::other)?;
+        let expected_memory = original.memory.clone();
+        original.recovery_dirty = true;
+        drop(original);
+
+        // Sealed DPAPI file must not leak plaintext memory instructions or cards.
+        let sealed = std::fs::read(&primary)?;
+        assert!(!sealed.windows(6).any(|window| window == b"Zephyr"));
+        assert!(!sealed.windows(8).any(|window| window == b"SI units"));
+
+        let mut restored = state();
+        restored.attach_recovery(crate::recovery::Recovery::open(&directory));
+        assert!(restored.save_conversations);
+        assert_eq!(restored.memory, expected_memory);
+
+        // Opting out erases DPAPI artifacts and prevents resurrection on reopen.
+        restored.save_conversations = false;
+        restored.recovery_erase_pending = true;
+        drop(restored);
+        assert!(!primary.exists());
+        assert!(!backup.exists());
+
+        let mut after_opt_out = state();
+        after_opt_out.attach_recovery(crate::recovery::Recovery::open(&directory));
+        assert!(!after_opt_out.save_conversations);
+        assert!(after_opt_out.memory.is_default_empty());
+        drop(after_opt_out);
+        remove_recovery_directory(&directory)
+    }
+
+    #[test]
+    fn memory_store_invalid_payloads_salvage_and_reject_cleanly() -> io::Result<()> {
+        let mut baseline = state();
+        baseline.input = "Healthy draft".to_owned();
+        baseline.memory.persistent_instructions = "Keep answers short.".to_owned();
+        baseline.memory.search_conversations = true;
+        baseline
+            .memory
+            .add_card("Valid", "alpha", "Alpha card.", false)
+            .map_err(io::Error::other)?;
+        let bytes = baseline.workspace_bytes()?;
+
+        // Strict restore rejects out-of-range budget, duplicate IDs, oversized fields, and unknown fields.
+        for mutate in [
+            |value: &mut serde_json::Value| {
+                value["memory"]["token_budget"] = serde_json::json!(16);
+            },
+            |value: &mut serde_json::Value| {
+                value["memory"]["persistent_instructions"] =
+                    serde_json::json!("z".repeat(crate::context_cards::MAX_INSTRUCTIONS_CHARS + 1));
+            },
+            |value: &mut serde_json::Value| {
+                value["memory"]["cards"] = serde_json::json!([
+                    {"id": 0, "title": "First", "triggers": ["a"], "content": "One", "pinned": false, "enabled": true},
+                    {"id": 0, "title": "Dup", "triggers": ["b"], "content": "Two", "pinned": false, "enabled": true}
+                ]);
+                value["memory"]["next_card_id"] = serde_json::json!(0);
+            },
+            |value: &mut serde_json::Value| {
+                value["memory"]["unknown_memory_key"] = serde_json::json!("bad");
+            },
+        ] {
+            let mut invalid: serde_json::Value =
+                serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+            mutate(&mut invalid);
+            let mut strict = state();
+            assert!(
+                strict
+                    .restore_workspace(&serde_json::to_vec(&invalid).map_err(io::Error::other)?)
+                    .is_err()
+            );
+        }
+
+        // Salvage truncates oversized values, clamps bad budgets, drops duplicate/u64::MAX cards,
+        // and advances next_card_id while retaining valid state.
+        let mut salvageable: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        salvageable["memory"]["token_budget"] = serde_json::json!(99_999);
+        salvageable["memory"]["persistent_instructions"] =
+            serde_json::json!("a".repeat(crate::context_cards::MAX_INSTRUCTIONS_CHARS + 32));
+        salvageable["memory"]["next_card_id"] = serde_json::json!(0);
+        salvageable["memory"]["cards"] = serde_json::json!([
+            {"id": 4, "title": "t".repeat(120), "triggers": ["k1", "k2"], "content": "c".repeat(2_000), "pinned": true, "enabled": true},
+            {"id": 4, "title": "Duplicate", "triggers": ["dup"], "content": "Drop me", "pinned": false, "enabled": true},
+            {"id": u64::MAX, "title": "MaxId", "triggers": ["max"], "content": "Drop me", "pinned": false, "enabled": true},
+            "not-an-object"
+        ]);
+        let mut salvaged = state();
+        salvaged.salvage_workspace(&serde_json::to_vec(&salvageable).map_err(io::Error::other)?)?;
+        assert!(salvaged.memory.valid());
+        assert_eq!(
+            salvaged.memory.token_budget,
+            crate::context_cards::DEFAULT_TOKEN_BUDGET
+        );
+        assert_eq!(
+            salvaged.memory.persistent_instructions.chars().count(),
+            crate::context_cards::MAX_INSTRUCTIONS_CHARS
+        );
+        assert_eq!(salvaged.memory.cards.len(), 1);
+        assert_eq!(salvaged.memory.cards[0].id, 4);
+        assert_eq!(
+            salvaged.memory.cards[0].title.chars().count(),
+            crate::context_cards::MAX_CARD_TITLE_CHARS
+        );
+        assert_eq!(
+            salvaged.memory.cards[0].content.chars().count(),
+            crate::context_cards::MAX_CARD_CONTENT_CHARS
+        );
+        assert_eq!(salvaged.memory.next_card_id, 5);
+        assert!(salvaged.memory.search_conversations);
+        assert_eq!(salvaged.input, "Healthy draft");
+
+        // Completely malformed `memory` falls back to default without discarding drafts.
+        let mut malformed: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        malformed["memory"] = serde_json::json!("corrupt-memory-string");
+        let mut fallback = state();
+        fallback.salvage_workspace(&serde_json::to_vec(&malformed).map_err(io::Error::other)?)?;
+        assert!(fallback.memory.is_default_empty());
+        assert_eq!(fallback.input, "Healthy draft");
+        Ok(())
+    }
+
+    #[test]
+    fn memory_store_draft_recovery_preserves_active_cards_and_estimates() -> io::Result<()> {
+        let directory = recovery_directory("memory-draft-recovery")?;
+        let mut original = state();
+        original.attach_recovery(crate::recovery::Recovery::open(&directory));
+        original.memory.persistent_instructions = "Keep narrative tense consistent.".to_owned();
+        original
+            .memory
+            .add_card("PinnedRule", "", "Never break POV.", true)
+            .map_err(io::Error::other)?;
+        original
+            .memory
+            .add_card("Harbor", "harbor", "Harbor fog clears at noon.", false)
+            .map_err(io::Error::other)?;
+        original.memory_revision = original.memory_revision.wrapping_add(1);
+        original.input = "Draft at the harbor pier".to_owned();
+        original.transcript.start_turn("Opening scene".into(), 0);
+        original
+            .transcript
+            .append("Interrupted partial scene.", false);
+        let expected_estimate = original.context_estimate();
+        let expected_resolved = original
+            .memory
+            .resolve(&original.committed, &original.input);
+        assert!(expected_estimate.memory > 0);
+        assert_eq!(expected_estimate.memory, expected_resolved.estimated_tokens);
+        original.recovery_dirty = true;
+        drop(original);
+
+        let mut recovered = state();
+        recovered.attach_recovery(crate::recovery::Recovery::open(&directory));
+        assert_eq!(recovered.input, "Draft at the harbor pier");
+        assert_eq!(recovered.committed.len(), 2);
+        assert_eq!(
+            recovered
+                .memory
+                .resolve(&recovered.committed, &recovered.input),
+            expected_resolved
+        );
+        assert_eq!(
+            recovered.context_estimate().memory,
+            expected_estimate.memory
+        );
+        drop(recovered);
+        remove_recovery_directory(&directory)
+    }
+
+    #[test]
+    fn memory_store_branch_and_conversation_keep_explicit_canon_ownership() -> io::Result<()> {
+        let directory = recovery_directory("memory-branch-canon")?;
+        let mut original = state();
+        original.preview = false;
+        original.model = ModelLifecycle::Ready;
+        original.attach_recovery(crate::recovery::Recovery::open(&directory));
+        original.memory.persistent_instructions = "Preserve explicit canon.".to_owned();
+        original
+            .memory
+            .add_card("PinnedTone", "", "Keep dialogue crisp.", true)
+            .map_err(io::Error::other)?;
+        original
+            .memory
+            .add_card(
+                "ZephyrCanon",
+                "zephyr",
+                "Canon: Zephyr uses silver sails.",
+                false,
+            )
+            .map_err(io::Error::other)?;
+        original.memory_revision = original.memory_revision.wrapping_add(1);
+
+        let initial_history: Vec<client::Message> = serde_json::from_value(serde_json::json!([
+            {"role": "user", "content": "Turn 1: dockyard setup"},
+            {"role": "assistant", "content": "Turn 1: crew boards at dawn."},
+            {"role": "user", "content": "Turn 2: launch the zephyr"},
+            {"role": "assistant", "content": "Turn 2: silver sails catch the wind."}
+        ]))
+        .map_err(io::Error::other)?;
+        original.transcript = Transcript::from_committed(&initial_history);
+        original.commit_history(initial_history);
+        let main_id = original.active_conversation;
+        assert!(
+            original
+                .memory
+                .resolve(&original.committed, &original.input)
+                .triggered_appendix
+                .is_some()
+        );
+
+        // Branch at turn 1: excludes turn 2 ("zephyr"), while sharing workspace MemoryStore.
+        assert!(original.branch_history(2, "Before zephyr"));
+        let branch_id = original.active_conversation;
+        assert_ne!(branch_id, main_id);
+        assert_eq!(original.committed.len(), 2);
+        let branch_resolved = original
+            .memory
+            .resolve(&original.committed, &original.input);
+        assert!(branch_resolved.pinned_appendix.is_some());
+        assert_eq!(branch_resolved.triggered_appendix, None);
+        assert_eq!(
+            original.context_estimate().memory,
+            branch_resolved.estimated_tokens
+        );
+        drop(original);
+
+        let mut reopened = state();
+        reopened.preview = false;
+        reopened.model = ModelLifecycle::Ready;
+        reopened.attach_recovery(crate::recovery::Recovery::open(&directory));
+        assert_eq!(reopened.active_conversation, branch_id);
+        assert_eq!(reopened.memory.cards.len(), 2);
+        assert_eq!(
+            reopened
+                .memory
+                .resolve(&reopened.committed, &reopened.input)
+                .triggered_appendix,
+            None
+        );
+
+        reopened.switch_conversation(main_id);
+        let main_resolved = reopened
+            .memory
+            .resolve(&reopened.committed, &reopened.input);
+        assert!(
+            main_resolved
+                .triggered_appendix
+                .as_deref()
+                .is_some_and(|text| text.contains("Zephyr uses silver sails"))
+        );
+        assert_eq!(
+            reopened.context_estimate().memory,
+            main_resolved.estimated_tokens
+        );
+        drop(reopened);
+        remove_recovery_directory(&directory)
     }
 }
