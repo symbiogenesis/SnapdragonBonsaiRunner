@@ -11,7 +11,7 @@ use bonsai_native_hash::hash_reader;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Coverage, Job, Result, Run};
+use super::{Coverage, Job, PrismRuntimePin, Result, Run};
 use crate::command::candidate_attestation::audit_time_seconds;
 use crate::command::release_prerequisites::{fetch_run_artifacts, named_job};
 use crate::impact::workspace::{is_link, is_lower_hex};
@@ -151,14 +151,20 @@ fn verify_archives(directory: &Path, metadata: &Metadata) -> ArchiveVerification
 
 // Full coverage requires every reviewed lane even when the planner chose
 // fewer packages for a particular push. Manual runs do not stage releases.
-fn expected(run: &Run, revision: &str) -> BTreeMap<String, &'static str> {
+fn expected(run: &Run, revision: &str) -> BTreeMap<String, String> {
     let mut names = BTreeMap::from([
-        (format!("bonsai-ci-linux-arm64-{revision}"), "changes"),
+        (
+            format!("bonsai-ci-linux-arm64-{revision}"),
+            "changes".into(),
+        ),
         (
             format!("bonsai-tools-windows-arm64-{revision}"),
-            "tools-package",
+            "tools-package".into(),
         ),
-        (format!("gguf-integration-{revision}"), "Native integration"),
+        (
+            format!("gguf-integration-{revision}"),
+            "Native integration".into(),
+        ),
     ]);
     for (lane, job, build) in [
         ("core-broker", "broker / core", false),
@@ -175,7 +181,10 @@ fn expected(run: &Run, revision: &str) -> BTreeMap<String, &'static str> {
             continue;
         }
         let suffix = if build { "-build" } else { "" };
-        names.insert(format!("broker-checks-{lane}-{}{suffix}", run.id), job);
+        names.insert(
+            format!("broker-checks-{lane}-{}{suffix}", run.id),
+            job.into(),
+        );
     }
     if run.event == "push" {
         for (lane, job) in [
@@ -185,9 +194,63 @@ fn expected(run: &Run, revision: &str) -> BTreeMap<String, &'static str> {
             ("asr", "speech / asr / Native"),
             ("tts", "speech / tts"),
         ] {
-            names.insert(format!("release-build-{lane}"), job);
+            names.insert(format!("release-build-{lane}"), job.into());
         }
     }
+    names
+}
+
+fn expected_prism(
+    run: &Run,
+    revision: &str,
+    prism_version: Option<&str>,
+) -> BTreeMap<String, String> {
+    let mut names = BTreeMap::new();
+    for target in ["aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc"] {
+        for lane in [
+            "correctness-0",
+            "correctness-1",
+            "correctness-2",
+            "correctness-3",
+            "checks",
+            "scalar",
+            "parallel-rows",
+            "build",
+        ] {
+            names.insert(
+                format!("prism-checks-{target}-{lane}-{}", run.id),
+                format!("windows / {target} / {lane}"),
+            );
+        }
+        if let Some(version) = prism_version {
+            names.insert(
+                format!("prism-inference-{version}-{target}"),
+                format!("windows / {target} / build"),
+            );
+        }
+    }
+    for target in [
+        "aarch64-pc-windows-msvc",
+        "x86_64-pc-windows-msvc",
+        "aarch64-unknown-linux-gnu",
+    ] {
+        names.insert(
+            format!("source-package-{target}-{}-{}", run.id, run.run_attempt),
+            format!("package / {target}"),
+        );
+    }
+    names.insert(
+        format!("prism-mutations-aarch64-pc-windows-msvc-{}", run.id),
+        "mutations".into(),
+    );
+    names.insert(
+        format!("prism-runtime-regression-{revision}-{}", run.id),
+        "rust-regression".into(),
+    );
+    names.insert(
+        format!("prism-native-codec-{revision}-{}", run.id),
+        "codec-native".into(),
+    );
     names
 }
 
@@ -228,16 +291,22 @@ fn verify(upload: Upload, job: &Job, run: &Run, revision: &str) -> Result<Match>
     })
 }
 
-pub(super) fn check(
+fn check_with(
     run: &Run,
     revision: &str,
     jobs: &[Job],
     report: &mut Coverage,
+    mut required: BTreeMap<String, String>,
     archive_directory: Option<&Path>,
     mut fetch: impl FnMut(&str) -> Result<Value>,
+    verify_receipts: impl FnOnce(
+        &Path,
+        &Run,
+        &str,
+        &ArchiveVerification,
+    ) -> super::receipts::ArchiveReceiptVerification,
 ) -> Result<()> {
     let uploads = fetch_run_artifacts(run.id, &mut fetch, |upload: &Upload| upload.id)?;
-    let mut required = expected(run, revision);
     let mut metadata = Metadata::default();
     for upload in uploads {
         let name = upload.name.clone();
@@ -248,13 +317,13 @@ pub(super) fn check(
                 .push(format!("Unexpected or duplicate upload {name}."));
             continue;
         };
-        if !report.passed.iter().any(|job| job == producer) {
+        if !report.passed.iter().any(|job| job == &producer) {
             metadata
                 .failures
                 .push(format!("{name} lacks a successful {producer} job."));
             continue;
         }
-        match verify(upload, named_job(jobs, producer)?, run, revision) {
+        match verify(upload, named_job(jobs, &producer)?, run, revision) {
             Ok(item) => {
                 metadata.matched.insert(name, item);
             }
@@ -264,17 +333,62 @@ pub(super) fn check(
     metadata.missing.extend(required.into_keys());
     if let Some(directory) = archive_directory {
         let archive_verification = verify_archives(directory, &metadata);
-        let receipt_verification = super::receipts::verify_foundation_archives(
-            directory,
-            run,
-            revision,
-            &archive_verification,
-        );
+        let receipt_verification = verify_receipts(directory, run, revision, &archive_verification);
         metadata.archive_verification = Some(archive_verification);
         metadata.receipt_verification = Some(receipt_verification);
     }
     report.artifact_metadata = Some(metadata);
     Ok(())
+}
+
+pub(super) fn check(
+    run: &Run,
+    revision: &str,
+    jobs: &[Job],
+    report: &mut Coverage,
+    archive_directory: Option<&Path>,
+    fetch: impl FnMut(&str) -> Result<Value>,
+) -> Result<()> {
+    check_with(
+        run,
+        revision,
+        jobs,
+        report,
+        expected(run, revision),
+        archive_directory,
+        fetch,
+        super::receipts::verify_foundation_archives,
+    )
+}
+
+pub(super) fn check_prism(
+    run: &Run,
+    revision: &str,
+    pin: Option<&PrismRuntimePin>,
+    jobs: &[Job],
+    report: &mut Coverage,
+    archive_directory: Option<&Path>,
+    fetch: impl FnMut(&str) -> Result<Value>,
+) -> Result<()> {
+    let version = pin.map(|item| item.version.as_str());
+    check_with(
+        run,
+        revision,
+        jobs,
+        report,
+        expected_prism(run, revision, version),
+        archive_directory,
+        fetch,
+        |directory, run, revision, archive_verification| {
+            super::receipts::verify_prism_archives(
+                directory,
+                run,
+                revision,
+                pin,
+                archive_verification,
+            )
+        },
+    )
 }
 
 #[cfg(test)]
@@ -468,6 +582,305 @@ mod tests {
                 .matched
                 .contains_key(&format!("bonsai-tools-windows-arm64-{REVISION}"))
         );
+        Ok(())
+    }
+
+    fn prism_zip(entries: &[(&str, &[u8])]) -> Result<Vec<u8>> {
+        use std::io::{Cursor, Write as _};
+        use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for (name, bytes) in entries {
+            writer
+                .start_file(*name, options)
+                .map_err(|error| error.to_string())?;
+            writer.write_all(bytes).map_err(|error| error.to_string())?;
+        }
+        Ok(writer
+            .finish()
+            .map_err(|error| error.to_string())?
+            .into_inner())
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> Result<String> {
+        let digest = bonsai_native_hash::hash_bytes(bytes).map_err(|error| error.to_string())?;
+        Ok(const_hex::encode(digest))
+    }
+
+    #[test]
+    fn prism_archives_require_bytes_digests_and_commit_bindings() -> Result<()> {
+        let staging = ScratchDir::new("Bonsai-PrismArchives")?;
+        let scope = Scope::Prism;
+        let run: Run = serde_json::from_value(workflow(scope)).map_err(|e| e.to_string())?;
+        let jobs = inventory(scope, false)
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, steps))| {
+                let mut record = job(i + 1, &name, steps);
+                record["started_at"] = json!("2026-12-11T23:59:00Z");
+                record["completed_at"] = json!("2026-12-12T00:00:00Z");
+                serde_json::from_value(record).map_err(|e| e.to_string())
+            })
+            .collect::<Result<Vec<Job>>>()?;
+
+        let version = "0.1.59";
+        let arm64_inner = b"arm64-bundle-zip-bytes".to_vec();
+        let arm64_inner_sha = sha256_hex(&arm64_inner)?;
+        let arm64_inner_len = u64::try_from(arm64_inner.len()).map_err(|e| e.to_string())?;
+        let x64_inner = b"x64-bundle-zip-bytes".to_vec();
+        let x64_inner_sha = sha256_hex(&x64_inner)?;
+        let x64_inner_len = u64::try_from(x64_inner.len()).map_err(|e| e.to_string())?;
+        let crate_bytes = b"crate-tarball-bytes".to_vec();
+        let crate_sha = sha256_hex(&crate_bytes)?;
+        let crate_len = u64::try_from(crate_bytes.len()).map_err(|e| e.to_string())?;
+
+        let pin = PrismRuntimePin {
+            version: version.into(),
+            commit: REVISION.into(),
+            asset: super::super::PrismAssetPin {
+                filename: format!("prism-inference-{version}-aarch64-pc-windows-msvc.zip"),
+                bytes: arm64_inner_len,
+                sha256: arm64_inner_sha.clone(),
+            },
+            files: vec![super::super::PrismBundleFile {
+                name: "prism-inference.exe".into(),
+                bytes: 512,
+                sha256: "a".repeat(64),
+            }],
+        };
+
+        let expected_names = expected_prism(&run, REVISION, Some(version));
+        assert_eq!(expected_names.len(), 24);
+        let mut uploads = Vec::new();
+        for (index, name) in expected_names.keys().enumerate() {
+            let artifact_id = index + 1;
+            let zip_bytes = if name.starts_with("prism-inference-") {
+                let target = if name.ends_with("aarch64-pc-windows-msvc") {
+                    "aarch64-pc-windows-msvc"
+                } else {
+                    "x86_64-pc-windows-msvc"
+                };
+                let (inner_bytes, inner_len, inner_sha) = if target == "aarch64-pc-windows-msvc" {
+                    (&arm64_inner, arm64_inner_len, &arm64_inner_sha)
+                } else {
+                    (&x64_inner, x64_inner_len, &x64_inner_sha)
+                };
+                let receipt = serde_json::to_vec(&json!({
+                    "SchemaVersion": 1,
+                    "Repository": "https://github.com/symbiogenesis/prism-inference",
+                    "SourceRevision": REVISION,
+                    "Version": version,
+                    "Target": target,
+                    "Toolchain": format!("nightly-2026-11-09-{target}"),
+                    "Files": [{"Name": "prism-inference.exe", "Bytes": 512, "Sha256": "a".repeat(64)}],
+                    "Archive": {"Name": format!("{name}.zip"), "Bytes": inner_len, "Sha256": inner_sha},
+                    "RunId": "13",
+                    "RunAttempt": "2"
+                }))
+                .map_err(|e| e.to_string())?;
+                prism_zip(&[
+                    (&format!("{name}.receipt.json"), &receipt),
+                    (&format!("{name}.zip"), inner_bytes),
+                ])?
+            } else if name.starts_with("prism-checks-") {
+                let target = if name.contains("aarch64-pc-windows-msvc") {
+                    "aarch64-pc-windows-msvc"
+                } else {
+                    "x86_64-pc-windows-msvc"
+                };
+                let lane = name
+                    .strip_prefix(&format!("prism-checks-{target}-"))
+                    .and_then(|s| s.strip_suffix("-13"))
+                    .ok_or("Unexpected checks artifact name.")?;
+                let cmd_results = serde_json::to_vec(&json!({
+                    "schema_version": 1,
+                    "commands": [{
+                        "label": "Foundation Cargo fetch",
+                        "source_revision": REVISION,
+                        "run_id": "13",
+                        "run_attempt": "2",
+                        "target": target,
+                        "lane": lane,
+                        "toolchain": format!("nightly-2026-11-09-{target}"),
+                        "exit_code": 0,
+                        "failure": null
+                    }]
+                }))
+                .map_err(|e| e.to_string())?;
+                if let Some(shard) = lane.strip_prefix("correctness-") {
+                    let shard_idx: u64 = shard.parse().map_err(|_| "bad shard")?;
+                    let shard_json = serde_json::to_vec(&json!({
+                        "index": shard_idx,
+                        "count": 4,
+                        "target": target,
+                        "commands": [],
+                        "coverage": {"shards": []}
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    prism_zip(&[
+                        ("command-results.json", &cmd_results),
+                        ("correctness-shard.json", &shard_json),
+                    ])?
+                } else {
+                    prism_zip(&[("command-results.json", &cmd_results)])?
+                }
+            } else if name.starts_with("source-package-") {
+                let receipt = serde_json::to_vec(&json!({
+                    "schema_version": 1,
+                    "source_revision": REVISION,
+                    "run_id": "13",
+                    "run_attempt": "2",
+                    "packages": [{"name": "prism-inference", "version": version, "bytes": crate_len, "sha256": crate_sha}],
+                    "consumer_variants": ["scalar", "default", "parallel-rows"],
+                    "models_loaded": false
+                }))
+                .map_err(|e| e.to_string())?;
+                let commands = serde_json::to_vec(&json!([{"argv": ["cargo", "package"]}]))
+                    .map_err(|e| e.to_string())?;
+                prism_zip(&[
+                    ("receipt.json", &receipt),
+                    ("commands.json", &commands),
+                    ("consumer/Cargo.lock", b"# lock\n"),
+                    (&format!("prism-inference-{version}.crate"), &crate_bytes),
+                ])?
+            } else if name.starts_with("prism-mutations-") {
+                let receipt = serde_json::to_vec(&json!({
+                    "SchemaVersion": 1,
+                    "Success": true,
+                    "Error": null,
+                    "Mutants": [{"Name": "ZeroScale", "Test": "guard_zero_scale_boundary", "Compiled": true, "Killed": true}]
+                }))
+                .map_err(|e| e.to_string())?;
+                prism_zip(&[("mutation-results.json", &receipt)])?
+            } else if name.starts_with("prism-runtime-regression-") {
+                let receipt = serde_json::to_vec(&json!({
+                    "SchemaVersion": 1,
+                    "Status": "pass",
+                    "ProjectRevision": REVISION,
+                    "RunId": "13",
+                    "ExpectedIds": ["tests/test-gguf.cpp"],
+                    "Cases": [{"Id": "tests/test-gguf.cpp", "Status": "pass"}],
+                    "CaseFailures": []
+                }))
+                .map_err(|e| e.to_string())?;
+                prism_zip(&[("regression.json", &receipt)])?
+            } else {
+                let runtime = serde_json::to_vec(&json!({
+                    "SchemaVersion": 1,
+                    "Commit": REVISION,
+                    "ArchiveSha256": "d".repeat(64),
+                    "Files": [{"Name": "llama-server.exe", "Bytes": 128, "Sha256": "e".repeat(64)}]
+                }))
+                .map_err(|e| e.to_string())?;
+                let supervision = serde_json::to_vec(&json!({
+                    "Status": "owned-native-codec-complete",
+                    "ModelLoaded": false
+                }))
+                .map_err(|e| e.to_string())?;
+                let result = serde_json::to_vec(&json!({
+                    "Status": "native-fp32-bit-parity-passed",
+                    "ModelLoaded": false,
+                    "NativeRuntimeCommit": REVISION
+                }))
+                .map_err(|e| e.to_string())?;
+                prism_zip(&[
+                    ("native/runtime-receipt.json", &runtime),
+                    ("native/supervision.json", &supervision),
+                    ("native/result.json", &result),
+                ])?
+            };
+            let digest = sha256_hex(&zip_bytes)?;
+            fs::write(staging.join(format!("{artifact_id}.zip")), &zip_bytes)
+                .map_err(|e| e.to_string())?;
+            uploads.push(json!({
+                "name": name,
+                "id": artifact_id,
+                "expired": false,
+                "size_in_bytes": zip_bytes.len(),
+                "created_at": "2026-12-11T23:59:49Z",
+                "digest": format!("sha256:{digest}"),
+                "workflow_run": {"id": 13, "head_sha": REVISION, "head_branch": "main", "run_attempt": 2}
+            }));
+        }
+
+        let run_check = |items: &[Value]| -> Result<Coverage> {
+            let mut coverage = reconcile(scope, false, &jobs);
+            check_prism(
+                &run,
+                REVISION,
+                Some(&pin),
+                &jobs,
+                &mut coverage,
+                Some(staging.path()),
+                |route| {
+                    assert_eq!(route, "actions/runs/13/artifacts?per_page=100&page=1");
+                    Ok(json!({"total_count": items.len(), "artifacts": items}))
+                },
+            )?;
+            Ok(coverage)
+        };
+
+        let coverage = run_check(&uploads)?;
+        assert!(coverage.complete());
+        let metadata = coverage
+            .artifact_metadata
+            .ok_or("Missing Prism metadata.")?;
+        assert!(
+            metadata
+                .archive_verification
+                .as_ref()
+                .is_some_and(|v| v.complete && v.verified.len() == 24)
+        );
+        assert!(
+            metadata
+                .receipt_verification
+                .as_ref()
+                .is_some_and(|r| r.complete)
+        );
+
+        // Tampered bytes on disk fail byte verification.
+        let orig_1 = fs::read(staging.join("1.zip")).map_err(|e| e.to_string())?;
+        fs::write(staging.join("1.zip"), b"tampered").map_err(|e| e.to_string())?;
+        let tampered = run_check(&uploads)?;
+        assert!(!tampered.complete());
+        assert_eq!(
+            tampered
+                .artifact_metadata
+                .as_ref()
+                .and_then(|m| m.archive_verification.as_ref())
+                .map(|v| v.failures.len()),
+            Some(1)
+        );
+        fs::write(staging.join("1.zip"), orig_1).map_err(|e| e.to_string())?;
+
+        // Missing archive on disk is recorded as missing.
+        fs::remove_file(staging.join("2.zip")).map_err(|e| e.to_string())?;
+        let missing_file = run_check(&uploads)?;
+        assert!(!missing_file.complete());
+        assert_eq!(
+            missing_file
+                .artifact_metadata
+                .as_ref()
+                .and_then(|m| m.archive_verification.as_ref())
+                .map(|v| v.missing.len()),
+            Some(1)
+        );
+
+        // Stale run_attempt and duplicate uploads are rejected.
+        let mut stale = uploads.clone();
+        stale[0]["workflow_run"]["run_attempt"] = json!(1);
+        assert!(!run_check(&stale)?.complete());
+
+        let mut dup = uploads.clone();
+        let mut extra = dup[0].clone();
+        extra["id"] = json!(999);
+        dup.push(extra);
+        assert!(!run_check(&dup)?.complete());
+
+        let mut omitted = uploads;
+        omitted.pop();
+        assert!(!run_check(&omitted)?.complete());
         Ok(())
     }
 }

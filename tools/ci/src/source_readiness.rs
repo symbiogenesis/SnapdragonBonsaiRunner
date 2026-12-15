@@ -18,8 +18,9 @@ mod artifacts;
 #[path = "source_readiness/receipts.rs"]
 mod receipts;
 
-pub(super) const USAGE: &str = "bonsai-ci source-readiness --root PATH --revision SHA [--source-checks ID/ATTEMPT] [--foundation ID/ATTEMPT [--foundation-archives DIRECTORY]] [--prism-foundation ID/ATTEMPT] [--receipt-reviews DIRECTORY]";
+pub(super) const USAGE: &str = "bonsai-ci source-readiness --root PATH --revision SHA [--source-checks ID/ATTEMPT] [--foundation ID/ATTEMPT [--foundation-archives DIRECTORY]] [--prism-foundation ID/ATTEMPT [--prism-foundation-archives DIRECTORY]] [--receipt-reviews DIRECTORY]";
 const FOUNDATION_ARCHIVES: &str = "--foundation-archives";
+const PRISM_FOUNDATION_ARCHIVES: &str = "--prism-foundation-archives";
 const RECEIPT_REVIEWS: &str = "--receipt-reviews";
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -67,6 +68,7 @@ struct Attempt {
 struct Selections<'a> {
     attempts: BTreeMap<Scope, Attempt>,
     foundation_archives: Option<&'a Path>,
+    prism_foundation_archives: Option<&'a Path>,
     receipt_reviews: Option<&'a Path>,
 }
 
@@ -79,6 +81,14 @@ fn selections<'a>(cursor: &mut super::ArgCursor<'a>) -> Result<Selections<'a>> {
                 return Err(USAGE.into());
             }
             selected.foundation_archives = Some(directory);
+            continue;
+        }
+        if flag == PRISM_FOUNDATION_ARCHIVES {
+            let directory = Path::new(cursor.next_os()?);
+            if directory.as_os_str().is_empty() || selected.prism_foundation_archives.is_some() {
+                return Err(USAGE.into());
+            }
+            selected.prism_foundation_archives = Some(directory);
             continue;
         }
         if flag == RECEIPT_REVIEWS {
@@ -109,7 +119,69 @@ fn selections<'a>(cursor: &mut super::ArgCursor<'a>) -> Result<Selections<'a>> {
     {
         return Err(USAGE.into());
     }
+    if selected.prism_foundation_archives.is_some()
+        && !selected.attempts.contains_key(&Scope::Prism)
+    {
+        return Err(USAGE.into());
+    }
     Ok(selected)
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+pub(super) struct PrismBundleFile {
+    #[serde(alias = "Name")]
+    pub(super) name: String,
+    #[serde(alias = "Bytes")]
+    pub(super) bytes: u64,
+    #[serde(alias = "Sha256")]
+    pub(super) sha256: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+pub(super) struct PrismAssetPin {
+    pub(super) filename: String,
+    pub(super) bytes: u64,
+    pub(super) sha256: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+pub(super) struct PrismRuntimePin {
+    pub(super) version: String,
+    pub(super) commit: String,
+    pub(super) asset: PrismAssetPin,
+    #[serde(default)]
+    pub(super) files: Vec<PrismBundleFile>,
+}
+
+fn read_committed_blob(root: &Path, revision: &str, path: &str) -> Result<Option<Vec<u8>>> {
+    let object = format!("{revision}:{path}");
+    let output = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["--no-replace-objects", "cat-file", "blob", &object])
+        .output()
+        .map_err(|error| format!("Failed to invoke git for {object}: {error}"))?;
+    if output.status.success() {
+        return Ok(Some(output.stdout));
+    }
+    Ok(None)
+}
+
+fn committed_prism_pin(
+    root: &Path,
+    revision: &str,
+    expected_commit: &str,
+) -> Result<PrismRuntimePin> {
+    const MAX_PIN_BYTES: usize = 128 * 1024;
+    let bytes = read_committed_blob(root, revision, "config/prism-inference.lock.json")?
+        .ok_or("Missing committed config/prism-inference.lock.json.")?;
+    if bytes.is_empty() || bytes.len() > MAX_PIN_BYTES {
+        return Err("Committed Prism runtime lock is empty or oversized.".into());
+    }
+    let pin: PrismRuntimePin = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    if pin.commit != expected_commit {
+        return Err("Committed Prism runtime lock commit mismatch.".into());
+    }
+    Ok(pin)
 }
 
 // This is the complete-check inventory. A narrower push can be entirely valid
@@ -471,7 +543,7 @@ fn inspect(
     }
     let jobs = read_job_pages(&run, revision, fetch_page)?;
     let mut report = reconcile(scope, run.event == "push", &jobs);
-    if scope == Scope::Foundation {
+    if matches!(scope, Scope::Foundation | Scope::Prism) {
         check_artifacts(&run, &jobs, &mut report)?;
     }
     let after = read()?;
@@ -491,10 +563,15 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
     let revision = cursor.expect_hex("--revision", 40)?;
     let selected = selections(&mut cursor)?;
     let prism = committed_prism_revision(root, revision)?;
+    let prism_pin = committed_prism_pin(root, revision, &prism)?;
     let mut missing_inputs = Vec::new();
     if selected.attempts.contains_key(&Scope::Foundation) && selected.foundation_archives.is_none()
     {
         missing_inputs.push(FOUNDATION_ARCHIVES);
+    }
+    if selected.attempts.contains_key(&Scope::Prism) && selected.prism_foundation_archives.is_none()
+    {
+        missing_inputs.push(PRISM_FOUNDATION_ARCHIVES);
     }
     let mut inspections = Vec::new();
     for scope in SCOPES {
@@ -520,15 +597,25 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
                 |route| github_read(root, repo, route),
                 |route| github_read(root, repo, route),
                 |route| github_read(root, repo, route),
-                |run, jobs, report| {
-                    artifacts::check(
+                |run, jobs, report| match scope {
+                    Scope::Foundation => artifacts::check(
                         run,
                         sha,
                         jobs,
                         report,
                         selected.foundation_archives,
                         |route| github_read(root, repo, route),
-                    )
+                    ),
+                    Scope::Prism => artifacts::check_prism(
+                        run,
+                        sha,
+                        Some(&prism_pin),
+                        jobs,
+                        report,
+                        selected.prism_foundation_archives,
+                        |route| github_read(root, repo, route),
+                    ),
+                    Scope::Source => Ok(()),
                 },
             )
         });
@@ -743,10 +830,16 @@ mod tests {
                 serde_json::from_value(json!({"total_count":jobs.len(), "jobs":jobs}))
                     .map_err(|error| error.to_string())
             },
-            |run, jobs, report| {
-                artifacts::check(run, REVISION, jobs, report, None, |_| {
+            |run, jobs, report| match scope {
+                Scope::Foundation => artifacts::check(run, REVISION, jobs, report, None, |_| {
                     Ok(json!({"total_count":0, "artifacts":[]}))
-                })
+                }),
+                Scope::Prism => {
+                    artifacts::check_prism(run, REVISION, None, jobs, report, None, |_| {
+                        Ok(json!({"total_count":0, "artifacts":[]}))
+                    })
+                }
+                Scope::Source => Ok(()),
             },
         )
     }
@@ -879,10 +972,16 @@ mod tests {
                 serde_json::from_value(json!({"total_count":jobs.len(),"jobs":jobs}))
                     .map_err(|e| e.to_string())
             },
-            |run, jobs, report| {
-                artifacts::check(run, REVISION, jobs, report, None, |_| {
+            |run, jobs, report| match scope {
+                Scope::Foundation => artifacts::check(run, REVISION, jobs, report, None, |_| {
                     Ok(json!({"total_count":0, "artifacts":[]}))
-                })
+                }),
+                Scope::Prism => {
+                    artifacts::check_prism(run, REVISION, None, jobs, report, None, |_| {
+                        Ok(json!({"total_count":0, "artifacts":[]}))
+                    })
+                }
+                Scope::Source => Ok(()),
             },
         );
         assert!(result.is_err_and(|e| e.contains("attempt or event")));
@@ -977,11 +1076,17 @@ mod tests {
 
         let args = [FOUNDATION_ARCHIVES, "archive staging"].map(OsString::from);
         assert!(selections(&mut super::super::ArgCursor::new(&args, USAGE)).is_err());
+        let args = [PRISM_FOUNDATION_ARCHIVES, "prism archive staging"].map(OsString::from);
+        assert!(selections(&mut super::super::ArgCursor::new(&args, USAGE)).is_err());
         let args = [
             "--foundation",
             "15/2",
             FOUNDATION_ARCHIVES,
             "archive staging",
+            "--prism-foundation",
+            "16/1",
+            PRISM_FOUNDATION_ARCHIVES,
+            "prism archive staging",
             RECEIPT_REVIEWS,
             "review staging",
         ]
@@ -994,12 +1099,27 @@ mod tests {
             Some(Path::new("archive staging"))
         );
         assert_eq!(
+            selected
+                .as_ref()
+                .and_then(|input| input.prism_foundation_archives),
+            Some(Path::new("prism archive staging"))
+        );
+        assert_eq!(
             selected.and_then(|input| input.receipt_reviews),
             Some(Path::new("review staging"))
         );
         for invalid_reviews in [
             vec![RECEIPT_REVIEWS, ""],
             vec![RECEIPT_REVIEWS, "a", RECEIPT_REVIEWS, "b"],
+            vec![PRISM_FOUNDATION_ARCHIVES, ""],
+            vec![
+                "--prism-foundation",
+                "16/1",
+                PRISM_FOUNDATION_ARCHIVES,
+                "a",
+                PRISM_FOUNDATION_ARCHIVES,
+                "b",
+            ],
         ] {
             let args: Vec<OsString> = invalid_reviews.into_iter().map(OsString::from).collect();
             assert!(selections(&mut super::super::ArgCursor::new(&args, USAGE)).is_err());

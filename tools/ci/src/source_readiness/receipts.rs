@@ -6,17 +6,19 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek};
 use std::path::Path;
 
+use bonsai_native_hash::Hasher;
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use zip::{CompressionMethod, ZipArchive};
 
 use super::artifacts::ArchiveVerification;
-use super::{Result, Run};
+use super::{PrismRuntimePin, Result, Run};
 use crate::impact::workspace::{is_link, is_lower_hex, validate_repo_relative_path};
 
 pub(super) const MAX_ARCHIVE_ENTRIES: usize = 256;
 pub(super) const MAX_RECEIPT_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_INNER_BUNDLE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_REVIEW_ENTRIES: usize = 256;
 const MAX_REVIEW_DEPTH: usize = 4;
 
@@ -99,12 +101,16 @@ impl<'de> Deserialize<'de> for UniqueValue {
     }
 }
 
-pub(super) fn parse_unique_json(bytes: &[u8]) -> Result<Map<String, Value>> {
+fn parse_unique_json_value(bytes: &[u8]) -> Result<Value> {
     let text = std::str::from_utf8(bytes)
         .map_err(|error| format!("JSON receipt is not valid UTF-8: {error}"))?;
     let parsed: UniqueValue =
         serde_json::from_str(text).map_err(|error| format!("Malformed JSON receipt: {error}"))?;
-    match parsed.0 {
+    Ok(parsed.0)
+}
+
+pub(super) fn parse_unique_json(bytes: &[u8]) -> Result<Map<String, Value>> {
+    match parse_unique_json_value(bytes)? {
         Value::Object(object) => Ok(object),
         _ => Err("JSON receipt root must be a JSON object.".into()),
     }
@@ -786,15 +792,61 @@ fn push_archive_failure(
     });
 }
 
-pub(super) fn inspect_archive_receipts<R: Read + Seek>(
+struct SafeZipContents {
+    json_objects: Vec<(String, Map<String, Value>)>,
+    json_arrays: Vec<(String, Vec<Value>)>,
+    hashed_files: BTreeMap<String, (u64, String)>,
+    present_files: BTreeSet<String>,
+}
+
+fn hash_bounded_zip_entry<R: io::Read>(
+    entry: &mut R,
+    declared_size: u64,
+    entry_name: &str,
+    max_bytes: u64,
+) -> Result<(u64, String)> {
+    if declared_size == 0 || declared_size > max_bytes {
+        return Err(format!(
+            "Archive member '{entry_name}' size {declared_size} exceeds 1..={max_bytes} byte bound."
+        ));
+    }
+    let mut hasher = Hasher::new().map_err(|error| error.to_string())?;
+    let mut buffer = [0_u8; 16 * 1024];
+    let mut total = 0_u64;
+    loop {
+        let count = match entry.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+        let chunk = u64::try_from(count).map_err(|error| error.to_string())?;
+        total = total
+            .checked_add(chunk)
+            .filter(|bytes| *bytes <= max_bytes && *bytes <= declared_size)
+            .ok_or_else(|| {
+                format!("Archive member '{entry_name}' uncompressed stream exceeded its bound.")
+            })?;
+        hasher
+            .update(&buffer[..count])
+            .map_err(|error| error.to_string())?;
+    }
+    if total != declared_size {
+        return Err(format!(
+            "Archive member '{entry_name}' uncompressed length differs from ZIP header."
+        ));
+    }
+    let digest = hasher.finish().map_err(|error| error.to_string())?;
+    Ok((total, const_hex::encode(digest)))
+}
+
+fn read_safe_zip_contents<R: Read + Seek>(
     reader: R,
     archive_name: &str,
-    run_id: u64,
-    run_attempt: u64,
-    revision: &str,
-    consistency: &mut RunConsistency,
+    allow_array_basenames: &[&str],
+    hash_extensions: &[&str],
     report: &mut ArchiveReceiptVerification,
-) {
+) -> Option<SafeZipContents> {
     let mut archive = match ZipArchive::new(reader) {
         Ok(archive) => archive,
         Err(error) => {
@@ -804,7 +856,7 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
                 None,
                 format!("Malformed ZIP archive: {error}"),
             );
-            return;
+            return None;
         }
     };
     if archive.is_empty() || archive.len() > MAX_ARCHIVE_ENTRIES || archive.offset() != 0 {
@@ -818,7 +870,7 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
                 archive.offset()
             ),
         );
-        return;
+        return None;
     }
     if archive.has_duplicate_names() {
         push_archive_failure(
@@ -827,11 +879,16 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
             None,
             "ZIP archive contains duplicate central directory entry names.".into(),
         );
-        return;
+        return None;
     }
 
     let mut paths: BTreeMap<String, (String, bool)> = BTreeMap::new();
-    let mut json_entries: Vec<(String, Map<String, Value>)> = Vec::new();
+    let mut contents = SafeZipContents {
+        json_objects: Vec::new(),
+        json_arrays: Vec::new(),
+        hashed_files: BTreeMap::new(),
+        present_files: BTreeSet::new(),
+    };
     for index in 0..archive.len() {
         let mut entry = match archive.by_index(index) {
             Ok(entry) => entry,
@@ -842,7 +899,7 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
                     None,
                     format!("Failed to read ZIP entry #{index}: {error}"),
                 );
-                return;
+                return None;
             }
         };
         let raw = match entry.name() {
@@ -854,7 +911,7 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
                     None,
                     format!("ZIP entry #{index} name is not valid UTF-8: {error}"),
                 );
-                return;
+                return None;
             }
         };
         let name = raw.strip_suffix('/').unwrap_or(&raw);
@@ -878,7 +935,7 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
                 Some(name.to_owned()),
                 format!("Unsafe, redirected, encrypted or unsupported ZIP entry '{name}'."),
             );
-            return;
+            return None;
         }
         let terminated = format!("{name}/");
         if paths
@@ -891,7 +948,7 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
                 Some(name.to_owned()),
                 format!("Duplicate or case-aliased ZIP entry '{name}'."),
             );
-            return;
+            return None;
         }
         if directory {
             if entry_size != 0 {
@@ -901,23 +958,48 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
                     Some(name.to_owned()),
                     format!("Directory ZIP entry '{name}' has nonzero size."),
                 );
-                return;
+                return None;
             }
             continue;
         }
-        if name.to_ascii_lowercase().ends_with(".json") {
+        contents.present_files.insert(name.to_owned());
+        let lower = name.to_ascii_lowercase();
+        let basename = lower.rsplit('/').next().unwrap_or(&lower);
+        if lower.ends_with(".json") {
             let bytes = match read_bounded_zip_entry(&mut entry, entry_size, name) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     push_archive_failure(report, archive_name, Some(name.to_owned()), error);
-                    return;
+                    return None;
                 }
             };
-            match parse_unique_json(&bytes) {
-                Ok(object) => json_entries.push((name.to_owned(), object)),
+            match parse_unique_json_value(&bytes) {
+                Ok(Value::Object(object)) => contents.json_objects.push((name.to_owned(), object)),
+                Ok(Value::Array(items)) if allow_array_basenames.contains(&basename) => {
+                    contents.json_arrays.push((name.to_owned(), items));
+                }
+                Ok(_) => {
+                    push_archive_failure(
+                        report,
+                        archive_name,
+                        Some(name.to_owned()),
+                        "JSON receipt root must be a JSON object.".into(),
+                    );
+                    return None;
+                }
                 Err(error) => {
                     push_archive_failure(report, archive_name, Some(name.to_owned()), error);
-                    return;
+                    return None;
+                }
+            }
+        } else if hash_extensions.iter().any(|ext| lower.ends_with(ext)) {
+            match hash_bounded_zip_entry(&mut entry, entry_size, name, MAX_INNER_BUNDLE_BYTES) {
+                Ok(digest) => {
+                    contents.hashed_files.insert(name.to_owned(), digest);
+                }
+                Err(error) => {
+                    push_archive_failure(report, archive_name, Some(name.to_owned()), error);
+                    return None;
                 }
             }
         }
@@ -933,7 +1015,7 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
                 None,
                 format!("ZIP archive has file/directory collision between '{left}' and '{right}'."),
             );
-            return;
+            return None;
         }
         let parent_len = left_key
             .bytes()
@@ -950,9 +1032,26 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
                 None,
                 "ZIP archive contains aliased directory casing.".into(),
             );
-            return;
+            return None;
         }
     }
+
+    Some(contents)
+}
+
+pub(super) fn inspect_archive_receipts<R: Read + Seek>(
+    reader: R,
+    archive_name: &str,
+    run_id: u64,
+    run_attempt: u64,
+    revision: &str,
+    consistency: &mut RunConsistency,
+    report: &mut ArchiveReceiptVerification,
+) {
+    let Some(contents) = read_safe_zip_contents(reader, archive_name, &[], &[], report) else {
+        return;
+    };
+    let json_entries = contents.json_objects;
 
     let mut roles_seen: BTreeMap<ReceiptRole, String> = BTreeMap::new();
     for (entry_path, object) in &json_entries {
@@ -1057,6 +1156,998 @@ pub(super) fn verify_foundation_archives(
                 run.run_attempt,
                 revision,
                 &mut consistency,
+                &mut report,
+            ),
+            Err(error) => {
+                let message = error.to_string();
+                report
+                    .failures
+                    .entry(name.clone())
+                    .or_default()
+                    .push(message.clone());
+                report.findings.push(ReceiptFinding {
+                    archive: name.clone(),
+                    entry: None,
+                    status: "failed".into(),
+                    message,
+                });
+            }
+        }
+    }
+    report.complete = archive_verification.complete
+        && report.missing.is_empty()
+        && report.failures.is_empty()
+        && report.run_conflicts.is_empty();
+    report
+}
+
+const PRISM_REPOSITORY_URL: &str = "https://github.com/symbiogenesis/prism-inference";
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PrismArchiveKind<'a> {
+    Bundle { target: &'a str },
+    Checks { target: &'a str, lane: &'a str },
+    SourcePackage { target: &'a str },
+    Mutations,
+    RuntimeRegression,
+    CodecNative,
+}
+
+fn classify_prism_archive<'a>(
+    archive_name: &'a str,
+    run_id: u64,
+    run_attempt: u64,
+    revision: &str,
+) -> Option<PrismArchiveKind<'a>> {
+    if let Some(rest) = archive_name.strip_prefix("prism-checks-") {
+        for target in ["aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc"] {
+            if let Some(after_target) = rest.strip_prefix(target).and_then(|s| s.strip_prefix('-'))
+            {
+                for lane in [
+                    "correctness-0",
+                    "correctness-1",
+                    "correctness-2",
+                    "correctness-3",
+                    "checks",
+                    "scalar",
+                    "parallel-rows",
+                    "build",
+                ] {
+                    if let Some(suffix) = after_target
+                        .strip_prefix(lane)
+                        .and_then(|s| s.strip_prefix('-'))
+                        && suffix == run_id.to_string()
+                    {
+                        return Some(PrismArchiveKind::Checks { target, lane });
+                    }
+                }
+            }
+        }
+        return None;
+    }
+    if archive_name.starts_with("prism-inference-") {
+        for target in ["aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc"] {
+            if archive_name
+                .strip_suffix(target)
+                .is_some_and(|prefix| prefix.ends_with('-'))
+            {
+                return Some(PrismArchiveKind::Bundle { target });
+            }
+        }
+        return None;
+    }
+    if let Some(rest) = archive_name.strip_prefix("source-package-") {
+        for target in [
+            "aarch64-pc-windows-msvc",
+            "x86_64-pc-windows-msvc",
+            "aarch64-unknown-linux-gnu",
+        ] {
+            if rest == format!("{target}-{run_id}-{run_attempt}") {
+                return Some(PrismArchiveKind::SourcePackage { target });
+            }
+        }
+        return None;
+    }
+    if archive_name == format!("prism-mutations-aarch64-pc-windows-msvc-{run_id}") {
+        return Some(PrismArchiveKind::Mutations);
+    }
+    if archive_name == format!("prism-runtime-regression-{revision}-{run_id}") {
+        return Some(PrismArchiveKind::RuntimeRegression);
+    }
+    if archive_name == format!("prism-native-codec-{revision}-{run_id}") {
+        return Some(PrismArchiveKind::CodecNative);
+    }
+    None
+}
+
+fn find_unique_basename<'a, T>(
+    items: &'a [(String, T)],
+    expected_basename: &str,
+) -> Result<&'a (String, T)> {
+    let mut matches = items.iter().filter(|(path, _)| {
+        path.rsplit('/')
+            .next()
+            .is_some_and(|base| base.eq_ignore_ascii_case(expected_basename))
+    });
+    match (matches.next(), matches.next()) {
+        (Some(item), None) => Ok(item),
+        (Some(_), Some(_)) => Err(format!(
+            "Duplicate archive entries matching '{expected_basename}'."
+        )),
+        (None, _) => Err(format!("Missing expected entry '{expected_basename}'.")),
+    }
+}
+
+fn find_unique_hashed_basename<'a>(
+    hashed_files: &'a BTreeMap<String, (u64, String)>,
+    expected_basename: &str,
+) -> Result<&'a (u64, String)> {
+    let mut matches = hashed_files.iter().filter(|(path, _)| {
+        path.rsplit('/')
+            .next()
+            .is_some_and(|base| base.eq_ignore_ascii_case(expected_basename))
+    });
+    match (matches.next(), matches.next()) {
+        (Some((_, digest)), None) => Ok(digest),
+        (Some(_), Some(_)) => Err(format!(
+            "Duplicate archive entries matching '{expected_basename}'."
+        )),
+        (None, _) => Err(format!(
+            "Missing expected archive file '{expected_basename}'."
+        )),
+    }
+}
+
+fn verify_prism_bundle_receipt(
+    archive_name: &str,
+    target: &str,
+    object: &Map<String, Value>,
+    hashed_files: &BTreeMap<String, (u64, String)>,
+    pin: Option<&PrismRuntimePin>,
+    run_id: u64,
+    run_attempt: u64,
+    revision: &str,
+) -> Result<()> {
+    if object.get("SchemaVersion").and_then(Value::as_u64) != Some(1) {
+        return Err("Invalid Prism bundle receipt SchemaVersion.".into());
+    }
+    if object.get("Repository").and_then(Value::as_str) != Some(PRISM_REPOSITORY_URL) {
+        return Err(
+            "Prism bundle receipt Repository differs from symbiogenesis/prism-inference.".into(),
+        );
+    }
+    let source_rev = object
+        .get("SourceRevision")
+        .and_then(Value::as_str)
+        .filter(|sha| is_lower_hex(sha, 40))
+        .ok_or("Prism bundle receipt missing valid SourceRevision.")?;
+    if source_rev != revision {
+        return Err(format!(
+            "Stale or mismatched Prism SourceRevision '{source_rev}' (expected '{revision}')."
+        ));
+    }
+    let actual_run_id = object
+        .get("RunId")
+        .ok_or("Prism bundle receipt missing RunId.")
+        .and_then(|value| parse_positive_u64(value, "RunId"))?;
+    if actual_run_id != run_id {
+        return Err(format!(
+            "Stale or mismatched Prism RunId {actual_run_id} (expected {run_id})."
+        ));
+    }
+    let actual_attempt = object
+        .get("RunAttempt")
+        .ok_or("Prism bundle receipt missing RunAttempt.")
+        .and_then(|value| parse_positive_u64(value, "RunAttempt"))?;
+    if actual_attempt != run_attempt {
+        return Err(format!(
+            "Stale or mismatched Prism RunAttempt {actual_attempt} (expected {run_attempt})."
+        ));
+    }
+    if object.get("Target").and_then(Value::as_str) != Some(target) {
+        return Err("Prism bundle receipt target differs from archive target.".into());
+    }
+    let version = object
+        .get("Version")
+        .and_then(Value::as_str)
+        .filter(|v| !v.trim().is_empty())
+        .ok_or("Prism bundle receipt missing Version.")?;
+    if let Some(pin) = pin {
+        if version != pin.version {
+            return Err(format!(
+                "Prism bundle receipt version '{version}' differs from pinned '{}'.",
+                pin.version
+            ));
+        }
+        if source_rev != pin.commit {
+            return Err("Prism bundle receipt SourceRevision differs from pinned commit.".into());
+        }
+    }
+    let toolchain = object
+        .get("Toolchain")
+        .ok_or("Prism bundle receipt missing Toolchain.")
+        .and_then(|value| parse_non_empty_ascii(value, "Toolchain"))?;
+    if !toolchain.ends_with(target) {
+        return Err("Prism bundle receipt Toolchain target mismatch.".into());
+    }
+
+    let files = object
+        .get("Files")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+        .ok_or("Prism bundle receipt missing non-empty Files manifest.")?;
+    let mut actual_files = BTreeMap::new();
+    for entry in files {
+        let entry_obj = entry
+            .as_object()
+            .ok_or("Prism bundle receipt Files entry must be an object.")?;
+        let name = entry_obj
+            .get("Name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .ok_or("Prism bundle receipt file entry missing Name.")?;
+        let bytes = entry_obj
+            .get("Bytes")
+            .and_then(Value::as_u64)
+            .filter(|bytes| *bytes > 0)
+            .ok_or_else(|| {
+                format!("Prism bundle receipt file '{name}' requires positive Bytes.")
+            })?;
+        let sha = entry_obj
+            .get("Sha256")
+            .and_then(Value::as_str)
+            .filter(|sha| is_lower_hex(sha, 64))
+            .ok_or_else(|| format!("Prism bundle receipt file '{name}' invalid Sha256."))?;
+        if actual_files
+            .insert(name.to_owned(), (bytes, sha.to_owned()))
+            .is_some()
+        {
+            return Err(format!("Duplicate Prism bundle file '{name}' in manifest."));
+        }
+    }
+
+    let archive = object
+        .get("Archive")
+        .and_then(Value::as_object)
+        .ok_or("Prism bundle receipt missing Archive descriptor.")?;
+    let inner_name = archive
+        .get("Name")
+        .and_then(Value::as_str)
+        .ok_or("Prism bundle receipt Archive missing Name.")?;
+    if inner_name != format!("{archive_name}.zip") {
+        return Err(format!(
+            "Prism bundle receipt Archive.Name '{inner_name}' does not match '{archive_name}.zip'."
+        ));
+    }
+    let inner_bytes = archive
+        .get("Bytes")
+        .and_then(Value::as_u64)
+        .filter(|bytes| *bytes > 0)
+        .ok_or("Prism bundle receipt Archive requires positive Bytes.")?;
+    let inner_sha = archive
+        .get("Sha256")
+        .and_then(Value::as_str)
+        .filter(|sha| is_lower_hex(sha, 64))
+        .ok_or("Prism bundle receipt Archive missing valid Sha256.")?;
+
+    let (actual_inner_bytes, actual_inner_sha) =
+        find_unique_hashed_basename(hashed_files, inner_name)?;
+    if *actual_inner_bytes != inner_bytes || actual_inner_sha != inner_sha {
+        return Err(format!(
+            "Inner Prism bundle '{inner_name}' bytes/SHA-256 differ from receipt manifest."
+        ));
+    }
+
+    if let Some(pin) = pin
+        && target == "aarch64-pc-windows-msvc"
+    {
+        if inner_name != pin.asset.filename
+            || inner_bytes != pin.asset.bytes
+            || inner_sha != pin.asset.sha256
+        {
+            return Err(
+                "Prism ARM64 bundle differs from committed config/prism-inference.lock.json."
+                    .into(),
+            );
+        }
+        if !pin.files.is_empty() {
+            let expected_files: BTreeMap<String, (u64, String)> = pin
+                .files
+                .iter()
+                .map(|item| (item.name.clone(), (item.bytes, item.sha256.clone())))
+                .collect();
+            if actual_files != expected_files {
+                return Err(
+                    "Prism ARM64 bundle file manifest differs from committed config/prism-inference.lock.json."
+                        .into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_prism_command_results(
+    object: &Map<String, Value>,
+    target: &str,
+    lane: &str,
+    run_id: u64,
+    run_attempt: u64,
+    revision: &str,
+) -> Result<()> {
+    if object.get("schema_version").and_then(Value::as_u64) != Some(1) {
+        return Err("Invalid Prism command-results.json schema_version.".into());
+    }
+    let commands = object
+        .get("commands")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+        .ok_or("Prism command-results.json missing non-empty commands array.")?;
+    for entry in commands {
+        let cmd = entry
+            .as_object()
+            .ok_or("Prism command-results.json entry must be an object.")?;
+        let source_rev = cmd
+            .get("source_revision")
+            .and_then(Value::as_str)
+            .filter(|sha| is_lower_hex(sha, 40))
+            .ok_or("Prism command entry missing valid source_revision.")?;
+        if source_rev != revision {
+            return Err(format!(
+                "Stale or mismatched Prism command source_revision '{source_rev}' (expected '{revision}')."
+            ));
+        }
+        let actual_run_id = cmd
+            .get("run_id")
+            .ok_or("Prism command entry missing run_id.")
+            .and_then(|v| parse_positive_u64(v, "run_id"))?;
+        if actual_run_id != run_id {
+            return Err(format!(
+                "Stale or mismatched Prism command run_id {actual_run_id} (expected {run_id})."
+            ));
+        }
+        let actual_attempt = cmd
+            .get("run_attempt")
+            .ok_or("Prism command entry missing run_attempt.")
+            .and_then(|v| parse_positive_u64(v, "run_attempt"))?;
+        if actual_attempt != run_attempt {
+            return Err(format!(
+                "Stale or mismatched Prism command run_attempt {actual_attempt} (expected {run_attempt})."
+            ));
+        }
+        if let Some(cmd_target) = cmd.get("target").and_then(Value::as_str)
+            && cmd_target != target
+        {
+            return Err(format!(
+                "Prism command target '{cmd_target}' differs from expected '{target}'."
+            ));
+        }
+        if let Some(cmd_lane) = cmd.get("lane").and_then(Value::as_str)
+            && cmd_lane != lane
+        {
+            return Err(format!(
+                "Prism command lane '{cmd_lane}' differs from expected '{lane}'."
+            ));
+        }
+        if cmd.get("exit_code").and_then(Value::as_u64) != Some(0) {
+            return Err("Prism CI command recorded nonzero exit_code.".into());
+        }
+        if let Some(failure) = cmd.get("failure")
+            && !failure.is_null()
+        {
+            return Err("Prism CI command recorded a failure.".into());
+        }
+    }
+    Ok(())
+}
+
+fn verify_prism_correctness_shard(
+    object: &Map<String, Value>,
+    target: &str,
+    lane: &str,
+) -> Result<()> {
+    let expected_index = lane
+        .strip_prefix("correctness-")
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or("Invalid Prism correctness lane name.")?;
+    if object.get("index").and_then(Value::as_u64) != Some(expected_index) {
+        return Err("Prism correctness-shard.json index differs from lane.".into());
+    }
+    if object.get("count").and_then(Value::as_u64) != Some(4) {
+        return Err("Prism correctness-shard.json count must be 4.".into());
+    }
+    if object.get("target").and_then(Value::as_str) != Some(target) {
+        return Err("Prism correctness-shard.json target mismatch.".into());
+    }
+    if !object.get("commands").is_some_and(Value::is_array) {
+        return Err("Prism correctness-shard.json missing commands array.".into());
+    }
+    if !object.get("coverage").is_some_and(Value::is_object) {
+        return Err("Prism correctness-shard.json missing coverage object.".into());
+    }
+    Ok(())
+}
+
+fn verify_prism_source_package_receipt(
+    object: &Map<String, Value>,
+    hashed_files: &BTreeMap<String, (u64, String)>,
+    run_id: u64,
+    run_attempt: u64,
+    revision: &str,
+) -> Result<()> {
+    if object.get("schema_version").and_then(Value::as_u64) != Some(1) {
+        return Err("Invalid Prism source-package receipt schema_version.".into());
+    }
+    let source_rev = object
+        .get("source_revision")
+        .and_then(Value::as_str)
+        .filter(|sha| is_lower_hex(sha, 40))
+        .ok_or("Prism source-package receipt missing source_revision.")?;
+    if source_rev != revision {
+        return Err(format!(
+            "Stale or mismatched Prism source-package source_revision '{source_rev}'."
+        ));
+    }
+    let actual_run_id = object
+        .get("run_id")
+        .ok_or("Prism source-package receipt missing run_id.")
+        .and_then(|v| parse_positive_u64(v, "run_id"))?;
+    if actual_run_id != run_id {
+        return Err("Stale or mismatched Prism source-package run_id.".into());
+    }
+    let actual_attempt = object
+        .get("run_attempt")
+        .ok_or("Prism source-package receipt missing run_attempt.")
+        .and_then(|v| parse_positive_u64(v, "run_attempt"))?;
+    if actual_attempt != run_attempt {
+        return Err("Stale or mismatched Prism source-package run_attempt.".into());
+    }
+    if object.get("models_loaded").and_then(Value::as_bool) != Some(false) {
+        return Err("Prism source-package receipt models_loaded must be false.".into());
+    }
+    let packages = object
+        .get("packages")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+        .ok_or("Prism source-package receipt missing non-empty packages list.")?;
+    let mut seen = BTreeSet::new();
+    for pkg in packages {
+        let pkg_obj = pkg
+            .as_object()
+            .ok_or("Prism source-package entry must be an object.")?;
+        let name = pkg_obj
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("Prism source-package entry missing name.")?;
+        if !seen.insert(name.to_owned()) {
+            return Err(format!(
+                "Duplicate package '{name}' in source-package receipt."
+            ));
+        }
+        let version = pkg_obj
+            .get("version")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("Prism source-package entry missing version.")?;
+        let bytes = pkg_obj
+            .get("bytes")
+            .and_then(Value::as_u64)
+            .filter(|b| *b > 0)
+            .ok_or("Prism source-package entry requires positive bytes.")?;
+        let sha256 = pkg_obj
+            .get("sha256")
+            .and_then(Value::as_str)
+            .filter(|s| is_lower_hex(s, 64))
+            .ok_or("Prism source-package entry invalid sha256.")?;
+        let crate_name = format!("{name}-{version}.crate");
+        let (actual_bytes, actual_sha) = find_unique_hashed_basename(hashed_files, &crate_name)?;
+        if *actual_bytes != bytes || actual_sha != sha256 {
+            return Err(format!(
+                "Packaged crate '{crate_name}' bytes/SHA-256 differ from source-package receipt."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_prism_mutations_receipt(
+    object: &Map<String, Value>,
+    run_id: u64,
+    run_attempt: u64,
+    revision: &str,
+) -> Result<()> {
+    verify_identity_fields(object, run_id, run_attempt, revision, false, false)?;
+    if object.get("SchemaVersion").and_then(Value::as_u64) != Some(1) {
+        return Err("Invalid Prism mutation-results.json SchemaVersion.".into());
+    }
+    if object.get("Success").and_then(Value::as_bool) != Some(true) {
+        return Err("Prism mutation-results.json did not succeed.".into());
+    }
+    if let Some(error) = object.get("Error")
+        && !error.is_null()
+    {
+        return Err("Prism mutation-results.json recorded an error.".into());
+    }
+    let mutants = object
+        .get("Mutants")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+        .ok_or("Prism mutation-results.json missing non-empty Mutants array.")?;
+    let mut seen = BTreeSet::new();
+    for mutant in mutants {
+        let m = mutant
+            .as_object()
+            .ok_or("Prism mutant entry must be an object.")?;
+        let name = m
+            .get("Name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("Prism mutant entry missing Name.")?;
+        if !seen.insert(name.to_owned()) {
+            return Err(format!(
+                "Duplicate mutant '{name}' in mutation-results.json."
+            ));
+        }
+        if m.get("Compiled").and_then(Value::as_bool) != Some(true)
+            || m.get("Killed").and_then(Value::as_bool) != Some(true)
+        {
+            return Err(format!(
+                "Prism mutant '{name}' was not compiled and killed."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_prism_regression_receipt(
+    object: &Map<String, Value>,
+    run_id: u64,
+    revision: &str,
+) -> Result<()> {
+    if object.get("SchemaVersion").and_then(Value::as_u64) != Some(1) {
+        return Err("Invalid Prism regression.json SchemaVersion.".into());
+    }
+    if object.get("Status").and_then(Value::as_str) != Some("pass") {
+        return Err("Prism regression.json Status is not pass.".into());
+    }
+    let proj_rev = object
+        .get("ProjectRevision")
+        .and_then(Value::as_str)
+        .filter(|sha| is_lower_hex(sha, 40))
+        .ok_or("Prism regression.json missing valid ProjectRevision.")?;
+    if proj_rev != revision {
+        return Err(format!(
+            "Stale or mismatched Prism regression ProjectRevision '{proj_rev}'."
+        ));
+    }
+    let actual_run_id = object
+        .get("RunId")
+        .ok_or("Prism regression.json missing RunId.")
+        .and_then(|v| parse_positive_u64(v, "RunId"))?;
+    if actual_run_id != run_id {
+        return Err("Stale or mismatched Prism regression RunId.".into());
+    }
+    if let Some(failures) = object.get("CaseFailures")
+        && !failures.as_array().is_some_and(Vec::is_empty)
+    {
+        return Err("Prism regression.json recorded CaseFailures.".into());
+    }
+    let cases = object
+        .get("Cases")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+        .ok_or("Prism regression.json missing non-empty Cases array.")?;
+    let mut seen = BTreeSet::new();
+    for case in cases {
+        let obj = case
+            .as_object()
+            .ok_or("Prism regression case must be an object.")?;
+        let id = obj
+            .get("Id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("Prism regression case missing Id.")?;
+        if !seen.insert(id.to_owned()) {
+            return Err(format!("Duplicate Prism regression case '{id}'."));
+        }
+        if obj.get("Status").and_then(Value::as_str) != Some("pass") {
+            return Err(format!("Prism regression case '{id}' did not pass."));
+        }
+    }
+    if let Some(expected_ids) = object.get("ExpectedIds") {
+        let expected_arr = expected_ids
+            .as_array()
+            .ok_or("Prism regression.json ExpectedIds must be an array.")?;
+        let expected_set: BTreeSet<String> = expected_arr
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "ExpectedIds entries must be strings.".to_owned())
+            })
+            .collect::<Result<_>>()?;
+        if expected_set != seen {
+            return Err("Prism regression.json Cases do not match ExpectedIds.".into());
+        }
+    }
+    Ok(())
+}
+
+fn verify_prism_codec_receipts(
+    runtime_obj: &Map<String, Value>,
+    supervision_obj: &Map<String, Value>,
+    result_obj: &Map<String, Value>,
+) -> Result<()> {
+    if runtime_obj.get("SchemaVersion").and_then(Value::as_u64) != Some(1) {
+        return Err("Invalid Prism runtime-receipt.json SchemaVersion.".into());
+    }
+    let commit = runtime_obj
+        .get("Commit")
+        .and_then(Value::as_str)
+        .filter(|sha| is_lower_hex(sha, 40))
+        .ok_or("Prism runtime-receipt.json missing valid Commit.")?;
+    if !runtime_obj
+        .get("ArchiveSha256")
+        .and_then(Value::as_str)
+        .is_some_and(|sha| is_lower_hex(sha, 64))
+    {
+        return Err("Prism runtime-receipt.json missing valid ArchiveSha256.".into());
+    }
+    let files = runtime_obj
+        .get("Files")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+        .ok_or("Prism runtime-receipt.json missing non-empty Files array.")?;
+    let mut seen = BTreeSet::new();
+    for file in files {
+        let obj = file
+            .as_object()
+            .ok_or("Prism runtime-receipt.json Files entry must be an object.")?;
+        let name = obj
+            .get("Name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("Prism runtime-receipt.json file missing Name.")?;
+        if !seen.insert(name.to_owned()) {
+            return Err(format!("Duplicate runtime-receipt.json file '{name}'."));
+        }
+        if obj
+            .get("Bytes")
+            .and_then(Value::as_u64)
+            .is_none_or(|b| b == 0)
+            || !obj
+                .get("Sha256")
+                .and_then(Value::as_str)
+                .is_some_and(|s| is_lower_hex(s, 64))
+        {
+            return Err(format!(
+                "Invalid Bytes or Sha256 for runtime-receipt.json file '{name}'."
+            ));
+        }
+    }
+    if supervision_obj.get("Status").and_then(Value::as_str) != Some("owned-native-codec-complete")
+        || supervision_obj.get("ModelLoaded").and_then(Value::as_bool) != Some(false)
+    {
+        return Err("Prism codec supervision.json did not pass model-free contract.".into());
+    }
+    if result_obj.get("Status").and_then(Value::as_str) != Some("native-fp32-bit-parity-passed")
+        || result_obj.get("ModelLoaded").and_then(Value::as_bool) != Some(false)
+    {
+        return Err("Prism codec result.json did not pass FP32 bit-parity contract.".into());
+    }
+    if result_obj
+        .get("NativeRuntimeCommit")
+        .and_then(Value::as_str)
+        != Some(commit)
+    {
+        return Err(
+            "Prism codec result.json NativeRuntimeCommit differs from runtime-receipt.json.".into(),
+        );
+    }
+    Ok(())
+}
+
+fn record_prism_check_outcome(
+    report: &mut ArchiveReceiptVerification,
+    archive_name: &str,
+    entry_path: &str,
+    outcome: Result<()>,
+) {
+    match outcome {
+        Ok(()) => {
+            report
+                .verified
+                .entry(archive_name.to_owned())
+                .or_default()
+                .push(entry_path.to_owned());
+            report.findings.push(ReceiptFinding {
+                archive: archive_name.to_owned(),
+                entry: Some(entry_path.to_owned()),
+                status: "verified".into(),
+                message: "Authenticated Prism archive receipt and manifest binding.".into(),
+            });
+        }
+        Err(error) => {
+            push_archive_failure(report, archive_name, Some(entry_path.to_owned()), error);
+        }
+    }
+}
+
+pub(super) fn inspect_prism_archive_receipts<R: Read + Seek>(
+    reader: R,
+    archive_name: &str,
+    run_id: u64,
+    run_attempt: u64,
+    revision: &str,
+    pin: Option<&PrismRuntimePin>,
+    target_consistency: &mut BTreeMap<String, RunConsistency>,
+    report: &mut ArchiveReceiptVerification,
+) {
+    let Some(kind) = classify_prism_archive(archive_name, run_id, run_attempt, revision) else {
+        push_archive_failure(
+            report,
+            archive_name,
+            None,
+            format!("Unexpected or stale Prism archive name '{archive_name}'."),
+        );
+        return;
+    };
+    let Some(contents) = read_safe_zip_contents(
+        reader,
+        archive_name,
+        &["commands.json"],
+        &[".zip", ".crate"],
+        report,
+    ) else {
+        return;
+    };
+
+    let check_missing = |report: &mut ArchiveReceiptVerification, name: &str| {
+        report
+            .missing
+            .entry(archive_name.to_owned())
+            .or_default()
+            .push(name.to_owned());
+        report.findings.push(ReceiptFinding {
+            archive: archive_name.to_owned(),
+            entry: Some(name.to_owned()),
+            status: "missing".into(),
+            message: format!("Missing expected Prism receipt '{name}'."),
+        });
+    };
+
+    match kind {
+        PrismArchiveKind::Bundle { target } => {
+            let expected = format!("{archive_name}.receipt.json");
+            match find_unique_basename(&contents.json_objects, &expected) {
+                Ok((entry_path, object)) => {
+                    let outcome = verify_prism_bundle_receipt(
+                        archive_name,
+                        target,
+                        object,
+                        &contents.hashed_files,
+                        pin,
+                        run_id,
+                        run_attempt,
+                        revision,
+                    );
+                    record_prism_check_outcome(report, archive_name, entry_path, outcome);
+                }
+                Err(error) if error.starts_with("Missing") => check_missing(report, &expected),
+                Err(error) => push_archive_failure(report, archive_name, Some(expected), error),
+            }
+        }
+        PrismArchiveKind::Checks { target, lane } => {
+            match find_unique_basename(&contents.json_objects, "command-results.json") {
+                Ok((entry_path, object)) => {
+                    let mut outcome = verify_prism_command_results(
+                        object,
+                        target,
+                        lane,
+                        run_id,
+                        run_attempt,
+                        revision,
+                    );
+                    if outcome.is_ok()
+                        && let Some(commands) = object.get("commands").and_then(Value::as_array)
+                    {
+                        let consistency = target_consistency.entry(target.to_owned()).or_default();
+                        for cmd in commands {
+                            if let Some(cmd_obj) = cmd.as_object() {
+                                let source = format!("{archive_name}:{entry_path}");
+                                if let Err(error) = consistency.record_object(
+                                    cmd_obj,
+                                    &source,
+                                    &mut report.run_conflicts,
+                                ) {
+                                    outcome = Err(error);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    record_prism_check_outcome(report, archive_name, entry_path, outcome);
+                }
+                Err(error) if error.starts_with("Missing") => {
+                    check_missing(report, "command-results.json");
+                }
+                Err(error) => {
+                    push_archive_failure(
+                        report,
+                        archive_name,
+                        Some("command-results.json".into()),
+                        error,
+                    );
+                }
+            }
+            if lane.starts_with("correctness-") {
+                match find_unique_basename(&contents.json_objects, "correctness-shard.json") {
+                    Ok((entry_path, object)) => {
+                        let outcome = verify_prism_correctness_shard(object, target, lane);
+                        record_prism_check_outcome(report, archive_name, entry_path, outcome);
+                    }
+                    Err(error) if error.starts_with("Missing") => {
+                        check_missing(report, "correctness-shard.json");
+                    }
+                    Err(error) => push_archive_failure(
+                        report,
+                        archive_name,
+                        Some("correctness-shard.json".into()),
+                        error,
+                    ),
+                }
+            }
+        }
+        PrismArchiveKind::SourcePackage { .. } => {
+            match find_unique_basename(&contents.json_objects, "receipt.json") {
+                Ok((entry_path, object)) => {
+                    let outcome = verify_prism_source_package_receipt(
+                        object,
+                        &contents.hashed_files,
+                        run_id,
+                        run_attempt,
+                        revision,
+                    );
+                    record_prism_check_outcome(report, archive_name, entry_path, outcome);
+                }
+                Err(error) if error.starts_with("Missing") => check_missing(report, "receipt.json"),
+                Err(error) => {
+                    push_archive_failure(report, archive_name, Some("receipt.json".into()), error);
+                }
+            }
+            match find_unique_basename(&contents.json_arrays, "commands.json") {
+                Ok((entry_path, items)) => {
+                    let outcome = if items.is_empty() || items.iter().any(|item| !item.is_object())
+                    {
+                        Err("Prism source-package commands.json must be a non-empty array of commands.".into())
+                    } else {
+                        Ok(())
+                    };
+                    record_prism_check_outcome(report, archive_name, entry_path, outcome);
+                }
+                Err(error) if error.starts_with("Missing") => {
+                    check_missing(report, "commands.json")
+                }
+                Err(error) => {
+                    push_archive_failure(report, archive_name, Some("commands.json".into()), error);
+                }
+            }
+            let has_lock = contents.present_files.iter().any(|path| {
+                path.rsplit('/')
+                    .next()
+                    .is_some_and(|base| base.eq_ignore_ascii_case("Cargo.lock"))
+            });
+            if !has_lock {
+                check_missing(report, "Cargo.lock");
+            }
+        }
+        PrismArchiveKind::Mutations => {
+            match find_unique_basename(&contents.json_objects, "mutation-results.json") {
+                Ok((entry_path, object)) => {
+                    let outcome =
+                        verify_prism_mutations_receipt(object, run_id, run_attempt, revision);
+                    record_prism_check_outcome(report, archive_name, entry_path, outcome);
+                }
+                Err(error) if error.starts_with("Missing") => {
+                    check_missing(report, "mutation-results.json");
+                }
+                Err(error) => push_archive_failure(
+                    report,
+                    archive_name,
+                    Some("mutation-results.json".into()),
+                    error,
+                ),
+            }
+        }
+        PrismArchiveKind::RuntimeRegression => {
+            match find_unique_basename(&contents.json_objects, "regression.json") {
+                Ok((entry_path, object)) => {
+                    let outcome = verify_prism_regression_receipt(object, run_id, revision);
+                    record_prism_check_outcome(report, archive_name, entry_path, outcome);
+                }
+                Err(error) if error.starts_with("Missing") => {
+                    check_missing(report, "regression.json");
+                }
+                Err(error) => {
+                    push_archive_failure(
+                        report,
+                        archive_name,
+                        Some("regression.json".into()),
+                        error,
+                    );
+                }
+            }
+        }
+        PrismArchiveKind::CodecNative => {
+            let runtime = find_unique_basename(&contents.json_objects, "runtime-receipt.json");
+            let supervision = find_unique_basename(&contents.json_objects, "supervision.json");
+            let result = find_unique_basename(&contents.json_objects, "result.json");
+            match (runtime, supervision, result) {
+                (Ok((rt_path, rt)), Ok((sup_path, sup)), Ok((res_path, res))) => {
+                    let outcome = verify_prism_codec_receipts(rt, sup, res);
+                    if outcome.is_ok() {
+                        for path in [rt_path, sup_path, res_path] {
+                            record_prism_check_outcome(report, archive_name, path, Ok(()));
+                        }
+                    } else if let Err(error) = outcome {
+                        push_archive_failure(report, archive_name, Some(res_path.clone()), error);
+                    }
+                }
+                (rt, sup, res) => {
+                    for (name, lookup) in [
+                        ("runtime-receipt.json", rt),
+                        ("supervision.json", sup),
+                        ("result.json", res),
+                    ] {
+                        if let Err(error) = lookup {
+                            if error.starts_with("Missing") {
+                                check_missing(report, name);
+                            } else {
+                                push_archive_failure(
+                                    report,
+                                    archive_name,
+                                    Some(name.into()),
+                                    error,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn verify_prism_archives(
+    directory: &Path,
+    run: &Run,
+    revision: &str,
+    pin: Option<&PrismRuntimePin>,
+    archive_verification: &ArchiveVerification,
+) -> ArchiveReceiptVerification {
+    let mut report = ArchiveReceiptVerification::default();
+    if let Some(error) = &archive_verification.directory_error {
+        report.findings.push(ReceiptFinding {
+            archive: String::new(),
+            entry: None,
+            status: "failed".into(),
+            message: error.clone(),
+        });
+        return report;
+    }
+    let mut target_consistency: BTreeMap<String, RunConsistency> = BTreeMap::new();
+    for (name, id) in &archive_verification.verified {
+        let path = directory.join(format!("{id}.zip"));
+        match open_plain_file(&path, u64::MAX) {
+            Ok(file) => inspect_prism_archive_receipts(
+                file,
+                name,
+                run.id,
+                run.run_attempt,
+                revision,
+                pin,
+                &mut target_consistency,
                 &mut report,
             ),
             Err(error) => {
@@ -2619,6 +3710,285 @@ mod tests {
                 .any(|err| err.contains("Unapproved skipped"))
         );
         assert_eq!(report.pending, ["quality: quality/pending-listening.json"]);
+        Ok(())
+    }
+
+    #[test]
+    fn prism_archive_receipts_verify_manifests_and_reject_tampered_stale_or_missing() -> Result<()>
+    {
+        let inner_zip = b"valid-prism-runtime-zip".to_vec();
+        let inner_digest = bonsai_native_hash::hash_bytes(&inner_zip).map_err(|e| e.to_string())?;
+        let inner_sha = const_hex::encode(inner_digest);
+        let inner_len = u64::try_from(inner_zip.len()).map_err(|e| e.to_string())?;
+
+        let crate_bytes = b"valid-crate-bytes".to_vec();
+        let crate_digest =
+            bonsai_native_hash::hash_bytes(&crate_bytes).map_err(|e| e.to_string())?;
+        let crate_sha = const_hex::encode(crate_digest);
+        let crate_len = u64::try_from(crate_bytes.len()).map_err(|e| e.to_string())?;
+
+        let pin = PrismRuntimePin {
+            version: "0.1.59".into(),
+            commit: REVISION.into(),
+            asset: super::super::PrismAssetPin {
+                filename: "prism-inference-0.1.59-aarch64-pc-windows-msvc.zip".into(),
+                bytes: inner_len,
+                sha256: inner_sha.clone(),
+            },
+            files: vec![super::super::PrismBundleFile {
+                name: "prism-inference.exe".into(),
+                bytes: 2048,
+                sha256: "a".repeat(64),
+            }],
+        };
+
+        let bundle_receipt = serde_json::to_vec(&json!({
+            "SchemaVersion": 1,
+            "Repository": "https://github.com/symbiogenesis/prism-inference",
+            "SourceRevision": REVISION,
+            "Version": "0.1.59",
+            "Target": "aarch64-pc-windows-msvc",
+            "Toolchain": "nightly-2026-11-09-aarch64-pc-windows-msvc",
+            "Files": [{"Name": "prism-inference.exe", "Bytes": 2048, "Sha256": "a".repeat(64)}],
+            "Archive": {
+                "Name": "prism-inference-0.1.59-aarch64-pc-windows-msvc.zip",
+                "Bytes": inner_len,
+                "Sha256": inner_sha
+            },
+            "RunId": 13,
+            "RunAttempt": 2
+        }))
+        .map_err(|e| e.to_string())?;
+
+        let valid_bundle = zip_fixture(&[
+            (
+                "prism-inference-0.1.59-aarch64-pc-windows-msvc.receipt.json",
+                &bundle_receipt,
+            ),
+            (
+                "prism-inference-0.1.59-aarch64-pc-windows-msvc.zip",
+                &inner_zip,
+            ),
+        ])?;
+        let tampered_inner_zip = zip_fixture(&[
+            (
+                "prism-inference-0.1.59-aarch64-pc-windows-msvc.receipt.json",
+                &bundle_receipt,
+            ),
+            (
+                "prism-inference-0.1.59-aarch64-pc-windows-msvc.zip",
+                b"tampered-prism-runtime!",
+            ),
+        ])?;
+
+        let mut report = ArchiveReceiptVerification::default();
+        let mut consistency = BTreeMap::new();
+        inspect_prism_archive_receipts(
+            Cursor::new(valid_bundle),
+            "prism-inference-0.1.59-aarch64-pc-windows-msvc",
+            13,
+            2,
+            REVISION,
+            Some(&pin),
+            &mut consistency,
+            &mut report,
+        );
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        assert!(report.missing.is_empty(), "{:?}", report.missing);
+
+        let mut bad_inner = ArchiveReceiptVerification::default();
+        let mut bad_consistency = BTreeMap::new();
+        inspect_prism_archive_receipts(
+            Cursor::new(tampered_inner_zip),
+            "prism-inference-0.1.59-aarch64-pc-windows-msvc",
+            13,
+            2,
+            REVISION,
+            Some(&pin),
+            &mut bad_consistency,
+            &mut bad_inner,
+        );
+        assert!(
+            bad_inner
+                .failures
+                .get("prism-inference-0.1.59-aarch64-pc-windows-msvc")
+                .is_some_and(|errs| errs.iter().any(|e| e.contains("differ from receipt")))
+        );
+
+        // Pin mismatch is rejected.
+        let mut mismatched_pin = pin.clone();
+        mismatched_pin.asset.sha256 = "f".repeat(64);
+        let mut pin_report = ArchiveReceiptVerification::default();
+        let mut pin_consistency = BTreeMap::new();
+        inspect_prism_archive_receipts(
+            Cursor::new(zip_fixture(&[
+                (
+                    "prism-inference-0.1.59-aarch64-pc-windows-msvc.receipt.json",
+                    &bundle_receipt,
+                ),
+                (
+                    "prism-inference-0.1.59-aarch64-pc-windows-msvc.zip",
+                    &inner_zip,
+                ),
+            ])?),
+            "prism-inference-0.1.59-aarch64-pc-windows-msvc",
+            13,
+            2,
+            REVISION,
+            Some(&mismatched_pin),
+            &mut pin_consistency,
+            &mut pin_report,
+        );
+        assert!(!pin_report.failures.is_empty());
+
+        // Source-package archive validates .crate digest and Cargo.lock presence.
+        let src_pkg_receipt = serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "source_revision": REVISION,
+            "run_id": "13",
+            "run_attempt": "2",
+            "packages": [{"name": "bonsai-ternary", "version": "0.1.0", "bytes": crate_len, "sha256": crate_sha}],
+            "models_loaded": false
+        }))
+        .map_err(|e| e.to_string())?;
+        let commands = serde_json::to_vec(&json!([{"argv": ["cargo", "package"]}]))
+            .map_err(|e| e.to_string())?;
+        let bad_crate = zip_fixture(&[
+            ("receipt.json", &src_pkg_receipt),
+            ("commands.json", &commands),
+            ("Cargo.lock", b"# lock"),
+            ("bonsai-ternary-0.1.0.crate", b"wrong-crate-bytes"),
+        ])?;
+        let missing_lock = zip_fixture(&[
+            ("receipt.json", &src_pkg_receipt),
+            ("commands.json", &commands),
+            ("bonsai-ternary-0.1.0.crate", &crate_bytes),
+        ])?;
+
+        for (label, bytes, expect_missing) in [
+            ("tampered-crate", bad_crate, false),
+            ("missing-lock", missing_lock, true),
+        ] {
+            let mut pkg_report = ArchiveReceiptVerification::default();
+            let mut pkg_consistency = BTreeMap::new();
+            inspect_prism_archive_receipts(
+                Cursor::new(bytes),
+                "source-package-aarch64-pc-windows-msvc-13-2",
+                13,
+                2,
+                REVISION,
+                None,
+                &mut pkg_consistency,
+                &mut pkg_report,
+            );
+            if expect_missing {
+                assert!(
+                    !pkg_report.missing.is_empty(),
+                    "{label} should record missing Cargo.lock"
+                );
+            } else {
+                assert!(
+                    !pkg_report.failures.is_empty(),
+                    "{label} should reject tampered crate"
+                );
+            }
+        }
+
+        // Checks, mutations, regression, and codec failure modes are rejected.
+        let failed_cmd = serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "commands": [{
+                "source_revision": REVISION,
+                "run_id": "13",
+                "run_attempt": "2",
+                "target": "aarch64-pc-windows-msvc",
+                "lane": "correctness-0",
+                "exit_code": 101,
+                "failure": "Command exited with status 101"
+            }]
+        }))
+        .map_err(|e| e.to_string())?;
+        let shard = serde_json::to_vec(&json!({
+            "index": 0,
+            "count": 4,
+            "target": "aarch64-pc-windows-msvc",
+            "commands": [],
+            "coverage": {}
+        }))
+        .map_err(|e| e.to_string())?;
+        let surviving_mutant = serde_json::to_vec(&json!({
+            "SchemaVersion": 1,
+            "Success": true,
+            "Error": null,
+            "Mutants": [{"Name": "ZeroScale", "Test": "guard_zero_scale_boundary", "Compiled": true, "Killed": false}]
+        }))
+        .map_err(|e| e.to_string())?;
+        let stale_regression = serde_json::to_vec(&json!({
+            "SchemaVersion": 1,
+            "Status": "pass",
+            "ProjectRevision": "f".repeat(40),
+            "RunId": "13",
+            "Cases": [{"Id": "tests/test-gguf.cpp", "Status": "pass"}]
+        }))
+        .map_err(|e| e.to_string())?;
+        let bad_codec_rt = serde_json::to_vec(&json!({
+            "SchemaVersion": 1,
+            "Commit": REVISION,
+            "ArchiveSha256": "d".repeat(64),
+            "Files": [{"Name": "llama-server.exe", "Bytes": 128, "Sha256": "e".repeat(64)}]
+        }))
+        .map_err(|e| e.to_string())?;
+        let bad_codec_sup = serde_json::to_vec(&json!({
+            "Status": "owned-native-codec-complete",
+            "ModelLoaded": false
+        }))
+        .map_err(|e| e.to_string())?;
+        let bad_codec_res = serde_json::to_vec(&json!({
+            "Status": "native-fp32-bit-parity-passed",
+            "ModelLoaded": false,
+            "NativeRuntimeCommit": "f".repeat(40)
+        }))
+        .map_err(|e| e.to_string())?;
+
+        for (archive_name, zip_bytes) in [
+            (
+                "prism-checks-aarch64-pc-windows-msvc-correctness-0-13".to_owned(),
+                zip_fixture(&[
+                    ("command-results.json", &failed_cmd),
+                    ("correctness-shard.json", &shard),
+                ])?,
+            ),
+            (
+                "prism-mutations-aarch64-pc-windows-msvc-13".to_owned(),
+                zip_fixture(&[("mutation-results.json", &surviving_mutant)])?,
+            ),
+            (
+                format!("prism-runtime-regression-{REVISION}-13"),
+                zip_fixture(&[("regression.json", &stale_regression)])?,
+            ),
+            (
+                format!("prism-native-codec-{REVISION}-13"),
+                zip_fixture(&[
+                    ("native/runtime-receipt.json", &bad_codec_rt),
+                    ("native/supervision.json", &bad_codec_sup),
+                    ("native/result.json", &bad_codec_res),
+                ])?,
+            ),
+        ] {
+            let mut r = ArchiveReceiptVerification::default();
+            let mut c = BTreeMap::new();
+            inspect_prism_archive_receipts(
+                Cursor::new(zip_bytes),
+                &archive_name,
+                13,
+                2,
+                REVISION,
+                None,
+                &mut c,
+                &mut r,
+            );
+            assert!(!r.failures.is_empty(), "{archive_name} should fail");
+        }
         Ok(())
     }
 }
