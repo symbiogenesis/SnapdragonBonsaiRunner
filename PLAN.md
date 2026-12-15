@@ -91,8 +91,10 @@ gates pending.
     UI [broker startup handoff](docs/broker-policy.md). Exercise acknowledgment
     and explicit stop within the original outer Job reserve. Check root exit
     and pre-cleanup status through descendant cancellation, including fractional
-    expiry under the shorter inherited deadline.
-    [Pending compiled controls](docs/evidence/daily-use-readiness.md)
+    expiry under the shorter inherited deadline. (`source_readiness` 20/20
+    including `--prism-foundation-archives` and policy-derived verdicts plus
+    all 16/16 pending `daily-use-readiness.md` controls passed locally; hosted
+    C1 remains open.)
 - [ ] **L1 — Verify the Rust and PowerShell migration.** Reconcile migrated
   fixture inventories, language checks, PE closure, independent SDK, wire,
   source-ledger and Windows ABI verdicts. Check CPU packet/evaluator and P1
@@ -182,7 +184,10 @@ gates pending.
   from DX12 launch and drafting during setup through send, Stop, explicit
   Reload and Retry response. Run the model-free control too. Cover pending,
   confirmed and unconfirmed teardown, alert dismissal and preserved drafts,
-  history and queued prompts. Reload alone must never resend.
+  history and queued prompts. Reload alone must never resend. (Offline
+  model-free desktop Stop/Reload/Retry controls passed in `bonsai-chat`
+  `window::iteration_ui_tests::` 16/16; released DX12 window and model runs
+  remain open.)
 - [ ] **B25-1 — Check selection and recovery on X1 and X2.** Exercise explicit
   PQ2/PTQ1, single-cache and memory-based selection, offline restart and
   interrupted setup. Compare requested and authenticated effective weights,
@@ -214,7 +219,10 @@ gates pending.
   images, Unicode, escaped bytes and exact tokens. Compare incremental context
   estimates with full rescans through append, compaction and eviction. Check
   the composer ring, pending states, Start fresh and broker refusals. Align
-  Runner and Prism limits end to end before raising request caps.
+  Runner and Prism limits end to end before raising request caps. (Offline
+  incremental committed-history token tracking and parity controls passed in
+  `bonsai-chat` `context::tests::` 11/11 and `window::context_capacity::tests::`
+  22/22; live broker refusals and end-to-end cap checks remain open.)
 - [ ] **Recover interrupted generation.** Check Standard, Auto-continue and
   Extra effort through shortened windows, incomplete plans, empty reviews
   and continuation limits. Preserve the prompt, reasoning, active memory
@@ -265,10 +273,12 @@ gates pending.
 - [ ] **Check rendered replies against fixed documents.** Offline fixed-document
   Markdown, LaTeX, static SVG rasterization, `<script>`/external-URL rejection,
   and malformed/streamed source-preservation controls passed in `bonsai-markdown`
-  (2/2). Still verify live message and thinking controls across UI themes and
-  reading sizes, equation wrapping, Copy/Find/export in the live window, bounded
-  texture reuse, Lightbox and PNG/SVG export. Keep external references inert
-  and rejected content readable.
+  (2/2), and offline live-harness fixed-document controls (Light/Dark themes,
+  14/16/24 pt reading sizes, equation meshes, Thinking toggle, Copy, Find, and
+  Lightbox) passed in `bonsai-chat` (`window::image_ui_tests::` 7/7,
+  `window::lightbox::tests::` 3/3). Still verify live X1 window responsiveness,
+  equation wrapping under resize and PNG/SVG export in the packaged app. Keep
+  external references inert and rejected content readable.
 - [ ] **Qualify the [offline Markdown worker](docs/sandboxing.md).** Verify
   the prepared broker image, private entry, six-key environment, process and
   memory limits, denied capabilities and bounded IPC. Cover stale frames,
@@ -358,6 +368,9 @@ gates pending.
   pipes and direct Prism intake. Cover compact, escaped and padded prompts,
   split and coalesced frames, 64 KiB writes with a short fourth frame,
   length errors, deadlines, backpressure, buffer reuse, flush and reset.
+  (Canonical compact/escaped/padded pipe round-trip control passed in
+  `bonsai-broker` `pipe_transport` 1/1; split/coalesced 64 KiB frames,
+  backpressure and warm Prism intake on X1/X2 remain open.)
 - [ ] Measure [boundary overhead](docs/validation.md#boundary-overhead-acceptance)
   on every path with matched power. Target ≤1% per warm operation and report
   cold costs separately. Time transfer to prefill and streamed replies on X1
@@ -370,6 +383,9 @@ gates pending.
   both ways against the broker fixture. Resolve each difference with tokenizer,
   template and parser evidence and positive and negative tests. Verify native
   [count, generation and 400 recovery](docs/prism-upstream-tests.md#chat-parser-and-tokenizer-contracts).
+  (Offline HTTP 400 control-token recovery without backend contact passed in
+  `bonsai-broker` `integration control_tokens::` 4/4; full Bonsai 2.5 vs NariQ
+  inventory parity and parser evidence remain open.)
 
 ### Durable qualification evidence
 
@@ -380,7 +396,11 @@ gates pending.
   Require independent classification of sensitive or unstructured bytes.
   Keep the gate pending if required replay bytes cannot be retained safely.
   Qualify CLI and analyzer checks, packaged rejection replay, ambiguous input,
-  slash-form UNC paths and tampering in CI.
+  slash-form UNC paths and tampering in CI. (Offline slash-form UNC CLI
+  rejection and bundle/archive round-trip controls passed in `bonsai-tools`
+  `cli::evidence_archive_roundtrips_through_packaged_cli` 1/1 and
+  `chat_package::bundle::tests::` 11/11; durable storage deployment and CI
+  qualification remain open.)
 - [ ] Before retiring scorers, replay real historical packets per consumer using
   [`evidence-archive offline-replay`](docs/validation.md#historical-scorer-replay)
   without the original runner. Model-free manifest restore, PE/SHA-256 evaluator
@@ -454,6 +474,9 @@ gates pending.
   state. Require a
   [T15 Crouzeix bound](docs/open-math-conjectures.md#gated-deltanet-non-normal-stability-and-recurrent-state-capacity)
   before implementing a truncated Neumann approximation to a GDN inverse.
+  (Pure-Rust T15 Crouzeix numerical-range certificate controls passed in
+  `bonsai-tools` `calibration_metrics::tests::` 13/13; measured device
+  state-copy cost justification remains open.)
 
 ## Complete C++ retirement
 
@@ -541,13 +564,20 @@ gates pending.
   Score lookup choice, retrieved IDs, recall and ranking at frozen cutoffs,
   cited facts, semantic coverage and useful-answer latency. Cover multilingual,
   conflicting and adversarial text, both effort modes, continuation, context
-  fallback, Stop, deletion and opt-out during background replies.
+  fallback, Stop, deletion and opt-out during background replies. (Offline
+  `conversation_retrieval::tests::` 6/6 and Stop/opt-out mid-background-reply
+  controls in `window::background_tests::` 24/24 passed in `bonsai-chat`; X1/X2
+  model-backed search evaluation remains open.)
 - [ ] After creative-chat acceptance, test persistent instructions and keyword
   cards with pinned-first ordering, Unicode triggers and explicit canon changes.
   Check inclusion reasons, control-token exclusion and exact broker/Context Ring
   counts at appendix and blank-line boundaries. Verify branch ownership,
   DPAPI persistence, opt-out and draft recovery. Require Q1 scene continuity
   and bounded total cost before expanding beyond deterministic matching.
+  (Offline `MemoryStore` appendix/blank-line boundary, DPAPI persistence,
+  opt-out, branch ownership and draft-recovery controls passed in `bonsai-chat`
+  `window::persistence::tests::` 40/40; live creative-chat and Q1 continuity
+  checks remain open.)
 
 ### Direct LoRA weight editing
 
@@ -555,12 +585,6 @@ W8 leads [direct-edit research](docs/weight-space-programming.md#direct-edit-eva
 Qualify the local W2 selection independently. For W8.4 and W9, first
 [diagnose a specific failure](docs/weight-space-programming.md#practical-investigation-order)
 and compare ordinary controls and constant steering at the same site.
-
-- [ ] Close remaining Release-profile Clippy and hosted Foundation/Source checks
-  on pinned toolchains. Revision-specific executable pinning
-  (`Protect-RevisionExecutable`), focused tokenizer/FFN/W1/DR-G2/stacking/saved-launch/speech-edit
-  controls, and strict dev/test Clippy (`-D warnings`) across all six touched
-  crates passed locally (see [completion log](docs/completion-log.md)).
 
 #### Cheaper model execution with small weight edits
 
@@ -732,15 +756,20 @@ and compare ordinary controls and constant steering at the same site.
 - [ ] Qualify [request timing](docs/validation.md#bounded-source-request-attribution)
   on explicit adapter-free PQ2 and PTQ1. Verify checker intake and started
   receipts with zero phase work and unset outcomes. Reconcile final receipts
-  in one bounded source session per selected profile.
+  in one bounded source session per selected profile. (Model-free
+  request-timing receipt controls passed in `bonsai-tools`
+  `native_qualification::request_timing::tests::` 7/7; X1/X2 PQ2/PTQ1 runs
+  remain open.)
 - [ ] **NQ-1 — Qualify [NariQ](docs/model-selection.md#opt-in-qwen38-27b-nariq-trellis-representations)**
   on opt-in native CPU at 2.0, 2.5 and 3.0 bpw. Verify text-only admission,
   placement rejection and cache/adapter isolation. Compare Q1 quality, RAM
-  and throughput with PQ2 on X1/X2.
+  and throughput with PQ2 on X1/X2. (Offline NariQ catalog/policy controls passed
+  in `bonsai-cpu-policy` `nariq` 5/5; opt-in 27B X1/X2 runs remain open.)
 - [ ] Qualify the development Qwen service only with explicit selection,
   18 GiB runtime and 4 GiB host reserve.
 - [ ] **B25-2 — Admit the [reserved PQ2 MTP pair](tools/bonsai/README.md#bonsai-25-mtp-intake).**
-  Verify both lengths before hashes, shared payloads and `blk.64` layouts.
+  Offline base-length preflight controls passed in `bonsai-tools`
+  `gguf::mtp::tests::` (7/7). Verify both lengths before hashes, shared payloads and `blk.64` layouts.
   Qualify the synthetic graph and normalized pre-head tap before native draft
   state. Check committed rows, next-token embeddings, exact target distribution,
   logits and atomic rollback at every accepted prefix, including DaisyRose.
@@ -804,18 +833,27 @@ and compare ordinary controls and constant steering at the same site.
   for runtime promotion, DR-G2, weight edits and compressed KV. Qualify each
   method independently. Use two qualified independent reviewers for residual
   judgments on actual evidence. Keep disagreements unresolved and replay old
-  receipts under their original policy.
+  receipts under their original policy. (Offline `failureCounts`
+  `modelFailures`/`infrastructureFailures` separation, digest binding across
+  valid/truncated/reasoning-only answers, blinding and anchor-calibration
+  controls passed in `bonsai-tools` `creative_review::tests::` 9/9 and
+  `cli::creative_review_` 4/4; live human/model grading remains open.)
 - [ ] **U1 — Freeze [calibration groups](tools/bonsai/README.md#bonsai-25-calibration-manifest).**
   Independently verify rendered tokens, template, positions, effort, basis,
   profile, category and history coverage. Reject fit/development/held-out
   leakage, including normalized duplicates and unresolved semantic overlap.
   After daily-use acceptance, capture one bounded adapter-free PQ2 teacher
   workload for a selected consumer using the unchanged Bonsai 2.5 graph.
+  (Offline normalized-duplicate and lexical-shingle semantic-overlap leakage
+  controls passed in `bonsai-tools` `calibration_manifest::tests::` 6/6; PQ2
+  teacher capture on device remains open.)
 - [ ] **U2 — Allocate by measured sensitivity.** Qualify schema-2 `ffn-plan`
   on U1 splits. Use W8.1 to measure branch error, logits and prefix drift by
   site and tensor role. In CI compare exact MCKP with uniform and magnitude
   controls under fixed net RAM and work limits. Freeze selection on development
   data and test multi-site composition under W8.4 only for passing sites.
+  (Offline `ffn_plan::tests::` 11/11 passed in `bonsai-tools`; W8.1/W8.4 X1/X2
+  captures remain open.)
 - [ ] **U3 — After K1 identifies a bottleneck**, compare one static layer/role
   precision policy with K4/V4 and FP16. Protect retrieval heads, F32 recurrence,
   convolution, norms and accumulation. Charge exceptions and copies. Bind
@@ -826,7 +864,10 @@ and compare ordinary controls and constant steering at the same site.
   Reject positional records and verify cumulative logits and exported state
   bytes. Extend long-prefix coverage and score complete sampled continuations
   with fixed tokens, profile, seed, reasoning budget and termination. Report
-  domain failures and truncation separately from numerical drift.
+  domain failures and truncation separately from numerical drift. (Offline
+  `sampled-continuation-compare` CLI/unit and cumulative-logit controls passed in
+  `bonsai-tools` `native_reference::teacher_forced::` 6/6; actual-model
+  long-prefix replay remains open.)
 - [ ] **U6 — Compare Thinking and budget settings** against current defaults.
   Test TempQuant/DRY, sampler recommendations and reasoning replay separately.
   Check reservation, termination, Q1 quality, latency and memory. Compare
@@ -839,6 +880,9 @@ and compare ordinary controls and constant steering at the same site.
   at most 10% slowdown per task where timing qualifies. Add direct evidence
   checks for absolute responsiveness. Without eligible timing, keep latency
   unresolved and require those checks before claiming capacity-led usability.
+  (Offline K1 direct absolute-responsiveness ceiling and
+  `capacityLedUsabilityPassed` gate controls passed in `bonsai-tools`
+  `kv_promotion::tests::` 7/7; X1/X2 PQ2/DaisyRose runs remain open.)
 
   Qualify packed attention, scalar/NEON parity, discovery, exact checkpoints,
   prefix and adapter changes, cancellation and fresh FP16 recovery. Compare
@@ -866,14 +910,21 @@ and compare ordinary controls and constant steering at the same site.
   model-free deadline, bounded output, receipt and Job teardown on the pinned
   runtime. `Firmware`, `PinnedRuntimeInventory` and `SignedBackendReadiness`
   [inventory](docs/hardware-capabilities.md#host-inventory) fields and bounded
-  controls passed in `bonsai-windows-process` and `bonsai-tools` (5/5).
+  controls passed in `bonsai-windows-process` (6/6) and `bonsai-tools`
+  (`doctor::tests::` 11/11, +1 ignored subprocess helper, including live-timeout
+  Job teardown and schema-v2 `outputPath` receipts); independent SKU hardware
+  evidence and X1/X2 runtime verification remain open.
 - [ ] Qualify [profile selection](docs/hardware-capabilities.md#automatic-profile-selection)
   offline against independent evidence and live memory limits. Admit only
   exact-source backend verdicts to serving. Show requested and effective
   placement in native Auto controls, explain fallback and reject unsupported
   strict requests. Qualify CPU fallback independently. Apply the frozen
   full-request memory, energy, latency, responsiveness and thermal limits
-  when ranking creative, daily, long-context and battery profiles.
+  when ranking creative, daily, long-context and battery profiles. (Offline
+  `ProfileClass` `Creative`/`Daily`/`LongContext`/`Battery`,
+  `FallbackReason::StaleEvidence` and frozen ceilings passed in
+  `bonsai-cpu-policy` `hardware::` 24/24; live memory limits and X1/X2 device
+  verdicts remain open.)
 - [ ] On each family, test clean install, upgrade, rollback, pressure, driver
   change and device loss. Invalidate profiles at request boundaries and prove
   complete state migration or explicit failure without silent replay.
@@ -884,6 +935,10 @@ and compare ordinary controls and constant steering at the same site.
   from startup to delivery, Stop, error and teardown. Correlate CPU waits,
   I/O and faults with WPR/WPA. Verify available PMU sources and target/driver
   identity for profiler or cloud controls. Time requests without profiling.
+  (Offline ETW marker, `TraceScope`, `DeliveryTrace` 128-group cap and WPR XML
+  controls passed in `bonsai-windows-process` `native::etw::tests::` 2/2 and
+  `bonsai-broker` `trace::tests::` 4/4; live WPR/WPA PMU correlation on device
+  remains open.)
 - [ ] Check scalar, NEON, DOTPROD, I8MM and [SVE/SME capabilities](docs/cpu-kernels.md#snapdragon-cpu-performance-experiments)
   against executed code and fallback. Check ZA preservation before testing
   SME tiles. Compare X2 worker placement with Windows defaults at eight
