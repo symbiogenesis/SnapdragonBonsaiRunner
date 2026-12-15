@@ -752,7 +752,7 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
             {
                 button.click();
             }
-            chat.run();
+            chat.run_steps(4);
             assert_eq!(
                 chat.state().copied.last().map(String::as_str),
                 Some(source.as_str())
@@ -760,14 +760,16 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
 
             chat.get_by_role_and_label(egui::Role::Button, "Actions for message 2")
                 .click();
-            chat.run();
+            chat.run_steps(4);
             for item in ["Regenerate", "Continue response", "Branch from here"] {
                 let menu_item = chat.get_by_role_and_label(egui::Role::Button, item);
                 assert!(!menu_item.accesskit_node().is_disabled());
                 assert_rect_within_window(menu_item.rect(), size, item);
             }
             chat.key_press(egui::Key::Escape);
-            chat.run();
+            chat.run_steps(4);
+            chat.hover_at(egui::pos2(2.0, 2.0));
+            chat.step();
         }
         assert!(
             message_heights[0] < message_heights[1] && message_heights[1] < message_heights[2],
