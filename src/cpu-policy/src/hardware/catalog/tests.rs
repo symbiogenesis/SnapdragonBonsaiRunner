@@ -313,3 +313,119 @@ fn unreviewed_fast_profiles_and_duplicate_ids_remain_rejected() -> Result<(), St
     );
     Ok(())
 }
+
+#[test]
+fn stale_evidence_emits_fallback_reason_and_rejects_strict_backend() -> Result<(), String> {
+    let fixture = Evidence::new()?;
+    let cpu = fixture.profile("cpu", Backend::Cpu, 100);
+    let gpu = fixture.profile("gpu", Backend::Adreno, 70);
+    let mut stale_key = fixture.key.clone();
+    stale_key.0.settings_sha256 = "9".repeat(64);
+
+    let mut stale_npu = fixture.profile("npu", Backend::Hexagon, 60);
+    stale_npu.observation.current = &stale_key;
+
+    let selection = select(
+        &cpu,
+        &[stale_npu],
+        reservation(),
+        budgets(),
+        Intent::Automatic,
+    )?;
+    assert_eq!(selection.recommendation.profile_id, "cpu");
+    assert_eq!(
+        selection.fallback_reason,
+        Some(FallbackReason::StaleEvidence)
+    );
+
+    let selection = select(
+        &cpu,
+        &[stale_npu, gpu],
+        reservation(),
+        budgets(),
+        Intent::Automatic,
+    )?;
+    assert_eq!(selection.recommendation.profile_id, "gpu");
+    assert_eq!(
+        selection.fallback_reason,
+        Some(FallbackReason::StaleEvidence)
+    );
+
+    assert_eq!(
+        select(
+            &cpu,
+            &[stale_npu],
+            reservation(),
+            budgets(),
+            Intent::Strict(stale_npu.observation.placement)
+        ),
+        Err("strict-backend-unavailable".into())
+    );
+    let strict_cpu = select(
+        &cpu,
+        &[stale_npu],
+        reservation(),
+        budgets(),
+        Intent::Strict(cpu.observation.placement),
+    )?;
+    assert_eq!(strict_cpu.recommendation.profile_id, "cpu");
+    assert_eq!(strict_cpu.fallback_reason, None);
+
+    // Non-passing or non-qualifying stale candidates should not emit StaleEvidence.
+    let mut failed_receipt = fixture.receipt.clone();
+    failed_receipt.0.verdict = crate::hardware::Verdict::Failed;
+    let mut failed_stale_npu = stale_npu;
+    failed_stale_npu.observation.evidence = &failed_receipt;
+    let selection = select(
+        &cpu,
+        &[failed_stale_npu],
+        reservation(),
+        budgets(),
+        Intent::Automatic,
+    )?;
+    assert_eq!(selection.recommendation.profile_id, "cpu");
+    assert_eq!(selection.fallback_reason, None);
+
+    let mut slow_stale_npu = fixture.profile("npu", Backend::Hexagon, 95);
+    slow_stale_npu.observation.current = &stale_key;
+    let selection = select(
+        &cpu,
+        &[slow_stale_npu],
+        reservation(),
+        budgets(),
+        Intent::Automatic,
+    )?;
+    assert_eq!(selection.recommendation.profile_id, "cpu");
+    assert_eq!(selection.fallback_reason, None);
+
+    // DriverChanged still takes precedence over StaleEvidence when flagged by backend status.
+    let mut driver_changed_npu = stale_npu;
+    driver_changed_npu.backend = BackendStatus::DriverChanged;
+    let selection = select(
+        &cpu,
+        &[driver_changed_npu],
+        reservation(),
+        budgets(),
+        Intent::Automatic,
+    )?;
+    assert_eq!(selection.recommendation.profile_id, "cpu");
+    assert_eq!(
+        selection.fallback_reason,
+        Some(FallbackReason::IncompatibleDriver)
+    );
+
+    // Control with stale evidence cannot serve as a valid comparison baseline.
+    let mut stale_cpu = cpu;
+    stale_cpu.observation.current = &stale_key;
+    assert!(
+        select(
+            &stale_cpu,
+            &[gpu],
+            reservation(),
+            budgets(),
+            Intent::Automatic
+        )
+        .is_err()
+    );
+    Ok(())
+}

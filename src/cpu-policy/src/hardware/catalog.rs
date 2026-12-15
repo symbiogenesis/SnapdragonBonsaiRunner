@@ -144,7 +144,17 @@ fn exclusion(profile: &Profile<'_>, budgets: LiveBudgets) -> Option<FallbackReas
         BackendStatus::RuntimeChanged => Some(FallbackReason::IncompatibleRuntime),
         BackendStatus::DriverChanged => Some(FallbackReason::IncompatibleDriver),
         BackendStatus::Ready => {
-            (!resource_admission(profile, budgets)).then_some(FallbackReason::InsufficientMemory)
+            if !profile
+                .observation
+                .evidence
+                .applies_to(profile.observation.current)
+            {
+                Some(FallbackReason::StaleEvidence)
+            } else if !resource_admission(profile, budgets) {
+                Some(FallbackReason::InsufficientMemory)
+            } else {
+                None
+            }
         }
     }
 }
@@ -206,7 +216,8 @@ pub fn select<'a>(
             .iter()
             .map(|profile| profile.observation)
             .collect();
-        let preferred = ranking::recommend(&control.observation, &original)?;
+        let preferred =
+            ranking::recommend_for_fallback_attribution(&control.observation, &original)?;
         if preferred.profile_id == recommendation.profile_id {
             None
         } else {

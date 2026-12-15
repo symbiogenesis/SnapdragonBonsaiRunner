@@ -103,11 +103,15 @@ fn same_task(left: &ProfileCompatibilityKey, right: &ProfileCompatibilityKey) ->
         && left.workload == right.workload
 }
 
-fn valid(observation: &Observation<'_>, control: &Observation<'_>) -> bool {
+fn valid_with_evidence(
+    observation: &Observation<'_>,
+    control: &Observation<'_>,
+    require_matching_evidence: bool,
+) -> bool {
     observation.independently_reviewed
         && observation.ready_and_admitted
         && observation.evidence.0.verdict == Verdict::Passed
-        && observation.evidence.applies_to(observation.current)
+        && (!require_matching_evidence || observation.evidence.applies_to(observation.current))
         && observation.current.0.runtime.target.is_windows_arm64()
         && same_task(observation.current, control.current)
         && super::identifier(observation.id)
@@ -152,7 +156,25 @@ pub fn recommend<'a>(
     control: &Observation<'a>,
     candidates: &[Observation<'a>],
 ) -> Result<Recommendation<'a>, String> {
-    if !control.placement.cpu_only() || !valid(control, control) || candidates.len() > 32 {
+    recommend_with_mode(control, candidates, true)
+}
+
+pub(super) fn recommend_for_fallback_attribution<'a>(
+    control: &Observation<'a>,
+    candidates: &[Observation<'a>],
+) -> Result<Recommendation<'a>, String> {
+    recommend_with_mode(control, candidates, false)
+}
+
+fn recommend_with_mode<'a>(
+    control: &Observation<'a>,
+    candidates: &[Observation<'a>],
+    require_matching_candidate_evidence: bool,
+) -> Result<Recommendation<'a>, String> {
+    if !control.placement.cpu_only()
+        || !valid_with_evidence(control, control, true)
+        || candidates.len() > 32
+    {
         return Err("A reviewed and currently admitted CPU comparison is required.".into());
     }
     for (index, candidate) in candidates.iter().enumerate() {
@@ -176,7 +198,7 @@ pub fn recommend<'a>(
     let mut best = control;
     let mut best_score = control_score;
     for candidate in candidates {
-        if !valid(candidate, control) {
+        if !valid_with_evidence(candidate, control, require_matching_candidate_evidence) {
             continue;
         }
         let (score, upper) = match objective {
