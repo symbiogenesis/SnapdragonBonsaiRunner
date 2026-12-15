@@ -19,6 +19,10 @@ fn capacity_projection_charges_affine_metadata_and_rollback_at_equal_occupancy()
 }
 
 fn fixture() -> crate::Result<(Value, Value, Value)> {
+    fixture_with(|_| {})
+}
+
+fn fixture_with(customize: impl FnOnce(&mut Value)) -> crate::Result<(Value, Value, Value)> {
     let prompts = [
         "Find the archive key.",
         "Follow the format.",
@@ -35,10 +39,11 @@ fn fixture() -> crate::Result<(Value, Value, Value)> {
         "contextTokens": 8192, "maxCompletionTokens": 256, "rowWorkers": 4,
         "projectionBackend": "cpu"});
     let names = ["deep-retrieval", "instructions", "creative-continuation"];
-    let declaration = json!({"identities": ids, "candidateAuthorId": "author", "captureProducerId": "producer", "workloads": names.iter().zip(prompts)
+    let mut declaration = json!({"identities": ids, "candidateAuthorId": "author", "captureProducerId": "producer", "workloads": names.iter().zip(prompts)
         .map(|(id, prompt)| json!({"id": id, "promptSha256": sha256(prompt.as_bytes()),
             "rubricSha256": sha256(format!("Frozen rubric for {id}").as_bytes()),
             "objectiveChecks": ["task-completed"]})).collect::<Vec<_>>()});
+    customize(&mut declaration);
     let plan = run(json!({"operation": "plan", "declaration": declaration}))?;
     let arm = |profile: &str, input_tokens: u32, private: u64, kv: u64, milliseconds: u32| {
         let answer = if profile == "f16" {
@@ -290,24 +295,22 @@ fn blinded_reviews_require_both_verdicts_and_independent_frozen_provenance() -> 
 }
 
 fn fixture_with_ceilings() -> crate::Result<(Value, Value, Value)> {
-    let (mut declaration, mut evidence, pins) = fixture()?;
-    declaration["responsivenessCeilings"] = json!({
-        "maxTtftMilliseconds": 400.0,
-        "maxEndToEndMilliseconds": 1200.0,
-        "minDecodeTokensPerSecond": 20.0
-    });
-    declaration["workloads"][0]["responsivenessCeilings"] = json!({
-        "maxTtftMilliseconds": 800.0,
-        "maxEndToEndMilliseconds": 1500.0
-    });
-    let plan = run(json!({"operation": "plan", "declaration": declaration}))?;
-    evidence["planSha256"] = plan["planSha256"].clone();
+    let (declaration, mut evidence, pins) = fixture_with(|declaration| {
+        declaration["responsivenessCeilings"] = json!({
+            "maxTtftMilliseconds": 400.0,
+            "maxEndToEndMilliseconds": 1200.0,
+            "minDecodeTokensPerSecond": 20.0
+        });
+        declaration["workloads"][0]["responsivenessCeilings"] = json!({
+            "maxTtftMilliseconds": 800.0,
+            "maxEndToEndMilliseconds": 1500.0
+        });
+    })?;
     for pair in 0..3 {
         evidence["pairs"][pair]["candidate"]["ttftMilliseconds"] =
             json!(if pair == 0 { 650.0 } else { 250.0 });
         evidence["pairs"][pair]["candidate"]["decodeTokensPerSecond"] = json!(24.5);
     }
-    let pins = refrozen_pins(&evidence, pins)?;
     Ok((declaration, evidence, pins))
 }
 
