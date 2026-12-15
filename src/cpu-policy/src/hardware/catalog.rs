@@ -4,8 +4,8 @@
 //! obtain fresh budgets and backend facts, verify evidence and hold artifact and
 //! resource owners through execution. Serving does not consume this policy yet.
 
-use super::{FallbackReason, StateUse, ranking};
-use ranking::{Backend, Observation, Placement, Recommendation};
+use super::{CeilingViolation, FallbackReason, ProfileCeilings, ProfileClass, StateUse, ranking};
+use ranking::{Backend, ComfortTelemetry, Observation, Placement, Recommendation};
 
 /// Complete conservative peak charges, including allocations outside the Job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +97,29 @@ pub struct Selection<'a> {
     pub resources: ResourceCharge,
     /// Why automatic selection excluded the otherwise preferred measured plan, when known.
     pub fallback_reason: Option<FallbackReason>,
+}
+
+/// Trusted offline catalog entry paired with responsiveness and thermal telemetry.
+#[derive(Clone, Copy)]
+pub struct ClassProfile<'a> {
+    /// Underlying reviewed catalog profile and complete resource ledger.
+    pub profile: Profile<'a>,
+    /// Measured responsiveness and thermal telemetry for the same workload.
+    pub telemetry: ComfortTelemetry,
+}
+
+/// Offline class-qualified selection decision with explicit ceiling diagnostics.
+///
+/// This remains strictly an offline qualification artifact and is not wired
+/// into live serving admission.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassSelection<'a> {
+    /// Profile class whose frozen limits governed this selection.
+    pub class: ProfileClass,
+    /// Underlying resource-checked recommendation and effective placement.
+    pub selection: Selection<'a>,
+    /// Ceiling violations recorded for excluded candidates, keyed by profile ID.
+    pub excluded_ceilings: Vec<(&'a str, CeilingViolation)>,
 }
 
 fn uses(placement: Placement, backend: Backend) -> bool {
@@ -234,6 +257,94 @@ pub fn select<'a>(
         reservation,
         resources: selected.resources,
         fallback_reason,
+    })
+}
+
+/// Verify that a full-request resource ledger fits within frozen memory ceilings.
+///
+/// # Errors
+/// Returns [`CeilingViolation::Memory`] if any commit or physical charge is zero,
+/// `system_commit_bytes < job_commit_bytes`, or any charge exceeds `ceilings`.
+pub fn check_memory_ceiling(
+    resources: ResourceCharge,
+    ceilings: &ProfileCeilings,
+) -> Result<(), CeilingViolation> {
+    let ok = resources.job_commit_bytes > 0
+        && resources.system_commit_bytes >= resources.job_commit_bytes
+        && resources.physical_bytes > 0
+        && resources.job_commit_bytes <= ceilings.max_job_commit_bytes
+        && resources.system_commit_bytes <= ceilings.max_system_commit_bytes
+        && resources.physical_bytes <= ceilings.max_physical_bytes;
+    ok.then_some(()).ok_or(CeilingViolation::Memory)
+}
+
+/// Verify full-request memory, energy, latency, responsiveness, and thermal
+/// ceilings for an offline [`ClassProfile`].
+///
+/// # Errors
+/// Returns the first [`CeilingViolation`] encountered across memory, energy,
+/// latency, responsiveness, and thermal limits.
+pub fn check_profile_ceilings(
+    entry: &ClassProfile<'_>,
+    class: ProfileClass,
+    ceilings: &ProfileCeilings,
+) -> Result<(), CeilingViolation> {
+    check_memory_ceiling(entry.profile.resources, ceilings)?;
+    ranking::check_observation_ceilings(
+        &entry.profile.observation,
+        &entry.telemetry,
+        class,
+        ceilings,
+    )
+}
+
+/// Select an offline class-qualified profile after verifying frozen full-request
+/// memory, energy, latency, responsiveness, thermal, and live resource limits.
+///
+/// Strict intent refuses silent CPU fallback when the requested placement is
+/// excluded by ceilings, live budgets, stale evidence, or backend status.
+/// Remains strictly an offline qualification selector; serving does not call it.
+///
+/// # Errors
+/// Rejects invalid ceilings for `class`, an objective mismatch between `class`
+/// and the CPU control, a CPU control that violates any frozen ceiling, or any
+/// failure from [`select`] (over 32 candidates, duplicate IDs, unmatched
+/// workload, insufficient CPU reservation, or unmet strict placement).
+pub fn select_for_class<'a>(
+    class: ProfileClass,
+    ceilings: &ProfileCeilings,
+    control: &ClassProfile<'a>,
+    candidates: &[ClassProfile<'a>],
+    reservation: Reservation,
+    budgets: LiveBudgets,
+    intent: Intent,
+) -> Result<ClassSelection<'a>, String> {
+    ceilings.validate(class)?;
+    if control.profile.observation.current.0.objective != class.objective() {
+        return Err("Control objective does not match the requested profile class.".into());
+    }
+    if let Err(violation) = check_profile_ceilings(control, class, ceilings) {
+        return Err(format!(
+            "CPU control failed frozen profile ceiling ({violation:?})."
+        ));
+    }
+    let mut excluded_ceilings = Vec::new();
+    let filtered: Vec<_> = candidates
+        .iter()
+        .map(|candidate| {
+            let mut profile = candidate.profile;
+            if let Err(violation) = check_profile_ceilings(candidate, class, ceilings) {
+                excluded_ceilings.push((profile.observation.id, violation));
+                profile.observation.ready_and_admitted = false;
+            }
+            profile
+        })
+        .collect();
+    let selection = select(&control.profile, &filtered, reservation, budgets, intent)?;
+    Ok(ClassSelection {
+        class,
+        selection,
+        excluded_ceilings,
     })
 }
 

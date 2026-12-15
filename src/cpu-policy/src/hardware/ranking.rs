@@ -4,7 +4,10 @@
 //! placement and live resource admission. This module neither trusts receipt
 //! assertions by themselves nor installs a profile in the serving application.
 
-use super::{Objective, ProfileCompatibilityKey, ProfileEvidence, Verdict};
+use super::{
+    CeilingViolation, Objective, ProfileCeilings, ProfileClass, ProfileCompatibilityKey,
+    ProfileEvidence, Verdict,
+};
 
 /// Execution unit used by one phase of a measured complete-request profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -89,6 +92,33 @@ pub struct Recommendation<'a> {
     pub profile_id: &'a str,
     /// Effective prefill and decode placement, fixed for the complete request.
     pub placement: Placement,
+}
+
+/// Independently observed responsiveness and thermal telemetry for a complete request.
+///
+/// Unavailable sensors or unmeasured intervals must remain `None` and fail closed
+/// when evaluated against frozen ceilings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComfortTelemetry {
+    /// Conservative upper input-to-frame latency in nanoseconds.
+    pub upper_input_to_frame_ns: Option<u64>,
+    /// Conservative upper Stop/Retry cancellation latency in nanoseconds.
+    pub upper_stop_retry_ns: Option<u64>,
+    /// Worst observed generation or speech frame stall duration in nanoseconds.
+    pub max_frame_stall_ns: Option<u64>,
+    /// Peak observed device or package temperature in millidegrees Celsius.
+    pub peak_temp_milli_c: Option<u32>,
+    /// Whether thermal throttling was observed during the measured workload.
+    pub thermal_throttled: Option<bool>,
+}
+
+/// Complete offline observation paired with responsiveness and thermal telemetry.
+#[derive(Clone, Copy)]
+pub struct ClassObservation<'a> {
+    /// Underlying reviewed comparison observation.
+    pub observation: Observation<'a>,
+    /// Measured responsiveness and thermal telemetry for the same workload.
+    pub telemetry: ComfortTelemetry,
 }
 
 fn same_task(left: &ProfileCompatibilityKey, right: &ProfileCompatibilityKey) -> bool {
@@ -239,6 +269,107 @@ fn recommend_with_mode<'a>(
         profile_id: best.id,
         placement: best.placement,
     })
+}
+
+/// Verify that an observation and its telemetry satisfy frozen energy, latency,
+/// responsiveness, and thermal ceilings for `class`.
+///
+/// Missing energy, responsiveness, or thermal observations fail closed rather
+/// than passing implicitly.
+///
+/// # Errors
+/// Returns the first [`CeilingViolation`] (`Energy`, `Latency`,
+/// `Responsiveness`, or `Thermal`) encountered for the observation.
+pub fn check_observation_ceilings(
+    observation: &Observation<'_>,
+    telemetry: &ComfortTelemetry,
+    class: ProfileClass,
+    ceilings: &ProfileCeilings,
+) -> Result<(), CeilingViolation> {
+    let energy_ok = if class.objective() == Objective::Battery {
+        match (energy(observation), ceilings.max_energy_uj) {
+            (Some((_, upper)), Some(limit)) => upper <= limit,
+            _ => false,
+        }
+    } else {
+        match ceilings.max_energy_uj {
+            Some(limit) => energy(observation).is_some_and(|(_, upper)| upper <= limit),
+            None => true,
+        }
+    };
+    if !energy_ok {
+        return Err(CeilingViolation::Energy);
+    }
+    if observation.complete_task_ns == 0
+        || observation.upper_task_ns < observation.complete_task_ns
+        || observation.upper_task_ns > ceilings.max_complete_task_ns
+    {
+        return Err(CeilingViolation::Latency);
+    }
+    let responsive = telemetry
+        .upper_input_to_frame_ns
+        .is_some_and(|ns| ns > 0 && ns <= ceilings.max_input_to_frame_ns)
+        && telemetry
+            .upper_stop_retry_ns
+            .is_some_and(|ns| ns > 0 && ns <= ceilings.max_stop_retry_ns)
+        && telemetry
+            .max_frame_stall_ns
+            .is_some_and(|ns| ns <= ceilings.max_frame_stall_ns);
+    if !responsive {
+        return Err(CeilingViolation::Responsiveness);
+    }
+    let thermal_ok = telemetry
+        .peak_temp_milli_c
+        .is_some_and(|temp| temp > 0 && temp <= ceilings.max_temp_milli_c)
+        && telemetry
+            .thermal_throttled
+            .is_some_and(|throttled| ceilings.allow_thermal_throttling || !throttled);
+    if !thermal_ok {
+        return Err(CeilingViolation::Thermal);
+    }
+    Ok(())
+}
+
+/// Rank offline class-qualified observations against a reviewed CPU control
+/// under frozen energy, latency, responsiveness, and thermal ceilings.
+///
+/// Remains strictly an offline qualification selector and never authorizes live
+/// serving admission.
+///
+/// # Errors
+/// Rejects invalid ceilings for `class`, an objective mismatch between `class`
+/// and the CPU control, a CPU control that violates any frozen ceiling, or any
+/// failure from [`recommend`] (missing/unreviewed CPU control, duplicate IDs,
+/// or more than 32 candidates).
+pub fn recommend_for_class<'a>(
+    class: ProfileClass,
+    ceilings: &ProfileCeilings,
+    control: &ClassObservation<'a>,
+    candidates: &[ClassObservation<'a>],
+) -> Result<Recommendation<'a>, String> {
+    ceilings.validate(class)?;
+    if control.observation.current.0.objective != class.objective() {
+        return Err("Control objective does not match the requested profile class.".into());
+    }
+    if let Err(violation) =
+        check_observation_ceilings(&control.observation, &control.telemetry, class, ceilings)
+    {
+        return Err(format!(
+            "CPU control failed frozen profile ceiling ({violation:?})."
+        ));
+    }
+    let filtered: Vec<_> = candidates
+        .iter()
+        .map(|candidate| {
+            let mut observation = candidate.observation;
+            let ceiling_ok = observation.current.0.objective == class.objective()
+                && check_observation_ceilings(&observation, &candidate.telemetry, class, ceilings)
+                    .is_ok();
+            observation.ready_and_admitted &= ceiling_ok;
+            observation
+        })
+        .collect();
+    recommend(&control.observation, &filtered)
 }
 
 #[cfg(test)]

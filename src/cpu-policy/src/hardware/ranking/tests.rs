@@ -278,3 +278,252 @@ fn missing_control_and_duplicate_ids_reject() -> Result<(), String> {
     );
     Ok(())
 }
+
+fn comfort_telemetry() -> ComfortTelemetry {
+    ComfortTelemetry {
+        upper_input_to_frame_ns: Some(40_000_000),
+        upper_stop_retry_ns: Some(150_000_000),
+        max_frame_stall_ns: Some(16_000_000),
+        peak_temp_milli_c: Some(68_000),
+        thermal_throttled: Some(false),
+    }
+}
+
+#[test]
+fn profile_classes_enforce_latency_energy_responsiveness_and_thermal_ceilings() -> Result<(), String>
+{
+    let interactive = Fixture::new(Objective::Interactive)?;
+    let cpu = ClassObservation {
+        observation: interactive.observation("cpu", Backend::Cpu, 10_000_000_000),
+        telemetry: comfort_telemetry(),
+    };
+    let npu = ClassObservation {
+        observation: interactive.observation("npu", Backend::Hexagon, 6_000_000_000),
+        telemetry: comfort_telemetry(),
+    };
+
+    for class in [
+        ProfileClass::Creative,
+        ProfileClass::Daily,
+        ProfileClass::LongContext,
+    ] {
+        let ceilings = class.frozen_ceilings();
+        assert_eq!(
+            recommend_for_class(class, &ceilings, &cpu, &[npu])?.profile_id,
+            "npu"
+        );
+    }
+
+    // Latency ceiling rejects a candidate exceeding Daily's 30s limit while Creative admits it.
+    let slow_cpu = ClassObservation {
+        observation: interactive.observation("cpu", Backend::Cpu, 30_000_000_000),
+        telemetry: comfort_telemetry(),
+    };
+    let slow_npu = ClassObservation {
+        observation: Observation {
+            complete_task_ns: 20_000_000_000,
+            upper_task_ns: 31_000_000_000,
+            ..npu.observation
+        },
+        telemetry: comfort_telemetry(),
+    };
+    assert_eq!(
+        check_observation_ceilings(
+            &slow_npu.observation,
+            &slow_npu.telemetry,
+            ProfileClass::Daily,
+            &ProfileClass::Daily.frozen_ceilings(),
+        ),
+        Err(CeilingViolation::Latency)
+    );
+    assert_eq!(
+        recommend_for_class(
+            ProfileClass::Daily,
+            &ProfileClass::Daily.frozen_ceilings(),
+            &slow_cpu,
+            &[slow_npu],
+        )?
+        .profile_id,
+        "cpu"
+    );
+    let creative_npu = ClassObservation {
+        observation: Observation {
+            complete_task_ns: 20_000_000_000,
+            upper_task_ns: 25_000_000_000,
+            ..npu.observation
+        },
+        telemetry: comfort_telemetry(),
+    };
+    assert_eq!(
+        recommend_for_class(
+            ProfileClass::Creative,
+            &ProfileClass::Creative.frozen_ceilings(),
+            &slow_cpu,
+            &[creative_npu],
+        )?
+        .profile_id,
+        "npu"
+    );
+
+    // Responsiveness missing or exceeded telemetry fails closed.
+    let daily = ProfileClass::Daily.frozen_ceilings();
+    for bad_telemetry in [
+        ComfortTelemetry {
+            upper_input_to_frame_ns: None,
+            ..comfort_telemetry()
+        },
+        ComfortTelemetry {
+            upper_input_to_frame_ns: Some(daily.max_input_to_frame_ns + 1),
+            ..comfort_telemetry()
+        },
+        ComfortTelemetry {
+            upper_stop_retry_ns: None,
+            ..comfort_telemetry()
+        },
+        ComfortTelemetry {
+            upper_stop_retry_ns: Some(daily.max_stop_retry_ns + 1),
+            ..comfort_telemetry()
+        },
+        ComfortTelemetry {
+            max_frame_stall_ns: None,
+            ..comfort_telemetry()
+        },
+        ComfortTelemetry {
+            max_frame_stall_ns: Some(daily.max_frame_stall_ns + 1),
+            ..comfort_telemetry()
+        },
+    ] {
+        let rejected = ClassObservation {
+            telemetry: bad_telemetry,
+            ..npu
+        };
+        assert_eq!(
+            check_observation_ceilings(
+                &rejected.observation,
+                &rejected.telemetry,
+                ProfileClass::Daily,
+                &daily,
+            ),
+            Err(CeilingViolation::Responsiveness)
+        );
+        assert_eq!(
+            recommend_for_class(ProfileClass::Daily, &daily, &cpu, &[rejected])?.profile_id,
+            "cpu"
+        );
+    }
+
+    // Thermal missing, over-temperature, or throttled telemetry fails closed.
+    for bad_thermal in [
+        ComfortTelemetry {
+            peak_temp_milli_c: None,
+            ..comfort_telemetry()
+        },
+        ComfortTelemetry {
+            peak_temp_milli_c: Some(daily.max_temp_milli_c + 1),
+            ..comfort_telemetry()
+        },
+        ComfortTelemetry {
+            thermal_throttled: None,
+            ..comfort_telemetry()
+        },
+        ComfortTelemetry {
+            thermal_throttled: Some(true),
+            ..comfort_telemetry()
+        },
+    ] {
+        let rejected = ClassObservation {
+            telemetry: bad_thermal,
+            ..npu
+        };
+        assert_eq!(
+            check_observation_ceilings(
+                &rejected.observation,
+                &rejected.telemetry,
+                ProfileClass::Daily,
+                &daily,
+            ),
+            Err(CeilingViolation::Thermal)
+        );
+        assert_eq!(
+            recommend_for_class(ProfileClass::Daily, &daily, &cpu, &[rejected])?.profile_id,
+            "cpu"
+        );
+    }
+
+    // Battery class enforces energy ceiling and tighter 75C thermal ceiling.
+    let battery_fixture = Fixture::new(Objective::Battery)?;
+    let battery_ceilings = ProfileClass::Battery.frozen_ceilings();
+    let bat_cpu = ClassObservation {
+        observation: Observation {
+            energy_uj: Some(1_000_000_000),
+            upper_energy_uj: Some(1_000_000_000),
+            ..battery_fixture.observation("cpu", Backend::Cpu, 10_000_000_000)
+        },
+        telemetry: comfort_telemetry(),
+    };
+    let bat_npu = ClassObservation {
+        observation: Observation {
+            energy_uj: Some(700_000_000),
+            upper_energy_uj: Some(800_000_000),
+            ..battery_fixture.observation("npu", Backend::Hexagon, 9_000_000_000)
+        },
+        telemetry: comfort_telemetry(),
+    };
+    assert_eq!(
+        recommend_for_class(
+            ProfileClass::Battery,
+            &battery_ceilings,
+            &bat_cpu,
+            &[bat_npu]
+        )?
+        .profile_id,
+        "npu"
+    );
+
+    let over_energy = ClassObservation {
+        observation: Observation {
+            energy_uj: Some(1_400_000_000),
+            upper_energy_uj: Some(1_500_000_001),
+            ..bat_npu.observation
+        },
+        ..bat_npu
+    };
+    assert_eq!(
+        check_observation_ceilings(
+            &over_energy.observation,
+            &over_energy.telemetry,
+            ProfileClass::Battery,
+            &battery_ceilings,
+        ),
+        Err(CeilingViolation::Energy)
+    );
+    let warm_battery = ClassObservation {
+        telemetry: ComfortTelemetry {
+            peak_temp_milli_c: Some(78_000),
+            ..comfort_telemetry()
+        },
+        ..bat_npu
+    };
+    assert_eq!(
+        check_observation_ceilings(
+            &warm_battery.observation,
+            &warm_battery.telemetry,
+            ProfileClass::Battery,
+            &battery_ceilings,
+        ),
+        Err(CeilingViolation::Thermal)
+    );
+
+    // Objective mismatch or control ceiling failure must reject.
+    assert!(recommend_for_class(ProfileClass::Battery, &battery_ceilings, &cpu, &[npu]).is_err());
+    assert!(recommend_for_class(ProfileClass::Daily, &daily, &bat_cpu, &[bat_npu]).is_err());
+    let throttled_cpu = ClassObservation {
+        telemetry: ComfortTelemetry {
+            thermal_throttled: Some(true),
+            ..comfort_telemetry()
+        },
+        ..cpu
+    };
+    assert!(recommend_for_class(ProfileClass::Daily, &daily, &throttled_cpu, &[npu]).is_err());
+    Ok(())
+}

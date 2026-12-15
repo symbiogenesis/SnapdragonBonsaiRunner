@@ -14,6 +14,7 @@ pub mod catalog;
 
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024;
 const MAX_CONTRACTS: usize = 16;
+const GIB: u64 = 1024 * 1024 * 1024;
 
 /// Target Snapdragon family; this never implies SKU or ISA support.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -376,6 +377,182 @@ pub enum Objective {
     Interactive,
     /// Minimize measured energy within the qualified latency constraints.
     Battery,
+}
+
+/// Frozen offline qualification profile classes; never wired into live serving.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProfileClass {
+    /// Creative generation within quality, responsiveness, and thermal limits.
+    Creative,
+    /// Routine daily interactive chat within comfort, thermal, and memory bounds.
+    Daily,
+    /// Extended-context requests within full-request memory and latency ceilings.
+    LongContext,
+    /// Energy-minimizing profile within accepted latency, responsiveness, and thermal limits.
+    Battery,
+}
+
+impl ProfileClass {
+    /// Ranking objective governed by this profile class.
+    #[must_use]
+    pub const fn objective(self) -> Objective {
+        match self {
+            Self::Creative | Self::Daily | Self::LongContext => Objective::Interactive,
+            Self::Battery => Objective::Battery,
+        }
+    }
+
+    /// Stable kebab-case identifier for this profile class.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Creative => "creative",
+            Self::Daily => "daily",
+            Self::LongContext => "long-context",
+            Self::Battery => "battery",
+        }
+    }
+
+    /// Frozen offline qualification ceilings for this profile class.
+    #[must_use]
+    pub const fn frozen_ceilings(self) -> ProfileCeilings {
+        ProfileCeilings::for_class(self)
+    }
+}
+
+/// Frozen full-request ceiling violated by an offline observation or profile.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum CeilingViolation {
+    /// Full-request memory charge exceeded the frozen ceiling or was inconsistent.
+    Memory,
+    /// Full-request energy upper bound exceeded the frozen ceiling or was missing.
+    Energy,
+    /// Complete-task latency upper bound exceeded the frozen ceiling.
+    Latency,
+    /// Input-to-frame, Stop/Retry, or frame-stall responsiveness failed or was missing.
+    Responsiveness,
+    /// Peak temperature or thermal throttling telemetry failed or was missing.
+    Thermal,
+}
+
+/// Frozen full-request memory, energy, latency, responsiveness, and thermal ceilings.
+///
+/// These bounds govern offline qualification and ranking only; live serving
+/// does not invoke automatic profile selection.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileCeilings {
+    /// Maximum allowed Job-wide committed bytes for the complete request.
+    pub max_job_commit_bytes: u64,
+    /// Maximum allowed system-wide committed bytes, including outside-Job allocations.
+    pub max_system_commit_bytes: u64,
+    /// Maximum allowed unique physical bytes across CPU and device allocations.
+    pub max_physical_bytes: u64,
+    /// Optional maximum allowed upper energy estimate in microjoules; required for `Battery`.
+    pub max_energy_uj: Option<u64>,
+    /// Maximum allowed conservative upper complete-task latency in nanoseconds.
+    pub max_complete_task_ns: u64,
+    /// Maximum allowed upper input-to-frame latency in nanoseconds.
+    pub max_input_to_frame_ns: u64,
+    /// Maximum allowed upper Stop/Retry cancellation latency in nanoseconds.
+    pub max_stop_retry_ns: u64,
+    /// Maximum allowed generation or speech frame stall duration in nanoseconds.
+    pub max_frame_stall_ns: u64,
+    /// Maximum allowed peak device or package temperature in millidegrees Celsius.
+    pub max_temp_milli_c: u32,
+    /// Whether thermal throttling is tolerated for this qualification class.
+    pub allow_thermal_throttling: bool,
+}
+
+impl ProfileCeilings {
+    /// Frozen offline ceilings for the specified [`ProfileClass`].
+    #[must_use]
+    pub const fn for_class(class: ProfileClass) -> Self {
+        match class {
+            ProfileClass::Creative => Self {
+                max_job_commit_bytes: 14 * GIB,
+                max_system_commit_bytes: 18 * GIB,
+                max_physical_bytes: 18 * GIB,
+                max_energy_uj: None,
+                max_complete_task_ns: 120_000_000_000,
+                max_input_to_frame_ns: 100_000_000,
+                max_stop_retry_ns: 500_000_000,
+                max_frame_stall_ns: 50_000_000,
+                max_temp_milli_c: 85_000,
+                allow_thermal_throttling: false,
+            },
+            ProfileClass::Daily => Self {
+                max_job_commit_bytes: 12 * GIB,
+                max_system_commit_bytes: 16 * GIB,
+                max_physical_bytes: 16 * GIB,
+                max_energy_uj: None,
+                max_complete_task_ns: 30_000_000_000,
+                max_input_to_frame_ns: 100_000_000,
+                max_stop_retry_ns: 500_000_000,
+                max_frame_stall_ns: 50_000_000,
+                max_temp_milli_c: 85_000,
+                allow_thermal_throttling: false,
+            },
+            ProfileClass::LongContext => Self {
+                max_job_commit_bytes: 18 * GIB,
+                max_system_commit_bytes: 22 * GIB,
+                max_physical_bytes: 20 * GIB,
+                max_energy_uj: None,
+                max_complete_task_ns: 180_000_000_000,
+                max_input_to_frame_ns: 150_000_000,
+                max_stop_retry_ns: 500_000_000,
+                max_frame_stall_ns: 66_000_000,
+                max_temp_milli_c: 85_000,
+                allow_thermal_throttling: false,
+            },
+            ProfileClass::Battery => Self {
+                max_job_commit_bytes: 12 * GIB,
+                max_system_commit_bytes: 16 * GIB,
+                max_physical_bytes: 14 * GIB,
+                max_energy_uj: Some(1_500_000_000),
+                max_complete_task_ns: 45_000_000_000,
+                max_input_to_frame_ns: 100_000_000,
+                max_stop_retry_ns: 500_000_000,
+                max_frame_stall_ns: 50_000_000,
+                max_temp_milli_c: 75_000,
+                allow_thermal_throttling: false,
+            },
+        }
+    }
+
+    /// Parse bounded profile ceilings from JSON and validate invariants for `class`.
+    ///
+    /// # Errors
+    /// Rejects oversized or malformed JSON, positional arrays, unknown fields,
+    /// zero ceilings, inconsistent commit bounds, or `ProfileClass::Battery`
+    /// without a positive energy ceiling.
+    pub fn from_json(input: &str, class: ProfileClass) -> Result<Self, String> {
+        let ceilings: Self = parse(input)?;
+        ceilings.validate(class)?;
+        Ok(ceilings)
+    }
+
+    /// Validate that all ceiling bounds are positive, consistent, and complete for `class`.
+    ///
+    /// # Errors
+    /// Rejects zero memory/latency/responsiveness/thermal ceilings,
+    /// `max_system_commit_bytes < max_job_commit_bytes`, zero energy caps, or
+    /// `ProfileClass::Battery` without `max_energy_uj`.
+    pub fn validate(self, class: ProfileClass) -> Result<(), String> {
+        require(
+            self.max_job_commit_bytes > 0
+                && self.max_system_commit_bytes >= self.max_job_commit_bytes
+                && self.max_physical_bytes > 0
+                && self.max_complete_task_ns > 0
+                && self.max_input_to_frame_ns > 0
+                && self.max_stop_retry_ns > 0
+                && self.max_temp_milli_c > 0
+                && self.max_energy_uj.is_none_or(|limit| limit > 0)
+                && (class != ProfileClass::Battery || self.max_energy_uj.is_some()),
+        )
+    }
 }
 
 /// Explicit absence differs from a missing or unknown adapter identity.

@@ -415,3 +415,74 @@ fn hardware_contracts_reject_positional_json_arrays() -> Result<(), String> {
     assert!(ProfileEvidence::from_json(&bad_receipt.to_string()).is_err());
     Ok(())
 }
+
+#[test]
+fn frozen_profile_classes_and_ceilings_validate_and_reject_invalid_bounds() -> Result<(), String> {
+    let classes = [
+        (ProfileClass::Creative, "creative", Objective::Interactive),
+        (ProfileClass::Daily, "daily", Objective::Interactive),
+        (
+            ProfileClass::LongContext,
+            "long-context",
+            Objective::Interactive,
+        ),
+        (ProfileClass::Battery, "battery", Objective::Battery),
+    ];
+    for (class, expected_name, expected_objective) in classes {
+        assert_eq!(class.name(), expected_name);
+        assert_eq!(class.objective(), expected_objective);
+        assert_eq!(
+            serde_json::to_value(class).map_err(|error| error.to_string())?,
+            json!(expected_name)
+        );
+        let ceilings = class.frozen_ceilings();
+        ceilings.validate(class)?;
+        let raw = serde_json::to_value(ceilings).map_err(|error| error.to_string())?;
+        assert_eq!(
+            ProfileCeilings::from_json(&raw.to_string(), class)?,
+            ceilings
+        );
+    }
+
+    assert!(ProfileCeilings::from_json("[]", ProfileClass::Daily).is_err());
+    let daily_json =
+        serde_json::to_value(ProfileClass::Daily.frozen_ceilings()).map_err(|e| e.to_string())?;
+    let mut extra = daily_json.clone();
+    extra
+        .as_object_mut()
+        .ok_or("Invalid ceiling fixture.")?
+        .insert("unreviewed".into(), json!(true));
+    assert!(ProfileCeilings::from_json(&extra.to_string(), ProfileClass::Daily).is_err());
+
+    for (field, value) in [
+        ("max_job_commit_bytes", json!(0)),
+        ("max_system_commit_bytes", json!(GIB)),
+        ("max_physical_bytes", json!(0)),
+        ("max_energy_uj", json!(0)),
+        ("max_complete_task_ns", json!(0)),
+        ("max_input_to_frame_ns", json!(0)),
+        ("max_stop_retry_ns", json!(0)),
+        ("max_temp_milli_c", json!(0)),
+    ] {
+        let mut changed = daily_json.clone();
+        changed[field] = value;
+        assert!(
+            ProfileCeilings::from_json(&changed.to_string(), ProfileClass::Daily).is_err(),
+            "{field}"
+        );
+    }
+
+    let mut battery_without_energy =
+        serde_json::to_value(ProfileClass::Battery.frozen_ceilings()).map_err(|e| e.to_string())?;
+    battery_without_energy["max_energy_uj"] = Value::Null;
+    assert!(
+        ProfileCeilings::from_json(&battery_without_energy.to_string(), ProfileClass::Battery)
+            .is_err()
+    );
+
+    assert_eq!(
+        serde_json::to_value(CeilingViolation::Responsiveness).map_err(|e| e.to_string())?,
+        json!("responsiveness")
+    );
+    Ok(())
+}
