@@ -125,6 +125,9 @@ fn dispatch(command: &str, request: Value) -> bonsai_tools::Result<Value> {
         "greedy-trajectory-compare" => {
             bonsai_tools::native_reference::compare_greedy_trajectory(request)
         }
+        "sampled-continuation-compare" => {
+            bonsai_tools::native_reference::compare_sampled_continuation(request)
+        }
         "acceptance-driver" => bonsai_tools::acceptance_driver::run(&request),
         "release-package" => bonsai_tools::release_package::run(request),
         "ci-report" => bonsai_tools::ci_report::run(request),

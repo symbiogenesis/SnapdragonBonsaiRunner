@@ -7,12 +7,12 @@ use super::{
     Arm, Capture, LOGIT_BYTES, MAX_TOKENS, MODEL_LOCK, Request, Value, bind_adapter, json, require,
 };
 
-const CONTEXT_TOKENS: usize = 8192;
-const MAX_STDOUT_BYTES: u64 = 160 * 1024;
+pub(super) const CONTEXT_TOKENS: usize = 8192;
+pub(super) const MAX_STDOUT_BYTES: u64 = 160 * 1024;
 const PRODUCER_SNAPSHOT_CAP: u64 = 8 * 1024 * 1024 * 1024;
 // visit_state widens both FP16 KV streams to F32 for the evidence files.
 const EXPORTED_KV_BYTES_PER_TOKEN: u64 = 2 * KV_BYTES_PER_TOKEN;
-const TRAJECTORY_ADAPTER_KEYS: [&str; 3] = [
+pub(super) const TRAJECTORY_ADAPTER_KEYS: [&str; 3] = [
     "multi_rank_adapter_sha256",
     "multi_rank_scale_bits",
     "multi_rank_max_rank",

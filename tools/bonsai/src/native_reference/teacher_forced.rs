@@ -8,14 +8,16 @@ use serde_json::{Value, json};
 use super::{decode, integer, native, read_match, require, text};
 use crate::identity::{is_lower_hex, sha256};
 
-const MODEL_LOCK: &str = include_str!("../../../../config/bonsai-2-5-27b.lock.json");
-const LOGIT_COUNT: u64 = 248_320;
+pub(super) const MODEL_LOCK: &str = include_str!("../../../../config/bonsai-2-5-27b.lock.json");
+pub(super) const LOGIT_COUNT: u64 = 248_320;
 const LOGIT_BYTES: u64 = LOGIT_COUNT * 4;
 const MAX_TOKENS: usize = 16;
 const MAX_STDOUT_BYTES: u64 = 65_536;
 
+mod sampled_continuation;
 mod steering;
 mod trajectory;
+pub use sampled_continuation::compare as compare_sampled_continuation;
 pub use trajectory::compare as compare_greedy_trajectory;
 
 #[derive(Deserialize)]
@@ -35,7 +37,7 @@ struct Request {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Category {
+pub(super) enum Category {
     Dialogue,
     CreativeProse,
     Instructions,
@@ -52,9 +54,9 @@ struct Arm {
     residual_direction_path: Option<PathBuf>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Variant {
+pub(super) enum Variant {
     Pq2,
     Ptq1,
 }
@@ -261,6 +263,30 @@ impl Arm {
     }
 }
 
+pub(super) fn validate_sample_identities(
+    schema_version: u32,
+    sample_id: &str,
+    rendered_input_sha256: &str,
+    tokenizer_metadata_sha256: &str,
+    template_sha256: &str,
+) -> crate::Result<()> {
+    require(
+        schema_version == 1
+            && (1..=128).contains(&sample_id.len())
+            && sample_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+            && [
+                rendered_input_sha256,
+                tokenizer_metadata_sha256,
+                template_sha256,
+            ]
+            .iter()
+            .all(|digest| is_lower_hex(digest, 64)),
+        "Comparison requires schema 1 and canonical input identities.",
+    )
+}
+
 impl Request {
     fn parse(value: Value) -> crate::Result<Self> {
         require(
@@ -271,21 +297,12 @@ impl Request {
     }
 
     fn validate_identities(&self) -> crate::Result<()> {
-        require(
-            self.schema_version == 1
-                && (1..=128).contains(&self.sample_id.len())
-                && self
-                    .sample_id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-                && [
-                    &self.rendered_input_sha256,
-                    &self.tokenizer_metadata_sha256,
-                    &self.template_sha256,
-                ]
-                .iter()
-                .all(|digest| is_lower_hex(digest, 64)),
-            "Comparison requires schema 1 and canonical input identities.",
+        validate_sample_identities(
+            self.schema_version,
+            &self.sample_id,
+            &self.rendered_input_sha256,
+            &self.tokenizer_metadata_sha256,
+            &self.template_sha256,
         )
     }
 }

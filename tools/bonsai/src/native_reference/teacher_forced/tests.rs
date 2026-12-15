@@ -432,3 +432,461 @@ fn greedy_trajectory_binds_long_prompt_and_stops_kl_after_feedback_diverges() ->
     assert!(compare_greedy_trajectory(request).is_err());
     Ok(())
 }
+
+fn sampled_capture(
+    root: &Path,
+    model: &Value,
+    prompt: &[u32],
+    generated: &[u32],
+    logprobs: Option<&[f64]>,
+    outcome: &str,
+    termination_reason: &str,
+    output_text: Option<&str>,
+    reasoning_tokens: u32,
+) -> crate::Result<Vec<Value>> {
+    if !root.exists() {
+        fs::create_dir(root).map_err(|error| error.to_string())?;
+    }
+    let output_descriptor = if let Some(text_bytes) = output_text {
+        let name = "output.txt";
+        write(&root.join(name), text_bytes.as_bytes())?;
+        json!({
+            "role": "sampled-output",
+            "name": name,
+            "bytes": text_bytes.len(),
+            "sha256": sha256(text_bytes.as_bytes()),
+        })
+    } else {
+        Value::Null
+    };
+    let mut complete = json!({
+        "event": "sampled-complete",
+        "prompt_token_ids": prompt,
+        "prompt_tokens": prompt.len(),
+        "profile": "standard-think",
+        "seed": 42_u64,
+        "reasoning_budget": 128_u32,
+        "reasoning_tokens": reasoning_tokens,
+        "generated_token_ids": generated,
+        "generated_tokens": generated.len(),
+        "outcome": outcome,
+        "termination_reason": termination_reason,
+        "output": output_descriptor,
+        "logit_count": LOGIT_COUNT,
+        "identity": format!("{}:fixture", text(model, "sha256")?),
+        "backend_requested": "scalar",
+        "row_workers": 1,
+    });
+    if let Some(logprobs) = logprobs {
+        complete["chosen_token_logprobs"] = json!(logprobs);
+    }
+    Ok(vec![
+        json!({
+            "event": "sampled-start",
+            "prompt_token_ids": prompt,
+            "prompt_tokens": prompt.len(),
+            "profile": "standard-think",
+            "seed": 42_u64,
+            "temperature": 0.6_f64,
+            "top_p": 0.95_f64,
+            "top_k": 20_u32,
+            "min_p": 0.05_f64,
+            "repeat_penalty": 1.0_f64,
+            "max_completion_tokens": 256_usize,
+            "reasoning_budget": 128_u32,
+            "context_tokens": 8192_usize,
+        }),
+        json!({
+            "event": "weights-loaded",
+            "model_sha256": model["sha256"],
+            "weight_representation": model["representation"],
+            "model_bytes": model["bytes"],
+        }),
+        complete,
+    ])
+}
+
+fn sampled_request_base(
+    prompt: &[u32],
+    reference: &Path,
+    candidate: &Path,
+    ref_output_sha: Option<&str>,
+    cand_output_sha: Option<&str>,
+) -> Value {
+    let arm = |root: &Path, variant: &str, expected_sha: Option<&str>| {
+        let mut obj = json!({
+            "directory": root,
+            "checkerSha256": "a".repeat(64),
+            "prismSourceCommit": "b".repeat(40),
+            "variant": variant,
+        });
+        if let Some(sha) = expected_sha {
+            obj["expectedOutputSha256"] = json!(sha);
+        }
+        obj
+    };
+    json!({
+        "schemaVersion": 1,
+        "sampleId": "u4.sampled",
+        "category": "creative-prose",
+        "renderedInputSha256": "c".repeat(64),
+        "tokenizerMetadataSha256": "d".repeat(64),
+        "templateSha256": "e".repeat(64),
+        "tokenIds": prompt,
+        "profile": "standard-think",
+        "seed": 42_u64,
+        "sampler": {
+            "temperature": 0.6_f64,
+            "topP": 0.95_f64,
+            "topK": 20_u32,
+            "minP": 0.05_f64,
+            "repeatPenalty": 1.0_f64,
+            "maxCompletionTokens": 256_usize,
+        },
+        "reasoningBudget": 128_u32,
+        "reference": arm(reference, "pq2", ref_output_sha),
+        "candidate": arm(candidate, "ptq1", cand_output_sha),
+    })
+}
+
+#[test]
+fn sampled_continuation_binds_profile_seed_sampler_budget_and_reports_token_and_logprob_drift()
+-> crate::Result<()> {
+    let root = std::env::temp_dir().join(format!(
+        "bonsai-sampled-drift-{}",
+        crate::startup_process::unique()
+    ));
+    fs::create_dir(&root).map_err(|error| error.to_string())?;
+    let _guard = crate::fs_guard::TempDirGuard::new(root.clone());
+    let reference = root.join("reference");
+    let candidate = root.join("candidate");
+    let model: Value = serde_json::from_str(MODEL_LOCK).map_err(|error| error.to_string())?;
+    let prompt = vec![248_045_u32, 22, 105];
+    let answer = "Final calm harbour answer.";
+    let answer_sha = sha256(answer.as_bytes());
+    let ref_records = sampled_capture(
+        &reference,
+        &model["variants"]["pq2"],
+        &prompt,
+        &[10, 20, 30],
+        Some(&[-0.1, -0.2, -0.3]),
+        "complete",
+        "eos",
+        Some(answer),
+        16,
+    )?;
+    let cand_records_same = sampled_capture(
+        &candidate,
+        &model["variants"]["ptq1"],
+        &prompt,
+        &[10, 20, 30],
+        Some(&[-0.1, -0.2, -0.3]),
+        "complete",
+        "eos",
+        Some(answer),
+        16,
+    )?;
+    let mut request = sampled_request_base(
+        &prompt,
+        &reference,
+        &candidate,
+        Some(&answer_sha),
+        Some(&answer_sha),
+    );
+    stdout(&mut request["reference"], &reference, &ref_records)?;
+    stdout(&mut request["candidate"], &candidate, &cand_records_same)?;
+
+    let identical = compare_sampled_continuation(request.clone())?;
+    assert_eq!(
+        identical["kind"],
+        "bonsai-25-sampled-continuation-comparison"
+    );
+    assert_eq!(identical["domainFailures"]["any"], false);
+    assert_eq!(identical["truncation"]["any"], false);
+    assert_eq!(identical["numericalDrift"]["comparable"], true);
+    assert_eq!(identical["numericalDrift"]["status"], "identical");
+    assert_eq!(identical["numericalDrift"]["exactTokenMatch"], true);
+    assert_eq!(identical["numericalDrift"]["exactOutputBytesMatch"], true);
+    assert_eq!(identical["numericalDrift"]["terminationReasonMatch"], true);
+    assert!(identical["numericalDrift"]["firstDivergentTokenIndex"].is_null());
+    assert_eq!(identical["numericalDrift"]["commonPrefixTokens"], 3);
+    assert_eq!(identical["numericalDrift"]["tokenLengthDelta"], 0);
+    assert_eq!(identical["numericalDrift"]["maxChosenLogprobAbsDiff"], 0.0);
+    assert!(identical.get("tokenIds").is_none());
+    assert!(identical["reference"].get("directory").is_none());
+    assert_eq!(identical["reference"]["outputSha256"], answer_sha);
+
+    let drifted_answer = "Final harbour drift answer.";
+    let drifted_sha = sha256(drifted_answer.as_bytes());
+    let cand_records_drifted = sampled_capture(
+        &candidate,
+        &model["variants"]["ptq1"],
+        &prompt,
+        &[10, 99, 30, 40],
+        Some(&[-0.1, -0.7, -0.3, -0.4]),
+        "complete",
+        "stop-sequence",
+        Some(drifted_answer),
+        24,
+    )?;
+    request["candidate"]["expectedOutputSha256"] = json!(drifted_sha);
+    stdout(&mut request["candidate"], &candidate, &cand_records_drifted)?;
+    let drifted = compare_sampled_continuation(request)?;
+    assert_eq!(drifted["domainFailures"]["any"], false);
+    assert_eq!(drifted["truncation"]["any"], false);
+    assert_eq!(drifted["numericalDrift"]["status"], "drifted");
+    assert_eq!(drifted["numericalDrift"]["exactTokenMatch"], false);
+    assert_eq!(drifted["numericalDrift"]["exactOutputBytesMatch"], false);
+    assert_eq!(drifted["numericalDrift"]["terminationReasonMatch"], false);
+    assert_eq!(drifted["numericalDrift"]["firstDivergentTokenIndex"], 1);
+    assert_eq!(drifted["numericalDrift"]["commonPrefixTokens"], 1);
+    assert_eq!(drifted["numericalDrift"]["tokenLengthDelta"], 1);
+    let max_diff = drifted["numericalDrift"]["maxChosenLogprobAbsDiff"]
+        .as_f64()
+        .ok_or("Missing maxChosenLogprobAbsDiff")?;
+    assert!((max_diff - 0.5).abs() < 1e-12);
+    let mean_diff = drifted["numericalDrift"]["meanChosenLogprobAbsDiff"]
+        .as_f64()
+        .ok_or("Missing meanChosenLogprobAbsDiff")?;
+    assert!((mean_diff - 0.25).abs() < 1e-12);
+    Ok(())
+}
+
+#[test]
+fn sampled_continuation_separates_domain_failures_and_truncation_from_drift() -> crate::Result<()> {
+    let root = std::env::temp_dir().join(format!(
+        "bonsai-sampled-sep-{}",
+        crate::startup_process::unique()
+    ));
+    fs::create_dir(&root).map_err(|error| error.to_string())?;
+    let _guard = crate::fs_guard::TempDirGuard::new(root.clone());
+    let reference = root.join("reference");
+    let candidate = root.join("candidate");
+    let model: Value = serde_json::from_str(MODEL_LOCK).map_err(|error| error.to_string())?;
+    let prompt = vec![248_045_u32, 22];
+
+    let ref_complete = sampled_capture(
+        &reference,
+        &model["variants"]["pq2"],
+        &prompt,
+        &[10, 20],
+        None,
+        "complete",
+        "eos",
+        Some("Complete reference."),
+        8,
+    )?;
+    let cand_truncated = sampled_capture(
+        &candidate,
+        &model["variants"]["ptq1"],
+        &prompt,
+        &[10, 20],
+        None,
+        "truncated",
+        "length-limit",
+        Some("Partial cutoff"),
+        8,
+    )?;
+    let mut req = sampled_request_base(&prompt, &reference, &candidate, None, None);
+    stdout(&mut req["reference"], &reference, &ref_complete)?;
+    stdout(&mut req["candidate"], &candidate, &cand_truncated)?;
+    let trunc_report = compare_sampled_continuation(req.clone())?;
+    assert_eq!(trunc_report["domainFailures"]["any"], false);
+    assert_eq!(trunc_report["truncation"]["any"], true);
+    assert_eq!(trunc_report["truncation"]["candidateTruncated"], true);
+    assert_eq!(trunc_report["truncation"]["lengthLimitCount"], 1);
+    assert_eq!(trunc_report["numericalDrift"]["comparable"], false);
+    assert_eq!(
+        trunc_report["numericalDrift"]["status"],
+        "not-comparable-truncation"
+    );
+    assert!(trunc_report["numericalDrift"]["exactTokenMatch"].is_null());
+
+    let cand_reasoning_only = sampled_capture(
+        &candidate,
+        &model["variants"]["ptq1"],
+        &prompt,
+        &[10, 20],
+        None,
+        "reasoning-only",
+        "reasoning-budget-exhausted",
+        None,
+        128,
+    )?;
+    stdout(&mut req["candidate"], &candidate, &cand_reasoning_only)?;
+    let reasoning_report = compare_sampled_continuation(req.clone())?;
+    assert_eq!(reasoning_report["domainFailures"]["any"], false);
+    assert_eq!(reasoning_report["truncation"]["any"], true);
+    assert_eq!(reasoning_report["truncation"]["reasoningOnlyCount"], 1);
+    assert_eq!(
+        reasoning_report["truncation"]["reasoningBudgetExhaustedCount"],
+        1
+    );
+    assert_eq!(
+        reasoning_report["numericalDrift"]["status"],
+        "not-comparable-truncation"
+    );
+
+    let cand_model_failure = sampled_capture(
+        &candidate,
+        &model["variants"]["ptq1"],
+        &prompt,
+        &[10],
+        None,
+        "model-failure",
+        "model-failure",
+        None,
+        4,
+    )?;
+    stdout(&mut req["candidate"], &candidate, &cand_model_failure)?;
+    let failure_report = compare_sampled_continuation(req.clone())?;
+    assert_eq!(failure_report["domainFailures"]["any"], true);
+    assert_eq!(failure_report["domainFailures"]["modelFailures"], 1);
+    assert_eq!(
+        failure_report["domainFailures"]["infrastructureFailures"],
+        0
+    );
+    assert_eq!(failure_report["truncation"]["any"], false);
+    assert_eq!(
+        failure_report["numericalDrift"]["status"],
+        "not-comparable-domain-failure"
+    );
+
+    let ref_truncated = sampled_capture(
+        &reference,
+        &model["variants"]["pq2"],
+        &prompt,
+        &[10, 20],
+        None,
+        "truncated",
+        "length-limit",
+        Some("Partial ref"),
+        8,
+    )?;
+    stdout(&mut req["reference"], &reference, &ref_truncated)?;
+    let mixed_report = compare_sampled_continuation(req)?;
+    assert_eq!(mixed_report["domainFailures"]["any"], true);
+    assert_eq!(mixed_report["truncation"]["any"], true);
+    assert_eq!(
+        mixed_report["numericalDrift"]["status"],
+        "not-comparable-mixed"
+    );
+    Ok(())
+}
+
+#[test]
+fn sampled_continuation_rejects_positional_tampered_and_mismatched_captures() -> crate::Result<()> {
+    let root = std::env::temp_dir().join(format!(
+        "bonsai-sampled-neg-{}",
+        crate::startup_process::unique()
+    ));
+    fs::create_dir(&root).map_err(|error| error.to_string())?;
+    let _guard = crate::fs_guard::TempDirGuard::new(root.clone());
+    let reference = root.join("reference");
+    let candidate = root.join("candidate");
+    let model: Value = serde_json::from_str(MODEL_LOCK).map_err(|error| error.to_string())?;
+    let prompt = vec![248_045_u32, 22];
+    let answer = "Answer.";
+    let ref_records = sampled_capture(
+        &reference,
+        &model["variants"]["pq2"],
+        &prompt,
+        &[10],
+        None,
+        "complete",
+        "eos",
+        Some(answer),
+        4,
+    )?;
+    let cand_records = sampled_capture(
+        &candidate,
+        &model["variants"]["ptq1"],
+        &prompt,
+        &[10],
+        None,
+        "complete",
+        "eos",
+        Some(answer),
+        4,
+    )?;
+    let mut request = sampled_request_base(&prompt, &reference, &candidate, None, None);
+    stdout(&mut request["reference"], &reference, &ref_records)?;
+    stdout(&mut request["candidate"], &candidate, &cand_records)?;
+
+    let mut positional_arm = request.clone();
+    let arm = &request["reference"];
+    positional_arm["reference"] = json!([
+        arm["directory"],
+        arm["stdoutSha256"],
+        arm["checkerSha256"],
+        arm["prismSourceCommit"],
+        arm["variant"]
+    ]);
+    assert!(compare_sampled_continuation(positional_arm).is_err());
+
+    let mut positional_sampler = request.clone();
+    positional_sampler["sampler"] = json!([0.6, 0.95, 20, 0.05, 1.0, 256]);
+    assert!(compare_sampled_continuation(positional_sampler).is_err());
+
+    for (record_idx, field, value) in [
+        (0, "profile", json!("extra")),
+        (0, "seed", json!(99)),
+        (0, "temperature", json!(0.7)),
+        (0, "top_p", json!(0.9)),
+        (0, "top_k", json!(40)),
+        (0, "reasoning_budget", json!(64)),
+        (2, "reasoning_tokens", json!(129)),
+        (2, "termination_reason", json!("length-limit")),
+    ] {
+        let mut tampered = cand_records.clone();
+        tampered[record_idx][field] = value;
+        let mut repinned = request.clone();
+        stdout(&mut repinned["candidate"], &candidate, &tampered)?;
+        assert!(
+            compare_sampled_continuation(repinned).is_err(),
+            "{field} should fail"
+        );
+    }
+
+    // Output file tampering fails digest check.
+    stdout(&mut request["candidate"], &candidate, &cand_records)?;
+    write(&candidate.join("output.txt"), b"Tampered bytes.")?;
+    assert!(compare_sampled_continuation(request.clone()).is_err());
+    write(&candidate.join("output.txt"), answer.as_bytes())?;
+
+    // Reasoning-only cannot supply an output artifact or expectedOutputSha256.
+    let reasoning_with_output = sampled_capture(
+        &candidate,
+        &model["variants"]["ptq1"],
+        &prompt,
+        &[10],
+        None,
+        "reasoning-only",
+        "reasoning-budget-exhausted",
+        Some("Forbidden output"),
+        128,
+    )?;
+    let mut invalid_reasoning = request.clone();
+    stdout(
+        &mut invalid_reasoning["candidate"],
+        &candidate,
+        &reasoning_with_output,
+    )?;
+    assert!(compare_sampled_continuation(invalid_reasoning).is_err());
+
+    // Context overflow rejected.
+    let mut overflow = request;
+    overflow["tokenIds"] = json!(vec![248_045_u32; 8000]);
+    assert!(compare_sampled_continuation(overflow).is_err());
+
+    // Strict JSON decode rejects duplicate fields on sampled-continuation-compare.
+    let duplicate = r#"{"schemaVersion":1,"schemaVersion":1}"#;
+    assert!(
+        crate::cli::request(
+            "sampled-continuation-compare",
+            &["--json".into(), duplicate.into()]
+        )
+        .is_err()
+    );
+    Ok(())
+}

@@ -79,6 +79,7 @@ pub const COMMANDS: &[&str] = &[
     "native-reference",
     "teacher-forced-compare",
     "greedy-trajectory-compare",
+    "sampled-continuation-compare",
     "acceptance-driver",
     "ci-report",
     "sandbox-qualification",

@@ -110,7 +110,10 @@ pub fn request(command: &str, arguments: &[OsString]) -> crate::Result<Value> {
     }
     if matches!(
         command,
-        "calibration-manifest" | "teacher-forced-compare" | "greedy-trajectory-compare"
+        "calibration-manifest"
+            | "teacher-forced-compare"
+            | "greedy-trajectory-compare"
+            | "sampled-continuation-compare"
     ) {
         return json_request_with(arguments, 1024 * 1024, crate::strict_json::decode);
     }
