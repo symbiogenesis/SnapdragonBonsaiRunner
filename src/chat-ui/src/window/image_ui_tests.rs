@@ -485,7 +485,7 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
         external_svg = EXTERNAL_SVG,
     );
     let reasoning = "Step one: verify math and SVG safety.\n\nStep two: keep source verbatim.";
-    let size = [1180.0, 900.0];
+    let size = [1180.0, 1800.0];
 
     for theme in [appearance::Theme::Light, appearance::Theme::Dark] {
         let mut message_heights = Vec::new();
