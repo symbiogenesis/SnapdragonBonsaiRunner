@@ -11,7 +11,7 @@ use bonsai_native_hash::hash_reader;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Coverage, Job, PrismRuntimePin, Result, Run};
+use super::{Coverage, Job, PrismRuntimePin, Result, Run, policy::ReviewedPolicy};
 use crate::command::candidate_attestation::audit_time_seconds;
 use crate::command::release_prerequisites::{fetch_run_artifacts, named_job};
 use crate::impact::workspace::{is_link, is_lower_hex};
@@ -151,53 +151,12 @@ fn verify_archives(directory: &Path, metadata: &Metadata) -> ArchiveVerification
 
 // Full coverage requires every reviewed lane even when the planner chose
 // fewer packages for a particular push. Manual runs do not stage releases.
-fn expected(run: &Run, revision: &str) -> BTreeMap<String, String> {
-    let mut names = BTreeMap::from([
-        (
-            format!("bonsai-ci-linux-arm64-{revision}"),
-            "changes".into(),
-        ),
-        (
-            format!("bonsai-tools-windows-arm64-{revision}"),
-            "tools-package".into(),
-        ),
-        (
-            format!("gguf-integration-{revision}"),
-            "Native integration".into(),
-        ),
-    ]);
-    for (lane, job, build) in [
-        ("core-broker", "broker / core", false),
-        ("ui-broker", "broker / ui", false),
-        ("ui-broker", "broker / ui / build", true),
-        ("maintenance-maintenance", "maintenance", false),
-        ("tools-tools-package", "tools-package", true),
-        ("tools-checked-tools", "checked-tools", false),
-        ("asr-speech", "speech / asr / Foundation", false),
-        ("tts-speech-tts", "speech / tts", false),
-        ("asr-speech", "speech / asr / Native", true),
-    ] {
-        if job == "speech / asr / Native" && run.event != "push" {
-            continue;
-        }
-        let suffix = if build { "-build" } else { "" };
-        names.insert(
-            format!("broker-checks-{lane}-{}{suffix}", run.id),
-            job.into(),
-        );
-    }
-    if run.event == "push" {
-        for (lane, job) in [
-            ("core", "broker / core"),
-            ("ui", "broker / ui / build"),
-            ("maintenance", "tools-package"),
-            ("asr", "speech / asr / Native"),
-            ("tts", "speech / tts"),
-        ] {
-            names.insert(format!("release-build-{lane}"), job.into());
-        }
-    }
-    names
+fn expected_with_policy(
+    policy: &ReviewedPolicy,
+    run: &Run,
+    revision: &str,
+) -> BTreeMap<String, String> {
+    policy.foundation_expected_artifacts(run.id, run.event == "push", revision)
 }
 
 fn expected_prism(
@@ -341,7 +300,8 @@ fn check_with(
     Ok(())
 }
 
-pub(super) fn check(
+pub(super) fn check_with_policy(
+    policy: &ReviewedPolicy,
     run: &Run,
     revision: &str,
     jobs: &[Job],
@@ -354,10 +314,30 @@ pub(super) fn check(
         revision,
         jobs,
         report,
-        expected(run, revision),
+        expected_with_policy(policy, run, revision),
         archive_directory,
         fetch,
         super::receipts::verify_foundation_archives,
+    )
+}
+
+#[cfg(test)]
+pub(super) fn check(
+    run: &Run,
+    revision: &str,
+    jobs: &[Job],
+    report: &mut Coverage,
+    archive_directory: Option<&Path>,
+    fetch: impl FnMut(&str) -> Result<Value>,
+) -> Result<()> {
+    check_with_policy(
+        &ReviewedPolicy::embedded_default(),
+        run,
+        revision,
+        jobs,
+        report,
+        archive_directory,
+        fetch,
     )
 }
 

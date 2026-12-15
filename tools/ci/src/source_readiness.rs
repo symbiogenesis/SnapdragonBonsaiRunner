@@ -15,6 +15,8 @@ use crate::Result;
 
 #[path = "source_readiness/artifacts.rs"]
 mod artifacts;
+#[path = "source_readiness/policy.rs"]
+mod policy;
 #[path = "source_readiness/receipts.rs"]
 mod receipts;
 
@@ -188,7 +190,7 @@ fn committed_prism_pin(
 // for publication and still leave gaps here. Never infer selection from success.
 type Inventory = BTreeMap<String, &'static [&'static str]>;
 
-fn inventory(scope: Scope, push: bool) -> Inventory {
+fn inventory_with_policy(policy: &policy::ReviewedPolicy, scope: Scope, push: bool) -> Inventory {
     let mut expected = Inventory::new();
     let mut add = |name: &str, steps: &'static [&'static str]| {
         expected.insert(name.to_owned(), steps);
@@ -228,85 +230,7 @@ fn inventory(scope: Scope, push: bool) -> Inventory {
             );
         }
         Scope::Foundation => {
-            add(
-                "changes",
-                &[
-                    "Select affected crates and app groups",
-                    "Share this run's source-bound CI gate executable",
-                ],
-            );
-            add(
-                "Foundation orchestration regressions",
-                &[
-                    "Check CI orchestration fixtures",
-                    "Check CI selection and gate regressions",
-                ],
-            );
-            // These matrix jobs invoke an unnamed composite action. Its inner
-            // case receipts remain a separate requirement on every cache hit.
-            for name in [
-                "broker / core",
-                "broker / ui",
-                "broker / ui / build",
-                "speech / asr / Foundation",
-                "speech / tts",
-            ] {
-                add(name, &[]);
-            }
-            if push {
-                add(
-                    "speech / asr / Native",
-                    &[
-                        "Stage release ASR executable on main push when affected",
-                        "Upload release ASR artifact on main push",
-                    ],
-                );
-            }
-            add("maintenance", &["Check the affected maintenance crates"]);
-            add(
-                "tools-package",
-                &[
-                    "Build the affected maintenance CLI package",
-                    "Stage the source-bound maintenance CLI and revision receipt",
-                    "Share the source-bound native Windows ARM64 maintenance CLI",
-                ],
-            );
-            add(
-                "checked-tools",
-                &["Check the affected maintenance CLI package"],
-            );
-            add(
-                "tools-references",
-                &[
-                    "Use the current run's source-bound maintenance CLI",
-                    "Check independent numerical references and static PE closure without models",
-                ],
-            );
-            add(
-                "Native integration",
-                &[
-                    "Use the source-bound maintenance CLI",
-                    "Hexagon packed-layout and bounded inventory controls without devices",
-                    "Released GGUF command integration",
-                    "Retain independent GGUF fixture evidence",
-                    "CPU admission diagnostics without model launch",
-                ],
-            );
-            add(
-                "release-integration",
-                &[
-                    "Use the source-bound maintenance CLI",
-                    "Release PowerShell syntax checks",
-                    "Verify Qwen reference ARM64 runtime and planned server switches",
-                ],
-            );
-            add(
-                "foundation",
-                &[
-                    "Download the CI executable built by the planner job",
-                    "Require every selected Foundation test group",
-                ],
-            );
+            return policy.foundation_inventory(push);
         }
         Scope::Prism => {
             add(
@@ -374,17 +298,18 @@ fn inventory(scope: Scope, push: bool) -> Inventory {
     expected
 }
 
+#[cfg(test)]
+fn inventory(scope: Scope, push: bool) -> Inventory {
+    inventory_with_policy(&policy::ReviewedPolicy::embedded_default(), scope, push)
+}
+
+fn optional_job_with_policy(policy: &policy::ReviewedPolicy, scope: Scope, name: &str) -> bool {
+    scope == Scope::Foundation && policy.is_optional_foundation_job(name)
+}
+
+#[cfg(test)]
 fn optional_job(scope: Scope, name: &str) -> bool {
-    scope == Scope::Foundation
-        && (matches!(
-            name,
-            "Bonsai 2.5 model acceptance package"
-                | "Bonsai 2.5 owner lifecycle"
-                | "DaisyRose qualification tools"
-                | "Build timings /  / "
-        ) || ["asr", "tts", "core", "ui", "tools"]
-            .iter()
-            .any(|lane| name == format!("Build timings / {lane} / off")))
+    optional_job_with_policy(&policy::ReviewedPolicy::embedded_default(), scope, name)
 }
 
 #[derive(Default, Serialize)]
@@ -410,8 +335,13 @@ impl Coverage {
     }
 }
 
-fn reconcile(scope: Scope, push: bool, jobs: &[Job]) -> Coverage {
-    let mut remaining = inventory(scope, push);
+fn reconcile_with_policy(
+    policy: &policy::ReviewedPolicy,
+    scope: Scope,
+    push: bool,
+    jobs: &[Job],
+) -> Coverage {
+    let mut remaining = inventory_with_policy(policy, scope, push);
     let mut seen = BTreeSet::new();
     let mut report = Coverage::default();
     for job in jobs {
@@ -449,7 +379,9 @@ fn reconcile(scope: Scope, push: bool, jobs: &[Job]) -> Coverage {
             if report.failures.len() == before {
                 report.passed.push(name.clone());
             }
-        } else if optional_job(scope, name) && job.conclusion.as_deref() == Some("skipped") {
+        } else if optional_job_with_policy(policy, scope, name)
+            && job.conclusion.as_deref() == Some("skipped")
+        {
             report.allowed_skips.push(name.clone());
         } else {
             report
@@ -459,6 +391,16 @@ fn reconcile(scope: Scope, push: bool, jobs: &[Job]) -> Coverage {
     }
     report.missing_jobs.extend(remaining.into_keys());
     report
+}
+
+#[cfg(test)]
+fn reconcile(scope: Scope, push: bool, jobs: &[Job]) -> Coverage {
+    reconcile_with_policy(
+        &policy::ReviewedPolicy::embedded_default(),
+        scope,
+        push,
+        jobs,
+    )
 }
 
 struct Inspection {
@@ -492,7 +434,8 @@ impl Inspection {
     }
 }
 
-fn inspect(
+fn inspect_with_policy(
+    policy: &policy::ReviewedPolicy,
     scope: Scope,
     revision: &str,
     attempt: Attempt,
@@ -542,7 +485,7 @@ fn inspect(
         });
     }
     let jobs = read_job_pages(&run, revision, fetch_page)?;
-    let mut report = reconcile(scope, run.event == "push", &jobs);
+    let mut report = reconcile_with_policy(policy, scope, run.event == "push", &jobs);
     if matches!(scope, Scope::Foundation | Scope::Prism) {
         check_artifacts(&run, &jobs, &mut report)?;
     }
@@ -556,6 +499,195 @@ fn inspect(
     })
 }
 
+#[cfg(test)]
+fn inspect(
+    scope: Scope,
+    revision: &str,
+    attempt: Attempt,
+    fetch_run: impl FnMut(&str) -> Result<Run>,
+    fetch_latest: impl FnMut(&str) -> Result<Runs>,
+    fetch_page: impl FnMut(&str) -> Result<Jobs>,
+    check_artifacts: impl FnOnce(&Run, &[Job], &mut Coverage) -> Result<()>,
+) -> Result<Inspection> {
+    inspect_with_policy(
+        &policy::ReviewedPolicy::embedded_default(),
+        scope,
+        revision,
+        attempt,
+        fetch_run,
+        fetch_latest,
+        fetch_page,
+        check_artifacts,
+    )
+}
+
+fn domain_pending_description(domain: &str) -> String {
+    match domain {
+        "r1" => "R1 release package and smoke receipts".into(),
+        "device" => "Device (Snapdragon X1/X2) native acceptance and hardware receipts".into(),
+        "desktop" => "Desktop UI and portable setup/update receipts".into(),
+        "quality" => "Quality (DaisyRose and speech) receipts".into(),
+        other => format!("{other} review receipts"),
+    }
+}
+
+fn derive_pending_items(
+    policy: &policy::ReviewedPolicy,
+    workflows: &[Value],
+    missing_inputs: &[&str],
+    receipt_reviews: Option<&receipts::ReceiptReviewsReport>,
+) -> Vec<String> {
+    let mut pending = Vec::new();
+    let find_workflow = |repository: &str, workflow_name: &str| {
+        workflows.iter().find(|entry| {
+            entry.get("repository").and_then(Value::as_str) == Some(repository)
+                && entry.get("workflow").and_then(Value::as_str) == Some(workflow_name)
+        })
+    };
+
+    if missing_inputs.contains(&Scope::Source.flag()) {
+        let jobs: Vec<String> = inventory_with_policy(policy, Scope::Source, false)
+            .into_keys()
+            .collect();
+        pending.push(format!(
+            "C1 source checks ({}) awaiting {}",
+            jobs.join(", "),
+            Scope::Source.flag()
+        ));
+    }
+
+    let foundation_entry = find_workflow(REPOSITORY, Scope::Foundation.workflow());
+    let foundation_push = foundation_entry
+        .and_then(|entry| entry.get("event"))
+        .and_then(Value::as_str)
+        == Some("push");
+    let rust_lanes = policy.foundation_rust_lanes(foundation_push);
+    let reference_lanes = policy.foundation_reference_lanes();
+    let expects_c1_archives = policy.expects_c1_archives();
+    let expects_gguf = policy.expects_gguf_integration();
+
+    if missing_inputs.contains(&Scope::Foundation.flag()) {
+        if !rust_lanes.is_empty() {
+            pending.push(format!(
+                "C1 compiler, archive contents and cache receipts ({}) awaiting {}",
+                rust_lanes.join(", "),
+                Scope::Foundation.flag()
+            ));
+        }
+        if !reference_lanes.is_empty() || expects_gguf {
+            pending.push(format!(
+                "L1 case and independent reference receipts ({}) awaiting {}",
+                reference_lanes.join(", "),
+                Scope::Foundation.flag()
+            ));
+        }
+    } else if let Some(entry) = foundation_entry {
+        let status = entry.get("status").and_then(Value::as_str).unwrap_or("");
+        if status == "pending" {
+            if expects_c1_archives {
+                pending.push(format!(
+                    "C1 Runner Foundation archive bytes and compiler/cache receipts ({}) awaiting completed {} and {}",
+                    rust_lanes.join(", "),
+                    Scope::Foundation.flag(),
+                    FOUNDATION_ARCHIVES
+                ));
+            }
+            if expects_gguf {
+                pending.push(format!(
+                    "L1 Runner Foundation GGUF case receipts awaiting completed {} and {}",
+                    Scope::Foundation.flag(),
+                    FOUNDATION_ARCHIVES
+                ));
+            }
+        } else if status != "rejected" {
+            let metadata = entry
+                .get("jobs")
+                .and_then(|jobs| jobs.get("artifactMetadata"))
+                .and_then(Value::as_object);
+            let verified_archives_and_receipts = metadata.is_some_and(|meta| {
+                meta.get("archiveVerification")
+                    .is_some_and(|value| !value.is_null())
+                    && meta
+                        .get("receiptVerification")
+                        .is_some_and(|value| !value.is_null())
+            });
+            if !verified_archives_and_receipts {
+                if expects_c1_archives {
+                    pending.push(format!(
+                        "C1 Runner Foundation archive bytes and compiler/cache receipts ({}) awaiting {}",
+                        rust_lanes.join(", "),
+                        FOUNDATION_ARCHIVES
+                    ));
+                }
+                if expects_gguf {
+                    pending.push(format!(
+                        "L1 Runner Foundation GGUF case receipts (gguf-integration) awaiting {}",
+                        FOUNDATION_ARCHIVES
+                    ));
+                }
+            }
+        }
+    }
+
+    let prism_entry = find_workflow(PRISM, Scope::Prism.workflow());
+    if missing_inputs.contains(&Scope::Prism.flag()) {
+        pending.push(format!(
+            "R2 Prism Foundation package, case, mutation, regression and backend receipts awaiting {}",
+            Scope::Prism.flag()
+        ));
+    } else if let Some(entry) = prism_entry {
+        let status = entry.get("status").and_then(Value::as_str).unwrap_or("");
+        if status == "pending" {
+            pending.push(format!(
+                "R2 Prism Foundation archive bytes and package, case, mutation, regression and backend receipts awaiting completed {} and {}",
+                Scope::Prism.flag(),
+                PRISM_FOUNDATION_ARCHIVES
+            ));
+        } else if status != "rejected" {
+            let metadata = entry
+                .get("jobs")
+                .and_then(|jobs| jobs.get("artifactMetadata"))
+                .and_then(Value::as_object);
+            let verified_archives_and_receipts = metadata.is_some_and(|meta| {
+                meta.get("archiveVerification")
+                    .is_some_and(|value| !value.is_null())
+                    && meta
+                        .get("receiptVerification")
+                        .is_some_and(|value| !value.is_null())
+            });
+            if !verified_archives_and_receipts {
+                pending.push(format!(
+                    "R2 Prism Foundation archive bytes and package, case, mutation, regression and backend receipts awaiting {}",
+                    PRISM_FOUNDATION_ARCHIVES
+                ));
+            }
+        }
+    }
+
+    match receipt_reviews {
+        None => {
+            for domain in ["r1", "device", "desktop", "quality"] {
+                pending.push(format!(
+                    "{} awaiting {}",
+                    domain_pending_description(domain),
+                    RECEIPT_REVIEWS
+                ));
+            }
+        }
+        Some(reviews) => {
+            for domain in &reviews.missing_domains {
+                pending.push(format!(
+                    "{} missing from {}",
+                    domain_pending_description(domain),
+                    RECEIPT_REVIEWS
+                ));
+            }
+        }
+    }
+
+    pending
+}
+
 pub(super) fn run(arguments: &[OsString]) -> Result<String> {
     let mut cursor = super::ArgCursor::new(arguments, USAGE);
     cursor.skip_command()?;
@@ -564,6 +696,7 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
     let selected = selections(&mut cursor)?;
     let prism = committed_prism_revision(root, revision)?;
     let prism_pin = committed_prism_pin(root, revision, &prism)?;
+    let policy = policy::ReviewedPolicy::from_committed_or_default(root, revision)?;
     let mut missing_inputs = Vec::new();
     if selected.attempts.contains_key(&Scope::Foundation) && selected.foundation_archives.is_none()
     {
@@ -590,7 +723,8 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
             "status": "pending"
         });
         let inspection = attempt.map(|attempt| {
-            inspect(
+            inspect_with_policy(
+                &policy,
                 scope,
                 sha,
                 attempt,
@@ -598,7 +732,8 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
                 |route| github_read(root, repo, route),
                 |route| github_read(root, repo, route),
                 |run, jobs, report| match scope {
-                    Scope::Foundation => artifacts::check(
+                    Scope::Foundation => artifacts::check_with_policy(
+                        &policy,
                         run,
                         sha,
                         jobs,
@@ -641,16 +776,18 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
     let receipt_reviews = selected
         .receipt_reviews
         .map(|directory| receipts::ingest_receipt_reviews(directory, revision, &prism));
-    let pending_items = [
-        "C1 compiler, artifact contents, cache and timing evidence",
-        "L1 case and independent reference receipts",
-        "R2 package, case and backend receipts",
-    ];
+    let pending_items = derive_pending_items(
+        &policy,
+        &workflows,
+        &missing_inputs,
+        receipt_reviews.as_ref(),
+    );
+    let pending_refs: Vec<&str> = pending_items.iter().map(String::as_str).collect();
     let readiness_summary = receipts::build_readiness_summary(
         &workflows,
         &missing_inputs,
         receipt_reviews.as_ref(),
-        &pending_items,
+        &pending_refs,
     );
     let mut report = json!({
         "schemaVersion": 1,
@@ -659,7 +796,7 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
         "workflows": workflows,
         "missingInputs": missing_inputs,
         "ownerDecisions": readiness_summary.owner_decisions,
-        "pending": pending_items,
+        "pending": readiness_summary.pending_work,
         "readinessSummary": readiness_summary
     });
     if let Some(reviews) = receipt_reviews {
@@ -1124,5 +1261,800 @@ mod tests {
             let args: Vec<OsString> = invalid_reviews.into_iter().map(OsString::from).collect();
             assert!(selections(&mut super::super::ArgCursor::new(&args, USAGE)).is_err());
         }
+    }
+
+    fn zip_bytes(entries: &[(&str, &[u8])]) -> Result<Vec<u8>> {
+        use std::io::{Cursor, Write as _};
+        use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for (name, bytes) in entries {
+            writer
+                .start_file(*name, options)
+                .map_err(|error| error.to_string())?;
+            writer.write_all(bytes).map_err(|error| error.to_string())?;
+        }
+        Ok(writer
+            .finish()
+            .map_err(|error| error.to_string())?
+            .into_inner())
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> Result<String> {
+        let digest = bonsai_native_hash::hash_bytes(bytes).map_err(|error| error.to_string())?;
+        Ok(const_hex::encode(digest))
+    }
+
+    #[test]
+    fn policy_derived_allowed_skips_and_dynamic_pending_reflect_verified_evidence() -> Result<()> {
+        let policy = policy::ReviewedPolicy::embedded_default();
+        let checked_at =
+            super::super::candidate_attestation::audit_time_seconds("2026-12-12T00:00:00Z")
+                .ok_or("Invalid fixture time.")?;
+
+        // Stage 1: offline with no selected runs.
+        let offline_workflows: Vec<Value> = SCOPES
+            .into_iter()
+            .map(|scope| {
+                json!({
+                    "repository": scope.repository(),
+                    "workflow": scope.workflow(),
+                    "revision": REVISION,
+                    "selection": Value::Null,
+                    "status": "pending"
+                })
+            })
+            .collect();
+        let offline_missing = ["--source-checks", "--foundation", "--prism-foundation"];
+        let offline_pending =
+            derive_pending_items(&policy, &offline_workflows, &offline_missing, None);
+        assert!(
+            offline_pending
+                .iter()
+                .any(|item| item.contains("C1 source checks"))
+        );
+        assert!(
+            offline_pending
+                .iter()
+                .any(|item| item.contains("C1 compiler") && item.contains("broker / core"))
+        );
+        assert!(
+            offline_pending
+                .iter()
+                .any(|item| item.contains("L1 case") && item.contains("Native integration"))
+        );
+        assert!(
+            offline_pending
+                .iter()
+                .any(|item| item.contains("R2 Prism Foundation"))
+        );
+        assert!(
+            offline_pending
+                .iter()
+                .any(|item| item.contains("R1 release package"))
+        );
+        assert!(
+            offline_pending
+                .iter()
+                .any(|item| item.contains("Device (Snapdragon X1/X2)"))
+        );
+        assert!(
+            offline_pending
+                .iter()
+                .any(|item| item.contains("Desktop UI"))
+        );
+        assert!(
+            offline_pending
+                .iter()
+                .any(|item| item.contains("Quality (DaisyRose"))
+        );
+
+        // Helper to build full manual workflow jobs with timestamps for artifact checks.
+        let build_jobs = |scope: Scope| -> Result<Vec<Value>> {
+            let mut items: Vec<Value> = inventory_with_policy(&policy, scope, false)
+                .into_iter()
+                .enumerate()
+                .map(|(i, (name, steps))| {
+                    let mut record = job(i + 1, &name, steps);
+                    record["started_at"] = json!("2026-12-11T23:59:00Z");
+                    record["completed_at"] = json!("2026-12-12T00:00:00Z");
+                    record
+                })
+                .collect();
+            if scope == Scope::Foundation {
+                for (id, name) in [
+                    (80, "Bonsai 2.5 model acceptance package"),
+                    (81, "Build timings / asr / off"),
+                ] {
+                    let mut skipped = job(id, name, &[]);
+                    skipped["conclusion"] = json!("skipped");
+                    items.push(skipped);
+                }
+            }
+            Ok(items)
+        };
+
+        // Stage 2: hosted jobs covered, archive directories omitted.
+        let mut stage2_workflows = Vec::new();
+        for scope in SCOPES {
+            let run = workflow(scope);
+            let jobs = build_jobs(scope)?;
+            let inspection = inspect_with_policy(
+                &policy,
+                scope,
+                REVISION,
+                SELECTION,
+                |_| serde_json::from_value(run.clone()).map_err(|e| e.to_string()),
+                |_| serde_json::from_value(newest(&run)).map_err(|e| e.to_string()),
+                |_| {
+                    serde_json::from_value(json!({"total_count": jobs.len(), "jobs": jobs}))
+                        .map_err(|e| e.to_string())
+                },
+                |run, jobs, report| match scope {
+                    Scope::Foundation => artifacts::check_with_policy(
+                        &policy,
+                        run,
+                        REVISION,
+                        jobs,
+                        report,
+                        None,
+                        |_| Ok(json!({"total_count": 0, "artifacts": []})),
+                    ),
+                    Scope::Prism => {
+                        artifacts::check_prism(run, REVISION, None, jobs, report, None, |_| {
+                            Ok(json!({"total_count": 0, "artifacts": []}))
+                        })
+                    }
+                    Scope::Source => Ok(()),
+                },
+            )?;
+            let mut entry = json!({
+                "repository": scope.repository(),
+                "workflow": scope.workflow(),
+                "revision": REVISION,
+                "selection": SELECTION,
+                "status": "pending"
+            });
+            inspection.write_to(&mut entry, checked_at);
+            stage2_workflows.push(entry);
+        }
+        let stage2_pending = derive_pending_items(
+            &policy,
+            &stage2_workflows,
+            &[FOUNDATION_ARCHIVES, PRISM_FOUNDATION_ARCHIVES],
+            None,
+        );
+        assert!(
+            !stage2_pending
+                .iter()
+                .any(|item| item.contains("C1 source checks"))
+        );
+        assert!(
+            stage2_pending
+                .iter()
+                .any(|item| item.contains(FOUNDATION_ARCHIVES))
+        );
+        assert!(
+            stage2_pending
+                .iter()
+                .any(|item| item.contains(PRISM_FOUNDATION_ARCHIVES))
+        );
+        assert!(
+            stage2_pending
+                .iter()
+                .any(|item| item.contains(RECEIPT_REVIEWS))
+        );
+
+        // Stage 3: complete verified Runner Foundation & Prism archives + review receipts with no-go & allowed skip.
+        let foundation_dir = crate::impact::workspace::ScratchDir::new("Bonsai-Stage3Foundation")?;
+        let foundation_run: Run =
+            serde_json::from_value(workflow(Scope::Foundation)).map_err(|e| e.to_string())?;
+        let foundation_expected =
+            policy.foundation_expected_artifacts(foundation_run.id, false, REVISION);
+        let mut foundation_uploads = Vec::new();
+        for (index, name) in foundation_expected.keys().enumerate() {
+            let artifact_id = index + 1;
+            let bytes = if name.starts_with("broker-checks-") {
+                let receipt = serde_json::to_vec(&json!({
+                    "SchemaVersion": 2,
+                    "Revision": REVISION,
+                    "runId": 13,
+                    "runAttempt": 2,
+                    "Toolchain": "nightly-2026-12-12-aarch64-pc-windows-msvc",
+                    "CompilerIdentity": "rustc-fixed",
+                    "WorkspaceSha256": "c".repeat(64),
+                    "LockSha256": "d".repeat(64),
+                    "RegistrySha256": "e".repeat(64),
+                    "Success": true,
+                    "SkippedChecks": [],
+                    "PlannedCargoInvocations": 1,
+                    "Checks": [{"Name": name, "Passed": true, "ExitCode": 0}]
+                }))
+                .map_err(|e| e.to_string())?;
+                zip_bytes(&[("rust-checks.json", &receipt)])?
+            } else if name.starts_with("bonsai-tools-windows-arm64-") {
+                let receipt = serde_json::to_vec(&json!({
+                    "SchemaVersion": 3,
+                    "Revision": REVISION,
+                    "Sha256": "a".repeat(64),
+                    "NumericSha256": "b".repeat(64),
+                    "ProbeSha256": "c".repeat(64),
+                    "Files": [{"Name": "bonsai-tools.exe", "Bytes": 128, "Sha256": "d".repeat(64)}]
+                }))
+                .map_err(|e| e.to_string())?;
+                zip_bytes(&[("receipt.json", &receipt)])?
+            } else if name.starts_with("gguf-integration-") {
+                let receipt = serde_json::to_vec(&json!({
+                    "kind": "native-gguf-integration",
+                    "schemaVersion": 1,
+                    "Revision": REVISION,
+                    "passed": true,
+                    "cases": ["gguf-fixture-1"]
+                }))
+                .map_err(|e| e.to_string())?;
+                zip_bytes(&[("checks.json", &receipt)])?
+            } else {
+                zip_bytes(&[("bonsai-ci", b"planner-binary")])?
+            };
+            let digest = sha256_hex(&bytes)?;
+            std::fs::write(foundation_dir.join(format!("{artifact_id}.zip")), &bytes)
+                .map_err(|e| e.to_string())?;
+            foundation_uploads.push(json!({
+                "name": name,
+                "id": artifact_id,
+                "expired": false,
+                "size_in_bytes": bytes.len(),
+                "created_at": "2026-12-11T23:59:49Z",
+                "digest": format!("sha256:{digest}"),
+                "workflow_run": {"id": 13, "head_sha": REVISION, "head_branch": "main", "run_attempt": 2}
+            }));
+        }
+
+        let prism_dir = crate::impact::workspace::ScratchDir::new("Bonsai-Stage3Prism")?;
+        let prism_version = "0.1.59";
+        let arm64_inner = b"arm64-bundle-zip-bytes".to_vec();
+        let arm64_inner_sha = sha256_hex(&arm64_inner)?;
+        let arm64_inner_len = u64::try_from(arm64_inner.len()).map_err(|e| e.to_string())?;
+        let x64_inner = b"x64-bundle-zip-bytes".to_vec();
+        let x64_inner_sha = sha256_hex(&x64_inner)?;
+        let x64_inner_len = u64::try_from(x64_inner.len()).map_err(|e| e.to_string())?;
+        let crate_bytes = b"crate-tarball-bytes".to_vec();
+        let crate_sha = sha256_hex(&crate_bytes)?;
+        let crate_len = u64::try_from(crate_bytes.len()).map_err(|e| e.to_string())?;
+        let prism_pin = PrismRuntimePin {
+            version: prism_version.into(),
+            commit: REVISION.into(),
+            asset: PrismAssetPin {
+                filename: format!("prism-inference-{prism_version}-aarch64-pc-windows-msvc.zip"),
+                bytes: arm64_inner_len,
+                sha256: arm64_inner_sha.clone(),
+            },
+            files: vec![PrismBundleFile {
+                name: "prism-inference.exe".into(),
+                bytes: 512,
+                sha256: "a".repeat(64),
+            }],
+        };
+
+        let mut prism_names = Vec::new();
+        for target in ["aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc"] {
+            for lane in [
+                "correctness-0",
+                "correctness-1",
+                "correctness-2",
+                "correctness-3",
+                "checks",
+                "scalar",
+                "parallel-rows",
+                "build",
+            ] {
+                prism_names.push(format!("prism-checks-{target}-{lane}-13"));
+            }
+            prism_names.push(format!("prism-inference-{prism_version}-{target}"));
+        }
+        for target in [
+            "aarch64-pc-windows-msvc",
+            "x86_64-pc-windows-msvc",
+            "aarch64-unknown-linux-gnu",
+        ] {
+            prism_names.push(format!("source-package-{target}-13-2"));
+        }
+        prism_names.push("prism-mutations-aarch64-pc-windows-msvc-13".into());
+        prism_names.push(format!("prism-runtime-regression-{REVISION}-13"));
+        prism_names.push(format!("prism-native-codec-{REVISION}-13"));
+
+        let mut prism_uploads = Vec::new();
+        for (index, name) in prism_names.iter().enumerate() {
+            let artifact_id = index + 1;
+            let bytes = if name.starts_with("prism-inference-") {
+                let target = if name.ends_with("aarch64-pc-windows-msvc") {
+                    "aarch64-pc-windows-msvc"
+                } else {
+                    "x86_64-pc-windows-msvc"
+                };
+                let (inner_bytes, inner_len, inner_sha) = if target == "aarch64-pc-windows-msvc" {
+                    (&arm64_inner, arm64_inner_len, &arm64_inner_sha)
+                } else {
+                    (&x64_inner, x64_inner_len, &x64_inner_sha)
+                };
+                let receipt = serde_json::to_vec(&json!({
+                    "SchemaVersion": 1,
+                    "Repository": "https://github.com/symbiogenesis/prism-inference",
+                    "SourceRevision": REVISION,
+                    "Version": prism_version,
+                    "Target": target,
+                    "Toolchain": format!("nightly-2026-11-09-{target}"),
+                    "Files": [{"Name": "prism-inference.exe", "Bytes": 512, "Sha256": "a".repeat(64)}],
+                    "Archive": {"Name": format!("{name}.zip"), "Bytes": inner_len, "Sha256": inner_sha},
+                    "RunId": 13,
+                    "RunAttempt": 2
+                }))
+                .map_err(|e| e.to_string())?;
+                zip_bytes(&[
+                    (&format!("{name}.receipt.json"), &receipt),
+                    (&format!("{name}.zip"), inner_bytes),
+                ])?
+            } else if name.starts_with("prism-checks-") {
+                let target = if name.contains("aarch64-pc-windows-msvc") {
+                    "aarch64-pc-windows-msvc"
+                } else {
+                    "x86_64-pc-windows-msvc"
+                };
+                let lane = name
+                    .strip_prefix(&format!("prism-checks-{target}-"))
+                    .and_then(|s| s.strip_suffix("-13"))
+                    .ok_or("Unexpected checks name.")?;
+                let cmds = serde_json::to_vec(&json!({
+                    "schema_version": 1,
+                    "commands": [{
+                        "source_revision": REVISION,
+                        "run_id": 13,
+                        "run_attempt": 2,
+                        "target": target,
+                        "lane": lane,
+                        "toolchain": format!("nightly-2026-11-09-{target}"),
+                        "exit_code": 0,
+                        "failure": null
+                    }]
+                }))
+                .map_err(|e| e.to_string())?;
+                if let Some(shard) = lane.strip_prefix("correctness-") {
+                    let shard_idx: u64 = shard.parse().map_err(|_| "bad shard")?;
+                    let shard_json = serde_json::to_vec(&json!({
+                        "index": shard_idx,
+                        "count": 4,
+                        "target": target,
+                        "commands": [],
+                        "coverage": {}
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    zip_bytes(&[
+                        ("command-results.json", &cmds),
+                        ("correctness-shard.json", &shard_json),
+                    ])?
+                } else {
+                    zip_bytes(&[("command-results.json", &cmds)])?
+                }
+            } else if name.starts_with("source-package-") {
+                let receipt = serde_json::to_vec(&json!({
+                    "schema_version": 1,
+                    "source_revision": REVISION,
+                    "run_id": 13,
+                    "run_attempt": 2,
+                    "packages": [{"name": "prism-inference", "version": prism_version, "bytes": crate_len, "sha256": crate_sha}],
+                    "models_loaded": false
+                }))
+                .map_err(|e| e.to_string())?;
+                let cmds = serde_json::to_vec(&json!([{"argv": ["cargo", "package"]}]))
+                    .map_err(|e| e.to_string())?;
+                zip_bytes(&[
+                    ("receipt.json", &receipt),
+                    ("commands.json", &cmds),
+                    ("Cargo.lock", b"# lock\n"),
+                    (
+                        &format!("prism-inference-{prism_version}.crate"),
+                        &crate_bytes,
+                    ),
+                ])?
+            } else if name.starts_with("prism-mutations-") {
+                let receipt = serde_json::to_vec(&json!({
+                    "SchemaVersion": 1,
+                    "Success": true,
+                    "Error": null,
+                    "Mutants": [{"Name": "ZeroScale", "Test": "guard_zero_scale_boundary", "Compiled": true, "Killed": true}]
+                }))
+                .map_err(|e| e.to_string())?;
+                zip_bytes(&[("mutation-results.json", &receipt)])?
+            } else if name.starts_with("prism-runtime-regression-") {
+                let receipt = serde_json::to_vec(&json!({
+                    "SchemaVersion": 1,
+                    "Status": "pass",
+                    "ProjectRevision": REVISION,
+                    "RunId": 13,
+                    "ExpectedIds": ["tests/test-gguf.cpp"],
+                    "Cases": [{"Id": "tests/test-gguf.cpp", "Status": "pass"}],
+                    "CaseFailures": []
+                }))
+                .map_err(|e| e.to_string())?;
+                zip_bytes(&[("regression.json", &receipt)])?
+            } else {
+                let rt = serde_json::to_vec(&json!({
+                    "SchemaVersion": 1,
+                    "Commit": REVISION,
+                    "ArchiveSha256": "d".repeat(64),
+                    "Files": [{"Name": "llama-server.exe", "Bytes": 128, "Sha256": "e".repeat(64)}]
+                }))
+                .map_err(|e| e.to_string())?;
+                let sup = serde_json::to_vec(&json!({
+                    "Status": "owned-native-codec-complete",
+                    "ModelLoaded": false
+                }))
+                .map_err(|e| e.to_string())?;
+                let res = serde_json::to_vec(&json!({
+                    "Status": "native-fp32-bit-parity-passed",
+                    "ModelLoaded": false,
+                    "NativeRuntimeCommit": REVISION
+                }))
+                .map_err(|e| e.to_string())?;
+                zip_bytes(&[
+                    ("native/runtime-receipt.json", &rt),
+                    ("native/supervision.json", &sup),
+                    ("native/result.json", &res),
+                ])?
+            };
+            let digest = sha256_hex(&bytes)?;
+            std::fs::write(prism_dir.join(format!("{artifact_id}.zip")), &bytes)
+                .map_err(|e| e.to_string())?;
+            prism_uploads.push(json!({
+                "name": name,
+                "id": artifact_id,
+                "expired": false,
+                "size_in_bytes": bytes.len(),
+                "created_at": "2026-12-11T23:59:49Z",
+                "digest": format!("sha256:{digest}"),
+                "workflow_run": {"id": 13, "head_sha": REVISION, "head_branch": "main", "run_attempt": 2}
+            }));
+        }
+
+        let mut stage3_workflows = Vec::new();
+        for scope in SCOPES {
+            let run = workflow(scope);
+            let jobs = build_jobs(scope)?;
+            let inspection = inspect_with_policy(
+                &policy,
+                scope,
+                REVISION,
+                SELECTION,
+                |_| serde_json::from_value(run.clone()).map_err(|e| e.to_string()),
+                |_| serde_json::from_value(newest(&run)).map_err(|e| e.to_string()),
+                |_| {
+                    serde_json::from_value(json!({"total_count": jobs.len(), "jobs": jobs}))
+                        .map_err(|e| e.to_string())
+                },
+                |run, jobs, report| match scope {
+                    Scope::Foundation => artifacts::check_with_policy(
+                        &policy,
+                        run,
+                        REVISION,
+                        jobs,
+                        report,
+                        Some(foundation_dir.path()),
+                        |_| {
+                            Ok(json!({
+                                "total_count": foundation_uploads.len(),
+                                "artifacts": foundation_uploads
+                            }))
+                        },
+                    ),
+                    Scope::Prism => artifacts::check_prism(
+                        run,
+                        REVISION,
+                        Some(&prism_pin),
+                        jobs,
+                        report,
+                        Some(prism_dir.path()),
+                        |_| {
+                            Ok(json!({
+                                "total_count": prism_uploads.len(),
+                                "artifacts": prism_uploads
+                            }))
+                        },
+                    ),
+                    Scope::Source => Ok(()),
+                },
+            )?;
+            let mut entry = json!({
+                "repository": scope.repository(),
+                "workflow": scope.workflow(),
+                "revision": REVISION,
+                "selection": SELECTION,
+                "status": "pending"
+            });
+            inspection.write_to(&mut entry, checked_at);
+            assert_eq!(entry["status"], "covered", "{scope:?}: {entry}");
+            stage3_workflows.push(entry);
+        }
+
+        let reviews_dir = crate::impact::workspace::ScratchDir::new("Bonsai-Stage3Reviews")?;
+        for subdir in ["r1", "device", "desktop", "quality"] {
+            std::fs::create_dir(reviews_dir.join(subdir)).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(
+            reviews_dir.join("r1/smoke-receipt.json"),
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "sourceRevision": REVISION,
+                "prismRevision": REVISION,
+                "artifact": "bonsai-portable-arm64.exe",
+                "manifestSha256": "c".repeat(64),
+                "passed": true
+            }))
+            .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        std::fs::write(
+            reviews_dir.join("device/kv-promotion.json"),
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "revision": REVISION,
+                "profile": "bonsai25-pq2-k4v3",
+                "device": "Snapdragon X2 Elite Extreme",
+                "status": "no-go",
+                "passed": false,
+                "ownerDecision": "Keep FP16 KV default; K4/V3 remains measured no-go."
+            }))
+            .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        std::fs::write(
+            reviews_dir.join("desktop/ui-clean-install.json"),
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "revision": REVISION,
+                "profile": "desktop-clean-machine",
+                "status": "skipped",
+                "allowedSkip": true
+            }))
+            .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        std::fs::write(
+            reviews_dir.join("quality/dr-g2-score.json"),
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "revision": REVISION,
+                "profile": "bonsai25-pq2-daisyrose",
+                "passed": true
+            }))
+            .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+
+        let reviews = receipts::ingest_receipt_reviews(reviews_dir.path(), REVISION, REVISION);
+        let stage3_pending = derive_pending_items(&policy, &stage3_workflows, &[], Some(&reviews));
+        let stage3_pending_refs: Vec<&str> = stage3_pending.iter().map(String::as_str).collect();
+        let stage3_summary = receipts::build_readiness_summary(
+            &stage3_workflows,
+            &[],
+            Some(&reviews),
+            &stage3_pending_refs,
+        );
+        assert!(
+            stage3_summary.pending_work.is_empty(),
+            "{:?}",
+            stage3_summary.pending_work
+        );
+        assert!(
+            stage3_summary.failures.is_empty(),
+            "{:?}",
+            stage3_summary.failures
+        );
+        assert!(
+            stage3_summary.missing_inputs.is_empty(),
+            "{:?}",
+            stage3_summary.missing_inputs
+        );
+        assert_eq!(
+            stage3_summary.measured_no_go,
+            ["device: device/kv-promotion.json"]
+        );
+        assert_eq!(
+            stage3_summary.owner_decisions,
+            ["device: Keep FP16 KV default; K4/V3 remains measured no-go."]
+        );
+        assert!(
+            stage3_summary.allowed_skips.contains(
+                &"SnapdragonBonsaiRunner/foundation.yml: Bonsai 2.5 model acceptance package"
+                    .to_owned()
+            )
+        );
+        assert!(stage3_summary.allowed_skips.contains(
+            &"SnapdragonBonsaiRunner/foundation.yml: Build timings / asr / off".to_owned()
+        ));
+        assert!(
+            stage3_summary
+                .allowed_skips
+                .contains(&"desktop: desktop/ui-clean-install.json".to_owned())
+        );
+        assert!(
+            stage3_summary
+                .passes
+                .contains(&"r1: r1/smoke-receipt.json".to_owned())
+        );
+        assert!(
+            stage3_summary
+                .passes
+                .contains(&"quality: quality/dr-g2-score.json".to_owned())
+        );
+
+        // Stage 4: partial reviews (pending desktop receipt + missing quality domain).
+        std::fs::remove_file(reviews_dir.join("quality/dr-g2-score.json"))
+            .map_err(|e| e.to_string())?;
+        std::fs::write(
+            reviews_dir.join("desktop/ui-clean-install.json"),
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "revision": REVISION,
+                "profile": "desktop-clean-machine",
+                "status": "pending"
+            }))
+            .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        let partial_reviews =
+            receipts::ingest_receipt_reviews(reviews_dir.path(), REVISION, REVISION);
+        let stage4_pending =
+            derive_pending_items(&policy, &stage3_workflows, &[], Some(&partial_reviews));
+        let stage4_pending_refs: Vec<&str> = stage4_pending.iter().map(String::as_str).collect();
+        let stage4_summary = receipts::build_readiness_summary(
+            &stage3_workflows,
+            &[],
+            Some(&partial_reviews),
+            &stage4_pending_refs,
+        );
+        assert_eq!(stage4_summary.missing_inputs, ["receipt-reviews:quality"]);
+        assert!(
+            stage4_summary
+                .pending_work
+                .contains(&"desktop: desktop/ui-clean-install.json".to_owned())
+        );
+        assert!(
+            stage4_summary
+                .pending_work
+                .iter()
+                .any(|item| item.contains("Quality (DaisyRose and speech)"))
+        );
+        assert!(
+            !stage4_summary
+                .pending_work
+                .iter()
+                .any(|item| item.contains("C1 ") || item.contains("L1 ") || item.contains("R2 "))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn run_reads_committed_policy_and_updates_dynamic_pending_offline() -> Result<()> {
+        let scratch = crate::impact::workspace::ScratchDir::new("Bonsai-ReadinessPolicyGit")?;
+        let root = scratch.path();
+        let git = |args: &[&str]| -> Result<String> {
+            let output = std::process::Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .output()
+                .map_err(|error| error.to_string())?;
+            if !output.status.success() {
+                return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+            }
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        git(&["init"])?;
+        std::fs::create_dir_all(root.join("config")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(root.join(".github/ci")).map_err(|e| e.to_string())?;
+
+        let lock = json!({
+            "version": "0.1.59",
+            "commit": REVISION,
+            "asset": {
+                "filename": "prism-inference-0.1.59-aarch64-pc-windows-msvc.zip",
+                "bytes": 1024,
+                "sha256": "b".repeat(64)
+            },
+            "files": [{"name": "prism-inference.exe", "bytes": 512, "sha256": "c".repeat(64)}],
+            "Source": {
+                "Repository": "https://github.com/symbiogenesis/prism-inference",
+                "Commit": REVISION,
+                "Url": format!("https://github.com/symbiogenesis/prism-inference/archive/{REVISION}.zip"),
+                "Bytes": 2048,
+                "Sha256": "d".repeat(64)
+            }
+        });
+        std::fs::write(
+            root.join("config/prism-inference.lock.json"),
+            serde_json::to_vec(&lock).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+
+        let mut impact: Value =
+            serde_json::from_str(include_str!("../../../.github/ci/impact.json"))
+                .map_err(|e| e.to_string())?;
+        impact["groups"]["custom"] = json!({"packages": ["bonsai-custom"]});
+        impact["matrices"]["broker_lanes"]["custom"] = json!("custom");
+        std::fs::write(
+            root.join(".github/ci/impact.json"),
+            serde_json::to_vec(&impact).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        std::fs::write(
+            root.join("config/rust-packages.json"),
+            include_bytes!("../../../config/rust-packages.json"),
+        )
+        .map_err(|e| e.to_string())?;
+
+        git(&[
+            "add",
+            "--",
+            "config/prism-inference.lock.json",
+            ".github/ci/impact.json",
+            "config/rust-packages.json",
+        ])?;
+        git(&[
+            "-c",
+            "user.name=Readiness Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--no-gpg-sign",
+            "-m",
+            "Committed policy fixture",
+        ])?;
+        let head = git(&["rev-parse", "HEAD"])?;
+        let head = head.trim();
+
+        // Mutate the working tree to prove run() binds only the committed revision policy.
+        impact["groups"]["dirty"] = json!({"packages": ["bonsai-dirty"]});
+        impact["matrices"]["broker_lanes"]["dirty"] = json!("dirty");
+        if let Some(lanes) = impact["matrices"]["broker_lanes"].as_object_mut() {
+            lanes.remove("custom");
+        }
+        std::fs::write(
+            root.join(".github/ci/impact.json"),
+            serde_json::to_vec(&impact).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+
+        let args = [
+            OsString::from("source-readiness"),
+            OsString::from("--root"),
+            root.as_os_str().to_os_string(),
+            OsString::from("--revision"),
+            OsString::from(head),
+        ];
+        let output = run(&args)?;
+        let report: Value = serde_json::from_str(&output).map_err(|e| e.to_string())?;
+        assert_eq!(
+            report["missingInputs"],
+            json!(["--source-checks", "--foundation", "--prism-foundation"])
+        );
+        assert_eq!(report["pending"], report["readinessSummary"]["pendingWork"]);
+        let pending = report["pending"]
+            .as_array()
+            .ok_or("Missing pending array.")?;
+        assert!(
+            pending.iter().any(|item| {
+                item.as_str()
+                    .is_some_and(|text| text.contains("broker / custom"))
+            }),
+            "{pending:?}"
+        );
+        assert!(
+            !pending.iter().any(|item| {
+                item.as_str()
+                    .is_some_and(|text| text.contains("broker / dirty"))
+            }),
+            "{pending:?}"
+        );
+        Ok(())
     }
 }
