@@ -736,12 +736,9 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
             assert!(chat.get_by_label(&source).rect().is_positive());
             assert!(painted_image_meshes(&chat).is_empty());
 
-            // Scroll to top via Find on message 1, close Find, and verify message 2 header controls & verbatim Copy.
-            chat.state_mut()
-                .app
-                .transcript
-                .sync_find_query("Render the fixed document.");
-            chat.run();
+            // Close Find, restore the formatted view, and scroll the transcript to the top
+            // via Trackpad MouseWheel so message 2's header (`Actions for message 2` and `Copy`)
+            // is cleanly inside the viewport at every reading size (14/16/24 pt).
             chat.key_press(egui::Key::Escape);
             chat.run();
             assert!(chat.query_by_label("Find in conversation").is_none());
@@ -758,6 +755,17 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
                 .rect()
                 .is_positive()
             );
+
+            chat.hover_at(egui::pos2(size[0] * 0.5, size[1] * 0.4));
+            chat.step();
+            chat.input_mut().events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 2400.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+                modifiers: egui::Modifiers::NONE,
+            });
+            chat.run();
 
             let actions_rect = chat
                 .get_by_role_and_label(egui::Role::Button, "Actions for message 2")
