@@ -1032,13 +1032,19 @@ fn desktop_stop_reload_and_retry_sequence_preserves_draft_history_and_paused_que
                     .accesskit_node()
                     .is_disabled()
             );
-            for blocked in ["Reload model", "Retry model", "Retry response"] {
+            for blocked in ["Reload model", "Retry model"] {
                 assert!(
                     chat.query_by_role_and_label(egui::Role::Button, blocked)
                         .is_none(),
                     "size={size:?} {blocked} must remain hidden during AwaitingTeardown"
                 );
             }
+            assert!(
+                chat.get_by_role_and_label(egui::Role::Button, "Retry response")
+                    .accesskit_node()
+                    .is_disabled(),
+                "size={size:?} Retry response must remain disabled during AwaitingTeardown"
+            );
 
             let verdict = if teardown_confirmed {
                 Event::Retryable("Broker and model teardown confirmed.".into())

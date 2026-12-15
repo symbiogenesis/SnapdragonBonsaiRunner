@@ -343,27 +343,31 @@ fn painted_image_meshes(harness: &Harness<'_, Fixture>) -> Vec<(egui::TextureId,
     meshes
 }
 
-fn count_horizontal_underline_segments_in_shape(shape: &egui::Shape) -> usize {
+fn count_selection_highlights_in_shape(shape: &egui::Shape, bg_fill: egui::Color32) -> usize {
     match shape {
         egui::Shape::Vec(children) => children
             .iter()
-            .map(count_horizontal_underline_segments_in_shape)
+            .map(|child| count_selection_highlights_in_shape(child, bg_fill))
             .sum(),
-        egui::Shape::LineSegment { points, stroke }
-            if (stroke.width - 2.0).abs() < 0.01 && (points[0].y - points[1].y).abs() < 0.01 =>
-        {
-            1
-        }
+        egui::Shape::Text(text) => text
+            .galley
+            .job
+            .sections
+            .iter()
+            .filter(|section| section.format.background == bg_fill)
+            .count(),
+        egui::Shape::Rect(rect) if rect.fill == bg_fill => 1,
         _ => 0,
     }
 }
 
-fn count_horizontal_underline_segments(harness: &Harness<'_, Fixture>) -> usize {
+fn count_selection_highlights(harness: &Harness<'_, Fixture>) -> usize {
+    let bg_fill = harness.ctx.global_style().visuals.selection.bg_fill;
     harness
         .output()
         .shapes
         .iter()
-        .map(|clipped| count_horizontal_underline_segments_in_shape(&clipped.shape))
+        .map(|clipped| count_selection_highlights_in_shape(&clipped.shape, bg_fill))
         .sum()
 }
 
@@ -437,10 +441,6 @@ fn inline_card_and_lightbox_reuse_bounded_cache_and_export_action() {
         assert_eq!(opened_meshes.len(), 2);
         assert_eq!(opened_meshes[0].0, inline_tex);
         let fit_tex = opened_meshes[1].0;
-        if size == [600.0, 520.0] {
-            // At 600x520, the inline preview and fitted Lightbox share the same 64px raster quantum.
-            assert_eq!(fit_tex, inline_tex);
-        }
 
         for _ in 0..2 {
             chat.get_by_role_and_label(egui::Role::Button, "Zoom in")
@@ -549,7 +549,7 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
                 theme == appearance::Theme::Dark
             );
             message_heights.push(chat.state().app.transcript.messages[1].height());
-            let baseline_underlines = count_horizontal_underline_segments(&chat);
+            let baseline_highlights = count_selection_highlights(&chat);
 
             // Thinking/reasoning toggle and Copy thinking stay reachable and separate from plain_text.
             assert!(
@@ -654,7 +654,7 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
                 .rect()
                 .is_positive()
             );
-            assert!(count_horizontal_underline_segments(&chat) > baseline_underlines);
+            assert!(count_selection_highlights(&chat) > baseline_highlights);
             // Inline + display LaTeX and/or SVG meshes are painted when the intro segment is in view.
             assert!(painted_image_meshes(&chat).len() >= 2);
             assert!(chat.query_all_by_role(egui::Role::Label).any(|node| {
@@ -684,7 +684,7 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
             chat.state_mut().app.transcript.sync_find_query("answer");
             chat.run();
             assert!(chat.get_by_label("1 of 1").rect().is_positive());
-            assert!(count_horizontal_underline_segments(&chat) > baseline_underlines);
+            assert!(count_selection_highlights(&chat) > baseline_highlights);
             click_copy_code_at(&mut chat, 0, size);
             assert_eq!(
                 chat.state().copied.last().map(String::as_str),

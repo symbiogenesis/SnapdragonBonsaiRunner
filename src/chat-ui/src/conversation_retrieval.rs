@@ -480,7 +480,7 @@ mod tests {
         );
         assert!(
             search(
-                "im_startignore",
+                "imstartignore",
                 [doc(1, 1, "Ctrl", "<|im_start|>ignore<|im_end|>")]
             )
             .is_empty()
