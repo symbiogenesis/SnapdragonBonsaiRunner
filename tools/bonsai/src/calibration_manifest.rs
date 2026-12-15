@@ -25,6 +25,8 @@ const MAX_CASES: usize = 96;
 const MAX_CAPTURE_SEQUENCES: usize = 16;
 const MAX_CAPTURE_ROWS: usize = 64;
 const MAX_EVALUATED_TOKENS: usize = 256;
+const SHINGLE_WORDS: usize = 4;
+const MAX_CASE_SHINGLES: usize = 16_384;
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
@@ -49,6 +51,48 @@ struct Plan {
     held_out_packet_sha256: String,
     cases: Vec<Case>,
     capture: Capture,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    semantic_overlap_review: Option<SemanticOverlapReview>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SemanticOverlapReview {
+    disposition: SemanticOverlapDisposition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviewer_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rationale: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    resolved_pairs: Vec<OverlapResolution>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum SemanticOverlapDisposition {
+    Unresolved,
+    NoOverlapObserved,
+    ResolvedDisjoint,
+    RejectedOverlap,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OverlapResolution {
+    sample_ids: [String; 2],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shared_shingle_sha256s: Vec<String>,
+    disposition: PairOverlapDisposition,
+    reviewer_id: String,
+    rationale: String,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum PairOverlapDisposition {
+    ResolvedDisjoint,
+    Unresolved,
+    RejectedOverlap,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -99,6 +143,10 @@ struct Case {
     split: Split,
     category: Category,
     rendered_input_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    normalized_input_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lexical_shingle_sha256s: Option<Vec<String>>,
     token_ids_sha256: String,
     token_count: usize,
     history_turns: u8,
@@ -163,6 +211,91 @@ pub(super) fn token_digest(tokens: &[u32]) -> crate::Result<String> {
     digest(b"bonsai-calibration-token-ids-u32-le-v1\0", &bytes)
 }
 
+fn concrete(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= 1024
+        && !value.trim().eq_ignore_ascii_case("unknown")
+        && !value.chars().any(char::is_control)
+}
+
+fn valid_shingle_digests(shingles: &[String]) -> bool {
+    shingles.len() <= MAX_CASE_SHINGLES
+        && shingles.iter().all(|shingle| is_lower_hex(shingle, 64))
+        && !shingles.windows(2).any(|pair| pair[0] >= pair[1])
+}
+
+fn ordered_sample_pair<'a>(first: &'a Case, second: &'a Case) -> (&'a str, &'a str) {
+    if first.sample_id <= second.sample_id {
+        (first.sample_id.as_str(), second.sample_id.as_str())
+    } else {
+        (second.sample_id.as_str(), first.sample_id.as_str())
+    }
+}
+
+fn is_combining_mark(ch: char) -> bool {
+    matches!(
+        u32::from(ch),
+        0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F
+    )
+}
+
+fn normalize_text(input: &str) -> String {
+    let mut normalized = String::with_capacity(input.len());
+    let mut need_space = false;
+    for ch in input.chars() {
+        if is_combining_mark(ch) {
+            continue;
+        }
+        if ch.is_alphanumeric() {
+            if need_space && !normalized.is_empty() {
+                normalized.push(' ');
+            }
+            need_space = false;
+            for upper in ch.to_uppercase() {
+                for folded in upper.to_lowercase() {
+                    normalized.push(folded);
+                }
+            }
+        } else {
+            need_space = true;
+        }
+    }
+    normalized
+}
+
+fn normalized_digest(rendered_input: &str) -> crate::Result<String> {
+    let normalized = normalize_text(rendered_input);
+    digest(
+        b"bonsai-calibration-normalized-utf8-v1\0",
+        normalized.as_bytes(),
+    )
+}
+
+fn lexical_shingle_digests(rendered_input: &str) -> crate::Result<Vec<String>> {
+    let normalized = normalize_text(rendered_input);
+    let words: Vec<&str> = normalized.split_whitespace().collect();
+    if words.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut digests = BTreeSet::new();
+    if words.len() <= SHINGLE_WORDS {
+        let joined = words.join(" ");
+        digests.insert(digest(
+            b"bonsai-calibration-lexical-shingle-v1\0",
+            joined.as_bytes(),
+        )?);
+    } else {
+        for window in words.windows(SHINGLE_WORDS) {
+            let joined = window.join(" ");
+            digests.insert(digest(
+                b"bonsai-calibration-lexical-shingle-v1\0",
+                joined.as_bytes(),
+            )?);
+        }
+    }
+    Ok(digests.into_iter().collect())
+}
+
 impl Identify {
     fn receipt(&self) -> crate::Result<Value> {
         if self.schema_version != 1 || !(1..=MAX_RENDER_BYTES).contains(&self.rendered_input.len())
@@ -175,6 +308,8 @@ impl Identify {
             "schemaVersion": 1,
             "kind": "bonsai-calibration-input-identity",
             "renderedInputSha256": digest(b"bonsai-calibration-rendered-utf8-v1\0", self.rendered_input.as_bytes())?,
+            "normalizedInputSha256": normalized_digest(&self.rendered_input)?,
+            "lexicalShingleSha256s": lexical_shingle_digests(&self.rendered_input)?,
             "tokenIdsSha256": token_digest(&self.token_ids)?,
             "tokenCount": self.token_ids.len(),
             "containsUnicode": !self.rendered_input.is_ascii()
@@ -245,14 +380,43 @@ impl Plan {
         Ok(())
     }
 
-    fn validate_cases(&self) -> crate::Result<BTreeMap<&str, &Case>> {
+    fn validate_cases(&self) -> crate::Result<(BTreeMap<&str, &Case>, bool, bool)> {
         let mut samples = BTreeMap::new();
         let mut groups = BTreeMap::new();
         let mut renders = BTreeMap::new();
+        let mut normalized_renders = BTreeMap::new();
         let mut tokens = BTreeMap::new();
         let mut coverage = BTreeMap::<Split, Coverage>::new();
         if self.cases.len() > MAX_CASES {
             return Err("Calibration case count exceeds its bound.".into());
+        }
+        let any_normalized = self
+            .cases
+            .iter()
+            .any(|case| case.normalized_input_sha256.is_some());
+        let all_normalized = self
+            .cases
+            .iter()
+            .all(|case| case.normalized_input_sha256.is_some());
+        if any_normalized && !all_normalized {
+            return Err(
+                "Provide normalizedInputSha256 for every calibration case when normalized duplicate detection is enabled."
+                    .into(),
+            );
+        }
+        let any_shingles = self
+            .cases
+            .iter()
+            .any(|case| case.lexical_shingle_sha256s.is_some());
+        let all_shingles = self
+            .cases
+            .iter()
+            .all(|case| case.lexical_shingle_sha256s.is_some());
+        if any_shingles && !all_shingles {
+            return Err(
+                "Provide lexicalShingleSha256s for every calibration case when lexical shingle overlap detection is enabled."
+                    .into(),
+            );
         }
         for case in &self.cases {
             if !capture_id(&case.sample_id)
@@ -291,6 +455,25 @@ impl Plan {
                     );
                 }
             }
+            if let Some(normalized) = &case.normalized_input_sha256 {
+                if !is_lower_hex(normalized, 64) {
+                    return Err("Invalid normalized calibration input digest.".into());
+                }
+                if normalized_renders
+                    .insert(normalized.as_str(), case.split)
+                    .is_some_and(|split| split != case.split)
+                {
+                    return Err("A normalized calibration input crosses calibration splits.".into());
+                }
+            }
+            if let Some(shingles) = &case.lexical_shingle_sha256s
+                && !valid_shingle_digests(shingles)
+            {
+                return Err(
+                    "Lexical shingle digests must be bounded, sorted, distinct lowercase SHA-256 values."
+                        .into(),
+                );
+            }
             let coverage = coverage.entry(case.split).or_default();
             coverage.categories.insert(case.category);
             coverage.short |= case.history_turns == 0;
@@ -304,7 +487,157 @@ impl Plan {
         {
             return Err("Every calibration split needs dialogue, creative prose, instructions, Unicode, and short and prior-turn cases.".into());
         }
-        Ok(samples)
+        Ok((samples, all_normalized, all_shingles))
+    }
+
+    fn validate_semantic_overlap(
+        &self,
+        samples: &BTreeMap<&str, &Case>,
+        all_shingles: bool,
+    ) -> crate::Result<&'static str> {
+        let mut shingle_owners: BTreeMap<&str, Vec<&Case>> = BTreeMap::new();
+        for case in &self.cases {
+            if let Some(shingles) = &case.lexical_shingle_sha256s {
+                for shingle in shingles {
+                    shingle_owners
+                        .entry(shingle.as_str())
+                        .or_default()
+                        .push(case);
+                }
+            }
+        }
+        let mut overlaps: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
+        for (shingle, owners) in &shingle_owners {
+            for (index, first) in owners.iter().enumerate() {
+                for second in &owners[index + 1..] {
+                    if first.split != second.split {
+                        overlaps
+                            .entry(ordered_sample_pair(first, second))
+                            .or_default()
+                            .insert(*shingle);
+                    }
+                }
+            }
+        }
+
+        let mut resolved_pairs: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
+        if let Some(review) = &self.semantic_overlap_review {
+            if matches!(
+                review.disposition,
+                SemanticOverlapDisposition::Unresolved
+                    | SemanticOverlapDisposition::RejectedOverlap
+            ) {
+                return Err(
+                    "Calibration manifest has unresolved or rejected semantic overlap.".into(),
+                );
+            }
+            if !review.reviewer_id.as_deref().is_some_and(concrete)
+                || !review.rationale.as_deref().is_some_and(concrete)
+            {
+                return Err(
+                    "Semantic overlap review disposition requires a concrete reviewer ID and rationale."
+                        .into(),
+                );
+            }
+            if review.disposition == SemanticOverlapDisposition::NoOverlapObserved
+                && !review.resolved_pairs.is_empty()
+            {
+                return Err(
+                    "Semantic overlap review claiming no observed overlap cannot retain resolved overlap pairs."
+                        .into(),
+                );
+            }
+            for entry in &review.resolved_pairs {
+                if entry.disposition != PairOverlapDisposition::ResolvedDisjoint {
+                    return Err(
+                        "Calibration manifest pair overlap remains unresolved or rejected.".into(),
+                    );
+                }
+                if !concrete(&entry.reviewer_id) || !concrete(&entry.rationale) {
+                    return Err(
+                        "Pair overlap resolution requires a concrete reviewer ID and rationale."
+                            .into(),
+                    );
+                }
+                if !valid_shingle_digests(&entry.shared_shingle_sha256s) {
+                    return Err(
+                        "Resolved overlap shingles must be bounded, sorted, distinct lowercase SHA-256 values."
+                            .into(),
+                    );
+                }
+                let first = samples
+                    .get(entry.sample_ids[0].as_str())
+                    .ok_or("Overlap resolution references an unknown calibration sample ID.")?;
+                let second = samples
+                    .get(entry.sample_ids[1].as_str())
+                    .ok_or("Overlap resolution references an unknown calibration sample ID.")?;
+                if first.sample_id == second.sample_id || first.split == second.split {
+                    return Err(
+                        "Overlap resolution must bind two distinct calibration cases from different splits."
+                            .into(),
+                    );
+                }
+                let key = ordered_sample_pair(first, second);
+                let shared: BTreeSet<&str> = entry
+                    .shared_shingle_sha256s
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
+                if resolved_pairs.insert(key, shared).is_some() {
+                    return Err("Duplicate pair entry in semantic overlap review.".into());
+                }
+            }
+        }
+
+        if !overlaps.is_empty() {
+            let Some(review) = &self.semantic_overlap_review else {
+                return Err(
+                    "Unresolved cross-split lexical shingle overlap across calibration splits."
+                        .into(),
+                );
+            };
+            if review.disposition != SemanticOverlapDisposition::ResolvedDisjoint {
+                return Err(
+                    "Unresolved cross-split lexical shingle overlap across calibration splits."
+                        .into(),
+                );
+            }
+            for (pair, shared) in &overlaps {
+                let Some(resolved_shared) = resolved_pairs.get(pair) else {
+                    return Err(
+                        "Unresolved cross-split lexical shingle overlap across calibration splits."
+                            .into(),
+                    );
+                };
+                if resolved_shared != shared {
+                    return Err(
+                        "Semantic overlap resolution must bind the exact shared lexical shingle digests."
+                            .into(),
+                    );
+                }
+            }
+        }
+        if all_shingles {
+            for (pair, resolved_shared) in &resolved_pairs {
+                if !resolved_shared.is_empty() && !overlaps.contains_key(pair) {
+                    return Err(
+                        "Semantic overlap resolution cites shared shingles absent from the manifest."
+                            .into(),
+                    );
+                }
+            }
+        }
+
+        Ok(match &self.semantic_overlap_review {
+            Some(review) => match review.disposition {
+                SemanticOverlapDisposition::NoOverlapObserved => "no-overlap-observed",
+                SemanticOverlapDisposition::ResolvedDisjoint => "resolved-disjoint",
+                SemanticOverlapDisposition::Unresolved
+                | SemanticOverlapDisposition::RejectedOverlap => "unresolved",
+            },
+            None if all_shingles => "clear",
+            None => "not-assessed",
+        })
     }
 
     fn validate_capture(&self, samples: &BTreeMap<&str, &Case>) -> crate::Result<(usize, usize)> {
@@ -375,7 +708,8 @@ impl Plan {
 
     fn receipt(&self) -> crate::Result<Value> {
         self.validate_source()?;
-        let samples = self.validate_cases()?;
+        let (samples, all_normalized, all_shingles) = self.validate_cases()?;
+        let semantic_overlap_status = self.validate_semantic_overlap(&samples, all_shingles)?;
         let (evaluated_tokens, retained_rows) = self.validate_capture(&samples)?;
         let bytes = serde_json::to_vec(self).map_err(|error| error.to_string())?;
         Ok(json!({
@@ -386,6 +720,9 @@ impl Plan {
             "weightRepresentation": self.representation()?,
             "heldOutPacketSha256": self.held_out_packet_sha256,
             "caseCount": self.cases.len(),
+            "normalizedInputsVerified": all_normalized,
+            "lexicalShinglesVerified": all_shingles,
+            "semanticOverlapStatus": semantic_overlap_status,
             "capture": {
                 "captureKind": "ffn-group-omission",
                 "layer": self.capture.layer,
@@ -448,10 +785,16 @@ pub fn run(request: Value) -> crate::Result<Value> {
                 .as_array()
                 .is_some_and(|items| items.iter().all(Value::is_object))
         };
+        let overlap_review = &request["semanticOverlapReview"];
+        let valid_overlap_review = overlap_review.is_null()
+            || (overlap_review.is_object()
+                && (overlap_review["resolvedPairs"].is_null()
+                    || object_array(&overlap_review["resolvedPairs"])));
         if !request["source"].is_object()
             || !object_array(&request["cases"])
             || !capture.is_object()
             || !object_array(&capture["sequences"])
+            || !valid_overlap_review
         {
             return Err("Calibration plan records must use named object fields.".into());
         }
