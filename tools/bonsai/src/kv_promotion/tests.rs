@@ -307,6 +307,7 @@ fn fixture_with_ceilings() -> crate::Result<(Value, Value, Value)> {
             json!(if pair == 0 { 650.0 } else { 250.0 });
         evidence["pairs"][pair]["candidate"]["decodeTokensPerSecond"] = json!(24.5);
     }
+    let pins = refrozen_pins(&evidence, pins)?;
     Ok((declaration, evidence, pins))
 }
 
