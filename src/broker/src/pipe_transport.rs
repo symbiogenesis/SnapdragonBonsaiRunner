@@ -2621,4 +2621,227 @@ mod tests {
         );
         Ok(())
     }
+
+    fn write_pipe_http_response(
+        writer: &mut (impl Write + ?Sized),
+        stream_id: u32,
+        content_type: &str,
+        body: &[u8],
+    ) -> io::Result<()> {
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let mut wire_body = head.into_bytes();
+        wire_body.extend_from_slice(body);
+        for chunk in wire_body.chunks(MAX_FRAME_PAYLOAD) {
+            write_frame(writer, stream_id, KIND_DATA, chunk)?;
+        }
+        write_frame(writer, stream_id, KIND_EOF, &[])
+    }
+
+    fn read_pipe_http_exchange(
+        reader: &mut (impl Read + ?Sized),
+        writer: &mut (impl Write + ?Sized),
+        content_type: &str,
+        response_body: &[u8],
+        allow_reset_close: bool,
+    ) -> io::Result<(String, Vec<u8>)> {
+        let (stream_id, open_kind, open_payload) = read_frame(reader)?;
+        assert_eq!(open_kind, KIND_OPEN);
+        assert!(open_payload.is_empty());
+
+        let mut raw = Vec::new();
+        let (head_end, content_length) = loop {
+            let (id, kind, chunk) = read_frame(reader)?;
+            assert_eq!(id, stream_id);
+            assert_eq!(kind, KIND_DATA);
+            raw.extend_from_slice(&chunk);
+            if let Some(pos) = raw.array_windows().position(|window| window == b"\r\n\r\n") {
+                let end = pos + 4;
+                let head_str = std::str::from_utf8(&raw[..end])
+                    .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-utf8 head"))?;
+                let length = head_str
+                    .split("\r\n")
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "missing content-length")
+                    })?;
+                if raw.len() >= end + length {
+                    assert_eq!(raw.len(), end + length);
+                    break (end, length);
+                }
+            }
+        };
+
+        let head = String::from_utf8(raw[..head_end].to_vec())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-utf8 head"))?;
+        let body = raw[head_end..head_end + content_length].to_vec();
+        write_pipe_http_response(writer, stream_id, content_type, response_body)?;
+
+        let (close_id, close_kind, close_payload) = read_frame(reader)?;
+        assert_eq!(close_id, stream_id);
+        assert!(close_payload.is_empty());
+        if allow_reset_close {
+            assert!(matches!(close_kind, KIND_EOF | KIND_RESET));
+        } else {
+            assert_eq!(close_kind, KIND_EOF);
+        }
+        Ok((head, body))
+    }
+
+    #[test]
+    fn canonical_pipe_round_trip_matches_across_compact_escaped_and_padded_prompts()
+    -> io::Result<()> {
+        const CLIENT_KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const COUNT_REPLY: &[u8] = br#"{"input_tokens":100,"object":"response.input_tokens"}"#;
+        const GEN_REPLY_JSON: &[u8] = br#"{"choices":[]}"#;
+        const GEN_REPLY_SSE: &[u8] = b"data: [DONE]\n\n";
+
+        let policy = crate::RequestPolicy::new(8080, CLIENT_KEY)
+            .map_err(|err| io::Error::other(format!("RequestPolicy::new failed: {err:?}")))?;
+        let prepare = |raw_body: &[u8]| -> io::Result<crate::PendingChat> {
+            let head = crate::RequestHead::post("/v1/chat/completions")
+                .with_header("host", "127.0.0.1:8080")
+                .with_header("authorization", format!("Bearer {CLIENT_KEY}"))
+                .with_header("content-type", "application/json")
+                .with_header("content-length", raw_body.len().to_string());
+            policy
+                .check_head(&head)
+                .and_then(|authorized| authorized.prepare(raw_body))
+                .map_err(|err| io::Error::other(format!("request preparation failed: {err:?}")))
+        };
+
+        let compact = r#"{"messages":[{"role":"user","content":"A scene.\nKeep rain & snow ☃."}],"max_completion_tokens":128,"stream":false}"#
+            .as_bytes()
+            .to_vec();
+        let escaped = br#"{"messages":[{"role":"user","content":"A scene.\u000aKeep \u0072ain \u0026 snow \u2603."}],"max_completion_tokens":128,"stream":false}"#.to_vec();
+        let padded = format!(
+            "{{{}{}",
+            " ".repeat(128 * 1024),
+            r#""messages":[{"role":"user","content":"A scene.\nKeep rain & snow ☃."}],"max_completion_tokens":128,"stream":false}"#
+        )
+        .into_bytes();
+        let large_escaped_sse = format!(
+            r#"{{"messages":[{{"role":"user","content":"{}"}}],"max_completion_tokens":128,"stream":true}}"#,
+            r"\n".repeat(40 * 1024)
+        )
+        .into_bytes();
+
+        let cases = [
+            ("compact", compact, false),
+            ("escaped", escaped, false),
+            ("padded", padded, false),
+            ("large-escaped-sse", large_escaped_sse, true),
+        ];
+
+        run_async(async {
+            let (backend, mut p_to_c_r, mut c_to_p_w) = ready_memory_backend().await?;
+            let case_streams: Vec<bool> =
+                cases.iter().map(|(_, _, streaming)| *streaming).collect();
+            let worker = std::thread::spawn(
+                move || -> io::Result<Vec<(String, Vec<u8>, String, Vec<u8>)>> {
+                    let mut observed = Vec::with_capacity(case_streams.len());
+                    for streaming in case_streams {
+                        let (count_head, count_body) = read_pipe_http_exchange(
+                            &mut p_to_c_r,
+                            &mut c_to_p_w,
+                            "application/json",
+                            COUNT_REPLY,
+                            true,
+                        )?;
+                        let (gen_content_type, gen_reply) = if streaming {
+                            ("text/event-stream", GEN_REPLY_SSE)
+                        } else {
+                            ("application/json", GEN_REPLY_JSON)
+                        };
+                        let (gen_head, gen_body) = read_pipe_http_exchange(
+                            &mut p_to_c_r,
+                            &mut c_to_p_w,
+                            gen_content_type,
+                            gen_reply,
+                            false,
+                        )?;
+                        observed.push((count_head, count_body, gen_head, gen_body));
+                    }
+                    Ok(observed)
+                },
+            );
+
+            let mut expected_bodies = Vec::with_capacity(cases.len());
+            for (label, raw_body, streaming) in &cases {
+                let pending = prepare(raw_body)?;
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let count_stream = backend
+                    .connect(deadline)
+                    .await
+                    .map_err(|err| io::Error::other(format!("{label} count connect: {err:?}")))?;
+                let admitted = crate::backend::count_and_admit(
+                    count_stream,
+                    pending,
+                    backend.policy(),
+                    deadline,
+                )
+                .await
+                .map_err(|err| io::Error::other(format!("{label} count: {err:?}")))?;
+                let canonical = admitted.backend_body().to_vec();
+
+                let gen_stream = backend
+                    .connect(deadline)
+                    .await
+                    .map_err(|err| io::Error::other(format!("{label} gen connect: {err:?}")))?;
+                let response =
+                    crate::backend::request_chat(gen_stream, &admitted, backend.policy(), deadline)
+                        .await
+                        .map_err(|err| io::Error::other(format!("{label} gen: {err:?}")))?;
+                let mut reply = Vec::new();
+                response.into_body().read_to_end(&mut reply).await?;
+                if *streaming {
+                    assert_eq!(reply, GEN_REPLY_SSE);
+                } else {
+                    assert_eq!(reply, GEN_REPLY_JSON);
+                }
+                expected_bodies.push(canonical);
+            }
+
+            let observed = worker
+                .join()
+                .map_err(|_| io::Error::other("pipe worker thread panicked"))??;
+            assert_eq!(observed.len(), expected_bodies.len());
+
+            for ((label, _, _), ((count_head, count_body, gen_head, gen_body), expected_body)) in
+                cases
+                    .iter()
+                    .zip(observed.iter().zip(expected_bodies.iter()))
+            {
+                assert!(
+                    count_head.starts_with("POST /v1/chat/completions/input_tokens HTTP/1.1\r\n"),
+                    "{label} unexpected count head"
+                );
+                assert!(
+                    gen_head.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"),
+                    "{label} unexpected generation head"
+                );
+                for head in [count_head, gen_head] {
+                    assert!(head.contains(&format!("Host: 127.0.0.1:{BROKER_PIPE_HOST_PORT}\r\n")));
+                    assert!(head.contains(&format!("Authorization: Bearer {VALID_KEY}\r\n")));
+                    assert!(!head.contains(CLIENT_KEY));
+                }
+                assert_eq!(count_body, expected_body, "{label} count body mismatch");
+                assert_eq!(count_body, gen_body, "{label} count vs generation mismatch");
+            }
+
+            // Compact, escaped, and whitespace-padded forms share identical canonical wire bytes.
+            assert_eq!(observed[0].1, observed[1].1);
+            assert_eq!(observed[1].1, observed[2].1);
+            assert!(observed[3].1.len() > MAX_WRITE_PAYLOAD);
+            Ok(())
+        })
+    }
 }

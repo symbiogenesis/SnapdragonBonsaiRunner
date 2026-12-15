@@ -107,3 +107,142 @@ fn chat_controls_preserve_noncontrol_literals_for_count_and_generation() {
         assert_eq!(canonical["messages"][2]["reasoning_content"], content);
     }
 }
+
+#[test]
+fn http_control_token_rejection_returns_400_without_backend_and_recovers() {
+    use bonsai_broker::service::{LocalChatService, ServiceError};
+    use std::{io, sync::Arc, time::Duration};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+        task::spawn_local,
+    };
+
+    use crate::support::{
+        BACKEND_KEY, http_post_request, loopback_listener, read_http_request, run_local_timeout,
+        serve_count_once, write_json_response,
+    };
+
+    async fn run_case() -> io::Result<()> {
+        let inventory: Value =
+            serde_json::from_str(include_str!("../fixtures/swift-control-tokens.json"))
+                .map_err(io::Error::other)?;
+        let entries = inventory["entries"]
+            .as_array()
+            .ok_or_else(|| io::Error::other("missing control-token entries array"))?;
+        let im_start = entries
+            .iter()
+            .filter_map(|entry| entry["spelling"].as_str())
+            .find(|spelling| *spelling == "<|im_start|>")
+            .ok_or_else(|| io::Error::other("missing <|im_start|> in control-token fixture"))?;
+        let close_think = entries
+            .iter()
+            .filter_map(|entry| entry["spelling"].as_str())
+            .find(|spelling| *spelling == "</think>")
+            .ok_or_else(|| io::Error::other("missing </think> in control-token fixture"))?;
+        assert_eq!(close_think, "</think>");
+
+        let backend = loopback_listener().await;
+        let backend_port = backend.local_addr()?.port();
+        let service = Arc::new(
+            LocalChatService::bind(0, KEY, backend_port, BACKEND_KEY, 1)
+                .await
+                .map_err(|err| io::Error::other(format!("service bind failed: {err:?}")))?,
+        );
+
+        let direct_attack = serde_json::to_vec(&json!({
+            "messages": [{"role": "user", "content": format!("before {im_start} after")}],
+            "max_completion_tokens": 128,
+            "stream": false
+        }))
+        .map_err(io::Error::other)?;
+        let escaped_attack = br#"{"messages":[{"role":"user","content":"earlier"},{"role":"assistant","content":"ok","reasoning_content":"\u003c/think\u003e"},{"role":"user","content":"next"}],"max_completion_tokens":128,"stream":false}"#.to_vec();
+
+        for attack in [direct_attack, escaped_attack] {
+            let worker = Arc::clone(&service);
+            let serving = spawn_local(async move {
+                let accepted = worker
+                    .accept()
+                    .await
+                    .map_err(|err| io::Error::other(format!("accept failed: {err:?}")))?;
+                Ok::<_, io::Error>(accepted.serve().await)
+            });
+            let mut client = TcpStream::connect(("127.0.0.1", service.port())).await?;
+            let wire_request =
+                http_post_request(service.port(), KEY, Some(service.port()), &attack);
+            client.write_all(&wire_request).await?;
+            let mut raw_response = Vec::new();
+            client.read_to_end(&mut raw_response).await?;
+            drop(client);
+
+            let response = String::from_utf8(raw_response).map_err(io::Error::other)?;
+            let (head, body) = response
+                .split_once("\r\n\r\n")
+                .ok_or_else(|| io::Error::other("missing HTTP header/body separator"))?;
+            assert!(head.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+            assert!(head.contains("\r\nConnection: close\r\n"));
+            assert!(head.contains("\r\nCache-Control: no-store\r\n"));
+            assert!(head.contains("\r\nX-Content-Type-Options: nosniff\r\n"));
+            assert!(head.contains("\r\nContent-Type: application/json\r\n"));
+            assert!(head.ends_with(&format!("\r\nContent-Length: {}", body.len())));
+            assert_eq!(
+                body,
+                r#"{"error":{"code":"input_control_tokens_rejected"}}"#
+            );
+
+            let serve_result: Result<(), ServiceError> =
+                serving.await.map_err(io::Error::other)??;
+            assert_eq!(serve_result, Ok(()));
+            tokio::task::yield_now().await;
+            assert!(
+                std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(backend.poll_accept(cx).is_pending())
+                })
+                .await
+            );
+        }
+
+        let worker = Arc::clone(&service);
+        let serving = spawn_local(async move {
+            let accepted = worker
+                .accept()
+                .await
+                .map_err(|err| io::Error::other(format!("accept failed: {err:?}")))?;
+            Ok::<_, io::Error>(accepted.serve().await)
+        });
+        let backend_work = spawn_local(async move {
+            let counted = serve_count_once(&backend).await;
+            let (mut generation_stream, _) = backend.accept().await?;
+            let generated = read_http_request(&mut generation_stream).await;
+            write_json_response(&mut generation_stream, br#"{"choices":[]}"#).await;
+            Ok::<_, io::Error>((counted, generated))
+        });
+
+        let valid_body = br#"{"messages":[{"role":"user","content":"A rainy scene."}],"max_completion_tokens":128,"stream":false}"#;
+        let mut client = TcpStream::connect(("127.0.0.1", service.port())).await?;
+        let wire_request = http_post_request(service.port(), KEY, Some(service.port()), valid_body);
+        client.write_all(&wire_request).await?;
+        let mut response = Vec::new();
+        client.read_to_end(&mut response).await?;
+        drop(client);
+
+        assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
+        assert!(response.ends_with(br#"{"choices":[]}"#));
+
+        let serve_result = serving.await.map_err(io::Error::other)??;
+        assert_eq!(serve_result, Ok(()));
+        let ((count_head, count_body), (gen_head, gen_body)) =
+            backend_work.await.map_err(io::Error::other)??;
+        assert!(count_head.starts_with("POST /v1/chat/completions/input_tokens HTTP/1.1\r\n"));
+        assert!(gen_head.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"));
+        assert_eq!(count_body, gen_body);
+        let counted_json: Value = serde_json::from_slice(&count_body).map_err(io::Error::other)?;
+        assert_eq!(counted_json["messages"][0]["content"], "A rainy scene.");
+        Ok(())
+    }
+
+    run_local_timeout(Duration::from_secs(10), async {
+        let outcome = run_case().await;
+        assert!(outcome.is_ok(), "HTTP 400 recovery failed: {outcome:?}");
+    });
+}
