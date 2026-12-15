@@ -60,7 +60,7 @@ struct Request {
     candidate: Capture,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Outcome {
     Complete,

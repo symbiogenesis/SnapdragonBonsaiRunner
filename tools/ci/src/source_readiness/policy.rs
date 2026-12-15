@@ -116,7 +116,8 @@ impl ReviewedPolicy {
 
         for group_name in broker_lanes
             .values()
-            .chain(speech_lanes.values())
+            .map(String::as_str)
+            .chain(speech_lanes.values().map(String::as_str))
             .chain(foundation_workflow.values().filter_map(Value::as_str))
         {
             if !impact.groups.contains_key(group_name) {

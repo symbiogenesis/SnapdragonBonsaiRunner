@@ -527,15 +527,15 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
                 app.committed = vec![
                     client::Message {
                         role: "user",
-                        content: prompt,
+                        content: prompt.into(),
                         images: std::sync::Arc::default(),
                         reasoning_content: None,
                     },
                     client::Message {
                         role: "assistant",
-                        content: source.clone(),
+                        content: source.clone().into(),
                         images: std::sync::Arc::default(),
-                        reasoning_content: Some(reasoning.to_owned()),
+                        reasoning_content: Some(reasoning.to_owned().into()),
                     },
                 ];
                 app.transcript.bind_committed(&[], &app.committed);
@@ -545,7 +545,7 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
             chat.run();
 
             assert_eq!(
-                chat.ctx.style().visuals.dark_mode,
+                chat.ctx.global_style().visuals.dark_mode,
                 theme == appearance::Theme::Dark
             );
             message_heights.push(chat.state().app.transcript.messages[1].height());

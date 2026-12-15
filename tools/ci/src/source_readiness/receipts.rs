@@ -1326,19 +1326,23 @@ fn verify_prism_bundle_receipt(
             "Stale or mismatched Prism SourceRevision '{source_rev}' (expected '{revision}')."
         ));
     }
-    let actual_run_id = object
-        .get("RunId")
-        .ok_or("Prism bundle receipt missing RunId.")
-        .and_then(|value| parse_positive_u64(value, "RunId"))?;
+    let actual_run_id = parse_positive_u64(
+        object
+            .get("RunId")
+            .ok_or("Prism bundle receipt missing RunId.")?,
+        "RunId",
+    )?;
     if actual_run_id != run_id {
         return Err(format!(
             "Stale or mismatched Prism RunId {actual_run_id} (expected {run_id})."
         ));
     }
-    let actual_attempt = object
-        .get("RunAttempt")
-        .ok_or("Prism bundle receipt missing RunAttempt.")
-        .and_then(|value| parse_positive_u64(value, "RunAttempt"))?;
+    let actual_attempt = parse_positive_u64(
+        object
+            .get("RunAttempt")
+            .ok_or("Prism bundle receipt missing RunAttempt.")?,
+        "RunAttempt",
+    )?;
     if actual_attempt != run_attempt {
         return Err(format!(
             "Stale or mismatched Prism RunAttempt {actual_attempt} (expected {run_attempt})."
@@ -1363,10 +1367,12 @@ fn verify_prism_bundle_receipt(
             return Err("Prism bundle receipt SourceRevision differs from pinned commit.".into());
         }
     }
-    let toolchain = object
-        .get("Toolchain")
-        .ok_or("Prism bundle receipt missing Toolchain.")
-        .and_then(|value| parse_non_empty_ascii(value, "Toolchain"))?;
+    let toolchain = parse_non_empty_ascii(
+        object
+            .get("Toolchain")
+            .ok_or("Prism bundle receipt missing Toolchain.")?,
+        "Toolchain",
+    )?;
     if !toolchain.ends_with(target) {
         return Err("Prism bundle receipt Toolchain target mismatch.".into());
     }
@@ -1497,19 +1503,21 @@ fn verify_prism_command_results(
                 "Stale or mismatched Prism command source_revision '{source_rev}' (expected '{revision}')."
             ));
         }
-        let actual_run_id = cmd
-            .get("run_id")
-            .ok_or("Prism command entry missing run_id.")
-            .and_then(|v| parse_positive_u64(v, "run_id"))?;
+        let actual_run_id = parse_positive_u64(
+            cmd.get("run_id")
+                .ok_or("Prism command entry missing run_id.")?,
+            "run_id",
+        )?;
         if actual_run_id != run_id {
             return Err(format!(
                 "Stale or mismatched Prism command run_id {actual_run_id} (expected {run_id})."
             ));
         }
-        let actual_attempt = cmd
-            .get("run_attempt")
-            .ok_or("Prism command entry missing run_attempt.")
-            .and_then(|v| parse_positive_u64(v, "run_attempt"))?;
+        let actual_attempt = parse_positive_u64(
+            cmd.get("run_attempt")
+                .ok_or("Prism command entry missing run_attempt.")?,
+            "run_attempt",
+        )?;
         if actual_attempt != run_attempt {
             return Err(format!(
                 "Stale or mismatched Prism command run_attempt {actual_attempt} (expected {run_attempt})."
@@ -1588,17 +1596,21 @@ fn verify_prism_source_package_receipt(
             "Stale or mismatched Prism source-package source_revision '{source_rev}'."
         ));
     }
-    let actual_run_id = object
-        .get("run_id")
-        .ok_or("Prism source-package receipt missing run_id.")
-        .and_then(|v| parse_positive_u64(v, "run_id"))?;
+    let actual_run_id = parse_positive_u64(
+        object
+            .get("run_id")
+            .ok_or("Prism source-package receipt missing run_id.")?,
+        "run_id",
+    )?;
     if actual_run_id != run_id {
         return Err("Stale or mismatched Prism source-package run_id.".into());
     }
-    let actual_attempt = object
-        .get("run_attempt")
-        .ok_or("Prism source-package receipt missing run_attempt.")
-        .and_then(|v| parse_positive_u64(v, "run_attempt"))?;
+    let actual_attempt = parse_positive_u64(
+        object
+            .get("run_attempt")
+            .ok_or("Prism source-package receipt missing run_attempt.")?,
+        "run_attempt",
+    )?;
     if actual_attempt != run_attempt {
         return Err("Stale or mismatched Prism source-package run_attempt.".into());
     }
@@ -1721,10 +1733,12 @@ fn verify_prism_regression_receipt(
             "Stale or mismatched Prism regression ProjectRevision '{proj_rev}'."
         ));
     }
-    let actual_run_id = object
-        .get("RunId")
-        .ok_or("Prism regression.json missing RunId.")
-        .and_then(|v| parse_positive_u64(v, "RunId"))?;
+    let actual_run_id = parse_positive_u64(
+        object
+            .get("RunId")
+            .ok_or("Prism regression.json missing RunId.")?,
+        "RunId",
+    )?;
     if actual_run_id != run_id {
         return Err("Stale or mismatched Prism regression RunId.".into());
     }

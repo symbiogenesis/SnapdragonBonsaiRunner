@@ -654,7 +654,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
     }
     let started = Instant::now();
     let deadline = started + Duration::from_secs(90);
-    let mut working_guard = crate::fs_guard::TempDirGuard::staging("Doctor")?;
+    let working_guard = crate::fs_guard::TempDirGuard::staging("Doctor")?;
     let working = working_guard.as_ref().to_path_buf();
     let cpu = crate::host_cpu::run(&json!({}))?;
     let memory = memory();
