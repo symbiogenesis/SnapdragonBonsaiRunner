@@ -432,7 +432,7 @@ impl Message {
                             .body
                             .job
                             .text
-                            .get(section.byte_range.clone())
+                            .get(section.byte_range.start.0..section.byte_range.end.0)
                             .is_some_and(|slice| slice.contains(needle))
                     {
                         highlighted_sections += 1;
