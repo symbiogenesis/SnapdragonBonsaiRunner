@@ -415,6 +415,34 @@ impl Message {
         &self.reasoning
     }
 
+    #[cfg(test)]
+    pub(super) fn find_highlight_counts(&self, needle: &str) -> (usize, usize) {
+        let Some(cache) = self.cache.as_ref() else {
+            return (0, 0);
+        };
+        let mut highlighted_sections = 0_usize;
+        let mut underline_segments = 0_usize;
+        for segment in &cache.segments {
+            if let Some(text) = segment.text_cache() {
+                underline_segments += text.underline.len();
+                for section in &text.body.job.sections {
+                    if section.format.background == cache.highlight_fill
+                        && section.format.color == cache.highlight_color
+                        && text
+                            .body
+                            .job
+                            .text
+                            .get(section.byte_range.clone())
+                            .is_some_and(|slice| slice.contains(needle))
+                    {
+                        highlighted_sections += 1;
+                    }
+                }
+            }
+        }
+        (highlighted_sections, underline_segments)
+    }
+
     pub(super) fn searchable_body(&self) -> (&'static str, &str) {
         match self.role {
             Role::User => ("user", &self.body),

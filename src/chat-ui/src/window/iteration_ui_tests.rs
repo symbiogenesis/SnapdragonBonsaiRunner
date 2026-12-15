@@ -1123,13 +1123,19 @@ fn desktop_stop_reload_and_retry_sequence_preserves_draft_history_and_paused_que
                         .accesskit_node()
                         .is_disabled()
                 );
-                for unavailable in ["Reload model", "Retry model", "Retry response"] {
+                for unavailable in ["Reload model", "Retry model"] {
                     assert!(
                         chat.query_by_role_and_label(egui::Role::Button, unavailable)
                             .is_none(),
                         "size={size:?} {unavailable} must remain unavailable after unconfirmed teardown"
                     );
                 }
+                assert!(
+                    chat.get_by_role_and_label(egui::Role::Button, "Retry response")
+                        .accesskit_node()
+                        .is_disabled(),
+                    "size={size:?} Retry response must remain disabled after unconfirmed teardown"
+                );
                 assert!(matches!(
                     chat.state().commands.try_recv(),
                     Err(mpsc::TryRecvError::Empty)

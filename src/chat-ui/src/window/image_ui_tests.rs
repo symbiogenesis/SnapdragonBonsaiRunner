@@ -343,34 +343,6 @@ fn painted_image_meshes(harness: &Harness<'_, Fixture>) -> Vec<(egui::TextureId,
     meshes
 }
 
-fn count_selection_highlights_in_shape(shape: &egui::Shape, bg_fill: egui::Color32) -> usize {
-    match shape {
-        egui::Shape::Vec(children) => children
-            .iter()
-            .map(|child| count_selection_highlights_in_shape(child, bg_fill))
-            .sum(),
-        egui::Shape::Text(text) => text
-            .galley
-            .job
-            .sections
-            .iter()
-            .filter(|section| section.format.background == bg_fill)
-            .count(),
-        egui::Shape::Rect(rect) if rect.fill == bg_fill => 1,
-        _ => 0,
-    }
-}
-
-fn count_selection_highlights(harness: &Harness<'_, Fixture>) -> usize {
-    let bg_fill = harness.ctx.global_style().visuals.selection.bg_fill;
-    harness
-        .output()
-        .shapes
-        .iter()
-        .map(|clipped| count_selection_highlights_in_shape(&clipped.shape, bg_fill))
-        .sum()
-}
-
 fn assert_rect_within_window(rect: egui::Rect, size: [f32; 2], label: &str) {
     assert!(
         rect.is_positive(),
@@ -549,7 +521,10 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
                 theme == appearance::Theme::Dark
             );
             message_heights.push(chat.state().app.transcript.messages[1].height());
-            let baseline_highlights = count_selection_highlights(&chat);
+            assert_eq!(
+                chat.state().app.transcript.messages[1].find_highlight_counts("Val1"),
+                (0, 0)
+            );
 
             // Thinking/reasoning toggle and Copy thinking stay reachable and separate from plain_text.
             assert!(
@@ -654,7 +629,12 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
                 .rect()
                 .is_positive()
             );
-            assert!(count_selection_highlights(&chat) > baseline_highlights);
+            let (val_sections, val_underlines) =
+                chat.state().app.transcript.messages[1].find_highlight_counts("Val1");
+            assert!(
+                val_sections >= 1 && val_underlines >= 1,
+                "expected active Find highlight for Val1, got sections={val_sections} underlines={val_underlines}"
+            );
             // Inline + display LaTeX and/or SVG meshes are painted when the intro segment is in view.
             assert!(painted_image_meshes(&chat).len() >= 2);
             assert!(chat.query_all_by_role(egui::Role::Label).any(|node| {
@@ -684,7 +664,12 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
             chat.state_mut().app.transcript.sync_find_query("answer");
             chat.run();
             assert!(chat.get_by_label("1 of 1").rect().is_positive());
-            assert!(count_selection_highlights(&chat) > baseline_highlights);
+            let (answer_sections, answer_underlines) =
+                chat.state().app.transcript.messages[1].find_highlight_counts("answer");
+            assert!(
+                answer_sections >= 1 && answer_underlines >= 1,
+                "expected active Find highlight for answer, got sections={answer_sections} underlines={answer_underlines}"
+            );
             click_copy_code_at(&mut chat, 0, size);
             assert_eq!(
                 chat.state().copied.last().map(String::as_str),
@@ -715,6 +700,10 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
             chat.key_press(egui::Key::Escape);
             chat.run();
             assert!(chat.query_by_label("Find in conversation").is_none());
+            assert_eq!(
+                chat.state().app.transcript.messages[1].find_highlight_counts("Val1"),
+                (0, 0)
+            );
             assert!(chat.query_by_label(&source).is_none());
             assert!(
                 chat.get_by_role_and_label(
