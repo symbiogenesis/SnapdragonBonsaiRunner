@@ -1954,10 +1954,16 @@ mod tests {
         std::fs::create_dir_all(root.join(".github/ci")).map_err(|e| e.to_string())?;
 
         let lock = json!({
+            "schemaVersion": 1,
+            "package": "prism-inference",
             "version": "0.1.59",
+            "repository": "https://github.com/symbiogenesis/prism-inference",
             "commit": REVISION,
+            "target": "aarch64-pc-windows-msvc",
+            "release": "v0.1.59",
             "asset": {
                 "filename": "prism-inference-0.1.59-aarch64-pc-windows-msvc.zip",
+                "url": "https://github.com/symbiogenesis/prism-inference/releases/download/v0.1.59/prism-inference-0.1.59-aarch64-pc-windows-msvc.zip",
                 "bytes": 1024,
                 "sha256": "b".repeat(64)
             },
