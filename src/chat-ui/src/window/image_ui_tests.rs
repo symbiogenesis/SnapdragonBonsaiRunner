@@ -537,6 +537,45 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
                 chat.query_by_label("Step one: verify math and SVG safety.")
                     .is_none()
             );
+
+            let actions_rect = chat
+                .get_by_role_and_label(egui::Role::Button, "Actions for message 2")
+                .rect();
+            assert_rect_within_window(actions_rect, size, "Actions for message 2");
+            let assistant_copy_index = chat
+                .get_all_by_role_and_label(egui::Role::Button, "Copy")
+                .enumerate()
+                .find(|(_, button)| {
+                    (button.rect().center().y - actions_rect.center().y).abs() < 1.0
+                })
+                .map(|(idx, button)| {
+                    assert_rect_within_window(button.rect(), size, "Assistant Copy");
+                    idx
+                });
+            assert!(assistant_copy_index.is_some());
+            if let Some(idx) = assistant_copy_index
+                && let Some(button) = chat
+                    .get_all_by_role_and_label(egui::Role::Button, "Copy")
+                    .nth(idx)
+            {
+                button.click();
+            }
+            chat.run();
+            assert_eq!(
+                chat.state().copied.last().map(String::as_str),
+                Some(source.as_str())
+            );
+
+            chat.get_by_role_and_label(egui::Role::Button, "Actions for message 2")
+                .click();
+            chat.run();
+            for item in ["Regenerate", "Continue response", "Branch from here"] {
+                let menu_item = chat.get_by_role_and_label(egui::Role::Button, item);
+                assert!(!menu_item.accesskit_node().is_disabled());
+                assert_rect_within_window(menu_item.rect(), size, item);
+            }
+            chat.key_press(egui::Key::Escape);
+            chat.run();
             let show_thinking = chat
                 .get_by_role_and_label(egui::Role::Button, "Show thinking")
                 .rect();
@@ -589,6 +628,45 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
                 chat.query_by_label("Step one: verify math and SVG safety.")
                     .is_none()
             );
+
+            let actions_rect = chat
+                .get_by_role_and_label(egui::Role::Button, "Actions for message 2")
+                .rect();
+            assert_rect_within_window(actions_rect, size, "Actions for message 2");
+            let assistant_copy_index = chat
+                .get_all_by_role_and_label(egui::Role::Button, "Copy")
+                .enumerate()
+                .find(|(_, button)| {
+                    (button.rect().center().y - actions_rect.center().y).abs() < 1.0
+                })
+                .map(|(idx, button)| {
+                    assert_rect_within_window(button.rect(), size, "Assistant Copy");
+                    idx
+                });
+            assert!(assistant_copy_index.is_some());
+            if let Some(idx) = assistant_copy_index
+                && let Some(button) = chat
+                    .get_all_by_role_and_label(egui::Role::Button, "Copy")
+                    .nth(idx)
+            {
+                button.click();
+            }
+            chat.run();
+            assert_eq!(
+                chat.state().copied.last().map(String::as_str),
+                Some(source.as_str())
+            );
+
+            chat.get_by_role_and_label(egui::Role::Button, "Actions for message 2")
+                .click();
+            chat.run();
+            for item in ["Regenerate", "Continue response", "Branch from here"] {
+                let menu_item = chat.get_by_role_and_label(egui::Role::Button, item);
+                assert!(!menu_item.accesskit_node().is_disabled());
+                assert_rect_within_window(menu_item.rect(), size, item);
+            }
+            chat.key_press(egui::Key::Escape);
+            chat.run();
 
             // Exactly one valid SVG image card is rendered; hostile SVGs stay inert code blocks.
             assert_rect_within_window(
@@ -719,45 +797,6 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
                 .rect()
                 .is_positive()
             );
-
-            let actions_rect = chat
-                .get_by_role_and_label(egui::Role::Button, "Actions for message 2")
-                .rect();
-            assert_rect_within_window(actions_rect, size, "Actions for message 2");
-            let assistant_copy_index = chat
-                .get_all_by_role_and_label(egui::Role::Button, "Copy")
-                .enumerate()
-                .find(|(_, button)| {
-                    (button.rect().center().y - actions_rect.center().y).abs() < 1.0
-                })
-                .map(|(idx, button)| {
-                    assert_rect_within_window(button.rect(), size, "Assistant Copy");
-                    idx
-                });
-            assert!(assistant_copy_index.is_some());
-            if let Some(idx) = assistant_copy_index
-                && let Some(button) = chat
-                    .get_all_by_role_and_label(egui::Role::Button, "Copy")
-                    .nth(idx)
-            {
-                button.click();
-            }
-            chat.run();
-            assert_eq!(
-                chat.state().copied.last().map(String::as_str),
-                Some(source.as_str())
-            );
-
-            chat.get_by_role_and_label(egui::Role::Button, "Actions for message 2")
-                .click();
-            chat.run();
-            for item in ["Regenerate", "Continue response", "Branch from here"] {
-                let menu_item = chat.get_by_role_and_label(egui::Role::Button, item);
-                assert!(!menu_item.accesskit_node().is_disabled());
-                assert_rect_within_window(menu_item.rect(), size, item);
-            }
-            chat.key_press(egui::Key::Escape);
-            chat.run();
         }
         assert!(
             message_heights[0] < message_heights[1] && message_heights[1] < message_heights[2],
