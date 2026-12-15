@@ -21,7 +21,7 @@ pub(super) struct ConversationSnapshot {
     #[serde(deserialize_with = "super::persistence::deserialize_history")]
     pub(super) committed: Vec<client::Message>,
     #[serde(skip)]
-    pub(super) context_history: Option<usize>,
+    pub(super) context_history: crate::context::IncrementalHistoryTokens,
     pub(super) input: String,
     #[serde(skip)]
     pub(super) composer_cursor: Option<egui::text::CCursorRange>,
@@ -342,7 +342,7 @@ impl State {
         ConversationSnapshot {
             transcript: std::mem::take(&mut self.transcript),
             committed: std::mem::take(&mut self.committed),
-            context_history: self.context_history.take(),
+            context_history: std::mem::take(&mut self.context_history),
             input: std::mem::take(&mut self.input),
             composer_cursor: self.composer_cursor,
             draft_attachments: std::mem::take(&mut self.draft_attachments),
@@ -399,7 +399,7 @@ impl State {
         self.wheel_scroll.cancel();
         self.transcript.clear();
         self.committed.clear();
-        self.context_history = None;
+        self.context_history.clear();
         self.input.clear();
         self.input_revision = self.input_revision.wrapping_add(1);
         self.set_draft_attachments(Vec::new());

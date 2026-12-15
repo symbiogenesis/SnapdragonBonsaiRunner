@@ -8,6 +8,9 @@
 )]
 
 use crate::client::Message;
+use std::collections::VecDeque;
+
+const HISTORY_WINDOW_MESSAGES: usize = crate::client::MAX_WIRE_HISTORY_MESSAGES - 1;
 
 /// Upper bound on context capacity reported by the native broker.
 pub(crate) const MAX_CONTEXT_TOKENS: usize = 262_144;
@@ -280,6 +283,221 @@ impl IncrementalDraftUnits {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct MessageTag {
+    role_addr: usize,
+    role_len: usize,
+    content_addr: usize,
+    content_len: usize,
+    reasoning: Option<(usize, usize)>,
+    images_addr: usize,
+    images_len: usize,
+}
+
+impl MessageTag {
+    fn of(message: &Message) -> Self {
+        Self {
+            role_addr: message.role.as_ptr().addr(),
+            role_len: message.role.len(),
+            content_addr: message.content.as_ptr().addr(),
+            content_len: message.content.len(),
+            reasoning: message
+                .reasoning_content
+                .as_deref()
+                .map(|reasoning| (reasoning.as_ptr().addr(), reasoning.len())),
+            images_addr: message.images.as_ptr().addr(),
+            images_len: message.images.len(),
+        }
+    }
+}
+
+struct TrackedMessage {
+    tag: MessageTag,
+    tokens: usize,
+}
+
+/// Incrementally maintains `history_tokens` over the active wire-history suffix
+/// (`MAX_WIRE_HISTORY_MESSAGES - 1`), evicting oldest entries and tokenizing only
+/// newly appended messages without retaining any message text.
+pub(crate) struct IncrementalHistoryTokens {
+    window: VecDeque<TrackedMessage>,
+    total: usize,
+    dirty: bool,
+    #[cfg(test)]
+    rescans: usize,
+    #[cfg(test)]
+    messages_tokenized: usize,
+}
+
+impl Default for IncrementalHistoryTokens {
+    fn default() -> Self {
+        Self {
+            window: VecDeque::new(),
+            total: 0,
+            dirty: true,
+            #[cfg(test)]
+            rescans: 0,
+            #[cfg(test)]
+            messages_tokenized: 0,
+        }
+    }
+}
+
+impl IncrementalHistoryTokens {
+    pub(crate) fn clear(&mut self) {
+        self.window.clear();
+        self.total = 0;
+        self.dirty = false;
+    }
+
+    pub(crate) fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rescans(&self) -> usize {
+        self.rescans
+    }
+
+    #[cfg(test)]
+    pub(crate) fn messages_tokenized(&self) -> usize {
+        self.messages_tokenized
+    }
+
+    pub(crate) fn commit(&mut self, previous: &[Message], next: &[Message]) {
+        if self.dirty {
+            return;
+        }
+        let prev_win = wire_window(previous);
+        if !self.matches_window(prev_win) {
+            self.mark_dirty();
+            return;
+        }
+        let next_win = wire_window(next);
+        if next_win.is_empty() {
+            self.clear();
+            return;
+        }
+        if prev_win.is_empty() {
+            self.append_slice(next_win);
+            return;
+        }
+        let Some(shift) = find_window_shift(prev_win, next_win) else {
+            self.mark_dirty();
+            return;
+        };
+        let overlap = prev_win.len() - shift;
+        self.evict_front(shift);
+        self.append_slice(&next_win[overlap..]);
+    }
+
+    pub(crate) fn tokens(&mut self, committed: &[Message]) -> usize {
+        let win = wire_window(committed);
+        if !self.dirty && self.matches_window(win) {
+            return self.total;
+        }
+        self.rescan(win);
+        self.total
+    }
+
+    fn matches_window(&self, win: &[Message]) -> bool {
+        self.window.len() == win.len()
+            && self
+                .window
+                .iter()
+                .zip(win)
+                .all(|(tracked, message)| tracked.tag == MessageTag::of(message))
+    }
+
+    fn rescan(&mut self, win: &[Message]) {
+        self.window.clear();
+        self.total = 0;
+        self.append_slice(win);
+        self.dirty = false;
+        #[cfg(test)]
+        {
+            self.rescans = self.rescans.saturating_add(1);
+        }
+    }
+
+    fn evict_front(&mut self, count: usize) {
+        let saturated = self.total == usize::MAX;
+        for _ in 0..count {
+            if let Some(removed) = self.window.pop_front()
+                && !saturated
+            {
+                self.total = self.total.saturating_sub(removed.tokens);
+            }
+        }
+        if saturated {
+            self.total = self
+                .window
+                .iter()
+                .fold(0_usize, |acc, entry| acc.saturating_add(entry.tokens));
+        }
+    }
+
+    fn append_slice(&mut self, messages: &[Message]) {
+        for message in messages {
+            let tokens = message_tokens(message);
+            #[cfg(test)]
+            {
+                self.messages_tokenized = self.messages_tokenized.saturating_add(1);
+            }
+            self.window.push_back(TrackedMessage {
+                tag: MessageTag::of(message),
+                tokens,
+            });
+            self.total = self.total.saturating_add(tokens);
+        }
+    }
+}
+
+fn wire_window(committed: &[Message]) -> &[Message] {
+    let start = committed.len().saturating_sub(HISTORY_WINDOW_MESSAGES);
+    &committed[start..]
+}
+
+fn option_arc_ptr_eq(
+    left: &Option<std::sync::Arc<str>>,
+    right: &Option<std::sync::Arc<str>>,
+) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left, right),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn messages_ptr_eq(left: &Message, right: &Message) -> bool {
+    left.role == right.role
+        && std::sync::Arc::ptr_eq(&left.content, &right.content)
+        && option_arc_ptr_eq(&left.reasoning_content, &right.reasoning_content)
+        && std::sync::Arc::ptr_eq(&left.images, &right.images)
+}
+
+fn find_window_shift(prev_win: &[Message], next_win: &[Message]) -> Option<usize> {
+    let first = &next_win[0];
+    for shift in 0..prev_win.len() {
+        let overlap = prev_win.len() - shift;
+        if overlap <= next_win.len()
+            && messages_ptr_eq(&prev_win[shift], first)
+            && prev_win[shift + 1..]
+                .iter()
+                .zip(&next_win[1..overlap])
+                .all(|(prev, next)| messages_ptr_eq(prev, next))
+        {
+            return Some(shift);
+        }
+    }
+    None
+}
+
 // Skip long identical regions in fixed-size comparisons. The bytewise scan
 // only locates the mismatch within one block or short remainder.
 const DIFF_BLOCK_BYTES: usize = 32;
@@ -523,5 +741,98 @@ mod tests {
                 (size, size, size + new_middle.len())
             );
         }
+    }
+
+    fn turn_pair(index: usize) -> [Message; 2] {
+        let image: std::sync::Arc<str> = std::sync::Arc::from("data:image/png;base64,AAAA");
+        let images: std::sync::Arc<[std::sync::Arc<str>]> = match index % 4 {
+            0 => std::sync::Arc::default(),
+            1 => vec![image].into(),
+            2 => vec![std::sync::Arc::clone(&image), image].into(),
+            _ => std::sync::Arc::default(),
+        };
+        let reasoning = (index % 3 == 0).then(|| {
+            std::sync::Arc::from(format!(
+                "Reasoning step {index}: 中文テスト 🌱 café Straße مرحبا"
+            ))
+        });
+        [
+            Message {
+                role: "user",
+                content: std::sync::Arc::from(format!(
+                    "Prompt {index} · 日本語 🚀 नमस्ते {{}}[]();= 12345"
+                )),
+                reasoning_content: None,
+                images,
+            },
+            Message {
+                role: "assistant",
+                content: std::sync::Arc::from(format!(
+                    "Answer {index} · café éêĩ 🌱 {}",
+                    "word ".repeat((index % 5) + 1)
+                )),
+                reasoning_content: reasoning,
+                images: std::sync::Arc::default(),
+            },
+        ]
+    }
+
+    #[test]
+    fn incremental_history_tokens_matches_full_rescan_across_append_eviction_and_compaction() {
+        let mut tracker = IncrementalHistoryTokens::default();
+        assert!(tracker.is_dirty());
+        assert_eq!(tracker.tokens(&[]), 0);
+        assert!(!tracker.is_dirty());
+        assert_eq!(tracker.rescans(), 1);
+        assert_eq!(tracker.messages_tokenized(), 0);
+
+        let mut committed: Vec<Message> = Vec::new();
+        let total_turns = HISTORY_WINDOW_MESSAGES / 2 + 24;
+        for turn in 0..total_turns {
+            let mut next = committed.clone();
+            next.extend(turn_pair(turn));
+            tracker.commit(&committed, &next);
+            assert!(
+                !tracker.is_dirty(),
+                "ordinary append/eviction at turn {turn} must not mark tracker dirty"
+            );
+            assert_eq!(tracker.rescans(), 1);
+            assert_eq!(tracker.messages_tokenized(), (turn + 1) * 2);
+            let expected = history_tokens(wire_window(&next));
+            assert_eq!(tracker.tokens(&next), expected);
+            committed = next;
+        }
+
+        // Stored-history front trim + append keeps the wire-window prefix intact.
+        let mut trimmed = committed[20..].to_vec();
+        trimmed.extend(turn_pair(total_turns));
+        let tokenized_before_trim = tracker.messages_tokenized();
+        tracker.commit(&committed, &trimmed);
+        assert!(!tracker.is_dirty());
+        assert_eq!(tracker.rescans(), 1);
+        assert_eq!(tracker.messages_tokenized(), tokenized_before_trim + 2);
+        assert_eq!(
+            tracker.tokens(&trimmed),
+            history_tokens(wire_window(&trimmed))
+        );
+        committed = trimmed;
+
+        // Compaction / replacement marks dirty and resyncs accurately.
+        let mut compacted = committed[committed.len() - 6..].to_vec();
+        compacted[0].content = std::sync::Arc::from("Compacted summary · 中文 🌱");
+        tracker.commit(&committed, &compacted);
+        assert!(tracker.is_dirty());
+        assert_eq!(
+            tracker.tokens(&compacted),
+            history_tokens(wire_window(&compacted))
+        );
+        assert!(!tracker.is_dirty());
+        assert_eq!(tracker.rescans(), 2);
+
+        // Clearing returns to zero without retaining stale window state.
+        tracker.clear();
+        assert!(!tracker.is_dirty());
+        assert_eq!(tracker.tokens(&[]), 0);
+        assert_eq!(tracker.rescans(), 2);
     }
 }

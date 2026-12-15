@@ -1334,7 +1334,7 @@ fn salvage_snapshot(
     let snapshot = ConversationSnapshot {
         transcript,
         committed,
-        context_history: None,
+        context_history: Default::default(),
         input,
         composer_cursor: None,
         draft_attachments,

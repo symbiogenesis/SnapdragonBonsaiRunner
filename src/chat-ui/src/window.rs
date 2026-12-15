@@ -259,7 +259,7 @@ struct State {
     transcript: Transcript,
     committed: Vec<client::Message>,
     context_tokens: Option<usize>,
-    context_history: Option<usize>,
+    context_history: crate::context::IncrementalHistoryTokens,
     context_draft: context_capacity::DraftCache,
     conversations: Vec<Conversation>,
     conversation_search: history_search::Search,
@@ -466,7 +466,7 @@ impl State {
             transcript: Transcript::default(),
             committed: Vec::new(),
             context_tokens: None,
-            context_history: None,
+            context_history: crate::context::IncrementalHistoryTokens::default(),
             context_draft: context_capacity::DraftCache::default(),
             conversations: vec![Conversation::new(1)],
             conversation_search: history_search::Search::default(),
@@ -2242,8 +2242,8 @@ impl State {
             shrink_excess_buffer(&mut self.last_answer);
         }
         self.transcript.bind_committed(&self.committed, &history);
+        self.context_history.commit(&self.committed, &history);
         self.committed = history;
-        self.context_history = None;
     }
 
     fn stopping_response(&mut self, text: &str) {
@@ -2295,7 +2295,7 @@ impl State {
                 self.answer_complete = false;
             }
             self.restore_history = true;
-            self.context_history = None;
+            self.context_history.mark_dirty();
             self.recovery_dirty = true;
             true
         } else {

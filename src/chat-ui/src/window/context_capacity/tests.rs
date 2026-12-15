@@ -212,7 +212,7 @@ fn context_capacity_recovery_and_branch_rebuild_without_saving_estimates() -> st
     let mut snapshot: crate::window::workspace::ConversationSnapshot = serde_json::from_value(
         serde_json::from_slice::<serde_json::Value>(&bytes)?["active"].clone(),
     )?;
-    assert!(snapshot.context_history.is_none());
+    assert!(snapshot.context_history.is_dirty());
     snapshot.warning = false;
     let (mut restored, _commands) = state();
     restored.load_conversation(snapshot);
@@ -774,4 +774,89 @@ fn context_details_fits_without_scrollbar_when_loaded_and_expanded() -> Result<(
         &["Context window", loaded_header.as_str()],
     )?;
     Ok(())
+}
+
+#[test]
+fn incremental_context_history_matches_full_rescan_across_eviction_and_compaction() {
+    fn full_window_tokens(committed: &[client::Message]) -> usize {
+        let start = committed
+            .len()
+            .saturating_sub(client::MAX_WIRE_HISTORY_MESSAGES - 1);
+        context::history_tokens(&committed[start..])
+    }
+
+    let (mut app, _commands) = state();
+    assert_eq!(app.context_estimate().history, 0);
+    assert!(!app.context_history.is_dirty());
+    let initial_rescans = app.context_history.rescans();
+
+    let image: std::sync::Arc<str> = std::sync::Arc::from("data:image/png;base64,AAAA");
+    let turn_limit = (client::MAX_WIRE_HISTORY_MESSAGES - 1) / 2 + 12;
+    for turn in 0..turn_limit {
+        let mut next = app.committed.clone();
+        next.push(client::Message {
+            role: "user",
+            content: std::sync::Arc::from(format!("Prompt {turn} · 日本語 🚀 {{}}")),
+            reasoning_content: None,
+            images: if turn % 3 == 1 {
+                vec![std::sync::Arc::clone(&image)].into()
+            } else {
+                std::sync::Arc::default()
+            },
+        });
+        next.push(client::Message {
+            role: "assistant",
+            content: std::sync::Arc::from(format!("Answer {turn} · café Straße 🌱")),
+            reasoning_content: (turn % 2 == 0)
+                .then(|| std::sync::Arc::from(format!("Reasoning {turn} · مرحبا"))),
+            images: std::sync::Arc::default(),
+        });
+        app.commit_history(next);
+        assert!(!app.context_history.is_dirty());
+        let estimate = app.context_estimate();
+        assert_eq!(estimate.history, full_window_tokens(&app.committed));
+        assert_eq!(app.context_history.rescans(), initial_rescans);
+    }
+
+    // Background-conversation commit and switch preserve incremental state and parity.
+    let original = app.active_conversation;
+    let original_expected = full_window_tokens(&app.committed);
+    app.new_chat();
+    assert_eq!(app.context_estimate().history, 0);
+    app.request_conversation = Some(original);
+    app.model = ModelLifecycle::Generating;
+    app.with_request_conversation(|owner| {
+        let mut next = owner.committed.clone();
+        next.push(client::Message {
+            role: "user",
+            content: std::sync::Arc::from("Background prompt 🌱"),
+            reasoning_content: None,
+            images: std::sync::Arc::default(),
+        });
+        next.push(client::Message {
+            role: "assistant",
+            content: std::sync::Arc::from("Background reply 中文"),
+            reasoning_content: Some(std::sync::Arc::from("Background reasoning")),
+            images: std::sync::Arc::default(),
+        });
+        owner.commit_history(next);
+        assert!(!owner.context_history.is_dirty());
+    });
+    app.switch_conversation(original);
+    let after_switch = app.context_estimate();
+    assert_eq!(after_switch.history, full_window_tokens(&app.committed));
+    assert!(after_switch.history != original_expected);
+    assert_eq!(app.context_history.rescans(), initial_rescans);
+
+    // Compaction / replacement marks dirty on commit and resyncs on next estimate.
+    let mut compacted = app.committed[app.committed.len() - 4..].to_vec();
+    compacted[0].content = std::sync::Arc::from("Compacted context summary · नमस्ते");
+    app.commit_history(compacted);
+    assert!(app.context_history.is_dirty());
+    assert_eq!(
+        app.context_estimate().history,
+        full_window_tokens(&app.committed)
+    );
+    assert!(!app.context_history.is_dirty());
+    assert_eq!(app.context_history.rescans(), initial_rescans + 1);
 }

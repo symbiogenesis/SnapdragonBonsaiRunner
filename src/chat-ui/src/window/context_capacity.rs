@@ -114,13 +114,7 @@ impl State {
     pub(super) fn context_estimate(&mut self) -> Estimate {
         let input_sig = InputSignature::compute(self.input_revision, &self.input);
         let memory = self.cached_memory_tokens(input_sig);
-        let history = *self.context_history.get_or_insert_with(|| {
-            let start = self
-                .committed
-                .len()
-                .saturating_sub(crate::client::MAX_WIRE_HISTORY_MESSAGES - 1);
-            context::history_tokens(&self.committed[start..])
-        });
+        let history = self.context_history.tokens(&self.committed);
         let output = self.selected_output_cap();
         let attachments_empty = self.draft_attachments.is_empty();
         let draft_matches = if attachments_empty {
