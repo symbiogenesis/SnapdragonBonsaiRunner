@@ -520,6 +520,12 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
                 chat.ctx.global_style().visuals.dark_mode,
                 theme == appearance::Theme::Dark
             );
+            let initial_meshes = painted_image_meshes(&chat);
+            assert!(
+                initial_meshes.len() >= 2,
+                "expected inline + display LaTeX meshes on initial render, got {}",
+                initial_meshes.len()
+            );
             message_heights.push(chat.state().app.transcript.messages[1].height());
             assert_eq!(
                 chat.state().app.transcript.messages[1].find_highlight_counts("Val1"),
@@ -635,8 +641,8 @@ fn fixed_document_renders_controls_copy_and_find_across_themes_and_reading_sizes
                 val_sections >= 1 && val_underlines >= 1,
                 "expected active Find highlight for Val1, got sections={val_sections} underlines={val_underlines}"
             );
-            // Inline + display LaTeX and/or SVG meshes are painted when the intro segment is in view.
-            assert!(painted_image_meshes(&chat).len() >= 2);
+            // At least one rendered math/SVG mesh remains painted while Val1 is highlighted.
+            assert!(!painted_image_meshes(&chat).is_empty());
             assert!(chat.query_all_by_role(egui::Role::Label).any(|node| {
                 node.accesskit_node()
                     .value()
