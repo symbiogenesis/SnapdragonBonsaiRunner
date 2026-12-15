@@ -259,3 +259,50 @@ fn inspect_bonsai25_mtp_preflights_reserved_file_before_base_digest() -> crate::
     );
     Ok(())
 }
+
+#[test]
+fn inspect_bonsai25_mtp_rejects_mismatched_base_length_before_hashing_when_draft_length_matches()
+-> crate::Result<()> {
+    let path = std::env::temp_dir().join(format!(
+        "Bonsai-MtpBasePreflight-{}",
+        crate::startup_process::unique()
+    ));
+    fs::create_dir(&path).map_err(|error| error.to_string())?;
+    let directory = crate::fs_guard::TempDirGuard::new(path);
+    let base = directory.join("base.gguf");
+    let draft = directory.join("reserved.gguf");
+    let lock = pin(bonsai_cpu_policy::BONSAI_2_5_LOCK)?;
+    let expected_draft = count(&lock["mtpReserved"]["pq2-mtp"], "bytes")?;
+    let expected_base = count(&lock["variants"]["pq2"], "bytes")?;
+
+    let draft_file = fs::File::create(&draft).map_err(|error| error.to_string())?;
+    draft_file
+        .set_len(expected_draft)
+        .map_err(|error| error.to_string())?;
+    drop(draft_file);
+
+    let input = json!({
+        "operation": "inspect-bonsai25-mtp",
+        "baseModelPath": base,
+        "mtpModelPath": draft,
+        "timeoutSeconds": 5
+    });
+    assert!(crate::gguf::run(input.clone()).is_err_and(|error| {
+        error.contains("base.gguf")
+            && !error.contains("reserved.gguf")
+            && !error.contains("SHA-256")
+    }));
+
+    let wrong_base = b"bad base length";
+    fs::write(&base, wrong_base).map_err(|error| error.to_string())?;
+    let error = crate::gguf::run(input)
+        .err()
+        .ok_or("Mismatched base length was admitted.")?;
+    assert!(error.contains("base.gguf"));
+    assert!(error.contains(&format!(
+        "expected {expected_base} GGUF bytes, found {}",
+        wrong_base.len()
+    )));
+    assert!(!error.contains("SHA-256"));
+    Ok(())
+}

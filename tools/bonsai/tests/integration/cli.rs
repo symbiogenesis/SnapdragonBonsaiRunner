@@ -182,6 +182,37 @@ fn evidence_archive_roundtrips_through_packaged_cli() -> Result<(), Box<dyn std:
         );
 
         let request_path = scratch.join("seal.json");
+        for unc in ["//server/share/logs", r"/\server/share/logs"] {
+            let unc_identity = run_json(
+                "evidence-archive",
+                &json!({
+                    "operation": "select", "sourceDirectory": source,
+                    "credentialFreeSelectionReviewed": true,
+                    "identities": {"result": "no-go", "note": unc},
+                    "paths": ["promotion.json", report_path]
+                }),
+            )?;
+            assert!(!unc_identity.status.success());
+            assert!(unc_identity.stdout.is_empty());
+            let identity_err = String::from_utf8(unc_identity.stderr)?;
+            assert!(identity_err.contains("path-free capture identities"));
+            assert!(!identity_err.contains("server"));
+
+            let unc_source = run_json(
+                "evidence-archive",
+                &json!({
+                    "operation": "select", "sourceDirectory": unc,
+                    "credentialFreeSelectionReviewed": true,
+                    "identities": {"result": "no-go", "fixture": "runtime-promotion"},
+                    "paths": ["promotion.json", report_path]
+                }),
+            )?;
+            assert!(!unc_source.status.success());
+            assert!(unc_source.stdout.is_empty());
+            let source_err = String::from_utf8(unc_source.stderr)?;
+            assert!(!source_err.is_empty());
+            assert!(!source_err.contains("server"));
+        }
         let selection = read_receipt(run_json(
             "evidence-archive",
             &json!({

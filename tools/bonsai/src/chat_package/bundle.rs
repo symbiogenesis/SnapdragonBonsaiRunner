@@ -849,6 +849,15 @@ mod tests {
             extract(&replacement, &installation)?["ManifestSha256"],
             replacement_digest
         );
+        assert_eq!(
+            super::super::installed(&installation)?["ManifestSha256"],
+            replacement_digest
+        );
+        assert_ne!(
+            fs::read(&active).map_err(|error| error.to_string())?,
+            original_selection
+        );
+        assert_no_extraction_stage(&installation)?;
         Ok(())
     }
 
