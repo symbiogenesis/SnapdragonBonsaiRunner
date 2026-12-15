@@ -60,3 +60,100 @@ pub fn broker_trace_marker(operation: u64, stage: &'static str, edge: &'static s
         u32("Group", &group),
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{REGISTERING, broker_trace_enabled, broker_trace_marker, with_broker_trace};
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    use std::sync::atomic::Ordering;
+    use std::sync::{Mutex, MutexGuard};
+
+    static TEST_SERIAL: Mutex<()> = Mutex::new(());
+
+    fn lock_serial() -> MutexGuard<'static, ()> {
+        match TEST_SERIAL.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    #[test]
+    fn with_broker_trace_registers_handles_reentrancy_and_cleans_up_on_unwind() {
+        let _guard = lock_serial();
+        assert!(!REGISTERING.load(Ordering::Acquire));
+
+        let outer = with_broker_trace(|| {
+            assert!(REGISTERING.load(Ordering::Acquire));
+
+            // Re-entrant call shares the active registration without clearing it on exit.
+            let inner = with_broker_trace(|| {
+                assert!(REGISTERING.load(Ordering::Acquire));
+                42_u32
+            });
+            assert_eq!(inner, 42);
+            assert!(REGISTERING.load(Ordering::Acquire));
+
+            // A nested unwind must leave the outer registration intact.
+            let nested_unwind = catch_unwind(AssertUnwindSafe(|| {
+                with_broker_trace(|| {
+                    assert!(REGISTERING.load(Ordering::Acquire));
+                    resume_unwind(Box::new("nested broker trace unwind"));
+                });
+            }));
+            assert!(nested_unwind.is_err());
+            assert!(REGISTERING.load(Ordering::Acquire));
+
+            // Concurrent thread callers share the outer registration cleanly.
+            let peer = std::thread::spawn(|| {
+                with_broker_trace(|| {
+                    assert!(REGISTERING.load(Ordering::Acquire));
+                    99_u32
+                })
+            });
+            assert!(matches!(peer.join(), Ok(99)));
+            assert!(REGISTERING.load(Ordering::Acquire));
+            7_u32
+        });
+
+        assert_eq!(outer, 7);
+        assert!(!REGISTERING.load(Ordering::Acquire));
+
+        // Unwinding out of the owning scope still unregisters and clears REGISTERING.
+        let outer_unwind = catch_unwind(AssertUnwindSafe(|| {
+            with_broker_trace(|| {
+                assert!(REGISTERING.load(Ordering::Acquire));
+                resume_unwind(Box::new("outer broker trace unwind"));
+            });
+        }));
+        assert!(outer_unwind.is_err());
+        assert!(!REGISTERING.load(Ordering::Acquire));
+
+        // Registration recovers after an unwind.
+        let reregistered = with_broker_trace(|| REGISTERING.load(Ordering::Acquire));
+        assert!(reregistered);
+        assert!(!REGISTERING.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn broker_trace_helpers_are_safe_noops_without_active_session() {
+        let _guard = lock_serial();
+        assert!(!REGISTERING.load(Ordering::Acquire));
+
+        assert!(!broker_trace_enabled());
+        broker_trace_marker(0, "startup", "start", 0);
+        broker_trace_marker(1, "request", "start", 0);
+        broker_trace_marker(1, "response-payload", "delivered", 128);
+
+        let enabled_during_scope = with_broker_trace(|| {
+            assert!(REGISTERING.load(Ordering::Acquire));
+            let enabled = broker_trace_enabled();
+            broker_trace_marker(2, "startup", "complete", 0);
+            broker_trace_marker(2, "response-payload", "first-ready", 0);
+            broker_trace_marker(2, "response-payload", "delivered", 1);
+            enabled
+        });
+        assert!(!enabled_during_scope);
+        assert!(!broker_trace_enabled());
+        assert!(!REGISTERING.load(Ordering::Acquire));
+    }
+}
