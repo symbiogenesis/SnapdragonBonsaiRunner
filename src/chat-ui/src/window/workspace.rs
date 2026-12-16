@@ -414,11 +414,59 @@ impl State {
         self.auto_continue = true;
         self.enable_thinking = false;
         self.streaming_read_aloud = false;
-        self.output_budget = 3;
+        self.output_budget = super::DEFAULT_OUTPUT_BUDGET;
         self.restore_weight_edit_defaults();
         self.cognitive = client::CognitiveOptions::default();
         self.place_composer_cursor(0);
         self.focus_composer = true;
+    }
+
+    pub(super) fn reset_response_settings(&mut self) {
+        self.extra_effort = false;
+        self.auto_continue = true;
+        self.enable_thinking = false;
+        self.output_budget = super::DEFAULT_OUTPUT_BUDGET;
+        self.restore_weight_edit_defaults();
+        self.cognitive = client::CognitiveOptions::default();
+        self.recovery_dirty = true;
+    }
+
+    pub(super) fn reset_saved_conversation_response_settings(&mut self) {
+        let daisyrose_enabled = self.daisyrose_default_enabled();
+        let daisyrose_scale = self.daisyrose_default_scale();
+        let weight_edit_identities = self.weight_edit_identities.clone();
+        let extra_lora_states: Vec<client::ExtraLoraSlotState> = self
+            .extra_adapters
+            .iter()
+            .map(client::ExtraAdapterReadiness::initial_state)
+            .collect();
+        let residual_enabled = self.residual_projection_default_enabled();
+        let residual_scale = self.residual_projection_default_scale();
+        let residual_norm_preserving = self.residual_projection_default_norm_preserving();
+        for conversation in &mut self.conversations {
+            let Some(snapshot) = &mut conversation.saved else {
+                continue;
+            };
+            snapshot.extra_effort = false;
+            snapshot.auto_continue = true;
+            snapshot.enable_thinking = false;
+            snapshot.streaming_read_aloud = false;
+            snapshot.output_budget = super::DEFAULT_OUTPUT_BUDGET;
+            snapshot.daisyrose_enabled = daisyrose_enabled;
+            snapshot.daisyrose_scale = daisyrose_scale;
+            snapshot.daisyrose_customized = false;
+            snapshot.weight_edit_identities = weight_edit_identities.clone();
+            snapshot.extra_lora_states = extra_lora_states.clone();
+            snapshot.residual_projection_enabled = residual_enabled;
+            snapshot.residual_projection_scale = residual_scale;
+            snapshot.residual_projection_norm_preserving = residual_norm_preserving;
+            snapshot.residual_projection_layer_min = None;
+            snapshot.residual_projection_layer_max = None;
+            snapshot.residual_projection_threshold = None;
+            snapshot.residual_projection_customized = false;
+            snapshot.cognitive = client::CognitiveOptions::default();
+            conversation.invalidate_json_cache();
+        }
     }
 
     pub(super) fn restore_weight_edit_defaults(&mut self) {

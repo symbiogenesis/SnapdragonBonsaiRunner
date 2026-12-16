@@ -96,6 +96,7 @@ use transcript::{Role, Transcript};
 use workspace::Conversation;
 
 const OUTPUT_TOKENS: [u32; 4] = [512, 1024, 2048, 4096];
+const DEFAULT_OUTPUT_BUDGET: usize = 3;
 const DEFAULT_VOICE: &str = "A warm, clear, natural adult voice with a calm conversational pace.";
 // Draft capacity is independent of the broker's serialized byte/token admission.
 // Four-byte Unicode scalars bound this native buffer to 4 MiB of UTF-8 text.
@@ -516,7 +517,7 @@ impl State {
             help: None,
             extra_effort: false,
             enable_thinking: false,
-            output_budget: 3,
+            output_budget: DEFAULT_OUTPUT_BUDGET,
             daisyrose_scale: client::DEFAULT_DAISYROSE_SCALE,
             daisyrose_enabled: false,
             daisyrose_available: false,

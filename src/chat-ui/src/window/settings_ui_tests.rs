@@ -863,3 +863,428 @@ fn runtime_vision_projector_selector_respects_prism_gate_cli_override_and_reload
         Ok(Command::StopModel)
     ));
 }
+
+#[test]
+fn reset_response_settings_restores_active_conversation_defaults_and_locks_while_generating() {
+    let mut chat = harness([1180.0, 860.0], false);
+    let first_id = chat.state().app.active_conversation;
+    {
+        let app = &mut chat.state_mut().app;
+        app.daisyrose_available = true;
+        app.daisyrose_default_scale_tenths = 10;
+        app.daisyrose_enabled = false;
+        app.daisyrose_scale = 1.6;
+        app.daisyrose_customized = true;
+        app.extra_adapters = vec![client::ExtraAdapterReadiness {
+            slot_id: 1,
+            max_rank: 16,
+            fingerprint: "abcdef0123456789".to_owned(),
+        }];
+        app.extra_lora_states = vec![client::ExtraLoraSlotState {
+            slot_id: 1,
+            enabled: false,
+            scale: 0.4,
+            fingerprint: Some("abcdef0123456789".to_owned()),
+        }];
+        app.residual_projection.readiness = client::ResidualProjectionReadiness {
+            available: true,
+            default_enabled: false,
+            default_scale_tenths: 10,
+            default_norm_preserving: true,
+            ..client::ResidualProjectionReadiness::default()
+        };
+        app.residual_projection.enabled = true;
+        app.residual_projection.scale = 1.5;
+        app.residual_projection.norm_preserving = false;
+        app.residual_projection.layer_min = Some(24);
+        app.residual_projection.layer_max = Some(47);
+        app.residual_projection.threshold = Some(0.25);
+        app.residual_projection.customized = true;
+        app.enable_thinking = true;
+        app.extra_effort = true;
+        app.auto_continue = false;
+        app.output_budget = 1;
+        app.cognitive = client::CognitiveOptions {
+            reasoning_effort: client::ReasoningEffort::Medium,
+            thinking_budget: client::ThinkingBudgetMode::Balanced,
+            sampling_preset: client::SamplingPreset::Creative,
+            extra_effort_strategy: client::ExtraEffortStrategy::SequentialThinking,
+        };
+    }
+
+    // Create a second conversation with non-default response settings so we verify scoping.
+    chat.state_mut().app.new_chat();
+    let second_id = chat.state().app.active_conversation;
+    assert_ne!(first_id, second_id);
+    {
+        let app = &mut chat.state_mut().app;
+        app.enable_thinking = true;
+        app.output_budget = 0;
+        app.auto_continue = false;
+    }
+    chat.state_mut().app.switch_conversation(first_id);
+    chat.run();
+
+    // Locked while generating.
+    chat.state_mut().app.model = ModelLifecycle::Generating;
+    open_settings(&mut chat);
+    let reset_btn = chat.get_by_role_and_label(egui::Role::Button, "Reset response settings");
+    reset_btn.scroll_to_me();
+    chat.run();
+    assert!(
+        chat.get_by_role_and_label(egui::Role::Button, "Reset response settings")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(chat.state().app.enable_thinking);
+
+    // Unlock and click Reset response settings.
+    chat.state_mut().app.model = ModelLifecycle::Ready;
+    chat.state_mut().app.recovery_dirty = false;
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::Button, "Reset response settings")
+        .scroll_to_me();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::Button, "Reset response settings")
+        .click();
+    chat.run();
+
+    {
+        let app = &chat.state().app;
+        assert!(!app.enable_thinking);
+        assert!(!app.extra_effort);
+        assert!(app.auto_continue);
+        assert_eq!(app.output_budget, DEFAULT_OUTPUT_BUDGET);
+        assert!(app.daisyrose_enabled);
+        assert!((app.daisyrose_scale - 1.0).abs() < f32::EPSILON);
+        assert!(!app.daisyrose_customized);
+        assert_eq!(app.extra_lora_states.len(), 1);
+        assert!(app.extra_lora_states[0].enabled);
+        assert!((app.extra_lora_states[0].scale - 1.0).abs() < f32::EPSILON);
+        assert!(!app.residual_projection.enabled);
+        assert!((app.residual_projection.scale - 1.0).abs() < f32::EPSILON);
+        assert!(app.residual_projection.norm_preserving);
+        assert_eq!(app.residual_projection.layer_min, None);
+        assert_eq!(app.residual_projection.layer_max, None);
+        assert_eq!(app.residual_projection.threshold, None);
+        assert!(!app.residual_projection.customized);
+        assert_eq!(app.cognitive, client::CognitiveOptions::default());
+        assert!(app.recovery_dirty);
+        assert_eq!(app.input, "Keep my next draft 🌱");
+        assert_eq!(app.transcript.messages.len(), 2);
+    }
+
+    // Inactive conversation retains its response settings.
+    chat.state_mut().app.switch_conversation(second_id);
+    chat.run();
+    assert!(chat.state().app.enable_thinking);
+    assert_eq!(chat.state().app.output_budget, 0);
+    assert!(!chat.state().app.auto_continue);
+}
+
+#[test]
+fn reset_voice_settings_restores_default_voice_and_speech_edits_and_locks_while_speaking()
+-> io::Result<()> {
+    let mut chat = harness([1180.0, 860.0], false);
+    let (mut request, directory) = startup_tests::fixture_with_broker(false)?;
+    request.asr_edit_preference = Some(true);
+    request.tts_edit_preference = Some(true);
+    {
+        let app = &mut chat.state_mut().app;
+        app.setup.request = Some(request);
+        app.setup.broker = Some(directory.join("broker.exe"));
+        app.voice_profile = "Custom brisk voice".to_owned();
+        app.appearance.original_asr = true;
+        app.appearance.original_tts = true;
+        app.speaking = true;
+    }
+
+    open_settings(&mut chat);
+    select_page(&mut chat, "Voice");
+    chat.get_by_role_and_label(egui::Role::Button, "Reset voice settings")
+        .scroll_to_me();
+    chat.run();
+    assert!(
+        chat.get_by_role_and_label(egui::Role::Button, "Reset voice settings")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert_eq!(chat.state().app.voice_profile, "Custom brisk voice");
+
+    chat.state_mut().app.speaking = false;
+    chat.state_mut().app.recovery_dirty = false;
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::Button, "Reset voice settings")
+        .scroll_to_me();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::Button, "Reset voice settings")
+        .click();
+    chat.run();
+
+    assert_eq!(chat.state().app.voice_profile, DEFAULT_VOICE);
+    assert!(!chat.state().app.appearance.original_asr);
+    assert!(!chat.state().app.appearance.original_tts);
+    assert!(chat.state().app.recovery_dirty);
+    assert_eq!(chat.state().app.input, "Keep my next draft 🌱");
+    std::fs::remove_dir_all(directory)
+}
+
+#[test]
+fn reset_memory_settings_restores_budget_and_search_while_preserving_instructions_and_cards() {
+    let mut chat = harness([1180.0, 860.0], false);
+    {
+        let app = &mut chat.state_mut().app;
+        app.memory.persistent_instructions = "Keep answers concise.".to_owned();
+        assert!(
+            app.memory
+                .add_card("Style", "rust", "Use pure helpers.", true)
+                .is_ok()
+        );
+        app.memory.token_budget = 2_048;
+        app.memory.search_conversations = true;
+        app.recovery_dirty = false;
+    }
+
+    open_settings(&mut chat);
+    select_page(&mut chat, "Memory");
+    chat.get_by_role_and_label(egui::Role::Button, "Reset memory settings")
+        .scroll_to_me();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::Button, "Reset memory settings")
+        .click();
+    chat.run();
+
+    let app = &chat.state().app;
+    assert_eq!(
+        app.memory.token_budget,
+        crate::context_cards::DEFAULT_TOKEN_BUDGET
+    );
+    assert!(!app.memory.search_conversations);
+    assert_eq!(app.memory.persistent_instructions, "Keep answers concise.");
+    assert_eq!(app.memory.cards.len(), 1);
+    assert_eq!(app.memory.cards[0].title, "Style");
+    assert!(app.recovery_dirty);
+}
+
+#[test]
+fn reset_all_settings_confirmation_cancel_and_escape_keep_settings_modal_open() {
+    let mut chat = harness([1180.0, 860.0], false);
+    chat.state_mut().app.appearance.theme = appearance::Theme::Dark;
+    chat.state_mut().app.enable_thinking = true;
+
+    open_settings(&mut chat);
+    select_page(&mut chat, "Application");
+    chat.get_by_role_and_label(egui::Role::Button, "Reset all settings to defaults")
+        .scroll_to_me();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::Button, "Reset all settings to defaults")
+        .click();
+    chat.run();
+    assert!(
+        chat.query_by_label("Reset all settings to defaults?")
+            .is_some()
+    );
+
+    // Background shortcuts remain blocked while the confirmation modal is open.
+    chat.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::N);
+    chat.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::F);
+    chat.run();
+    assert_eq!(chat.state().app.conversations.len(), 1);
+    assert!(chat.query_by_label("Find in conversation").is_none());
+    assert!(
+        chat.query_by_label("Reset all settings to defaults?")
+            .is_some()
+    );
+
+    // Escape closes only the confirmation dialog, leaving Settings open and values intact.
+    chat.key_press(egui::Key::Escape);
+    chat.run();
+    assert!(
+        chat.query_by_label("Reset all settings to defaults?")
+            .is_none()
+    );
+    assert!(chat.state().app.show_settings);
+    assert_eq!(chat.state().app.appearance.theme, appearance::Theme::Dark);
+    assert!(chat.state().app.enable_thinking);
+
+    // Re-open confirmation and click Cancel.
+    chat.get_by_role_and_label(egui::Role::Button, "Reset all settings to defaults")
+        .scroll_to_me();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::Button, "Reset all settings to defaults")
+        .click();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::Button, "Cancel")
+        .click();
+    chat.run();
+    assert!(
+        chat.query_by_label("Reset all settings to defaults?")
+            .is_none()
+    );
+    assert!(chat.state().app.show_settings);
+    assert_eq!(chat.state().app.appearance.theme, appearance::Theme::Dark);
+    assert!(chat.state().app.enable_thinking);
+}
+
+#[test]
+fn reset_all_settings_confirm_resets_device_and_all_conversations_while_preserving_user_data()
+-> io::Result<()> {
+    let directory = crate::test_directory("settings-reset-all")?;
+    let (appearance_store, _) = appearance::Store::open(&directory)?;
+    let profile_opened = profile::Store::open(&directory)?;
+
+    let mut chat = harness([1180.0, 860.0], false);
+    let first_id = chat.state().app.active_conversation;
+    {
+        let app = &mut chat.state_mut().app;
+        app.appearance_store = Some(appearance_store);
+        app.attach_profile(Ok(profile_opened));
+        app.save_conversations = false;
+        app.appearance = appearance::Preferences {
+            theme: appearance::Theme::Dark,
+            text_size: 22,
+            reading_width: 960,
+            sidebar_width: 300.0,
+            sidebar_visible: false,
+            vision_projector_preference: Some(bonsai_cpu_policy::VisionProjector::Zwz2),
+            original_asr: true,
+            original_tts: true,
+        };
+        app.voice_profile = "Fast energetic narrator".to_owned();
+        app.memory.persistent_instructions = "Always verify invariants.".to_owned();
+        app.memory
+            .add_card("Card 1", "alpha", "Keep alpha concise.", false)
+            .map_err(io::Error::other)?;
+        app.memory.token_budget = 2_560;
+        app.memory.search_conversations = true;
+        app.enable_thinking = true;
+        app.extra_effort = true;
+        app.auto_continue = false;
+        app.streaming_read_aloud = true;
+        app.output_budget = 0;
+        app.cognitive = client::CognitiveOptions {
+            reasoning_effort: client::ReasoningEffort::Low,
+            thinking_budget: client::ThinkingBudgetMode::Deep,
+            sampling_preset: client::SamplingPreset::Precise,
+            extra_effort_strategy: client::ExtraEffortStrategy::MultiDraftSynthesis,
+        };
+    }
+
+    // Create a second conversation with modified settings and prime its JSON cache.
+    chat.state_mut().app.new_chat();
+    let second_id = chat.state().app.active_conversation;
+    chat.state_mut().app.enable_thinking = true;
+    chat.state_mut().app.output_budget = 1;
+    chat.state_mut().app.auto_continue = false;
+    chat.state_mut().app.streaming_read_aloud = true;
+    chat.state_mut().app.switch_conversation(first_id);
+    // Warm inactive conversation's cached_json via workspace serialization.
+    let _ = chat.state().app.workspace_bytes()?;
+    let second_cached_before = chat
+        .state()
+        .app
+        .conversations
+        .iter()
+        .find(|conv| conv.id == second_id)
+        .is_some_and(|conv| conv.cached_json.get().is_some());
+    assert!(second_cached_before);
+
+    // Disabled when generating or speaking.
+    chat.run();
+    open_settings(&mut chat);
+    select_page(&mut chat, "Application");
+    for (generating, speaking) in [(true, false), (false, true)] {
+        chat.state_mut().app.model = if generating {
+            ModelLifecycle::Generating
+        } else {
+            ModelLifecycle::Ready
+        };
+        chat.state_mut().app.speaking = speaking;
+        chat.run();
+        chat.get_by_role_and_label(egui::Role::Button, "Reset all settings to defaults")
+            .scroll_to_me();
+        chat.run();
+        assert!(
+            chat.get_by_role_and_label(egui::Role::Button, "Reset all settings to defaults")
+                .accesskit_node()
+                .is_disabled(),
+            "expected disabled for generating={generating}, speaking={speaking}"
+        );
+    }
+
+    // Re-enable and confirm reset.
+    chat.state_mut().app.model = ModelLifecycle::Ready;
+    chat.state_mut().app.speaking = false;
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::Button, "Reset all settings to defaults")
+        .scroll_to_me();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::Button, "Reset all settings to defaults")
+        .click();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::Button, "Reset settings")
+        .click();
+    chat.run();
+
+    assert!(
+        chat.query_by_label("Settings were reset to defaults.")
+            .is_some()
+    );
+    {
+        let app = &chat.state().app;
+        assert_eq!(app.appearance, appearance::Preferences::default());
+        assert_eq!(app.voice_profile, DEFAULT_VOICE);
+        assert_eq!(
+            app.memory.token_budget,
+            crate::context_cards::DEFAULT_TOKEN_BUDGET
+        );
+        assert!(!app.memory.search_conversations);
+        assert_eq!(
+            app.memory.persistent_instructions,
+            "Always verify invariants."
+        );
+        assert_eq!(app.memory.cards.len(), 1);
+        assert!(!app.save_conversations);
+        assert_eq!(app.conversations.len(), 2);
+        assert_eq!(app.input, "Keep my next draft 🌱");
+        assert!(!app.enable_thinking);
+        assert!(!app.extra_effort);
+        assert!(app.auto_continue);
+        assert!(!app.streaming_read_aloud);
+        assert_eq!(app.output_budget, DEFAULT_OUTPUT_BUDGET);
+        assert_eq!(app.cognitive, client::CognitiveOptions::default());
+
+        let second = app
+            .conversations
+            .iter()
+            .find(|conv| conv.id == second_id)
+            .ok_or_else(|| io::Error::other("missing second conversation"))?;
+        assert!(second.cached_json.get().is_none());
+        let saved = second
+            .saved
+            .as_ref()
+            .ok_or_else(|| io::Error::other("missing saved snapshot"))?;
+        assert!(!saved.enable_thinking);
+        assert!(!saved.extra_effort);
+        assert!(saved.auto_continue);
+        assert!(!saved.streaming_read_aloud);
+        assert_eq!(saved.output_budget, DEFAULT_OUTPUT_BUDGET);
+        assert_eq!(saved.cognitive, client::CognitiveOptions::default());
+    }
+
+    // Drop the harness so coalescing appearance & profile stores flush to disk, then reload.
+    drop(chat);
+    let (reloaded_appearance_store, reloaded_appearance) = appearance::Store::open(&directory)?;
+    assert_eq!(reloaded_appearance, appearance::Preferences::default());
+    drop(reloaded_appearance_store);
+
+    let (commands, _incoming) = mpsc::channel();
+    let (_events, incoming_events) = client::event_channel();
+    let mut reloaded_state = State::create(commands, incoming_events, None, None);
+    reloaded_state.attach_profile(profile::Store::open(&directory));
+    assert_eq!(reloaded_state.voice_profile, DEFAULT_VOICE);
+    drop(reloaded_state);
+
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}

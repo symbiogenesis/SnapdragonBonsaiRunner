@@ -140,6 +140,18 @@ impl State {
                     );
                 });
         });
+        ui.add_space(12.0);
+        if ui
+            .add_enabled(
+                !self.model.is_generating(),
+                egui::Button::new("Reset response settings"),
+            )
+            .on_disabled_hover_text("Wait for the current response to finish.")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            self.reset_response_settings();
+        }
     }
 
     fn weight_edit_actions(&mut self, ui: &mut egui::Ui) {

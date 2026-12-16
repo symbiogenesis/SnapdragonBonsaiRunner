@@ -57,6 +57,8 @@ pub(super) struct View {
     page: Page,
     focus: bool,
     voice_help: bool,
+    confirm_reset: bool,
+    reset_notice: bool,
 }
 
 impl View {
@@ -165,6 +167,8 @@ impl State {
     pub(super) const fn open_settings(&mut self, page: Page) {
         self.settings_view.page = page;
         self.settings_view.focus = true;
+        self.settings_view.confirm_reset = false;
+        self.settings_view.reset_notice = false;
         self.show_settings = true;
         self.sidebar_open = false;
         self.focus_composer = false;
@@ -176,13 +180,72 @@ impl State {
     }
 
     fn close_settings(&mut self, ctx: &egui::Context) {
+        self.settings_view.confirm_reset = false;
+        self.settings_view.reset_notice = false;
         self.show_settings = false;
         self.focus_composer = true;
         ctx.request_repaint();
     }
 
+    pub(super) const fn can_reset_all_settings(&self) -> bool {
+        !self.model.is_generating() && !self.speaking
+    }
+
+    pub(super) fn reset_voice_settings(&mut self, ctx: &egui::Context) {
+        if self.speaking {
+            return;
+        }
+        let defaults = super::appearance::Preferences::default();
+        if self.appearance.original_asr != defaults.original_asr
+            || self.appearance.original_tts != defaults.original_tts
+        {
+            self.appearance.original_asr = defaults.original_asr;
+            self.appearance.original_tts = defaults.original_tts;
+            self.appearance_changed(ctx);
+        }
+        if self.voice_profile != super::DEFAULT_VOICE {
+            super::DEFAULT_VOICE.clone_into(&mut self.voice_profile);
+            self.recovery_dirty = true;
+            self.poll_profile();
+        }
+    }
+
+    pub(super) fn reset_memory_settings(&mut self) {
+        if self.memory.token_budget != crate::context_cards::DEFAULT_TOKEN_BUDGET
+            || self.memory.search_conversations
+        {
+            self.memory.token_budget = crate::context_cards::DEFAULT_TOKEN_BUDGET;
+            self.memory.search_conversations = false;
+            self.memory_revision = self.memory_revision.wrapping_add(1);
+            self.recovery_dirty = true;
+        }
+    }
+
+    pub(super) fn reset_all_settings(&mut self, ctx: &egui::Context) {
+        if !self.can_reset_all_settings() {
+            return;
+        }
+        self.appearance = super::appearance::Preferences::default();
+        self.appearance_changed(ctx);
+        super::DEFAULT_VOICE.clone_into(&mut self.voice_profile);
+        self.poll_profile();
+        self.memory.token_budget = crate::context_cards::DEFAULT_TOKEN_BUDGET;
+        self.memory.search_conversations = false;
+        self.memory_revision = self.memory_revision.wrapping_add(1);
+        self.reset_response_settings();
+        self.streaming_read_aloud = false;
+        self.reset_saved_conversation_response_settings();
+        if self.save_conversations {
+            self.recovery_flush_now = true;
+        }
+    }
+
     pub(super) fn settings(&mut self, ctx: &egui::Context) {
         if !self.show_settings {
+            return;
+        }
+        if self.settings_view.confirm_reset {
+            self.reset_settings_dialog(ctx);
             return;
         }
         let content = ctx.content_rect();
@@ -253,6 +316,69 @@ impl State {
             });
         if done || modal.should_close() {
             self.close_settings(ctx);
+        }
+    }
+
+    fn reset_settings_dialog(&mut self, ctx: &egui::Context) {
+        let mut confirm = false;
+        let mut cancel = false;
+        let width = (ctx.content_rect().width() - 64.0).clamp(240.0, 420.0);
+        let can_reset = self.can_reset_all_settings();
+        let modal = egui::Modal::new(egui::Id::unique("reset-settings-confirm"))
+            .frame(controls::dialog_frame(ctx))
+            .backdrop_color(controls::MODAL_BACKDROP)
+            .show(ctx, |ui| {
+                ui.set_width(width);
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                ui.heading("Reset all settings to defaults?");
+                ui.add_space(10.0);
+                ui.label(
+                    "Appearance, sidebar layout, voice profile, speech model choices, memory options, vision projector preference, and response settings for all conversations will return to their defaults.",
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "Your conversations, drafts, persistent instructions, context cards, and conversation saving preference will not be changed.",
+                    )
+                    .small()
+                    .weak(),
+                );
+                if !can_reset {
+                    ui.add_space(6.0);
+                    ui.label("Finish the active response and speech before resetting settings.");
+                }
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(8.0);
+                ui.with_layout(
+                    egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
+                    |ui| {
+                        confirm = ui
+                            .add_enabled(
+                                can_reset,
+                                controls::primary_button(ui, "Reset settings")
+                                    .min_size(egui::vec2(0.0, 34.0)),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked();
+                        cancel = ui
+                            .add(
+                                controls::action_button("Cancel")
+                                    .min_size(egui::vec2(0.0, 34.0)),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked();
+                    },
+                );
+            });
+        if confirm && can_reset {
+            self.reset_all_settings(ctx);
+            self.settings_view.confirm_reset = false;
+            self.settings_view.reset_notice = true;
+            ctx.request_repaint();
+        } else if cancel || modal.should_close() {
+            self.settings_view.confirm_reset = false;
+            ctx.request_repaint();
         }
     }
 

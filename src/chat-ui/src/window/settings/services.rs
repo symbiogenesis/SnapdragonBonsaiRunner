@@ -58,6 +58,15 @@ impl State {
                 }
             });
         }
+        ui.add_space(12.0);
+        if ui
+            .add_enabled(!self.speaking, egui::Button::new("Reset voice settings"))
+            .on_disabled_hover_text("Finish or stop speech before resetting voice settings.")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            self.reset_voice_settings(ui.ctx());
+        }
     }
 
     fn speech_model_preferences(&mut self, ui: &mut egui::Ui) {
@@ -114,11 +123,55 @@ impl State {
         ui.add_space(8.0);
         settings_card(ui, |ui| self.runtime_controls(ui));
         ui.add_space(8.0);
+        settings_card(ui, |ui| self.reset_settings_controls(ui));
+        ui.add_space(8.0);
         settings_card(ui, |ui| {
             egui::CollapsingHeader::new("Diagnostics")
                 .id_salt("settings-diagnostics")
                 .show(ui, |ui| self.diagnostics_contents(ui));
         });
+    }
+
+    fn reset_settings_controls(&mut self, ui: &mut egui::Ui) {
+        ui.label(controls::strong_text(ui, "Reset settings", 15.0));
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(
+                "Restore appearance, sidebar layout, voice, memory options, vision projector, and response controls for all conversations to their defaults. Conversations, drafts, persistent instructions, context cards, and conversation saving are kept.",
+            )
+            .small()
+            .weak(),
+        );
+        ui.add_space(8.0);
+        let can_reset = self.can_reset_all_settings();
+        if ui
+            .add_enabled(
+                can_reset,
+                controls::action_button("Reset all settings to defaults"),
+            )
+            .on_disabled_hover_text(
+                "Finish the active response and speech before resetting all settings.",
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            self.settings_view.confirm_reset = true;
+            self.settings_view.reset_notice = false;
+        }
+        if !can_reset {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Finish the active response and speech before resetting all settings.",
+                )
+                .small()
+                .weak(),
+            );
+        }
+        if self.settings_view.reset_notice {
+            ui.add_space(4.0);
+            ui.label(RichText::new("Settings were reset to defaults.").small());
+        }
     }
 
     pub(in crate::window) fn diagnostics_contents(&self, ui: &mut egui::Ui) {

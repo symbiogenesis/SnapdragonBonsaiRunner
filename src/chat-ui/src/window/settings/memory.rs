@@ -321,6 +321,17 @@ impl State {
                     }
                 });
         });
+        ui.add_space(12.0);
+        if ui
+            .button("Reset memory settings")
+            .on_hover_text(
+                "Restores the memory token budget and conversation search option. Keeps persistent instructions and context cards.",
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            self.reset_memory_settings();
+        }
     }
 }
 
