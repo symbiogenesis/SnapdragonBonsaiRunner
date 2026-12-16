@@ -351,11 +351,12 @@ an existing response continues.
 
 | Page | Scope and controls |
 | --- | --- |
-| **Response** | Selected conversation: Thinking, Extra effort and advanced reply/adapter controls. |
-| **Voice** | Device-wide voice profile and read-aloud setup. |
+| **Response** | Selected conversation: Thinking, Extra effort, advanced reply/adapter controls and scoped reset. |
+| **Voice** | Device-wide voice profile, speech model choices, read-aloud setup and scoped reset. |
 | **Appearance** | Device-wide System/Light/Dark theme, reading size/width and reset. Windows high contrast takes precedence. |
+| **Memory** | Persistent instructions, context cards, memory token budget, conversation search and scoped settings reset. |
 | **Privacy** | Conversation saving and its persistent opt-out. |
-| **Application** | Runtime information, updates and diagnostics. |
+| **Application** | Runtime information, updates, diagnostics and confirmed **Reset all settings to defaults** (preserving conversations, drafts, persistent instructions, context cards and conversation saving preference). |
 
 The composer's **Thinking** popup also offers Thinking and Extra effort. These
 settings apply to the selected conversation and lock during generation. Escape
