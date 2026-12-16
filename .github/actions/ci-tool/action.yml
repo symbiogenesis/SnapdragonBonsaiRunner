@@ -8,7 +8,7 @@ runs:
       shell: pwsh
       working-directory: ${{ runner.temp }}
       env:
-        CI_SOURCE_ID: ${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'tools/ci/**', 'src/artifacts/**', 'src/windows-*/**', '.cargo/**', 'rust-toolchain.toml', '.github/actions/ci-tool/**', '.github/actions/rust-toolchain/**') }}
+        CI_SOURCE_ID: ${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'tools/ci/**', 'src/artifacts/**', 'src/windows-*/**', '.cargo/**', 'rust-toolchain.toml', '.github/ci/impact.json', 'config/rust-packages.json', '.github/actions/ci-tool/**', '.github/actions/rust-toolchain/**') }}
         RUNNER_ENVIRONMENT: ${{ runner.environment }}
       run: |
         Set-StrictMode -Version Latest
