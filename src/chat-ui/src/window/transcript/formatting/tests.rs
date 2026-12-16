@@ -256,13 +256,21 @@ fn markdown_lists_tables_and_inert_content_preserve_readable_text() {
         "界  │  🌱",
         "Label alt",
         "<script>alert(1)</script>",
-        "$x$",
     ] {
         assert!(
             combined.contains(needle),
             "Missing {needle:?} in {combined:?}"
         );
     }
+    assert!(doc.tail.iter().filter_map(segment_layout).any(|layout| {
+        layout.job.text.contains(bonsai_markdown_wire::MATH_OBJECT)
+            && layout.source_map.entries.iter().any(|entry| {
+                entry
+                    .equation
+                    .as_deref()
+                    .is_some_and(|eq| !eq.display && eq.source.as_ref() == "$x$")
+            })
+    }));
     assert!(
         doc.tail
             .iter()
