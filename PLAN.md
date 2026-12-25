@@ -769,7 +769,10 @@ and compare ordinary controls and constant steering at the same site.
   18 GiB runtime and 4 GiB host reserve.
 - [ ] **B25-2 — Admit the [reserved PQ2 MTP pair](tools/bonsai/README.md#bonsai-25-mtp-intake).**
   Offline base-length preflight controls passed in `bonsai-tools`
-  `gguf::mtp::tests::` (7/7). Verify both lengths before hashes, shared payloads and `blk.64` layouts.
+  `gguf::mtp::tests::` (7/7), and offline MTP pre-head capture, grouped
+  6-head attention, `step_greedy_into`, `CpuSpeculationMode::Mtp` session/server
+  readiness, and broker `SpeculativeMode::Mtp` fail-closed authentication controls
+  passed in Prism (`35ad9773`) and Runner (`5429ed36`). Verify both lengths before hashes, shared payloads and `blk.64` layouts.
   Qualify the synthetic graph and normalized pre-head tap before native draft
   state. Check committed rows, next-token embeddings, exact target distribution,
   logits and atomic rollback at every accepted prefix, including DaisyRose.
