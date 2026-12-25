@@ -4420,31 +4420,32 @@ pub(super) fn multiply_batch_group_biased_into(
             workers,
             row_align * row_stride,
             &|elem_off, slice| {
-            let start_row_global = elem_off / row_stride;
-            let end_row_global = start_row_global + slice.len() / row_stride;
-            for (idx, w) in matrices[..count].iter().enumerate() {
-                let t_start = offsets[idx];
-                let t_end = t_start + w.output;
-                let lo = start_row_global.max(t_start);
-                let hi = end_row_global.min(t_end);
-                if lo >= hi {
-                    continue;
+                let start_row_global = elem_off / row_stride;
+                let end_row_global = start_row_global + slice.len() / row_stride;
+                for (idx, w) in matrices[..count].iter().enumerate() {
+                    let t_start = offsets[idx];
+                    let t_end = t_start + w.output;
+                    let lo = start_row_global.max(t_start);
+                    let hi = end_row_global.min(t_end);
+                    if lo >= hi {
+                        continue;
+                    }
+                    let slice_lo = (lo - start_row_global) * row_stride;
+                    let slice_hi = (hi - start_row_global) * row_stride;
+                    dispatch!(
+                        level,
+                        simd => batch_rows_simd(
+                            simd,
+                            *w,
+                            lo - t_start,
+                            &prepared.quads,
+                            num_quads,
+                            &mut slice[slice_lo..slice_hi],
+                        )
+                    );
                 }
-                let slice_lo = (lo - start_row_global) * row_stride;
-                let slice_hi = (hi - start_row_global) * row_stride;
-                dispatch!(
-                    level,
-                    simd => batch_rows_simd(
-                        simd,
-                        *w,
-                        lo - t_start,
-                        &prepared.quads,
-                        num_quads,
-                        &mut slice[slice_lo..slice_hi],
-                    )
-                );
-            }
-        });
+            },
+        );
         let mut outs: [&mut [f32]; 4] = [&mut [], &mut [], &mut [], &mut []];
         for (idx, (_, _, out)) in targets.iter_mut().enumerate() {
             outs[idx] = *out;

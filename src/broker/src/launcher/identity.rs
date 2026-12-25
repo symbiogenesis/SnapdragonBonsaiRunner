@@ -1936,8 +1936,8 @@ mod tests {
             cpu_speculative_pre_head_bytes: Some(pre_head_bytes),
             ..WorkerReadiness::new(8)
         };
-        let wire = crate::test_util::http_models_response(&mtp_model)
-            .map_err(|err| format!("{err:?}"))?;
+        let wire =
+            crate::test_util::http_models_response(&mtp_model).map_err(|err| format!("{err:?}"))?;
         assert_eq!(
             super::validate_native_identity_for_representation(
                 &wire,
@@ -1986,7 +1986,9 @@ mod tests {
             ),
             (
                 "startup_graph_identity",
-                json!(format!("{base_graph}:cpu-tiled-ffn-v1:16:cpu-tiled-verify-v1")),
+                json!(format!(
+                    "{base_graph}:cpu-tiled-ffn-v1:16:cpu-tiled-verify-v1"
+                )),
                 NativeIdentityError::KvCacheGraph,
             ),
         ] {
@@ -2059,8 +2061,9 @@ mod tests {
         // Explicit suffix mode keeps suffix working and rejects pre-head bytes or mtp mode.
         let mut suffix_model = mtp_model;
         suffix_model["cpu_speculative_mode"] = json!("suffix");
-        suffix_model["startup_graph_identity"] =
-            json!(format!("{base_graph}:cpu-tiled-ffn-v1:16:cpu-tiled-verify-v1"));
+        suffix_model["startup_graph_identity"] = json!(format!(
+            "{base_graph}:cpu-tiled-ffn-v1:16:cpu-tiled-verify-v1"
+        ));
         if let Some(obj) = suffix_model.as_object_mut() {
             obj.remove("cpu_speculative_pre_head_bytes");
         }
@@ -2146,8 +2149,8 @@ mod tests {
             accelerator_trial_options: hex_opts,
             ..WorkerReadiness::new(8)
         };
-        let hex_wire = crate::test_util::http_models_response(&hex_model)
-            .map_err(|err| format!("{err:?}"))?;
+        let hex_wire =
+            crate::test_util::http_models_response(&hex_model).map_err(|err| format!("{err:?}"))?;
         assert_eq!(
             super::validate_native_identity_for_representation(
                 &hex_wire,
@@ -2171,7 +2174,11 @@ mod tests {
         );
         // Wrong arena count, false flag, or under-sized residency must fail closed.
         for (field, value, expected_err) in [
-            ("hexagon_arena_count", json!(6), NativeIdentityError::Placement),
+            (
+                "hexagon_arena_count",
+                json!(6),
+                NativeIdentityError::Placement,
+            ),
             (
                 "hexagon_arena_count",
                 json!(15),
@@ -2203,8 +2210,8 @@ mod tests {
             );
         }
         hex_model["startup_projection"]["resident_tensors"] = json!(168);
-        let small_wire = crate::test_util::http_models_response(&hex_model)
-            .map_err(|err| format!("{err:?}"))?;
+        let small_wire =
+            crate::test_util::http_models_response(&hex_model).map_err(|err| format!("{err:?}"))?;
         assert_eq!(
             super::validate_native_identity_for_representation(
                 &small_wire,

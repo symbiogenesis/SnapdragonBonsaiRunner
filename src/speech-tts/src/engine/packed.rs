@@ -545,7 +545,11 @@ fn quant_row_sum<const S: usize, const B: usize>(
 pub(super) fn row<S: Simd>(simd: S, kind: u32, source: &[u8], input: &[f32], mut sum: f32) -> f32 {
     match kind {
         0 => {
-            for (sources, inputs) in source.as_chunks::<16>().0.iter().zip(input.as_chunks::<4>().0)
+            for (sources, inputs) in source
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .zip(input.as_chunks::<4>().0)
             {
                 let values = load_f32x4_le(simd, sources);
                 let products: [f32; 4] = (values * f32x4::from_slice(simd, inputs)).into();

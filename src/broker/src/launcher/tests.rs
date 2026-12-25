@@ -1386,8 +1386,8 @@ fn accelerator_trials_require_reviewed_release_and_matching_placement() -> Resul
 }
 
 #[test]
-fn opt_in_accelerator_flags_mtp_and_family_budgets_validate_and_forward()
--> Result<(), LaunchError> {
+fn opt_in_accelerator_flags_mtp_and_family_budgets_validate_and_forward() -> Result<(), LaunchError>
+{
     use crate::inference::{AcceleratorTrialOptions, SpeculativeMode};
     use bonsai_cpu_policy::hardware::SnapdragonFamily;
 
