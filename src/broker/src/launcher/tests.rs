@@ -1386,6 +1386,126 @@ fn accelerator_trials_require_reviewed_release_and_matching_placement() -> Resul
 }
 
 #[test]
+fn opt_in_accelerator_flags_mtp_and_family_budgets_validate_and_forward()
+-> Result<(), LaunchError> {
+    use crate::inference::{AcceleratorTrialOptions, SpeculativeMode};
+    use bonsai_cpu_policy::hardware::SnapdragonFamily;
+
+    let mut base = arguments();
+    base.extend(["--profile", "native-chat", "--bonsai-2-5", "pq2"].map(OsString::from));
+    base.push("--no-daisyrose-lora".into());
+    let parse = |args: Vec<OsString>, admitted| {
+        LaunchConfig::parse_for_host_with_all_capabilities(
+            args, None, None, true, true, true, admitted,
+        )
+    };
+    let data = std::env::temp_dir().join("Bonsai-opt-in-trial-routing");
+    let key = data.join("backend.key");
+    let plan =
+        super::LaunchPlan::for_bonsai25(&data, 8081, &key, bonsai_cpu_policy::Bonsai25Variant::Pq2)
+            .map_err(|_| LaunchError::Policy)?;
+
+    // Defaults remain off and preserve X1 (8/12) and X2 (8/16) worker budgets.
+    let default_cfg = LaunchConfig::parse(base.clone())?;
+    assert_eq!(default_cfg.spec_type, None);
+    assert_eq!(
+        default_cfg.accelerator_trial_options,
+        AcceleratorTrialOptions::default()
+    );
+    let x1_cfg = LaunchConfig::parse_for_family(base.clone(), Some(SnapdragonFamily::XElite))?;
+    assert_eq!(x1_cfg.native_row_workers, 8);
+    assert_eq!(x1_cfg.prefill_row_workers, Some(12));
+    let x2_cfg =
+        LaunchConfig::parse_for_family(base.clone(), Some(SnapdragonFamily::X2EliteExtreme))?;
+    assert_eq!(x2_cfg.native_row_workers, 8);
+    assert_eq!(x2_cfg.prefill_row_workers, Some(16));
+
+    // Each opt-in accelerator flag gates on admitted release and forwards exactly once.
+    for (flag, extra) in [
+        ("--hexagon-full-residency", vec!["--placement", "auto"]),
+        (
+            "--hexagon-prefill-n-gt-1",
+            vec!["--placement", "composite", "--cpu-prefill-tokens", "16"],
+        ),
+        ("--vulkan-coopmat-prefill", vec!["--placement", "vulkan"]),
+        ("--vulkan-chunkwise-gdn", vec!["--placement", "vulkan"]),
+    ] {
+        let mut selected = base.clone();
+        selected.extend(extra.into_iter().map(OsString::from));
+        selected.push(flag.into());
+        assert_eq!(
+            LaunchConfig::parse(selected.clone()).err(),
+            Some(LaunchError::NativeRuntime),
+            "{flag}"
+        );
+        assert_eq!(
+            parse(selected.clone(), false).err(),
+            Some(LaunchError::NativeRuntime),
+            "{flag}"
+        );
+        let cfg = parse(selected.clone(), true)?;
+        assert!(cfg.accelerator_trial_options.any_enabled(), "{flag}");
+        let child = cfg.native_arguments(&plan, None);
+        assert_eq!(child.iter().filter(|arg| *arg == flag).count(), 1, "{flag}");
+        selected.push(flag.into());
+        assert_eq!(
+            parse(selected, true).err(),
+            Some(LaunchError::Arguments),
+            "duplicate {flag}"
+        );
+    }
+
+    // Incompatible placement/prefill/speculation combinations fail closed.
+    for bad in [
+        vec!["--hexagon-full-residency", "--placement", "cpu"],
+        vec!["--hexagon-full-residency", "--placement", "vulkan"],
+        vec![
+            "--hexagon-full-residency",
+            "--cpu-prefill-tokens",
+            "16",
+            "--spec-type",
+            "mtp",
+        ],
+        vec!["--hexagon-prefill-n-gt-1", "--placement", "auto"],
+        vec![
+            "--hexagon-prefill-n-gt-1",
+            "--placement",
+            "vulkan",
+            "--cpu-prefill-tokens",
+            "16",
+        ],
+        vec!["--vulkan-coopmat-prefill", "--placement", "cpu"],
+        vec!["--vulkan-chunkwise-gdn", "--placement", "auto"],
+    ] {
+        let mut selected = base.clone();
+        selected.extend(bad.into_iter().map(OsString::from));
+        assert_eq!(parse(selected, true).err(), Some(LaunchError::Arguments));
+    }
+
+    // Opt-in --spec-type mtp validates B25-2 constraints and forwards --spec-type mtp.
+    let mut mtp_args = base.clone();
+    mtp_args.extend(["--cpu-prefill-tokens", "16", "--spec-type", "mtp"].map(OsString::from));
+    let mtp_cfg = parse(mtp_args, true)?;
+    assert_eq!(mtp_cfg.spec_type, Some(SpeculativeMode::Mtp));
+    assert_eq!(mtp_cfg.effective_speculation_tokens(), Some(4));
+    let mut mtp_plan = plan;
+    mtp_plan.cpu_speculation = Some((4, 1_024, 2_048));
+    let mtp_child = mtp_cfg.native_arguments(&mtp_plan, None);
+    assert!(
+        mtp_child
+            .array_windows::<2>()
+            .any(|pair| pair[0] == "--spec-type" && pair[1] == "mtp")
+    );
+    let mut mtp_no_prefill = base;
+    mtp_no_prefill.extend(["--spec-type", "mtp"].map(OsString::from));
+    assert_eq!(
+        parse(mtp_no_prefill, true).err(),
+        Some(LaunchError::Arguments)
+    );
+    Ok(())
+}
+
+#[test]
 fn native_context_sizing_preserves_packed_and_f16_admission() -> Result<(), LaunchError> {
     use crate::inference::KvCache;
     let mut args = arguments();
@@ -2351,7 +2471,7 @@ fn calibrated_cow_default_admission_credits_mapped_weights_and_splits_child_limi
 #[test]
 fn session_options_0_1_32_validate_reserves_vision_suppression_and_child_arguments()
 -> Result<(), LaunchError> {
-    use crate::inference::{CpuFamily, CpuPrefillGdn, PromptReuseMode, SpeculationType};
+    use crate::inference::{CpuFamily, CpuPrefillGdn, PromptReuseMode, SpeculativeMode};
     let mut native = arguments();
     native.extend(["--profile", "native-chat"].map(OsString::from));
 
@@ -2427,7 +2547,7 @@ fn session_options_0_1_32_validate_reserves_vision_suppression_and_child_argumen
         .map(OsString::from),
     );
     let spec = LaunchConfig::parse(spec_args.clone())?;
-    assert_eq!(spec.spec_type, Some(SpeculationType::Suffix));
+    assert_eq!(spec.spec_type, Some(SpeculativeMode::Suffix));
     assert_eq!(spec.draft_max, Some(6));
     assert_eq!(spec.effective_speculation_tokens(), Some(6));
     assert_eq!(spec.native_row_workers, 4);

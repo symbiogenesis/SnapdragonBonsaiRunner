@@ -62,10 +62,10 @@ pub const LAUNCH_USAGE: &str = concat!(
     "  [--kv-cache f16|rsq4|rsq4kvf|rsq4k3v] (native-chat only; rsq4kvf default, rsq4/f16 supported)\n",
     "  [--cpu-prefill-tokens 8|16|32|64] (native-chat only; enables layer-major CPU FFN tile prefill)\n",
     "  [--cpu-prefill-gdn sequential|wy-f32] (native-chat only; requires --cpu-prefill-tokens; wy-f32 requires >= 0.1.50 to coexist with suffix)\n",
-    "  [--spec-type none|suffix] [--draft-max 1..=8] (native-chat only; suffix requires --cpu-prefill-tokens)\n",
+    "  [--spec-type none|suffix|mtp] [--draft-max 1..=8] (native-chat only; suffix/mtp require --cpu-prefill-tokens; mtp is B25-2 opt-in)\n",
     "  [--cpu-family x1|x2] (native-chat only; overrides detected Snapdragon X1/X2 family)\n",
     "  [--placement auto|cpu|vulkan|composite] (native-chat only; vulkan uses f16 KV and text-only graph execution)\n",
-    "  [--serial-hybrid-prefill|--vulkan-compact-sampled-top-k] (development trials; require a separately reviewed released runtime pin)\n",
+    "  [--serial-hybrid-prefill|--vulkan-compact-sampled-top-k|--hexagon-full-residency|--hexagon-prefill-n-gt-1|--vulkan-coopmat-prefill|--vulkan-chunkwise-gdn] (development trials; require a separately reviewed released runtime pin)\n",
     "  [--hexagon-arena-cache <abs-dir>] (native-chat only; requires --allow-unisolated-backend and auto or composite placement)\n",
     "  [--hexagon-poll-ms <0..=500>] (native-chat only; requires auto or composite placement; >= 0.1.49)\n",
     "  [--reset-on-cancel] (native-chat only; reset live state in place on client cancel)\n",
@@ -167,11 +167,12 @@ pub struct LaunchConfig {
     kv_cache: Option<crate::inference::KvCache>,
     cpu_prefill_tokens: Option<u8>,
     cpu_prefill_gdn: Option<crate::inference::CpuPrefillGdn>,
-    spec_type: Option<crate::inference::SpeculationType>,
+    spec_type: Option<crate::inference::SpeculativeMode>,
     draft_max: Option<u8>,
     cpu_family: Option<crate::inference::CpuFamily>,
     placement: crate::inference::Placement,
     accelerator_trial: Option<crate::inference::AcceleratorTrial>,
+    accelerator_trial_options: crate::inference::AcceleratorTrialOptions,
     hexagon_arena_cache: Option<PathBuf>,
     hexagon_poll_ms: Option<u32>,
     reset_on_cancel: bool,
@@ -527,6 +528,7 @@ impl LaunchConfig {
             (None, None, None, None);
         let mut hexagon_poll_ms = None;
         let mut accelerator_trial = None;
+        let mut accelerator_trial_options = crate::inference::AcceleratorTrialOptions::default();
         let (mut reset_on_cancel, mut no_mmproj, mut no_daisyrose_lora, mut no_residual_direction) =
             (false, false, false, false);
         let mut vision_projector: Option<bonsai_cpu_policy::VisionProjector> = None;
@@ -601,7 +603,7 @@ impl LaunchConfig {
                 Some("--spec-type") => take_once(&mut spec_type, &mut args, |v| {
                     crate::inference::parse_startup_choice(
                         v.as_deref(),
-                        crate::inference::SpeculationType::from_cli,
+                        crate::inference::SpeculativeMode::from_cli,
                     )
                 })?,
                 Some("--draft-max") => {
@@ -627,6 +629,18 @@ impl LaunchConfig {
                     &mut accelerator_trial,
                     crate::inference::AcceleratorTrial::VulkanCompactSampledTopK,
                 )?,
+                Some("--hexagon-full-residency") => {
+                    set_flag(&mut accelerator_trial_options.hexagon_full_residency)?;
+                }
+                Some("--hexagon-prefill-n-gt-1") => {
+                    set_flag(&mut accelerator_trial_options.hexagon_prefill_n_gt_1)?;
+                }
+                Some("--vulkan-coopmat-prefill") => {
+                    set_flag(&mut accelerator_trial_options.vulkan_coopmat_prefill)?;
+                }
+                Some("--vulkan-chunkwise-gdn") => {
+                    set_flag(&mut accelerator_trial_options.vulkan_chunkwise_gdn)?;
+                }
                 Some("--hexagon-arena-cache") => {
                     take_once(&mut hexagon_arena_cache, &mut args, take_path)?;
                 }
@@ -738,6 +752,7 @@ impl LaunchConfig {
             || cpu_family.is_some()
             || placement.is_some()
             || accelerator_trial.is_some()
+            || accelerator_trial_options.any_enabled()
             || hexagon_arena_cache.is_some()
             || hexagon_poll_ms.is_some())
             && !native_chat
@@ -784,6 +799,7 @@ impl LaunchConfig {
             cpu_family,
             placement,
             accelerator_trial,
+            accelerator_trial_options,
             hexagon_arena_cache,
             hexagon_poll_ms,
             reset_on_cancel,
@@ -813,6 +829,7 @@ impl LaunchConfig {
         configuration
             .validate_selection_with_flags(residual_cli_supported, hexagon_poll_cli_supported)?;
         configuration.validate_accelerator_trial(accelerator_trial_supported)?;
+        configuration.validate_accelerator_trial_options(accelerator_trial_supported)?;
         if nariq_variant.is_none() && bonsai25_variant.is_none() && native_chat {
             let resolved = configuration.resolve_default_bonsai25_variant(memory);
             configuration.weight_representation = WeightRepresentation::Bonsai25(resolved);
@@ -824,6 +841,7 @@ impl LaunchConfig {
             )?;
             // The installed stack can add LoRAs or a compacted FFN plan after CLI admission.
             configuration.validate_accelerator_trial(accelerator_trial_supported)?;
+            configuration.validate_accelerator_trial_options(accelerator_trial_supported)?;
         }
         if let Some(cache_dir) = &configuration.hexagon_arena_cache {
             validate_hexagon_arena_cache_dir(cache_dir)?;
@@ -863,13 +881,54 @@ impl LaunchConfig {
         Ok(())
     }
 
+    fn validate_accelerator_trial_options(&self, supported: bool) -> Result<(), LaunchError> {
+        use crate::inference::Placement;
+        let opts = self.accelerator_trial_options;
+        if !opts.any_enabled() {
+            return Ok(());
+        }
+        let spec_active = self.effective_speculation_tokens().is_some();
+        let hexagon_placement = matches!(self.placement, Placement::Auto | Placement::Composite);
+        let vulkan_placement = matches!(self.placement, Placement::Vulkan | Placement::Composite);
+        let compatible = self.uses_native_engine()
+            && self.bonsai25_variant().is_some()
+            && (!opts.hexagon_full_residency || (hexagon_placement && !spec_active))
+            && (!opts.hexagon_prefill_n_gt_1
+                || (hexagon_placement && self.cpu_prefill_tokens.is_some() && !spec_active))
+            && (!opts.vulkan_coopmat_prefill || vulkan_placement)
+            && (!opts.vulkan_chunkwise_gdn || vulkan_placement);
+        if !compatible {
+            return Err(LaunchError::Arguments);
+        }
+        if !supported {
+            return Err(LaunchError::NativeRuntime);
+        }
+        Ok(())
+    }
+
+    const fn speculation_for_prefill_validation(
+        spec_type: Option<crate::inference::SpeculativeMode>,
+    ) -> Option<crate::inference::SpeculationType> {
+        match spec_type {
+            Some(
+                crate::inference::SpeculativeMode::Suffix | crate::inference::SpeculativeMode::Mtp,
+            ) => Some(crate::inference::SpeculationType::Suffix),
+            Some(crate::inference::SpeculativeMode::None) => {
+                Some(crate::inference::SpeculationType::None)
+            }
+            None => None,
+        }
+    }
+
     const fn effective_speculation_tokens(&self) -> Option<u8> {
         match self.spec_type {
-            Some(crate::inference::SpeculationType::Suffix) => Some(match self.draft_max {
+            Some(
+                crate::inference::SpeculativeMode::Suffix | crate::inference::SpeculativeMode::Mtp,
+            ) => Some(match self.draft_max {
                 Some(tokens) => tokens,
                 None => 4,
             }),
-            Some(crate::inference::SpeculationType::None) | None => None,
+            Some(crate::inference::SpeculativeMode::None) | None => None,
         }
     }
 
@@ -942,15 +1001,18 @@ impl LaunchConfig {
             || validate_prefill_options_with_coexistence(
                 self.cpu_prefill_tokens,
                 self.cpu_prefill_gdn,
-                self.spec_type,
+                Self::speculation_for_prefill_validation(self.spec_type),
                 self.draft_max,
                 self.v0_1_50_supported,
             )
             .is_err()
+            || (self.spec_type == Some(crate::inference::SpeculativeMode::Mtp) && !is_bonsai25)
             || (self.placement == crate::inference::Placement::Vulkan
                 && (self.explicit_vision_projector
                     || self.cpu_prefill_tokens.is_some()
-                    || self.spec_type == Some(crate::inference::SpeculationType::Suffix)))
+                    || self
+                        .spec_type
+                        .is_some_and(crate::inference::SpeculativeMode::is_enabled)))
             || (self.reset_on_cancel && !native_chat)
             || (self.no_mmproj && !native_chat)
             || (self.explicit_vision_projector && (!native_chat || self.no_mmproj || is_nariq))
@@ -2110,7 +2172,11 @@ impl LaunchConfig {
             }
         }
         if let Some((draft_max, verification_scratch, checkpoint_bytes)) = plan.cpu_speculation {
-            push_arg(&mut arguments, "--spec-type", "suffix");
+            let spec_mode = match self.spec_type {
+                Some(crate::inference::SpeculativeMode::Mtp) => "mtp",
+                _ => "suffix",
+            };
+            push_arg(&mut arguments, "--spec-type", spec_mode);
             push_num(&mut arguments, "--draft-max", draft_max);
             push_num(
                 &mut arguments,
@@ -2130,6 +2196,18 @@ impl LaunchConfig {
         }
         if let Some(trial) = self.accelerator_trial {
             arguments.push(trial.flag().into());
+        }
+        if self.accelerator_trial_options.hexagon_full_residency {
+            arguments.push("--hexagon-full-residency".into());
+        }
+        if self.accelerator_trial_options.hexagon_prefill_n_gt_1 {
+            arguments.push("--hexagon-prefill-n-gt-1".into());
+        }
+        if self.accelerator_trial_options.vulkan_coopmat_prefill {
+            arguments.push("--vulkan-coopmat-prefill".into());
+        }
+        if self.accelerator_trial_options.vulkan_chunkwise_gdn {
+            arguments.push("--vulkan-chunkwise-gdn".into());
         }
         if let Some(cache_dir) = &self.hexagon_arena_cache {
             push_arg(
@@ -2779,7 +2857,10 @@ impl LaunchConfig {
                     cognitive_controls,
                 )
                 .await?;
-            if self.uses_native_engine() && cpu_speculation.is_some() {
+            if self.uses_native_engine()
+                && cpu_speculation.is_some()
+                && self.spec_type != Some(crate::inference::SpeculativeMode::Mtp)
+            {
                 service.enable_suffix_speculation_requests();
             }
             startup_timing.finish_startup();
@@ -2940,8 +3021,13 @@ impl LaunchConfig {
                     .cpu_prefill_gdn
                     .is_some_and(crate::inference::CpuPrefillGdn::is_wy_f32),
                 cpu_speculation,
+                cpu_speculative_mode: self
+                    .spec_type
+                    .unwrap_or(crate::inference::SpeculativeMode::None),
+                cpu_speculative_pre_head_bytes: None,
                 placement: self.placement,
                 accelerator_trial: self.accelerator_trial,
+                accelerator_trial_options: self.accelerator_trial_options,
                 context_tokens,
                 ..base
             },

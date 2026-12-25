@@ -1030,7 +1030,7 @@ fn daisyrose_stacks_with_nariq_no_orca_suffix_speculation_and_placements() -> Re
     )?;
     assert_eq!(
         parsed.spec_type,
-        Some(crate::inference::SpeculationType::Suffix)
+        Some(crate::inference::SpeculativeMode::Suffix)
     );
     assert_eq!(parsed.draft_max, Some(6));
     assert_eq!(parsed.daisyrose_lora.as_ref(), Some(&daisy_path));
