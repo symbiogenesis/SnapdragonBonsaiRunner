@@ -2042,7 +2042,7 @@ mod tests {
             Err(NativeIdentityError::CpuSpeculation)
         );
 
-        // When speculation is off, unexpected MTP fields must fail closed.
+        // When speculation is off, unexpected MTP graph suffix and MTP metadata both fail closed.
         let default_policy = WorkerReadiness {
             prefill_row_workers: 16,
             kv_cache: Some(KvCache::Rsq4),
@@ -2052,6 +2052,18 @@ mod tests {
         assert_eq!(
             super::validate_native_identity_for_representation(
                 &wire,
+                super::super::WeightRepresentation::Bonsai25(variant),
+                default_policy,
+            ),
+            Err(NativeIdentityError::KvCacheGraph)
+        );
+        let mut surprise_mtp = mtp_model.clone();
+        surprise_mtp["startup_graph_identity"] = json!(format!("{base_graph}:cpu-tiled-ffn-v1:16"));
+        let surprise_wire = crate::test_util::http_models_response(&surprise_mtp)
+            .map_err(|err| format!("{err:?}"))?;
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &surprise_wire,
                 super::super::WeightRepresentation::Bonsai25(variant),
                 default_policy,
             ),
