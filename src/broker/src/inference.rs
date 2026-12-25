@@ -34,6 +34,7 @@ fn parse_enum<T: Copy>(
 pub(super) use bonsai_cpu_policy::chat_startup::{
     CpuFamily, CpuPrefillGdn, KvCache, Placement, PromptReuse as PromptReuseMode, SpeculationType,
 };
+pub(super) use bonsai_cpu_policy::hardware::{AcceleratorTrialOptions, SpeculativeMode};
 
 pub(super) fn parse_startup_choice<T>(
     value: Option<&std::ffi::OsStr>,
@@ -572,6 +573,24 @@ mod tests {
         assert!(
             parse_startup_choice(Some(OsStr::new("ngram")), SpeculationType::from_cli).is_err()
         );
+
+        assert_eq!(SpeculativeMode::default(), SpeculativeMode::None);
+        assert_eq!(
+            parse_startup_choice(Some(OsStr::new("none")), SpeculativeMode::from_cli)?,
+            SpeculativeMode::None
+        );
+        assert_eq!(
+            parse_startup_choice(Some(OsStr::new("suffix")), SpeculativeMode::from_cli)?,
+            SpeculativeMode::Suffix
+        );
+        assert_eq!(
+            parse_startup_choice(Some(OsStr::new("mtp")), SpeculativeMode::from_cli)?,
+            SpeculativeMode::Mtp
+        );
+        assert!(
+            parse_startup_choice(Some(OsStr::new("ngram")), SpeculativeMode::from_cli).is_err()
+        );
+        assert!(!AcceleratorTrialOptions::default().any_enabled());
 
         let x1 = parse_startup_choice(Some(OsStr::new("x1")), CpuFamily::from_cli)?;
         let x2 = parse_startup_choice(Some(OsStr::new("x2")), CpuFamily::from_cli)?;

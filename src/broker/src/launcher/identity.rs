@@ -55,8 +55,11 @@ pub(super) struct WorkerReadiness<'a> {
     pub(super) cpu_prefill: Option<(u8, usize)>,
     pub(super) cpu_prefill_gdn_wy_f32: bool,
     pub(super) cpu_speculation: Option<(u8, usize, usize)>,
+    pub(super) cpu_speculative_mode: crate::inference::SpeculativeMode,
+    pub(super) cpu_speculative_pre_head_bytes: Option<usize>,
     pub(super) placement: crate::inference::Placement,
     pub(super) accelerator_trial: Option<crate::inference::AcceleratorTrial>,
+    pub(super) accelerator_trial_options: crate::inference::AcceleratorTrialOptions,
     pub(super) daisyrose: Option<(&'a str, u16)>,
     pub(super) extra_loras: &'a [(&'a str, u16)],
     pub(super) compacted_ffn: bool,
@@ -79,8 +82,11 @@ impl<'a> WorkerReadiness<'a> {
             cpu_prefill: None,
             cpu_prefill_gdn_wy_f32: false,
             cpu_speculation: None,
+            cpu_speculative_mode: crate::inference::SpeculativeMode::None,
+            cpu_speculative_pre_head_bytes: None,
             placement: crate::inference::Placement::Auto,
             accelerator_trial: None,
+            accelerator_trial_options: crate::inference::AcceleratorTrialOptions::default(),
             daisyrose: None,
             extra_loras: &[],
             compacted_ffn: false,
@@ -201,12 +207,16 @@ struct NativeModel<'a> {
     cpu_prefill_scratch_bytes: Option<usize>,
     #[serde(default, borrow, deserialize_with = "crate::deserialize_present")]
     cpu_prefill_gdn: Option<Text<'a>>,
+    #[serde(default, borrow, deserialize_with = "crate::deserialize_present")]
+    cpu_speculative_mode: Option<Text<'a>>,
     #[serde(default, deserialize_with = "crate::deserialize_present")]
     cpu_speculative_tokens: Option<u8>,
     #[serde(default, deserialize_with = "crate::deserialize_present")]
     cpu_verification_scratch_bytes: Option<usize>,
     #[serde(default, deserialize_with = "crate::deserialize_present")]
     cpu_speculative_checkpoint_bytes: Option<usize>,
+    #[serde(default, deserialize_with = "crate::deserialize_present")]
+    cpu_speculative_pre_head_bytes: Option<usize>,
     #[serde(default, deserialize_with = "crate::deserialize_present")]
     supports_cognitive_controls: Option<bool>,
     #[serde(default, deserialize_with = "crate::deserialize_present")]
@@ -215,6 +225,16 @@ struct NativeModel<'a> {
     vulkan_compact_sampled_top_k: Option<bool>,
     #[serde(default, deserialize_with = "crate::deserialize_present")]
     serial_hybrid_prefill: Option<bool>,
+    #[serde(default, deserialize_with = "crate::deserialize_present")]
+    hexagon_full_residency: Option<bool>,
+    #[serde(default, deserialize_with = "crate::deserialize_present")]
+    hexagon_arena_count: Option<u8>,
+    #[serde(default, deserialize_with = "crate::deserialize_present")]
+    hexagon_prefill_n_gt_1: Option<bool>,
+    #[serde(default, deserialize_with = "crate::deserialize_present")]
+    vulkan_coopmat_prefill: Option<bool>,
+    #[serde(default, deserialize_with = "crate::deserialize_present")]
+    vulkan_chunkwise_gdn: Option<bool>,
 }
 
 /// Returns the request controls advertised by a verified native `/v1/models` payload.
@@ -316,6 +336,7 @@ fn startup_projection_matches(
         "hexagon-native-q2" => {
             requested == "auto"
                 && workers.cpu_speculation.is_none()
+                && !workers.cpu_speculative_mode.is_enabled()
                 && startup.identity.as_deref()
                     == Some("hexagon-hvx-native-q2-resident-v1-experimental")
                 && startup.resident_tensors == 168
@@ -325,6 +346,7 @@ fn startup_projection_matches(
         "hexagon-native-q2-partial" => {
             requested == "auto"
                 && workers.cpu_speculation.is_none()
+                && !workers.cpu_speculative_mode.is_enabled()
                 && matches!(
                     startup.identity.as_deref(),
                     Some(
@@ -336,10 +358,22 @@ fn startup_projection_matches(
                 && (1..2_888_663_040).contains(&startup.resident_weight_bytes)
                 && (1..=524_288).contains(&startup.host_metadata_bytes)
         }
+        "hexagon-v81-full-residency" => {
+            workers.accelerator_trial_options.hexagon_full_residency
+                && requested == "auto"
+                && workers.cpu_speculation.is_none()
+                && !workers.cpu_speculative_mode.is_enabled()
+                && startup.identity.as_deref()
+                    == Some("hexagon-v81-hvx-full-residency-v1-experimental")
+                && startup.resident_tensors >= 169
+                && startup.resident_weight_bytes > 2_888_663_040
+                && (1..=524_288).contains(&startup.host_metadata_bytes)
+        }
         "external" => {
             requested == "auto"
                 && workers.cpu_prefill.is_none()
                 && workers.cpu_speculation.is_none()
+                && !workers.cpu_speculative_mode.is_enabled()
                 && no_residency
                 && valid_graphic_identity
         }
@@ -407,10 +441,15 @@ fn cache_identity_matches(
         if workers.cpu_prefill_gdn_wy_f32 {
             suffix.push_str(":gdn-wy-f32-v1");
         }
-        if workers.cpu_speculation.is_some() {
+        if workers.cpu_speculative_mode == crate::inference::SpeculativeMode::Mtp {
+            suffix.push_str(":cpu-mtp-verify-v1");
+        } else if workers.cpu_speculation.is_some() {
             suffix.push_str(":cpu-tiled-verify-v1");
         }
-    } else if workers.cpu_prefill_gdn_wy_f32 || workers.cpu_speculation.is_some() {
+    } else if workers.cpu_prefill_gdn_wy_f32
+        || workers.cpu_speculation.is_some()
+        || workers.cpu_speculative_mode.is_enabled()
+    {
         return false;
     }
     if model.kv_cache.as_deref() != expected_kv {
@@ -604,6 +643,7 @@ pub(super) fn validate_native_identity_for_representation(
     {
         return Err(NativeIdentityError::CpuPrefill);
     }
+    use crate::inference::SpeculativeMode;
     let expected_speculation = workers
         .cpu_speculation
         .map_or((None, None, None), |(tokens, scratch, checkpoint)| {
@@ -615,6 +655,31 @@ pub(super) fn validate_native_identity_for_representation(
         model.cpu_speculative_checkpoint_bytes,
     ) != expected_speculation
     {
+        return Err(NativeIdentityError::CpuSpeculation);
+    }
+    let spec_mode_matches = match workers.cpu_speculative_mode {
+        SpeculativeMode::Mtp => {
+            workers.cpu_speculation.is_some()
+                && workers
+                    .cpu_speculative_pre_head_bytes
+                    .is_some_and(|bytes| bytes > 0)
+                && model.cpu_speculative_mode.as_deref() == Some("mtp")
+                && model.cpu_speculative_pre_head_bytes == workers.cpu_speculative_pre_head_bytes
+        }
+        SpeculativeMode::Suffix | SpeculativeMode::None => {
+            // Preserve legacy suffix readiness callers that omit cpu_speculative_mode.
+            let allow_suffix = workers.cpu_speculative_mode == SpeculativeMode::Suffix
+                || workers.cpu_speculation.is_some();
+            workers.cpu_speculative_pre_head_bytes.is_none()
+                && model.cpu_speculative_pre_head_bytes.is_none()
+                && if allow_suffix {
+                    matches!(model.cpu_speculative_mode.as_deref(), None | Some("suffix"))
+                } else {
+                    model.cpu_speculative_mode.is_none()
+                }
+        }
+    };
+    if !spec_mode_matches {
         return Err(NativeIdentityError::CpuSpeculation);
     }
     let (expected_placement, expected_backend) = match workers.placement {
@@ -652,7 +717,70 @@ pub(super) fn validate_native_identity_for_representation(
                 || workers.cpu_prefill.is_none()
                 || workers.cpu_prefill_gdn_wy_f32
                 || workers.cpu_speculation.is_some()
+                || workers.cpu_speculative_mode.is_enabled()
                 || workers.vision))
+    {
+        return Err(NativeIdentityError::Placement);
+    }
+    let trial_opts = workers.accelerator_trial_options;
+    let expected_full_residency = trial_opts.hexagon_full_residency.then_some(true);
+    let expected_arena_count = trial_opts.hexagon_full_residency.then_some(16_u8);
+    let expected_prefill_n_gt_1 = trial_opts.hexagon_prefill_n_gt_1.then_some(true);
+    let expected_coopmat_prefill = trial_opts.vulkan_coopmat_prefill.then_some(true);
+    let expected_chunkwise_gdn = trial_opts.vulkan_chunkwise_gdn.then_some(true);
+    if model.hexagon_full_residency != expected_full_residency
+        || model.hexagon_arena_count != expected_arena_count
+        || model.hexagon_prefill_n_gt_1 != expected_prefill_n_gt_1
+        || model.vulkan_coopmat_prefill != expected_coopmat_prefill
+        || model.vulkan_chunkwise_gdn != expected_chunkwise_gdn
+    {
+        return Err(NativeIdentityError::Placement);
+    }
+    if trial_opts.hexagon_full_residency
+        && (!matches!(
+            workers.placement,
+            crate::inference::Placement::Auto | crate::inference::Placement::Composite
+        ) || workers.cpu_speculation.is_some()
+            || workers.cpu_speculative_mode.is_enabled())
+    {
+        return Err(NativeIdentityError::Placement);
+    }
+    if trial_opts.hexagon_prefill_n_gt_1
+        && (!matches!(
+            workers.placement,
+            crate::inference::Placement::Auto | crate::inference::Placement::Composite
+        ) || workers.cpu_prefill.is_none()
+            || workers.cpu_speculation.is_some()
+            || workers.cpu_speculative_mode.is_enabled()
+            || !model.startup_projection.as_ref().is_some_and(|sp| {
+                matches!(
+                    &*sp.effective,
+                    "hexagon-native-q2"
+                        | "hexagon-native-q2-partial"
+                        | "hexagon-v81-full-residency"
+                        | "composite-hexagon-vulkan"
+                )
+            }))
+    {
+        return Err(NativeIdentityError::Placement);
+    }
+    if trial_opts.vulkan_coopmat_prefill
+        && (!matches!(
+            workers.placement,
+            crate::inference::Placement::Vulkan | crate::inference::Placement::Composite
+        ) || model
+            .startup_projection
+            .as_ref()
+            .and_then(|sp| sp.cooperative_matrix)
+            != Some(true))
+    {
+        return Err(NativeIdentityError::Placement);
+    }
+    if trial_opts.vulkan_chunkwise_gdn
+        && !matches!(
+            workers.placement,
+            crate::inference::Placement::Vulkan | crate::inference::Placement::Composite
+        )
     {
         return Err(NativeIdentityError::Placement);
     }
@@ -1752,6 +1880,412 @@ mod tests {
                 composite_policy,
             ),
             Err(NativeIdentityError::StartupProjection)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn mtp_speculation_readiness_requires_exact_mode_and_pre_head_bytes() -> Result<(), String> {
+        use crate::inference::{KvCache, SpeculativeMode};
+        use serde_json::json;
+
+        let variant = Bonsai25Variant::Pq2;
+        let hash = variant.sha256();
+        let verify_scratch = 7_946_432_usize;
+        let checkpoint_bytes = 1_073_741_824_usize;
+        let pre_head_bytes = 20_971_520_usize;
+        let base_graph = format!(
+            "{hash}:qwen35-text-v1:nonflash-f16:kv-rsq4-d256-rht3-v1:gdn-f32:prism-arm64-fused-v1"
+        );
+        let mtp_model = json!({
+            "id": variant.model_id(),
+            "object": "model",
+            "model_sha256": hash,
+            "template_sha256": crate::inference::TEMPLATE_SHA256,
+            "runtime": "prism-inference",
+            "context_tokens": 8192,
+            "seed": 42,
+            "weight_representation": variant.representation_name(),
+            "row_workers": 8,
+            "prefill_row_workers": 16,
+            "kv_cache": "rsq4",
+            "cpu_prefill_tokens": 16,
+            "cpu_prefill_scratch_bytes": 12_000_000_usize,
+            "cpu_speculative_mode": "mtp",
+            "cpu_speculative_tokens": 4,
+            "cpu_verification_scratch_bytes": verify_scratch,
+            "cpu_speculative_checkpoint_bytes": checkpoint_bytes,
+            "cpu_speculative_pre_head_bytes": pre_head_bytes,
+            "startup_graph_identity": format!("{base_graph}:cpu-tiled-ffn-v1:16:cpu-mtp-verify-v1"),
+            "startup_projection": {
+                "schema_version": 1,
+                "requested": "auto",
+                "effective": "cpu",
+                "identity": null,
+                "resident_tensors": 0,
+                "resident_weight_bytes": 0,
+                "host_metadata_bytes": 0,
+            },
+        });
+        let mtp_policy = WorkerReadiness {
+            prefill_row_workers: 16,
+            kv_cache: Some(KvCache::Rsq4),
+            cpu_prefill: Some((16, 12_000_000)),
+            cpu_speculation: Some((4, verify_scratch, checkpoint_bytes)),
+            cpu_speculative_mode: SpeculativeMode::Mtp,
+            cpu_speculative_pre_head_bytes: Some(pre_head_bytes),
+            ..WorkerReadiness::new(8)
+        };
+        let wire = crate::test_util::http_models_response(&mtp_model)
+            .map_err(|err| format!("{err:?}"))?;
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &wire,
+                super::super::WeightRepresentation::Bonsai25(variant),
+                mtp_policy,
+            ),
+            Ok(())
+        );
+
+        // X1 (8/12) vs X2 (8/16) mismatch must fail closed on row workers.
+        let mut x1_mismatch = mtp_model.clone();
+        x1_mismatch["prefill_row_workers"] = json!(12);
+        let x1_wire = crate::test_util::http_models_response(&x1_mismatch)
+            .map_err(|err| format!("{err:?}"))?;
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &x1_wire,
+                super::super::WeightRepresentation::Bonsai25(variant),
+                mtp_policy,
+            ),
+            Err(NativeIdentityError::RowWorkers)
+        );
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &x1_wire,
+                super::super::WeightRepresentation::Bonsai25(variant),
+                WorkerReadiness {
+                    prefill_row_workers: 12,
+                    ..mtp_policy
+                },
+            ),
+            Ok(())
+        );
+
+        // Reject missing/wrong mode, wrong/missing pre-head bytes, or suffix graph tag.
+        for (field, value, expected_err) in [
+            (
+                "cpu_speculative_mode",
+                json!("suffix"),
+                NativeIdentityError::CpuSpeculation,
+            ),
+            (
+                "cpu_speculative_pre_head_bytes",
+                json!(pre_head_bytes + 1),
+                NativeIdentityError::CpuSpeculation,
+            ),
+            (
+                "startup_graph_identity",
+                json!(format!("{base_graph}:cpu-tiled-ffn-v1:16:cpu-tiled-verify-v1")),
+                NativeIdentityError::KvCacheGraph,
+            ),
+        ] {
+            let mut candidate = mtp_model.clone();
+            candidate[field] = value;
+            let bad_wire = crate::test_util::http_models_response(&candidate)
+                .map_err(|err| format!("{err:?}"))?;
+            assert_eq!(
+                super::validate_native_identity_for_representation(
+                    &bad_wire,
+                    super::super::WeightRepresentation::Bonsai25(variant),
+                    mtp_policy,
+                ),
+                Err(expected_err),
+                "{field}"
+            );
+        }
+
+        for missing in ["cpu_speculative_mode", "cpu_speculative_pre_head_bytes"] {
+            let mut candidate = mtp_model.clone();
+            if let Some(obj) = candidate.as_object_mut() {
+                obj.remove(missing);
+            }
+            let bad_wire = crate::test_util::http_models_response(&candidate)
+                .map_err(|err| format!("{err:?}"))?;
+            assert_eq!(
+                super::validate_native_identity_for_representation(
+                    &bad_wire,
+                    super::super::WeightRepresentation::Bonsai25(variant),
+                    mtp_policy,
+                ),
+                Err(NativeIdentityError::CpuSpeculation),
+                "missing {missing}"
+            );
+        }
+
+        // Zero pre-head reserve bytes must fail closed even if both sides report 0.
+        let mut zero_pre_head = mtp_model.clone();
+        zero_pre_head["cpu_speculative_pre_head_bytes"] = json!(0);
+        let zero_wire = crate::test_util::http_models_response(&zero_pre_head)
+            .map_err(|err| format!("{err:?}"))?;
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &zero_wire,
+                super::super::WeightRepresentation::Bonsai25(variant),
+                WorkerReadiness {
+                    cpu_speculative_pre_head_bytes: Some(0),
+                    ..mtp_policy
+                },
+            ),
+            Err(NativeIdentityError::CpuSpeculation)
+        );
+
+        // When speculation is off, unexpected MTP fields must fail closed.
+        let default_policy = WorkerReadiness {
+            prefill_row_workers: 16,
+            kv_cache: Some(KvCache::Rsq4),
+            cpu_prefill: Some((16, 12_000_000)),
+            ..WorkerReadiness::new(8)
+        };
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &wire,
+                super::super::WeightRepresentation::Bonsai25(variant),
+                default_policy,
+            ),
+            Err(NativeIdentityError::CpuSpeculation)
+        );
+
+        // Explicit suffix mode keeps suffix working and rejects pre-head bytes or mtp mode.
+        let mut suffix_model = mtp_model;
+        suffix_model["cpu_speculative_mode"] = json!("suffix");
+        suffix_model["startup_graph_identity"] =
+            json!(format!("{base_graph}:cpu-tiled-ffn-v1:16:cpu-tiled-verify-v1"));
+        if let Some(obj) = suffix_model.as_object_mut() {
+            obj.remove("cpu_speculative_pre_head_bytes");
+        }
+        let suffix_policy = WorkerReadiness {
+            cpu_speculative_mode: SpeculativeMode::Suffix,
+            cpu_speculative_pre_head_bytes: None,
+            ..mtp_policy
+        };
+        let suffix_wire = crate::test_util::http_models_response(&suffix_model)
+            .map_err(|err| format!("{err:?}"))?;
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &suffix_wire,
+                super::super::WeightRepresentation::Bonsai25(variant),
+                suffix_policy,
+            ),
+            Ok(())
+        );
+        suffix_model["cpu_speculative_pre_head_bytes"] = json!(pre_head_bytes);
+        let bad_suffix_wire = crate::test_util::http_models_response(&suffix_model)
+            .map_err(|err| format!("{err:?}"))?;
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &bad_suffix_wire,
+                super::super::WeightRepresentation::Bonsai25(variant),
+                suffix_policy,
+            ),
+            Err(NativeIdentityError::CpuSpeculation)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn opt_in_accelerator_trial_flags_authenticate_readiness_and_reject_unexpected_fields()
+    -> Result<(), String> {
+        use crate::inference::{AcceleratorTrialOptions, KvCache, Placement};
+        use serde_json::json;
+
+        let variant = Bonsai25Variant::Pq2;
+        let hash = variant.sha256();
+        let base_graph = format!(
+            "{hash}:qwen35-text-v1:nonflash-f16:kv-rsq4-d256-rht3-v1:gdn-f32:prism-arm64-fused-v1"
+        );
+
+        // Hexagon 16-arena v81 full-model placement + N > 1 tiled prefill.
+        let mut hex_model = json!({
+            "id": variant.model_id(),
+            "object": "model",
+            "model_sha256": hash,
+            "template_sha256": crate::inference::TEMPLATE_SHA256,
+            "runtime": "prism-inference",
+            "context_tokens": 8192,
+            "seed": 42,
+            "weight_representation": variant.representation_name(),
+            "row_workers": 8,
+            "prefill_row_workers": 16,
+            "kv_cache": "rsq4",
+            "cpu_prefill_tokens": 16,
+            "cpu_prefill_scratch_bytes": 12_000_000_usize,
+            "startup_graph_identity": format!("{base_graph}:cpu-tiled-ffn-v1:16"),
+            "hexagon_full_residency": true,
+            "hexagon_arena_count": 16,
+            "hexagon_prefill_n_gt_1": true,
+            "startup_projection": {
+                "schema_version": 1,
+                "requested": "auto",
+                "effective": "hexagon-v81-full-residency",
+                "identity": "hexagon-v81-hvx-full-residency-v1-experimental",
+                "resident_tensors": 240,
+                "resident_weight_bytes": 5_000_000_000_u64,
+                "host_metadata_bytes": 16_384,
+            },
+        });
+        let hex_opts = AcceleratorTrialOptions {
+            hexagon_full_residency: true,
+            hexagon_prefill_n_gt_1: true,
+            ..AcceleratorTrialOptions::default()
+        };
+        let hex_policy = WorkerReadiness {
+            prefill_row_workers: 16,
+            kv_cache: Some(KvCache::Rsq4),
+            cpu_prefill: Some((16, 12_000_000)),
+            accelerator_trial_options: hex_opts,
+            ..WorkerReadiness::new(8)
+        };
+        let hex_wire = crate::test_util::http_models_response(&hex_model)
+            .map_err(|err| format!("{err:?}"))?;
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &hex_wire,
+                super::super::WeightRepresentation::Bonsai25(variant),
+                hex_policy,
+            ),
+            Ok(())
+        );
+        // When opt-in flags are off, the exact same payload must fail closed.
+        let default_hex_policy = WorkerReadiness {
+            accelerator_trial_options: AcceleratorTrialOptions::default(),
+            ..hex_policy
+        };
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &hex_wire,
+                super::super::WeightRepresentation::Bonsai25(variant),
+                default_hex_policy,
+            ),
+            Err(NativeIdentityError::Placement)
+        );
+        // Wrong arena count, false flag, or under-sized residency must fail closed.
+        for (field, value, expected_err) in [
+            ("hexagon_arena_count", json!(6), NativeIdentityError::Placement),
+            (
+                "hexagon_arena_count",
+                json!(15),
+                NativeIdentityError::Placement,
+            ),
+            (
+                "hexagon_full_residency",
+                json!(false),
+                NativeIdentityError::Placement,
+            ),
+            (
+                "hexagon_prefill_n_gt_1",
+                json!(false),
+                NativeIdentityError::Placement,
+            ),
+        ] {
+            let mut candidate = hex_model.clone();
+            candidate[field] = value;
+            let bad_wire = crate::test_util::http_models_response(&candidate)
+                .map_err(|err| format!("{err:?}"))?;
+            assert_eq!(
+                super::validate_native_identity_for_representation(
+                    &bad_wire,
+                    super::super::WeightRepresentation::Bonsai25(variant),
+                    hex_policy,
+                ),
+                Err(expected_err),
+                "{field}"
+            );
+        }
+        hex_model["startup_projection"]["resident_tensors"] = json!(168);
+        let small_wire = crate::test_util::http_models_response(&hex_model)
+            .map_err(|err| format!("{err:?}"))?;
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &small_wire,
+                super::super::WeightRepresentation::Bonsai25(variant),
+                hex_policy,
+            ),
+            Err(NativeIdentityError::StartupProjection)
+        );
+
+        // Adreno Vulkan coopmat prefill + chunkwise GDN opt-in trial flags.
+        let mut vulkan_model = json!({
+            "id": variant.model_id(),
+            "object": "model",
+            "model_sha256": hash,
+            "template_sha256": crate::inference::TEMPLATE_SHA256,
+            "runtime": "prism-inference",
+            "context_tokens": 8192,
+            "seed": 42,
+            "weight_representation": variant.representation_name(),
+            "row_workers": 8,
+            "prefill_row_workers": 12,
+            "placement": "vulkan",
+            "projection_backend": "adreno-vulkan",
+            "vulkan_coopmat_prefill": true,
+            "vulkan_chunkwise_gdn": true,
+            "startup_projection": {
+                "schema_version": 1,
+                "requested": "vulkan",
+                "effective": "adreno-vulkan",
+                "identity": format!("adreno-vulkan-batched-v1:{}", "cd".repeat(32)),
+                "resident_tensors": 256,
+                "resident_weight_bytes": 4_000_000_000_u64,
+                "host_metadata_bytes": 0,
+                "cooperative_matrix": true,
+            },
+        });
+        let vulkan_opts = AcceleratorTrialOptions {
+            vulkan_coopmat_prefill: true,
+            vulkan_chunkwise_gdn: true,
+            ..AcceleratorTrialOptions::default()
+        };
+        let vulkan_policy = WorkerReadiness {
+            prefill_row_workers: 12,
+            kv_cache: Some(KvCache::F16),
+            placement: Placement::Vulkan,
+            accelerator_trial_options: vulkan_opts,
+            ..WorkerReadiness::new(8)
+        };
+        let vulkan_wire = crate::test_util::http_models_response(&vulkan_model)
+            .map_err(|err| format!("{err:?}"))?;
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &vulkan_wire,
+                super::super::WeightRepresentation::Bonsai25(variant),
+                vulkan_policy,
+            ),
+            Ok(())
+        );
+        // When opt-in flags are off, unexpected Vulkan trial fields must fail closed.
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &vulkan_wire,
+                super::super::WeightRepresentation::Bonsai25(variant),
+                WorkerReadiness {
+                    accelerator_trial_options: AcceleratorTrialOptions::default(),
+                    ..vulkan_policy
+                },
+            ),
+            Err(NativeIdentityError::Placement)
+        );
+        // Coopmat prefill without cooperative_matrix: true in startup_projection must fail closed.
+        vulkan_model["startup_projection"]["cooperative_matrix"] = json!(false);
+        let no_coop_wire = crate::test_util::http_models_response(&vulkan_model)
+            .map_err(|err| format!("{err:?}"))?;
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &no_coop_wire,
+                super::super::WeightRepresentation::Bonsai25(variant),
+                vulkan_policy,
+            ),
+            Err(NativeIdentityError::Placement)
         );
         Ok(())
     }
