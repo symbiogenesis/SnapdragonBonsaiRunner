@@ -18,7 +18,7 @@ use bonsai_prism_runtime::{
     vision::plan_image_grid,
 };
 use serde_json::{Value, json};
-use tokenizers::Tokenizer;
+use tokenizers::{EncodeOptions, Tokenizer};
 
 mod w1;
 
@@ -127,12 +127,19 @@ fn cases(template: &ChatTemplate) -> Result<Vec<Case>> {
     Ok(cases)
 }
 
+fn encode_segment(tokenizer: &Tokenizer, text: &str) -> Result<Vec<u32>> {
+    let mut options = EncodeOptions::default();
+    options.add_special_tokens = false;
+    let encodings = tokenizer.encode(text, &options).wait()?;
+    let encoding = encodings
+        .first()
+        .ok_or("Tokenizer returned no encoding for input segment")?;
+    Ok(encoding.ids().to_vec())
+}
+
 fn encode(tokenizer: &Tokenizer, case: &Case) -> Result<Vec<u32>> {
     let Some((before, after)) = case.rendered.split_once(IMAGE_MARKERS) else {
-        return Ok(tokenizer
-            .encode(case.rendered.as_str(), false)?
-            .get_ids()
-            .to_vec());
+        return encode_segment(tokenizer, case.rendered.as_str());
     };
     // SwiftChatSession tokenizes the text segments independently and inserts
     // the spatial span between them. No BOS/EOS postprocessor runs.
@@ -140,19 +147,19 @@ fn encode(tokenizer: &Tokenizer, case: &Case) -> Result<Vec<u32>> {
         let id = tokenizer
             .token_to_id(marker)
             .ok_or("Missing vision token")?;
-        if tokenizer.encode(marker, false)?.get_ids() != [id] {
+        if encode_segment(tokenizer, marker)? != [id] {
             return Err(format!("{marker} does not encode as its declared single ID").into());
         }
         Ok(id)
     };
-    let mut ids = tokenizer.encode(before, false)?.get_ids().to_vec();
+    let mut ids = encode_segment(tokenizer, before)?;
     ids.push(special("<|vision_start|>")?);
     ids.extend(std::iter::repeat_n(
         special("<|image_pad|>")?,
         case.image_tokens,
     ));
     ids.push(special("<|vision_end|>")?);
-    ids.extend_from_slice(tokenizer.encode(after, false)?.get_ids());
+    ids.extend(encode_segment(tokenizer, after)?);
     Ok(ids)
 }
 
@@ -173,7 +180,7 @@ fn arm(
 ) -> Result<Vec<Vec<u32>>> {
     let start = power();
     let result = (|| {
-        let tokenizer = Tokenizer::from_bytes(pinned_bytes(path, bytes, pin)?)?;
+        let tokenizer = tokenizers::from_bytes(&pinned_bytes(path, bytes, pin)?)?;
         cases
             .iter()
             .map(|case| encode(&tokenizer, case))

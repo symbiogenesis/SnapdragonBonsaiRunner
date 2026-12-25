@@ -14,7 +14,7 @@ bonsai-native-hash = { git = "https://github.com/symbiogenesis/prism-inference",
 prism-inference = { git = "https://github.com/symbiogenesis/prism-inference", rev = "41e60cf4db076fbbd6454c3bef684698f297bd78", default-features = false, features = ["cli"] }
 const-hex = { version = "=1.20.0", default-features = false, features = ["alloc"] }
 serde_json = "=1.0.157"
-tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
+tokenizers = { version = "=1.0.1", default-features = false, features = ["bpe", "convert", "normalizers", "regex"] }
 
 [target.'cfg(windows)'.dependencies]
 bonsai-windows-process = { path = "../../../src/windows-process" }
