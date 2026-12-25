@@ -1215,6 +1215,17 @@ fn single_rows_quant_arm64(
     }
 }
 
+#[inline(always)]
+fn effective_matmul_row_align(base_align: usize, rows: usize, workers: usize) -> usize {
+    let requested = workers.clamp(1, crate::threads::MAX_WORKERS);
+    let base = base_align.max(1);
+    if base < 8 && rows >= requested.saturating_mul(8) {
+        8
+    } else {
+        base
+    }
+}
+
 /// Bit-exact matrix-vector multiplication across `1x4` SIMD tiles (or ARM64 `SDOT` kernels) and `row_workers`.
 pub(super) fn multiply_single_into(
     weights: WeightMatrix<'_>,
@@ -1224,7 +1235,7 @@ pub(super) fn multiply_single_into(
 ) {
     #[cfg(all(windows, feature = "rust-service"))]
     if !matches!(weights.data, WeightSlice::Float(_)) {
-        let align = quant_row_align(weights.data);
+        let align = effective_matmul_row_align(quant_row_align(weights.data), out.len(), workers);
         with_decode_act_buffers(
             [weights],
             input,
@@ -1239,7 +1250,8 @@ pub(super) fn multiply_single_into(
         return;
     }
     let level = simd_level();
-    row_workers::run_aligned(out, workers, 4, &|start_row, slice| {
+    let align = effective_matmul_row_align(4, out.len(), workers);
+    row_workers::run_aligned(out, workers, align, &|start_row, slice| {
         dispatch!(level, simd => single_rows_simd(simd, weights, start_row, input, slice));
     });
 }
@@ -1267,13 +1279,15 @@ fn run_single_group_with_acts(
     }
 
     #[cfg(all(windows, feature = "rust-service"))]
-    let row_align = targets
+    let base_align = targets
         .iter()
         .map(|(w, _)| quant_row_align(w.data))
         .max()
         .unwrap_or(4);
     #[cfg(not(all(windows, feature = "rust-service")))]
-    let row_align = 4_usize;
+    let base_align = 4_usize;
+    let total_out: usize = targets.iter().map(|(w, _)| w.output).sum();
+    let row_align = effective_matmul_row_align(base_align, total_out, workers);
 
     let mut offsets = [0_usize; 4];
     let mut padded_total = 0_usize;
@@ -3958,7 +3972,7 @@ pub(super) fn multiply_batch_prepared_biased_into(
             weights.input,
             workers,
         );
-        let row_align = quant_row_align(weights.data);
+        let row_align = effective_matmul_row_align(quant_row_align(weights.data), output, workers);
         let band_cols = aligned_band_cols(output, workers, row_align);
         if let Some(mut bands) =
             quant_kernels::split_row_major_bands(out, batch, output, &band_cols)
@@ -4000,13 +4014,19 @@ pub(super) fn multiply_batch_prepared_biased_into(
             transposed_scratch.resize(needed, 0.0);
         }
         let transposed = &mut transposed_scratch[..needed];
-        row_workers::run_aligned(transposed, workers, 4 * row_stride, &|elem_off, slice| {
-            let start_row = elem_off / row_stride;
-            dispatch!(
-                level,
-                simd => batch_rows_simd(simd, weights, start_row, &prepared.quads, num_quads, slice)
-            );
-        });
+        let row_align = effective_matmul_row_align(4, output, workers);
+        row_workers::run_aligned(
+            transposed,
+            workers,
+            row_align * row_stride,
+            &|elem_off, slice| {
+                let start_row = elem_off / row_stride;
+                dispatch!(
+                    level,
+                    simd => batch_rows_simd(simd, weights, start_row, &prepared.quads, num_quads, slice)
+                );
+            },
+        );
         return scatter_transposed_to_batch(
             transposed,
             row_stride,
@@ -4071,7 +4091,7 @@ pub(super) fn multiply_batch_channel_major_into(
             weights.input,
             workers,
         );
-        let row_align = quant_row_align(weights.data);
+        let row_align = effective_matmul_row_align(quant_row_align(weights.data), output, workers);
         row_workers::run_aligned(out, workers, row_align * batch, &|elem_off, slice| {
             let start_row = elem_off / batch;
             batch_rows_quant_arm64(
@@ -4098,8 +4118,9 @@ pub(super) fn multiply_batch_channel_major_into(
         let level = simd_level();
         if num_p16 > 0 && output > 0 {
             let row_stride = num_p16 * 16;
+            let row_align = effective_matmul_row_align(4, output, workers);
             if row_stride == batch {
-                row_workers::run_aligned(out, workers, 4 * batch, &|elem_off, slice| {
+                row_workers::run_aligned(out, workers, row_align * batch, &|elem_off, slice| {
                     let start_row = elem_off / batch;
                     dispatch!(
                         level,
@@ -4121,21 +4142,26 @@ pub(super) fn multiply_batch_channel_major_into(
                 transposed_scratch.resize(needed, 0.0);
             }
             let transposed = &mut transposed_scratch[..needed];
-            row_workers::run_aligned(transposed, workers, 4 * row_stride, &|elem_off, slice| {
-                let start_row = elem_off / row_stride;
-                dispatch!(
-                    level,
-                    simd => batch_f32_panels16(
-                        simd,
-                        data,
-                        start_row,
-                        weights.input,
-                        &prepared.panels16,
-                        num_p16,
-                        slice,
-                    )
-                );
-            });
+            row_workers::run_aligned(
+                transposed,
+                workers,
+                row_align * row_stride,
+                &|elem_off, slice| {
+                    let start_row = elem_off / row_stride;
+                    dispatch!(
+                        level,
+                        simd => batch_f32_panels16(
+                            simd,
+                            data,
+                            start_row,
+                            weights.input,
+                            &prepared.panels16,
+                            num_p16,
+                            slice,
+                        )
+                    );
+                },
+            );
             if workers > 1 && out.len() >= 8_192 {
                 row_workers::run_aligned(out, workers, batch, &|elem_off, dst_slice| {
                     let first_row = elem_off / batch;
@@ -4159,8 +4185,9 @@ pub(super) fn multiply_batch_channel_major_into(
     let level = simd_level();
     if num_quads > 0 && output > 0 {
         let row_stride = num_quads * 4;
+        let row_align = effective_matmul_row_align(4, output, workers);
         if row_stride == batch {
-            row_workers::run_aligned(out, workers, 4 * batch, &|elem_off, slice| {
+            row_workers::run_aligned(out, workers, row_align * batch, &|elem_off, slice| {
                 let start_row = elem_off / batch;
                 dispatch!(
                     level,
@@ -4174,13 +4201,18 @@ pub(super) fn multiply_batch_channel_major_into(
             transposed_scratch.resize(needed, 0.0);
         }
         let transposed = &mut transposed_scratch[..needed];
-        row_workers::run_aligned(transposed, workers, 4 * row_stride, &|elem_off, slice| {
-            let start_row = elem_off / row_stride;
-            dispatch!(
-                level,
-                simd => batch_rows_simd(simd, weights, start_row, &prepared.quads, num_quads, slice)
-            );
-        });
+        row_workers::run_aligned(
+            transposed,
+            workers,
+            row_align * row_stride,
+            &|elem_off, slice| {
+                let start_row = elem_off / row_stride;
+                dispatch!(
+                    level,
+                    simd => batch_rows_simd(simd, weights, start_row, &prepared.quads, num_quads, slice)
+                );
+            },
+        );
         if workers > 1 && out.len() >= 8_192 {
             row_workers::run_aligned(out, workers, batch, &|elem_off, dst_slice| {
                 let first_row = elem_off / batch;
@@ -4290,11 +4322,13 @@ pub(super) fn multiply_batch_group_biased_into(
                 prepared.input,
                 workers,
             );
-            let row_align = matrices[..count]
+            let base_align = matrices[..count]
                 .iter()
                 .map(|w| quant_row_align(w.data))
                 .max()
                 .unwrap_or(4);
+            let total_out: usize = outputs[..count].iter().sum();
+            let row_align = effective_matmul_row_align(base_align, total_out, workers);
             let (target_workers, plans) =
                 plan_group_band_buckets(&outputs[..count], row_align, workers);
             if target_workers == 0 {
@@ -4368,18 +4402,24 @@ pub(super) fn multiply_batch_group_biased_into(
             return true;
         }
         let row_stride = num_quads * 4;
+        let total_out: usize = outputs[..count].iter().sum();
+        let row_align = effective_matmul_row_align(4, total_out, workers);
         let mut offsets = [0_usize; 4];
         let mut padded_rows = 0_usize;
         for (idx, w) in matrices[..count].iter().enumerate() {
             offsets[idx] = padded_rows;
-            padded_rows += w.output.next_multiple_of(4);
+            padded_rows += w.output.next_multiple_of(row_align);
         }
         let needed = padded_rows * row_stride;
         if transposed_scratch.len() < needed {
             transposed_scratch.resize(needed, 0.0);
         }
         let transposed = &mut transposed_scratch[..needed];
-        row_workers::run_aligned(transposed, workers, 4 * row_stride, &|elem_off, slice| {
+        row_workers::run_aligned(
+            transposed,
+            workers,
+            row_align * row_stride,
+            &|elem_off, slice| {
             let start_row_global = elem_off / row_stride;
             let end_row_global = start_row_global + slice.len() / row_stride;
             for (idx, w) in matrices[..count].iter().enumerate() {
@@ -8626,5 +8666,139 @@ mod tests {
         ));
 
         Ok(())
+    }
+
+    #[test]
+    fn matmul_eight_row_aligned_dispatch_matches_single_worker_bits() {
+        assert_eq!(super::effective_matmul_row_align(4, 32, 4), 8);
+        assert_eq!(super::effective_matmul_row_align(4, 31, 4), 4);
+        assert_eq!(super::effective_matmul_row_align(8, 12, 4), 8);
+        assert_eq!(super::effective_matmul_row_align(4, 16, 1), 8);
+
+        let input = 256_usize;
+        let rows = 37_usize;
+        let batch = 3_usize;
+        let raw_in: Vec<f32> = (0..batch * input)
+            .map(|i| (f32::from(i16::try_from(i % 41).unwrap_or(0)) - 20.0) * 0.03125)
+            .collect();
+        let bias: Vec<f32> = (0..rows)
+            .map(|i| (f32::from(i16::try_from(i % 13).unwrap_or(0)) - 6.0) * 0.0625)
+            .collect();
+
+        let float_w: Vec<f32> = (0..rows * input)
+            .map(|i| (f32::from(i16::try_from((i * 7) % 53).unwrap_or(0)) - 26.0) * 0.015625)
+            .collect();
+        let mut q8_w: Vec<u8> = (0..rows * (input / 32) * 34)
+            .map(|i| u8::try_from((i * 37 + 13) % 256).unwrap_or(0))
+            .collect();
+        for (idx, block) in q8_w.chunks_exact_mut(34).enumerate() {
+            let scale = [0x3400_u16, 0x3555, 0xb400, 0x3000][idx % 4];
+            block[..2].copy_from_slice(&scale.to_le_bytes());
+        }
+        let mut q4_w: Vec<u8> = (0..rows * (input / 256) * 144)
+            .map(|i| u8::try_from((i * 53 + 19) % 256).unwrap_or(0))
+            .collect();
+        for (idx, block) in q4_w.chunks_exact_mut(144).enumerate() {
+            let d = [0x3400_u16, 0x3555, 0x3000, 0x2c00][idx % 4];
+            let dmin = [0x2c00_u16, 0x2800, 0x3000, 0x2400][idx % 4];
+            block[..2].copy_from_slice(&d.to_le_bytes());
+            block[2..4].copy_from_slice(&dmin.to_le_bytes());
+        }
+
+        let matrices = [
+            WeightMatrix {
+                input,
+                output: rows,
+                data: WeightSlice::Float(&float_w),
+            },
+            WeightMatrix {
+                input,
+                output: rows,
+                data: WeightSlice::Q8(&q8_w),
+            },
+            WeightMatrix {
+                input,
+                output: rows,
+                data: WeightSlice::Q4K(&q4_w),
+            },
+        ];
+        let mut scratch = Vec::new();
+        for (kind_idx, wm) in matrices.into_iter().enumerate() {
+            let mut single_ref = vec![0.0_f32; rows];
+            let mut single_par = vec![0.0_f32; rows];
+            multiply_single_into(wm, &raw_in[..input], 1, &mut single_ref);
+            multiply_single_into(wm, &raw_in[..input], 4, &mut single_par);
+            assert_eq!(
+                single_par.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                single_ref.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "single 8-row aligned mismatch kind={kind_idx}"
+            );
+
+            let mut batch_ref = vec![0.0_f32; batch * rows];
+            let mut batch_par = vec![0.0_f32; batch * rows];
+            let mut prep_ref = PreparedBatch::new(&raw_in, batch, input);
+            let mut prep_par = PreparedBatch::new(&raw_in, batch, input);
+            assert!(super::multiply_batch_prepared_biased_into(
+                wm,
+                &mut prep_ref,
+                &raw_in,
+                Some(&bias),
+                1,
+                &mut scratch,
+                &mut batch_ref,
+            ));
+            assert!(super::multiply_batch_prepared_biased_into(
+                wm,
+                &mut prep_par,
+                &raw_in,
+                Some(&bias),
+                4,
+                &mut scratch,
+                &mut batch_par,
+            ));
+            assert_eq!(
+                batch_par.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                batch_ref.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "batch 8-row aligned mismatch kind={kind_idx}"
+            );
+
+            // Sibling group dispatch (two identical-input projections sharing activations).
+            let mut g0_ref = vec![0.0_f32; batch * rows];
+            let mut g1_ref = vec![0.0_f32; batch * rows];
+            let mut g0_par = vec![0.0_f32; batch * rows];
+            let mut g1_par = vec![0.0_f32; batch * rows];
+            let mut prep_g_ref = PreparedBatch::new(&raw_in, batch, input);
+            let mut prep_g_par = PreparedBatch::new(&raw_in, batch, input);
+            assert!(super::multiply_batch_group_biased_into(
+                &mut [
+                    (wm, Some(bias.as_slice()), &mut g0_ref),
+                    (wm, Some(bias.as_slice()), &mut g1_ref),
+                ],
+                &mut prep_g_ref,
+                &raw_in,
+                1,
+                &mut scratch,
+            ));
+            assert!(super::multiply_batch_group_biased_into(
+                &mut [
+                    (wm, Some(bias.as_slice()), &mut g0_par),
+                    (wm, Some(bias.as_slice()), &mut g1_par),
+                ],
+                &mut prep_g_par,
+                &raw_in,
+                4,
+                &mut scratch,
+            ));
+            assert_eq!(
+                g0_par.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                g0_ref.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "group target 0 8-row aligned mismatch kind={kind_idx}"
+            );
+            assert_eq!(
+                g1_par.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                g1_ref.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "group target 1 8-row aligned mismatch kind={kind_idx}"
+            );
+        }
     }
 }

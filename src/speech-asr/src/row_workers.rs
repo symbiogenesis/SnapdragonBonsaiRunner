@@ -278,7 +278,7 @@ mod tests {
 
     #[test]
     fn asr_workers_preserve_group_alignment_and_partial_tails() {
-        for alignment in [0, 1, 4, 16, 64] {
+        for alignment in [0, 1, 4, 8, 16, 64] {
             let ranges = Mutex::new(Vec::new());
             let mut output = [0.0; 53];
             run_aligned(&mut output, 3, alignment, &|offset, rows| {
