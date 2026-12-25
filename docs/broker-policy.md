@@ -11,7 +11,7 @@ The transport follows [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html) an
 [RFC 9112](https://www.rfc-editor.org/rfc/rfc9112.html) within the subset below.
 Strict JSON visitors preserve duplicate/unknown-key rejection before constructing
 the canonical request; permissive maps or enums can erase that evidence.
-[Absolute deadlines](https://docs.rs/tokio/1.54.1/tokio/time/fn.timeout_at.html)
+[Absolute deadlines](https://docs.rs/tokio/1.55.0/tokio/time/fn.timeout_at.html)
 include expiry checks around immediately ready operations. Parser and runtime
 selection rationale lives in the [dependency audit](dependency-audit.md).
 

@@ -34,24 +34,25 @@ licenses, Prism notices and pinned artifacts. Dependency terms apply independent
 | `const-hex`, `object`, `serde-saphyr`, `granit-parser`, `thiserror`, `unicode-segmentation`, `unicase` | MIT OR Apache-2.0 (or `Apache-2.0 OR MIT`) | Retain applicable permissive license and attribution notices (`unicase` applies in standalone `tools/hexagon/sdk-reader`). |
 | `faer` 0.24.4 (`gemm`, `pulp`, `nano-gemm`, `dyn-stack`, `equator`) | MIT | Retain upstream copyright and MIT permission notices for offline `bonsai-tools` linear algebra. |
 | `ebur128` 0.1.11 (`dasp_frame`, `dasp_sample`) | MIT / MIT OR Apache-2.0 | Dev-dependency conformance oracle in `bonsai-audio`; conservatively retained in cargo metadata notice collection. |
-| `tokio` 1.54.1 | MIT | Retain copyright and permission notice. |
-| `mxc-sdk` 1.2.0 | MIT | Retain Microsoft copyright and MIT permission notice; the native PSEC integration is confined to the Windows process boundary. |
+| `tokio` 1.55.0 | MIT | Retain copyright and permission notice. |
+| `mxc-sdk` 1.3.0 | MIT | Retain Microsoft copyright and MIT permission notice; the native PSEC integration is confined to the Windows process boundary. |
 | `flatbuffers` 25.12.19 | Apache-2.0 | Retain the selected license and notices for the fixed PSEC policy encoder. |
-| `fearless_simd` 1.2.0 (Runner), 1.1.0 (external runtime) | Apache-2.0 OR MIT | Retain the applicable license/attribution for each independently pinned selection. |
+| `fearless_simd` 1.4.0 (Runner and external runtime) | Apache-2.0 OR MIT | Retain the applicable license/attribution for each independently pinned selection. |
 | `subtle` 2.6.1 | BSD-3-Clause | Retain copyright, conditions and disclaimer; respect non-endorsement. |
-| `zip` 9.5.1 | MIT | Retain the notice; enabled deflate dependencies also have permissive options. |
+| `zip` 9.10.1 | MIT | Retain the notice; enabled deflate dependencies also have permissive options. |
 | `zlib-rs` | Zlib | Retain source notices and identify altered versions. |
 | `unicode-ident` | (MIT OR Apache-2.0) AND Unicode-3.0 | Include Unicode-3.0 notices as well as the selected code license. |
 | `r-efi` | MIT OR Apache-2.0 OR LGPL-2.1-or-later | A permissive alternative is available; LGPL is not required. |
-| `eframe`, `egui`, `epaint`, `egui-wgpu`, `egui-winit`, `egui_system_font_provider` 0.38.0 | MIT OR Apache-2.0 | Retain the selected code license and attribution; embedded font terms are separate. |
-| `wgpu` and its core/HAL/type crates 30.0.1 | MIT OR Apache-2.0 | Retain the selected license and attribution. |
-| `winit` 0.30.13, `accesskit_winit` 0.34.2 | Apache-2.0 | Retain the license and applicable notices; identify modified files. |
-| `accesskit` 0.25.2, `accesskit_consumer` 0.39.2, `accesskit_windows` 0.35.2 | MIT OR Apache-2.0 | Retain the selected license and attribution. |
-| `fontique` 0.13.0, `skrifa` 0.49.0 and 0.39.0, `read-fonts` 0.46.0 and 0.36.0, `font-types` 0.12.7 and 0.10.1 | MIT OR Apache-2.0 | Retain code licenses/notices independently of the fonts they load. |
-| `harfrust` 0.15.0 | MIT | Retain the HarfBuzz developers' and Yevhenii Reizner's copyright and permission notice. |
+| `eframe`, `egui`, `epaint`, `egui-wgpu`, `egui-winit`, `egui_system_font_provider` 0.38.1 | MIT OR Apache-2.0 | Retain the selected code license and attribution; embedded font terms are separate. |
+| `wgpu` and its core/HAL/type crates 30.0.2 | MIT OR Apache-2.0 | Retain the selected license and attribution. |
+| `winit` 0.30.13, `accesskit_winit` 0.34.3 | Apache-2.0 | Retain the license and applicable notices; identify modified files. |
+| `accesskit` 0.25.2, `accesskit_consumer` 0.39.3, `accesskit_windows` 0.35.3 | MIT OR Apache-2.0 | Retain the selected license and attribution. |
+| `fontique` 0.13.0, `skrifa` 0.50.0, 0.49.0 and 0.39.0, `read-fonts` 0.47.0, 0.46.0 and 0.36.0, `font-types` 0.12.7 and 0.10.1 | MIT OR Apache-2.0 | Retain code licenses/notices independently of the fonts they load. |
+| `harfrust` 0.16.2 and 0.15.0 | MIT | Retain the HarfBuzz developers' and Yevhenii Reizner's copyright and permission notice. |
+| `filtra`, `filtra_core`, `filtra_kernels`, `filtra_types` 0.1.1 | Apache-2.0 OR MIT | Retain applicable permissive license and attribution notices for SVG filter rendering. |
 | `arboard` 3.7.0 / `clipboard-win` 5.4.3 | MIT OR Apache-2.0 / BSL-1.0 | Retain applicable clipboard code licenses/notices. |
-| `epaint_default_fonts` 0.38.0 | (MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0 | Preserve the individual font notices described below; the crate's code license does not replace them. |
-| [`latex-rust` 3.0.3](https://docs.rs/crate/latex-rust/3.0.3) | MIT OR Apache-2.0 for Rust code | Retain the code licenses and `NOTICE`, plus the [math font and color table](#math-font-and-color-table) under their own terms. |
+| `epaint_default_fonts` 0.38.1 | (MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0 | Preserve the individual font notices described below; the crate's code license does not replace them. |
+| [`latex-rust` 3.1.0](https://docs.rs/crate/latex-rust/3.1.0) | MIT OR Apache-2.0 for Rust code | Retain the code licenses and `NOTICE`, plus the [math font and color table](#math-font-and-color-table) under their own terms. |
 | Prism/ggml codec, loader and native reference portions | MIT | Retain upstream MIT notices; Apache-2.0 does not replace them. |
 
 All reviewed code packages declare licenses with permissive options. Fonts and
@@ -62,11 +63,11 @@ color data have separate terms.
 The GUI enables `accesskit`, `clipboard`, `default_fonts`, `system_fonts` and
 `wgpu_no_default_features`, with explicit wgpu DX12, Vulkan and GLES features;
 inspection, persistence and browser-link features are disabled. The
-downloaded 0.38.0 font crate embeds Hack Regular, Ubuntu Light and the small
+downloaded 0.38.1 font crate embeds Hack Regular, Ubuntu Light and the small
 `egui-icons.ttf` subset with this selection. Its optional monochrome Noto Emoji
 and full emoji-icon fonts are not enabled. See the pinned
-[font manifest](https://github.com/emilk/egui/blob/0.38.0/crates/epaint_default_fonts/Cargo.toml)
-and [embedded assets](https://github.com/emilk/egui/blob/0.38.0/crates/epaint_default_fonts/src/lib.rs).
+[font manifest](https://github.com/emilk/egui/blob/0.38.1/crates/epaint_default_fonts/Cargo.toml)
+and [embedded assets](https://github.com/emilk/egui/blob/0.38.1/crates/epaint_default_fonts/src/lib.rs).
 
 Binary distributions must retain accessible font copyright/license material
 even though the fonts are compiled into the executable. Copy the applicable

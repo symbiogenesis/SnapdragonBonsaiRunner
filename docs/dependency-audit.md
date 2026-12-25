@@ -91,11 +91,11 @@ serialization, HTTP, error and grapheme dependencies. In the process helper,
 additional authorization, isolation, COM and pipe bindings. Consumers such as
 the credential helper may independently need authorization.
 
-MXC 1.2.0 adds [cleanup on failed PSEC creation](sandboxing.md#native-integration-contract).
-With defaults disabled, 1.1.0 and 1.2.0 both resolve 127 distinct dependency
-package/version pairs beneath `mxc-sdk` on Windows ARM64 (normal and build edges).
-Only MXC's version changed in the broker, chat and tools graphs. The
-[SDK features](https://github.com/microsoft/mxc/blob/v1.2.0/src/mxc-sdk/Cargo.toml#L36-L53)
+MXC 1.3.0 retains [cleanup on failed PSEC creation](sandboxing.md#native-integration-contract)
+and adds development-only service-enumeration and Windows 365 features unused by Runner.
+With defaults disabled, 1.3.0 resolves 149 distinct dependency package/version
+pairs beneath `mxc-sdk` on Windows ARM64 (normal and build edges).
+The [SDK features](https://github.com/microsoft/mxc/blob/v1.3.0/src/mxc-sdk/Cargo.toml#L28-L54)
 still offer no ProcessContainer-only build. Full Tokio, URL/ICU and ureq's bundled
 TLS roots remain. Runner's own HTTPS client continues to select Windows system
 trust. A narrower upstream feature needs the same suspended launch and Job
@@ -127,23 +127,23 @@ not evidence of a browser frontend.
 | `httparse` | Bounded wire parsing paired with crate-local broker head/response types and no general web framework or direct `http` crate dependency. |
 | `subtle` | Constant-time byte-slice comparisons for bearer tokens, credential provisioning and mapped chunk digests need neither `std` nor `i128`. Preserve disabled release debug assertions. |
 | `sha2`, `zip` | `sha2` supplies an independent test reference and the standalone SDK reader's hashes. The broker and tools opt into `bonsai-artifacts/archive` for bounded ZIP verification and extraction. Speech builds omit ZIP. |
-| `windows-sys` | Retained at `=0.61.2` for process/credential APIs in `bonsai-windows-process` and `bonsai-windows-credentials` (and Prism helpers): `windows-sys = "=0.101.0"` pulls `windows-link 0.101.0` alongside `windows-link 0.2.1` still required by `tokio`, `mio`, and `socket2`, failing Prism's `multiple_crate_versions` check without reducing `Cargo.lock` duplicates; reopen after upstream runtime crates migrate off `0.61.2`. Broker pre-bind options use Tokio's `TcpSocket` and the native exclusive-address helper; `socket2` is transitive through Tokio. |
-| `windows`, `windows-future` | Win32, COM, and WinRT APIs in `bonsai-chat` (consolidated off `windows-sys`), including microphone permission/capture, clipboard/shell dialogs, contrast palette, and window placement. Retain `windows-future` 0.3.2 with `windows` 0.62.2; 0.100 is incompatible. |
+| `windows-sys` | Exact `=0.101.0` for process/credential APIs in `bonsai-windows-process` and `bonsai-windows-credentials`, aligned with Prism (`windows-sys = "=0.101.0"`), `tokio 1.55.0` (`windows-link 0.101.0`), and `zip 9.10.1` (`windows-sys 0.101.0`). `windows-link 0.2.1` remains transitive via `mio`, `socket2`, `mxc-sdk`, and `windows 0.62.2`; Runner's `tools/bonsai/clippy.toml`, `tools/ci/clippy.toml`, and Prism's `clippy.toml` allowlist `windows-link` alongside `windows-sys` until those upstream crates migrate. Broker pre-bind options use Tokio's `TcpSocket` and the native exclusive-address helper; `socket2` is transitive through Tokio. |
+| `windows`, `windows-core`, `windows-future` | Win32, COM, and WinRT APIs in `bonsai-chat` (consolidated off `windows-sys`), including microphone permission/capture, clipboard/shell dialogs, contrast palette, and window placement. Intentionally unified on `windows = "=0.62.2"`, `windows-core = "=0.62.2"`, and `windows-future = "=0.3.2"` to share the exact family used by `mxc-sdk 1.3.0`, `wgpu-hal 30.0.2`, `gpu-allocator 0.28.0`, `accesskit_windows 0.35.3`, and `fontique 0.13.0` without compiling a duplicate 12-crate `0.101.0` stack. Reopen when those upstream GUI/containment crates migrate to `0.101+`. |
 | `eframe`, `wgpu` | Native UI, accessibility, clipboard, fallback/system fonts and all three explicit Windows backends. |
 | `markdown-syntax` | Exact `=0.8.0`, default features disabled: shared dependency-free Markdown AST parser for `bonsai-markdown` (native response rendering; no HTML renderer or web frontend) and `bonsai-ci` (`push_markdown` AST walker replacing hand-rolled fence/link scanning, with explicit container-safe unclosed-fence checks). See [Markdown parsing](#native-markdown-parsing) for the reviewed scope and limits. |
 | `faer` | Exact `=0.24.4`, `default-features = false`, `features = ["std", "linalg"]`. Pure-Rust (AArch64 NEON via `pulp`) dense linear algebra backend in `bonsai-tools` (`dense_linalg`). The default `linalg` feature also enables local DaisyRose preparation. The source package builder explicitly enables it for `bonsai-launcher`. Shared MGS/QR, Jacobi SVD/eigen, Cholesky and GEMM helpers serve `adapter_stack`, `lora_diff_audit`, `speech_lora`, `steering_extract`, `weight_patch` and `ffn_surrogate` with deterministic `Par::Seq`, bounded `f32->f64` panels, explicit non-finite checks and preserved work/deadline accounting. |
-| `serde-saphyr` | Exact `=2.2.0`, `default-features = false`, `features = ["deserialize"]`: panic-free YAML 1.2 deserializer in CI-only `bonsai-ci` (`workflow_contracts`) with `strict_booleans: true` and duplicate-key rejection, replacing fragile indentation/line slicing. |
-| `object` | Runner selects only `pe` (implies `coff`) at `=0.41.0` with defaults disabled. `pe_format` uses the raw PE32+ types and retains bounds, section overlap, RVA, descriptor termination and streaming checks. Prism manages its own reader features. |
+| `serde-saphyr` | Exact `=3.1.0`, `default-features = false`, `features = ["deserialize"]`: panic-free YAML 1.2 deserializer in CI-only `bonsai-ci` (`workflow_contracts`) with `strict_booleans: true` and duplicate-key rejection, replacing fragile indentation/line slicing. |
+| `object` | Runner selects only `pe` (implies `coff`) at `=0.41.1` with defaults disabled. `pe_format` uses the raw PE32+ types and retains bounds, section overlap, RVA, descriptor termination and streaming checks. Prism manages its own reader features. |
 | `const-hex` | Exact `=1.20.0`, `default-features = false`, `features = ["alloc"]`: actively maintained drop-in replacement for `hex 0.4.3` across `bonsai-artifacts`, `bonsai-speech-asr`, `bonsai-windows-credentials`, `bonsai-windows-process`, `bonsai-tools`, `bonsai-ci`, and Prism (`alloc` + `core-error`). Uses NEON SIMD internally; strict raw-hex parsers (`parse_sha256_hex`) retain explicit length/character pre-checks so `0x` prefixes remain rejected. |
 | `unicase` | Exact `=2.10.0`: zero-dependency Unicode 18.0.0 full case-folding (`UniCase::unicode(...).to_folded_case()`) in standalone `tools/hexagon/sdk-reader`, replacing unmaintained `caseless` and dropping `unicode-normalization`/`tinyvec`. |
-| `thiserror`, `unicode-segmentation` | Exact `=2.0.21` and `=1.13.3` (already in `Cargo.lock` via `wgpu`/`egui`): used in `bonsai-chat` for concrete `Display`/`Error` derives (`DiffError`, `SendError`, `UnconfirmedCleanup`) without relaxing value-free boundaries, UAX #29 grapheme tokenization in `branch_diff`, and grapheme-aligned undo diff bounds in `draft_buffer::Buffer::replace_with` (keeping `egui::TextBuffer` `CharIndex` scalar math intact). |
+| `thiserror`, `unicode-segmentation` | Exact `=2.0.24` and `=1.14.0` (already in `Cargo.lock` via `wgpu`/`egui`): used in `bonsai-chat` for concrete `Display`/`Error` derives (`DiffError`, `SendError`, `UnconfirmedCleanup`) without relaxing value-free boundaries, UAX #29 grapheme tokenization in `branch_diff`, and grapheme-aligned undo diff bounds in `draft_buffer::Buffer::replace_with` (keeping `egui::TextBuffer` `CharIndex` scalar math intact). |
 | `ebur128` | Exact `=0.1.11`, `default-features = false`: `[dev-dependencies]` BS.1770-4 / EBU Tech 3341 differential oracle in `bonsai-audio` (`loudness.rs`), keeping `bonsai-audio` runtime zero-dependency. |
-| `resvg` | Exact `=0.50.0`, defaults disabled, `text` feature only (no `svgz`, `raster-images`, `system-fonts` or `memmap-fonts`): dual MIT/Apache-2.0 pure Rust SVG rasterization inside the offline `--markdown-worker` container, using bundled `epaint_default_fonts` with external/data `href` resolvers disabled. |
+| `resvg` | Exact `=0.51.0`, defaults disabled, `text` feature only (no `svgz`, `raster-images`, `system-fonts` or `memmap-fonts`): dual MIT/Apache-2.0 pure Rust SVG rasterization inside the offline `--markdown-worker` container, using bundled `epaint_default_fonts` via `EmbeddedFontResolver` with external/data `href` resolvers disabled and `filtra` 0.1.1 filter rendering. |
 | `png` | Exact `=0.18.1`, `default-features = false`: dual MIT/Apache-2.0 pure Rust PNG encoder already in `Cargo.lock`, used in `bonsai-chat` for user-initiated `IFileSaveDialog` PNG export of rasterized generated SVGs. |
 | `egui_kittest`, `egui_system_font_provider` | Test harness/font checks; capture-only splitting offers little while production needs graphics. |
 | `toml` | Tools and CI parse Cargo configuration and manifests with `parse`, `serde` and `std`. CI edits individual version and pin spans with `toml::de::DeTable` and `toml::Spanned`. |
 | `ureq` | Synchronous HTTPS for native provisioning, updates and CI. Reuse the workspace pin with defaults, automatic compression and cookies disabled; Windows selects Schannel and system trust through native-tls-no-default and PlatformVerifier, portable checks select Rustls. No new async runtime is required. |
-| `fearless_simd` | Pinned safe SIMD (`=1.3.0` in Runner speech and the active external runtime, with independent locks). ASR uses it in `validate_pcm` and the Rust `frontend`/`encoder`/`decoder`/`packed` SIMD kernels; TTS uses it in the serving Rust `engine`/`codec` modules. |
+| `fearless_simd` | Pinned safe SIMD (`=1.4.0` in Runner speech and the active external runtime, with independent locks). ASR uses it in `validate_pcm` and the Rust `frontend`/`encoder`/`decoder`/`packed` SIMD kernels; TTS uses it in the serving Rust `engine`/`codec` modules. |
 | `bonsai-gguf` | Pinned Prism Git revision in the [workspace manifest](../Cargo.toml) with `default-features = false`. The checked `Read + Seek` index parser serves ASR and TTS. It validates tightly packed tensor extents and zero padding, with cancellation available to ASR. Speech keeps its model-specific policies and tensor validation. |
 | `bonsai-native-hash` | Pinned Prism Git revision in the [workspace manifest](../Cargo.toml). Shared Windows CNG / portable SHA-256 streaming serves `bonsai-windows-credentials`, `bonsai-artifacts`, `bonsai-tools`, `bonsai-speech-asr`, `bonsai-speech-tts`, and `bonsai-ci`, avoiding duplicated CNG FFI handles and reducing direct `sha2` edges to independent dev-test verification. |
 | `bonsai-neon-dot` | Pinned Prism Git revision in the [workspace manifest](../Cargo.toml). The ARM64 `SDOT`/`I8MM`/`FCVTL`/`FCVTN` capability and `kquants` (`quantize_row_q8_0`, `quantize_row_q8_k`, row/4-row/repacked dot and GEMM) boundary serves `bonsai-windows-process`, `bonsai-speech-tts`, and `bonsai-speech-asr` (`widen_f16_four`, `widen_f16_eight`, `widen_f16_slice`, `narrow_f32_to_f16_slice`, `dot_q8_0_block`, `smmla_q8_0_4x2`, `has_dotprod`, `has_i8mm`). Retires direct workspace `half` usage alongside `bonsai-ternary` (`half` remains transitive-only in `Cargo.lock` via graphics/image crates). |
@@ -238,7 +238,7 @@ acceptance remain separate obligations in [PLAN.md](../PLAN.md).
 
 ### Offline LaTeX math
 
-`bonsai-markdown` pins `latex-rust = "=3.0.3"` with defaults disabled and only
+`bonsai-markdown` pins `latex-rust = "=3.1.0"` with defaults disabled and only
 `std` enabled. The worker uses its embedded STIX Two Math font and SVG path
 output. This adds `skrifa` 0.39.0, `read-fonts` 0.36.0 and `font-types` 0.10.1
 alongside the existing font stack. The release collector includes the
@@ -256,10 +256,11 @@ baseline) followed by one coverage byte per pixel. The parent enforces the
 
 ### Offline SVG parsing and rasterization
 
-`bonsai-markdown` pins `resvg = "=0.50.0"` (`default-features = false`,
-`features = ["text"]`), resolving `usvg = "=0.50.0"`, `roxmltree = "=0.21.2"`,
-`simplecss = "=0.2.2"`, `svgtypes = "=0.16.2"`, `fontdb = "=0.24.0"` and
-`tiny-skia = "=0.12.0"` alongside in-memory `epaint_default_fonts = "=0.38.0"`.
+`bonsai-markdown` pins `resvg = "=0.51.0"` (`default-features = false`,
+`features = ["text"]`), resolving `usvg = "=0.51.0"`, `roxmltree = "=0.21.3"`,
+`simplecss = "=0.2.2"`, `svgtypes = "=0.16.2"`, `filtra`/`filtra_core`/
+`filtra_kernels`/`filtra_types` `0.1.1` (with `fearless_simd = "=1.4.0"`) and
+`tiny-skia = "=0.12.0"` alongside in-memory `epaint_default_fonts = "=0.38.1"`.
 `bonsai-chat` has no normal dependency on `bonsai-markdown` or `resvg`; production
 SVG inspection and CPU rasterization execute only inside the offline MXC/PSEC
 `--markdown-worker` process, with no network stack in `bonsai-markdown`'s crate
@@ -268,17 +269,19 @@ graph and kernel-enforced `SandboxNetwork::Offline` denial.
 Source review of the pinned closure establishes that the renderer provides **no
 scripting, event, animation, DOM, network or host-font capabilities**:
 
-- `resvg`, `usvg`, `roxmltree`, `simplecss` and `bonsai-markdown` set
-  `#![forbid(unsafe_code)]` (or contain zero `unsafe` tokens). Transitive `unsafe`
-  inside the untrusted worker is confined to SIMD and zero-copy data primitives
-  (`tiny-skia`, `bytemuck`, `yoke`, `stable_deref_trait`, `base64`, `crc32fast`,
-  `zlib-rs`) and never enters the trusted UI process.
+- `resvg`, `usvg`, `roxmltree`, `simplecss`, `filtra`, `filtra_kernels`,
+  `filtra_types` and `bonsai-markdown` set `#![forbid(unsafe_code)]` (or contain
+  zero `unsafe` tokens). Transitive `unsafe` inside the untrusted worker is
+  confined to SIMD and zero-copy data primitives (`tiny-skia`, `bytemuck`,
+  `yoke`, `stable_deref_trait`, `base64`, `crc32fast`, `zlib-rs`) and never
+  enters the trusted UI process.
 - `usvg` disables `svgz`, `system-fonts`, `memmap-fonts` and `raster-images`; its
   closed element/attribute tables omit `<script>`, `<foreignObject>`, SMIL
   `<animate*>`/`<set>`, HTML/media elements and all `on*` event attributes.
-- `fontdb` resolves with empty features (`fs`, `memmap` and `fontconfig` disabled),
-  compiling out filesystem and system-font discovery; only bundled `UBUNTU_LIGHT`
-  and `HACK_REGULAR` bytes are loaded into a shared read-only database.
+- `usvg 0.51.0` removes the `fontdb` dependency; `EmbeddedFontResolver` in
+  `src/markdown/src/svg.rs` supplies the static bundled `UBUNTU_LIGHT` and
+  `HACK_REGULAR` slices directly with no filesystem, fontconfig or memory-map
+  discovery.
 - `simplecss` skips all CSS `@`-rules (`@import`, `@font-face`) without fetching
   URLs, and `roxmltree` runs with `entity_resolver: None`.
 
