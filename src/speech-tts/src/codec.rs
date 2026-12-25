@@ -603,13 +603,23 @@ fn conv1d_tail_oc_frames_acc<S: Simd, const F: usize>(
     out
 }
 
-#[inline]
-fn conv1d_unpacked_row_frames_acc<const F: usize>(
+#[expect(
+    clippy::inline_always,
+    reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
+)]
+#[inline(always)]
+fn conv1d_unpacked_row_frames_acc_simd<S: Simd, const F: usize>(
+    simd: S,
     w_row: &[f32],
     ext: &[f32],
     (first_frame, f, stride, in_c, kernel, dilation): (usize, usize, usize, usize, usize, usize),
 ) -> [f32; F] {
-    let mut acc = [0.0_f32; F];
+    let zero = f32x4::splat(simd, 0.0_f32);
+    let mut acc0 = [zero; F];
+    let mut acc1 = [zero; F];
+    let mut acc2 = [zero; F];
+    let mut acc3 = [zero; F];
+    let mut tail_acc = [0.0_f32; F];
     let f_offs: [usize; F] = core::array::from_fn(|df| (first_frame + f + df) * stride);
     for k in 0..kernel {
         let tap_shift = k * dilation;
@@ -618,13 +628,96 @@ fn conv1d_unpacked_row_frames_acc<const F: usize>(
             &ext[off..off + in_c]
         });
         let w_k = &w_row[k * in_c..(k + 1) * in_c];
-        for (ic, &wv) in w_k.iter().enumerate() {
+        let (w16, w_rem16) = w_k.as_chunks::<16>();
+        for (chunk_idx, wc) in w16.iter().enumerate() {
+            let base = chunk_idx * 16;
+            let wv0 = f32x4::from_slice(simd, &wc[0..4]);
+            let wv1 = f32x4::from_slice(simd, &wc[4..8]);
+            let wv2 = f32x4::from_slice(simd, &wc[8..12]);
+            let wv3 = f32x4::from_slice(simd, &wc[12..16]);
             for df in 0..F {
-                acc[df] = x_rows[df][ic].mul_add(wv, acc[df]);
+                let x = &x_rows[df][base..base + 16];
+                acc0[df] = f32x4::from_slice(simd, &x[0..4]).mul_add(wv0, acc0[df]);
+                acc1[df] = f32x4::from_slice(simd, &x[4..8]).mul_add(wv1, acc1[df]);
+                acc2[df] = f32x4::from_slice(simd, &x[8..12]).mul_add(wv2, acc2[df]);
+                acc3[df] = f32x4::from_slice(simd, &x[12..16]).mul_add(wv3, acc3[df]);
+            }
+        }
+        let rem16_base = w16.len() * 16;
+        let (w4, w_tail) = w_rem16.as_chunks::<4>();
+        for (chunk_idx, wc) in w4.iter().enumerate() {
+            let base = rem16_base + chunk_idx * 4;
+            let wv = f32x4::from_slice(simd, wc);
+            for df in 0..F {
+                let xv = f32x4::from_slice(simd, &x_rows[df][base..base + 4]);
+                acc0[df] = xv.mul_add(wv, acc0[df]);
+            }
+        }
+        let tail_base = rem16_base + w4.len() * 4;
+        for (t_idx, &wv) in w_tail.iter().enumerate() {
+            let ic = tail_base + t_idx;
+            for df in 0..F {
+                tail_acc[df] = x_rows[df][ic].mul_add(wv, tail_acc[df]);
             }
         }
     }
-    acc
+    core::array::from_fn(|df| {
+        reduce_f32x4((acc0[df] + acc1[df]) + (acc2[df] + acc3[df])) + tail_acc[df]
+    })
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
+)]
+#[inline(always)]
+fn validate_finite_and_clamp_pcm_simd<S: Simd>(simd: S, audio: &mut [f32]) -> bool {
+    let lo = f32x4::splat(simd, -1.0_f32);
+    let hi = f32x4::splat(simd, 1.0_f32);
+    let inf = f32x4::splat(simd, f32::INFINITY);
+    let (chunks16, rem16) = audio.as_chunks_mut::<16>();
+    for chunk in chunks16 {
+        let v0 = f32x4::from_slice(simd, &chunk[0..4]);
+        let v1 = f32x4::from_slice(simd, &chunk[4..8]);
+        let v2 = f32x4::from_slice(simd, &chunk[8..12]);
+        let v3 = f32x4::from_slice(simd, &chunk[12..16]);
+        let finite = v0.abs().simd_lt(inf)
+            & v1.abs().simd_lt(inf)
+            & v2.abs().simd_lt(inf)
+            & v3.abs().simd_lt(inf);
+        if !finite.all_true() {
+            return false;
+        }
+        v0.simd_lt(lo)
+            .select(lo, hi.simd_lt(v0).select(hi, v0))
+            .store_slice(&mut chunk[0..4]);
+        v1.simd_lt(lo)
+            .select(lo, hi.simd_lt(v1).select(hi, v1))
+            .store_slice(&mut chunk[4..8]);
+        v2.simd_lt(lo)
+            .select(lo, hi.simd_lt(v2).select(hi, v2))
+            .store_slice(&mut chunk[8..12]);
+        v3.simd_lt(lo)
+            .select(lo, hi.simd_lt(v3).select(hi, v3))
+            .store_slice(&mut chunk[12..16]);
+    }
+    let (chunks4, tail) = rem16.as_chunks_mut::<4>();
+    for chunk in chunks4 {
+        let v = f32x4::from_slice(simd, chunk);
+        if !v.abs().simd_lt(inf).all_true() {
+            return false;
+        }
+        v.simd_lt(lo)
+            .select(lo, hi.simd_lt(v).select(hi, v))
+            .store_slice(chunk);
+    }
+    for sample in tail {
+        if !sample.is_finite() {
+            return false;
+        }
+        *sample = sample.clamp(-1.0_f32, 1.0_f32);
+    }
+    true
 }
 
 #[expect(
@@ -894,7 +987,8 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
                 let f_end = (f_start + f_tile).min(num_frames);
                 let mut f = f_start;
                 while f + 4 <= f_end {
-                    let vals = conv1d_unpacked_row_frames_acc::<4>(
+                    let vals = conv1d_unpacked_row_frames_acc_simd::<S, 4>(
+                        simd,
                         w_row,
                         ext,
                         (first_frame, f, stride, in_c, kernel, dilation),
@@ -907,7 +1001,8 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
                     f += 4;
                 }
                 while f < f_end {
-                    let [val] = conv1d_unpacked_row_frames_acc::<1>(
+                    let [val] = conv1d_unpacked_row_frames_acc_simd::<S, 1>(
+                        simd,
                         w_row,
                         ext,
                         (first_frame, f, stride, in_c, kernel, dilation),
@@ -1330,7 +1425,8 @@ fn conv1d_oc_band_simd<S: Simd>(
             let bias_val = bias_rows.map_or(0.0_f32, |b| b[oc]);
             let mut f = 0_usize;
             while f + 4 <= num_frames {
-                let vals = conv1d_unpacked_row_frames_acc::<4>(
+                let vals = conv1d_unpacked_row_frames_acc_simd::<S, 4>(
+                    simd,
                     w_row,
                     ext,
                     (0, f, stride, in_c, kernel, dilation),
@@ -1352,7 +1448,8 @@ fn conv1d_oc_band_simd<S: Simd>(
                 f += 4;
             }
             while f < num_frames {
-                let [val] = conv1d_unpacked_row_frames_acc::<1>(
+                let [val] = conv1d_unpacked_row_frames_acc_simd::<S, 1>(
+                    simd,
                     w_row,
                     ext,
                     (0, f, stride, in_c, kernel, dilation),
@@ -4117,36 +4214,48 @@ impl CausalConv1d {
             let n_snake_full = (n_snake.a.as_slice(), n_snake.inv_b.as_slice());
             let chunk_frames = out_frames.div_ceil(workers).max(1);
             let chunk_elems = chunk_frames * self.out_c;
-            let mut tasks: Vec<(usize, &mut [f32], &mut [f32])> = out
+            let mut tasks: [Option<(usize, &mut [f32], &mut [f32])>; 18] =
+                core::array::from_fn(|_| None);
+            let mut task_count = 0_usize;
+            for (i, (o, no)) in out
                 .chunks_mut(chunk_elems)
                 .zip(n_out.chunks_mut(chunk_elems))
                 .enumerate()
-                .map(|(i, (o, no))| (i * chunk_elems, o, no))
-                .collect();
-            row_workers::run_slice_aligned(&mut tasks, workers, 1, &|_, worker_tasks| {
-                for (offset, output, next_output) in worker_tasks {
-                    let offset = *offset;
-                    let first_frame = offset / self.out_c;
-                    let worker_frames = output.len() / self.out_c;
-                    let res_slice = residual.map(|r| &r[offset..offset + output.len()]);
-                    dispatch!(
-                        level,
-                        simd => conv1d_oc_outer_time_first_simd(
-                            simd,
-                            weight_packed,
-                            bias,
-                            res_slice,
-                            snake_full,
-                            Some(n_snake_full),
-                            ext,
-                            (first_frame, worker_frames, stride, packed_16),
-                            geom,
-                            output,
-                            Some(next_output),
-                        )
-                    );
-                }
-            });
+            {
+                tasks[i] = Some((i * chunk_elems, o, no));
+                task_count += 1;
+            }
+            row_workers::run_slice_aligned(
+                &mut tasks[..task_count],
+                workers,
+                1,
+                &|_, worker_tasks| {
+                    for (offset, output, next_output) in worker_tasks.iter_mut().flatten() {
+                        let offset = *offset;
+                        let first_frame = offset / self.out_c;
+                        let worker_frames = output.len() / self.out_c;
+                        let res_slice = residual.map(|r| &r[offset..offset + output.len()]);
+                        let output: &mut [f32] = output;
+                        let next_output: &mut [f32] = next_output;
+                        dispatch!(
+                            level,
+                            simd => conv1d_oc_outer_time_first_simd(
+                                simd,
+                                weight_packed,
+                                bias,
+                                res_slice,
+                                snake_full,
+                                Some(n_snake_full),
+                                ext,
+                                (first_frame, worker_frames, stride, packed_16),
+                                geom,
+                                output,
+                                Some(next_output),
+                            )
+                        );
+                    }
+                },
+            );
         } else {
             row_workers::run_aligned(out, workers, self.out_c, &|offset, output| {
                 let first_frame = offset / self.out_c;
@@ -6059,14 +6168,12 @@ impl DacDecoder {
         )?;
         // Clamping infinity would turn a failed graph into apparently valid
         // full-scale PCM before Codec's final finite-output admission.
-        if audio.iter().any(|sample| !sample.is_finite()) {
+        let level = Level::new();
+        if !dispatch!(level, simd => validate_finite_and_clamp_pcm_simd(simd, audio)) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Invalid DAC numerical result.",
             ));
-        }
-        for sample in audio.iter_mut() {
-            *sample = sample.clamp(-1.0_f32, 1.0_f32);
         }
         Ok(audio.as_slice())
     }
@@ -8368,6 +8475,112 @@ mod tests {
                         got_sc.to_bits(),
                         "tanh fast-path 0-ULP mismatch at quad={quad:?} lane={lane} z={z}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unpacked_conv1d_simd_matches_f64_and_parallel_streaming_bits() -> std::io::Result<()> {
+        for (in_c, out_c, kernel, dilation) in [
+            (1_usize, 1_usize, 7_usize, 1_usize),
+            (5, 3, 3, 2),
+            (16, 1, 7, 1),
+            (48, 1, 7, 1),
+            (53, 3, 5, 1),
+            (96, 1, 7, 1),
+        ] {
+            let weight = values(out_c * in_c * kernel);
+            let bias = values(out_c);
+            let conv = CausalConv1d::from_oc_ic_k(
+                out_c,
+                in_c,
+                kernel,
+                dilation,
+                1,
+                PadMode::Constant,
+                weight.clone(),
+                Some(bias.clone()),
+            )?;
+            let ctx = conv.stream_context_frames();
+            let frames = 11_usize;
+            let input = values(frames * in_c);
+            let (offline, out_frames) = conv.forward(&input, frames)?;
+            assert_eq!(out_frames, frames);
+
+            let mut state_s = vec![0.0_f32; ctx * in_c];
+            let streamed = conv.forward_stream(&input, frames, &mut state_s)?;
+            assert_f32_bits_eq(
+                &streamed,
+                &offline,
+                &format!("unpacked conv1d stream in_c={in_c} out_c={out_c}"),
+            );
+
+            let mut state_p = vec![0.0_f32; ctx * in_c];
+            let parallel = conv.forward_stream_parallel(&input, frames, &mut state_p, 4)?;
+            assert_f32_bits_eq(
+                &parallel,
+                &offline,
+                &format!("unpacked conv1d parallel in_c={in_c} out_c={out_c}"),
+            );
+            assert_eq!(state_p, state_s);
+
+            for t in 0..frames {
+                for oc in 0..out_c {
+                    let mut ref_acc = f64::from(bias[oc]);
+                    for k in 0..kernel {
+                        let src_t = t + k * dilation;
+                        if src_t >= ctx {
+                            let in_t = src_t - ctx;
+                            for ic in 0..in_c {
+                                ref_acc += f64::from(weight[(oc * in_c + ic) * kernel + k])
+                                    * f64::from(input[in_t * in_c + ic]);
+                            }
+                        }
+                    }
+                    let got = f64::from(offline[t * out_c + oc]);
+                    let tol = 1.0e-5 * ref_acc.abs().max(1.0);
+                    assert!(
+                        (got - ref_acc).abs() <= tol,
+                        "unpacked conv1d f64 mismatch in_c={in_c} out_c={out_c} t={t} oc={oc}: got={got} ref={ref_acc}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn validate_finite_and_clamp_pcm_simd_matches_scalar_bits_and_rejects_nonfinite() {
+        let level = fearless_simd::Level::new();
+        for len in 0_usize..=35 {
+            let src: Vec<f32> = (0..len)
+                .map(|i| match i % 7 {
+                    0 => -0.0_f32,
+                    1 => 0.0_f32,
+                    2 => -1.5_f32,
+                    3 => 1.75_f32,
+                    4 => -1.0_f32,
+                    5 => 1.0_f32,
+                    _ => -0.25_f32,
+                })
+                .collect();
+            let mut got = src.clone();
+            assert!(fearless_simd::dispatch!(
+                level,
+                simd => super::validate_finite_and_clamp_pcm_simd(simd, &mut got)
+            ));
+            let expected: Vec<f32> = src.iter().map(|s| s.clamp(-1.0_f32, 1.0_f32)).collect();
+            assert_f32_bits_eq(&got, &expected, &format!("clamp len={len}"));
+
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                for bad_idx in 0..len {
+                    let mut bad_buf = src.clone();
+                    bad_buf[bad_idx] = bad;
+                    assert!(!fearless_simd::dispatch!(
+                        level,
+                        simd => super::validate_finite_and_clamp_pcm_simd(simd, &mut bad_buf)
+                    ));
                 }
             }
         }
