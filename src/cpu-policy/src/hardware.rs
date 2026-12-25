@@ -181,6 +181,83 @@ impl SnapdragonFamily {
     }
 }
 
+/// Native speculative decoding mode selection.
+///
+/// Defaults to [`Self::None`]; both [`Self::Suffix`] and [`Self::Mtp`] require
+/// explicit opt-in so production defaults remain unchanged.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum SpeculativeMode {
+    /// Disable speculative decoding (`--spec-type none`).
+    #[default]
+    None,
+    /// Prompt-suffix speculative drafting (`--spec-type suffix`).
+    Suffix,
+    /// Multi-token prediction speculative drafting (`--spec-type mtp`, B25-2 opt-in).
+    Mtp,
+}
+
+impl SpeculativeMode {
+    /// Exact canonical CLI and JSON spelling for this speculative mode.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Suffix => "suffix",
+            Self::Mtp => "mtp",
+        }
+    }
+
+    /// Parse only an exact canonical CLI spelling.
+    #[must_use]
+    pub fn from_cli(value: &str) -> Option<Self> {
+        match value {
+            "none" => Some(Self::None),
+            "suffix" => Some(Self::Suffix),
+            "mtp" => Some(Self::Mtp),
+            _ => None,
+        }
+    }
+
+    /// Whether speculative decoding is explicitly enabled.
+    #[must_use]
+    pub const fn is_enabled(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
+/// Explicit opt-in flags for experimental Hexagon and Adreno Vulkan trial modes.
+///
+/// Every flag defaults to `false` so existing production defaults and lock files
+/// remain unchanged unless a caller explicitly opts in.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AcceleratorTrialOptions {
+    /// Opt in to 16-arena Hexagon v81 full-model placement (`--hexagon-full-residency`).
+    #[serde(default)]
+    pub hexagon_full_residency: bool,
+    /// Opt in to resident Hexagon tiled prefill with `N > 1` (`--hexagon-prefill-n-gt-1`).
+    #[serde(default)]
+    pub hexagon_prefill_n_gt_1: bool,
+    /// Opt in to Adreno Vulkan cooperative-matrix prefill (`--vulkan-coopmat-prefill`).
+    #[serde(default)]
+    pub vulkan_coopmat_prefill: bool,
+    /// Opt in to Adreno Vulkan chunkwise GDN prefill (`--vulkan-chunkwise-gdn`).
+    #[serde(default)]
+    pub vulkan_chunkwise_gdn: bool,
+}
+
+impl AcceleratorTrialOptions {
+    /// Whether any experimental accelerator trial flag is explicitly enabled.
+    #[must_use]
+    pub const fn any_enabled(self) -> bool {
+        self.hexagon_full_residency
+            || self.hexagon_prefill_n_gt_1
+            || self.vulkan_coopmat_prefill
+            || self.vulkan_chunkwise_gdn
+    }
+}
+
 struct Object<T>(T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {

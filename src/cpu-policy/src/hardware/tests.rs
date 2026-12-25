@@ -486,3 +486,67 @@ fn frozen_profile_classes_and_ceilings_validate_and_reject_invalid_bounds() -> R
     );
     Ok(())
 }
+
+#[test]
+fn speculative_mode_and_accelerator_trial_options_default_off_and_preserve_budgets()
+-> Result<(), String> {
+    assert_eq!(SpeculativeMode::default(), SpeculativeMode::None);
+    assert!(!SpeculativeMode::None.is_enabled());
+    assert!(SpeculativeMode::Suffix.is_enabled());
+    assert!(SpeculativeMode::Mtp.is_enabled());
+    for (mode, expected) in [
+        (SpeculativeMode::None, "none"),
+        (SpeculativeMode::Suffix, "suffix"),
+        (SpeculativeMode::Mtp, "mtp"),
+    ] {
+        assert_eq!(mode.as_str(), expected);
+        assert_eq!(SpeculativeMode::from_cli(expected), Some(mode));
+        assert_eq!(
+            serde_json::to_value(mode).map_err(|err| err.to_string())?,
+            json!(expected)
+        );
+        let decoded: SpeculativeMode =
+            serde_json::from_value(json!(expected)).map_err(|err| err.to_string())?;
+        assert_eq!(decoded, mode);
+    }
+    for invalid in ["", "MTP", "ngram", "suffix-mtp", "mtp\n"] {
+        assert_eq!(SpeculativeMode::from_cli(invalid), None, "{invalid}");
+    }
+
+    let defaults = AcceleratorTrialOptions::default();
+    assert!(!defaults.hexagon_full_residency);
+    assert!(!defaults.hexagon_prefill_n_gt_1);
+    assert!(!defaults.vulkan_coopmat_prefill);
+    assert!(!defaults.vulkan_chunkwise_gdn);
+    assert!(!defaults.any_enabled());
+
+    let empty: AcceleratorTrialOptions =
+        serde_json::from_str("{}").map_err(|err| err.to_string())?;
+    assert_eq!(empty, defaults);
+    assert!(serde_json::from_str::<AcceleratorTrialOptions>(r#"{"unknown_flag":true}"#).is_err());
+
+    let opted_in: AcceleratorTrialOptions = serde_json::from_str(
+        r#"{"hexagon_full_residency":true,"hexagon_prefill_n_gt_1":true,"vulkan_coopmat_prefill":true,"vulkan_chunkwise_gdn":true}"#,
+    )
+    .map_err(|err| err.to_string())?;
+    assert!(opted_in.any_enabled());
+    assert!(opted_in.hexagon_full_residency);
+    assert!(opted_in.hexagon_prefill_n_gt_1);
+    assert!(opted_in.vulkan_coopmat_prefill);
+    assert!(opted_in.vulkan_chunkwise_gdn);
+
+    // X1 (8/12) and X2 (8/16) decode/prefill worker budgets remain unchanged.
+    assert_eq!(
+        SnapdragonFamily::default_native_row_worker_budget(Some(SnapdragonFamily::XElite)),
+        (8, 12)
+    );
+    assert_eq!(
+        SnapdragonFamily::default_native_row_worker_budget(Some(SnapdragonFamily::X2EliteExtreme)),
+        (8, 16)
+    );
+    assert_eq!(
+        SnapdragonFamily::default_native_row_worker_budget(None),
+        (4, 4)
+    );
+    Ok(())
+}
