@@ -91,10 +91,7 @@ fn q4_k_rows<S: Simd, const N: usize>(simd: S, sources: [&[u8]; N], input: &[f32
     for group in 0..8 {
         let params = row_scales_min.map(|(scale, minimum, scales)| {
             let (s, m) = unpack_q4_k_scale_min(group, scales);
-            (
-                f32x4::splat(simd, scale * f32::from(s)),
-                f32x4::splat(simd, minimum * f32::from(m)),
-            )
+            (scale * f32::from(s), minimum * f32::from(m))
         });
         for part in 0..2 {
             let input_start = group * 32 + part * 16;
@@ -108,6 +105,8 @@ fn q4_k_rows<S: Simd, const N: usize>(simd: S, sources: [&[u8]; N], input: &[f32
                     packed >> 4
                 };
                 let (multiplier, offset) = params[row_index];
+                let multiplier = f32x4::splat(simd, multiplier);
+                let offset = f32x4::splat(simd, offset);
                 // Separate multiply/subtract preserves decode_block's rounding.
                 let weights = unsigned_lanes(simd, quants).map(|quant| multiplier * quant - offset);
                 dots[row_index].push_loaded(weights, inputs);
@@ -195,9 +194,26 @@ fn load_f16x4<S: Simd>(simd: S, source: &[u8]) -> f32x4<S> {
     f32x4::from_slice(simd, &bonsai_neon_dot::widen_f16_four(&bits))
 }
 
-// Interleave four ordinary floating-point rows, retaining one output per SIMD
-// lane. Each lane still adds its products from left to right without FMA, so
-// this removes the scalar cross-row gather bottleneck without changing its bits.
+#[inline(always)]
+fn load_f16x8<S: Simd>(simd: S, source: &[u8]) -> [f32x4<S>; 2] {
+    let bits = [
+        u16::from_le_bytes([source[0], source[1]]),
+        u16::from_le_bytes([source[2], source[3]]),
+        u16::from_le_bytes([source[4], source[5]]),
+        u16::from_le_bytes([source[6], source[7]]),
+        u16::from_le_bytes([source[8], source[9]]),
+        u16::from_le_bytes([source[10], source[11]]),
+        u16::from_le_bytes([source[12], source[13]]),
+        u16::from_le_bytes([source[14], source[15]]),
+    ];
+    let [lo, hi] = bonsai_neon_dot::widen_f16_eight(&bits);
+    [f32x4::from_slice(simd, &lo), f32x4::from_slice(simd, &hi)]
+}
+
+// Interleave eight (then four) ordinary floating-point rows, retaining one
+// output per SIMD lane. Each lane still adds its products from left to right
+// without FMA, removing the scalar cross-row gather bottleneck and halving
+// activation loads / F16 widens without changing result bits.
 #[inline(always)]
 pub(super) fn rows<S: Simd>(
     simd: S,
@@ -213,38 +229,215 @@ pub(super) fn rows<S: Simd>(
     let row_bytes = input.len() / block * size;
     let mut processed = 0;
     if matches!(kind, 0 | 1) {
+        let col_chunks8 = input.len() / 8;
+        let rem4_start = col_chunks8 * 8;
         let col_chunks = input.len() / 4;
         let tail_start = col_chunks * 4;
-        for output in destination.as_chunks_mut::<4>().0 {
+        for output in destination.as_chunks_mut::<8>().0 {
+            let start = processed * row_bytes;
+            let r: [&[u8]; 8] = std::array::from_fn(|i| {
+                &source[start + i * row_bytes..start + (i + 1) * row_bytes]
+            });
+            let mut sum_lo = f32x4::from_slice(simd, &output[0..4]);
+            let mut sum_hi = f32x4::from_slice(simd, &output[4..8]);
+            if kind == 0 {
+                for chunk_idx in 0..col_chunks {
+                    let col_base = chunk_idx * 4;
+                    let b_base = col_base * 4;
+                    let cols_lo = transpose_4x4(
+                        simd,
+                        [
+                            load_f32x4_le(simd, &r[0][b_base..b_base + 16]),
+                            load_f32x4_le(simd, &r[1][b_base..b_base + 16]),
+                            load_f32x4_le(simd, &r[2][b_base..b_base + 16]),
+                            load_f32x4_le(simd, &r[3][b_base..b_base + 16]),
+                        ],
+                    );
+                    let cols_hi = transpose_4x4(
+                        simd,
+                        [
+                            load_f32x4_le(simd, &r[4][b_base..b_base + 16]),
+                            load_f32x4_le(simd, &r[5][b_base..b_base + 16]),
+                            load_f32x4_le(simd, &r[6][b_base..b_base + 16]),
+                            load_f32x4_le(simd, &r[7][b_base..b_base + 16]),
+                        ],
+                    );
+                    let in4 = &input[col_base..col_base + 4];
+                    for k in 0..4 {
+                        let act = f32x4::splat(simd, in4[k]);
+                        sum_lo += cols_lo[k] * act;
+                        sum_hi += cols_hi[k] * act;
+                    }
+                }
+            } else {
+                for chunk8 in 0..col_chunks8 {
+                    let col_base = chunk8 * 8;
+                    let b_base = col_base * 2;
+                    let w = [
+                        load_f16x8(simd, &r[0][b_base..b_base + 16]),
+                        load_f16x8(simd, &r[1][b_base..b_base + 16]),
+                        load_f16x8(simd, &r[2][b_base..b_base + 16]),
+                        load_f16x8(simd, &r[3][b_base..b_base + 16]),
+                        load_f16x8(simd, &r[4][b_base..b_base + 16]),
+                        load_f16x8(simd, &r[5][b_base..b_base + 16]),
+                        load_f16x8(simd, &r[6][b_base..b_base + 16]),
+                        load_f16x8(simd, &r[7][b_base..b_base + 16]),
+                    ];
+                    let cols0_lo = transpose_4x4(simd, [w[0][0], w[1][0], w[2][0], w[3][0]]);
+                    let cols0_hi = transpose_4x4(simd, [w[4][0], w[5][0], w[6][0], w[7][0]]);
+                    let in8 = &input[col_base..col_base + 8];
+                    for k in 0..4 {
+                        let act = f32x4::splat(simd, in8[k]);
+                        sum_lo += cols0_lo[k] * act;
+                        sum_hi += cols0_hi[k] * act;
+                    }
+                    let cols1_lo = transpose_4x4(simd, [w[0][1], w[1][1], w[2][1], w[3][1]]);
+                    let cols1_hi = transpose_4x4(simd, [w[4][1], w[5][1], w[6][1], w[7][1]]);
+                    for k in 0..4 {
+                        let act = f32x4::splat(simd, in8[4 + k]);
+                        sum_lo += cols1_lo[k] * act;
+                        sum_hi += cols1_hi[k] * act;
+                    }
+                }
+                if rem4_start < tail_start {
+                    let b_base = rem4_start * 2;
+                    let cols_lo = transpose_4x4(
+                        simd,
+                        [
+                            load_f16x4(simd, &r[0][b_base..b_base + 8]),
+                            load_f16x4(simd, &r[1][b_base..b_base + 8]),
+                            load_f16x4(simd, &r[2][b_base..b_base + 8]),
+                            load_f16x4(simd, &r[3][b_base..b_base + 8]),
+                        ],
+                    );
+                    let cols_hi = transpose_4x4(
+                        simd,
+                        [
+                            load_f16x4(simd, &r[4][b_base..b_base + 8]),
+                            load_f16x4(simd, &r[5][b_base..b_base + 8]),
+                            load_f16x4(simd, &r[6][b_base..b_base + 8]),
+                            load_f16x4(simd, &r[7][b_base..b_base + 8]),
+                        ],
+                    );
+                    let in4 = &input[rem4_start..rem4_start + 4];
+                    for k in 0..4 {
+                        let act = f32x4::splat(simd, in4[k]);
+                        sum_lo += cols_lo[k] * act;
+                        sum_hi += cols_hi[k] * act;
+                    }
+                }
+            }
+            for (tail_idx, &value) in input[tail_start..].iter().enumerate() {
+                let b_off = (tail_start + tail_idx) * size;
+                let (w_lo, w_hi) = if kind == 0 {
+                    (
+                        f32x4::from_slice(
+                            simd,
+                            &[
+                                read_f32_le(&r[0][b_off..b_off + 4]),
+                                read_f32_le(&r[1][b_off..b_off + 4]),
+                                read_f32_le(&r[2][b_off..b_off + 4]),
+                                read_f32_le(&r[3][b_off..b_off + 4]),
+                            ],
+                        ),
+                        f32x4::from_slice(
+                            simd,
+                            &[
+                                read_f32_le(&r[4][b_off..b_off + 4]),
+                                read_f32_le(&r[5][b_off..b_off + 4]),
+                                read_f32_le(&r[6][b_off..b_off + 4]),
+                                read_f32_le(&r[7][b_off..b_off + 4]),
+                            ],
+                        ),
+                    )
+                } else {
+                    (
+                        f32x4::from_slice(
+                            simd,
+                            &[
+                                half(&r[0][b_off..]),
+                                half(&r[1][b_off..]),
+                                half(&r[2][b_off..]),
+                                half(&r[3][b_off..]),
+                            ],
+                        ),
+                        f32x4::from_slice(
+                            simd,
+                            &[
+                                half(&r[4][b_off..]),
+                                half(&r[5][b_off..]),
+                                half(&r[6][b_off..]),
+                                half(&r[7][b_off..]),
+                            ],
+                        ),
+                    )
+                };
+                let act = f32x4::splat(simd, value);
+                sum_lo += w_lo * act;
+                sum_hi += w_hi * act;
+            }
+            sum_lo.store_slice(&mut output[0..4]);
+            sum_hi.store_slice(&mut output[4..8]);
+            processed += 8;
+        }
+        for output in destination[processed..].as_chunks_mut::<4>().0 {
             let start = processed * row_bytes;
             let r0 = &source[start..start + row_bytes];
             let r1 = &source[start + row_bytes..start + 2 * row_bytes];
             let r2 = &source[start + 2 * row_bytes..start + 3 * row_bytes];
             let r3 = &source[start + 3 * row_bytes..start + 4 * row_bytes];
             let mut sum = f32x4::from_slice(simd, output);
-            for chunk_idx in 0..col_chunks {
-                let col_base = chunk_idx * 4;
-                let b_base = col_base * size;
-                let row_vecs = if kind == 0 {
-                    [
-                        load_f32x4_le(simd, &r0[b_base..b_base + 16]),
-                        load_f32x4_le(simd, &r1[b_base..b_base + 16]),
-                        load_f32x4_le(simd, &r2[b_base..b_base + 16]),
-                        load_f32x4_le(simd, &r3[b_base..b_base + 16]),
-                    ]
-                } else {
-                    [
-                        load_f16x4(simd, &r0[b_base..b_base + 8]),
-                        load_f16x4(simd, &r1[b_base..b_base + 8]),
-                        load_f16x4(simd, &r2[b_base..b_base + 8]),
-                        load_f16x4(simd, &r3[b_base..b_base + 8]),
-                    ]
-                };
-                let cols = transpose_4x4(simd, row_vecs);
-                let in4 = &input[col_base..col_base + 4];
-                for k in 0..4 {
-                    let products = cols[k] * f32x4::splat(simd, in4[k]);
-                    sum += products;
+            if kind == 0 {
+                for chunk_idx in 0..col_chunks {
+                    let col_base = chunk_idx * 4;
+                    let b_base = col_base * 4;
+                    let cols = transpose_4x4(
+                        simd,
+                        [
+                            load_f32x4_le(simd, &r0[b_base..b_base + 16]),
+                            load_f32x4_le(simd, &r1[b_base..b_base + 16]),
+                            load_f32x4_le(simd, &r2[b_base..b_base + 16]),
+                            load_f32x4_le(simd, &r3[b_base..b_base + 16]),
+                        ],
+                    );
+                    let in4 = &input[col_base..col_base + 4];
+                    for k in 0..4 {
+                        sum += cols[k] * f32x4::splat(simd, in4[k]);
+                    }
+                }
+            } else {
+                for chunk8 in 0..col_chunks8 {
+                    let col_base = chunk8 * 8;
+                    let b_base = col_base * 2;
+                    let w0 = load_f16x8(simd, &r0[b_base..b_base + 16]);
+                    let w1 = load_f16x8(simd, &r1[b_base..b_base + 16]);
+                    let w2 = load_f16x8(simd, &r2[b_base..b_base + 16]);
+                    let w3 = load_f16x8(simd, &r3[b_base..b_base + 16]);
+                    let in8 = &input[col_base..col_base + 8];
+                    let cols0 = transpose_4x4(simd, [w0[0], w1[0], w2[0], w3[0]]);
+                    for k in 0..4 {
+                        sum += cols0[k] * f32x4::splat(simd, in8[k]);
+                    }
+                    let cols1 = transpose_4x4(simd, [w0[1], w1[1], w2[1], w3[1]]);
+                    for k in 0..4 {
+                        sum += cols1[k] * f32x4::splat(simd, in8[4 + k]);
+                    }
+                }
+                if rem4_start < tail_start {
+                    let b_base = rem4_start * 2;
+                    let cols = transpose_4x4(
+                        simd,
+                        [
+                            load_f16x4(simd, &r0[b_base..b_base + 8]),
+                            load_f16x4(simd, &r1[b_base..b_base + 8]),
+                            load_f16x4(simd, &r2[b_base..b_base + 8]),
+                            load_f16x4(simd, &r3[b_base..b_base + 8]),
+                        ],
+                    );
+                    let in4 = &input[rem4_start..rem4_start + 4];
+                    for k in 0..4 {
+                        sum += cols[k] * f32x4::splat(simd, in4[k]);
+                    }
                 }
             }
             for (tail_idx, &value) in input[tail_start..].iter().enumerate() {
@@ -270,28 +463,43 @@ pub(super) fn rows<S: Simd>(
                         ],
                     )
                 };
-                let products = weights * f32x4::splat(simd, value);
-                sum += products;
+                sum += weights * f32x4::splat(simd, value);
             }
             sum.store_slice(output);
             processed += 4;
         }
     } else if matches!(kind, 8 | 12 | 14) {
         let blocks = input.len() / block;
-        for output in destination.as_chunks_mut::<4>().0 {
+        for output in destination.as_chunks_mut::<8>().0 {
             let row0 = processed * row_bytes;
             for block_index in 0..blocks {
                 let source_offset = block_index * size;
                 let input_offset = block_index * block;
-                let row_slices = [
-                    &source[row0 + source_offset..row0 + source_offset + size],
-                    &source
-                        [row0 + row_bytes + source_offset..row0 + row_bytes + source_offset + size],
-                    &source[row0 + 2 * row_bytes + source_offset
-                        ..row0 + 2 * row_bytes + source_offset + size],
-                    &source[row0 + 3 * row_bytes + source_offset
-                        ..row0 + 3 * row_bytes + source_offset + size],
-                ];
+                let row_slices: [&[u8]; 8] = std::array::from_fn(|r| {
+                    let base = row0 + r * row_bytes + source_offset;
+                    &source[base..base + size]
+                });
+                let values = &input[input_offset..input_offset + block];
+                let block_sums = match kind {
+                    8 => q8_rows(simd, row_slices, values),
+                    12 => q4_k_rows(simd, row_slices, values),
+                    _ => q6_k_rows(simd, row_slices, values),
+                };
+                for (dst, add) in output.iter_mut().zip(block_sums) {
+                    *dst += add;
+                }
+            }
+            processed += 8;
+        }
+        for output in destination[processed..].as_chunks_mut::<4>().0 {
+            let row0 = processed * row_bytes;
+            for block_index in 0..blocks {
+                let source_offset = block_index * size;
+                let input_offset = block_index * block;
+                let row_slices: [&[u8]; 4] = std::array::from_fn(|r| {
+                    let base = row0 + r * row_bytes + source_offset;
+                    &source[base..base + size]
+                });
                 let values = &input[input_offset..input_offset + block];
                 let block_sums = match kind {
                     8 => q8_rows(simd, row_slices, values),
@@ -336,30 +544,46 @@ fn quant_row_sum<const S: usize, const B: usize>(
 #[inline(always)]
 pub(super) fn row<S: Simd>(simd: S, kind: u32, source: &[u8], input: &[f32], mut sum: f32) -> f32 {
     match kind {
-        0 | 1 => {
-            let size = if kind == 0 { 4 } else { 2 };
-            for (sources, inputs) in source.chunks_exact(size * 4).zip(input.as_chunks::<4>().0) {
-                let values = f32x4::from_fn(simd, |index| {
-                    let offset = index * size;
-                    if kind == 0 {
-                        read_f32_le(&sources[offset..offset + 4])
-                    } else {
-                        half(&sources[offset..])
-                    }
-                });
+        0 => {
+            for (sources, inputs) in source.as_chunks::<16>().0.iter().zip(input.as_chunks::<4>().0)
+            {
+                let values = load_f32x4_le(simd, sources);
                 let products: [f32; 4] = (values * f32x4::from_slice(simd, inputs)).into();
                 for product in products {
                     sum += product;
                 }
             }
             let tail = input.len() / 4 * 4;
-            for (bytes, value) in source[tail * size..].chunks_exact(size).zip(&input[tail..]) {
-                let weight = if kind == 0 {
-                    read_f32_le(bytes)
-                } else {
-                    half(bytes)
-                };
-                sum += weight * value;
+            for (bytes, value) in source[tail * 4..].chunks_exact(4).zip(&input[tail..]) {
+                sum += read_f32_le(bytes) * value;
+            }
+            sum
+        }
+        1 => {
+            let (src8, src_rem8) = source.as_chunks::<16>();
+            let (in8, in_rem8) = input.as_chunks::<8>();
+            for (sources, inputs) in src8.iter().zip(in8) {
+                let [w_lo, w_hi] = load_f16x8(simd, sources);
+                let p_lo: [f32; 4] = (w_lo * f32x4::from_slice(simd, &inputs[0..4])).into();
+                for product in p_lo {
+                    sum += product;
+                }
+                let p_hi: [f32; 4] = (w_hi * f32x4::from_slice(simd, &inputs[4..8])).into();
+                for product in p_hi {
+                    sum += product;
+                }
+            }
+            let (src4, src_tail) = src_rem8.as_chunks::<8>();
+            let (in4, in_tail) = in_rem8.as_chunks::<4>();
+            if let (Some(sources), Some(inputs)) = (src4.first(), in4.first()) {
+                let values = load_f16x4(simd, sources);
+                let products: [f32; 4] = (values * f32x4::from_slice(simd, inputs)).into();
+                for product in products {
+                    sum += product;
+                }
+            }
+            for (bytes, value) in src_tail.chunks_exact(2).zip(in_tail) {
+                sum += half(bytes) * value;
             }
             sum
         }
@@ -686,6 +910,102 @@ mod tests {
                     })
                     .collect();
                 for row_count in [1_usize, 4, 5, 8, 9] {
+                    let mut bytes = Vec::with_capacity(row_count * row_bytes);
+                    for row_idx in 0..row_count {
+                        for col_idx in 0..width {
+                            let bits = half_bits[(row_idx * 3 + col_idx * 5) % half_bits.len()];
+                            if kind == 0 {
+                                let val = crate::weights::half(&bits.to_le_bytes());
+                                bytes.extend_from_slice(&val.to_le_bytes());
+                            } else {
+                                bytes.extend_from_slice(&bits.to_le_bytes());
+                            }
+                        }
+                    }
+                    let mut actual = initial_pool[..row_count].to_vec();
+                    dispatch!(level, simd => super::rows(simd, kind, &bytes, &input, &mut actual));
+                    let mut expected = initial_pool[..row_count].to_vec();
+                    for (row_slice, slot) in bytes.chunks_exact(row_bytes).zip(&mut expected) {
+                        *slot = dispatch!(level, simd => super::row(simd, kind, row_slice, &input, *slot));
+                    }
+                    assert_eq!(
+                        actual.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                        expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                        "GGUF type {kind}, width {width}, rows {row_count}",
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn packed_eight_row_tiles_match_one_row_bits_across_all_types_and_tails() -> io::Result<()> {
+        let level = Level::new();
+        let initial_pool: Vec<f32> = (0_u16..19)
+            .map(|idx| match idx % 6 {
+                0 => -0.0_f32,
+                1 => 0.0_f32,
+                2 => -0.75_f32,
+                3 => 1.25_f32,
+                4 => 0.5_f32,
+                _ => f32::from(idx) * -0.125_f32,
+            })
+            .collect();
+        let half_bits = [0x3555_u16, 0xb955, 0x3c00, 0x8000, 0x3c01, 0xbc00, 0x0400];
+
+        // Quantized Q8_0 (8), Q4_K (12), Q6_K (14): exact multiples of 8 (8, 16) and odd tails 1..=19.
+        for kind in [8_u32, 12, 14] {
+            let (block, size) = packed_layout(kind)?;
+            let width = block * 3;
+            let row_bytes = width / block * size;
+            let input: Vec<f32> = (0..width)
+                .map(|index| (f32::from(i16::try_from(index % 43).unwrap_or(0)) - 21.0) * 0.0625)
+                .collect();
+            for row_count in 1..=19 {
+                let mut bytes: Vec<u8> = (0..row_bytes * row_count)
+                    .map(|index| {
+                        u8::try_from((index * 71 + 17 + row_count * 13) % 256).unwrap_or(0)
+                    })
+                    .collect();
+                for (index, source) in bytes.chunks_exact_mut(size).enumerate() {
+                    let scale = [0x3555_u16, 0xb955, 0x3c00, 0x8000][index % 4];
+                    match kind {
+                        8 => source[..2].copy_from_slice(&scale.to_le_bytes()),
+                        12 => {
+                            source[..2].copy_from_slice(&scale.to_le_bytes());
+                            source[2..4].copy_from_slice(&0x2c01_u16.to_le_bytes());
+                        }
+                        14 => source[208..].copy_from_slice(&scale.to_le_bytes()),
+                        _ => return Err(io::Error::other("Unsupported quantized test type.")),
+                    }
+                }
+                let mut actual = initial_pool[..row_count].to_vec();
+                dispatch!(level, simd => super::rows(simd, kind, &bytes, &input, &mut actual));
+                let mut expected = initial_pool[..row_count].to_vec();
+                for (row_slice, slot) in bytes.chunks_exact(row_bytes).zip(&mut expected) {
+                    *slot =
+                        dispatch!(level, simd => super::row(simd, kind, row_slice, &input, *slot));
+                }
+                assert_eq!(
+                    actual.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "GGUF type {kind}, rows {row_count}",
+                );
+            }
+        }
+
+        // F32 (0) and F16 (1): exact multiples of 8 (8, 16), odd row tails 1..=19, and width tails.
+        for kind in [0_u32, 1] {
+            let size = if kind == 0 { 4 } else { 2 };
+            for width in [1_usize, 4, 7, 8, 11, 12, 16, 19, 35] {
+                let row_bytes = width * size;
+                let input: Vec<f32> = (0..width)
+                    .map(|idx| {
+                        (f32::from(i16::try_from((idx * 7) % 37).unwrap_or(0)) - 18.0) * 0.0625
+                    })
+                    .collect();
+                for row_count in 1..=19 {
                     let mut bytes = Vec::with_capacity(row_count * row_bytes);
                     for row_idx in 0..row_count {
                         for col_idx in 0..width {

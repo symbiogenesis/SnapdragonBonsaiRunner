@@ -76,7 +76,13 @@ pub(super) fn run<F>(out: &mut [f32], worker_count: usize, compute_slice: &F)
 where
     F: Fn(usize, &mut [f32]) + Sync + ?Sized,
 {
-    run_aligned(out, worker_count, 1, compute_slice);
+    let requested = worker_count.clamp(1, 18);
+    let alignment = if out.len() >= requested.saturating_mul(8) {
+        8
+    } else {
+        1
+    };
+    run_aligned(out, worker_count, alignment, compute_slice);
 }
 
 // Frame/channel kernels must keep their indivisible output groups together.
@@ -335,5 +341,44 @@ mod tests {
         let expected: Vec<f32> = (1_u16..=16).map(f32::from).collect();
         assert_eq!(&outer[..], &expected[..]);
         assert!(!super::IN_WORKER.with(std::cell::Cell::get));
+    }
+
+    #[test]
+    fn run_aligns_chunks_to_eight_when_rows_at_least_eight_per_worker() {
+        let mut rows = [0.0_f32; 37];
+        let ranges = Mutex::new(Vec::new());
+        run(&mut rows, 4, &|offset, slice| {
+            assert_eq!(offset % 8, 0);
+            if offset + slice.len() < 37 {
+                assert_eq!(slice.len() % 8, 0);
+            }
+            ranges
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((offset, slice.len()));
+            for (i, slot) in slice.iter_mut().enumerate() {
+                *slot = f32::from(u16::try_from(offset + i).unwrap_or(0));
+            }
+        });
+        let expected: Vec<f32> = (0_u16..37).map(f32::from).collect();
+        assert_eq!(&rows[..], &expected[..]);
+        let mut ranges = ranges
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ranges.sort_unstable();
+        assert_eq!(ranges[0].0, 0);
+        for [left, right] in ranges.array_windows() {
+            assert_eq!(left.0 + left.1, right.0);
+        }
+        assert_eq!(ranges.last().map(|(s, l)| s + l), Some(37));
+
+        let mut small = [0.0_f32; 31];
+        run(&mut small, 4, &|offset, slice| {
+            for (i, slot) in slice.iter_mut().enumerate() {
+                *slot = f32::from(u16::try_from(offset + i).unwrap_or(0));
+            }
+        });
+        let expected_small: Vec<f32> = (0_u16..31).map(f32::from).collect();
+        assert_eq!(&small[..], &expected_small[..]);
     }
 }
