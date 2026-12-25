@@ -523,7 +523,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-artifacts"
-version = "0.3.51"
+version = "0.3.52"
 dependencies = [
  "bonsai-native-hash",
  "bonsai-ternary",
@@ -538,14 +538,14 @@ dependencies = [
 
 [[package]]
 name = "bonsai-audio"
-version = "0.3.51"
+version = "0.3.52"
 dependencies = [
  "ebur128",
 ]
 
 [[package]]
 name = "bonsai-broker"
-version = "0.3.51"
+version = "0.3.52"
 dependencies = [
  "bonsai-artifacts",
  "bonsai-cpu-policy",
@@ -562,7 +562,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-chat"
-version = "0.3.51"
+version = "0.3.52"
 dependencies = [
  "base64 0.23.1",
  "bonsai-audio",
@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-ci"
-version = "0.3.51"
+version = "0.3.52"
 dependencies = [
  "bonsai-native-hash",
  "bonsai-windows-credentials",
@@ -609,7 +609,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-cpu-policy"
-version = "0.3.51"
+version = "0.3.52"
 dependencies = [
  "serde",
  "serde_json",
@@ -617,8 +617,8 @@ dependencies = [
 
 [[package]]
 name = "bonsai-gguf"
-version = "0.1.33"
-source = "git+https://github.com/symbiogenesis/prism-inference?rev=599e51e79bf0bc2264c402b269b7951d56c3d66c#599e51e79bf0bc2264c402b269b7951d56c3d66c"
+version = "0.1.34"
+source = "git+https://github.com/symbiogenesis/prism-inference?rev=6f3eb9c2633cff74a78c9843412f84793dce0cf4#6f3eb9c2633cff74a78c9843412f84793dce0cf4"
 dependencies = [
  "bonsai-native-hash",
  "const-hex",
@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-markdown"
-version = "0.3.51"
+version = "0.3.52"
 dependencies = [
  "bonsai-markdown-wire",
  "epaint_default_fonts",
@@ -637,28 +637,28 @@ dependencies = [
 
 [[package]]
 name = "bonsai-markdown-wire"
-version = "0.3.51"
+version = "0.3.52"
 
 [[package]]
 name = "bonsai-native-hash"
 version = "0.1.30"
-source = "git+https://github.com/symbiogenesis/prism-inference?rev=599e51e79bf0bc2264c402b269b7951d56c3d66c#599e51e79bf0bc2264c402b269b7951d56c3d66c"
+source = "git+https://github.com/symbiogenesis/prism-inference?rev=6f3eb9c2633cff74a78c9843412f84793dce0cf4#6f3eb9c2633cff74a78c9843412f84793dce0cf4"
 dependencies = [
  "sha2",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "bonsai-neon-dot"
-version = "0.1.31"
-source = "git+https://github.com/symbiogenesis/prism-inference?rev=599e51e79bf0bc2264c402b269b7951d56c3d66c#599e51e79bf0bc2264c402b269b7951d56c3d66c"
+version = "0.1.32"
+source = "git+https://github.com/symbiogenesis/prism-inference?rev=6f3eb9c2633cff74a78c9843412f84793dce0cf4#6f3eb9c2633cff74a78c9843412f84793dce0cf4"
 dependencies = [
  "bonsai-ternary",
 ]
 
 [[package]]
 name = "bonsai-speech-asr"
-version = "0.3.51"
+version = "0.3.52"
 dependencies = [
  "bonsai-artifacts",
  "bonsai-cpu-policy",
@@ -677,7 +677,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-speech-service"
-version = "0.3.51"
+version = "0.3.52"
 dependencies = [
  "bonsai-artifacts",
  "bonsai-audio",
@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-speech-tts"
-version = "0.3.51"
+version = "0.3.52"
 dependencies = [
  "bonsai-artifacts",
  "bonsai-audio",
@@ -711,12 +711,12 @@ dependencies = [
 
 [[package]]
 name = "bonsai-ternary"
-version = "0.1.21"
-source = "git+https://github.com/symbiogenesis/prism-inference?rev=599e51e79bf0bc2264c402b269b7951d56c3d66c#599e51e79bf0bc2264c402b269b7951d56c3d66c"
+version = "0.1.22"
+source = "git+https://github.com/symbiogenesis/prism-inference?rev=6f3eb9c2633cff74a78c9843412f84793dce0cf4#6f3eb9c2633cff74a78c9843412f84793dce0cf4"
 
 [[package]]
 name = "bonsai-tools"
-version = "0.3.51"
+version = "0.3.52"
 dependencies = [
  "base64 0.23.1",
  "bonsai-artifacts",
