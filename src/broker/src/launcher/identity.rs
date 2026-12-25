@@ -700,14 +700,26 @@ pub(super) fn validate_native_identity_for_representation(
         return Err(NativeIdentityError::Placement);
     }
     use crate::inference::AcceleratorTrial;
-    let expected_compact = (workers.accelerator_trial
-        == Some(AcceleratorTrial::VulkanCompactSampledTopK))
-    .then_some(true);
+    let explicit_compact =
+        workers.accelerator_trial == Some(AcceleratorTrial::VulkanCompactSampledTopK);
+    let compact_matches = match (
+        workers.placement,
+        explicit_compact,
+        model.vulkan_compact_sampled_top_k,
+    ) {
+        (crate::inference::Placement::Vulkan, true, Some(true)) => true,
+        // Accept both legacy v0.1.62 (omitted) and default-on v0.1.63+ (`Some(true)`).
+        (crate::inference::Placement::Vulkan, false, None | Some(true)) => true,
+        (crate::inference::Placement::Vulkan, _, Some(false)) => false,
+        (_, false, None) => true,
+        _ => false,
+    };
+    let compact_active = model.vulkan_compact_sampled_top_k == Some(true);
     let expected_hybrid =
         (workers.accelerator_trial == Some(AcceleratorTrial::SerialHybridPrefill)).then_some(true);
-    if model.vulkan_compact_sampled_top_k != expected_compact
+    if !compact_matches
         || model.serial_hybrid_prefill != expected_hybrid
-        || (expected_compact.is_some()
+        || (compact_active
             && (workers.placement != crate::inference::Placement::Vulkan
                 || model.supports_compact_top_k_one != Some(true)
                 || !workers.extra_loras.is_empty()
@@ -1650,31 +1662,32 @@ mod tests {
             validate_native_identity_detailed(&sampled_wire, false, sampled_policy),
             Ok(())
         );
+        // Default-enabled compact sampled top-k is also accepted without the explicit trial flag.
+        assert_eq!(
+            validate_native_identity_detailed(&sampled_wire, false, vulkan_policy),
+            Ok(())
+        );
         assert_eq!(
             super::native_cognitive_controls(&sampled_wire),
             crate::CognitiveControls::CompactSampledTopK
         );
         for bad in [json!(false), json!(null), json!("true")] {
-            sampled["vulkan_compact_sampled_top_k"] = bad;
-            assert!(
-                validate_native_identity_detailed(
-                    &model_response(&sampled).map_err(|e| e.to_string())?,
-                    false,
-                    sampled_policy
-                )
-                .is_err()
-            );
+            sampled["vulkan_compact_sampled_top_k"] = bad.clone();
+            let bad_wire = model_response(&sampled).map_err(|e| e.to_string())?;
+            assert!(validate_native_identity_detailed(&bad_wire, false, sampled_policy).is_err());
+            if bad == json!(false) || bad == json!("true") {
+                assert!(
+                    validate_native_identity_detailed(&bad_wire, false, vulkan_policy).is_err()
+                );
+            }
         }
         sampled["vulkan_compact_sampled_top_k"] = json!(true);
         sampled["supports_compact_top_k_one"] = json!(false);
+        let bad_compact_one = model_response(&sampled).map_err(|e| e.to_string())?;
         assert!(
-            validate_native_identity_detailed(
-                &model_response(&sampled).map_err(|e| e.to_string())?,
-                false,
-                sampled_policy
-            )
-            .is_err()
+            validate_native_identity_detailed(&bad_compact_one, false, sampled_policy).is_err()
         );
+        assert!(validate_native_identity_detailed(&bad_compact_one, false, vulkan_policy).is_err());
         compact["supports_compact_top_k_one"] = json!(null);
         assert!(
             validate_native_identity_detailed(
@@ -1759,6 +1772,16 @@ mod tests {
             validate_native_identity_detailed(&composite_wire, false, composite_policy),
             Ok(())
         );
+        let mut non_vulkan_compact = composite_model.clone();
+        non_vulkan_compact["vulkan_compact_sampled_top_k"] = json!(true);
+        assert_eq!(
+            validate_native_identity_detailed(
+                &model_response(&non_vulkan_compact).map_err(|e| e.to_string())?,
+                false,
+                composite_policy,
+            ),
+            Err(NativeIdentityError::Placement)
+        );
         let hybrid_policy = WorkerReadiness {
             accelerator_trial: Some(crate::inference::AcceleratorTrial::SerialHybridPrefill),
             ..composite_policy
@@ -1801,9 +1824,14 @@ mod tests {
                 accelerator_trial: None,
                 ..policy
             };
+            let expected = if policy.placement == crate::inference::Placement::Vulkan {
+                Ok(())
+            } else {
+                Err(NativeIdentityError::Placement)
+            };
             assert_eq!(
                 validate_native_identity_detailed(wire, false, ordinary),
-                Err(NativeIdentityError::Placement)
+                expected
             );
         }
         for bad in [json!(false), json!(null), json!("true")] {
