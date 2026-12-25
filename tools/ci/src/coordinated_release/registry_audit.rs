@@ -480,8 +480,8 @@ mod tests {
             ),
             (
                 "serde-saphyr",
-                "2.2.0",
-                "969cde0349344dbbf58b5f9badbfb8f806db13969364eb8007c057ef687007d9",
+                "3.1.0",
+                "5587fbafefea75483aab6909a20bb990d235b20b98e9d021e41c761cc9b38d02",
             ),
             (
                 "sha2",
@@ -490,8 +490,8 @@ mod tests {
             ),
             (
                 "tar",
-                "0.4.46",
-                "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840",
+                "0.4.47",
+                "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c",
             ),
             (
                 "zeroize",
@@ -500,8 +500,8 @@ mod tests {
             ),
             (
                 "zip",
-                "9.9.0",
-                "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9",
+                "9.10.1",
+                "2818a6b0a5ec71ca380f55ac6af397b26bfdb8e3764115e2e628245e096a6611",
             ),
         ];
         let root = crate::command::test_workspace_root();
