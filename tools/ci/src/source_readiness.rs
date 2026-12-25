@@ -1461,7 +1461,7 @@ mod tests {
                     "Revision": REVISION,
                     "runId": 13,
                     "runAttempt": 2,
-                    "Toolchain": "nightly-2026-12-12-aarch64-pc-windows-msvc",
+                    "Toolchain": "nightly-2026-12-25-aarch64-pc-windows-msvc",
                     "CompilerIdentity": "rustc-fixed",
                     "WorkspaceSha256": "c".repeat(64),
                     "LockSha256": "d".repeat(64),
@@ -1584,7 +1584,7 @@ mod tests {
                     "SourceRevision": REVISION,
                     "Version": prism_version,
                     "Target": target,
-                    "Toolchain": format!("nightly-2026-11-09-{target}"),
+                    "Toolchain": format!("nightly-2026-12-25-{target}"),
                     "Files": [{"Name": "prism-inference.exe", "Bytes": 512, "Sha256": "a".repeat(64)}],
                     "Archive": {"Name": format!("{name}.zip"), "Bytes": inner_len, "Sha256": inner_sha},
                     "RunId": 13,
@@ -1613,7 +1613,7 @@ mod tests {
                         "run_attempt": 2,
                         "target": target,
                         "lane": lane,
-                        "toolchain": format!("nightly-2026-11-09-{target}"),
+                        "toolchain": format!("nightly-2026-12-25-{target}"),
                         "exit_code": 0,
                         "failure": null
                     }]

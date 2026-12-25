@@ -319,7 +319,7 @@ fn package(
             .len();
         let bundle_digest = crate::startup_cache::digest_file(&bundle)?;
         let asset = json!({"name": bundle_name, "bytes": bundle_bytes, "sha256": bundle_digest});
-        let receipt = json!({"schemaVersion":1,"distribution":"portable-executable","version":version,"tag":tag,"sourceRevision":revision,"target":TARGET,"toolchain":"nightly-2026-12-12-aarch64-pc-windows-msvc","manifestSha256":manifest,"signed":false,"runUrl":format!("https://github.com/{}/actions/runs/{}",std::env::var("GITHUB_REPOSITORY").unwrap_or_default(),std::env::var("GITHUB_RUN_ID").unwrap_or_default()),"executableSmoke":"passed-inspect-extract-verify-without-model","builds":builds,"assets":[asset]});
+        let receipt = json!({"schemaVersion":1,"distribution":"portable-executable","version":version,"tag":tag,"sourceRevision":revision,"target":TARGET,"toolchain":"nightly-2026-12-25-aarch64-pc-windows-msvc","manifestSha256":manifest,"signed":false,"runUrl":format!("https://github.com/{}/actions/runs/{}",std::env::var("GITHUB_REPOSITORY").unwrap_or_default(),std::env::var("GITHUB_RUN_ID").unwrap_or_default()),"executableSmoke":"passed-inspect-extract-verify-without-model","builds":builds,"assets":[asset]});
         let release_manifest_name = "release-manifest.json";
         let release_manifest = output.join(release_manifest_name);
         save(&release_manifest, &receipt)?;

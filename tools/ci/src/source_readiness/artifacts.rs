@@ -652,7 +652,7 @@ mod tests {
                     "SourceRevision": REVISION,
                     "Version": version,
                     "Target": target,
-                    "Toolchain": format!("nightly-2026-11-09-{target}"),
+                    "Toolchain": format!("nightly-2026-12-25-{target}"),
                     "Files": [{"Name": "prism-inference.exe", "Bytes": 512, "Sha256": "a".repeat(64)}],
                     "Archive": {"Name": format!("{name}.zip"), "Bytes": inner_len, "Sha256": inner_sha},
                     "RunId": "13",
@@ -682,7 +682,7 @@ mod tests {
                         "run_attempt": "2",
                         "target": target,
                         "lane": lane,
-                        "toolchain": format!("nightly-2026-11-09-{target}"),
+                        "toolchain": format!("nightly-2026-12-25-{target}"),
                         "exit_code": 0,
                         "failure": null
                     }]

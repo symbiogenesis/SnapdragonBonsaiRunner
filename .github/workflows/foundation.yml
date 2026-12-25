@@ -107,7 +107,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/rust-toolchain
         with:
-          toolchain: nightly-2026-12-12-aarch64-pc-windows-msvc
+          toolchain: nightly-2026-12-25-aarch64-pc-windows-msvc
       - uses: $/.github/actions/ci-tool
       - uses: $/.github/actions/bonsai-tools
       - name: Require strict Release analyzers and production linking
@@ -236,7 +236,7 @@ jobs:
           $package = Get-Content -LiteralPath $receipt.FullName -Raw | ConvertFrom-Json
           if ($package.SchemaVersion -ne 2 -or $package.Revision -cne $env:GITHUB_SHA -or
               $package.RunId -cne $env:GITHUB_RUN_ID -or $package.RunAttempt -cne $env:GITHUB_RUN_ATTEMPT -or
-              $package.Toolchain -cne 'nightly-2026-12-12-aarch64-pc-windows-msvc' -or
+              $package.Toolchain -cne 'nightly-2026-12-25-aarch64-pc-windows-msvc' -or
               $package.ModelExecuted -ne $false) { throw 'Acceptance bootstrap source/run identity differs.' }
           $identity = @($package.Files | Where-Object Name -CEQ 'bonsai-tools.exe')
           if ($identity.Count -ne 1 -or $tool.Length -lt 1 -or $tool.Length -gt 134217728 -or
@@ -319,7 +319,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/rust-toolchain
         with:
-          toolchain: nightly-2026-12-12-aarch64-pc-windows-msvc
+          toolchain: nightly-2026-12-25-aarch64-pc-windows-msvc
       - uses: $/.github/actions/bonsai-tools
       - name: Build the exact pinned Prism checker
         shell: pwsh
@@ -405,7 +405,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
         working-directory: ${{ runner.temp }}
-        run: cargo +nightly-2026-12-12 run --locked --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --package bonsai-ci --profile ci-planner -- impact --workflow foundation.yml --before "$BEFORE" --after "$GITHUB_SHA"
+        run: cargo +nightly-2026-12-25 run --locked --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --package bonsai-ci --profile ci-planner -- impact --workflow foundation.yml --before "$BEFORE" --after "$GITHUB_SHA"
       - name: Share this run's source-bound CI gate executable
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -436,7 +436,7 @@ jobs:
       - uses: $/.github/actions/rust-toolchain
         id: compiler
         with:
-          toolchain: nightly-2026-12-12-aarch64-unknown-linux-gnu
+          toolchain: nightly-2026-12-25-aarch64-unknown-linux-gnu
           components: ''
       - name: Reuse compiled CI tooling
         id: cargo-cache
@@ -463,7 +463,7 @@ jobs:
           pwsh -NoProfile -File "$GITHUB_WORKSPACE/tools/ci/test_native_ci_cache.ps1" >"$log_dir/0.log" 2>&1 & pids+=($!)
           pwsh -NoProfile -File "$GITHUB_WORKSPACE/tools/ci/test_tools_cache_inputs.ps1" >"$log_dir/1.log" 2>&1 & pids+=($!)
           pwsh -NoProfile -File "$GITHUB_WORKSPACE/tools/ci/test_rust_toolchain.ps1" >"$log_dir/2.log" 2>&1 & pids+=($!)
-          cargo +nightly-2026-12-12 test --locked --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p bonsai-tools --lib cpu_evaluation::bundle::tests:: -- --nocapture >"$log_dir/3.log" 2>&1 & pids+=($!)
+          cargo +nightly-2026-12-25 test --locked --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p bonsai-tools --lib cpu_evaluation::bundle::tests:: -- --nocapture >"$log_dir/3.log" 2>&1 & pids+=($!)
           failed=0
           for i in "${!pids[@]}"; do
             status=0
@@ -478,7 +478,7 @@ jobs:
         id: ci-regressions
         working-directory: ${{ runner.temp }}
         run: |
-          cargo +nightly-2026-12-12 test --locked --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --package bonsai-ci
+          cargo +nightly-2026-12-25 test --locked --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --package bonsai-ci
       - name: Preserve orchestration compiler outputs after checks
         if: ${{ !cancelled() && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-primary-key != '' && steps.cargo-cache.outputs.cache-hit != 'true' && (steps.ci-regressions.outcome == 'success' || steps.ci-regressions.outcome == 'failure') }}
         continue-on-error: true

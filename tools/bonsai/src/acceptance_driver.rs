@@ -27,7 +27,7 @@ const DAISYROSE_PROFILE: &str = "bonsai25-pq2-daisyrose-row4";
 const DAISYROSE_CASE: &str = "pinned_bonsai25_pq2_row4_daisyrose_serves_default_and_zero";
 const PTQ1_PROFILE: &str = "bonsai25-ptq1-no-adapter-row4";
 const PTQ1_CASE: &str = "pinned_bonsai25_ptq1_row4_restarts_and_recovers_to_pq2";
-const TOOLCHAIN: &str = "nightly-2026-12-12-aarch64-pc-windows-msvc";
+const TOOLCHAIN: &str = "nightly-2026-12-25-aarch64-pc-windows-msvc";
 const PACKAGE_FILES: [&str; 5] = [
     "native-model-acceptance.exe",
     "bonsai-tools.exe",
@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn hosted_package_identity_rejects_changed_source_run_and_untyped_flags() -> crate::Result<()> {
-        let receipt = json!({"SchemaVersion":2,"Revision":"a".repeat(40),"RunId":"123","RunAttempt":"1","Toolchain":"nightly-2026-12-12-aarch64-pc-windows-msvc","ModelExecuted":false,"CompilerIdentity":"rustc fixed","ToolsSourceId":"b".repeat(64)});
+        let receipt = json!({"SchemaVersion":2,"Revision":"a".repeat(40),"RunId":"123","RunAttempt":"1","Toolchain":"nightly-2026-12-25-aarch64-pc-windows-msvc","ModelExecuted":false,"CompilerIdentity":"rustc fixed","ToolsSourceId":"b".repeat(64)});
         package_identity(&receipt, &"a".repeat(40), "123", "1")?;
         for (field, value) in [
             ("Revision", json!("c".repeat(40))),

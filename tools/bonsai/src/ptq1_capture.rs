@@ -15,13 +15,13 @@ const FIXTURES: &str = "tools/native-reference/fixtures";
 const PIN_MISMATCH: &str = "Hosted capture tools differ from reviewed source/revision pins.";
 const BINARY_NAMES: [&str; 2] = ["swift-ptq1-reference.exe", "swift_model_check.exe"];
 const BINARY_LIMIT: u64 = 134_217_728;
-pub(super) const COMPILER_VERSION: &str = "rustc 1.102.0-nightly (cb1dc3302 2026-12-11)\n\
+pub(super) const COMPILER_VERSION: &str = "rustc 1.103.0-nightly (33686a574 2026-12-24)\n\
 binary: rustc\n\
-commit-hash: cb1dc3302d6e598161c726988f4a6257fe5f2a74\n\
-commit-date: 2026-12-11\n\
+commit-hash: 33686a574337fa6c456e59b2b2acad2fc35d68c5\n\
+commit-date: 2026-12-24\n\
 host: aarch64-pc-windows-msvc\n\
-release: 1.102.0-nightly\n\
-LLVM version: 23.1.7";
+release: 1.103.0-nightly\n\
+LLVM version: 23.1.8";
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
@@ -221,7 +221,7 @@ fn receipt(
         || receipt["RunnerRevision"] != revision
         || receipt["CollectorLanguage"] != "rust"
         || receipt["CollectorSourcePath"] != COLLECTOR
-        || receipt["RustToolchain"] != "nightly-2026-12-12-aarch64-pc-windows-msvc"
+        || receipt["RustToolchain"] != "nightly-2026-12-25-aarch64-pc-windows-msvc"
     {
         return Err(PIN_MISMATCH.into());
     }
@@ -346,7 +346,7 @@ mod tests {
             let original = json!({
                 "SchemaVersion":3, "RunnerRevision":revision, "CollectorLanguage":"rust", "CollectorSourcePath":super::COLLECTOR,
                 "BuildFeatures":["parallel-rows"], "CheckerFeatures":["parallel-rows"], "SupportedRowWorkers":[1,4],
-                "RustToolchain":"nightly-2026-12-12-aarch64-pc-windows-msvc", "NativeSource":pins["nativeSource"], "RustSource":pins["rustSource"],
+                "RustToolchain":"nightly-2026-12-25-aarch64-pc-windows-msvc", "NativeSource":pins["nativeSource"], "RustSource":pins["rustSource"],
                 "CollectorSourceSha256":sha256(source), "AbiControlSha256":sha256(abi), "AbiProvenanceSha256":sha256(provenance),
                 "Files":binary_inventory(),
                 "Compiler":{"RustcVerbose":super::COMPILER_VERSION,"Sha256":"b".repeat(64),"LinkerSha256":"c".repeat(64)}
@@ -479,7 +479,7 @@ mod tests {
             ),
             (
                 "RustcVerbose",
-                json!(super::COMPILER_VERSION.replace("cb1dc3302", "000000000")),
+                json!(super::COMPILER_VERSION.replace("33686a574", "000000000")),
             ),
             (
                 "RustcVerbose",

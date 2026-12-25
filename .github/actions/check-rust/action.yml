@@ -46,7 +46,7 @@ runs:
       if: steps.packages.outputs.has-packages == 'true'
       uses: $/.github/actions/rust-toolchain
       with:
-        toolchain: nightly-2026-12-12-aarch64-pc-windows-msvc
+        toolchain: nightly-2026-12-25-aarch64-pc-windows-msvc
     - name: Select external Cargo cache paths
       if: steps.packages.outputs.has-packages == 'true'
       shell: pwsh
@@ -82,12 +82,12 @@ runs:
         # Build and full-check snapshots differ so the latter can add Release
         # clippy/doc analyzers and [profile.test] test outputs after consuming
         # this source's Release build (or Release test outputs with --release-tests).
-        key: broker-v8-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-nightly-2026-12-12-${{ steps.packages.outputs.cargo-input-id }}-${{ steps.packages.outputs.lane-input-id }}-${{ inputs.profile }}-${{ env.BROKER_CACHE_HOST }}-${{ inputs.build-only == 'true' && 'build' || 'checks' }}
+        key: broker-v8-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-nightly-2026-12-25-${{ steps.packages.outputs.cargo-input-id }}-${{ steps.packages.outputs.lane-input-id }}-${{ inputs.profile }}-${{ env.BROKER_CACHE_HOST }}-${{ inputs.build-only == 'true' && 'build' || 'checks' }}
         restore-keys: |
-          broker-v8-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-nightly-2026-12-12-${{ steps.packages.outputs.cargo-input-id }}-${{ steps.packages.outputs.lane-input-id }}-${{ inputs.profile }}-${{ env.BROKER_CACHE_HOST }}-
-          broker-v8-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-nightly-2026-12-12-${{ steps.packages.outputs.cargo-input-id }}-${{ steps.packages.outputs.lane-input-id }}-${{ inputs.profile }}-
-          broker-v8-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-nightly-2026-12-12-${{ steps.packages.outputs.cargo-input-id }}-
-          broker-v8-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-nightly-2026-12-12-
+          broker-v8-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-nightly-2026-12-25-${{ steps.packages.outputs.cargo-input-id }}-${{ steps.packages.outputs.lane-input-id }}-${{ inputs.profile }}-${{ env.BROKER_CACHE_HOST }}-
+          broker-v8-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-nightly-2026-12-25-${{ steps.packages.outputs.cargo-input-id }}-${{ steps.packages.outputs.lane-input-id }}-${{ inputs.profile }}-
+          broker-v8-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-nightly-2026-12-25-${{ steps.packages.outputs.cargo-input-id }}-
+          broker-v8-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-nightly-2026-12-25-
 
     - name: Format, analyze, document, test and build the selected crates
       id: rust-check

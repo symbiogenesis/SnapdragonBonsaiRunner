@@ -34,7 +34,7 @@ function Resolve-CachedCiExecutable([string]$PackageDirectory, [string]$SourceId
     if ($SourceId -cnotmatch '^[a-f0-9]{64}$') { throw 'An exact SHA-256 source identity is required.' }
     if (-not $HostId -or $HostId.Trim() -cne $HostId -or $HostId.IndexOfAny([char[]]"`r`n`0") -ge 0) { throw 'An exact hosted image/OS identity is required.' }
     $receipt=Read-CiCacheReceipt (Join-Path $PackageDirectory 'receipt.json')
-    if ($receipt.sourceId -cne $SourceId -or $receipt.hostId -cne $HostId -or $receipt.toolchain -cne 'nightly-2026-12-12-aarch64-pc-windows-msvc') { throw 'The CI bootstrap receipt has different build inputs.' }
+    if ($receipt.sourceId -cne $SourceId -or $receipt.hostId -cne $HostId -or $receipt.toolchain -cne 'nightly-2026-12-25-aarch64-pc-windows-msvc') { throw 'The CI bootstrap receipt has different build inputs.' }
     if ($receipt.compiler -isnot [string] -or 'host: aarch64-pc-windows-msvc' -cnotin ($receipt.compiler -split '\r?\n')) { throw 'The CI bootstrap compiler identity has a different native host.' }
     if ($receipt.sha256 -isnot [string] -or $receipt.sha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'The CI bootstrap receipt has an invalid executable digest.' }
     $executable=Join-Path $PackageDirectory 'bonsai-ci.exe'
@@ -43,7 +43,7 @@ function Resolve-CachedCiExecutable([string]$PackageDirectory, [string]$SourceId
 }
 function New-CiCacheReceipt([string]$PackageDirectory, [string]$SourceId, [string]$HostId, [string]$CompilerIdentity) {
     if ($SourceId -cnotmatch '^[a-f0-9]{64}$' -or -not $HostId -or $HostId.Trim() -cne $HostId -or $HostId.IndexOfAny([char[]]"`r`n`0") -ge 0) { throw 'Exact source and hosted image identities are required.' }
-    $receipt=@{schemaVersion=1; sourceId=$SourceId; hostId=$HostId; toolchain='nightly-2026-12-12-aarch64-pc-windows-msvc'; compiler=$CompilerIdentity; sha256=(Get-CiExecutableSha256 (Join-Path $PackageDirectory 'bonsai-ci.exe'))}
+    $receipt=@{schemaVersion=1; sourceId=$SourceId; hostId=$HostId; toolchain='nightly-2026-12-25-aarch64-pc-windows-msvc'; compiler=$CompilerIdentity; sha256=(Get-CiExecutableSha256 (Join-Path $PackageDirectory 'bonsai-ci.exe'))}
     $receiptPath=Join-Path $PackageDirectory 'receipt.json'
     $partialPath=Join-Path $PackageDirectory ('receipt.'+[guid]::NewGuid().ToString('N')+'.partial')
     try {

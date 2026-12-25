@@ -25,7 +25,7 @@ runs:
     - uses: $/.github/actions/rust-toolchain
       id: compiler
       with:
-        toolchain: nightly-2026-12-12-aarch64-unknown-linux-gnu
+        toolchain: nightly-2026-12-25-aarch64-unknown-linux-gnu
         components: ''
     - name: Reuse the planner's compiled dependencies
       id: restore

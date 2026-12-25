@@ -160,7 +160,7 @@ jobs:
       - uses: $/.github/actions/rust-toolchain
         id: compiler
         with:
-          toolchain: nightly-2026-12-12-aarch64-unknown-linux-gnu
+          toolchain: nightly-2026-12-25-aarch64-unknown-linux-gnu
           components: rustfmt
           targets: x86_64-pc-windows-msvc
       - name: Reuse portable Cargo downloads and compiler outputs
@@ -180,7 +180,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/Bonsai-Premerge
-        run: cargo +nightly-2026-12-12 fmt --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --all -- --check
+        run: cargo +nightly-2026-12-25 fmt --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --all -- --check
       - name: Compile portable Linux and x86_64 Windows cross-check targets
         id: compile
         working-directory: ${{ runner.temp }}
@@ -188,20 +188,20 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/Bonsai-Premerge
         run: |
           set -euo pipefail
-          cargo +nightly-2026-12-12 check --locked --release \
+          cargo +nightly-2026-12-25 check --locked --release \
             --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" \
             --package bonsai-artifacts --package bonsai-audio --package bonsai-cpu-policy \
             --package bonsai-broker --package bonsai-markdown --package bonsai-speech-service \
             --package bonsai-ci --all-targets
-          cargo +nightly-2026-12-12 check --locked --release \
+          cargo +nightly-2026-12-25 check --locked --release \
             --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" \
             --package bonsai-tools --lib
-          cargo +nightly-2026-12-12 check --locked \
+          cargo +nightly-2026-12-25 check --locked \
             --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" \
             --target x86_64-pc-windows-msvc \
             --package bonsai-audio --package bonsai-cpu-policy --package bonsai-markdown \
             --package bonsai-windows-credentials --all-targets
-          cargo +nightly-2026-12-12 check --locked \
+          cargo +nightly-2026-12-25 check --locked \
             --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" \
             --target x86_64-pc-windows-msvc \
             --package bonsai-artifacts --lib
@@ -211,12 +211,12 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/Bonsai-Premerge
         run: |
           set -euo pipefail
-          cargo +nightly-2026-12-12 build --locked --release --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --package bonsai-ci --bin bonsai-ci
+          cargo +nightly-2026-12-25 build --locked --release --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --package bonsai-ci --bin bonsai-ci
           ci_bin="$CARGO_TARGET_DIR/release/bonsai-ci"
           for req in \
-            '{"root":"'"$GITHUB_WORKSPACE"'","targetDirectory":"'"$CARGO_TARGET_DIR"'","package":"bonsai-ci","toolchain":"nightly-2026-12-12","targetKind":"test","targetName":"routing","selections":[{"name":"leaf_change_selects_transitive_consumers_without_sibling","exact":true,"expected-passed":1},{"name":"failed_planner_and_malformed_results_cannot_pass","exact":true,"expected-passed":1}]}' \
-            '{"root":"'"$GITHUB_WORKSPACE"'","targetDirectory":"'"$CARGO_TARGET_DIR"'","package":"bonsai-cpu-policy","toolchain":"nightly-2026-12-12","targetKind":"lib","targetName":"","selections":[{"name":"tests::swift_development_budget_keeps_four_gib_reserve_for_every_artifact","exact":true,"expected-passed":1}]}' \
-            '{"root":"'"$GITHUB_WORKSPACE"'","targetDirectory":"'"$CARGO_TARGET_DIR"'","package":"bonsai-broker","toolchain":"nightly-2026-12-12","targetKind":"test","targetName":"request_policy","selections":[{"name":"rejects_alternate_hosts_and_browser_origins","exact":true,"expected-passed":1},{"name":"typed_schema_rejects_aliases_controls_tools_and_media","exact":true,"expected-passed":1},{"name":"context_admission_fails_closed_at_boundary_and_overflow","exact":true,"expected-passed":1}]}'
+            '{"root":"'"$GITHUB_WORKSPACE"'","targetDirectory":"'"$CARGO_TARGET_DIR"'","package":"bonsai-ci","toolchain":"nightly-2026-12-25","targetKind":"test","targetName":"routing","selections":[{"name":"leaf_change_selects_transitive_consumers_without_sibling","exact":true,"expected-passed":1},{"name":"failed_planner_and_malformed_results_cannot_pass","exact":true,"expected-passed":1}]}' \
+            '{"root":"'"$GITHUB_WORKSPACE"'","targetDirectory":"'"$CARGO_TARGET_DIR"'","package":"bonsai-cpu-policy","toolchain":"nightly-2026-12-25","targetKind":"lib","targetName":"","selections":[{"name":"tests::swift_development_budget_keeps_four_gib_reserve_for_every_artifact","exact":true,"expected-passed":1}]}' \
+            '{"root":"'"$GITHUB_WORKSPACE"'","targetDirectory":"'"$CARGO_TARGET_DIR"'","package":"bonsai-broker","toolchain":"nightly-2026-12-25","targetKind":"test","targetName":"request_policy","selections":[{"name":"rejects_alternate_hosts_and_browser_origins","exact":true,"expected-passed":1},{"name":"typed_schema_rejects_aliases_controls_tools_and_media","exact":true,"expected-passed":1},{"name":"context_admission_fails_closed_at_boundary_and_overflow","exact":true,"expected-passed":1}]}'
           do
             "$ci_bin" native-regressions --json "$req"
           done

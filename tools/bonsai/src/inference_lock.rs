@@ -514,7 +514,7 @@ mod tests {
         let scratch = crate::bounded_input::ScratchDir::new("Bonsai-InferenceLock-Dup")?;
         let rev = "a".repeat(40);
         let prefix = format!("prism-inference-{rev}/");
-        let toolchain = "nightly-2026-12-12";
+        let toolchain = "nightly-2026-12-25";
         let target_name = format!("{prefix}Cargo.toml");
         let eq_alias = format!("{prefix}Cargo.tomx");
         let mut src_zip = ZipWriter::new(Cursor::new(Vec::new()));
@@ -529,7 +529,7 @@ mod tests {
             ),
             (
                 &format!("{prefix}rust-toolchain.toml"),
-                "[toolchain]\nchannel = \"nightly-2026-12-12\"\n",
+                "[toolchain]\nchannel = \"nightly-2026-12-25\"\n",
             ),
             (eq_alias.as_str(), "shadow"),
         ] {

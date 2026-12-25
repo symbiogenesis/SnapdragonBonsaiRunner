@@ -51,7 +51,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/rust-toolchain
         with:
-          toolchain: nightly-2026-12-12-aarch64-unknown-linux-gnu
+          toolchain: nightly-2026-12-25-aarch64-unknown-linux-gnu
           components: ''
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,7 +74,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $source = Join-Path $env:GITHUB_WORKSPACE 'candidate'
           $manifest = Join-Path $env:GITHUB_WORKSPACE 'Cargo.toml'
-          & cargo +nightly-2026-12-12 run --locked --manifest-path $manifest --package bonsai-ci -- candidate-plan --root $source --policy-root $env:GITHUB_WORKSPACE --base $env:BASE_SHA --candidate $env:CANDIDATE_SHA
+          & cargo +nightly-2026-12-25 run --locked --manifest-path $manifest --package bonsai-ci -- candidate-plan --root $source --policy-root $env:GITHUB_WORKSPACE --base $env:BASE_SHA --candidate $env:CANDIDATE_SHA
       - name: Check candidate workflow startup and syntax with reviewed policy
         shell: pwsh
         run: |

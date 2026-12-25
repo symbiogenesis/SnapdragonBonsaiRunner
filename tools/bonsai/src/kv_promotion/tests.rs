@@ -32,7 +32,7 @@ fn fixture_with(customize: impl FnOnce(&mut Value)) -> crate::Result<(Value, Val
         "runtimeSha256": "c".repeat(64),
         "modelSha256": "103a11c94324029d8bae3f8152f30bba414730064cfb77438f8589db72e1aa85",
         "adapterProfile": "adapter-free", "adapterSha256": null, "templateSha256": "f".repeat(64),
-        "compilerIdentity": "nightly-2026-12-12 aarch64-pc-windows-msvc",
+        "compilerIdentity": "nightly-2026-12-25 aarch64-pc-windows-msvc",
         "deviceIdentity": "owner-device-1", "processorName": "Snapdragon X2 Elite Extreme",
         "driverIdentity": "reviewed-driver-1", "codecIdentity": "1".repeat(64),
         "samplerSha256": "2".repeat(64), "adapterScale": null, "seed": 42,

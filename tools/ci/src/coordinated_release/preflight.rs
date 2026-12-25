@@ -368,11 +368,11 @@ mod tests {
 
     #[test]
     fn preflight_commands_bind_exact_toolchains_and_flags() -> Result<()> {
-        let prism = prism_commands("nightly-2026-11-09");
+        let prism = prism_commands("nightly-2026-12-25");
         assert_eq!(
             prism[0].args,
             vec![
-                "+nightly-2026-11-09",
+                "+nightly-2026-12-25",
                 "check",
                 "--locked",
                 "--offline",
@@ -392,7 +392,7 @@ mod tests {
         assert_eq!(
             prism[1].args,
             vec![
-                "+nightly-2026-11-09",
+                "+nightly-2026-12-25",
                 "doc",
                 "--locked",
                 "--offline",
@@ -406,11 +406,11 @@ mod tests {
         );
 
         let fallback = Path::new("C:/Runner/target");
-        let without_inherited = runner_broker_command("nightly-2026-12-12", Some(fallback), None)?;
+        let without_inherited = runner_broker_command("nightly-2026-12-25", Some(fallback), None)?;
         assert_eq!(
             without_inherited.args,
             vec![
-                "+nightly-2026-12-12",
+                "+nightly-2026-12-25",
                 "test",
                 "--locked",
                 "--offline",
@@ -425,7 +425,7 @@ mod tests {
 
         let inherited = OsString::from("C:/SharedTarget");
         let with_inherited =
-            runner_broker_command("nightly-2026-12-12", Some(fallback), Some(&inherited))?;
+            runner_broker_command("nightly-2026-12-25", Some(fallback), Some(&inherited))?;
         assert!(!with_inherited.args.contains(&"--target-dir".to_owned()));
         Ok(())
     }
