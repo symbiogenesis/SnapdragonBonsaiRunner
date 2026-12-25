@@ -1,5 +1,7 @@
 # MXC and ureq independently select base64 and Windows bindings; the application
 # cannot unify these upstream major versions without replacing their contracts.
+# windows-sys 0.101.0 and tokio 1.55.0 require windows-link 0.101.0, while
+# mxc-sdk, mio, socket2, and windows 0.62.2 still pull windows-link 0.2.1.
 # Cargo metadata also includes MXC's nix and native-tls/OpenSSL's Syn 2 on
 # foreign targets alongside the workspace's pinned Serde/Syn 3.
-allowed-duplicate-crates = ["base64", "windows-sys", "nix", "syn"]
+allowed-duplicate-crates = ["base64", "windows-sys", "windows-link", "nix", "syn"]

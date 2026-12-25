@@ -1,5 +1,7 @@
 # Target-specific native-tls metadata includes OpenSSL's Syn 2 macros, while the
 # workspace's pinned Serde uses Syn 3. Neither version is under this crate's control.
 # Native process ownership also brings MXC's independently pinned base64, nix and
-# Windows bindings alongside the HTTP client's versions. Neither is selected by CI policy.
-allowed-duplicate-crates = ["syn", "base64", "nix", "windows-sys"]
+# Windows bindings alongside the HTTP client's versions. windows-sys 0.101.0 and
+# tokio 1.55.0 require windows-link 0.101.0, while mxc-sdk, mio, socket2, and
+# windows 0.62.2 still pull windows-link 0.2.1. Neither is selected by CI policy.
+allowed-duplicate-crates = ["syn", "base64", "nix", "windows-sys", "windows-link"]
