@@ -27,69 +27,87 @@ pub(crate) fn valid_intrinsic_dimensions(width: f32, height: f32) -> bool {
         && (MIN_INTRINSIC_DIM..=MAX_INTRINSIC_DIM).contains(&height)
 }
 
-struct EmbeddedFonts {
-    database: Arc<resvg::usvg::fontdb::Database>,
-    default_family: String,
-}
+const SANS_FONT_KEY: resvg::usvg::FontKey = resvg::usvg::FontKey(0);
+const MONO_FONT_KEY: resvg::usvg::FontKey = resvg::usvg::FontKey(1);
 
-fn load_embedded_fonts() -> &'static EmbeddedFonts {
-    static FONTS: LazyLock<EmbeddedFonts> = LazyLock::new(|| {
-        let mut database = resvg::usvg::fontdb::Database::new();
-        database.load_font_data(epaint_default_fonts::UBUNTU_LIGHT.to_vec());
-        let sans_family = database
-            .faces()
-            .next()
-            .and_then(|face| face.families.first())
-            .map_or_else(|| "sans-serif".to_owned(), |(name, _)| name.clone());
-        let existing_count = database.faces().count();
-        database.load_font_data(epaint_default_fonts::HACK_REGULAR.to_vec());
-        let mono_family = database
-            .faces()
-            .nth(existing_count)
-            .and_then(|face| face.families.first())
-            .map_or_else(|| sans_family.clone(), |(name, _)| name.clone());
+struct EmbeddedFontResolver;
 
-        database.set_sans_serif_family(&sans_family);
-        database.set_serif_family(&sans_family);
-        database.set_cursive_family(&sans_family);
-        database.set_fantasy_family(&sans_family);
-        database.set_monospace_family(&mono_family);
-
-        EmbeddedFonts {
-            database: Arc::new(database),
-            default_family: sans_family,
+impl resvg::usvg::FontResolver for EmbeddedFontResolver {
+    fn select_font(&self, font: &resvg::usvg::Font) -> Option<resvg::usvg::FontKey> {
+        for family in font.families() {
+            match family {
+                resvg::usvg::FontFamily::Monospace => return Some(MONO_FONT_KEY),
+                resvg::usvg::FontFamily::Named(name) if name.eq_ignore_ascii_case("hack") => {
+                    return Some(MONO_FONT_KEY);
+                }
+                resvg::usvg::FontFamily::Named(name) if name.eq_ignore_ascii_case("ubuntu") => {
+                    return Some(SANS_FONT_KEY);
+                }
+                resvg::usvg::FontFamily::SansSerif
+                | resvg::usvg::FontFamily::Serif
+                | resvg::usvg::FontFamily::Cursive
+                | resvg::usvg::FontFamily::Fantasy => return Some(SANS_FONT_KEY),
+                resvg::usvg::FontFamily::Named(_) => {}
+            }
         }
-    });
-    &FONTS
+        Some(SANS_FONT_KEY)
+    }
+
+    fn select_fallback(
+        &self,
+        _c: char,
+        _font: &resvg::usvg::Font,
+        used: &[resvg::usvg::FontKey],
+    ) -> Option<resvg::usvg::FontKey> {
+        [SANS_FONT_KEY, MONO_FONT_KEY]
+            .into_iter()
+            .find(|key| !used.contains(key))
+    }
+
+    fn load(&self, key: resvg::usvg::FontKey) -> Option<resvg::usvg::FontData> {
+        match key {
+            SANS_FONT_KEY => Some(resvg::usvg::FontData::new(
+                epaint_default_fonts::UBUNTU_LIGHT,
+                0,
+            )),
+            MONO_FONT_KEY => Some(resvg::usvg::FontData::new(
+                epaint_default_fonts::HACK_REGULAR,
+                0,
+            )),
+            _ => None,
+        }
+    }
 }
 
-fn locked_options() -> Option<resvg::usvg::Options<'static>> {
-    let fonts = load_embedded_fonts();
+static EMBEDDED_FONT_RESOLVER: EmbeddedFontResolver = EmbeddedFontResolver;
+
+fn locked_options() -> Option<resvg::usvg::Options> {
     let default_size = resvg::usvg::Size::from_wh(100.0, 100.0)?;
     Some(resvg::usvg::Options {
         resources_dir: None,
         dpi: 96.0,
-        font_family: fonts.default_family.clone(),
+        font_family: "sans-serif".to_owned(),
         font_size: 12.0,
         languages: vec!["en".to_owned()],
         shape_rendering: resvg::usvg::ShapeRendering::GeometricPrecision,
         text_rendering: resvg::usvg::TextRendering::OptimizeLegibility,
         image_rendering: resvg::usvg::ImageRendering::OptimizeQuality,
         default_size,
-        // Disallow all external or data-URI `<image>` resolution as defense in depth
-        // behind `policy::validate_untrusted_xml` (which already rejects `<image>`).
-        image_href_resolver: resvg::usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
-        },
-        font_resolver: resvg::usvg::FontResolver {
-            select_font: resvg::usvg::FontResolver::default_font_selector(),
-            select_fallback: resvg::usvg::FontResolver::default_fallback_selector(),
-        },
-        fontdb: Arc::clone(&fonts.database),
         style_sheet: None,
         max_depth: policy::MAX_SVG_DEPTH,
     })
+}
+
+fn locked_resolvers() -> resvg::usvg::Resolvers<'static> {
+    resvg::usvg::Resolvers {
+        // Disallow all external or data-URI `<image>` resolution as defense in depth
+        // behind `policy::validate_untrusted_xml` (which already rejects `<image>`).
+        image_href: resvg::usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+        font: &EMBEDDED_FONT_RESOLVER,
+    }
 }
 
 struct CachedTree {
@@ -164,7 +182,8 @@ fn parse_validated_tree(trimmed: &str) -> Option<Arc<resvg::usvg::Tree>> {
         return None;
     }
     let options = locked_options()?;
-    let tree = resvg::usvg::Tree::from_xmltree(&xml, &options).ok()?;
+    let resolvers = locked_resolvers();
+    let tree = resvg::usvg::Tree::from_xmltree(&xml, &options, &resolvers).ok()?;
     policy::validate_resolved_tree(&tree).then(|| Arc::new(tree))
 }
 

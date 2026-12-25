@@ -860,16 +860,28 @@ fn validate_group_bounds(
     }
     let abs_transform = group.abs_transform();
     for filter in group.filters() {
-        let primitives = filter.primitives();
+        let primitives = filter.nodes();
         if primitives.len() > MAX_FILTER_PRIMITIVES {
             return false;
         }
         if !validate_resolved_filter_rect(filter.rect(), abs_transform, canvas_size) {
             return false;
         }
-        for primitive in primitives {
-            if matches!(primitive.kind(), usvg::filter::Kind::Image(_))
-                || !validate_resolved_filter_rect(primitive.rect(), abs_transform, canvas_size)
+        let subregions = filter.subregions();
+        if subregions.len() != primitives.len() {
+            return false;
+        }
+        for (node, subregion) in primitives.iter().zip(subregions) {
+            let Some(rect) = usvg::NonZeroRect::from_xywh(
+                subregion.x,
+                subregion.y,
+                subregion.width,
+                subregion.height,
+            ) else {
+                return false;
+            };
+            if matches!(node.primitive, usvg::filtra_types::Primitive::Image(_))
+                || !validate_resolved_filter_rect(rect, abs_transform, canvas_size)
             {
                 return false;
             }
@@ -925,7 +937,7 @@ pub(super) fn validate_resolved_tree(tree: &usvg::Tree) -> bool {
     }
     let mut total_primitives = 0_usize;
     for filter in filters {
-        let primitives = filter.primitives();
+        let primitives = filter.nodes();
         if primitives.len() > MAX_FILTER_PRIMITIVES {
             return false;
         }
@@ -935,7 +947,7 @@ pub(super) fn validate_resolved_tree(tree: &usvg::Tree) -> bool {
         }
         if primitives
             .iter()
-            .any(|primitive| matches!(primitive.kind(), usvg::filter::Kind::Image(_)))
+            .any(|node| matches!(node.primitive, usvg::filtra_types::Primitive::Image(_)))
         {
             return false;
         }

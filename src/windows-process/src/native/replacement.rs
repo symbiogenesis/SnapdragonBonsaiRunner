@@ -46,7 +46,7 @@ fn replace_with_retry_sleep(
     // architecture; its trailing filename may extend past the first element.
     let mut information =
         vec![FILE_RENAME_INFO::default(); required.div_ceil(size_of::<FILE_RENAME_INFO>())];
-    information[0].Anonymous.ReplaceIfExists = true;
+    information[0].Anonymous.ReplaceIfExists = 1;
     information[0].RootDirectory = ptr::null_mut();
     information[0].FileNameLength = u32::try_from(name_bytes)
         .map_err(|_| super::invalid("Replacement name exceeds Windows bounds."))?;
