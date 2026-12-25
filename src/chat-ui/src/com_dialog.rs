@@ -39,7 +39,7 @@ use windows::{
 /// Maximum number of files accepted from a single multi-file picker selection.
 pub(crate) const MAX_PICKED_FILES: usize = 8;
 
-const PICKER_CANCELLED: HRESULT = ERROR_CANCELLED.to_hresult();
+const PICKER_CANCELLED: HRESULT = HRESULT::from_win32(ERROR_CANCELLED.0);
 const POLL: Duration = Duration::from_millis(10);
 /// Bounded grace period for UI-thread `Drop` cleanup of STA picker/closer threads.
 pub(crate) const DROP_JOIN_TIMEOUT: Duration = Duration::from_secs(2);

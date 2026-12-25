@@ -135,7 +135,8 @@ mod tests {
         ActiveDialog, Apartment, DialogError, ModalDialog, classify_picker_show, dialog_options,
     };
 
-    const PICKER_CANCELLED: HRESULT = windows::Win32::Foundation::ERROR_CANCELLED.to_hresult();
+    const PICKER_CANCELLED: HRESULT =
+        HRESULT::from_win32(windows::Win32::Foundation::ERROR_CANCELLED.0);
 
     #[test]
     fn save_picker_options_stem_sanitization_and_selection_resolution() {

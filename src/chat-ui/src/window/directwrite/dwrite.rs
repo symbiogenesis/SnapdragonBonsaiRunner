@@ -11,12 +11,8 @@ use crate::window::{
     fnv1a64,
 };
 use std::{
-    collections::HashMap,
-    mem::ManuallyDrop,
-    ops::Range,
-    path::Path,
-    ptr,
-    sync::{Arc, LazyLock, Mutex},
+    cell::RefCell, collections::HashMap, mem::ManuallyDrop, ops::Range, path::Path, ptr,
+    sync::LazyLock,
 };
 use windows::{
     Win32::{
@@ -43,7 +39,7 @@ use windows::{
 };
 
 const MAX_SHAPED_RUN_CACHE: usize = 8_192;
-const INSUFFICIENT_BUFFER_HR: HRESULT = ERROR_INSUFFICIENT_BUFFER.to_hresult();
+const INSUFFICIENT_BUFFER_HR: HRESULT = HRESULT::from_win32(ERROR_INSUFFICIENT_BUFFER.0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PixelGeometry {
@@ -388,12 +384,14 @@ mod com_analysis {
 
     #[windows_core::implement(IDWriteTextAnalysisSink)]
     pub(super) struct ScriptSink {
-        runs: Arc<Mutex<Vec<ScriptRun>>>,
+        pub(super) runs: RefCell<Vec<ScriptRun>>,
     }
 
     impl ScriptSink {
-        pub(super) fn new(runs: Arc<Mutex<Vec<ScriptRun>>>) -> Self {
-            Self { runs }
+        pub(super) fn new() -> Self {
+            Self {
+                runs: RefCell::new(Vec::new()),
+            }
         }
     }
 
@@ -409,14 +407,11 @@ mod com_analysis {
             }
             // SAFETY: DirectWrite passes a valid non-null `DWRITE_SCRIPT_ANALYSIS` pointer.
             let analysis = unsafe { *scriptanalysis };
-            self.runs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(ScriptRun {
-                    start: textposition,
-                    len: textlength,
-                    analysis,
-                });
+            self.runs.borrow_mut().push(ScriptRun {
+                start: textposition,
+                len: textlength,
+                analysis,
+            });
             Ok(())
         }
 
@@ -856,10 +851,9 @@ impl DirectWriteEngine {
         let source_obj = com_analysis::AnalysisSource::new(self.scratch.utf16.clone());
         let source_iface: windows::Win32::Graphics::DirectWrite::IDWriteTextAnalysisSource =
             source_obj.into();
-        let sink_runs = Arc::new(Mutex::new(Vec::new()));
-        let sink_obj = com_analysis::ScriptSink::new(Arc::clone(&sink_runs));
+        let sink = windows_core::ComObject::new(com_analysis::ScriptSink::new());
         let sink_iface: windows::Win32::Graphics::DirectWrite::IDWriteTextAnalysisSink =
-            sink_obj.into();
+            sink.to_interface();
         let utf16_len_u32 = u32::try_from(utf16_len).unwrap_or(u32::MAX);
         // SAFETY: `source_iface` and `sink_iface` are valid COM objects for this call.
         let analyzed = unsafe {
@@ -867,11 +861,7 @@ impl DirectWriteEngine {
                 .AnalyzeScript(&source_iface, 0, utf16_len_u32, &sink_iface)
         }
         .is_ok();
-        let mut script_runs = std::mem::take(
-            &mut *sink_runs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let mut script_runs = sink.runs.take();
         if !analyzed {
             script_runs.clear();
         }
@@ -1347,16 +1337,12 @@ fn query_latin_script_analysis(analyzer: &IDWriteTextAnalyzer) -> DWRITE_SCRIPT_
     let source_obj = com_analysis::AnalysisSource::new(vec![u16::from(b'a')]);
     let source_iface: windows::Win32::Graphics::DirectWrite::IDWriteTextAnalysisSource =
         source_obj.into();
-    let sink_runs = Arc::new(Mutex::new(Vec::new()));
-    let sink_obj = com_analysis::ScriptSink::new(Arc::clone(&sink_runs));
+    let sink = windows_core::ComObject::new(com_analysis::ScriptSink::new());
     let sink_iface: windows::Win32::Graphics::DirectWrite::IDWriteTextAnalysisSink =
-        sink_obj.into();
+        sink.to_interface();
     // SAFETY: `source_iface` and `sink_iface` are valid COM objects for this call.
     if unsafe { analyzer.AnalyzeScript(&source_iface, 0, 1, &sink_iface) }.is_ok()
-        && let Some(first) = sink_runs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .first()
+        && let Some(first) = sink.runs.borrow().first()
     {
         return first.analysis;
     }
