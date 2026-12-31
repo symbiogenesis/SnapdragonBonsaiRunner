@@ -4047,9 +4047,11 @@ impl Default for Q8_KActPanel8 {
     }
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-#[target_feature(enable = "neon")]
-fn pack_q8_k_act_panels8_neon(
+#[cfg_attr(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    target_feature(enable = "neon")
+)]
+fn pack_q8_k_act_panels8_validated(
     acts: &[Q8_KActBlock],
     blocks: usize,
     panel_count: usize,
@@ -4078,55 +4080,24 @@ fn pack_q8_k_act_panels8_neon(
             for cp in 0..4 {
                 let a_even = &acts[(tok_base + cp * 2) * blocks + k];
                 let a_odd = &acts[(tok_base + cp * 2 + 1) * blocks + k];
-                let e_groups = a_even.qs.as_chunks::<16>().0;
-                let o_groups = a_odd.qs.as_chunks::<16>().0;
-                for a_sub in 0..16 {
-                    let e = load_s8x16(&e_groups[a_sub]);
-                    let o = load_s8x16(&o_groups[a_sub]);
-                    store_s8x16(
-                        vcombine_s8(vget_low_s8(e), vget_low_s8(o)),
-                        &mut dst.qs[a_sub][cp][0],
-                    );
-                    store_s8x16(
-                        vcombine_s8(vget_high_s8(e), vget_high_s8(o)),
-                        &mut dst.qs[a_sub][cp][1],
-                    );
-                }
-            }
-        }
-    }
-}
-
-#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-fn pack_q8_k_act_panels8_portable(
-    acts: &[Q8_KActBlock],
-    blocks: usize,
-    panel_count: usize,
-    panels: &mut [Q8_KActPanel8],
-) {
-    for p in 0..panel_count {
-        let panel_dst = &mut panels[p * blocks..(p + 1) * blocks];
-        let tok_base = p * 8;
-        for (k, dst) in panel_dst.iter_mut().enumerate() {
-            let mut all_fit_i16 = true;
-            for t in 0..8 {
-                let ab = &acts[(tok_base + t) * blocks + k];
-                dst.d[t] = f64::from(ab.d);
-                for g in 0..8 {
-                    let sum = i32::from(ab.bsums[2 * g]) + i32::from(ab.bsums[2 * g + 1]);
-                    dst.bsum_pairs[g][t] = sum;
-                    if let Ok(sum_i16) = i16::try_from(sum) {
-                        dst.bsum_pairs_i16[g][t] = sum_i16;
-                    } else {
-                        dst.bsum_pairs_i16[g][t] = 0;
-                        all_fit_i16 = false;
+                #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+                {
+                    let e_groups = a_even.qs.as_chunks::<16>().0;
+                    let o_groups = a_odd.qs.as_chunks::<16>().0;
+                    for a_sub in 0..16 {
+                        let e = load_s8x16(&e_groups[a_sub]);
+                        let o = load_s8x16(&o_groups[a_sub]);
+                        store_s8x16(
+                            vcombine_s8(vget_low_s8(e), vget_low_s8(o)),
+                            &mut dst.qs[a_sub][cp][0],
+                        );
+                        store_s8x16(
+                            vcombine_s8(vget_high_s8(e), vget_high_s8(o)),
+                            &mut dst.qs[a_sub][cp][1],
+                        );
                     }
                 }
-            }
-            dst.bsums_fit_i16 = all_fit_i16;
-            for cp in 0..4 {
-                let a_even = &acts[(tok_base + cp * 2) * blocks + k];
-                let a_odd = &acts[(tok_base + cp * 2 + 1) * blocks + k];
+                #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
                 for a_sub in 0..16 {
                     let off = a_sub * 16;
                     dst.qs[a_sub][cp][0][0..8].copy_from_slice(&a_even.qs[off..off + 8]);
@@ -4166,46 +4137,31 @@ pub fn pack_q8_k_act_panels8(
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         // SAFETY: Baseline NEON is enabled by target configuration and slice bounds were checked above.
-        unsafe { pack_q8_k_act_panels8_neon(acts, blocks, panel_count, panels) };
+        unsafe { pack_q8_k_act_panels8_validated(acts, blocks, panel_count, panels) };
     }
     #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
     {
-        pack_q8_k_act_panels8_portable(acts, blocks, panel_count, panels);
+        pack_q8_k_act_panels8_validated(acts, blocks, panel_count, panels);
     }
 }
 
 fn unpack_q8_k_panel8(panel: &[Q8_KActPanel8], blocks: usize, unpacked: &mut [Q8_KActBlock]) {
     for (k, ap) in panel.iter().enumerate() {
-        for cp in 0..4 {
-            let t_even = cp * 2;
-            let t_odd = cp * 2 + 1;
-            {
-                let dst_even = &mut unpacked[t_even * blocks + k];
-                dst_even.d = f64_to_f32(ap.d[t_even]);
-                for a_sub in 0..16 {
-                    let off = a_sub * 16;
-                    dst_even.qs[off..off + 8].copy_from_slice(&ap.qs[a_sub][cp][0][0..8]);
-                    dst_even.qs[off + 8..off + 16].copy_from_slice(&ap.qs[a_sub][cp][1][0..8]);
-                }
-                for g in 0..8 {
-                    let pair = ap.bsum_pairs[g][t_even];
-                    let half = pair / 2;
-                    dst_even.bsums[2 * g] = i16::try_from(half).unwrap_or(0);
-                    dst_even.bsums[2 * g + 1] = i16::try_from(pair - half).unwrap_or(0);
-                }
-            }
-            let dst_odd = &mut unpacked[t_odd * blocks + k];
-            dst_odd.d = f64_to_f32(ap.d[t_odd]);
+        for t in 0..8 {
+            let dst = &mut unpacked[t * blocks + k];
+            dst.d = f64_to_f32(ap.d[t]);
+            let cp = t / 2;
+            let start = (t % 2) * 8;
             for a_sub in 0..16 {
                 let off = a_sub * 16;
-                dst_odd.qs[off..off + 8].copy_from_slice(&ap.qs[a_sub][cp][0][8..16]);
-                dst_odd.qs[off + 8..off + 16].copy_from_slice(&ap.qs[a_sub][cp][1][8..16]);
+                dst.qs[off..off + 8].copy_from_slice(&ap.qs[a_sub][cp][0][start..start + 8]);
+                dst.qs[off + 8..off + 16].copy_from_slice(&ap.qs[a_sub][cp][1][start..start + 8]);
             }
             for g in 0..8 {
-                let pair = ap.bsum_pairs[g][t_odd];
+                let pair = ap.bsum_pairs[g][t];
                 let half = pair / 2;
-                dst_odd.bsums[2 * g] = i16::try_from(half).unwrap_or(0);
-                dst_odd.bsums[2 * g + 1] = i16::try_from(pair - half).unwrap_or(0);
+                dst.bsums[2 * g] = i16::try_from(half).unwrap_or(0);
+                dst.bsums[2 * g + 1] = i16::try_from(pair - half).unwrap_or(0);
             }
         }
     }
