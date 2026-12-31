@@ -1826,31 +1826,17 @@ mod quant_dispatch {
 
     pub(super) fn with_q8_0_act<R>(input: &[f32], action: impl FnOnce(&[Q8_0ActBlock]) -> R) -> R {
         let blocks = input.len() / Q8_0_BLOCK_ELEMENTS;
-        ACT_Q8_0.with(|cell| {
-            if let Ok(mut buf) = cell.try_borrow_mut() {
-                buf.resize(blocks, Q8_0ActBlock::default());
-                quantize_row_q8_0(input, &mut buf[..blocks]);
-                action(&buf[..blocks])
-            } else {
-                let mut fallback = vec![Q8_0ActBlock::default(); blocks];
-                quantize_row_q8_0(input, &mut fallback);
-                action(&fallback)
-            }
+        with_tls_vec(&ACT_Q8_0, blocks, |acts| {
+            quantize_row_q8_0(input, acts);
+            action(acts)
         })
     }
 
     pub(super) fn with_q8_k_act<R>(input: &[f32], action: impl FnOnce(&[Q8_KActBlock]) -> R) -> R {
         let blocks = input.len() / QK_K;
-        ACT_Q8_K.with(|cell| {
-            if let Ok(mut buf) = cell.try_borrow_mut() {
-                buf.resize(blocks, Q8_KActBlock::default());
-                quantize_row_q8_k(input, &mut buf[..blocks]);
-                action(&buf[..blocks])
-            } else {
-                let mut fallback = vec![Q8_KActBlock::default(); blocks];
-                quantize_row_q8_k(input, &mut fallback);
-                action(&fallback)
-            }
+        with_tls_vec(&ACT_Q8_K, blocks, |acts| {
+            quantize_row_q8_k(input, acts);
+            action(acts)
         })
     }
 
@@ -1867,58 +1853,16 @@ mod quant_dispatch {
             0
         };
         let qk_blocks = if need_qk { input.len() / QK_K } else { 0 };
-        GROUP_COMBINED.with(|comb_cell| {
-            let mut comb_fallback = Vec::new();
-            let mut comb_guard = comb_cell.try_borrow_mut().ok();
-            let combined = match comb_guard.as_deref_mut() {
-                Some(buf) => {
-                    buf.resize(total_out, 0.0);
-                    &mut buf[..total_out]
+        with_tls_vec(&GROUP_COMBINED, total_out, |combined| {
+            with_tls_vec(&ACT_Q8_0, q8_blocks, |q8| {
+                if need_q8 {
+                    quantize_row_q8_0(input, q8);
                 }
-                None => {
-                    comb_fallback.resize(total_out, 0.0);
-                    &mut comb_fallback[..total_out]
-                }
-            };
-            ACT_Q8_0.with(|q8_cell| {
-                ACT_Q8_K.with(|qk_cell| {
-                    let mut q8_fallback = Vec::new();
-                    let mut q8_guard = need_q8.then(|| q8_cell.try_borrow_mut().ok()).flatten();
-                    let q8_slice: &[Q8_0ActBlock] = if need_q8 {
-                        match q8_guard.as_deref_mut() {
-                            Some(buf) => {
-                                buf.resize(q8_blocks, Q8_0ActBlock::default());
-                                quantize_row_q8_0(input, &mut buf[..q8_blocks]);
-                                &buf[..q8_blocks]
-                            }
-                            None => {
-                                q8_fallback.resize(q8_blocks, Q8_0ActBlock::default());
-                                quantize_row_q8_0(input, &mut q8_fallback);
-                                &q8_fallback[..q8_blocks]
-                            }
-                        }
-                    } else {
-                        &[]
-                    };
-                    let mut qk_fallback = Vec::new();
-                    let mut qk_guard = need_qk.then(|| qk_cell.try_borrow_mut().ok()).flatten();
-                    let qk_slice: &[Q8_KActBlock] = if need_qk {
-                        match qk_guard.as_deref_mut() {
-                            Some(buf) => {
-                                buf.resize(qk_blocks, Q8_KActBlock::default());
-                                quantize_row_q8_k(input, &mut buf[..qk_blocks]);
-                                &buf[..qk_blocks]
-                            }
-                            None => {
-                                qk_fallback.resize(qk_blocks, Q8_KActBlock::default());
-                                quantize_row_q8_k(input, &mut qk_fallback);
-                                &qk_fallback[..qk_blocks]
-                            }
-                        }
-                    } else {
-                        &[]
-                    };
-                    action(combined, q8_slice, qk_slice)
+                with_tls_vec(&ACT_Q8_K, qk_blocks, |qk| {
+                    if need_qk {
+                        quantize_row_q8_k(input, qk);
+                    }
+                    action(combined, q8, qk)
                 })
             })
         })
@@ -2364,71 +2308,134 @@ mod quant_dispatch {
         })
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Quantizes F32 batch inputs into Q8_0/Q8_K blocks and optional I8MM 8-token panels."
-    )]
-    fn prepare_batch_acts(
-        inputs: &[f32],
-        in_dim: usize,
+    // A group may need both activation formats. Packed Q4_K alone cannot
+    // consume panels, but can share Q8_K blocks with a panel-capable target.
+    #[derive(Default)]
+    struct BatchPlan {
+        q8: bool,
+        qk: bool,
+        q8_panels: bool,
+        qk_panels: bool,
+    }
+
+    struct BatchActivations<'a> {
         seq_len: usize,
-        effective_workers: usize,
-        need_q8: bool,
-        q8_blocks_per_tok: usize,
+        caps: Arm64QuantCaps,
+        q8_act: &'a [Q8_0ActBlock],
+        q8_panels: &'a [Q8_0ActPanel8],
         q8_panel_count: usize,
-        q8_buf: &mut [Q8_0ActBlock],
-        q8_panels_buf: &mut [Q8_0ActPanel8],
-        need_qk: bool,
-        qk_blocks_per_tok: usize,
+        qk_act: &'a [Q8_KActBlock],
+        qk_panels: &'a [Q8_KActPanel8],
         qk_panel_count: usize,
-        qk_buf: &mut [Q8_KActBlock],
-        qk_panels_buf: &mut [Q8_KActPanel8],
-    ) {
-        if need_q8 {
-            quantize_batch_parallel(
-                inputs,
-                in_dim,
-                seq_len,
-                q8_blocks_per_tok,
-                q8_buf,
-                effective_workers,
-                quantize_row_q8_0,
-            );
-            if q8_panel_count > 0 {
-                pack_panels8_parallel(
-                    q8_buf,
-                    q8_blocks_per_tok,
-                    q8_panel_count,
-                    seq_len,
-                    in_dim,
-                    q8_panels_buf,
-                    effective_workers,
-                    pack_q8_0_act_panels8,
-                );
+    }
+
+    impl BatchPlan {
+        fn include(&mut self, kind: GroupKind<'_>, out_dim: usize) {
+            match kind {
+                GroupKind::Packed { ggml_type: 8, .. } | GroupKind::RepackedQ8_0_8(_) => {
+                    self.q8 = true;
+                    self.q8_panels |= out_dim >= 8;
+                }
+                GroupKind::RepackedQ4K8(_)
+                | GroupKind::RepackedQ6K8(_)
+                | GroupKind::Packed { ggml_type: 14, .. } => {
+                    self.qk = true;
+                    self.qk_panels |= out_dim >= 8;
+                }
+                _ => self.qk = true,
             }
         }
-        if need_qk {
-            quantize_batch_parallel(
-                inputs,
-                in_dim,
-                seq_len,
-                qk_blocks_per_tok,
-                qk_buf,
-                effective_workers,
-                quantize_row_q8_k,
-            );
-            if qk_panel_count > 0 {
-                pack_panels8_parallel(
-                    qk_buf,
-                    qk_blocks_per_tok,
-                    qk_panel_count,
-                    seq_len,
-                    in_dim,
-                    qk_panels_buf,
-                    effective_workers,
-                    pack_q8_k_act_panels8,
-                );
-            }
+
+        fn with_activations<R>(
+            &self,
+            inputs: &[f32],
+            in_dim: usize,
+            seq_len: usize,
+            effective_workers: usize,
+            caps: Arm64QuantCaps,
+            run: impl FnOnce(&BatchActivations<'_>) -> R,
+        ) -> R {
+            let q8_blocks_per_tok = if self.q8 {
+                in_dim / Q8_0_BLOCK_ELEMENTS
+            } else {
+                0
+            };
+            let qk_blocks_per_tok = if self.qk { in_dim / QK_K } else { 0 };
+            let panel_count = if caps.i8mm { seq_len / 8 } else { 0 };
+            let q8_panel_count = if self.q8_panels && q8_blocks_per_tok > 0 {
+                panel_count
+            } else {
+                0
+            };
+            let qk_panel_count = if self.qk_panels && qk_blocks_per_tok > 0 {
+                panel_count
+            } else {
+                0
+            };
+            with_batch_act_workspace(
+                seq_len * q8_blocks_per_tok,
+                q8_panel_count * q8_blocks_per_tok,
+                seq_len * qk_blocks_per_tok,
+                qk_panel_count * qk_blocks_per_tok,
+                |q8_buf, q8_panels_buf, qk_buf, qk_panels_buf| {
+                    if self.q8 {
+                        quantize_batch_parallel(
+                            inputs,
+                            in_dim,
+                            seq_len,
+                            q8_blocks_per_tok,
+                            q8_buf,
+                            effective_workers,
+                            quantize_row_q8_0,
+                        );
+                        if q8_panel_count > 0 {
+                            pack_panels8_parallel(
+                                q8_buf,
+                                q8_blocks_per_tok,
+                                q8_panel_count,
+                                seq_len,
+                                in_dim,
+                                q8_panels_buf,
+                                effective_workers,
+                                pack_q8_0_act_panels8,
+                            );
+                        }
+                    }
+                    if self.qk {
+                        quantize_batch_parallel(
+                            inputs,
+                            in_dim,
+                            seq_len,
+                            qk_blocks_per_tok,
+                            qk_buf,
+                            effective_workers,
+                            quantize_row_q8_k,
+                        );
+                        if qk_panel_count > 0 {
+                            pack_panels8_parallel(
+                                qk_buf,
+                                qk_blocks_per_tok,
+                                qk_panel_count,
+                                seq_len,
+                                in_dim,
+                                qk_panels_buf,
+                                effective_workers,
+                                pack_q8_k_act_panels8,
+                            );
+                        }
+                    }
+                    run(&BatchActivations {
+                        seq_len,
+                        caps,
+                        q8_act: q8_buf,
+                        q8_panels: q8_panels_buf,
+                        q8_panel_count,
+                        qk_act: qk_buf,
+                        qk_panels: qk_panels_buf,
+                        qk_panel_count,
+                    })
+                },
+            )
         }
     }
 
@@ -2816,24 +2823,23 @@ mod quant_dispatch {
         all_finite
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Dispatches batched quantized GEMM directly into a disjoint RowMajorBand over shared pre-quantized batch activations."
-    )]
     fn run_band_quant(
         kind: GroupKind<'_>,
         bias: Option<&[f32]>,
         in_dim: usize,
-        seq_len: usize,
-        caps: Arm64QuantCaps,
-        q8_act: &[Q8_0ActBlock],
-        q8_panels: &[Q8_0ActPanel8],
-        q8_panel_count: usize,
-        qk_act: &[Q8_KActBlock],
-        qk_panels: &[Q8_KActPanel8],
-        qk_panel_count: usize,
+        activations: &BatchActivations<'_>,
         band: &mut RowMajorBand<'_>,
     ) -> bool {
+        let BatchActivations {
+            seq_len,
+            caps,
+            q8_act,
+            q8_panels,
+            q8_panel_count,
+            qk_act,
+            qk_panels,
+            qk_panel_count,
+        } = *activations;
         match kind {
             GroupKind::Packed {
                 ggml_type: 8,
@@ -3089,34 +3095,14 @@ mod quant_dispatch {
             bias: Option<&'a [f32]>,
         }
         let mut segments = Vec::with_capacity(targets.len());
-        let mut need_q8 = false;
-        let mut need_qk = false;
-        let mut need_q8_panels = false;
-        let mut need_qk_panels = false;
+        let mut plan = BatchPlan::default();
         let mut total_out = 0_usize;
         let mut max_target_out = 0_usize;
-        let panel_count = seq_len / 8;
         for (proj, _, _) in targets.iter() {
             let Some(kind) = classify_group_proj(proj) else {
                 return false;
             };
-            match kind {
-                GroupKind::Packed { ggml_type: 8, .. } | GroupKind::RepackedQ8_0_8(_) => {
-                    need_q8 = true;
-                    if caps.i8mm && panel_count > 0 && proj.out_dim >= 8 {
-                        need_q8_panels = true;
-                    }
-                }
-                GroupKind::RepackedQ4K8(_)
-                | GroupKind::RepackedQ6K8(_)
-                | GroupKind::Packed { ggml_type: 14, .. } => {
-                    need_qk = true;
-                    if caps.i8mm && panel_count > 0 && proj.out_dim >= 8 {
-                        need_qk_panels = true;
-                    }
-                }
-                _ => need_qk = true,
-            }
+            plan.include(kind, proj.out_dim);
             max_target_out = max_target_out.max(proj.out_dim);
             segments.push(Segment {
                 len: proj.out_dim,
@@ -3127,30 +3113,6 @@ mod quant_dispatch {
             total_out += proj.out_dim;
         }
         let in_dim = segments[0].in_dim;
-        let q8_blocks_per_tok = in_dim / Q8_0_BLOCK_ELEMENTS;
-        let qk_blocks_per_tok = in_dim / QK_K;
-        let q8_blocks = if need_q8 {
-            seq_len * q8_blocks_per_tok
-        } else {
-            0
-        };
-        let qk_blocks = if need_qk {
-            seq_len * qk_blocks_per_tok
-        } else {
-            0
-        };
-        let q8_panel_count = if need_q8_panels && q8_blocks_per_tok > 0 {
-            panel_count
-        } else {
-            0
-        };
-        let qk_panel_count = if need_qk_panels && qk_blocks_per_tok > 0 {
-            panel_count
-        } else {
-            0
-        };
-        let q8_panel_elems = q8_panel_count * q8_blocks_per_tok;
-        let qk_panel_elems = qk_panel_count * qk_blocks_per_tok;
         let effective_workers = batch_worker_budget(worker_count, max_target_out);
         let target_total_bands = if effective_workers <= 1 {
             1
@@ -3177,58 +3139,14 @@ mod quant_dispatch {
             }
         }
         let active_workers = effective_workers.min(tasks.len().max(1));
-        with_batch_act_workspace(
-            q8_blocks,
-            q8_panel_elems,
-            qk_blocks,
-            qk_panel_elems,
-            |q8_buf, q8_panels_buf, qk_buf, qk_panels_buf| {
-                prepare_batch_acts(
-                    inputs,
-                    in_dim,
-                    seq_len,
-                    effective_workers,
-                    need_q8,
-                    q8_blocks_per_tok,
-                    q8_panel_count,
-                    q8_buf,
-                    q8_panels_buf,
-                    need_qk,
-                    qk_blocks_per_tok,
-                    qk_panel_count,
-                    qk_buf,
-                    qk_panels_buf,
-                );
-                let q8_slice: &[Q8_0ActBlock] = q8_buf;
-                let q8_panels_slice: &[Q8_0ActPanel8] = q8_panels_buf;
-                let qk_slice: &[Q8_KActBlock] = qk_buf;
-                let qk_panels_slice: &[Q8_KActPanel8] = qk_panels_buf;
-                row_workers::run_slice_aligned(
-                    &mut tasks,
-                    active_workers,
-                    1,
-                    &|_, worker_tasks| {
-                        for (seg_idx, band) in worker_tasks {
-                            let seg = &segments[*seg_idx];
-                            let _ = run_band_quant(
-                                seg.kind,
-                                seg.bias,
-                                seg.in_dim,
-                                seq_len,
-                                caps,
-                                q8_slice,
-                                q8_panels_slice,
-                                q8_panel_count,
-                                qk_slice,
-                                qk_panels_slice,
-                                qk_panel_count,
-                                band,
-                            );
-                        }
-                    },
-                );
-            },
-        );
+        plan.with_activations(inputs, in_dim, seq_len, effective_workers, caps, |acts| {
+            row_workers::run_slice_aligned(&mut tasks, active_workers, 1, &|_, worker_tasks| {
+                for (seg_idx, band) in worker_tasks {
+                    let seg = &segments[*seg_idx];
+                    let _ = run_band_quant(seg.kind, seg.bias, seg.in_dim, acts, band);
+                }
+            });
+        });
         true
     }
 
@@ -3249,45 +3167,8 @@ mod quant_dispatch {
         let in_dim = proj.in_dim;
         let out_dim = proj.out_dim;
         let bias = proj.bias.as_deref();
-        let is_q8 = matches!(
-            kind,
-            GroupKind::Packed { ggml_type: 8, .. } | GroupKind::RepackedQ8_0_8(_)
-        );
-        let q8_blocks_per_tok = in_dim / Q8_0_BLOCK_ELEMENTS;
-        let qk_blocks_per_tok = in_dim / QK_K;
-        let panel_count = seq_len / 8;
-        let q8_blocks = if is_q8 {
-            seq_len * q8_blocks_per_tok
-        } else {
-            0
-        };
-        let qk_blocks = if is_q8 {
-            0
-        } else {
-            seq_len * qk_blocks_per_tok
-        };
-        let q8_panel_count =
-            if is_q8 && caps.i8mm && panel_count > 0 && out_dim >= 8 && q8_blocks_per_tok > 0 {
-                panel_count
-            } else {
-                0
-            };
-        let qk_panel_count = if matches!(
-            kind,
-            GroupKind::RepackedQ4K8(_)
-                | GroupKind::RepackedQ6K8(_)
-                | GroupKind::Packed { ggml_type: 14, .. }
-        ) && caps.i8mm
-            && panel_count > 0
-            && out_dim >= 8
-            && qk_blocks_per_tok > 0
-        {
-            panel_count
-        } else {
-            0
-        };
-        let q8_panel_elems = q8_panel_count * q8_blocks_per_tok;
-        let qk_panel_elems = qk_panel_count * qk_blocks_per_tok;
+        let mut plan = BatchPlan::default();
+        plan.include(kind, out_dim);
         let effective_workers = batch_worker_budget(worker_count, out_dim);
         let row_workers_active = effective_workers.min(out_dim.max(1));
         let band_cols = aligned_band_cols(out_dim, row_workers_active, kind_row_align(kind));
@@ -3295,57 +3176,13 @@ mod quant_dispatch {
             return Ok(false);
         };
         let active_workers = row_workers_active.min(bands.len().max(1));
-        with_batch_act_workspace(
-            q8_blocks,
-            q8_panel_elems,
-            qk_blocks,
-            qk_panel_elems,
-            |q8_buf, q8_panels_buf, qk_buf, qk_panels_buf| {
-                prepare_batch_acts(
-                    inputs,
-                    in_dim,
-                    seq_len,
-                    effective_workers,
-                    is_q8,
-                    q8_blocks_per_tok,
-                    q8_panel_count,
-                    q8_buf,
-                    q8_panels_buf,
-                    !is_q8,
-                    qk_blocks_per_tok,
-                    qk_panel_count,
-                    qk_buf,
-                    qk_panels_buf,
-                );
-                let q8_slice: &[Q8_0ActBlock] = q8_buf;
-                let q8_panels_slice: &[Q8_0ActPanel8] = q8_panels_buf;
-                let qk_slice: &[Q8_KActBlock] = qk_buf;
-                let qk_panels_slice: &[Q8_KActPanel8] = qk_panels_buf;
-                row_workers::run_slice_aligned(
-                    &mut bands,
-                    active_workers,
-                    1,
-                    &|_, worker_bands| {
-                        for band in worker_bands {
-                            let _ = run_band_quant(
-                                kind,
-                                bias,
-                                in_dim,
-                                seq_len,
-                                caps,
-                                q8_slice,
-                                q8_panels_slice,
-                                q8_panel_count,
-                                qk_slice,
-                                qk_panels_slice,
-                                qk_panel_count,
-                                band,
-                            );
-                        }
-                    },
-                );
-            },
-        );
+        plan.with_activations(inputs, in_dim, seq_len, effective_workers, caps, |acts| {
+            row_workers::run_slice_aligned(&mut bands, active_workers, 1, &|_, worker_bands| {
+                for band in worker_bands {
+                    let _ = run_band_quant(kind, bias, in_dim, acts, band);
+                }
+            });
+        });
         Ok(true)
     }
 
@@ -3364,89 +3201,19 @@ mod quant_dispatch {
         let in_dim = proj.in_dim;
         let out_dim = proj.out_dim;
         let bias = proj.bias.as_deref();
-        let is_q8 = matches!(
-            kind,
-            GroupKind::Packed { ggml_type: 8, .. } | GroupKind::RepackedQ8_0_8(_)
-        );
-        let q8_blocks_per_tok = in_dim / Q8_0_BLOCK_ELEMENTS;
-        let qk_blocks_per_tok = in_dim / QK_K;
-        let panel_count = seq_len / 8;
-        let q8_blocks = if is_q8 {
-            seq_len * q8_blocks_per_tok
-        } else {
-            0
-        };
-        let qk_blocks = if is_q8 {
-            0
-        } else {
-            seq_len * qk_blocks_per_tok
-        };
-        let q8_panel_count =
-            if is_q8 && caps.i8mm && panel_count > 0 && out_dim >= 8 && q8_blocks_per_tok > 0 {
-                panel_count
-            } else {
-                0
-            };
-        let qk_panel_count = if matches!(
-            kind,
-            GroupKind::RepackedQ4K8(_)
-                | GroupKind::RepackedQ6K8(_)
-                | GroupKind::Packed { ggml_type: 14, .. }
-        ) && caps.i8mm
-            && panel_count > 0
-            && out_dim >= 8
-            && qk_blocks_per_tok > 0
-        {
-            panel_count
-        } else {
-            0
-        };
+        let mut plan = BatchPlan::default();
+        plan.include(kind, out_dim);
         let Some(mut bands) = split_row_major_bands(out, seq_len, out_dim, band_cols) else {
             return false;
         };
         let mut all_finite = true;
-        with_batch_act_workspace(
-            q8_blocks,
-            q8_panel_count * q8_blocks_per_tok,
-            qk_blocks,
-            qk_panel_count * qk_blocks_per_tok,
-            |q8_buf, q8_panels_buf, qk_buf, qk_panels_buf| {
-                prepare_batch_acts(
-                    inputs,
-                    in_dim,
-                    seq_len,
-                    1,
-                    is_q8,
-                    q8_blocks_per_tok,
-                    q8_panel_count,
-                    q8_buf,
-                    q8_panels_buf,
-                    !is_q8,
-                    qk_blocks_per_tok,
-                    qk_panel_count,
-                    qk_buf,
-                    qk_panels_buf,
-                );
-                for band in &mut bands {
-                    if !run_band_quant(
-                        kind,
-                        bias,
-                        in_dim,
-                        seq_len,
-                        caps,
-                        q8_buf,
-                        q8_panels_buf,
-                        q8_panel_count,
-                        qk_buf,
-                        qk_panels_buf,
-                        qk_panel_count,
-                        band,
-                    ) {
-                        all_finite = false;
-                    }
+        plan.with_activations(inputs, in_dim, seq_len, 1, caps, |acts| {
+            for band in &mut bands {
+                if !run_band_quant(kind, bias, in_dim, acts, band) {
+                    all_finite = false;
                 }
-            },
-        );
+            }
+        });
         all_finite
     }
 }
