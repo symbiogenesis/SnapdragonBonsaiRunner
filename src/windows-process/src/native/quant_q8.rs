@@ -5,6 +5,8 @@
 //! [`bonsai_neon_dot::kquants::dot_q8_0_row`], [`bonsai_neon_dot::kquants::dot_q4_k_row`], and
 //! [`bonsai_neon_dot::kquants::dot_q6_k_row`].
 
+use std::ops::ControlFlow;
+
 #[cfg(target_arch = "aarch64")]
 use super::neon::{load_f32x4, prefetch_l1, store_f32x4};
 use bonsai_neon_dot::kquants::{
@@ -534,7 +536,54 @@ pub fn dot_q8_0_8rows_finite_scales(
     }
     dot_q8_0_8rows(caps, rows, act)
 }
+// Raw offsets count individual rows. Repacked offsets count complete 8-row strips.
+#[derive(Clone, Copy)]
+enum StripStart {
+    Row(usize),
+    Repacked(usize),
+}
 
+impl StripStart {
+    fn checked_stride(
+        self,
+        data: &[u8],
+        strip_count: usize,
+        blocks: usize,
+        block_bytes: usize,
+    ) -> Option<usize> {
+        let end = match self {
+            Self::Row(start) => start.checked_add(strip_count.checked_mul(8)?)?,
+            Self::Repacked(start) => start.checked_add(strip_count)?,
+        };
+        let stride = blocks.checked_mul(block_bytes)?;
+        (end.checked_mul(stride)? <= data.len()).then_some(stride)
+    }
+
+    // A valid empty product writes zeros. Invalid requests leave output untouched.
+    fn prepare_dot(
+        self,
+        data: &[u8],
+        strip_count: usize,
+        blocks: usize,
+        block_bytes: usize,
+        out: &mut [f32],
+    ) -> Option<usize> {
+        if strip_count == 0 {
+            return None;
+        }
+        let stride = self.checked_stride(data, strip_count, blocks, block_bytes)?;
+        let output = out.get_mut(..strip_count.checked_mul(8)?)?;
+        if blocks == 0 {
+            output.fill(0.0);
+            return None;
+        }
+        Some(stride)
+    }
+}
+
+fn raw_strip(data: &[u8], base_row: usize, row_bytes: usize) -> [&[u8]; 8] {
+    std::array::from_fn(|r| &data[(base_row + r) * row_bytes..][..row_bytes])
+}
 /// Computes `strip_count` contiguous 8-row strips (`strip_count * 8` rows starting at `start_row`)
 /// of load-validated finite-scale `Q8_0` dot products with cross-strip prefetching (`0-ULP` vs `dot_q8_0_row`).
 pub fn dot_q8_0_8rows_finite_scales_strips(
@@ -545,28 +594,11 @@ pub fn dot_q8_0_8rows_finite_scales_strips(
     act: &[Q8_0ActBlock],
     out: &mut [f32],
 ) {
-    if strip_count == 0 {
-        return;
-    }
-    let Some(total_rows) = strip_count.checked_mul(8) else {
-        return;
-    };
-    let Some(end_row) = start_row.checked_add(total_rows) else {
+    let Some(row_bytes) =
+        StripStart::Row(start_row).prepare_dot(data, strip_count, act.len(), Q8_0_BLOCK_BYTES, out)
+    else {
         return;
     };
-    let Some(row_bytes) = act.len().checked_mul(Q8_0_BLOCK_BYTES) else {
-        return;
-    };
-    let Some(required_bytes) = end_row.checked_mul(row_bytes) else {
-        return;
-    };
-    if out.len() < total_rows || data.len() < required_bytes {
-        return;
-    }
-    if act.is_empty() {
-        out[..total_rows].fill(0.0);
-        return;
-    }
     #[cfg(target_arch = "aarch64")]
     if caps.dotprod && bonsai_neon_dot::has_dotprod() {
         // SAFETY: `caps.dotprod` and `bonsai_neon_dot::has_dotprod()` verified CPU support for `neon,dotprod`,
@@ -578,10 +610,7 @@ pub fn dot_q8_0_8rows_finite_scales_strips(
     }
     for strip_idx in 0..strip_count {
         let base_row = start_row + strip_idx * 8;
-        let rows: [&[u8]; 8] = std::array::from_fn(|r| {
-            let off = (base_row + r) * row_bytes;
-            &data[off..off + row_bytes]
-        });
+        let rows = raw_strip(data, base_row, row_bytes);
         let vals = dot_q8_0_8rows(caps, rows, act);
         out[strip_idx * 8..(strip_idx + 1) * 8].copy_from_slice(&vals);
     }
@@ -772,28 +801,11 @@ pub fn dot_q8_0_16rows_finite_scales_strips(
     act: &[Q8_0ActBlock],
     out: &mut [f32],
 ) {
-    if strip_count == 0 {
-        return;
-    }
-    let Some(total_rows) = strip_count.checked_mul(8) else {
-        return;
-    };
-    let Some(end_row) = start_row.checked_add(total_rows) else {
+    let Some(_) =
+        StripStart::Row(start_row).prepare_dot(data, strip_count, act.len(), Q8_0_BLOCK_BYTES, out)
+    else {
         return;
     };
-    let Some(row_bytes) = act.len().checked_mul(Q8_0_BLOCK_BYTES) else {
-        return;
-    };
-    let Some(required_bytes) = end_row.checked_mul(row_bytes) else {
-        return;
-    };
-    if out.len() < total_rows || data.len() < required_bytes {
-        return;
-    }
-    if act.is_empty() {
-        out[..total_rows].fill(0.0);
-        return;
-    }
     #[cfg(target_arch = "aarch64")]
     if caps.dotprod && bonsai_neon_dot::has_dotprod() {
         // SAFETY: `caps.dotprod` and `bonsai_neon_dot::has_dotprod()` verified CPU support for `neon,dotprod`,
@@ -1138,27 +1150,86 @@ fn strip_bias_at(bias: Option<&[f32]>, strip_idx: usize) -> Option<[f32; 8]> {
     })
 }
 
-fn validate_strips_band(
+struct StripBatch<'a, P> {
     strip_count: usize,
+    panels: &'a [P],
     panel_count: usize,
     blocks: usize,
-    panels_len: usize,
-    band: &RowMajorBand<'_>,
     local_col: usize,
-    bias: Option<&[f32]>,
-) -> Option<(usize, usize)> {
-    let tokens = panel_count.checked_mul(8)?;
-    let expected_panels = panel_count.checked_mul(blocks)?;
-    let total_rows = strip_count.checked_mul(8)?;
-    let end_col = local_col.checked_add(total_rows)?;
-    if end_col > band.col_len()
-        || tokens > band.batch()
-        || panels_len != expected_panels
-        || bias.is_some_and(|b| b.len() < total_rows)
-    {
-        return None;
+    bias: Option<&'a [f32]>,
+}
+
+impl<P> StripBatch<'_, P> {
+    fn prepare(
+        &self,
+        data: &[u8],
+        start: StripStart,
+        block_bytes: usize,
+        band: &mut RowMajorBand<'_>,
+    ) -> ControlFlow<bool, usize> {
+        if self.strip_count == 0 || self.panel_count == 0 {
+            return ControlFlow::Break(true);
+        }
+        let Some(tokens) = self.panel_count.checked_mul(8) else {
+            return ControlFlow::Break(false);
+        };
+        let Some(total_rows) = self.strip_count.checked_mul(8) else {
+            return ControlFlow::Break(false);
+        };
+        if self
+            .local_col
+            .checked_add(total_rows)
+            .is_none_or(|end| end > band.col_len())
+            || tokens > band.batch()
+            || self.panel_count.checked_mul(self.blocks) != Some(self.panels.len())
+            || self.bias.is_some_and(|b| b.len() < total_rows)
+        {
+            return ControlFlow::Break(false);
+        }
+        let Some(stride) = start.checked_stride(data, self.strip_count, self.blocks, block_bytes)
+        else {
+            return ControlFlow::Break(false);
+        };
+        if self.blocks == 0 {
+            return ControlFlow::Break(fill_zero_strips_into_band(
+                self.strip_count,
+                tokens,
+                band,
+                self.local_col,
+                self.bias,
+            ));
+        }
+        ControlFlow::Continue(stride)
     }
-    Some((tokens, total_rows))
+
+    // Unpack each activation panel once for all strips. A non-finite result
+    // affects the return value but must not short-circuit subsequent writes.
+    fn fallback<A: Clone + Default, W: Copy>(
+        &self,
+        band: &mut RowMajorBand<'_>,
+        unpack: impl Fn(&[P], usize, &mut [A]),
+        weights: impl Fn(usize) -> W,
+        dot: impl Fn(W, &[A]) -> [f32; 8],
+    ) -> bool {
+        let mut unpacked = vec![A::default(); 8 * self.blocks];
+        let mut all_finite = true;
+        for (p, panel) in self.panels.chunks_exact(self.blocks).enumerate() {
+            unpack(panel, self.blocks, &mut unpacked);
+            for strip_idx in 0..self.strip_count {
+                let strip = weights(strip_idx);
+                let cols = std::array::from_fn(|t| {
+                    dot(strip, &unpacked[t * self.blocks..][..self.blocks])
+                });
+                let mut target = ScatterTarget::Band {
+                    band,
+                    local_col: self.local_col + strip_idx * 8,
+                    bias: strip_bias_at(self.bias, strip_idx),
+                };
+                all_finite &= target.write_fallback_panel(p * 8, &cols);
+            }
+        }
+        all_finite
+    }
 }
 
 fn fill_zero_strips_into_band(
@@ -1498,28 +1569,15 @@ pub fn dot_repacked_q8_0_8_finite_scales_strips(
     act: &[Q8_0ActBlock],
     out: &mut [f32],
 ) {
-    if strip_count == 0 {
-        return;
-    }
-    let Some(total_rows) = strip_count.checked_mul(8) else {
-        return;
-    };
-    let Some(end_strip) = start_strip.checked_add(strip_count) else {
-        return;
-    };
-    let Some(strip_bytes) = act.len().checked_mul(REPACKED_Q8_0_8_BLOCK_BYTES) else {
+    let Some(strip_bytes) = StripStart::Repacked(start_strip).prepare_dot(
+        data,
+        strip_count,
+        act.len(),
+        REPACKED_Q8_0_8_BLOCK_BYTES,
+        out,
+    ) else {
         return;
     };
-    let Some(required_bytes) = end_strip.checked_mul(strip_bytes) else {
-        return;
-    };
-    if out.len() < total_rows || data.len() < required_bytes {
-        return;
-    }
-    if act.is_empty() {
-        out[..total_rows].fill(0.0);
-        return;
-    }
     #[cfg(target_arch = "aarch64")]
     if caps.dotprod && bonsai_neon_dot::has_dotprod() {
         // SAFETY: `caps.dotprod` and `bonsai_neon_dot::has_dotprod()` verified CPU support for `neon,dotprod`,
@@ -1657,28 +1715,15 @@ pub fn dot_repacked_q8_0_16_finite_scales_strips(
     act: &[Q8_0ActBlock],
     out: &mut [f32],
 ) {
-    if strip_count == 0 {
-        return;
-    }
-    let Some(total_rows) = strip_count.checked_mul(8) else {
-        return;
-    };
-    let Some(end_strip) = start_strip.checked_add(strip_count) else {
-        return;
-    };
-    let Some(strip_bytes) = act.len().checked_mul(REPACKED_Q8_0_8_BLOCK_BYTES) else {
+    let Some(_) = StripStart::Repacked(start_strip).prepare_dot(
+        data,
+        strip_count,
+        act.len(),
+        REPACKED_Q8_0_8_BLOCK_BYTES,
+        out,
+    ) else {
         return;
     };
-    let Some(required_bytes) = end_strip.checked_mul(strip_bytes) else {
-        return;
-    };
-    if out.len() < total_rows || data.len() < required_bytes {
-        return;
-    }
-    if act.is_empty() {
-        out[..total_rows].fill(0.0);
-        return;
-    }
     #[cfg(target_arch = "aarch64")]
     if caps.dotprod && bonsai_neon_dot::has_dotprod() {
         // SAFETY: `caps.dotprod` and `bonsai_neon_dot::has_dotprod()` verified CPU support for `neon,dotprod`,
@@ -2421,26 +2466,41 @@ fn gemm_q8_0_8x_panels_i8mm_inner(
 }
 
 #[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon,i8mm")]
+fn gemm_q8_0_8x_panels_strips_i8mm(
+    batch: StripBatch<'_, Q8_0ActPanel8>,
+    band: &mut RowMajorBand<'_>,
+    unpack: impl FnMut(usize, usize, &mut [core::mem::MaybeUninit<UnpackedQ8WeightBlock>]),
+) -> bool {
+    if batch.panel_count <= Q8_0_T_PANEL_SMALL {
+        gemm_q8_0_8x_panels_strips_i8mm_tiled::<Q8_0_K_TILE_SMALL, Q8_0_T_PANEL_SMALL>(
+            batch, band, unpack,
+        )
+    } else {
+        gemm_q8_0_8x_panels_strips_i8mm_tiled::<Q8_0_K_TILE, Q8_0_T_PANEL>(batch, band, unpack)
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
 #[inline(never)]
 #[target_feature(enable = "neon,i8mm")]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Multi-strip Q8_0 I8MM tiled kernel binds band target, dimensions, and strip unpack closure."
-)]
 fn gemm_q8_0_8x_panels_strips_i8mm_tiled<const K_TILE: usize, const T_PANEL: usize>(
-    strip_count: usize,
-    panels: &[Q8_0ActPanel8],
-    panel_count: usize,
-    blocks: usize,
+    batch: StripBatch<'_, Q8_0ActPanel8>,
     band: &mut RowMajorBand<'_>,
-    local_col: usize,
-    bias: Option<&[f32]>,
     mut unpack_strip_tile: impl FnMut(
         usize,
         usize,
         &mut [core::mem::MaybeUninit<UnpackedQ8WeightBlock>],
     ),
 ) -> bool {
+    let StripBatch {
+        strip_count,
+        panels,
+        panel_count,
+        blocks,
+        local_col,
+        bias,
+    } = batch;
     let mut w_tile = [const { core::mem::MaybeUninit::<UnpackedQ8WeightBlock>::uninit() }; K_TILE];
     let mut acc_buf = [const { core::mem::MaybeUninit::<[[[f32; 4]; 4]; 4]>::uninit() }; T_PANEL];
     let mut all_finite = true;
@@ -2698,35 +2758,18 @@ pub fn gemm_q8_0_8x_panels_strips_into_band<const FINITE_SCALES: bool>(
     local_col: usize,
     bias: Option<&[f32]>,
 ) -> bool {
-    if strip_count == 0 || panel_count == 0 {
-        return true;
-    }
-    let Some((tokens, total_rows)) = validate_strips_band(
+    let batch = StripBatch {
         strip_count,
+        panels,
         panel_count,
         blocks,
-        panels.len(),
-        band,
         local_col,
         bias,
-    ) else {
-        return false;
     };
-    let Some(end_row) = start_row.checked_add(total_rows) else {
-        return false;
+    let row_bytes = match batch.prepare(data, StripStart::Row(start_row), Q8_0_BLOCK_BYTES, band) {
+        ControlFlow::Continue(stride) => stride,
+        ControlFlow::Break(result) => return result,
     };
-    let Some(row_bytes) = blocks.checked_mul(Q8_0_BLOCK_BYTES) else {
-        return false;
-    };
-    let Some(required_bytes) = end_row.checked_mul(row_bytes) else {
-        return false;
-    };
-    if data.len() < required_bytes {
-        return false;
-    }
-    if blocks == 0 {
-        return fill_zero_strips_into_band(strip_count, tokens, band, local_col, bias);
-    }
 
     #[cfg(target_arch = "aarch64")]
     if caps.i8mm && bonsai_neon_dot::has_i8mm() {
@@ -2742,68 +2785,22 @@ pub fn gemm_q8_0_8x_panels_strips_into_band<const FINITE_SCALES: bool>(
                 // SAFETY: `caps.i8mm` verified CPU support for `neon`.
                 unsafe { unpack_q8_0_tile::<FINITE_SCALES>(r_chunks, k_base, blocks, dst) };
             };
-        return if panel_count <= Q8_0_T_PANEL_SMALL {
-            // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`,
-            // and all slice lengths, strides, and target bounds were validated above.
-            unsafe {
-                gemm_q8_0_8x_panels_strips_i8mm_tiled::<Q8_0_K_TILE_SMALL, Q8_0_T_PANEL_SMALL>(
-                    strip_count,
-                    panels,
-                    panel_count,
-                    blocks,
-                    band,
-                    local_col,
-                    bias,
-                    unpack_strip,
-                )
-            }
-        } else {
-            // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`,
-            // and all slice lengths, strides, and target bounds were validated above.
-            unsafe {
-                gemm_q8_0_8x_panels_strips_i8mm_tiled::<Q8_0_K_TILE, Q8_0_T_PANEL>(
-                    strip_count,
-                    panels,
-                    panel_count,
-                    blocks,
-                    band,
-                    local_col,
-                    bias,
-                    unpack_strip,
-                )
-            }
-        };
+        // SAFETY: I8MM support was verified above and batch.prepare checked every source and target span.
+        return unsafe { gemm_q8_0_8x_panels_strips_i8mm(batch, band, unpack_strip) };
     }
 
-    let mut unpacked = vec![Q8_0ActBlock::default(); 8 * blocks];
-    let mut all_finite = true;
-    for p in 0..panel_count {
-        unpack_q8_0_panel8(&panels[p * blocks..(p + 1) * blocks], blocks, &mut unpacked);
-        for strip_idx in 0..strip_count {
-            let base_row = start_row + strip_idx * 8;
-            let rows: [&[u8]; 8] = std::array::from_fn(|r| {
-                let off = (base_row + r) * row_bytes;
-                &data[off..off + row_bytes]
-            });
-            let cols: [[f32; 8]; 8] = std::array::from_fn(|t| {
-                let act = &unpacked[t * blocks..(t + 1) * blocks];
-                if FINITE_SCALES {
-                    dot_q8_0_8rows_finite_scales(caps, rows, act)
-                } else {
-                    dot_q8_0_8rows(caps, rows, act)
-                }
-            });
-            let mut target = ScatterTarget::Band {
-                band,
-                local_col: local_col + strip_idx * 8,
-                bias: strip_bias_at(bias, strip_idx),
-            };
-            if !target.write_fallback_panel(p * 8, &cols) {
-                all_finite = false;
+    batch.fallback(
+        band,
+        unpack_q8_0_panel8,
+        |i| raw_strip(data, start_row + i * 8, row_bytes),
+        |rows, act| {
+            if FINITE_SCALES {
+                dot_q8_0_8rows_finite_scales(caps, rows, act)
+            } else {
+                dot_q8_0_8rows(caps, rows, act)
             }
-        }
-    }
-    all_finite
+        },
+    )
 }
 
 fn gemm_repacked_q8_0_8_8x_panels_dispatch(
@@ -2947,35 +2944,23 @@ pub fn gemm_repacked_q8_0_8_8x_panels_finite_scales_strips_into_band(
     local_col: usize,
     bias: Option<&[f32]>,
 ) -> bool {
-    if strip_count == 0 || panel_count == 0 {
-        return true;
-    }
-    let Some((tokens, _total_rows)) = validate_strips_band(
+    let batch = StripBatch {
         strip_count,
+        panels,
         panel_count,
         blocks,
-        panels.len(),
-        band,
         local_col,
         bias,
-    ) else {
-        return false;
     };
-    let Some(end_strip) = start_strip.checked_add(strip_count) else {
-        return false;
+    let strip_bytes = match batch.prepare(
+        data,
+        StripStart::Repacked(start_strip),
+        REPACKED_Q8_0_8_BLOCK_BYTES,
+        band,
+    ) {
+        ControlFlow::Continue(stride) => stride,
+        ControlFlow::Break(result) => return result,
     };
-    let Some(strip_bytes) = blocks.checked_mul(REPACKED_Q8_0_8_BLOCK_BYTES) else {
-        return false;
-    };
-    let Some(required_bytes) = end_strip.checked_mul(strip_bytes) else {
-        return false;
-    };
-    if data.len() < required_bytes {
-        return false;
-    }
-    if blocks == 0 {
-        return fill_zero_strips_into_band(strip_count, tokens, band, local_col, bias);
-    }
 
     #[cfg(target_arch = "aarch64")]
     if caps.i8mm && bonsai_neon_dot::has_i8mm() {
@@ -2988,64 +2973,16 @@ pub fn gemm_repacked_q8_0_8_8x_panels_finite_scales_strips_into_band(
                 // SAFETY: `caps.i8mm` verified CPU support for `neon`.
                 unsafe { unpack_repacked_q8_0_8_tile(strip_blocks, k_base, blocks, dst) };
             };
-        return if panel_count <= Q8_0_T_PANEL_SMALL {
-            // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`,
-            // and all slice lengths, strides, and target bounds were validated above.
-            unsafe {
-                gemm_q8_0_8x_panels_strips_i8mm_tiled::<Q8_0_K_TILE_SMALL, Q8_0_T_PANEL_SMALL>(
-                    strip_count,
-                    panels,
-                    panel_count,
-                    blocks,
-                    band,
-                    local_col,
-                    bias,
-                    unpack_strip,
-                )
-            }
-        } else {
-            // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`,
-            // and all slice lengths, strides, and target bounds were validated above.
-            unsafe {
-                gemm_q8_0_8x_panels_strips_i8mm_tiled::<Q8_0_K_TILE, Q8_0_T_PANEL>(
-                    strip_count,
-                    panels,
-                    panel_count,
-                    blocks,
-                    band,
-                    local_col,
-                    bias,
-                    unpack_strip,
-                )
-            }
-        };
+        // SAFETY: I8MM support was verified above and batch.prepare checked every source and target span.
+        return unsafe { gemm_q8_0_8x_panels_strips_i8mm(batch, band, unpack_strip) };
     }
 
-    let mut unpacked = vec![Q8_0ActBlock::default(); 8 * blocks];
-    let mut all_finite = true;
-    for p in 0..panel_count {
-        unpack_q8_0_panel8(&panels[p * blocks..(p + 1) * blocks], blocks, &mut unpacked);
-        for strip_idx in 0..strip_count {
-            let off = (start_strip + strip_idx) * strip_bytes;
-            let strip = &data[off..off + strip_bytes];
-            let cols: [[f32; 8]; 8] = std::array::from_fn(|t| {
-                dot_repacked_q8_0_8_finite_scales(
-                    caps,
-                    strip,
-                    &unpacked[t * blocks..(t + 1) * blocks],
-                )
-            });
-            let mut target = ScatterTarget::Band {
-                band,
-                local_col: local_col + strip_idx * 8,
-                bias: strip_bias_at(bias, strip_idx),
-            };
-            if !target.write_fallback_panel(p * 8, &cols) {
-                all_finite = false;
-            }
-        }
-    }
-    all_finite
+    batch.fallback(
+        band,
+        unpack_q8_0_panel8,
+        |i| &data[(start_strip + i) * strip_bytes..][..strip_bytes],
+        |strip, act| dot_repacked_q8_0_8_finite_scales(caps, strip, act),
+    )
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -3728,28 +3665,15 @@ pub fn dot_q4_k_repacked8_finite_scales_strips(
     act: &[Q8_KActBlock],
     out: &mut [f32],
 ) {
-    if strip_count == 0 {
-        return;
-    }
-    let Some(total_rows) = strip_count.checked_mul(8) else {
-        return;
-    };
-    let Some(end_strip) = start_strip.checked_add(strip_count) else {
-        return;
-    };
-    let Some(strip_bytes) = act.len().checked_mul(Q4_K_REPACK8_BLOCK_BYTES) else {
+    let Some(strip_bytes) = StripStart::Repacked(start_strip).prepare_dot(
+        data,
+        strip_count,
+        act.len(),
+        Q4_K_REPACK8_BLOCK_BYTES,
+        out,
+    ) else {
         return;
     };
-    let Some(required_bytes) = end_strip.checked_mul(strip_bytes) else {
-        return;
-    };
-    if out.len() < total_rows || data.len() < required_bytes {
-        return;
-    }
-    if act.is_empty() {
-        out[..total_rows].fill(0.0);
-        return;
-    }
     #[cfg(target_arch = "aarch64")]
     if caps.dotprod && bonsai_neon_dot::has_dotprod() {
         // SAFETY: `caps.dotprod` and `bonsai_neon_dot::has_dotprod()` verified CPU support for `neon,dotprod`,
@@ -3784,28 +3708,15 @@ pub fn dot_q4_k_repacked16_finite_scales_strips(
     act: &[Q8_KActBlock],
     out: &mut [f32],
 ) {
-    if strip_count == 0 {
-        return;
-    }
-    let Some(total_rows) = strip_count.checked_mul(8) else {
-        return;
-    };
-    let Some(end_strip) = start_strip.checked_add(strip_count) else {
-        return;
-    };
-    let Some(strip_bytes) = act.len().checked_mul(Q4_K_REPACK8_BLOCK_BYTES) else {
+    let Some(_) = StripStart::Repacked(start_strip).prepare_dot(
+        data,
+        strip_count,
+        act.len(),
+        Q4_K_REPACK8_BLOCK_BYTES,
+        out,
+    ) else {
         return;
     };
-    let Some(required_bytes) = end_strip.checked_mul(strip_bytes) else {
-        return;
-    };
-    if out.len() < total_rows || data.len() < required_bytes {
-        return;
-    }
-    if act.is_empty() {
-        out[..total_rows].fill(0.0);
-        return;
-    }
     #[cfg(target_arch = "aarch64")]
     if caps.dotprod && bonsai_neon_dot::has_dotprod() {
         // SAFETY: `caps.dotprod` and `bonsai_neon_dot::has_dotprod()` verified CPU support for `neon,dotprod`,
@@ -5094,35 +5005,23 @@ pub fn gemm_q4_k_repacked8_8x_panels_strips_into_band<const FINITE_SCALES: bool>
     local_col: usize,
     bias: Option<&[f32]>,
 ) -> bool {
-    if strip_count == 0 || panel_count == 0 {
-        return true;
-    }
-    let Some((tokens, _total_rows)) = validate_strips_band(
+    let batch = StripBatch {
         strip_count,
+        panels,
         panel_count,
         blocks,
-        panels.len(),
-        band,
         local_col,
         bias,
-    ) else {
-        return false;
     };
-    let Some(end_strip) = start_strip.checked_add(strip_count) else {
-        return false;
+    let strip_bytes = match batch.prepare(
+        data,
+        StripStart::Repacked(start_strip),
+        Q4_K_REPACK8_BLOCK_BYTES,
+        band,
+    ) {
+        ControlFlow::Continue(stride) => stride,
+        ControlFlow::Break(result) => return result,
     };
-    let Some(strip_bytes) = blocks.checked_mul(Q4_K_REPACK8_BLOCK_BYTES) else {
-        return false;
-    };
-    let Some(required_bytes) = end_strip.checked_mul(strip_bytes) else {
-        return false;
-    };
-    if data.len() < required_bytes {
-        return false;
-    }
-    if blocks == 0 {
-        return fill_zero_strips_into_band(strip_count, tokens, band, local_col, bias);
-    }
 
     #[cfg(target_arch = "aarch64")]
     if caps.i8mm && bonsai_neon_dot::has_i8mm() {
@@ -5171,27 +5070,12 @@ pub fn gemm_q4_k_repacked8_8x_panels_strips_into_band<const FINITE_SCALES: bool>
         };
     }
 
-    let mut unpacked = vec![Q8_KActBlock::default(); 8 * blocks];
-    let mut all_finite = true;
-    for p in 0..panel_count {
-        unpack_q8_k_panel8(&panels[p * blocks..(p + 1) * blocks], blocks, &mut unpacked);
-        for strip_idx in 0..strip_count {
-            let off = (start_strip + strip_idx) * strip_bytes;
-            let strip = &data[off..off + strip_bytes];
-            let cols: [[f32; 8]; 8] = std::array::from_fn(|t| {
-                dot_q4_k_repacked8(caps, strip, &unpacked[t * blocks..(t + 1) * blocks])
-            });
-            let mut target = ScatterTarget::Band {
-                band,
-                local_col: local_col + strip_idx * 8,
-                bias: strip_bias_at(bias, strip_idx),
-            };
-            if !target.write_fallback_panel(p * 8, &cols) {
-                all_finite = false;
-            }
-        }
-    }
-    all_finite
+    batch.fallback(
+        band,
+        unpack_q8_k_panel8,
+        |i| &data[(start_strip + i) * strip_bytes..][..strip_bytes],
+        |strip, act| dot_q4_k_repacked8(caps, strip, act),
+    )
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -5543,28 +5427,11 @@ pub fn dot_q6_k_8rows_finite_scales_strips(
     act: &[Q8_KActBlock],
     out: &mut [f32],
 ) {
-    if strip_count == 0 {
-        return;
-    }
-    let Some(total_rows) = strip_count.checked_mul(8) else {
-        return;
-    };
-    let Some(end_row) = start_row.checked_add(total_rows) else {
+    let Some(row_bytes) =
+        StripStart::Row(start_row).prepare_dot(data, strip_count, act.len(), Q6_K_BLOCK_BYTES, out)
+    else {
         return;
     };
-    let Some(row_bytes) = act.len().checked_mul(Q6_K_BLOCK_BYTES) else {
-        return;
-    };
-    let Some(required_bytes) = end_row.checked_mul(row_bytes) else {
-        return;
-    };
-    if out.len() < total_rows || data.len() < required_bytes {
-        return;
-    }
-    if act.is_empty() {
-        out[..total_rows].fill(0.0);
-        return;
-    }
     #[cfg(target_arch = "aarch64")]
     if caps.dotprod && bonsai_neon_dot::has_dotprod() {
         // SAFETY: `caps.dotprod` and `bonsai_neon_dot::has_dotprod()` verified CPU support for `neon,dotprod`,
@@ -5576,10 +5443,7 @@ pub fn dot_q6_k_8rows_finite_scales_strips(
     }
     for strip_idx in 0..strip_count {
         let base_row = start_row + strip_idx * 8;
-        let rows: [&[u8]; 8] = std::array::from_fn(|r| {
-            let off = (base_row + r) * row_bytes;
-            &data[off..off + row_bytes]
-        });
+        let rows = raw_strip(data, base_row, row_bytes);
         let vals = dot_q6_k_8rows(caps, rows, act);
         out[strip_idx * 8..(strip_idx + 1) * 8].copy_from_slice(&vals);
     }
@@ -6011,26 +5875,41 @@ fn gemm_q6_k_8x_panels_i8mm_inner(
 }
 
 #[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon,i8mm")]
+fn gemm_q6_k_8x_panels_strips_i8mm(
+    batch: StripBatch<'_, Q8_KActPanel8>,
+    band: &mut RowMajorBand<'_>,
+    unpack: impl FnMut(usize, usize, &mut [core::mem::MaybeUninit<UnpackedQ6KWeightBlock>]),
+) -> bool {
+    if batch.panel_count <= Q6_K_T_PANEL_SMALL {
+        gemm_q6_k_8x_panels_strips_i8mm_tiled::<Q6_K_K_TILE_SMALL, Q6_K_T_PANEL_SMALL>(
+            batch, band, unpack,
+        )
+    } else {
+        gemm_q6_k_8x_panels_strips_i8mm_tiled::<Q6_K_K_TILE, Q6_K_T_PANEL>(batch, band, unpack)
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
 #[inline(never)]
 #[target_feature(enable = "neon,i8mm")]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Multi-strip Q6_K I8MM kernel binds strip count, panels, band target, bias, and unpacker."
-)]
 fn gemm_q6_k_8x_panels_strips_i8mm_tiled<const K_TILE: usize, const T_PANEL: usize>(
-    strip_count: usize,
-    panels: &[Q8_KActPanel8],
-    panel_count: usize,
-    blocks: usize,
+    batch: StripBatch<'_, Q8_KActPanel8>,
     band: &mut RowMajorBand<'_>,
-    local_col: usize,
-    bias: Option<&[f32]>,
     mut unpack_strip_tile: impl FnMut(
         usize,
         usize,
         &mut [core::mem::MaybeUninit<UnpackedQ6KWeightBlock>],
     ),
 ) -> bool {
+    let StripBatch {
+        strip_count,
+        panels,
+        panel_count,
+        blocks,
+        local_col,
+        bias,
+    } = batch;
     let mut w_tile = [const { core::mem::MaybeUninit::<UnpackedQ6KWeightBlock>::uninit() }; K_TILE];
     let mut acc_buf = [const { core::mem::MaybeUninit::<[[[f64; 2]; 4]; 8]>::uninit() }; T_PANEL];
     let mut all_finite = true;
@@ -6246,35 +6125,18 @@ pub fn gemm_q6_k_8x_panels_strips_into_band<const FINITE_SCALES: bool>(
     local_col: usize,
     bias: Option<&[f32]>,
 ) -> bool {
-    if strip_count == 0 || panel_count == 0 {
-        return true;
-    }
-    let Some((tokens, total_rows)) = validate_strips_band(
+    let batch = StripBatch {
         strip_count,
+        panels,
         panel_count,
         blocks,
-        panels.len(),
-        band,
         local_col,
         bias,
-    ) else {
-        return false;
     };
-    let Some(end_row) = start_row.checked_add(total_rows) else {
-        return false;
+    let row_bytes = match batch.prepare(data, StripStart::Row(start_row), Q6_K_BLOCK_BYTES, band) {
+        ControlFlow::Continue(stride) => stride,
+        ControlFlow::Break(result) => return result,
     };
-    let Some(row_bytes) = blocks.checked_mul(Q6_K_BLOCK_BYTES) else {
-        return false;
-    };
-    let Some(required_bytes) = end_row.checked_mul(row_bytes) else {
-        return false;
-    };
-    if data.len() < required_bytes {
-        return false;
-    }
-    if blocks == 0 {
-        return fill_zero_strips_into_band(strip_count, tokens, band, local_col, bias);
-    }
 
     #[cfg(target_arch = "aarch64")]
     if caps.i8mm && bonsai_neon_dot::has_i8mm() {
@@ -6290,63 +6152,16 @@ pub fn gemm_q6_k_8x_panels_strips_into_band<const FINITE_SCALES: bool>(
                 // SAFETY: `caps.i8mm` verified CPU support for `neon`.
                 unsafe { unpack_q6_k_tile::<FINITE_SCALES>(r_chunks, k_base, blocks, dst) };
             };
-        return if panel_count <= Q6_K_T_PANEL_SMALL {
-            // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`,
-            // and all slice lengths, strides, and target bounds were validated above.
-            unsafe {
-                gemm_q6_k_8x_panels_strips_i8mm_tiled::<Q6_K_K_TILE_SMALL, Q6_K_T_PANEL_SMALL>(
-                    strip_count,
-                    panels,
-                    panel_count,
-                    blocks,
-                    band,
-                    local_col,
-                    bias,
-                    unpack_strip,
-                )
-            }
-        } else {
-            // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`,
-            // and all slice lengths, strides, and target bounds were validated above.
-            unsafe {
-                gemm_q6_k_8x_panels_strips_i8mm_tiled::<Q6_K_K_TILE, Q6_K_T_PANEL>(
-                    strip_count,
-                    panels,
-                    panel_count,
-                    blocks,
-                    band,
-                    local_col,
-                    bias,
-                    unpack_strip,
-                )
-            }
-        };
+        // SAFETY: I8MM support was verified above and batch.prepare checked every source and target span.
+        return unsafe { gemm_q6_k_8x_panels_strips_i8mm(batch, band, unpack_strip) };
     }
 
-    let mut unpacked = vec![Q8_KActBlock::default(); 8 * blocks];
-    let mut all_finite = true;
-    for p in 0..panel_count {
-        unpack_q8_k_panel8(&panels[p * blocks..(p + 1) * blocks], blocks, &mut unpacked);
-        for strip_idx in 0..strip_count {
-            let base_row = start_row + strip_idx * 8;
-            let rows: [&[u8]; 8] = std::array::from_fn(|r| {
-                let off = (base_row + r) * row_bytes;
-                &data[off..off + row_bytes]
-            });
-            let cols: [[f32; 8]; 8] = std::array::from_fn(|t| {
-                dot_q6_k_8rows(caps, rows, &unpacked[t * blocks..(t + 1) * blocks])
-            });
-            let mut target = ScatterTarget::Band {
-                band,
-                local_col: local_col + strip_idx * 8,
-                bias: strip_bias_at(bias, strip_idx),
-            };
-            if !target.write_fallback_panel(p * 8, &cols) {
-                all_finite = false;
-            }
-        }
-    }
-    all_finite
+    batch.fallback(
+        band,
+        unpack_q8_k_panel8,
+        |i| raw_strip(data, start_row + i * 8, row_bytes),
+        |rows, act| dot_q6_k_8rows(caps, rows, act),
+    )
 }
 
 /// Repacks an 8-row-aligned `Q6_K` weight matrix (`out_dim % 8 == 0`, `in_dim % 256 == 0`)
@@ -6893,28 +6708,15 @@ pub fn dot_repacked_q6_k_8_finite_scales_strips(
     act: &[Q8_KActBlock],
     out: &mut [f32],
 ) {
-    if strip_count == 0 {
-        return;
-    }
-    let Some(total_rows) = strip_count.checked_mul(8) else {
-        return;
-    };
-    let Some(end_strip) = start_strip.checked_add(strip_count) else {
-        return;
-    };
-    let Some(strip_bytes) = act.len().checked_mul(REPACKED_Q6_K_8_BLOCK_BYTES) else {
+    let Some(strip_bytes) = StripStart::Repacked(start_strip).prepare_dot(
+        data,
+        strip_count,
+        act.len(),
+        REPACKED_Q6_K_8_BLOCK_BYTES,
+        out,
+    ) else {
         return;
     };
-    let Some(required_bytes) = end_strip.checked_mul(strip_bytes) else {
-        return;
-    };
-    if out.len() < total_rows || data.len() < required_bytes {
-        return;
-    }
-    if act.is_empty() {
-        out[..total_rows].fill(0.0);
-        return;
-    }
     #[cfg(target_arch = "aarch64")]
     if caps.dotprod && bonsai_neon_dot::has_dotprod() {
         // SAFETY: `caps.dotprod` and `bonsai_neon_dot::has_dotprod()` verified CPU support for `neon,dotprod`,
@@ -6950,28 +6752,15 @@ pub fn dot_repacked_q6_k_16_finite_scales_strips(
     act: &[Q8_KActBlock],
     out: &mut [f32],
 ) {
-    if strip_count == 0 {
-        return;
-    }
-    let Some(total_rows) = strip_count.checked_mul(8) else {
-        return;
-    };
-    let Some(end_strip) = start_strip.checked_add(strip_count) else {
-        return;
-    };
-    let Some(strip_bytes) = act.len().checked_mul(REPACKED_Q6_K_8_BLOCK_BYTES) else {
+    let Some(_) = StripStart::Repacked(start_strip).prepare_dot(
+        data,
+        strip_count,
+        act.len(),
+        REPACKED_Q6_K_8_BLOCK_BYTES,
+        out,
+    ) else {
         return;
     };
-    let Some(required_bytes) = end_strip.checked_mul(strip_bytes) else {
-        return;
-    };
-    if out.len() < total_rows || data.len() < required_bytes {
-        return;
-    }
-    if act.is_empty() {
-        out[..total_rows].fill(0.0);
-        return;
-    }
     #[cfg(target_arch = "aarch64")]
     if caps.dotprod && bonsai_neon_dot::has_dotprod() {
         // SAFETY: `caps.dotprod` and `bonsai_neon_dot::has_dotprod()` verified CPU support for `neon,dotprod`,
@@ -7326,35 +7115,23 @@ pub fn gemm_repacked_q6_k_8_8x_panels_finite_scales_strips_into_band(
     local_col: usize,
     bias: Option<&[f32]>,
 ) -> bool {
-    if strip_count == 0 || panel_count == 0 {
-        return true;
-    }
-    let Some((tokens, _total_rows)) = validate_strips_band(
+    let batch = StripBatch {
         strip_count,
+        panels,
         panel_count,
         blocks,
-        panels.len(),
-        band,
         local_col,
         bias,
-    ) else {
-        return false;
     };
-    let Some(end_strip) = start_strip.checked_add(strip_count) else {
-        return false;
+    let strip_bytes = match batch.prepare(
+        data,
+        StripStart::Repacked(start_strip),
+        REPACKED_Q6_K_8_BLOCK_BYTES,
+        band,
+    ) {
+        ControlFlow::Continue(stride) => stride,
+        ControlFlow::Break(result) => return result,
     };
-    let Some(strip_bytes) = blocks.checked_mul(REPACKED_Q6_K_8_BLOCK_BYTES) else {
-        return false;
-    };
-    let Some(required_bytes) = end_strip.checked_mul(strip_bytes) else {
-        return false;
-    };
-    if data.len() < required_bytes {
-        return false;
-    }
-    if blocks == 0 {
-        return fill_zero_strips_into_band(strip_count, tokens, band, local_col, bias);
-    }
 
     #[cfg(target_arch = "aarch64")]
     if caps.i8mm && bonsai_neon_dot::has_i8mm() {
@@ -7367,64 +7144,16 @@ pub fn gemm_repacked_q6_k_8_8x_panels_finite_scales_strips_into_band(
                 // SAFETY: `caps.i8mm` verified CPU support for `neon`.
                 unsafe { unpack_repacked_q6_k_8_tile(strip_blocks, k_base, blocks, dst) };
             };
-        return if panel_count <= Q6_K_T_PANEL_SMALL {
-            // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`,
-            // and all slice lengths, strides, and target bounds were validated above.
-            unsafe {
-                gemm_q6_k_8x_panels_strips_i8mm_tiled::<Q6_K_K_TILE_SMALL, Q6_K_T_PANEL_SMALL>(
-                    strip_count,
-                    panels,
-                    panel_count,
-                    blocks,
-                    band,
-                    local_col,
-                    bias,
-                    unpack_strip,
-                )
-            }
-        } else {
-            // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`,
-            // and all slice lengths, strides, and target bounds were validated above.
-            unsafe {
-                gemm_q6_k_8x_panels_strips_i8mm_tiled::<Q6_K_K_TILE, Q6_K_T_PANEL>(
-                    strip_count,
-                    panels,
-                    panel_count,
-                    blocks,
-                    band,
-                    local_col,
-                    bias,
-                    unpack_strip,
-                )
-            }
-        };
+        // SAFETY: I8MM support was verified above and batch.prepare checked every source and target span.
+        return unsafe { gemm_q6_k_8x_panels_strips_i8mm(batch, band, unpack_strip) };
     }
 
-    let mut unpacked = vec![Q8_KActBlock::default(); 8 * blocks];
-    let mut all_finite = true;
-    for p in 0..panel_count {
-        unpack_q8_k_panel8(&panels[p * blocks..(p + 1) * blocks], blocks, &mut unpacked);
-        for strip_idx in 0..strip_count {
-            let off = (start_strip + strip_idx) * strip_bytes;
-            let strip = &data[off..off + strip_bytes];
-            let cols: [[f32; 8]; 8] = std::array::from_fn(|t| {
-                dot_repacked_q6_k_8_finite_scales(
-                    caps,
-                    strip,
-                    &unpacked[t * blocks..(t + 1) * blocks],
-                )
-            });
-            let mut target = ScatterTarget::Band {
-                band,
-                local_col: local_col + strip_idx * 8,
-                bias: strip_bias_at(bias, strip_idx),
-            };
-            if !target.write_fallback_panel(p * 8, &cols) {
-                all_finite = false;
-            }
-        }
-    }
-    all_finite
+    batch.fallback(
+        band,
+        unpack_q8_k_panel8,
+        |i| &data[(start_strip + i) * strip_bytes..][..strip_bytes],
+        |strip, act| dot_repacked_q6_k_8_finite_scales(caps, strip, act),
+    )
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -8424,6 +8153,27 @@ pub fn gemm_f32_nonfma_4x16(rows: [&[f32]; 4], act_panel: &[[f32; 16]], acc: &mu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strip_bounds_distinguish_rows_from_repacked_offsets_and_empty_products() {
+        let data = [0_u8; 18];
+        assert_eq!(StripStart::Row(1).checked_stride(&data, 1, 1, 2), Some(2));
+        assert_eq!(StripStart::Row(2).checked_stride(&data, 1, 1, 2), None);
+        assert_eq!(
+            StripStart::Repacked(1).checked_stride(&data, 8, 1, 2),
+            Some(2)
+        );
+        assert_eq!(StripStart::Repacked(1).checked_stride(&data, 9, 1, 2), None);
+        let mut out = [1.0_f32; 9];
+        let caps = Arm64QuantCaps::portable();
+        dot_q8_0_8rows_finite_scales_strips(caps, &[], usize::MAX, 1, &[], &mut out);
+        dot_repacked_q6_k_16_finite_scales_strips(caps, &[], 0, usize::MAX, &[], &mut out);
+        dot_q4_k_repacked8_finite_scales_strips(caps, &[], 0, 1, &[], &mut out[..7]);
+        assert_eq!(out.map(f32::to_bits), [1.0_f32.to_bits(); 9]);
+        dot_q4_k_repacked8_finite_scales_strips(caps, &[], 0, 1, &[], &mut out);
+        assert_eq!(out[..8], [0.0; 8]);
+        assert_eq!(out[8].to_bits(), 1.0_f32.to_bits());
+    }
 
     #[test]
     fn scatter_target_fill_zero_reports_bias_finiteness() {
