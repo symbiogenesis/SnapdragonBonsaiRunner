@@ -25,12 +25,10 @@ use super::super::readiness::{
 };
 use super::server_arguments::calibrated_server_memory_bytes;
 use super::{
-    CLEANUP_RESERVE_SECONDS, CaptureEndpoint, ChatCompletionOutcome, DEFAULT_MAX_COMPLETION_TOKENS,
+    CLEANUP_RESERVE_SECONDS, CaptureEndpoint, ChatCompletionOutcome, ChatRequestControls,
     DEFAULT_REASONING_EFFORT, DiscoveryProfile, DrG2CaptureConfig, HttpExchangeError,
-    MAX_CHAT_RESPONSE_BYTES, MAX_CONTROL_RESPONSE_BYTES, MAX_TIME_BUDGET_SECONDS,
-    MIN_TIME_BUDGET_SECONDS, VisionMemoryObservation, VisionMemoryStage, bounded_utf8_preview,
-    detect_repetition_loop, estimate_thinking_tokens, extract_inline_think_and_answer,
-    loopback_http_exchange, validate_output_path, validate_owner_clock_config,
+    MAX_TIME_BUDGET_SECONDS, MIN_TIME_BUDGET_SECONDS, VisionMemoryObservation, VisionMemoryStage,
+    run_chat_completion, validate_output_path, validate_owner_clock_config,
 };
 
 pub(in crate::lora_diff_audit) const TEXT_PARITY_PROMPT_ID: &str = "pq2-projector-text-parity";
@@ -692,131 +690,6 @@ pub(super) fn single_server_vision_memory_observation(
     })
 }
 
-pub(super) fn build_projector_chat_payload(
-    prompt_text: &str,
-    max_completion_tokens: u32,
-    has_daisyrose_adapter: bool,
-    image_url: Option<&str>,
-) -> crate::Result<Vec<u8>> {
-    let content = image_url.map_or_else(
-        || json!(prompt_text),
-        |url| {
-            json!([
-                { "type": "text", "text": prompt_text },
-                { "type": "image_url", "image_url": { "url": url } }
-            ])
-        },
-    );
-    let mut payload = json!({
-        "messages": [{ "role": "user", "content": content }],
-        "max_completion_tokens": max_completion_tokens,
-        "stream": false,
-        "n": 1,
-        "cache_prompt": false,
-        "n_cache_reuse": 0,
-        "ignore_eos": false,
-        "seed": 42,
-        "temperature": 0.0,
-        "top_p": 0.95,
-        "top_k": 20,
-        "min_p": 0.0,
-        "presence_penalty": 0.0,
-        "frequency_penalty": 0.0,
-        "repeat_penalty": 1.0,
-        "chat_template_kwargs": {
-            "enable_thinking": false,
-            "reasoning_effort": DEFAULT_REASONING_EFFORT,
-            "preserve_thinking": true,
-        }
-    });
-    if has_daisyrose_adapter && let Some(obj) = payload.as_object_mut() {
-        obj.insert("lora".to_owned(), json!([{ "id": 0, "scale": 1.0 }]));
-    }
-    serde_json::to_vec(&payload).map_err(|e| format!("Cannot serialize chat payload: {e}"))
-}
-
-fn parse_chat_completion_outcome(
-    resp_bytes: &[u8],
-    max_completion_tokens: u32,
-    wall_milliseconds: u64,
-) -> Result<ChatCompletionOutcome, HttpExchangeError> {
-    let resp: Value = serde_json::from_slice(resp_bytes)
-        .map_err(|e| HttpExchangeError::Fatal(format!("Invalid chat completion JSON: {e}")))?;
-    let choices = resp["choices"].as_array().ok_or_else(|| {
-        HttpExchangeError::Fatal("Chat completion JSON missing choices array.".into())
-    })?;
-    let choice = choices.first().ok_or_else(|| {
-        HttpExchangeError::Fatal("Chat completion JSON has empty choices.".into())
-    })?;
-    let message = &choice["message"];
-    let content = match message.get("content") {
-        None | Some(Value::Null) => "",
-        Some(Value::String(s)) => s.as_str(),
-        Some(_) => {
-            return Err(HttpExchangeError::Fatal(
-                "Chat completion message.content must be a string.".into(),
-            ));
-        }
-    };
-    let raw_reasoning = match message.get("reasoning_content") {
-        None | Some(Value::Null) => "",
-        Some(Value::String(s)) => s.as_str(),
-        Some(_) => {
-            return Err(HttpExchangeError::Fatal(
-                "Chat completion message.reasoning_content must be a string.".into(),
-            ));
-        }
-    };
-
-    let (canonical_text, reasoning_for_tokens, answer_for_tokens) = if !raw_reasoning.is_empty() {
-        let combined = if content.is_empty() {
-            format!("<think>{raw_reasoning}</think>")
-        } else {
-            format!("<think>{raw_reasoning}</think>\n{content}")
-        };
-        (combined, raw_reasoning, content)
-    } else {
-        let (inline_think, inline_ans) = extract_inline_think_and_answer(content);
-        (content.to_owned(), inline_think, inline_ans)
-    };
-
-    let response_sha256 = crate::identity::sha256(canonical_text.as_bytes());
-    let thinking_tokens = estimate_thinking_tokens(
-        reasoning_for_tokens,
-        answer_for_tokens,
-        &resp["usage"],
-        false,
-    );
-    let prompt_tokens = resp["usage"]["prompt_tokens"].as_u64();
-    let completion_tokens = resp["usage"]["completion_tokens"].as_u64();
-    let finish_reason = choice["finish_reason"].as_str().map(str::to_owned);
-    let answer_status = match finish_reason.as_deref() {
-        Some("length") => ScoredAnswerStatus::LengthLimited,
-        Some("stop") if answer_for_tokens.trim().is_empty() => ScoredAnswerStatus::MissingAnswer,
-        Some("stop") => ScoredAnswerStatus::Complete,
-        _ => ScoredAnswerStatus::UnconfirmedTermination,
-    };
-    let hit4096_truncation = (max_completion_tokens >= DEFAULT_MAX_COMPLETION_TOKENS
-        && finish_reason.as_deref() == Some("length"))
-        || completion_tokens.is_some_and(|t| t >= u64::from(DEFAULT_MAX_COMPLETION_TOKENS));
-    let loop_detected = detect_repetition_loop(&canonical_text);
-
-    Ok(ChatCompletionOutcome {
-        canonical_text,
-        response_sha256,
-        enable_thinking: false,
-        max_completion_tokens,
-        thinking_tokens,
-        hit4096_truncation,
-        loop_detected,
-        prompt_tokens,
-        completion_tokens,
-        finish_reason,
-        answer_status,
-        wall_milliseconds,
-    })
-}
-
 pub(super) fn run_projector_chat_completion(
     endpoint: &CaptureEndpoint<'_>,
     prompt_text: &str,
@@ -826,64 +699,22 @@ pub(super) fn run_projector_chat_completion(
     deadline: Instant,
     check: impl Fn() -> crate::Result<()>,
 ) -> Result<ChatCompletionOutcome, HttpExchangeError> {
-    let payload = build_projector_chat_payload(
+    run_chat_completion(
+        endpoint,
         prompt_text,
         max_completion_tokens,
-        has_daisyrose_adapter,
-        image_url,
-    )
-    .map_err(HttpExchangeError::Fatal)?;
-
-    let (reset_status, reset_bytes) = loopback_http_exchange(
-        endpoint,
-        "POST",
-        "/reset",
-        None,
-        MAX_CONTROL_RESPONSE_BYTES,
-        deadline,
-        &check,
-    )?;
-    if reset_status != 200 {
-        return Err(HttpExchangeError::Fatal(format!(
-            "Loopback /reset returned HTTP {reset_status}: {}",
-            bounded_utf8_preview(&reset_bytes)
-        )));
-    }
-
-    let (count_status, count_bytes) = loopback_http_exchange(
-        endpoint,
-        "POST",
-        "/v1/chat/completions/input_tokens",
-        Some(&payload),
-        MAX_CONTROL_RESPONSE_BYTES,
-        deadline,
-        &check,
-    )?;
-    if count_status != 200 {
-        return Err(HttpExchangeError::Fatal(format!(
-            "Loopback /v1/chat/completions/input_tokens returned HTTP {count_status}: {}",
-            bounded_utf8_preview(&count_bytes)
-        )));
-    }
-
-    let gen_started = Instant::now();
-    let (status, resp_bytes) = loopback_http_exchange(
-        endpoint,
-        "POST",
-        "/v1/chat/completions",
-        Some(&payload),
-        MAX_CHAT_RESPONSE_BYTES,
+        false,
+        ChatRequestControls {
+            reasoning_effort: DEFAULT_REASONING_EFFORT,
+            reasoning_budget: None,
+            image_url,
+            has_orca_adapter: false,
+            candidate_scale: has_daisyrose_adapter.then_some(1.0),
+            greedy_seed: Some(42),
+        },
         deadline,
         check,
-    )?;
-    let wall_milliseconds = u64::try_from(gen_started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    if status != 200 {
-        return Err(HttpExchangeError::Fatal(format!(
-            "Loopback /v1/chat/completions returned HTTP {status}: {}",
-            bounded_utf8_preview(&resp_bytes)
-        )));
-    }
-    parse_chat_completion_outcome(&resp_bytes, max_completion_tokens, wall_milliseconds)
+    )
 }
 
 pub(super) struct HeldoutCapturedPair<'a> {

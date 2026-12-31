@@ -35,6 +35,9 @@ pub(super) fn collect(
             reasoning_effort: DEFAULT_REASONING_EFFORT,
             reasoning_budget: None,
             image_url: Some(&image_url),
+            has_orca_adapter: false,
+            candidate_scale: None,
+            greedy_seed: None,
         };
         let mut attempts = Vec::with_capacity(2);
         let mut missed = Vec::with_capacity(2);
@@ -63,9 +66,6 @@ pub(super) fn collect(
                 &case.prompt_text,
                 COMPLETION_CAP,
                 false,
-                false,
-                false,
-                0.0,
                 controls,
                 deadline,
                 &check,
