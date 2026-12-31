@@ -19,7 +19,7 @@ fn wait_unpoisoned<'a, T>(cv: &Condvar, guard: MutexGuard<'a, T>) -> MutexGuard<
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-const MAX_POOL_WORKERS: usize = 32;
+pub(crate) const MAX_POOL_WORKERS: usize = 32;
 const SPIN_ITERATIONS: usize = 12_288;
 
 #[repr(align(64))]
@@ -283,6 +283,10 @@ pub(crate) struct NativeRowWorkerPool {
 }
 
 impl NativeRowWorkerPool {
+    pub(crate) fn in_worker() -> bool {
+        IN_ROW_POOL.with(Cell::get)
+    }
+
     pub(crate) fn new(worker_count: usize, name_prefix: &str) -> io::Result<Self> {
         Self::new_with_spin(worker_count, name_prefix, SPIN_ITERATIONS)
     }
@@ -336,7 +340,7 @@ impl NativeRowWorkerPool {
         if out.is_empty() {
             return;
         }
-        let nested = IN_ROW_POOL.with(Cell::get);
+        let nested = Self::in_worker();
         let active = active_workers.clamp(1, self.shared.worker_count);
         let align = alignment.max(1).min(out.len());
         let groups = out.len().div_ceil(align);

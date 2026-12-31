@@ -3,106 +3,35 @@
 
 use crate::threads::MAX_WORKERS;
 #[cfg(windows)]
-use bonsai_windows_process::RowWorkerPool;
+use bonsai_windows_process::CachedRowPool;
+#[cfg(windows)]
+use std::cell::RefCell;
+use std::io;
 #[cfg(not(windows))]
 use std::sync::Mutex;
-use std::{cell::RefCell, io};
 
 thread_local! {
-    // Each calling serving thread owns its worker team across requests; dropping
-    // that thread or switching worker count releases the previous team first.
     #[cfg(windows)]
-    static TEAM: RefCell<Option<CachedTeam>> = const { RefCell::new(None) };
+    static TEAM: RefCell<Option<CachedRowPool>> = const { RefCell::new(None) };
+    #[cfg(not(windows))]
     static IN_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-#[cfg(windows)]
-enum CachedTeam {
-    Ready(OwnedTeam),
-    Unavailable(usize),
-}
-
-#[cfg(windows)]
-impl CachedTeam {
-    fn get_or_build(slot: &mut Option<Self>, worker_count: usize) -> Option<&OwnedTeam> {
-        // Polonius lets a warm hit lend the cached team directly while a
-        // rebuild ends the borrow to drop the old workers before spawning.
-        if let Some(cached) = slot.as_ref() {
-            match cached {
-                Self::Ready(team) if team.worker_count() >= worker_count => return Some(team),
-                Self::Unavailable(count) if *count == worker_count => return None,
-                Self::Ready(_) | Self::Unavailable(_) => {}
-            }
-        }
-        // Release any prior team only when growing beyond its worker count
-        // or changing unavailable fallback requests, keeping warm batch pools across decode.
-        *slot = None;
-        match slot.insert(
-            OwnedTeam::build(worker_count)
-                .map_or_else(|_| Self::Unavailable(worker_count), Self::Ready),
-        ) {
-            Self::Ready(team) => Some(team),
-            Self::Unavailable(_) => None,
-        }
-    }
-}
-
-#[cfg(windows)]
-struct OwnedTeam {
-    pool: RowWorkerPool,
-}
-
-#[cfg(windows)]
-impl OwnedTeam {
-    fn build(worker_count: usize) -> io::Result<Self> {
-        Ok(Self {
-            pool: RowWorkerPool::new(worker_count, "asr-row")?,
-        })
-    }
-
-    fn worker_count(&self) -> usize {
-        self.pool.worker_count()
-    }
-}
-
+#[cfg(not(windows))]
 struct WorkerFlagGuard(bool);
 
+#[cfg(not(windows))]
 impl WorkerFlagGuard {
     fn enter() -> Self {
         Self(IN_WORKER.with(|flag| flag.replace(true)))
     }
 }
 
+#[cfg(not(windows))]
 impl Drop for WorkerFlagGuard {
     fn drop(&mut self) {
         IN_WORKER.with(|flag| flag.set(self.0));
     }
-}
-
-#[cfg(windows)]
-fn with_team<R>(
-    worker_count: usize,
-    total_len: usize,
-    alignment: usize,
-    action: impl FnOnce(&RowWorkerPool, usize) -> R,
-) -> Option<R> {
-    let worker_count = worker_count.clamp(1, MAX_WORKERS);
-    let alignment = alignment.max(1);
-    if worker_count <= 1 || total_len == 0 || IN_WORKER.with(std::cell::Cell::get) {
-        return None;
-    }
-    let groups = total_len.div_ceil(alignment);
-    if groups < 2 {
-        return None;
-    }
-    let active_workers = worker_count.min(groups);
-    TEAM.with(|slot| {
-        let Ok(mut team) = slot.try_borrow_mut() else {
-            return None;
-        };
-        let owned = CachedTeam::get_or_build(&mut team, worker_count)?;
-        Some(action(&owned.pool, active_workers))
-    })
 }
 
 #[cfg(not(windows))]
@@ -133,18 +62,13 @@ pub(super) fn run_slice_aligned<T: Send, F>(
 {
     #[cfg(windows)]
     {
-        let eff_align = alignment.max(1);
-        let done = with_team(
-            worker_count,
+        let done = CachedRowPool::with_team(
+            &TEAM,
+            "asr-row",
+            worker_count.min(MAX_WORKERS),
             out.len(),
-            eff_align,
-            |pool, active_workers| {
-                let run = |offset: usize, slice: &mut [T]| {
-                    let _guard = WorkerFlagGuard::enter();
-                    compute_slice(offset, slice);
-                };
-                pool.run_slice_aligned(out, active_workers, eff_align, &run);
-            },
+            alignment,
+            |pool, active| pool.run_slice_aligned(out, active, alignment, compute_slice),
         );
         if done.is_none() {
             compute_slice(0, out);
@@ -200,57 +124,27 @@ where
 {
     #[cfg(windows)]
     {
-        let eff_align = alignment.max(1);
-        if let Some(result) = with_team(
-            worker_count,
+        CachedRowPool::with_team(
+            &TEAM,
+            "asr-row",
+            worker_count.min(MAX_WORKERS),
             out.len(),
-            eff_align,
-            |pool, active_workers| {
-                let run = |offset: usize, slice: &mut [f32]| {
-                    let _guard = WorkerFlagGuard::enter();
-                    compute_slice(offset, slice)
-                };
-                pool.try_run_aligned(out, active_workers, eff_align, &run)
-            },
-        ) {
-            result
-        } else {
-            compute_slice(0, out)
-        }
+            alignment,
+            |pool, active| pool.try_run_aligned(out, active, alignment, compute_slice),
+        )
+        .unwrap_or_else(|| compute_slice(0, out))
     }
     #[cfg(not(windows))]
     {
-        let Some(chunk_len) = non_windows_chunk_len(worker_count, out.len(), alignment) else {
-            return compute_slice(0, out);
-        };
         let failure: Mutex<Option<(usize, io::Error)>> = Mutex::new(None);
-        let record_error = |offset: usize, error: io::Error| {
-            let mut guard = failure
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if guard.as_ref().is_none_or(|(prev, _)| offset < *prev) {
-                *guard = Some((offset, error));
-            }
-        };
-        std::thread::scope(|scope| {
-            let mut chunks = out.chunks_mut(chunk_len).enumerate();
-            let Some((first_index, first_slice)) = chunks.next() else {
-                return;
-            };
-            for (index, slice) in chunks {
-                let failure_ref = &record_error;
-                scope.spawn(move || {
-                    let _guard = WorkerFlagGuard::enter();
-                    let offset = index * chunk_len;
-                    if let Err(error) = compute_slice(offset, slice) {
-                        failure_ref(offset, error);
-                    }
-                });
-            }
-            let _guard = WorkerFlagGuard::enter();
-            let offset = first_index * chunk_len;
-            if let Err(error) = compute_slice(offset, first_slice) {
-                record_error(offset, error);
+        run_aligned(out, worker_count, alignment, &|offset, slice| {
+            if let Err(error) = compute_slice(offset, slice) {
+                let mut guard = failure
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if guard.as_ref().is_none_or(|(prev, _)| offset < *prev) {
+                    *guard = Some((offset, error));
+                }
             }
         });
         match failure
@@ -265,16 +159,22 @@ where
 
 #[cfg(test)]
 mod tests {
+    use super::run_aligned;
     #[cfg(windows)]
-    use super::{CachedTeam, OwnedTeam, TEAM};
-    use super::{run_aligned, try_run_aligned};
+    use super::try_run_aligned;
+    #[cfg(windows)]
+    use super::{CachedRowPool, TEAM};
+    #[cfg(windows)]
+    use bonsai_windows_process::RowWorkerPool;
+    #[cfg(windows)]
+    use std::io;
+    use std::sync::Mutex;
     #[cfg(windows)]
     use std::{
         collections::HashSet,
         sync::Barrier,
         thread::{self, ThreadId},
     };
-    use std::{io, sync::Mutex};
 
     #[test]
     fn asr_workers_preserve_group_alignment_and_partial_tails() {
@@ -331,8 +231,8 @@ mod tests {
                 .map_err(|_| io::Error::other("Thread IDs poisoned."))
         }
 
-        let team = OwnedTeam::build(4).map_err(io::Error::other)?;
-        TEAM.with(|slot| *slot.borrow_mut() = Some(CachedTeam::Ready(team)));
+        let team = RowWorkerPool::new(4, "asr-row")?;
+        TEAM.with(|slot| *slot.borrow_mut() = Some(CachedRowPool::Ready(team)));
         let first = team_ids()?;
         assert_eq!(first.len(), 4);
         assert_eq!(first, team_ids()?);
@@ -372,7 +272,7 @@ mod tests {
         );
 
         // Unavailable team falls back serially without failing.
-        TEAM.with(|slot| *slot.borrow_mut() = Some(CachedTeam::Unavailable(4)));
+        TEAM.with(|slot| *slot.borrow_mut() = Some(CachedRowPool::Unavailable(4)));
         let mut fallback = [0.0; 9];
         run_aligned(&mut fallback, 4, 1, &|offset, slice| {
             assert_eq!(offset, 0);
@@ -381,7 +281,10 @@ mod tests {
         });
         assert_eq!(fallback, [3.0; 9]);
         TEAM.with(|slot| {
-            assert!(matches!(*slot.borrow(), Some(CachedTeam::Unavailable(4))));
+            assert!(matches!(
+                *slot.borrow(),
+                Some(CachedRowPool::Unavailable(4))
+            ));
         });
         Ok(())
     }
@@ -404,8 +307,8 @@ mod tests {
                 .map_err(|_| io::Error::other("Thread IDs poisoned."))
         }
 
-        let team = OwnedTeam::build(8).map_err(io::Error::other)?;
-        TEAM.with(|slot| *slot.borrow_mut() = Some(CachedTeam::Ready(team)));
+        let team = RowWorkerPool::new(8, "asr-row")?;
+        TEAM.with(|slot| *slot.borrow_mut() = Some(CachedRowPool::Ready(team)));
         let initial = team_ids(8)?;
         assert_eq!(initial.len(), 8);
 

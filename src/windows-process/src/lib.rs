@@ -99,10 +99,19 @@ impl AsRef<[u8]> for MappedFile {
     }
 }
 
+mod row_cache;
+pub use row_cache::CachedRowPool;
+
 /// Persistent spin-then-park worker pool using the calling thread as worker 0.
 pub struct RowWorkerPool(native::row_pool::NativeRowWorkerPool);
 
 impl RowWorkerPool {
+    /// True while executing a row job, including on the coordinating thread.
+    #[must_use]
+    pub fn in_worker() -> bool {
+        native::row_pool::NativeRowWorkerPool::in_worker()
+    }
+
     /// Create a worker pool with `worker_count` total participants (including caller).
     pub fn new(worker_count: usize, name_prefix: &str) -> io::Result<Self> {
         native::row_pool::NativeRowWorkerPool::new(worker_count, name_prefix).map(Self)
