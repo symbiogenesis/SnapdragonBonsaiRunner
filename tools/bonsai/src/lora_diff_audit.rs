@@ -1509,6 +1509,26 @@ struct PreparedTensor {
     byte_size: u64,
 }
 
+impl PreparedTensor {
+    fn diff_buffered(
+        &self,
+        candidate: &[u8],
+        base: &[u8],
+        delta: &mut [f32],
+        workers: usize,
+    ) -> crate::Result<TensorDiffStats> {
+        let (rows, cols) = match self.desc.shape.as_slice() {
+            [rows, cols] => (*rows, *cols),
+            _ => (1, self.element_count),
+        };
+        let mut stats = diff_chunk_rows(self.dtype, candidate, base, rows, cols, delta, workers)?;
+        if self.desc.shape.len() != 2 {
+            stats.changed_rows = None;
+        }
+        Ok(stats)
+    }
+}
+
 fn resolve_and_validate_tensors(
     selected: Vec<TensorSpec>,
     cand_src: &ShardSource,
@@ -2054,6 +2074,36 @@ fn run_audit(request: &Request) -> crate::Result<Value> {
     let workers = request.controls.workers;
     let include_denoising = request.scope.include_spectral_denoising;
 
+    let buffered_report = |p: &PreparedTensor,
+                           delta: &[f32],
+                           stats: TensorDiffStats|
+     -> crate::Result<TensorReport> {
+        let svd = match p.desc.shape.as_slice() {
+            [rows, cols] if request.scope.include_svd => Some(randomized_subspace_svd(
+                &p.spec.hf_name,
+                delta,
+                *rows,
+                *cols,
+                k_sketch,
+                request.scope.power_iterations,
+                stats.delta_energy,
+                include_denoising,
+                request.scope.max_rank,
+                workers,
+            )?),
+            _ => None,
+        };
+        Ok(build_tensor_report(
+            &p.spec,
+            p.dtype,
+            p.desc.shape.clone(),
+            p.element_count,
+            p.byte_size,
+            stats,
+            svd,
+        ))
+    };
+
     // Phase 1: Small coalesced tensors (non-matrix + ssm_alpha/ssm_beta).
     if !small_indices.is_empty() {
         if Instant::now() >= deadline {
@@ -2101,41 +2151,9 @@ fn run_audit(request: &Request) -> crate::Result<Value> {
                 let bb = base_bufs
                     .get(&idx)
                     .ok_or("Missing base small-tensor slice.")?;
-                let (rows, cols) = if p.desc.shape.len() == 2 {
-                    (p.desc.shape[0], p.desc.shape[1])
-                } else {
-                    (1, p.element_count)
-                };
                 let mut delta = vec![0.0_f32; p.element_count];
-                let mut stats = diff_chunk_rows(p.dtype, cb, bb, rows, cols, &mut delta, 1)?;
-                if p.desc.shape.len() != 2 {
-                    stats.changed_rows = None;
-                }
-                let svd = if request.scope.include_svd && p.desc.shape.len() == 2 {
-                    Some(randomized_subspace_svd(
-                        &p.spec.hf_name,
-                        &delta,
-                        rows,
-                        cols,
-                        k_sketch,
-                        request.scope.power_iterations,
-                        stats.delta_energy,
-                        include_denoising,
-                        request.scope.max_rank,
-                        workers,
-                    )?)
-                } else {
-                    None
-                };
-                reports.push(build_tensor_report(
-                    &p.spec,
-                    p.dtype,
-                    p.desc.shape.clone(),
-                    p.element_count,
-                    p.byte_size,
-                    stats,
-                    svd,
-                ));
+                let stats = p.diff_buffered(cb, bb, &mut delta, 1)?;
+                reports.push(buffered_report(p, &delta, stats)?);
             }
         }
     }
@@ -2173,47 +2191,15 @@ fn run_audit(request: &Request) -> crate::Result<Value> {
             }
             Err(err) => return Err(err),
         };
-        let (rows, cols) = if p.desc.shape.len() == 2 {
-            (p.desc.shape[0], p.desc.shape[1])
-        } else {
-            (1, p.element_count)
-        };
         let mut delta = Vec::new();
         delta
             .try_reserve_exact(p.element_count)
             .map_err(|e| format!("Cannot allocate delta matrix for '{}': {e}", p.spec.hf_name))?;
         delta.resize(p.element_count, 0.0_f32);
-        let mut stats = diff_chunk_rows(p.dtype, &cb, &bb, rows, cols, &mut delta, workers)?;
-        if p.desc.shape.len() != 2 {
-            stats.changed_rows = None;
-        }
+        let stats = p.diff_buffered(&cb, &bb, &mut delta, workers)?;
         drop(cb);
         drop(bb);
-        let svd = if request.scope.include_svd && p.desc.shape.len() == 2 {
-            Some(randomized_subspace_svd(
-                &p.spec.hf_name,
-                &delta,
-                rows,
-                cols,
-                k_sketch,
-                request.scope.power_iterations,
-                stats.delta_energy,
-                include_denoising,
-                request.scope.max_rank,
-                workers,
-            )?)
-        } else {
-            None
-        };
-        reports.push(build_tensor_report(
-            &p.spec,
-            p.dtype,
-            p.desc.shape.clone(),
-            p.element_count,
-            p.byte_size,
-            stats,
-            svd,
-        ));
+        reports.push(buffered_report(p, &delta, stats)?);
     }
 
     // Phase 3: Huge vocabulary matrices via chunked streaming + single-pass two-sided sketch.
