@@ -2811,6 +2811,30 @@ pub fn scatter_16oc_time_first(
 }
 
 #[cfg(test)]
+pub(crate) fn make_edge_f32(len: usize, seed: usize) -> Vec<f32> {
+    const EDGE: [u32; 8] = [
+        0x0000_0000, // +0.0
+        0x8000_0000, // -0.0
+        0x3eaa_aaab, // 1/3
+        0xbeaa_aaab, // -1/3
+        0x3f80_0001, // 1 + eps
+        0xbf80_0003, // -(1 + 3*eps)
+        0x3b80_0000, // 2^-8
+        0xc049_0fdb, // -pi
+    ];
+    (0..len)
+        .map(|i| {
+            if (seed + i) % 7 == 0 {
+                f32::from_bits(EDGE[(seed * 5 + i * 3) % EDGE.len()])
+            } else {
+                let v = i16::try_from((seed * 19 + i * 31) % 251).unwrap_or(0) - 125;
+                f32::from(v) * 0.03125
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2841,29 +2865,6 @@ mod tests {
         }
         gemm_f32_fma_multi_16oc_ic_panels(&w, 2, 17, &x, 2, usize::MAX, 1, 2, &mut acc, 3);
         assert_eq!(acc.map(|row| row.map(f32::to_bits)), before);
-    }
-
-    fn make_edge_f32(len: usize, seed: usize) -> Vec<f32> {
-        const EDGE: [u32; 8] = [
-            0x0000_0000, // +0.0
-            0x8000_0000, // -0.0
-            0x3eaa_aaab, // 1/3
-            0xbeaa_aaab, // -1/3
-            0x3f80_0001, // 1 + eps
-            0xbf80_0003, // -(1 + 3*eps)
-            0x3b80_0000, // 2^-8
-            0xc049_0fdb, // -pi
-        ];
-        (0..len)
-            .map(|i| {
-                if (seed + i) % 7 == 0 {
-                    f32::from_bits(EDGE[(seed * 5 + i * 3) % EDGE.len()])
-                } else {
-                    let v = i16::try_from((seed * 19 + i * 31) % 251).unwrap_or(0) - 125;
-                    f32::from(v) * 0.03125
-                }
-            })
-            .collect()
     }
 
     #[test]
