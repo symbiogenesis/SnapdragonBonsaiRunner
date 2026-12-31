@@ -771,38 +771,11 @@ fn median_f64(mut values: Vec<f64>) -> crate::Result<f64> {
 fn parse_prism_lock_server(lock_json: &str) -> crate::Result<(String, u64, String, String)> {
     let lock: Value =
         serde_json::from_str(lock_json).map_err(|e| crate::cli::bounded_json_error(&e))?;
-    let mut servers = lock["files"]
-        .as_array()
-        .ok_or("Compiled Prism lock lacks a file inventory.")?
-        .iter()
-        .filter(|file| file["name"] == "prism-inference-server.exe");
-    let server = servers
-        .next()
-        .ok_or("Compiled Prism lock lacks its server.")?;
-    if servers.next().is_some() {
-        return Err("Compiled Prism lock has duplicate server entries.".into());
-    }
-    let sha256 = server["sha256"]
-        .as_str()
-        .filter(|digest| crate::identity::is_lower_hex(digest, 64))
-        .ok_or("Invalid compiled Prism server digest.")?;
-    let bytes = server["bytes"]
-        .as_u64()
-        .filter(|bytes| *bytes > 0)
-        .ok_or("Invalid compiled Prism server byte length.")?;
-    let commit = lock["commit"]
-        .as_str()
-        .filter(|commit| crate::identity::is_lower_hex(commit, 40))
-        .ok_or("Invalid compiled Prism source revision.")?;
+    let (sha256, bytes, commit) = super::capture_admission::server_identity(&lock)?;
     let version = lock["version"]
         .as_str()
         .ok_or("Invalid compiled Prism version.")?;
-    Ok((
-        sha256.to_owned(),
-        bytes,
-        commit.to_owned(),
-        version.to_owned(),
-    ))
+    Ok((sha256, bytes, commit, version.to_owned()))
 }
 
 fn is_prism_version_supported(prism_ver: &str, min_ver: &str) -> bool {
@@ -3733,6 +3706,137 @@ mod tests {
         Ok(())
     }
 
+    type ImageDecisions = BTreeMap<String, (&'static str, &'static str)>;
+
+    fn image_pairs(
+        spec: &PairFixtureSpec<'_>,
+        responses: &mut Value,
+    ) -> crate::Result<(Vec<Value>, ImageDecisions)> {
+        let heldout_cases = crate::zwz2::cases("heldout")?;
+        let mut mm_pairs = Vec::with_capacity(heldout_cases.len());
+        let mut mm_decisions: ImageDecisions = BTreeMap::new();
+        for (case, img_spec) in heldout_cases.iter().zip(spec.image_cases.iter()) {
+            let make_answer = |correct: bool, tag: &str| -> crate::Result<String> {
+                if correct {
+                    let mut answer = json!(case.expected_answer);
+                    answer["grounding"] = json!(format!("Synthetic {tag} explanation."));
+                    serde_json::to_string(&answer).map_err(|e| e.to_string())
+                } else {
+                    Ok(format!("Synthetic {tag} incorrect answer."))
+                }
+            };
+            let base_text = make_answer(img_spec.baseline_correct, "baseline")?;
+            let cand_text = make_answer(img_spec.candidate_correct, "candidate")?;
+            let arm = |scale: f64, answer: &str| {
+                json!({
+                    "scale": scale,
+                    "responseSha256": crate::identity::sha256(answer.as_bytes()),
+                    "score": 0.0,
+                    "humanReviewed": false,
+                    "reviewerId": "",
+                    "visualGroundingPreserved": false,
+                })
+            };
+            mm_pairs.push(json!({
+                "promptId": case.prompt_id,
+                "promptSha256": case.prompt_sha256(),
+                "category": case.category,
+                "imageSha256": case.image_sha256,
+                "baseline": arm(0.0, &base_text),
+                "candidate": arm(1.0, &cand_text),
+                "answerCompletion": { "baseline": "complete", "candidate": "complete" },
+            }));
+            responses[&case.prompt_id] = json!({
+                "promptText": case.prompt_text,
+                "baselineText": base_text,
+                "candidateText": cand_text,
+            });
+            mm_decisions.insert(
+                case.prompt_id.clone(),
+                (img_spec.baseline_decision, img_spec.candidate_decision),
+            );
+        }
+        Ok((mm_pairs, mm_decisions))
+    }
+
+    const HELPER_SHA: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const SOURCE_SERVER_SHA: &str =
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+
+    fn synthetic_capture(
+        dir: &Path,
+        spec: &PairFixtureSpec<'_>,
+        plan: &Value,
+        evidence_sha: &str,
+        responses: &Value,
+    ) -> crate::Result<Value> {
+        let (server_sha, server_bytes, revision, _) =
+            parse_prism_lock_server(spec.prism_lock_json)?;
+        let bonsai_proj =
+            bonsai_cpu_policy::vision_projector_artifact(dir, VisionProjector::Bonsai)?;
+        let zwz2_proj = bonsai_cpu_policy::vision_projector_artifact(dir, VisionProjector::Zwz2)?;
+        let power = bonsai_cpu_policy::power::observed_snapshot(Some(true), false, Some(80));
+        let is_trial = spec.server_pin_scope == "source-built-trial";
+        let mut capture_doc = json!({
+            "schemaVersion": 1,
+            "operation": "capture-projector",
+            "status": "capture-completed",
+            "completed": true,
+            "budgetExceeded": false,
+            "ownerDeadlineExceeded": false,
+            "lingeringServerCount": 0,
+            "scratchRemoved": true,
+            "ownerPowerBefore": power,
+            "ownerPowerAfter": power,
+            "hostIdentity": {
+                "status": "observed",
+                "source": crate::host_cpu::HOST_IDENTITY_SOURCE,
+                "processor_name": "Snapdragon(R) X2 Elite Extreme - X2E94100 - Qualcomm Oryon(TM) CPU",
+            },
+            "helperIdentity": { "sha256": HELPER_SHA, "bytes": 1024 },
+            "modelIdentity": {
+                "sha256": Bonsai25Variant::Pq2.sha256(),
+                "bytes": Bonsai25Variant::Pq2.weight_bytes(),
+            },
+            "projectorPairIdentity": {
+                "baseline": {
+                    "variant": "bonsai",
+                    "sha256": bonsai_proj.sha256,
+                    "bytes": bonsai_proj.bytes,
+                    "matchedExpectedSha256": true,
+                },
+                "candidate": {
+                    "variant": "zwz2",
+                    "sha256": zwz2_proj.sha256,
+                    "bytes": zwz2_proj.bytes,
+                    "matchedExpectedSha256": true,
+                },
+            },
+            "adapterMode": spec.adapter_mode,
+            "textParityMatched": spec.text_parity_matched,
+            "serverPinScope": spec.server_pin_scope,
+            "serverIdentity": {
+                "sha256": if is_trial { SOURCE_SERVER_SHA } else { server_sha.as_str() },
+                "bytes": if is_trial { 10_000_000 } else { server_bytes },
+                "matchedExpectedSha256": true,
+            },
+            "expectedPrismRevision": if is_trial { Value::Null } else { json!(revision) },
+            "promotionEligible": spec.promotion_eligible_in_cap,
+            "evidenceSha256": evidence_sha,
+            "contractSha256": plan["contractSha256"],
+        });
+        if spec.adapter_mode == "daisyrose" {
+            let lock = bonsai_cpu_policy::DaisyRoseLoraLock::compiled()?;
+            capture_doc["adapterIdentity"] = json!({
+                "sha256": lock.sha256,
+                "bytes": lock.bytes,
+                "scale": 1.0,
+            });
+        }
+        add_captured_requests(&mut capture_doc, responses)?;
+        Ok(capture_doc)
+    }
+
     fn build_heldout_pair_fixture(
         root_dir: &Path,
         spec: PairFixtureSpec<'_>,
@@ -3810,50 +3914,7 @@ mod tests {
                 "candidateText": candidate,
             });
         }
-        let heldout_cases = crate::zwz2::cases("heldout")?;
-        let mut mm_pairs = Vec::with_capacity(heldout_cases.len());
-        let mut mm_decisions: BTreeMap<String, (&str, &str)> = BTreeMap::new();
-        for (case, img_spec) in heldout_cases.iter().zip(spec.image_cases.iter()) {
-            let make_answer = |correct: bool, tag: &str| -> crate::Result<String> {
-                if correct {
-                    let mut answer = json!(case.expected_answer);
-                    answer["grounding"] = json!(format!("Synthetic {tag} explanation."));
-                    serde_json::to_string(&answer).map_err(|e| e.to_string())
-                } else {
-                    Ok(format!("Synthetic {tag} incorrect answer."))
-                }
-            };
-            let base_text = make_answer(img_spec.baseline_correct, "baseline")?;
-            let cand_text = make_answer(img_spec.candidate_correct, "candidate")?;
-            let arm = |scale: f64, answer: &str| {
-                json!({
-                    "scale": scale,
-                    "responseSha256": crate::identity::sha256(answer.as_bytes()),
-                    "score": 0.0,
-                    "humanReviewed": false,
-                    "reviewerId": "",
-                    "visualGroundingPreserved": false,
-                })
-            };
-            mm_pairs.push(json!({
-                "promptId": case.prompt_id,
-                "promptSha256": case.prompt_sha256(),
-                "category": case.category,
-                "imageSha256": case.image_sha256,
-                "baseline": arm(0.0, &base_text),
-                "candidate": arm(1.0, &cand_text),
-                "answerCompletion": { "baseline": "complete", "candidate": "complete" },
-            }));
-            responses[&case.prompt_id] = json!({
-                "promptText": case.prompt_text,
-                "baselineText": base_text,
-                "candidateText": cand_text,
-            });
-            mm_decisions.insert(
-                case.prompt_id.clone(),
-                (img_spec.baseline_decision, img_spec.candidate_decision),
-            );
-        }
+        let (mm_pairs, mm_decisions) = image_pairs(&spec, &mut responses)?;
         let raw_evidence = json!({
             "schemaVersion": 1,
             "baseModel": "bonsai-2.5-pq2",
@@ -4072,72 +4133,7 @@ mod tests {
         }))?;
         let (apply_path, apply_sha) = write_pinned(&dir, "apply-receipt.json", &applied_receipt)?;
 
-        let helper_sha = "11".repeat(32);
-        let source_server_sha = "cd".repeat(32);
-        let (server_sha, server_bytes, revision, _) =
-            parse_prism_lock_server(spec.prism_lock_json)?;
-        let bonsai_proj =
-            bonsai_cpu_policy::vision_projector_artifact(&dir, VisionProjector::Bonsai)?;
-        let zwz2_proj = bonsai_cpu_policy::vision_projector_artifact(&dir, VisionProjector::Zwz2)?;
-        let power = bonsai_cpu_policy::power::observed_snapshot(Some(true), false, Some(80));
-        let is_trial = spec.server_pin_scope == "source-built-trial";
-        let mut capture_doc = json!({
-            "schemaVersion": 1,
-            "operation": "capture-projector",
-            "status": "capture-completed",
-            "completed": true,
-            "budgetExceeded": false,
-            "ownerDeadlineExceeded": false,
-            "lingeringServerCount": 0,
-            "scratchRemoved": true,
-            "ownerPowerBefore": power,
-            "ownerPowerAfter": power,
-            "hostIdentity": {
-                "status": "observed",
-                "source": crate::host_cpu::HOST_IDENTITY_SOURCE,
-                "processor_name": "Snapdragon(R) X2 Elite Extreme - X2E94100 - Qualcomm Oryon(TM) CPU",
-            },
-            "helperIdentity": { "sha256": helper_sha, "bytes": 1024 },
-            "modelIdentity": {
-                "sha256": Bonsai25Variant::Pq2.sha256(),
-                "bytes": Bonsai25Variant::Pq2.weight_bytes(),
-            },
-            "projectorPairIdentity": {
-                "baseline": {
-                    "variant": "bonsai",
-                    "sha256": bonsai_proj.sha256,
-                    "bytes": bonsai_proj.bytes,
-                    "matchedExpectedSha256": true,
-                },
-                "candidate": {
-                    "variant": "zwz2",
-                    "sha256": zwz2_proj.sha256,
-                    "bytes": zwz2_proj.bytes,
-                    "matchedExpectedSha256": true,
-                },
-            },
-            "adapterMode": spec.adapter_mode,
-            "textParityMatched": spec.text_parity_matched,
-            "serverPinScope": spec.server_pin_scope,
-            "serverIdentity": {
-                "sha256": if is_trial { source_server_sha.clone() } else { server_sha },
-                "bytes": if is_trial { 10_000_000 } else { server_bytes },
-                "matchedExpectedSha256": true,
-            },
-            "expectedPrismRevision": if is_trial { Value::Null } else { json!(revision) },
-            "promotionEligible": spec.promotion_eligible_in_cap,
-            "evidenceSha256": evidence_sha,
-            "contractSha256": plan["contractSha256"],
-        });
-        if spec.adapter_mode == "daisyrose" {
-            let lock = bonsai_cpu_policy::DaisyRoseLoraLock::compiled()?;
-            capture_doc["adapterIdentity"] = json!({
-                "sha256": lock.sha256,
-                "bytes": lock.bytes,
-                "scale": 1.0,
-            });
-        }
-        add_captured_requests(&mut capture_doc, &responses)?;
+        let capture_doc = synthetic_capture(&dir, &spec, &plan, &evidence_sha, &responses)?;
         let (capture_path, capture_sha) =
             write_pinned(&dir, "capture-projector.json", &capture_doc)?;
         let mut request = json!({
@@ -4147,13 +4143,13 @@ mod tests {
             "expectedAdapterMode": spec.adapter_mode,
             "captureReceiptPath": capture_path,
             "captureReceiptSha256": capture_sha,
-            "helperSha256": helper_sha,
+            "helperSha256": HELPER_SHA,
             "scoredEvidencePath": scored_path,
             "applyReceiptPath": apply_path,
             "applyReceiptSha256": apply_sha,
         });
-        if is_trial {
-            request["sourceBuildServerSha256"] = json!(source_server_sha);
+        if spec.server_pin_scope == "source-built-trial" {
+            request["sourceBuildServerSha256"] = json!(SOURCE_SERVER_SHA);
         }
         Ok(HeldoutPairFixture {
             request,
@@ -4459,7 +4455,7 @@ mod tests {
         fs::remove_dir_all(&dir).map_err(|e| e.to_string())
     }
 
-    fn stage_completed_x2_discovery(root: &Path, dir: &Path) -> crate::Result<Value> {
+    fn stage_discovery(root: &Path, dir: &Path, family: SnapdragonFamily) -> crate::Result<Value> {
         use super::super::super::dr_g2_capture::{DiscoveryProfile, VisionMemoryStage};
         let bytes = fs::read(root.join("docs/evidence/zwz2-pq2-x2-discovery.json"))
             .map_err(|e| e.to_string())?;
@@ -4471,11 +4467,21 @@ mod tests {
             .remove("error");
         let (server_sha, server_bytes, revision) =
             super::super::capture_admission::locked_server()?;
-        let proc_name = receipt["hostIdentity"]["processor_name"]
-            .as_str()
-            .ok_or("Missing discovery processor_name.")?;
-        let family = SnapdragonFamily::from_processor_name(proc_name)
-            .ok_or("Unsupported discovery Snapdragon family.")?;
+        let (filename, gap) = if family == SnapdragonFamily::XElite {
+            receipt["hostIdentity"]["processor_name"] =
+                json!("Snapdragon(R) X Elite - X1E78100 - Qualcomm Oryon(TM) CPU");
+            receipt["deviceModel"] = json!(family.device_model());
+            ("x1-discovery.json", false)
+        } else {
+            let proc_name = receipt["hostIdentity"]["processor_name"]
+                .as_str()
+                .ok_or("Missing discovery processor_name.")?;
+            assert_eq!(
+                SnapdragonFamily::from_processor_name(proc_name),
+                Some(family)
+            );
+            ("x2-discovery.json", true)
+        };
         let profile = DiscoveryProfile::SingleImageTiled {
             prefill_row_workers: SnapdragonFamily::default_native_row_worker_budget(Some(family)).1,
         };
@@ -4499,7 +4505,7 @@ mod tests {
             .map(|(idx, case)| -> crate::Result<Value> {
                 let mut fields = case.expected_answer.clone();
                 fields.insert("grounding".into(), "Both regions were compared.".into());
-                if idx == 0 {
+                if gap && idx == 0 {
                     let key = case
                         .expected_answer
                         .keys()
@@ -4539,9 +4545,13 @@ mod tests {
             .collect::<crate::Result<Vec<_>>>()?;
         receipt["cases"] = json!(rows);
         receipt["resolvedCases"] = json!(cases.len());
-        receipt["repeatableGap"] = json!(true);
-        receipt["status"] = json!("repeatable-gap");
-        let (path, sha) = write_pinned(dir, "x2-discovery.json", &receipt)?;
+        receipt["repeatableGap"] = json!(gap);
+        receipt["status"] = json!(if gap {
+            "repeatable-gap"
+        } else {
+            "no-repeatable-gap"
+        });
+        let (path, sha) = write_pinned(dir, filename, &receipt)?;
         Ok(json!({
             "receiptPath": path,
             "receiptSha256": sha,
@@ -4592,7 +4602,7 @@ mod tests {
             fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
             u5_pins.push(json!({ "path": dest, "sha256": crate::identity::sha256(&bytes) }));
         }
-        let discovery_pin = stage_completed_x2_discovery(root, &dir)?;
+        let discovery_pin = stage_discovery(root, &dir, SnapdragonFamily::X2EliteExtreme)?;
 
         let none_win_cases = [PairImageCase {
             baseline_correct: false,
@@ -4743,7 +4753,7 @@ mod tests {
         request["x1DiscoveryReceipt"] = discovery_pin.clone();
         check_blocker(&request, resource, "failed")?;
 
-        let x1_pin = stage_completed_x1_discovery(root, &dir)?;
+        let x1_pin = stage_discovery(root, &dir, SnapdragonFamily::XElite)?;
         let receipt = read_verified_json(
             Path::new(x1_pin["receiptPath"].as_str().ok_or("Missing X1 path.")?),
             x1_pin["receiptSha256"]
@@ -4927,7 +4937,7 @@ mod tests {
             .nth(2)
             .ok_or("Missing repo root.")?;
         let dir = temp_dir("projector-discovery")?;
-        let baseline = stage_completed_x2_discovery(root, &dir)?;
+        let baseline = stage_discovery(root, &dir, SnapdragonFamily::X2EliteExtreme)?;
         let mut candidate = zwz2_candidate(strict_dr_g2_json::<Value>(
             &fs::read(dir.join("x2-discovery.json")).map_err(|e| e.to_string())?,
         )?);
@@ -5077,8 +5087,6 @@ mod tests {
     ) -> crate::Result<RawProjectorPipelineFixture> {
         let dir = root_dir.join(spec.subdir);
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let bonsai_proj =
-            bonsai_cpu_policy::vision_projector_artifact(&dir, VisionProjector::Bonsai)?;
         let zwz2_proj = bonsai_cpu_policy::vision_projector_artifact(&dir, VisionProjector::Zwz2)?;
         let (candidate_adapter_sha, candidate_max_rank, candidate_target_count) =
             if spec.adapter_mode == "daisyrose" {
@@ -5100,51 +5108,8 @@ mod tests {
                 "scaleGrid": [0.0, 1.0],
             }
         }))?;
-        let heldout_cases = crate::zwz2::cases("heldout")?;
-        let mut mm_pairs = Vec::with_capacity(heldout_cases.len());
-        let mut mm_decisions: BTreeMap<String, (&str, &str)> = BTreeMap::new();
         let mut responses = json!({});
-        for (case, img_spec) in heldout_cases.iter().zip(spec.image_cases.iter()) {
-            let make_answer = |correct: bool, tag: &str| -> crate::Result<String> {
-                if correct {
-                    let mut answer = json!(case.expected_answer);
-                    answer["grounding"] = json!(format!("Synthetic {tag} explanation."));
-                    serde_json::to_string(&answer).map_err(|e| e.to_string())
-                } else {
-                    Ok(format!("Synthetic {tag} incorrect answer."))
-                }
-            };
-            let base_text = make_answer(img_spec.baseline_correct, "baseline")?;
-            let cand_text = make_answer(img_spec.candidate_correct, "candidate")?;
-            let arm = |scale: f64, answer: &str| {
-                json!({
-                    "scale": scale,
-                    "responseSha256": crate::identity::sha256(answer.as_bytes()),
-                    "score": 0.0,
-                    "humanReviewed": false,
-                    "reviewerId": "",
-                    "visualGroundingPreserved": false,
-                })
-            };
-            mm_pairs.push(json!({
-                "promptId": case.prompt_id,
-                "promptSha256": case.prompt_sha256(),
-                "category": case.category,
-                "imageSha256": case.image_sha256,
-                "baseline": arm(0.0, &base_text),
-                "candidate": arm(1.0, &cand_text),
-                "answerCompletion": { "baseline": "complete", "candidate": "complete" },
-            }));
-            responses[&case.prompt_id] = json!({
-                "promptText": case.prompt_text,
-                "baselineText": base_text,
-                "candidateText": cand_text,
-            });
-            mm_decisions.insert(
-                case.prompt_id.clone(),
-                (img_spec.baseline_decision, img_spec.candidate_decision),
-            );
-        }
+        let (mm_pairs, mm_decisions) = image_pairs(&spec, &mut responses)?;
         let mut raw_evidence = json!({
             "schemaVersion": 1,
             "baseModel": "bonsai-2.5-pq2",
@@ -5172,70 +5137,8 @@ mod tests {
         let (evidence_path, evidence_sha) = write_pinned(&dir, "raw-evidence.json", &raw_evidence)?;
         let (responses_path, responses_sha) = write_pinned(&dir, "responses.json", &responses)?;
 
-        let helper_sha = "11".repeat(32);
-        let source_server_sha = "cd".repeat(32);
-        let (server_sha, server_bytes, revision, _) =
-            parse_prism_lock_server(spec.prism_lock_json)?;
-        let power = bonsai_cpu_policy::power::observed_snapshot(Some(true), false, Some(80));
-        let is_trial = spec.server_pin_scope == "source-built-trial";
-        let mut capture_doc = json!({
-            "schemaVersion": 1,
-            "operation": "capture-projector",
-            "status": "capture-completed",
-            "completed": true,
-            "budgetExceeded": false,
-            "ownerDeadlineExceeded": false,
-            "lingeringServerCount": 0,
-            "scratchRemoved": true,
-            "ownerPowerBefore": power,
-            "ownerPowerAfter": power,
-            "hostIdentity": {
-                "status": "observed",
-                "source": crate::host_cpu::HOST_IDENTITY_SOURCE,
-                "processor_name": "Snapdragon(R) X2 Elite Extreme - X2E94100 - Qualcomm Oryon(TM) CPU",
-            },
-            "helperIdentity": { "sha256": helper_sha, "bytes": 1024 },
-            "modelIdentity": {
-                "sha256": Bonsai25Variant::Pq2.sha256(),
-                "bytes": Bonsai25Variant::Pq2.weight_bytes(),
-            },
-            "projectorPairIdentity": {
-                "baseline": {
-                    "variant": "bonsai",
-                    "sha256": bonsai_proj.sha256,
-                    "bytes": bonsai_proj.bytes,
-                    "matchedExpectedSha256": true,
-                },
-                "candidate": {
-                    "variant": "zwz2",
-                    "sha256": zwz2_proj.sha256,
-                    "bytes": zwz2_proj.bytes,
-                    "matchedExpectedSha256": true,
-                },
-            },
-            "adapterMode": spec.adapter_mode,
-            "textParityMatched": spec.text_parity_matched,
-            "serverPinScope": spec.server_pin_scope,
-            "serverIdentity": {
-                "sha256": if is_trial { source_server_sha.clone() } else { server_sha },
-                "bytes": if is_trial { 10_000_000 } else { server_bytes },
-                "matchedExpectedSha256": true,
-            },
-            "expectedPrismRevision": if is_trial { Value::Null } else { json!(revision) },
-            "promotionEligible": spec.promotion_eligible_in_cap,
-            "evidenceSha256": evidence_sha,
-            "responsesSha256": responses_sha,
-            "contractSha256": plan["contractSha256"],
-        });
-        if spec.adapter_mode == "daisyrose" {
-            let lock = bonsai_cpu_policy::DaisyRoseLoraLock::compiled()?;
-            capture_doc["adapterIdentity"] = json!({
-                "sha256": lock.sha256,
-                "bytes": lock.bytes,
-                "scale": 1.0,
-            });
-        }
-        add_captured_requests(&mut capture_doc, &responses)?;
+        let mut capture_doc = synthetic_capture(&dir, &spec, &plan, &evidence_sha, &responses)?;
+        capture_doc["responsesSha256"] = json!(responses_sha);
         let (capture_path, capture_sha) =
             write_pinned(&dir, "capture-projector.json", &capture_doc)?;
 
@@ -5380,13 +5283,13 @@ mod tests {
             "expectedAdapterMode": spec.adapter_mode,
             "captureReceiptPath": capture_path,
             "captureReceiptSha256": capture_sha,
-            "helperSha256": helper_sha,
+            "helperSha256": HELPER_SHA,
             "scoredEvidencePath": scored_path,
             "applyReceiptPath": apply_receipt_path,
             "applyReceiptSha256": apply_receipt_sha,
         });
-        if is_trial {
-            compare_request["sourceBuildServerSha256"] = json!(source_server_sha);
+        if spec.server_pin_scope == "source-built-trial" {
+            compare_request["sourceBuildServerSha256"] = json!(SOURCE_SERVER_SHA);
         }
         Ok(RawProjectorPipelineFixture {
             dir,
@@ -5412,86 +5315,6 @@ mod tests {
             apply_receipt,
             compare_request,
         })
-    }
-
-    fn stage_completed_x1_discovery(root: &Path, dir: &Path) -> crate::Result<Value> {
-        use super::super::super::dr_g2_capture::{DiscoveryProfile, VisionMemoryStage};
-        let bytes = fs::read(root.join("docs/evidence/zwz2-pq2-x2-discovery.json"))
-            .map_err(|e| e.to_string())?;
-        let owner: Value = strict_dr_g2_json(&bytes)?;
-        let mut receipt = owner["discovery"].clone();
-        receipt
-            .as_object_mut()
-            .ok_or("Missing discovery object.")?
-            .remove("error");
-        let (server_sha, server_bytes, revision) =
-            super::super::capture_admission::locked_server()?;
-        let family = SnapdragonFamily::XElite;
-        let profile = DiscoveryProfile::SingleImageTiled {
-            prefill_row_workers: SnapdragonFamily::default_native_row_worker_budget(Some(family)).1,
-        };
-        receipt["hostIdentity"]["processor_name"] =
-            json!("Snapdragon(R) X Elite - X1E78100 - Qualcomm Oryon(TM) CPU");
-        receipt["deviceModel"] = json!(family.device_model());
-        receipt["schemaVersion"] = json!(3);
-        receipt["profile"] = json!("single-image-tiled");
-        receipt["serverIdentity"] = json!({ "sha256": server_sha, "bytes": server_bytes });
-        receipt["expectedPrismRevision"] = json!(revision);
-        receipt["serverLaunchSettings"] = profile.launch_settings()?;
-        receipt["lingeringServerCount"] = json!(0);
-        receipt["serverStopError"] = Value::Null;
-        receipt["serverMemory"] = json!({"lifetimePeakWorkingSetBytes": 8_000_000_000_u64});
-        receipt["memoryBeforeIntake"] =
-            profile.memory_admission(25_000_000_000, VisionMemoryStage::Selection)?;
-        receipt["memoryAdmission"] =
-            profile.memory_admission(25_000_000_000, VisionMemoryStage::BeforeSpawn)?;
-        let cases = crate::zwz2::cases("discovery")?;
-        let power = receipt["ownerPowerBefore"].clone();
-        let rows: Vec<Value> = cases
-            .iter()
-            .map(|case| -> crate::Result<Value> {
-                let mut fields = case.expected_answer.clone();
-                fields.insert("grounding".into(), "Both regions were compared.".into());
-                let answer = json!(fields).to_string();
-                let facts = case
-                    .missed_facts(&answer)
-                    .ok_or("Invalid discovery answer.")?;
-                let arm = |arm_idx: u64| {
-                    json!({
-                        "arm": arm_idx,
-                        "answerStatus": "complete",
-                        "finishReason": "stop",
-                        "answer": answer,
-                        "responseSha256": crate::identity::sha256(answer.as_bytes()),
-                        "missedFacts": facts,
-                        "completionTokens": 40,
-                        "powerBefore": power,
-                        "powerAfter": power,
-                        "wallMilliseconds": 100 * arm_idx,
-                        "requestWallMilliseconds": 200 * arm_idx,
-                    })
-                };
-                Ok(json!({
-                    "promptId": case.prompt_id,
-                    "promptSha256": case.prompt_sha256(),
-                    "category": case.category,
-                    "imageSha256": case.image_sha256,
-                    "maxCompletionTokens": zwz2_discovery::COMPLETION_CAP,
-                    "attempts": [arm(1), arm(2)],
-                    "repeatedMissedFacts": facts,
-                }))
-            })
-            .collect::<crate::Result<Vec<_>>>()?;
-        receipt["cases"] = json!(rows);
-        receipt["resolvedCases"] = json!(cases.len());
-        receipt["repeatableGap"] = json!(false);
-        receipt["status"] = json!("no-repeatable-gap");
-        let (path, sha) = write_pinned(dir, "x1-discovery.json", &receipt)?;
-        Ok(json!({
-            "receiptPath": path,
-            "receiptSha256": sha,
-            "helperSha256": owner["prebuiltHelperSha256"],
-        }))
     }
 
     #[test]
@@ -5595,8 +5418,8 @@ mod tests {
         assert_eq!(check_daisy(controls, &none_cmp)["status"], "passed");
 
         // 3. Full 7-gate readiness requires paired discovery on both device families.
-        let x2_pin = stage_completed_x2_discovery(root, &dir)?;
-        let x1_pin = stage_completed_x1_discovery(root, &dir)?;
+        let x2_pin = stage_discovery(root, &dir, SnapdragonFamily::X2EliteExtreme)?;
+        let x1_pin = stage_discovery(root, &dir, SnapdragonFamily::XElite)?;
         let x2_donor = stage_discovery_candidate(&dir, &x2_pin, "candidate-x2.json")?;
         let x1_donor = stage_discovery_candidate(&dir, &x1_pin, "candidate-x1.json")?;
         let ready = readiness_with_prism_lock(
@@ -5811,8 +5634,8 @@ mod tests {
             .nth(2)
             .ok_or("Missing repo root.")?;
         let dir = temp_dir("gate7-paired")?;
-        let x1 = stage_completed_x1_discovery(root, &dir)?;
-        let x2 = stage_completed_x2_discovery(root, &dir)?;
+        let x1 = stage_discovery(root, &dir, SnapdragonFamily::XElite)?;
+        let x2 = stage_discovery(root, &dir, SnapdragonFamily::X2EliteExtreme)?;
         let x1_donor = stage_discovery_candidate(&dir, &x1, "donor-x1.json")?;
         let x2_donor = stage_discovery_candidate(&dir, &x2, "donor-x2.json")?;
         let request = json!({
@@ -5908,7 +5731,7 @@ mod tests {
             .nth(2)
             .ok_or("Missing repo root.")?;
         let dir = temp_dir("gate7-x1")?;
-        let x1_pin = stage_completed_x1_discovery(root, &dir)?;
+        let x1_pin = stage_discovery(root, &dir, SnapdragonFamily::XElite)?;
 
         let partial = readiness(json!({
             "schemaVersion": 1,
