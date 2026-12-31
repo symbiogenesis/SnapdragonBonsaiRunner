@@ -852,23 +852,49 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn packed_four_row_quantized_tiles_match_per_row_bits_across_tails_and_bias() -> io::Result<()>
-    {
+    const FOUR_ROW_BIASES: [f32; 9] = [-0.0, 0.0, -0.75, 1.25, 0.5, -0.25, 2.5, -1.5, 0.125];
+
+    fn assert_rows_match_scalar(
+        level: Level,
+        kind: u32,
+        bytes: &[u8],
+        input: &[f32],
+        initial: &[f32],
+    ) {
+        let mut actual = initial.to_vec();
+        dispatch!(level, simd => super::rows(simd, kind, bytes, input, &mut actual));
+        let row_bytes = bytes.len() / initial.len();
+        for (row, ((data, &bias), result)) in bytes
+            .chunks_exact(row_bytes)
+            .zip(initial)
+            .zip(actual)
+            .enumerate()
+        {
+            let expected = dispatch!(level, simd => super::row(simd, kind, data, input, bias));
+            assert_eq!(
+                result.to_bits(),
+                expected.to_bits(),
+                "GGUF type {kind}, width {}, rows {}, row {row}",
+                input.len(),
+                initial.len(),
+            );
+        }
+    }
+
+    fn check_quantized_tiles(
+        biases: &[f32],
+        input_value: impl Fn(usize) -> f32,
+        byte_value: impl Fn(usize, usize) -> usize,
+    ) -> io::Result<()> {
         let level = Level::new();
-        let initial_pool = [-0.0_f32, 0.0, -0.75, 1.25, 0.5, -0.25, 2.5, -1.5, 0.125];
         for kind in [8, 12, 14] {
             let (block, size) = packed_layout(kind)?;
             let width = block * 3;
             let row_bytes = width / block * size;
-            let input: Vec<f32> = (0..width)
-                .map(|index| (f32::from(i16::try_from(index % 41).unwrap_or(0)) - 20.0) * 0.0625)
-                .collect();
-            for row_count in 1..=9 {
+            let input: Vec<f32> = (0..width).map(&input_value).collect();
+            for row_count in 1..=biases.len() {
                 let mut bytes: Vec<u8> = (0..row_bytes * row_count)
-                    .map(|index| {
-                        u8::try_from((index * 67 + 19 + row_count * 11) % 256).unwrap_or(0)
-                    })
+                    .map(|index| u8::try_from(byte_value(index, row_count) % 256).unwrap_or(0))
                     .collect();
                 for (index, source) in bytes.chunks_exact_mut(size).enumerate() {
                     let scale = [0x3555_u16, 0xb955, 0x3c00, 0x8000][index % 4];
@@ -882,38 +908,31 @@ mod tests {
                         _ => return Err(io::Error::other("Unsupported quantized test type.")),
                     }
                 }
-                let mut actual = initial_pool[..row_count].to_vec();
-                dispatch!(level, simd => super::rows(simd, kind, &bytes, &input, &mut actual));
-                let mut expected = initial_pool[..row_count].to_vec();
-                for (row_slice, slot) in bytes.chunks_exact(row_bytes).zip(&mut expected) {
-                    *slot =
-                        dispatch!(level, simd => super::row(simd, kind, row_slice, &input, *slot));
-                }
-                assert_eq!(
-                    actual.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                    expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                    "GGUF type {kind}, rows {row_count}",
-                );
+                assert_rows_match_scalar(level, kind, &bytes, &input, &biases[..row_count]);
             }
         }
         Ok(())
     }
 
-    #[test]
-    fn packed_four_row_float_and_half_tiles_match_per_row_bits_across_widths() -> io::Result<()> {
+    fn check_float_tiles(
+        biases: &[f32],
+        widths: &[usize],
+        counts: impl Iterator<Item = usize> + Clone,
+        input_stride: usize,
+    ) {
         let level = Level::new();
-        let initial_pool = [-0.0_f32, 0.0, -0.75, 1.25, 0.5, -0.25, 2.5, -1.5, 0.125];
         let half_bits = [0x3555_u16, 0xb955, 0x3c00, 0x8000, 0x3c01, 0xbc00, 0x0400];
         for kind in [0_u32, 1] {
             let size = if kind == 0 { 4 } else { 2 };
-            for width in [1_usize, 4, 7, 16, 35] {
+            for &width in widths {
                 let row_bytes = width * size;
                 let input: Vec<f32> = (0..width)
                     .map(|idx| {
-                        (f32::from(i16::try_from((idx * 5) % 37).unwrap_or(0)) - 18.0) * 0.0625
+                        (f32::from(i16::try_from((idx * input_stride) % 37).unwrap_or(0)) - 18.0)
+                            * 0.0625
                     })
                     .collect();
-                for row_count in [1_usize, 4, 5, 8, 9] {
+                for row_count in counts.clone() {
                     let mut bytes = Vec::with_capacity(row_count * row_bytes);
                     for row_idx in 0..row_count {
                         for col_idx in 0..width {
@@ -926,27 +945,35 @@ mod tests {
                             }
                         }
                     }
-                    let mut actual = initial_pool[..row_count].to_vec();
-                    dispatch!(level, simd => super::rows(simd, kind, &bytes, &input, &mut actual));
-                    let mut expected = initial_pool[..row_count].to_vec();
-                    for (row_slice, slot) in bytes.chunks_exact(row_bytes).zip(&mut expected) {
-                        *slot = dispatch!(level, simd => super::row(simd, kind, row_slice, &input, *slot));
-                    }
-                    assert_eq!(
-                        actual.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                        expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                        "GGUF type {kind}, width {width}, rows {row_count}",
-                    );
+                    assert_rows_match_scalar(level, kind, &bytes, &input, &biases[..row_count]);
                 }
             }
         }
-        Ok(())
+    }
+
+    #[test]
+    fn packed_four_row_quantized_tiles_match_per_row_bits_across_tails_and_bias() -> io::Result<()>
+    {
+        check_quantized_tiles(
+            &FOUR_ROW_BIASES,
+            |index| (f32::from(i16::try_from(index % 41).unwrap_or(0)) - 20.0) * 0.0625,
+            |index, rows| index * 67 + 19 + rows * 11,
+        )
+    }
+
+    #[test]
+    fn packed_four_row_float_and_half_tiles_match_per_row_bits_across_widths() {
+        check_float_tiles(
+            &FOUR_ROW_BIASES,
+            &[1, 4, 7, 16, 35],
+            [1, 4, 5, 8, 9].into_iter(),
+            5,
+        );
     }
 
     #[test]
     fn packed_eight_row_tiles_match_one_row_bits_across_all_types_and_tails() -> io::Result<()> {
-        let level = Level::new();
-        let initial_pool: Vec<f32> = (0_u16..19)
+        let biases: Vec<f32> = (0_u16..19)
             .map(|idx| match idx % 6 {
                 0 => -0.0_f32,
                 1 => 0.0_f32,
@@ -956,86 +983,12 @@ mod tests {
                 _ => f32::from(idx) * -0.125_f32,
             })
             .collect();
-        let half_bits = [0x3555_u16, 0xb955, 0x3c00, 0x8000, 0x3c01, 0xbc00, 0x0400];
-
-        // Quantized Q8_0 (8), Q4_K (12), Q6_K (14): exact multiples of 8 (8, 16) and odd tails 1..=19.
-        for kind in [8_u32, 12, 14] {
-            let (block, size) = packed_layout(kind)?;
-            let width = block * 3;
-            let row_bytes = width / block * size;
-            let input: Vec<f32> = (0..width)
-                .map(|index| (f32::from(i16::try_from(index % 43).unwrap_or(0)) - 21.0) * 0.0625)
-                .collect();
-            for row_count in 1..=19 {
-                let mut bytes: Vec<u8> = (0..row_bytes * row_count)
-                    .map(|index| {
-                        u8::try_from((index * 71 + 17 + row_count * 13) % 256).unwrap_or(0)
-                    })
-                    .collect();
-                for (index, source) in bytes.chunks_exact_mut(size).enumerate() {
-                    let scale = [0x3555_u16, 0xb955, 0x3c00, 0x8000][index % 4];
-                    match kind {
-                        8 => source[..2].copy_from_slice(&scale.to_le_bytes()),
-                        12 => {
-                            source[..2].copy_from_slice(&scale.to_le_bytes());
-                            source[2..4].copy_from_slice(&0x2c01_u16.to_le_bytes());
-                        }
-                        14 => source[208..].copy_from_slice(&scale.to_le_bytes()),
-                        _ => return Err(io::Error::other("Unsupported quantized test type.")),
-                    }
-                }
-                let mut actual = initial_pool[..row_count].to_vec();
-                dispatch!(level, simd => super::rows(simd, kind, &bytes, &input, &mut actual));
-                let mut expected = initial_pool[..row_count].to_vec();
-                for (row_slice, slot) in bytes.chunks_exact(row_bytes).zip(&mut expected) {
-                    *slot =
-                        dispatch!(level, simd => super::row(simd, kind, row_slice, &input, *slot));
-                }
-                assert_eq!(
-                    actual.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                    expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                    "GGUF type {kind}, rows {row_count}",
-                );
-            }
-        }
-
-        // F32 (0) and F16 (1): exact multiples of 8 (8, 16), odd row tails 1..=19, and width tails.
-        for kind in [0_u32, 1] {
-            let size = if kind == 0 { 4 } else { 2 };
-            for width in [1_usize, 4, 7, 8, 11, 12, 16, 19, 35] {
-                let row_bytes = width * size;
-                let input: Vec<f32> = (0..width)
-                    .map(|idx| {
-                        (f32::from(i16::try_from((idx * 7) % 37).unwrap_or(0)) - 18.0) * 0.0625
-                    })
-                    .collect();
-                for row_count in 1..=19 {
-                    let mut bytes = Vec::with_capacity(row_count * row_bytes);
-                    for row_idx in 0..row_count {
-                        for col_idx in 0..width {
-                            let bits = half_bits[(row_idx * 3 + col_idx * 5) % half_bits.len()];
-                            if kind == 0 {
-                                let val = crate::weights::half(&bits.to_le_bytes());
-                                bytes.extend_from_slice(&val.to_le_bytes());
-                            } else {
-                                bytes.extend_from_slice(&bits.to_le_bytes());
-                            }
-                        }
-                    }
-                    let mut actual = initial_pool[..row_count].to_vec();
-                    dispatch!(level, simd => super::rows(simd, kind, &bytes, &input, &mut actual));
-                    let mut expected = initial_pool[..row_count].to_vec();
-                    for (row_slice, slot) in bytes.chunks_exact(row_bytes).zip(&mut expected) {
-                        *slot = dispatch!(level, simd => super::row(simd, kind, row_slice, &input, *slot));
-                    }
-                    assert_eq!(
-                        actual.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                        expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                        "GGUF type {kind}, width {width}, rows {row_count}",
-                    );
-                }
-            }
-        }
+        check_quantized_tiles(
+            &biases,
+            |index| (f32::from(i16::try_from(index % 43).unwrap_or(0)) - 21.0) * 0.0625,
+            |index, rows| index * 71 + 17 + rows * 13,
+        )?;
+        check_float_tiles(&biases, &[1, 4, 7, 8, 11, 12, 16, 19, 35], 1..=19, 7);
         Ok(())
     }
 }
