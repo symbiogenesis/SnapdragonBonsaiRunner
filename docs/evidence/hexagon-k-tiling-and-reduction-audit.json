@@ -151,7 +151,7 @@
     },
     {
       "path": "tools/hexagon/hmx_projection.rs",
-      "sha256": "368040886d28ed59f7a375b4b308df84460535a55ee68ad8122e1a80b900af4b"
+      "sha256": "f7d5d627e2529ccc98a370c3c1db54dd53247ce2b03b08cfb4c2a0badfca47a2"
     },
     {
       "path": "tools/hexagon/q2_integer.rs",
