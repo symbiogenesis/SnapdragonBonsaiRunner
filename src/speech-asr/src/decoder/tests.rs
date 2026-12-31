@@ -241,6 +241,28 @@ fn cache_f16_ptrs(
 }
 
 #[test]
+fn rust_asr_cache_append_preserves_prefix_and_rejects_invalid_worker_tails() -> io::Result<()> {
+    for precision in [CachePrecision::F32, CachePrecision::F16] {
+        for len in [4095_u16, 4096, 4103] {
+            let keys: Vec<_> = (0..len).map(|i| f32::from(i % 991)).collect();
+            let mut values: Vec<_> = keys.iter().map(|k| -k - 1.0).collect();
+            let mut state = LayerState::new(precision);
+            state.prepare_prefill(1)?;
+            state.write_append(0, &[13.0], &[-17.0], 1)?;
+            state.prepare_append(1, keys.len())?;
+            state.write_append(1, &keys, &values, 3)?;
+            let cache = state.as_layer_cache();
+            assert_eq!(cache.keys.to_f32_vec(), [&[13.0][..], &keys].concat());
+            assert_eq!(cache.values.to_f32_vec(), [&[-17.0][..], &values].concat());
+            assert!(state.write_append(1, &keys, &values[1..], 3).is_err());
+            values[usize::from(len) - 1] = f32::NAN;
+            assert!(state.write_append(1, &keys, &values, 3).is_err());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn rust_asr_decoder_full_block_logits_complete_cache_and_reset() -> io::Result<()> {
     let model = model()?;
     let mut session = model.session();
