@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{SWIFT_LOCK, hex, parse, require, unexpanded_variable};
+use crate::{SWIFT_LOCK, hex, parse, require, validate_adapter_directory};
 
 /// Immutable remote source provenance for a pinned DaisyRose multi-rank `LoRA` GGUF artifact.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,7 +126,7 @@ impl DaisyRoseLoraArtifact {
     /// # Errors
     /// Returns an error for an invalid data directory or compiled lock.
     pub fn local_install_destination(data: &Path) -> Result<Self, String> {
-        validate_data_dir(data)?;
+        validate_adapter_directory(data)?;
         let lock = DaisyRoseLoraLock::compiled()?;
         let path = local_pinned_cache_path(data, &lock.sha256);
         let scale = lock.verified_copy_scale_tenths(&lock.base_model_sha256, &lock.sha256);
@@ -229,7 +229,7 @@ impl DaisyRoseLoraArtifact {
         data: &Path,
         expected_base_sha256: &str,
     ) -> Result<Option<Self>, String> {
-        validate_data_dir(data)?;
+        validate_adapter_directory(data)?;
         require(
             hex(expected_base_sha256, 64),
             "Expected DaisyRose baseModelSha256 must be a lowercase 64-hex SHA-256.",
@@ -433,14 +433,6 @@ fn validate_source(source: &DaisyRoseLoraSource) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_data_dir(data: &Path) -> Result<(), String> {
-    let data_text = data.to_str().ok_or("Invalid data directory.")?;
-    require(
-        data.is_absolute() && !data_text.contains('\0') && !unexpanded_variable(data_text),
-        "An expanded absolute data directory is required.",
-    )
-}
-
 /// Parse and validate a [`DaisyRoseLoraLock`] JSON document.
 ///
 /// # Errors
@@ -519,7 +511,7 @@ pub fn daisyrose_lora_artifact_for_base_sha256(
     lock_json: &str,
     expected_base_sha256: &str,
 ) -> Result<DaisyRoseLoraArtifact, String> {
-    validate_data_dir(data)?;
+    validate_adapter_directory(data)?;
     require(
         hex(expected_base_sha256, 64),
         "Expected DaisyRose baseModelSha256 must be a lowercase 64-hex SHA-256.",
@@ -591,7 +583,7 @@ pub fn daisyrose_lora_artifact_from_lock(
 pub fn pinned_daisyrose_lora_artifact(
     data: &Path,
 ) -> Result<Option<DaisyRoseLoraArtifact>, String> {
-    validate_data_dir(data)?;
+    validate_adapter_directory(data)?;
     Ok(None)
 }
 

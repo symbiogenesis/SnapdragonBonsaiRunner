@@ -803,13 +803,7 @@ pub fn abliterate_lora_artifact_from_locks(
     adapter_lock_json: &str,
     swift_lock_json: &str,
 ) -> Result<AbliterateLoraArtifact, String> {
-    require(
-        data.is_absolute()
-            && data
-                .to_str()
-                .is_some_and(|path| !path.contains('\0') && !unexpanded_variable(path)),
-        "An expanded absolute data directory is required.",
-    )?;
+    validate_data_directory(data, DATA_DIRECTORY_REQUIRED)?;
     let adapter = parse(adapter_lock_json)?;
     let swift_lock = parse(swift_lock_json)?;
     let entry = validate_adapter(&adapter, &swift_lock)?;
@@ -858,7 +852,25 @@ fn artifact_path(
         .map_err(|_| "Artifact paths must be Unicode.".into())
 }
 
-pub(crate) fn unexpanded_variable(path: &str) -> bool {
+const DATA_DIRECTORY_REQUIRED: &str = "An expanded absolute data directory is required.";
+
+fn validate_data_directory(data: &Path, invalid_unicode: &str) -> Result<(), String> {
+    let text = data.to_str().ok_or(invalid_unicode)?;
+    require(
+        data.is_absolute() && !text.contains('\0') && !unexpanded_variable(text),
+        DATA_DIRECTORY_REQUIRED,
+    )
+}
+
+fn validate_model_directory(data: &Path) -> Result<(), String> {
+    validate_data_directory(data, "DataDirectory must be valid Unicode.")
+}
+
+fn validate_adapter_directory(data: &Path) -> Result<(), String> {
+    validate_data_directory(data, "Invalid data directory.")
+}
+
+fn unexpanded_variable(path: &str) -> bool {
     let mut previous = None;
     for (index, _) in path.match_indices('%') {
         if previous.is_some_and(|start| index > start + 1) {
@@ -910,12 +922,7 @@ pub fn run(request: Value) -> Result<Value, String> {
         "Unsupported CPU policy operation.",
     )?;
     let data = Path::new(&request.data_directory);
-    require(
-        data.is_absolute()
-            && !request.data_directory.contains('\0')
-            && !unexpanded_variable(&request.data_directory),
-        "An expanded absolute data directory is required.",
-    )?;
+    validate_data_directory(data, DATA_DIRECTORY_REQUIRED)?;
     let selected_policy = policy(
         request.profile,
         request.use_abliterate_lora,

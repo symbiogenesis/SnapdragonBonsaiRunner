@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{hex, require, unexpanded_variable};
+use crate::{hex, require, validate_adapter_directory};
 
 /// Locked byte length for a 5,120-dimensional `F32` residual direction vector.
 pub const RESIDUAL_DIRECTION_BYTES: u64 = 20_480;
@@ -496,14 +496,6 @@ fn atom(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
 }
 
-fn validate_data_dir(data: &Path) -> Result<(), String> {
-    let data_text = data.to_str().ok_or("Invalid data directory.")?;
-    require(
-        data.is_absolute() && !data_text.contains('\0') && !unexpanded_variable(data_text),
-        "An expanded absolute data directory is required.",
-    )
-}
-
 /// Parse and validate a [`ResidualProjectionLock`] JSON document.
 ///
 /// # Errors
@@ -598,7 +590,7 @@ pub fn parse_residual_projection_lock(json: &str) -> Result<ResidualProjectionLo
 pub fn pinned_residual_projection_artifact(
     data: &Path,
 ) -> Result<ResidualProjectionArtifact, String> {
-    validate_data_dir(data)?;
+    validate_adapter_directory(data)?;
     let lock = parse_residual_projection_lock(PINNED_DIRECTION_LOCK)?;
     let path: PathBuf = data
         .join("directions")

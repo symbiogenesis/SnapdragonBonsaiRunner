@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    MmprojArtifact, hex, require, unexpanded_variable, validate_chunk_manifest,
-    validate_chunk_manifest_ref,
+    MmprojArtifact, hex, require, validate_chunk_manifest, validate_chunk_manifest_ref,
+    validate_model_directory,
 };
 
 /// Embedded compiled lock document for `prism-ml/Ternary-Bonsai-2.5-27B-GGUF`.
@@ -415,18 +415,8 @@ pub fn bonsai25_model_artifact(
     data: &Path,
     variant: Bonsai25Variant,
 ) -> Result<Bonsai25ModelArtifact, String> {
-    validate_data_directory(data)?;
+    validate_model_directory(data)?;
     bonsai25_model_artifact_from_lock(data, variant, BONSAI_2_5_LOCK)
-}
-
-fn validate_data_directory(data: &Path) -> Result<(), String> {
-    let data_text = data
-        .to_str()
-        .ok_or("DataDirectory must be valid Unicode.")?;
-    require(
-        data.is_absolute() && !data_text.contains('\0') && !unexpanded_variable(data_text),
-        "An expanded absolute data directory is required.",
-    )
 }
 
 /// Resolves the Bonsai 2.5 vision projector at the existing shared cache path.
@@ -441,7 +431,7 @@ pub(super) fn bonsai25_mmproj_artifact_from_lock(
     data: &Path,
     lock_json: &str,
 ) -> Result<MmprojArtifact, String> {
-    validate_data_directory(data)?;
+    validate_model_directory(data)?;
     let parsed = validated_lock(lock_json)?;
     let entry = parsed.mmproj;
     let (chunk_bytes, chunk_sha256s) =
@@ -541,7 +531,7 @@ pub(super) fn zwz2_mmproj_artifact_from_lock(
     data: &Path,
     lock_json: &str,
 ) -> Result<MmprojArtifact, String> {
-    validate_data_directory(data)?;
+    validate_model_directory(data)?;
     let parsed = validated_zwz2_lock(lock_json)?;
     let (chunk_bytes, chunk_sha256s) =
         validate_chunk_manifest(parsed.bytes, parsed.chunk_bytes, parsed.chunk_sha256s)?
