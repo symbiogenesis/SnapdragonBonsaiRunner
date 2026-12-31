@@ -523,7 +523,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-artifacts"
-version = "0.3.53"
+version = "0.3.54"
 dependencies = [
  "bonsai-native-hash",
  "bonsai-ternary",
@@ -538,14 +538,14 @@ dependencies = [
 
 [[package]]
 name = "bonsai-audio"
-version = "0.3.53"
+version = "0.3.54"
 dependencies = [
  "ebur128",
 ]
 
 [[package]]
 name = "bonsai-broker"
-version = "0.3.53"
+version = "0.3.54"
 dependencies = [
  "bonsai-artifacts",
  "bonsai-cpu-policy",
@@ -562,7 +562,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-chat"
-version = "0.3.53"
+version = "0.3.54"
 dependencies = [
  "base64 0.23.1",
  "bonsai-audio",
@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-ci"
-version = "0.3.53"
+version = "0.3.54"
 dependencies = [
  "bonsai-native-hash",
  "bonsai-windows-credentials",
@@ -609,7 +609,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-cpu-policy"
-version = "0.3.53"
+version = "0.3.54"
 dependencies = [
  "memchr",
  "serde",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-markdown"
-version = "0.3.53"
+version = "0.3.54"
 dependencies = [
  "bonsai-markdown-wire",
  "epaint_default_fonts",
@@ -638,7 +638,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-markdown-wire"
-version = "0.3.53"
+version = "0.3.54"
 
 [[package]]
 name = "bonsai-native-hash"
@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-speech-asr"
-version = "0.3.53"
+version = "0.3.54"
 dependencies = [
  "bonsai-artifacts",
  "bonsai-cpu-policy",
@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-speech-service"
-version = "0.3.53"
+version = "0.3.54"
 dependencies = [
  "bonsai-artifacts",
  "bonsai-audio",
@@ -693,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-speech-tts"
-version = "0.3.53"
+version = "0.3.54"
 dependencies = [
  "bonsai-artifacts",
  "bonsai-audio",
@@ -717,7 +717,7 @@ source = "git+https://github.com/symbiogenesis/prism-inference?rev=7e297988d0e9b
 
 [[package]]
 name = "bonsai-tools"
-version = "0.3.53"
+version = "0.3.54"
 dependencies = [
  "base64 0.23.1",
  "bonsai-artifacts",
