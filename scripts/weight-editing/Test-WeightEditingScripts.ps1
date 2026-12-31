@@ -142,6 +142,11 @@ Invoke-TestCase -Name 'Test-PowerEligibility enforces matched non-unknown power'
     $unk = [pscustomobject]@{ acConnected = 'unknown'; batterySaver = 'unknown'; chargePercent = $null }
     $bsOn = [pscustomobject]@{ acConnected = $false; batterySaver = $true; chargePercent = 20 }
 
+    $unknownEndpoint = ConvertTo-WeightEditingPowerSnapshot -Snapshot $unk
+    Assert-True ($unknownEndpoint.acStatus -ceq 'unknown' -and $unknownEndpoint.Count -eq 1) 'Unknown power must omit unavailable fields.'
+    $batteryEndpoint = ConvertTo-WeightEditingPowerSnapshot -Snapshot $bsOn
+    Assert-True ($batteryEndpoint.acStatus -ceq 'disconnected' -and $batteryEndpoint.batterySaver -and $batteryEndpoint.chargePercent -eq 20) 'Preserve observed power.'
+
     $ok = Test-PowerEligibility -Snapshots @($ac1, $ac2)
     Assert-True ($ok.eligible -eq $true) 'Matched AC snapshots should be eligible.'
 
@@ -191,6 +196,12 @@ Invoke-TestCase -Name 'Resolve-BonsaiToolsExe fails clearly on missing binary an
     $dry = Invoke-BonsaiToolsJson -Command 'ffn-plan' -Request @{ schemaVersion = 1 } -DryRun
     Assert-True ($dry.status -ceq 'dry-run') 'DryRun status expected.'
     Assert-True ($dry.command -ceq 'ffn-plan') 'DryRun command mismatch.'
+    $state = @{ tools = $null }
+    $preview = Get-WeightEditingToolPin -PinState $state -PrintRequestOnly -BonsaiToolsPath 'missing.exe'
+    Assert-True ($preview.PinnedPath -ceq 'missing.exe' -and $null -eq $state.tools) 'Preview must skip executable pinning.'
+    $state.tools = [pscustomobject]@{ PinnedPath = 'caller-owned.exe' }
+    $cached = Get-WeightEditingToolPin -PinState $state -BonsaiToolsPath 'missing.exe'
+    Assert-True ([object]::ReferenceEquals($cached, $state.tools)) 'A later stage must reuse the caller-owned pin.'
 }
 
 # 6b. Revision-specific executable pinning, source overwrite isolation, fail-closed SHA-256, and cleanup

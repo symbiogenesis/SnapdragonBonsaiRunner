@@ -105,37 +105,6 @@ $PSNativeCommandUseErrorActionPreference = $false
 
 Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath 'WeightEditing.Common.psm1') -Force -DisableNameChecking
 
-function Get-TemplateSha256 {
-    param([string]$Seed)
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Seed)
-    return [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
-}
-
-function Read-JsonPathOptional {
-    param([string]$Path, [string]$Label)
-    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
-    $full = [System.IO.Path]::GetFullPath($Path)
-    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
-        throw "$Label file not found: '$full'."
-    }
-    return (Get-Content -LiteralPath $full -Raw -Encoding UTF8 | ConvertFrom-Json -Depth 64)
-}
-
-function Resolve-ExistingFileOrTemplate {
-    param([string]$Path, [string]$Label, [string]$TemplateDefault, [switch]$AllowPlaceholder)
-    if (-not [string]::IsNullOrWhiteSpace($Path)) {
-        $full = [System.IO.Path]::GetFullPath($Path)
-        if (-not $AllowPlaceholder -and -not (Test-Path -LiteralPath $full -PathType Leaf)) {
-            throw "$Label file not found: '$full'."
-        }
-        return $full
-    }
-    if ($AllowPlaceholder) {
-        return $TemplateDefault
-    }
-    throw "$Label is required in live mode."
-}
-
 function Resolve-SourceCommitOrTemplate {
     param([string]$Commit, [switch]$AllowPlaceholder)
     if (-not [string]::IsNullOrWhiteSpace($Commit)) {
@@ -146,7 +115,7 @@ function Resolve-SourceCommitOrTemplate {
         return $c
     }
     if ($AllowPlaceholder) {
-        return (Get-TemplateSha256 -Seed 'prism-commit').Substring(0, 40)
+        return (Get-WeightEditingTemplateSha256 -Seed 'prism-commit').Substring(0, 40)
     }
     throw '-RuntimeSourceCommit is required in live mode.'
 }
@@ -301,7 +270,7 @@ $resolvedModelPath = $null
 $resolvedCommit = $null
 $resolvedAdapter = if ($AdapterPath) { [System.IO.Path]::GetFullPath($AdapterPath) }
 if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath) -or -not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
-    $resolvedModelPath = Resolve-ExistingFileOrTemplate -Path $ModelPath -Label 'ModelPath' `
+    $resolvedModelPath = Resolve-WeightEditingFile -Path $ModelPath -Label 'ModelPath' `
         -TemplateDefault ("C:\External\Models\Ternary-Bonsai-2.5-27B-" + $smcVariant.ToUpperInvariant() + "_0.gguf") -AllowPlaceholder:$PrintRequestOnly
     $resolvedCommit = Resolve-SourceCommitOrTemplate -Commit $RuntimeSourceCommit -AllowPlaceholder:$PrintRequestOnly
 }
@@ -310,7 +279,7 @@ if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath) -or -not [string]::I
 $ffnTimingReceipt = $null
 if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath)) {
     $timingBudget = Assert-WithinBudget -Tracker $tracker -Stage 'swift-model-check-ffn-timing'
-    $resolvedSmc = Resolve-ExistingFileOrTemplate -Path $SwiftModelCheckPath -Label 'SwiftModelCheckPath' `
+    $resolvedSmc = Resolve-WeightEditingFile -Path $SwiftModelCheckPath -Label 'SwiftModelCheckPath' `
         -TemplateDefault 'C:\External\Tools\swift_model_check.exe' -AllowPlaceholder:$PrintRequestOnly
     $resolvedTimingDir = if (-not [string]::IsNullOrWhiteSpace($FfnTimingEvidenceDir)) {
         $dFull = [System.IO.Path]::GetFullPath($FfnTimingEvidenceDir)
@@ -323,7 +292,7 @@ if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath)) {
     } else {
         throw '-FfnTimingEvidenceDir is required when -SwiftModelCheckPath is set.'
     }
-    $resolvedTokensJson = Resolve-ExistingFileOrTemplate -Path $FfnTimingTokenIdsPath -Label 'FfnTimingTokenIdsPath' `
+    $resolvedTokensJson = Resolve-WeightEditingFile -Path $FfnTimingTokenIdsPath -Label 'FfnTimingTokenIdsPath' `
         -TemplateDefault 'C:\External\Inputs\ffn-timing-token-ids.json' -AllowPlaceholder:$PrintRequestOnly
 
     $remMs = [Math]::Min(240000, [int][Math]::Floor($timingBudget.remainingSeconds * 1000))
@@ -362,7 +331,7 @@ if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath)) {
 # 1. ffn-plan (v1 geometry or v2 U2 MCKP sensitivity)
 $stageName = 'ffn-plan'
 [void](Assert-WithinBudget -Tracker $tracker -Stage 'ffn-plan')
-$planSites = Read-JsonPathOptional -Path $PlanSitesPath -Label 'PlanSites'
+$planSites = Read-WeightEditingJson -Path $PlanSitesPath -Label 'PlanSites'
 $planRequest = $null
 $splitManifest = $null
 
@@ -468,19 +437,19 @@ if (-not $PrintRequestOnly) {
 # 2. calibration-manifest verification
 $stageName = 'calibration-manifest'
 [void](Assert-WithinBudget -Tracker $tracker -Stage 'calibration-manifest')
-$calibReq = Read-JsonPathOptional -Path $CalibrationPlanRequestPath -Label 'CalibrationPlanRequest'
+$calibReq = Read-WeightEditingJson -Path $CalibrationPlanRequestPath -Label 'CalibrationPlanRequest'
 if ($null -eq $calibReq) {
     if (-not $PrintRequestOnly) {
         throw '-CalibrationPlanRequestPath is required for live W8 pipeline execution.'
     }
     $calibSource = [ordered]@{
         weightRepresentation    = $probeRep
-        modelSha256             = Get-TemplateSha256 -Seed $probeRep
-        runtimeSha256           = Get-TemplateSha256 -Seed 'prism-probe'
-        runtimeSourceCommit     = (Get-TemplateSha256 -Seed 'prism-commit').Substring(0, 40)
-        templateSha256          = Get-TemplateSha256 -Seed 'template'
-        tokenizerMetadataSha256 = Get-TemplateSha256 -Seed 'tokenizer'
-        adapterSha256           = if ($resolvedAdapter) { Get-TemplateSha256 -Seed 'standard-adapter' }
+        modelSha256             = Get-WeightEditingTemplateSha256 -Seed $probeRep
+        runtimeSha256           = Get-WeightEditingTemplateSha256 -Seed 'prism-probe'
+        runtimeSourceCommit     = (Get-WeightEditingTemplateSha256 -Seed 'prism-commit').Substring(0, 40)
+        templateSha256          = Get-WeightEditingTemplateSha256 -Seed 'template'
+        tokenizerMetadataSha256 = Get-WeightEditingTemplateSha256 -Seed 'tokenizer'
+        adapterSha256           = if ($resolvedAdapter) { Get-WeightEditingTemplateSha256 -Seed 'standard-adapter' }
         adapterScaleBits        = $AdapterScaleBits
         graphIdentity           = 'template-calibration-graph-v1'
         executionProfile        = 'experimental-ffn-cpu-scalar-unfused-v1'
@@ -489,15 +458,15 @@ if ($null -eq $calibReq) {
         schemaVersion       = 2
         operation           = 'plan'
         source              = $calibSource
-        heldOutPacketSha256 = Get-TemplateSha256 -Seed 'heldout-packet'
+        heldOutPacketSha256 = Get-WeightEditingTemplateSha256 -Seed 'heldout-packet'
         cases               = @(
             [ordered]@{
                 sampleId            = 'fit-case-0'
                 groupId             = 'grp-fit-0'
                 split               = 'fit'
                 category            = 'dialogue'
-                renderedInputSha256 = Get-TemplateSha256 -Seed 'render-fit-0'
-                tokenIdsSha256      = Get-TemplateSha256 -Seed 'tokens-fit-0'
+                renderedInputSha256 = Get-WeightEditingTemplateSha256 -Seed 'render-fit-0'
+                tokenIdsSha256      = Get-WeightEditingTemplateSha256 -Seed 'tokens-fit-0'
                 tokenCount          = 8
                 historyTurns        = 0
                 containsUnicode     = $true
@@ -509,8 +478,8 @@ if ($null -eq $calibReq) {
                 groupId             = 'grp-dev-0'
                 split               = 'development'
                 category            = 'instructions'
-                renderedInputSha256 = Get-TemplateSha256 -Seed 'render-dev-0'
-                tokenIdsSha256      = Get-TemplateSha256 -Seed 'tokens-dev-0'
+                renderedInputSha256 = Get-WeightEditingTemplateSha256 -Seed 'render-dev-0'
+                tokenIdsSha256      = Get-WeightEditingTemplateSha256 -Seed 'tokens-dev-0'
                 tokenCount          = 8
                 historyTurns        = 1
                 containsUnicode     = $true
@@ -522,8 +491,8 @@ if ($null -eq $calibReq) {
                 groupId             = 'grp-heldout-0'
                 split               = 'held-out'
                 category            = 'creative-prose'
-                renderedInputSha256 = Get-TemplateSha256 -Seed 'render-heldout-0'
-                tokenIdsSha256      = Get-TemplateSha256 -Seed 'tokens-heldout-0'
+                renderedInputSha256 = Get-WeightEditingTemplateSha256 -Seed 'render-heldout-0'
+                tokenIdsSha256      = Get-WeightEditingTemplateSha256 -Seed 'tokens-heldout-0'
                 tokenCount          = 8
                 historyTurns        = 1
                 containsUnicode     = $true
@@ -566,7 +535,7 @@ $calibrationReceipt = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -Re
 $ffnProbeCaptureReceipt = $null
 $ffnProbeSupervision = $null
 $manifestPath = if ($CalibrationPlanRequestPath) { [IO.Path]::GetFullPath($CalibrationPlanRequestPath) } else { 'C:\External\Inputs\calibration-plan.json' }
-$manifestDigest = if ($CalibrationManifestSha256) { $CalibrationManifestSha256 } elseif ($PrintRequestOnly) { Get-TemplateSha256 -Seed 'calibration-plan' }
+$manifestDigest = if ($CalibrationManifestSha256) { $CalibrationManifestSha256 } elseif ($PrintRequestOnly) { Get-WeightEditingTemplateSha256 -Seed 'calibration-plan' }
 if (-not $PrintRequestOnly -and $calibrationReceipt.manifestSha256 -cne $manifestDigest) {
     throw 'Calibration manifest differs from the independently reviewed plan.'
 }
@@ -586,7 +555,7 @@ $fitPlanReq = [ordered]@{
 }
 $fitPlanReceipt = Invoke-BonsaiToolsJson -Command 'calibration-manifest' -Request $fitPlanReq `
     -BonsaiToolsPath $BonsaiToolsPath -ExpectedToolsSha256 $BonsaiToolsSha256 -PrintRequestOnly:$PrintRequestOnly
-$fitPlanDigest = if ($FitPlanSha256) { $FitPlanSha256 } elseif ($PrintRequestOnly) { Get-TemplateSha256 -Seed 'fit-plan' }
+$fitPlanDigest = if ($FitPlanSha256) { $FitPlanSha256 } elseif ($PrintRequestOnly) { Get-WeightEditingTemplateSha256 -Seed 'fit-plan' }
 if (-not $PrintRequestOnly -and $fitPlanReceipt.fitPlanSha256 -cne $fitPlanDigest) {
     throw 'Selected W8 geometry or fitting controls differ from the independently reviewed fit plan.'
 }
@@ -603,7 +572,7 @@ $probeSequences = $null
 if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
     $stageName = 'uncompensated-probe'
     $probeBudget = Assert-WithinBudget -Tracker $tracker -Stage 'ffn-probe-group-omission'
-    $resolvedProbeExe = Resolve-ExistingFileOrTemplate -Path $FfnProbePath -Label 'FfnProbePath' `
+    $resolvedProbeExe = Resolve-WeightEditingFile -Path $FfnProbePath -Label 'FfnProbePath' `
         -TemplateDefault 'C:\External\Tools\ffn_patch_probe.exe' -AllowPlaceholder:$PrintRequestOnly
     if (-not $PrintRequestOnly -and (Test-MutableCargoTargetPath -Path $resolvedProbeExe)) {
         $probePin = Protect-RevisionExecutable -ExecutablePath $resolvedProbeExe
@@ -612,10 +581,10 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
 
     $remMs = [Math]::Min(240000, [int][Math]::Floor($probeBudget.remainingSeconds * 1000))
     $deadlineMs = [Math]::Min($tracker.startedUtc.AddSeconds($BudgetSeconds).ToUnixTimeMilliseconds(), [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $remMs)
-    $probeReq = Read-JsonPathOptional -Path $ProbeRequestPath -Label 'ProbeRequest'
+    $probeReq = Read-WeightEditingJson -Path $ProbeRequestPath -Label 'ProbeRequest'
     if ($null -eq $probeReq) {
         $probeSequences = if (-not [string]::IsNullOrWhiteSpace($ProbeSequencesPath)) {
-            @(Read-JsonPathOptional -Path $ProbeSequencesPath -Label 'ProbeSequences')
+            @(Read-WeightEditingJson -Path $ProbeSequencesPath -Label 'ProbeSequences')
         } elseif ($null -ne $calibReq -and $calibReq.PSObject.Properties['capture'] -and $null -ne $calibReq.capture.sequences) {
             @($calibReq.capture.sequences)
         } elseif ($PrintRequestOnly) {
@@ -727,7 +696,7 @@ $fitReq = [ordered]@{
     captureFileSha256 = if ($SurrogateCaptureSha256) {
         $SurrogateCaptureSha256
     } elseif ($PrintRequestOnly) {
-        Get-TemplateSha256 -Seed 'capture-file'
+        Get-WeightEditingTemplateSha256 -Seed 'capture-file'
     } else {
         $ffnProbeCaptureReceipt.captureArtifact.sha256
     }

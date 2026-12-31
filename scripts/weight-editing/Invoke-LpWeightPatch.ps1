@@ -95,22 +95,6 @@ $PSNativeCommandUseErrorActionPreference = $false
 
 Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath 'WeightEditing.Common.psm1') -Force -DisableNameChecking
 
-function Read-OptionalJsonFile {
-    param([string]$Path, [string]$Label)
-    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
-    $full = [System.IO.Path]::GetFullPath($Path)
-    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
-        throw "$Label file not found: '$full'."
-    }
-    return (Get-Content -LiteralPath $full -Raw -Encoding UTF8 | ConvertFrom-Json -Depth 64)
-}
-
-function Get-PlaceholderDigest {
-    param([string]$Seed)
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Seed)
-    return [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
-}
-
 function ConvertTo-WeightPatchRows {
     param([object[]]$RawRows)
     $out = [System.Collections.Generic.List[object]]::new()
@@ -211,14 +195,11 @@ if ($KeepNumerator -gt 0 -and ($KeepNumerator -gt $KeepDenominator -or $KeepDeno
 }
 
 $pinState = @{ tools = $null; probe = $null }
-function Get-EffectiveLpTools {
-    if ($PrintRequestOnly) {
-        return [pscustomobject]@{ PinnedPath = $BonsaiToolsPath; Sha256 = $ExpectedToolsSha256 }
-    }
-    if ($null -eq $pinState.tools) {
-        $pinState.tools = Resolve-PinnedBonsaiToolsExe -BonsaiToolsPath $BonsaiToolsPath -ExpectedSha256 $ExpectedToolsSha256
-    }
-    return $pinState.tools
+$toolPinArgs = @{
+    PinState = $pinState
+    BonsaiToolsPath = $BonsaiToolsPath
+    ExpectedToolsSha256 = $ExpectedToolsSha256
+    PrintRequestOnly = $PrintRequestOnly
 }
 
 $ffnProbeReceipt = $null
@@ -238,7 +219,7 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
         throw "FfnProbePath executable not found: '$resolvedProbeExe'."
     }
 
-    $probeReq = Read-OptionalJsonFile -Path $FfnProbeRequestPath -Label 'FfnProbeRequest'
+    $probeReq = Read-WeightEditingJson -Path $FfnProbeRequestPath -Label 'FfnProbeRequest'
     if ($null -eq $probeReq) {
         $resolvedModel = if (-not [string]::IsNullOrWhiteSpace($ModelPath)) {
             $mFull = [System.IO.Path]::GetFullPath($ModelPath)
@@ -259,7 +240,7 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
             }
             $c
         } elseif ($PrintRequestOnly) {
-            (Get-PlaceholderDigest -Seed 'prism-commit').Substring(0, 40)
+            (Get-WeightEditingTemplateSha256 -Seed 'prism-commit').Substring(0, 40)
         } else {
             throw '-RuntimeSourceCommit (or -FfnProbeRequestPath) is required when -FfnProbePath is set.'
         }
@@ -273,7 +254,7 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
         }
 
         $sequences = if (-not [string]::IsNullOrWhiteSpace($ProbeSequencesPath)) {
-            @(Read-OptionalJsonFile -Path $ProbeSequencesPath -Label 'ProbeSequences')
+            @(Read-WeightEditingJson -Path $ProbeSequencesPath -Label 'ProbeSequences')
         } elseif ($PrintRequestOnly) {
             @(
                 [ordered]@{
@@ -344,13 +325,13 @@ if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
         } finally {
             Remove-Item -LiteralPath $tempProbeReqPath -Force -ErrorAction SilentlyContinue
         }
-        $probeCaptureObj = Read-OptionalJsonFile -Path ([string]$probeReq.capturePath) -Label 'FfnProbeCapture'
+        $probeCaptureObj = Read-WeightEditingJson -Path ([string]$probeReq.capturePath) -Label 'FfnProbeCapture'
     }
 }
 
-$sourceObj = Read-OptionalJsonFile -Path $SourcePath -Label 'Source'
+$sourceObj = Read-WeightEditingJson -Path $SourcePath -Label 'Source'
 $rawRowsInput = if (-not [string]::IsNullOrWhiteSpace($RowsPath)) {
-    Read-OptionalJsonFile -Path $RowsPath -Label 'Rows'
+    Read-WeightEditingJson -Path $RowsPath -Label 'Rows'
 } elseif ($null -ne $probeCaptureObj) {
     $probeCaptureObj
 } else {
@@ -374,9 +355,9 @@ if ($null -eq $sourceObj) {
         throw '-SourcePath (or capture packet with source via -RowsPath / -FfnProbePath) is required when executing live weight-patch fitting.'
     }
     $sourceObj = [ordered]@{
-        modelSha256          = Get-PlaceholderDigest -Seed 'model'
-        runtimeSha256        = Get-PlaceholderDigest -Seed 'runtime'
-        runtimeSourceCommit  = (Get-PlaceholderDigest -Seed 'commit').Substring(0, 40)
+        modelSha256          = Get-WeightEditingTemplateSha256 -Seed 'model'
+        runtimeSha256        = Get-WeightEditingTemplateSha256 -Seed 'runtime'
+        runtimeSourceCommit  = (Get-WeightEditingTemplateSha256 -Seed 'commit').Substring(0, 40)
         adapterSha256        = $null
         adapterScaleBits     = '00000000'
         weightRepresentation = 'PQ2_0'
@@ -420,8 +401,8 @@ if ($null -eq $rawRowsList) {
         elseif ($row.split -eq 'holdout') { $holdoutIds.Add($key) }
     }
     if ($fitIds.Count -gt 0 -and $holdoutIds.Count -gt 0) {
-        $fitDigests = @($fitIds | ForEach-Object { Get-PlaceholderDigest -Seed $_ })
-        $holdDigests = @($holdoutIds | ForEach-Object { Get-PlaceholderDigest -Seed $_ })
+        $fitDigests = @($fitIds | ForEach-Object { Get-WeightEditingTemplateSha256 -Seed $_ })
+        $holdDigests = @($holdoutIds | ForEach-Object { Get-WeightEditingTemplateSha256 -Seed $_ })
         [void](Test-SplitDisjointness -FitSha256s $fitDigests -HeldoutSha256s $holdDigests)
     }
 }
@@ -448,7 +429,7 @@ if ($NullSpacePreserveRidge -ge 0.0) {
     $controlsObj['nullSpacePreserveRidge'] = $NullSpacePreserveRidge
 }
 
-$directionObj = Read-OptionalJsonFile -Path $DirectionPath -Label 'Direction'
+$directionObj = Read-WeightEditingJson -Path $DirectionPath -Label 'Direction'
 $directionReceipt = $null
 $directionVector = $null
 $directionSourceSha256 = $null
@@ -466,7 +447,7 @@ if ($null -ne $directionObj) {
         rows          = @($rowsObj)
         controls      = $controlsObj
     }
-    $toolsPin = Get-EffectiveLpTools
+    $toolsPin = Get-WeightEditingToolPin @toolPinArgs
     $directionReceipt = Invoke-BonsaiToolsJson -Command 'weight-patch' -Request $dirRequest `
         -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
     if (-not $PrintRequestOnly) {
@@ -474,7 +455,7 @@ if ($null -ne $directionObj) {
         $directionSourceSha256 = $directionReceipt.directionSourceSha256
     } else {
         $directionVector = @()
-        $directionSourceSha256 = Get-PlaceholderDigest -Seed 'direction-source'
+        $directionSourceSha256 = Get-WeightEditingTemplateSha256 -Seed 'direction-source'
     }
 }
 
@@ -499,7 +480,7 @@ $fitRequest = [ordered]@{
     outputPath            = $resolvedPatchOut
 }
 
-$toolsPin = Get-EffectiveLpTools
+$toolsPin = Get-WeightEditingToolPin @toolPinArgs
 $fitReceipt = Invoke-BonsaiToolsJson -Command 'weight-patch' -Request $fitRequest `
     -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
 
@@ -549,7 +530,7 @@ if ($PostFitAction -ne 'none' -and $fitPublished) {
             outputPath      = $resolvedAdapterOut
             foldPatchConfig = $foldCfg
         }
-        $toolsPin = Get-EffectiveLpTools
+        $toolsPin = Get-WeightEditingToolPin @toolPinArgs
         $postFitReceipt = Invoke-BonsaiToolsJson -Command 'lora-diff-audit' -Request $foldReq `
             -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
     } elseif ($PostFitAction -eq 'refit-a') {
@@ -659,7 +640,7 @@ if ($PostFitAction -ne 'none' -and $fitPublished) {
             outputPath    = $resolvedAdapterOut
             refitAConfig  = $refitCfg
         }
-        $toolsPin = Get-EffectiveLpTools
+        $toolsPin = Get-WeightEditingToolPin @toolPinArgs
         $postFitReceipt = Invoke-BonsaiToolsJson -Command 'lora-diff-audit' -Request $refitReq `
             -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
     }
@@ -689,7 +670,7 @@ if ($PostFitAction -ne 'none' -and $fitPublished) {
             adapterPath   = $resolvedAdapterOut
             verifyPolicy  = $verifyPolicy
         }
-        $toolsPin = Get-EffectiveLpTools
+        $toolsPin = Get-WeightEditingToolPin @toolPinArgs
         $verifyAdapterReceipt = Invoke-BonsaiToolsJson -Command 'lora-diff-audit' -Request $verifyReq `
             -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
     }
