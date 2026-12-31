@@ -1,5 +1,5 @@
 //! Pure post-bootstrap report gates shared by hosted workflow adapters.
-use crate::Result;
+use crate::{Result, require};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{fs::OpenOptions, io::Write as _, path::PathBuf};
@@ -58,13 +58,6 @@ impl Record<'_> {
             .get(name)
             .and_then(Value::as_str)
             .ok_or_else(|| format!("Hosted report requires text: {name}"))
-    }
-}
-fn require(valid: bool, message: &str) -> Result<()> {
-    if valid {
-        Ok(())
-    } else {
-        Err(message.to_owned())
     }
 }
 

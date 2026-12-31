@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::identity::is_lower_hex;
+use crate::require;
 
 use super::{Capture, Outcome, Policy, hash_bytes, validate_capture};
 
@@ -172,14 +173,6 @@ struct CalibrateRequest {
     previous_qualification: Option<PreviousQualification>,
     thresholds: CalibrationThresholds,
     anchors: Vec<AnchorCase>,
-}
-
-fn require(condition: bool, message: &str) -> crate::Result<()> {
-    if condition {
-        Ok(())
-    } else {
-        Err(message.into())
-    }
 }
 
 fn is_valid_id(id: &str) -> bool {

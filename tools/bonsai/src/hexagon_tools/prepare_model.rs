@@ -1,6 +1,6 @@
 //! Model-free packaging of an already built, exact-source owner probe.
 use super::{plain, write_json};
-use crate::{Result, bounded_input, hexagon_policy, identity, startup_process};
+use crate::{Result, bounded_input, hexagon_policy, identity, require, startup_process};
 use bonsai_artifacts::{is_redirect, validate_external_path};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -44,13 +44,6 @@ fn tokens() -> Vec<u64> {
 }
 fn projections() -> Vec<String> {
     vec!["blk.0.ffn_up.weight".to_owned()]
-}
-fn require(valid: bool, message: &str) -> Result<()> {
-    if valid {
-        Ok(())
-    } else {
-        Err(message.to_owned())
-    }
 }
 
 fn pin(path: &Path) -> Result<Value> {

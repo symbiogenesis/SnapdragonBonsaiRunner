@@ -3,8 +3,8 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::Result;
 use crate::identity::is_lower_hex;
+use crate::{Result, require};
 
 mod audit;
 mod dispatch;
@@ -202,13 +202,6 @@ impl<'a> Record<'a> {
     }
 }
 
-fn require(condition: bool, message: &str) -> Result<()> {
-    if condition {
-        Ok(())
-    } else {
-        Err(message.into())
-    }
-}
 fn label(value: &str, maximum: usize) -> bool {
     !value.is_empty()
         && value.len() <= maximum

@@ -1,6 +1,6 @@
 //! Schema-2 registry CPU bundle replay. Historical packets retain their identities.
 
-use crate::Result;
+use crate::{Result, require};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -71,13 +71,6 @@ const PACKAGES: [(&str, &str, &str); 6] = [
     ),
 ];
 
-fn require(condition: bool, message: &str) -> Result<()> {
-    if condition {
-        Ok(())
-    } else {
-        Err(message.into())
-    }
-}
 fn integer(value: &Value, minimum: u64, maximum: u64) -> Result<u64> {
     value
         .as_u64()

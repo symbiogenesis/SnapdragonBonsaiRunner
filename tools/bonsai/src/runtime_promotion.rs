@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::identity::{is_lower_hex, sha256};
+use crate::require;
 
 const RUNNER: &str = "symbiogenesis/SnapdragonBonsaiRunner";
 const PRISM: &str = "symbiogenesis/prism-inference";
@@ -284,10 +285,6 @@ struct Harness {
     artifact_id: String,
     artifact_name: String,
     package: Report,
-}
-
-fn require(condition: bool, message: &str) -> crate::Result<()> {
-    condition.ok_or_else(|| message.into())
 }
 
 const fn default_row_workers() -> u8 {

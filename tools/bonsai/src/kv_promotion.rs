@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::identity::{is_lower_hex, sha256};
+use crate::require;
 
 #[derive(Deserialize)]
 #[serde(
@@ -282,10 +283,6 @@ struct Check {
     id: String,
     baseline_passed: bool,
     candidate_passed: bool,
-}
-
-fn require(condition: bool, message: &str) -> crate::Result<()> {
-    condition.ok_or_else(|| message.into())
 }
 
 fn concrete(value: &str) -> bool {

@@ -7,7 +7,7 @@
     )
 )]
 
-use crate::Result;
+use crate::{Result, require};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(any(windows, test))]
@@ -68,13 +68,7 @@ enum Request {
     #[serde(rename = "ci-owner-finalize", rename_all = "camelCase")]
     Finalize { start_receipt: PathBuf },
 }
-fn require(condition: bool, message: &str) -> Result<()> {
-    if condition {
-        Ok(())
-    } else {
-        Err(message.into())
-    }
-}
+
 fn decimal(value: &str) -> bool {
     !value.is_empty() && !value.starts_with('0') && value.bytes().all(|byte| byte.is_ascii_digit())
 }
