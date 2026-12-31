@@ -3,7 +3,8 @@
 use std::io::{self, BufWriter, Write};
 
 use super::{
-    Binding, Tolerance, Tolerances, WireSink, check_cancellation, invalid, valid_header_inputs,
+    Binding, PacketSink, Tolerance, Tolerances, WireSink, check_cancellation, invalid,
+    valid_header_inputs,
 };
 use crate::{
     engine::{LayerKvCache, TOTAL_CODE_GROUPS},
@@ -349,13 +350,11 @@ pub struct CaptureWriter<W: Write> {
     events: usize,
 }
 
-impl<W: Write> WireSink for CaptureWriter<W> {
+impl<W: Write> PacketSink for CaptureWriter<W> {
+    const INVALID: fn() -> io::Error = invalid;
+
     fn bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.output.write_all(bytes)
-    }
-
-    fn float(&mut self, value: f32, _tolerance: Tolerance) -> io::Result<()> {
-        self.output.write_all(&value.to_le_bytes())
     }
 }
 
@@ -711,8 +710,8 @@ impl<W: Write> CaptureWriter<W> {
                     {
                         return Err(invalid());
                     }
-                    WireSink::floats(self, layer.keys, Tolerance::Bits, cancel)?;
-                    WireSink::floats(self, layer.values, Tolerance::Bits, cancel)?;
+                    PacketSink::floats(self, layer.keys, Tolerance::Bits, cancel)?;
+                    PacketSink::floats(self, layer.values, Tolerance::Bits, cancel)?;
                 }
                 LayerView::F16 {
                     keys,
@@ -738,7 +737,7 @@ impl<W: Write> CaptureWriter<W> {
         values: &[f32],
         cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
-        WireSink::floats(self, values, Tolerance::Bits, cancel)
+        PacketSink::floats(self, values, Tolerance::Bits, cancel)
     }
 
     fn rows(

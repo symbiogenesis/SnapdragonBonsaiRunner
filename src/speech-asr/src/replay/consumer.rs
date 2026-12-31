@@ -3,36 +3,18 @@
 use bonsai_artifacts::open_locked_file;
 use bonsai_native_hash::hash_bytes;
 use bonsai_speech_asr::{
-    replay::{Binding, Provider, Replay, Tolerance, Tolerances},
+    replay::{Binding, Replay, Tolerances},
     rust_engine::{ARITHMETIC_IDENTITY, RustRecognizer},
 };
 #[cfg(test)]
 use bonsai_speech_service::replay_harness::arguments;
 use bonsai_speech_service::replay_harness::{
-    Artifact, ClockSpec, Identity as HarnessIdentity, ReplayRunConfig, Rule, bounded_bytes,
-    hexadecimal, invalid, power_snapshot, run_replay, validate_provider_pair, verify_artifact,
-    verify_candidate_image,
+    Artifact, ClockSpec, Identity, ReplayRunConfig, Rule, bounded_bytes, hexadecimal, invalid,
+    power_snapshot, run_replay, validate_provider_pair, verify_artifact, verify_candidate_image,
 };
 use serde::Deserialize;
 use serde_json::Value;
 use std::{io, path::PathBuf};
-
-#[derive(Deserialize)]
-#[serde(transparent)]
-struct Identity(HarnessIdentity);
-
-impl Identity {
-    fn provider(&self) -> io::Result<Provider<'_>> {
-        let parsed = self.0.parse()?;
-        Ok(Provider {
-            revision: parsed.revision,
-            compiler: parsed.compiler,
-            target: parsed.target,
-            executable: parsed.executable,
-            arithmetic: parsed.arithmetic,
-        })
-    }
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -45,17 +27,11 @@ struct Rules {
 
 impl Rules {
     fn tolerances(&self) -> io::Result<Tolerances> {
-        let map = |rule: Rule| {
-            rule.map(Tolerance::Bits, |absolute, relative| Tolerance::Finite {
-                absolute,
-                relative,
-            })
-        };
         Ok(Tolerances {
-            frontend: map(self.frontend)?,
-            encoder: map(self.encoder)?,
-            logits: map(self.logits)?,
-            cache: map(self.cache)?,
+            frontend: self.frontend.tolerance()?,
+            encoder: self.encoder.tolerance()?,
+            logits: self.logits.tolerance()?,
+            cache: self.cache.tolerance()?,
         })
     }
 }
@@ -128,8 +104,8 @@ fn pcm(bytes: &[u8]) -> io::Result<Vec<f32>> {
 fn compare(request: &Request, report: &mut Value) -> io::Result<()> {
     bonsai_speech_service::launch::require_native_host()?;
     request.clock_spec().admit_and_record(report)?;
-    let reference = request.reference.0.parse()?;
-    let candidate = request.candidate.0.parse()?;
+    let reference = request.reference.parse()?;
+    let candidate = request.candidate.parse()?;
     validate_provider_pair(&reference, &candidate, ARITHMETIC_IDENTITY)?;
     if request.pcm.bytes < 201 * 4
         || request.pcm.bytes > 480_000 * 4
@@ -140,7 +116,7 @@ fn compare(request: &Request, report: &mut Value) -> io::Result<()> {
     }
     let expired = || request.expired();
     let image_guard =
-        verify_candidate_image(&request.candidate.0.executable_sha256, &expired, report)?;
+        verify_candidate_image(&request.candidate.executable_sha256, &expired, report)?;
     let pin: Value =
         serde_json::from_str(include_str!("../../model.lock.json")).map_err(io::Error::other)?;
     let model = Artifact {
@@ -156,8 +132,8 @@ fn compare(request: &Request, report: &mut Value) -> io::Result<()> {
     let packet_guard = verify_artifact(&request.packet, &expired)?;
     let samples = pcm(&bounded_bytes(pcm_guard.path(), 480_000 * 4)?)?;
     let binding = Binding {
-        reference: request.reference.provider()?,
-        candidate: request.candidate.provider()?,
+        reference,
+        candidate,
         model: hexadecimal(&model.sha256)?,
         pcm: hexadecimal(&request.pcm.sha256)?,
     };

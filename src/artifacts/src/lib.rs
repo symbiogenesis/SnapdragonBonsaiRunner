@@ -66,6 +66,8 @@ pub mod asr_edit_capture;
 pub mod speech_lora;
 #[cfg(feature = "speech-quant")]
 pub mod speech_quant;
+#[cfg(any(feature = "speech-quant", feature = "speech-lora"))]
+pub mod speech_replay;
 #[cfg(feature = "speech-lora")]
 pub mod strict_json;
 #[cfg(feature = "speech-lora")]

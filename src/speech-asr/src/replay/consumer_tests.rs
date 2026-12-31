@@ -20,7 +20,7 @@ fn request() -> Value {
 #[test]
 fn rust_asr_consumer_requires_exact_request_shape_identities_and_fixed_cli() -> io::Result<()> {
     let parsed: Request = serde_json::from_value(request()).map_err(io::Error::other)?;
-    assert_eq!(parsed.reference.provider()?.revision, [1; 20]);
+    assert_eq!(parsed.reference.parse()?.revision, [1; 20]);
     for unknown in ["nativeFallback", "skipCache", "allowPartial"] {
         let mut changed = request();
         changed[unknown] = true.into();

@@ -28,20 +28,8 @@ pub struct Identity {
     pub arithmetic: String,
 }
 
-/// Validated zero-copy view over a parsed [`Identity`].
-#[derive(Clone, Copy, Debug)]
-pub struct ParsedIdentity<'a> {
-    /// Decoded 20-byte Git commit revision.
-    pub revision: [u8; 20],
-    /// Non-empty compiler label.
-    pub compiler: &'a str,
-    /// Non-empty target triple.
-    pub target: &'a str,
-    /// Decoded 32-byte executable SHA-256 digest.
-    pub executable: [u8; 32],
-    /// Non-empty arithmetic provenance identifier.
-    pub arithmetic: &'a str,
-}
+pub use bonsai_artifacts::speech_replay::Provider as ParsedIdentity;
+use bonsai_artifacts::speech_replay::Tolerance;
 
 impl Identity {
     /// Validates identity text bounds and decodes its hexadecimal digests.
@@ -103,18 +91,19 @@ impl Rule {
     /// Returns [`io::ErrorKind::InvalidData`] if a [`Rule::Finite`] bound is
     /// non-finite or negative.
     pub fn map<T>(self, bits: T, finite: impl FnOnce(f32, f32) -> T) -> io::Result<T> {
-        match self {
-            Self::Bits => Ok(bits),
-            Self::Finite { absolute, relative }
-                if absolute.is_finite()
-                    && relative.is_finite()
-                    && absolute >= 0.0
-                    && relative >= 0.0 =>
-            {
-                Ok(finite(absolute, relative))
-            }
-            Self::Finite { .. } => Err(invalid()),
+        match self.tolerance()? {
+            Tolerance::Bits => Ok(bits),
+            Tolerance::Finite { absolute, relative } => Ok(finite(absolute, relative)),
         }
+    }
+
+    /// Validate the request rule against the same bounds used by the packet.
+    pub fn tolerance(self) -> io::Result<Tolerance> {
+        let rule = match self {
+            Self::Bits => Tolerance::Bits,
+            Self::Finite { absolute, relative } => Tolerance::Finite { absolute, relative },
+        };
+        rule.valid().then_some(rule).ok_or_else(invalid)
     }
 }
 
