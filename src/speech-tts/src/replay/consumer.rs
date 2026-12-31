@@ -3,10 +3,10 @@
 use crate::{
     Synthesizer,
     observation::ARITHMETIC_IDENTITY,
-    replay::{Binding, Provider, Replay, Tolerance, Tolerances},
+    replay::{Binding, Replay, Tolerances, request_digest},
 };
 use bonsai_artifacts::{VerifiedFile, open_locked_file};
-use bonsai_native_hash::{Hasher, hash_bytes};
+use bonsai_native_hash::hash_bytes;
 #[cfg(test)]
 use bonsai_speech_service::replay_harness::arguments;
 use bonsai_speech_service::replay_harness::{
@@ -16,23 +16,6 @@ use bonsai_speech_service::replay_harness::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{io, path::PathBuf};
-
-trait IdentityExt {
-    fn provider(&self) -> io::Result<Provider<'_>>;
-}
-
-impl IdentityExt for Identity {
-    fn provider(&self) -> io::Result<Provider<'_>> {
-        let parsed = self.parse()?;
-        Ok(Provider {
-            revision: parsed.revision,
-            compiler: parsed.compiler,
-            target: parsed.target,
-            executable: parsed.executable,
-            arithmetic: parsed.arithmetic,
-        })
-    }
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -47,19 +30,13 @@ struct Rules {
 
 impl Rules {
     fn tolerances(&self) -> io::Result<Tolerances> {
-        let map = |rule: Rule| {
-            rule.map(Tolerance::Bits, |absolute, relative| Tolerance::Finite {
-                absolute,
-                relative,
-            })
-        };
         Ok(Tolerances {
-            prompt: map(self.prompt)?,
-            hidden: map(self.hidden)?,
-            logits: map(self.logits)?,
-            cache: map(self.cache)?,
-            speaker: map(self.speaker)?,
-            pcm: map(self.pcm)?,
+            prompt: self.prompt.tolerance()?,
+            hidden: self.hidden.tolerance()?,
+            logits: self.logits.tolerance()?,
+            cache: self.cache.tolerance()?,
+            speaker: self.speaker.tolerance()?,
+            pcm: self.pcm.tolerance()?,
         })
     }
 }
@@ -168,19 +145,6 @@ fn parse_request_text(bytes: Vec<u8>, maximum: usize) -> io::Result<String> {
     Ok(text)
 }
 
-fn request_digest(text: &str, voice: &str) -> io::Result<[u8; 32]> {
-    let mut hash = Hasher::new()?;
-    for value in [text, voice] {
-        hash.update(
-            &u64::try_from(value.len())
-                .map_err(|_| invalid())?
-                .to_le_bytes(),
-        )?;
-        hash.update(value.as_bytes())?;
-    }
-    hash.finish()
-}
-
 fn model_artifacts(request: &Request) -> io::Result<([Artifact; 3], [u8; 32])> {
     let bytes = match request.quantization {
         Quantization::Q8 => include_bytes!("../../model.lock.json").as_slice(),
@@ -227,8 +191,8 @@ fn prepare_case(
     let text = parse_request_text(bounded_bytes(text_guard.path(), 8192)?, 2048)?;
     let voice = parse_request_text(bounded_bytes(voice_guard.path(), 4096)?, 1024)?;
     let binding = Binding {
-        reference: request.reference.provider()?,
-        candidate: request.candidate.provider()?,
+        reference: request.reference.parse()?,
+        candidate: request.candidate.parse()?,
         model_lock,
         models: [
             hexadecimal(&models[0].sha256)?,

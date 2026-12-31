@@ -117,7 +117,10 @@ pub fn pcm(bytes: &[u8]) -> io::Result<Vec<f32>> {
     if !remainder.is_empty() || !(MIN_CLIP_SAMPLES..=MAX_CLIP_SAMPLES).contains(&samples.len()) {
         return Err(invalid());
     }
-    let mut result = Vec::with_capacity(samples.len());
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(samples.len())
+        .map_err(io::Error::other)?;
     for sample in samples {
         let value = f32::from_le_bytes(*sample);
         if !value.is_finite() || !(-1.0..=1.0).contains(&value) {

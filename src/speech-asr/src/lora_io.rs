@@ -3,26 +3,15 @@
 
 use std::{io, path::Path};
 
-use bonsai_artifacts::speech_lora::{self, SpeechLoraA, SpeechLoraArtifact, SpeechTarget};
+use bonsai_artifacts::speech_lora::{self, SpeechLoraArtifact, SpeechTarget};
 
-use crate::lora::{AsrLoraAdapter, AsrLoraDownStorage, AsrLoraProjectionPatch, SparseLoraRow};
+use crate::lora::{AsrLoraAdapter, AsrLoraProjectionPatch};
 
 fn into_adapter(artifact: SpeechLoraArtifact) -> io::Result<AsrLoraAdapter> {
     let patches = artifact
         .patches
         .into_iter()
         .map(|(site, patch)| {
-            let lora_a = match patch.lora_a {
-                SpeechLoraA::Dense { values } => AsrLoraDownStorage::Dense(values),
-                SpeechLoraA::Sparse { rows } => AsrLoraDownStorage::Sparse(
-                    rows.into_iter()
-                        .map(|row| SparseLoraRow {
-                            indices: row.indices,
-                            values: row.values,
-                        })
-                        .collect(),
-                ),
-            };
             (
                 site,
                 AsrLoraProjectionPatch {
@@ -31,7 +20,7 @@ fn into_adapter(artifact: SpeechLoraArtifact) -> io::Result<AsrLoraAdapter> {
                     rank: patch.rank,
                     alpha_over_rank: patch.alpha_over_rank,
                     scale: patch.scale,
-                    lora_a,
+                    lora_a: patch.lora_a.into(),
                     lora_b: patch.lora_b,
                 },
             )
@@ -75,15 +64,7 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    fn sha256_lower_hex(bytes: &[u8]) -> io::Result<String> {
-        let digest = bonsai_native_hash::hash_bytes(bytes)?;
-        let mut out = String::with_capacity(64);
-        for byte in digest {
-            use std::fmt::Write as _;
-            let _ = write!(out, "{byte:02x}");
-        }
-        Ok(out)
-    }
+    use bonsai_artifacts::tts_edit_capture::sha256;
 
     fn dense_json(scale: f32) -> String {
         serde_json::json!({
@@ -255,7 +236,7 @@ mod tests {
         let path = dir.join("asr-lora.json");
         let payload = sparse_json(1.0);
         fs::write(&path, payload.as_bytes())?;
-        let digest = sha256_lower_hex(payload.as_bytes())?;
+        let digest = sha256(payload.as_bytes())?;
 
         let loaded = load_asr_lora_from_file(&path, Some(&digest))?;
         assert_eq!(loaded.name, "asr-accent-r1");

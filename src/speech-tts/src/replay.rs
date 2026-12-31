@@ -5,6 +5,8 @@
 //! matching packet does not establish provider independence or model parity.
 #![forbid(unsafe_code)]
 
+use bonsai_artifacts::speech_replay::{PacketSink, check_cancellation, compare_bytes};
+pub use bonsai_artifacts::speech_replay::{Provider, Tolerance};
 use bonsai_native_hash::Hasher;
 use std::io::{self, BufReader, Read};
 
@@ -20,20 +22,6 @@ mod capture;
 pub use capture::{
     Cache, CaptureEvent, CaptureLayout, CaptureWriter, DecoderLayout, GraphLayout, LayerCache, Rows,
 };
-
-/// Reviewed identity of one independently retained observation provider.
-pub struct Provider<'a> {
-    /// Original twenty-byte Git revision.
-    pub revision: [u8; 20],
-    /// Exact compiler identity, rather than a channel alias.
-    pub compiler: &'a str,
-    /// Exact target triple.
-    pub target: &'a str,
-    /// Complete executing image SHA-256.
-    pub executable: [u8; 32],
-    /// Separately defined numerical arithmetic identity.
-    pub arithmetic: &'a str,
-}
 
 /// Caller-reviewed identities that the independent packet must match exactly.
 ///
@@ -56,44 +44,6 @@ pub struct Binding<'a> {
     ///
     /// False requires a cold or changed voice and its complete Design graph.
     pub retained_voice: bool,
-}
-
-/// Explicit numerical acceptance rule, with no implicit exclusions.
-#[derive(Clone, Copy)]
-pub enum Tolerance {
-    /// Exact f32 bits, including signed zeros and exceptional payloads.
-    Bits,
-    /// Finite absolute/relative comparison, evaluated in f64.
-    Finite {
-        /// Nonnegative finite absolute allowance.
-        absolute: f32,
-        /// Nonnegative finite relative allowance.
-        relative: f32,
-    },
-}
-
-impl Tolerance {
-    fn valid(self) -> bool {
-        match self {
-            Self::Bits => true,
-            Self::Finite { absolute, relative } => {
-                absolute.is_finite() && relative.is_finite() && absolute >= 0.0 && relative >= 0.0
-            }
-        }
-    }
-
-    fn accepts(self, expected: f32, actual: f32) -> bool {
-        match self {
-            Self::Bits => expected.to_bits() == actual.to_bits(),
-            Self::Finite { absolute, relative } => {
-                expected.is_finite()
-                    && actual.is_finite()
-                    && (f64::from(actual) - f64::from(expected)).abs()
-                        <= f64::from(relative)
-                            .mul_add(f64::from(expected).abs(), f64::from(absolute))
-            }
-        }
-    }
 }
 
 /// Separately predeclared rules for every observed float family.
@@ -160,50 +110,15 @@ fn invalid() -> io::Error {
     )
 }
 
-fn check_cancellation(cancel: &mut (impl FnMut() -> bool + ?Sized)) -> io::Result<()> {
-    if cancel() {
-        return Err(io::ErrorKind::Interrupted.into());
-    }
-    Ok(())
-}
-
 fn valid_header_inputs(binding: &Binding<'_>, rules: Tolerances) -> bool {
     binding.candidate.arithmetic == ARITHMETIC_IDENTITY
         && (1..=256).contains(&binding.workers)
         && rules.rules().into_iter().all(Tolerance::valid)
 }
 
-trait WireSink {
-    fn bytes(&mut self, bytes: &[u8]) -> io::Result<()>;
-    fn float(&mut self, value: f32, tolerance: Tolerance) -> io::Result<()>;
+impl<T: PacketSink> WireSink for T {}
 
-    fn number(&mut self, value: usize) -> io::Result<()> {
-        self.bytes(&u64::try_from(value).map_err(|_| invalid())?.to_le_bytes())
-    }
-
-    fn digest(&mut self, value: &[u8]) -> io::Result<()> {
-        if value.iter().all(|byte| *byte == 0) {
-            return Err(invalid());
-        }
-        self.bytes(value)
-    }
-
-    fn text(&mut self, value: &str) -> io::Result<()> {
-        if value.is_empty() || value.len() > 1024 || value.chars().any(char::is_control) {
-            return Err(invalid());
-        }
-        self.number(value.len())?;
-        self.bytes(value.as_bytes())
-    }
-
-    fn provider(&mut self, provider: &Provider<'_>) -> io::Result<()> {
-        self.digest(&provider.revision)?;
-        self.text(provider.compiler)?;
-        self.text(provider.target)?;
-        self.digest(&provider.executable)?;
-        self.text(provider.arithmetic)
-    }
-
+trait WireSink: PacketSink {
     fn header(&mut self, binding: &Binding<'_>, rules: Tolerances) -> io::Result<()> {
         self.bytes(b"TTSREPL1")?;
         self.provider(&binding.reference)?;
@@ -215,17 +130,7 @@ trait WireSink {
         self.digest(&binding.request)?;
         self.number(binding.workers)?;
         self.bytes(&[u8::from(binding.retained_voice)])?;
-        for rule in rules.rules() {
-            match rule {
-                Tolerance::Bits => self.bytes(&[0])?,
-                Tolerance::Finite { absolute, relative } => {
-                    self.bytes(&[1])?;
-                    self.bytes(&absolute.to_le_bytes())?;
-                    self.bytes(&relative.to_le_bytes())?;
-                }
-            }
-        }
-        Ok(())
+        self.rules(rules.rules())
     }
 
     fn record_tag(&mut self, tag: u8, phase: Phase) -> io::Result<()> {
@@ -253,22 +158,6 @@ trait WireSink {
         Ok(())
     }
 
-    fn floats(
-        &mut self,
-        values: &[f32],
-        tolerance: Tolerance,
-        cancel: &mut (impl FnMut() -> bool + ?Sized),
-    ) -> io::Result<()> {
-        self.number(values.len())?;
-        for chunk in values.chunks(4096) {
-            check_cancellation(cancel)?;
-            for &value in chunk {
-                self.float(value, tolerance)?;
-            }
-        }
-        Ok(())
-    }
-
     fn floats_f16(
         &mut self,
         values: &[u16],
@@ -277,30 +166,23 @@ trait WireSink {
     ) -> io::Result<()> {
         self.number(values.len())?;
         let mut widened = [0.0_f32; 256];
-        for chunk in values.chunks(256) {
+        for (chunk_index, chunk) in values.chunks(256).enumerate() {
             check_cancellation(cancel)?;
             crate::engine::widen_f16_slice(chunk, &mut widened[..chunk.len()]);
-            for &value in &widened[..chunk.len()] {
-                self.float(value, tolerance)?;
-            }
+            self.float_chunk(&widened[..chunk.len()], tolerance, chunk_index * 256)?;
         }
         Ok(())
     }
 }
 
-impl<R: Read> WireSink for Replay<R> {
+impl<R: Read> PacketSink for Replay<R> {
+    const INVALID: fn() -> io::Error = invalid;
+
     fn bytes(&mut self, expected: &[u8]) -> io::Result<()> {
-        let mut buffer = [0_u8; 1024];
-        for expected in expected.chunks(buffer.len()) {
-            self.input.read_exact(&mut buffer[..expected.len()])?;
-            if &buffer[..expected.len()] != expected {
-                return Err(invalid());
-            }
-        }
-        Ok(())
+        compare_bytes(&mut self.input, expected, invalid)
     }
 
-    fn float(&mut self, value: f32, tolerance: Tolerance) -> io::Result<()> {
+    fn float(&mut self, value: f32, tolerance: Tolerance, _index: usize) -> io::Result<()> {
         let mut raw = [0; 4];
         self.input.read_exact(&mut raw)?;
         if !tolerance.accepts(f32::from_le_bytes(raw), value) {
@@ -555,7 +437,7 @@ impl<R: Read> Replay<R> {
     }
 }
 
-fn request_digest(text: &str, voice: &str) -> io::Result<[u8; 32]> {
+pub(super) fn request_digest(text: &str, voice: &str) -> io::Result<[u8; 32]> {
     let mut digest = Hasher::new()?;
     for value in [text, voice] {
         digest.update(

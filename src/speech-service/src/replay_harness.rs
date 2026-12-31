@@ -28,20 +28,8 @@ pub struct Identity {
     pub arithmetic: String,
 }
 
-/// Validated zero-copy view over a parsed [`Identity`].
-#[derive(Clone, Copy, Debug)]
-pub struct ParsedIdentity<'a> {
-    /// Decoded 20-byte Git commit revision.
-    pub revision: [u8; 20],
-    /// Non-empty compiler label.
-    pub compiler: &'a str,
-    /// Non-empty target triple.
-    pub target: &'a str,
-    /// Decoded 32-byte executable SHA-256 digest.
-    pub executable: [u8; 32],
-    /// Non-empty arithmetic provenance identifier.
-    pub arithmetic: &'a str,
-}
+pub use bonsai_artifacts::speech_replay::Provider as ParsedIdentity;
+use bonsai_artifacts::speech_replay::Tolerance;
 
 impl Identity {
     /// Validates identity text bounds and decodes its hexadecimal digests.
@@ -103,18 +91,19 @@ impl Rule {
     /// Returns [`io::ErrorKind::InvalidData`] if a [`Rule::Finite`] bound is
     /// non-finite or negative.
     pub fn map<T>(self, bits: T, finite: impl FnOnce(f32, f32) -> T) -> io::Result<T> {
-        match self {
-            Self::Bits => Ok(bits),
-            Self::Finite { absolute, relative }
-                if absolute.is_finite()
-                    && relative.is_finite()
-                    && absolute >= 0.0
-                    && relative >= 0.0 =>
-            {
-                Ok(finite(absolute, relative))
-            }
-            Self::Finite { .. } => Err(invalid()),
+        match self.tolerance()? {
+            Tolerance::Bits => Ok(bits),
+            Tolerance::Finite { absolute, relative } => Ok(finite(absolute, relative)),
         }
+    }
+
+    /// Validate the request rule against the same bounds used by the packet.
+    pub fn tolerance(self) -> io::Result<Tolerance> {
+        let rule = match self {
+            Self::Bits => Tolerance::Bits,
+            Self::Finite { absolute, relative } => Tolerance::Finite { absolute, relative },
+        };
+        rule.valid().then_some(rule).ok_or_else(invalid)
     }
 }
 
@@ -412,6 +401,57 @@ pub fn power_snapshot(
     }
 }
 
+fn record_outcome(
+    report: &mut Value,
+    success: &str,
+    run: impl FnOnce(&mut Value) -> io::Result<()>,
+) -> bool {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(report)));
+    let passed = matches!(result, Ok(Ok(())));
+    report["failureKind"] = match result {
+        Ok(Ok(())) => Value::Null,
+        Ok(Err(error)) => format!("{:?}", error.kind()).into(),
+        Err(_) => "unwind".into(),
+    };
+    report["status"] = if passed {
+        success
+    } else {
+        "failed-or-incomplete"
+    }
+    .into();
+    passed
+}
+
+fn write_report(report: &Value, passed: bool) -> io::Result<bool> {
+    let mut out = io::stdout().lock();
+    serde_json::to_writer(&mut out, report)?;
+    writeln!(out)?;
+    Ok(passed)
+}
+
+/// Authenticate and decode one frozen speech edit arm, then report its outcome.
+///
+/// # Errors
+/// Returns an I/O error if writing the final JSON report fails.
+pub fn run_edit_capture<Arm: DeserializeOwned>(
+    args: impl IntoIterator<Item = OsString>,
+    mut report: Value,
+    execute: impl FnOnce(&Arm, &mut Value) -> io::Result<()>,
+) -> io::Result<bool> {
+    let passed = record_outcome(&mut report, "completed", |report| {
+        let (path, pin) = arguments(args)?;
+        let bytes = bounded_bytes(&path, 64 * 1024)?;
+        if bonsai_artifacts::tts_edit_capture::sha256(&bytes)? != pin {
+            return Err(invalid());
+        }
+        report["armRequestSha256"] = json!(pin);
+        let value = bonsai_artifacts::strict_json::decode(&bytes).map_err(io::Error::other)?;
+        let arm: Arm = serde_json::from_value(value).map_err(io::Error::other)?;
+        execute(&arm, report)
+    });
+    write_report(&report, passed)
+}
+
 /// Executes CLI request intake, SHA-256 verification, unwinding guard, and JSON reporting.
 ///
 /// # Errors
@@ -438,7 +478,7 @@ where
         "powerScope": config.power_scope,
         "cleanup": config.cleanup,
     });
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> io::Result<()> {
+    let passed = record_outcome(&mut report, "complete-replay-passed", |report| {
         let (path, digest) = arguments(std::env::args_os().skip(1))?;
         let bytes = bounded_bytes(&path, 64 * 1024)?;
         if (config.sha256)(&bytes)? != hexadecimal::<32>(&digest)? {
@@ -446,27 +486,13 @@ where
         }
         report["requestSha256"] = digest.into();
         let request: R = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        execute(&request, &mut report)
-    }));
-    let passed = matches!(result, Ok(Ok(())));
-    report["failureKind"] = match &result {
-        Ok(Ok(())) => Value::Null,
-        Ok(Err(error)) => format!("{:?}", error.kind()).into(),
-        Err(_) => "unwind".into(),
-    };
+        execute(&request, report)
+    });
     report["passed"] = passed.into();
-    report["status"] = if passed {
-        "complete-replay-passed"
-    } else {
-        "failed-or-incomplete"
-    }
-    .into();
     report["powerAfter"] = (config.power)();
     report["powerConditions"] =
         (config.compare_power)(&report["powerBefore"], &report["powerAfter"]);
-    serde_json::to_writer(io::stdout().lock(), &report)?;
-    writeln!(io::stdout().lock())?;
-    Ok(passed)
+    write_report(&report, passed)
 }
 
 /// Shared `main()` entry wrapper mapping replay execution results to process exit codes.
@@ -489,6 +515,26 @@ mod tests {
     use super::{ClockSpec, Identity, Rule, arguments, hexadecimal, validate_provider_pair};
     use serde_json::json;
     use std::io;
+
+    #[test]
+    fn harness_reports_outcomes_and_keeps_last_attempted_phase() {
+        let mut report = json!({});
+        assert!(super::record_outcome(&mut report, "completed", |_| Ok(())));
+        assert_eq!(report["status"], "completed");
+        assert!(report["failureKind"].is_null());
+        assert!(!super::record_outcome(&mut report, "completed", |report| {
+            report["phase"] = json!("capture");
+            Err(io::ErrorKind::Interrupted.into())
+        }));
+        assert_eq!(report["status"], "failed-or-incomplete");
+        assert_eq!(report["failureKind"], "Interrupted");
+        assert!(!super::record_outcome(&mut report, "completed", |_| {
+            std::panic::resume_unwind(Box::new(()))
+        }));
+        assert_eq!(report["status"], "failed-or-incomplete");
+        assert_eq!(report["failureKind"], "unwind");
+        assert_eq!(report["phase"], "capture");
+    }
 
     #[test]
     fn harness_validates_hex_arguments_and_rules() -> io::Result<()> {

@@ -8,7 +8,7 @@ use bonsai_artifacts::{
 };
 use bonsai_speech_asr::rust_engine::{ARITHMETIC_IDENTITY, RustRecognizer};
 use bonsai_speech_service::replay_harness::{
-    self, arguments, bounded_bytes, verify_candidate_image,
+    self, bounded_bytes, run_edit_capture, verify_candidate_image,
 };
 use serde_json::{Value, json};
 use std::{
@@ -140,33 +140,9 @@ fn execute(arm: &Arm, report: &mut Value) -> io::Result<()> {
 }
 
 pub(super) fn run(args: impl IntoIterator<Item = OsString>) -> io::Result<bool> {
-    let mut report = json!({
+    let report = json!({
         "schemaVersion":1,"provider":"bonsai-asr-replay-edit-capture",
         "phase":"request-intake","productionQualified":false
     });
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> io::Result<()> {
-        let (path, pin) = arguments(args)?;
-        let bytes = bounded_bytes(&path, 64 * 1024)?;
-        if sha256(&bytes)? != pin {
-            return Err(invalid());
-        }
-        report["armRequestSha256"] = json!(pin);
-        let value = bonsai_artifacts::strict_json::decode(&bytes).map_err(io::Error::other)?;
-        let arm: Arm = serde_json::from_value(value).map_err(io::Error::other)?;
-        execute(&arm, &mut report)
-    }));
-    let passed = matches!(result, Ok(Ok(())));
-    report["status"] = json!(if passed {
-        "completed"
-    } else {
-        "failed-or-incomplete"
-    });
-    report["failureKind"] = match result {
-        Ok(Ok(())) => Value::Null,
-        Ok(Err(error)) => json!(format!("{:?}", error.kind())),
-        Err(_) => json!("unwind"),
-    };
-    serde_json::to_writer(io::stdout().lock(), &report)?;
-    writeln!(io::stdout().lock())?;
-    Ok(passed)
+    run_edit_capture(args, report, execute)
 }

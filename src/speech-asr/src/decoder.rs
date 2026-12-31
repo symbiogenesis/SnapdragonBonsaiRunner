@@ -1599,34 +1599,8 @@ struct DecoderWorkspace {
 }
 
 const RETAIN_POSITIONS: usize = 128;
-const MAX_SCORE_SCRATCH_CAP: usize = 65_536;
-
 thread_local! {
     static SCORE_SCRATCH: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
-}
-
-fn with_score_scratch<R>(
-    len: usize,
-    action: impl FnOnce(&mut [f32]) -> io::Result<R>,
-) -> io::Result<R> {
-    SCORE_SCRATCH.with(|cell| {
-        if let Ok(mut buf) = cell.try_borrow_mut() {
-            buf.clear();
-            if buf.capacity() < len {
-                buf.try_reserve(len).map_err(io::Error::other)?;
-            }
-            buf.resize(len, 0.0);
-            let res = action(&mut buf[..len]);
-            if buf.capacity() > MAX_SCORE_SCRATCH_CAP {
-                buf.clear();
-                buf.shrink_to(MAX_SCORE_SCRATCH_CAP);
-            }
-            res
-        } else {
-            let mut fallback = zeros(len)?;
-            action(&mut fallback)
-        }
-    })
 }
 
 fn clear_bounded<T>(values: &mut Vec<T>, retain_cap: usize) {
@@ -2934,28 +2908,29 @@ fn prefill_causal_attention_hm(
         }
         row_workers::run_slice_aligned(&mut buckets, active_workers, 1, &|_, slice| {
             for bucket in slice {
-                bucket.result = with_score_scratch(score_needed, |scores| {
-                    for (tile_idx, rows_chunk) in &mut bucket.tasks {
-                        let r0 = *tile_idx * 2;
-                        if r0 + 1 < total {
-                            let (row_a, row_b) = rows_chunk.split_at_mut(q_width);
-                            for (kv_head, (out_a, out_b)) in row_a
-                                .chunks_exact_mut(group_width)
-                                .zip(row_b.chunks_exact_mut(group_width))
-                                .enumerate()
-                            {
-                                run_tile(kv_head, *tile_idx, scores, out_a, Some(out_b))?;
-                            }
-                        } else {
-                            for (kv_head, out_a) in
-                                rows_chunk.chunks_exact_mut(group_width).enumerate()
-                            {
-                                run_tile(kv_head, *tile_idx, scores, out_a, None)?;
+                bucket.result =
+                    packed::with_score_scratch(&SCORE_SCRATCH, zeros, score_needed, |scores| {
+                        for (tile_idx, rows_chunk) in &mut bucket.tasks {
+                            let r0 = *tile_idx * 2;
+                            if r0 + 1 < total {
+                                let (row_a, row_b) = rows_chunk.split_at_mut(q_width);
+                                for (kv_head, (out_a, out_b)) in row_a
+                                    .chunks_exact_mut(group_width)
+                                    .zip(row_b.chunks_exact_mut(group_width))
+                                    .enumerate()
+                                {
+                                    run_tile(kv_head, *tile_idx, scores, out_a, Some(out_b))?;
+                                }
+                            } else {
+                                for (kv_head, out_a) in
+                                    rows_chunk.chunks_exact_mut(group_width).enumerate()
+                                {
+                                    run_tile(kv_head, *tile_idx, scores, out_a, None)?;
+                                }
                             }
                         }
-                    }
-                    Ok(())
-                });
+                        Ok(())
+                    });
             }
         });
         for bucket in buckets {
@@ -2964,7 +2939,7 @@ fn prefill_causal_attention_hm(
         return Ok(());
     }
 
-    with_score_scratch(score_needed, |scores| {
+    packed::with_score_scratch(&SCORE_SCRATCH, zeros, score_needed, |scores| {
         for (tile_idx, rows_chunk) in batch_attn.chunks_mut(2 * q_width).enumerate() {
             let r0 = tile_idx * 2;
             if r0 + 1 < total {
@@ -3558,7 +3533,7 @@ fn attend_into(
         row_workers::try_run_aligned(output, workers, group_width, &|elem_off, out_chunk| {
             let kv_start = elem_off / group_width;
             let kv_count = out_chunk.len() / group_width;
-            with_score_scratch(group_scores_len, |local_scores| {
+            packed::with_score_scratch(&SCORE_SCRATCH, zeros, group_scores_len, |local_scores| {
                 for local_kv in 0..kv_count {
                     let kv_head = kv_start + local_kv;
                     let offset = kv_head * c.head_dim;
