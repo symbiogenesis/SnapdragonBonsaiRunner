@@ -581,47 +581,7 @@ fn daisyrose_writer_basis_verifies_hadamard_signs_and_rejects_violations() -> cr
     write(&base_path, &base_bytes)?;
     write(&adapter_path, &adapter_bytes)?;
 
-    let lock = super::basis::LockSpec {
-        model_bytes: u64::try_from(base_bytes.len()).map_err(|e| e.to_string())?,
-        model_sha256: sha256(&base_bytes),
-        adapter_bytes: u64::try_from(adapter_bytes.len()).map_err(|e| e.to_string())?,
-        adapter_sha256: sha256(&adapter_bytes),
-        adapter_max_rank: 2,
-        configured_scale: 1.0,
-        configured_scale_bits: "3f800000".to_owned(),
-        targets: vec![
-            super::basis::TargetExpectation {
-                name: "blk.3.ffn_down.weight".into(),
-                family: "ffn_down",
-                in_features: 16,
-                out_features: 8,
-            },
-            super::basis::TargetExpectation {
-                name: "blk.3.attn_q.weight".into(),
-                family: "attn_q",
-                in_features: 8,
-                out_features: 12,
-            },
-            super::basis::TargetExpectation {
-                name: "blk.3.attn_k.weight".into(),
-                family: "attn_k",
-                in_features: 8,
-                out_features: 4,
-            },
-            super::basis::TargetExpectation {
-                name: "blk.3.attn_v.weight".into(),
-                family: "attn_v",
-                in_features: 8,
-                out_features: 4,
-            },
-            super::basis::TargetExpectation {
-                name: "blk.3.attn_output.weight".into(),
-                family: "attn_output",
-                in_features: 8,
-                out_features: 8,
-            },
-        ],
-    };
+    let lock = synthetic_lock(&base_bytes, &adapter_bytes)?;
 
     let report = super::basis::verify_with_contract(&base_path, &adapter_path, &lock)?;
     assert_eq!(report["status"], "passed-static-writer-basis-check");
@@ -724,6 +684,55 @@ fn daisyrose_writer_basis_verifies_hadamard_signs_and_rejects_violations() -> cr
     assert!(super::basis::verify_with_contract(&base_path, &ssm_path, &ssm_lock).is_err());
 
     Ok(())
+}
+
+fn synthetic_lock(
+    base_bytes: &[u8],
+    adapter_bytes: &[u8],
+) -> crate::Result<super::basis::LockSpec> {
+    Ok(super::basis::LockSpec {
+        model_bytes: u64::try_from(base_bytes.len()).map_err(|e| e.to_string())?,
+        model_sha256: sha256(base_bytes),
+        adapter_bytes: u64::try_from(adapter_bytes.len()).map_err(|e| e.to_string())?,
+        adapter_sha256: sha256(adapter_bytes),
+        adapter_max_rank: 2,
+        configured_scale: 1.0,
+        configured_scale_bits: "3f800000".to_owned(),
+        targets: synthetic_five_targets(),
+    })
+}
+
+fn provenance_adapter(
+    cand_idx_sha: &str,
+    qwen_idx_sha: &str,
+    parent_sha: &str,
+) -> crate::Result<Vec<u8>> {
+    let extra_meta = [
+        (
+            "bonsai.composition.candidate_repo",
+            crate::safetensors::DAISYROSE_REPO,
+        ),
+        (
+            "bonsai.composition.candidate_revision",
+            crate::safetensors::DAISYROSE_REVISION,
+        ),
+        (
+            "bonsai.composition.base_repo",
+            crate::safetensors::QWEN38_REPO,
+        ),
+        (
+            "bonsai.composition.base_revision",
+            crate::safetensors::QWEN38_REVISION,
+        ),
+        ("bonsai.composition.candidate_index_sha256", cand_idx_sha),
+        ("bonsai.composition.base_index_sha256", qwen_idx_sha),
+        ("bonsai.composition.edit_parent_sha256", parent_sha),
+        (
+            "bonsai.composition.edit_method",
+            "algebraic-multi-rank-edit-v1",
+        ),
+    ];
+    build_synthetic_adapter_gguf(false, false, &extra_meta)
 }
 
 fn synthetic_five_targets() -> Vec<super::basis::TargetExpectation> {
@@ -854,45 +863,11 @@ fn daisyrose_writer_basis_verifies_local_donor_provenance_and_edit_parent() -> c
     write(&parent_path, parent_bytes)?;
     let parent_sha = sha256(parent_bytes);
 
-    let extra_meta = [
-        (
-            "bonsai.composition.candidate_repo",
-            crate::safetensors::DAISYROSE_REPO,
-        ),
-        (
-            "bonsai.composition.candidate_revision",
-            crate::safetensors::DAISYROSE_REVISION,
-        ),
-        (
-            "bonsai.composition.base_repo",
-            crate::safetensors::QWEN38_REPO,
-        ),
-        (
-            "bonsai.composition.base_revision",
-            crate::safetensors::QWEN38_REVISION,
-        ),
-        ("bonsai.composition.candidate_index_sha256", &cand_idx_sha),
-        ("bonsai.composition.base_index_sha256", &qwen_idx_sha),
-        ("bonsai.composition.edit_parent_sha256", &parent_sha),
-        (
-            "bonsai.composition.edit_method",
-            "algebraic-multi-rank-edit-v1",
-        ),
-    ];
-    let adapter_bytes = build_synthetic_adapter_gguf(false, false, &extra_meta)?;
+    let adapter_bytes = provenance_adapter(&cand_idx_sha, &qwen_idx_sha, &parent_sha)?;
     let adapter_path = scratch.join("adapter.gguf");
     write(&adapter_path, &adapter_bytes)?;
 
-    let lock = super::basis::LockSpec {
-        model_bytes: u64::try_from(base_bytes.len()).map_err(|e| e.to_string())?,
-        model_sha256: sha256(&base_bytes),
-        adapter_bytes: u64::try_from(adapter_bytes.len()).map_err(|e| e.to_string())?,
-        adapter_sha256: sha256(&adapter_bytes),
-        adapter_max_rank: 2,
-        configured_scale: 1.0,
-        configured_scale_bits: "3f800000".to_owned(),
-        targets: synthetic_five_targets(),
-    };
+    let lock = synthetic_lock(&base_bytes, &adapter_bytes)?;
     let req = json!({
         "donorProvenance": {
             "kind": "local-directories",
@@ -944,46 +919,12 @@ fn daisyrose_writer_basis_rejects_bad_donor_index_shape_dtype_and_edit_parent() 
     write(&parent_path, parent_bytes)?;
     let parent_sha = sha256(parent_bytes);
 
-    let extra_meta = [
-        (
-            "bonsai.composition.candidate_repo",
-            crate::safetensors::DAISYROSE_REPO,
-        ),
-        (
-            "bonsai.composition.candidate_revision",
-            crate::safetensors::DAISYROSE_REVISION,
-        ),
-        (
-            "bonsai.composition.base_repo",
-            crate::safetensors::QWEN38_REPO,
-        ),
-        (
-            "bonsai.composition.base_revision",
-            crate::safetensors::QWEN38_REVISION,
-        ),
-        ("bonsai.composition.candidate_index_sha256", &cand_idx_sha),
-        ("bonsai.composition.base_index_sha256", &qwen_idx_sha),
-        ("bonsai.composition.edit_parent_sha256", &parent_sha),
-        (
-            "bonsai.composition.edit_method",
-            "algebraic-multi-rank-edit-v1",
-        ),
-    ];
-    let adapter_bytes = build_synthetic_adapter_gguf(false, false, &extra_meta)?;
+    let adapter_bytes = provenance_adapter(&cand_idx_sha, &qwen_idx_sha, &parent_sha)?;
     let adapter_path = scratch.join("adapter.gguf");
     write(&adapter_path, &adapter_bytes)?;
-    let lock = super::basis::LockSpec {
-        model_bytes: u64::try_from(base_bytes.len()).map_err(|e| e.to_string())?,
-        model_sha256: sha256(&base_bytes),
-        adapter_bytes: u64::try_from(adapter_bytes.len()).map_err(|e| e.to_string())?,
-        adapter_sha256: sha256(&adapter_bytes),
-        adapter_max_rank: 2,
-        configured_scale: 1.0,
-        configured_scale_bits: "3f800000".to_owned(),
-        targets: synthetic_five_targets(),
-    };
+    let lock = synthetic_lock(&base_bytes, &adapter_bytes)?;
 
-    // 1. Unknown key in donorProvenance must fail.
+    // Unknown key in donorProvenance must fail.
     let bad_req = json!({
         "donorProvenance": {
             "kind": "pinned-daisyrose",
@@ -992,7 +933,7 @@ fn daisyrose_writer_basis_rejects_bad_donor_index_shape_dtype_and_edit_parent() 
     });
     assert!(super::provenance::parse_request(&bad_req).is_err());
 
-    // 2. Mismatched edit parent file must fail.
+    // Mismatched edit parent file must fail.
     let wrong_parent = scratch.join("wrong-parent.gguf");
     write(&wrong_parent, b"different-parent")?;
     let wrong_parent_req = super::provenance::parse_request(&json!({
@@ -1014,125 +955,35 @@ fn daisyrose_writer_basis_rejects_bad_donor_index_shape_dtype_and_edit_parent() 
         .is_err()
     );
 
-    // 3. Wrong donor shape (untransposed [in, out]) must fail even if index SHA matches.
-    let bad_shape_dir = scratch.join("bad-shape");
-    let bad_shape_idx = write_synthetic_safetensors_dir(&bad_shape_dir, "BF16", true)?;
-    let bad_shape_meta = [
-        (
-            "bonsai.composition.candidate_repo",
-            crate::safetensors::DAISYROSE_REPO,
-        ),
-        (
-            "bonsai.composition.candidate_revision",
-            crate::safetensors::DAISYROSE_REVISION,
-        ),
-        (
-            "bonsai.composition.base_repo",
-            crate::safetensors::QWEN38_REPO,
-        ),
-        (
-            "bonsai.composition.base_revision",
-            crate::safetensors::QWEN38_REVISION,
-        ),
-        ("bonsai.composition.candidate_index_sha256", &bad_shape_idx),
-        ("bonsai.composition.base_index_sha256", &qwen_idx_sha),
-        ("bonsai.composition.edit_parent_sha256", &parent_sha),
-        (
-            "bonsai.composition.edit_method",
-            "algebraic-multi-rank-edit-v1",
-        ),
-    ];
-    let bad_shape_adapter = build_synthetic_adapter_gguf(false, false, &bad_shape_meta)?;
-    let bad_shape_adapter_path = scratch.join("bad-shape-adapter.gguf");
-    write(&bad_shape_adapter_path, &bad_shape_adapter)?;
-    let bad_shape_lock = super::basis::LockSpec {
-        model_bytes: lock.model_bytes,
-        model_sha256: lock.model_sha256.clone(),
-        adapter_bytes: u64::try_from(bad_shape_adapter.len()).map_err(|e| e.to_string())?,
-        adapter_sha256: sha256(&bad_shape_adapter),
-        adapter_max_rank: 2,
-        configured_scale: 1.0,
-        configured_scale_bits: "3f800000".to_owned(),
-        targets: synthetic_five_targets(),
-    };
-    let bad_shape_req = super::provenance::parse_request(&json!({
-        "donorProvenance": {
-            "kind": "local-directories",
-            "candidateDirectory": &bad_shape_dir,
-            "baseDirectory": &qwen_dir,
-        }
-    }))?
-    .ok_or("Expected parsed request")?;
-    assert!(
-        super::basis::verify_with_contract_and_provenance(
-            &base_path,
-            &bad_shape_adapter_path,
-            &bad_shape_lock,
-            Some(&bad_shape_req),
-        )
-        .is_err()
-    );
+    // Use the actual index SHA to isolate each invalid donor shape or dtype.
+    for (name, dtype, wrong_shape) in [("bad-shape", "BF16", true), ("bad-dtype", "F32", false)] {
+        let dir = scratch.join(name);
+        let index_sha = write_synthetic_safetensors_dir(&dir, dtype, wrong_shape)?;
+        let adapter = provenance_adapter(&index_sha, &qwen_idx_sha, &parent_sha)?;
+        let path = scratch.join(format!("{name}-adapter.gguf"));
+        write(&path, &adapter)?;
+        let bad_lock = synthetic_lock(&base_bytes, &adapter)?;
+        let req = super::provenance::parse_request(&json!({
+            "donorProvenance": {
+                "kind": "local-directories",
+                "candidateDirectory": &dir,
+                "baseDirectory": &qwen_dir,
+            }
+        }))?
+        .ok_or("Expected parsed request")?;
+        assert!(
+            super::basis::verify_with_contract_and_provenance(
+                &base_path,
+                &path,
+                &bad_lock,
+                Some(&req),
+            )
+            .is_err(),
+            "Accepted {name}"
+        );
+    }
 
-    // 4. Non-BF16 donor dtype (F32) must fail even if index SHA matches.
-    let bad_dtype_dir = scratch.join("bad-dtype");
-    let bad_dtype_idx = write_synthetic_safetensors_dir(&bad_dtype_dir, "F32", false)?;
-    let bad_dtype_meta = [
-        (
-            "bonsai.composition.candidate_repo",
-            crate::safetensors::DAISYROSE_REPO,
-        ),
-        (
-            "bonsai.composition.candidate_revision",
-            crate::safetensors::DAISYROSE_REVISION,
-        ),
-        (
-            "bonsai.composition.base_repo",
-            crate::safetensors::QWEN38_REPO,
-        ),
-        (
-            "bonsai.composition.base_revision",
-            crate::safetensors::QWEN38_REVISION,
-        ),
-        ("bonsai.composition.candidate_index_sha256", &bad_dtype_idx),
-        ("bonsai.composition.base_index_sha256", &qwen_idx_sha),
-        ("bonsai.composition.edit_parent_sha256", &parent_sha),
-        (
-            "bonsai.composition.edit_method",
-            "algebraic-multi-rank-edit-v1",
-        ),
-    ];
-    let bad_dtype_adapter = build_synthetic_adapter_gguf(false, false, &bad_dtype_meta)?;
-    let bad_dtype_adapter_path = scratch.join("bad-dtype-adapter.gguf");
-    write(&bad_dtype_adapter_path, &bad_dtype_adapter)?;
-    let bad_dtype_lock = super::basis::LockSpec {
-        model_bytes: lock.model_bytes,
-        model_sha256: lock.model_sha256.clone(),
-        adapter_bytes: u64::try_from(bad_dtype_adapter.len()).map_err(|e| e.to_string())?,
-        adapter_sha256: sha256(&bad_dtype_adapter),
-        adapter_max_rank: 2,
-        configured_scale: 1.0,
-        configured_scale_bits: "3f800000".to_owned(),
-        targets: synthetic_five_targets(),
-    };
-    let bad_dtype_req = super::provenance::parse_request(&json!({
-        "donorProvenance": {
-            "kind": "local-directories",
-            "candidateDirectory": &bad_dtype_dir,
-            "baseDirectory": &qwen_dir,
-        }
-    }))?
-    .ok_or("Expected parsed request")?;
-    assert!(
-        super::basis::verify_with_contract_and_provenance(
-            &base_path,
-            &bad_dtype_adapter_path,
-            &bad_dtype_lock,
-            Some(&bad_dtype_req),
-        )
-        .is_err()
-    );
-
-    // 5. Tampered index file (SHA mismatch against adapter lineage) must fail.
+    // Tampered index file (SHA mismatch against adapter lineage) must fail.
     write(
         &cand_dir.join("model.safetensors.index.json"),
         br#"{"weight_map":{}}"#,
