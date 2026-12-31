@@ -437,7 +437,7 @@ impl<R: Read> Replay<R> {
     }
 }
 
-fn request_digest(text: &str, voice: &str) -> io::Result<[u8; 32]> {
+pub(super) fn request_digest(text: &str, voice: &str) -> io::Result<[u8; 32]> {
     let mut digest = Hasher::new()?;
     for value in [text, voice] {
         digest.update(

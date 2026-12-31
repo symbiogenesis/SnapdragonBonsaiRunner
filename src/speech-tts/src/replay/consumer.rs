@@ -3,10 +3,10 @@
 use crate::{
     Synthesizer,
     observation::ARITHMETIC_IDENTITY,
-    replay::{Binding, Replay, Tolerances},
+    replay::{Binding, Replay, Tolerances, request_digest},
 };
 use bonsai_artifacts::{VerifiedFile, open_locked_file};
-use bonsai_native_hash::{Hasher, hash_bytes};
+use bonsai_native_hash::hash_bytes;
 #[cfg(test)]
 use bonsai_speech_service::replay_harness::arguments;
 use bonsai_speech_service::replay_harness::{
@@ -143,19 +143,6 @@ fn parse_request_text(bytes: Vec<u8>, maximum: usize) -> io::Result<String> {
         return Err(invalid());
     }
     Ok(text)
-}
-
-fn request_digest(text: &str, voice: &str) -> io::Result<[u8; 32]> {
-    let mut hash = Hasher::new()?;
-    for value in [text, voice] {
-        hash.update(
-            &u64::try_from(value.len())
-                .map_err(|_| invalid())?
-                .to_le_bytes(),
-        )?;
-        hash.update(value.as_bytes())?;
-    }
-    hash.finish()
 }
 
 fn model_artifacts(request: &Request) -> io::Result<([Artifact; 3], [u8; 32])> {

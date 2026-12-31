@@ -1,6 +1,6 @@
 //! Verified file intake and deadline handoff for one complete Rust replay.
 
-use bonsai_artifacts::open_locked_file;
+use bonsai_artifacts::{asr_edit_capture::pcm, open_locked_file};
 use bonsai_native_hash::hash_bytes;
 use bonsai_speech_asr::{
     replay::{Binding, Replay, Tolerances},
@@ -80,25 +80,6 @@ impl Request {
     fn expired(&self) -> bool {
         self.clock_spec().expired()
     }
-}
-
-fn pcm(bytes: &[u8]) -> io::Result<Vec<f32>> {
-    let (samples, remainder) = bytes.as_chunks::<4>();
-    if !remainder.is_empty() || !(201..=480_000).contains(&samples.len()) {
-        return Err(invalid());
-    }
-    let mut values = Vec::new();
-    values
-        .try_reserve_exact(samples.len())
-        .map_err(io::Error::other)?;
-    for sample in samples {
-        let value = f32::from_le_bytes(*sample);
-        if !value.is_finite() || !(-1.0..=1.0).contains(&value) {
-            return Err(invalid());
-        }
-        values.push(value);
-    }
-    Ok(values)
 }
 
 fn compare(request: &Request, report: &mut Value) -> io::Result<()> {
