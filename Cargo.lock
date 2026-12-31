@@ -611,6 +611,7 @@ dependencies = [
 name = "bonsai-cpu-policy"
 version = "0.3.52"
 dependencies = [
+ "memchr",
  "serde",
  "serde_json",
 ]

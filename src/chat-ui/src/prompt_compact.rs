@@ -1,58 +1,7 @@
 //! Lossless prompt and text-attachment formatting compaction with control-token safety.
 #![forbid(unsafe_code)]
 
-const PIPE_SPELLINGS: &[&str] = &[
-    "<|endoftext|>",
-    "<|im_start|>",
-    "<|im_end|>",
-    "<|object_ref_start|>",
-    "<|object_ref_end|>",
-    "<|box_start|>",
-    "<|box_end|>",
-    "<|quad_start|>",
-    "<|quad_end|>",
-    "<|vision_start|>",
-    "<|vision_end|>",
-    "<|vision_pad|>",
-    "<|image_pad|>",
-    "<|video_pad|>",
-    "<|fim_prefix|>",
-    "<|fim_middle|>",
-    "<|fim_suffix|>",
-    "<|fim_pad|>",
-    "<|repo_name|>",
-    "<|file_sep|>",
-    "<|audio_start|>",
-    "<|audio_end|>",
-    "<|audio_pad|>",
-];
-const SLASH_SPELLINGS: &[&str] = &["</tool_call>", "</tool_response>", "</think>"];
-const T_SPELLINGS: &[&str] = &[
-    "<tool_call>",
-    "<tool_response>",
-    "<think>",
-    "<tts_pad>",
-    "<tts_text_bos>",
-    "<tts_text_eod>",
-    "<tts_text_bos_single>",
-];
-
-/// Exact 33-token Qwen/Bonsai control-token detector aligned with `bonsai-broker`.
-pub(crate) fn contains_control_tokens(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    memchr::memchr_iter(b'<', bytes).any(|offset| {
-        let remainder = &bytes[offset..];
-        let candidates = match remainder.get(1) {
-            Some(b'|') => PIPE_SPELLINGS,
-            Some(b'/') => SLASH_SPELLINGS,
-            Some(b't') => T_SPELLINGS,
-            _ => return false,
-        };
-        candidates
-            .iter()
-            .any(|spelling| remainder.starts_with(spelling.as_bytes()))
-    })
-}
+pub(crate) use bonsai_cpu_policy::chat_controls::contains as contains_control_tokens;
 
 /// Returns the longest contiguous run of `` ` `` characters in `text`.
 pub(crate) fn longest_backtick_run(text: &str) -> usize {

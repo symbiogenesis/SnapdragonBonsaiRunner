@@ -22,6 +22,8 @@ pub mod power;
 /// Conservative memory-aware context sizing for owned interactive Bonsai launches.
 pub mod context;
 
+pub mod chat_controls;
+
 /// Private prepared chat configuration shared by the native application and launcher.
 pub mod chat_startup;
 

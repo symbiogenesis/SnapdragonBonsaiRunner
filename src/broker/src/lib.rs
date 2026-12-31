@@ -37,6 +37,7 @@ mod trace;
 pub mod transport;
 mod wire;
 
+use bonsai_cpu_policy::chat_controls::contains as contains_control_tokens;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::{
     borrow::Cow,
@@ -47,6 +48,7 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 
+#[cfg(test)]
 mod chat_controls;
 
 const IMAGE_VALIDATION_CACHE_CAPACITY: usize = 64;
@@ -610,7 +612,7 @@ impl AuthorizedHead {
                 || message
                     .reasoning_content
                     .as_deref()
-                    .is_some_and(chat_controls::contains)
+                    .is_some_and(contains_control_tokens)
         }) {
             return Err(Rejection::ChatControlTokens);
         }
@@ -1058,9 +1060,9 @@ enum MessageContent<'a> {
 impl MessageContent<'_> {
     fn contains_control_tokens(&self) -> bool {
         match self {
-            Self::Text(text) => chat_controls::contains(text),
+            Self::Text(text) => contains_control_tokens(text),
             Self::Parts(parts) => parts.iter().any(|part| match part {
-                ContentPart::Text { text } => chat_controls::contains(text),
+                ContentPart::Text { text } => contains_control_tokens(text),
                 ContentPart::ImageUrl { .. } => false,
             }),
         }
