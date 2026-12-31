@@ -1033,6 +1033,34 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
         .map(|((a, ib), sc)| (sc, a, ib));
     let oc_blocks = num_rows.div_ceil(16);
     let oc_blocks16 = num_rows / 16;
+    let tail = |f_start: usize, f_end: usize, out: &mut [f32], next_out: Option<&mut [f32]>| {
+        let oc_base = oc_blocks16 * 16;
+        let lane_w = num_rows - oc_base;
+        let w_blk = &w_packed[oc_base * k_in_c..num_rows * k_in_c];
+        conv1d_tail_oc_f_range_time_first_simd(
+            simd,
+            w_blk,
+            bias_rows,
+            residual,
+            snake_ctx,
+            next_snake_ctx,
+            ext,
+            (
+                first_frame,
+                f_start,
+                f_end,
+                stride,
+                in_c,
+                kernel,
+                dilation,
+                num_rows,
+                oc_base,
+                lane_w,
+            ),
+            out,
+            next_out,
+        );
+    };
     let pack_or_large_input = num_frames.saturating_mul(in_c).saturating_mul(4) > 48 * 1024
         || (num_frames >= 2 && stride.saturating_mul(in_c) >= conv_kernels::IC_PANEL_TILE);
     if num_frames >= 2 && oc_blocks16 >= 2 && pack_or_large_input {
@@ -1122,32 +1150,7 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
                     });
                 }
                 if oc_blocks16 < oc_blocks {
-                    let oc_base = oc_blocks16 * 16;
-                    let lane_w = num_rows - oc_base;
-                    let w_blk = &w_packed[oc_base * k_in_c..(oc_base + lane_w) * k_in_c];
-                    conv1d_tail_oc_f_range_time_first_simd(
-                        simd,
-                        w_blk,
-                        bias_rows,
-                        residual,
-                        snake_ctx,
-                        next_snake_ctx,
-                        ext,
-                        (
-                            first_frame,
-                            f_start,
-                            f_start + f_len,
-                            stride,
-                            in_c,
-                            kernel,
-                            dilation,
-                            num_rows,
-                            oc_base,
-                            lane_w,
-                        ),
-                        out,
-                        next_out.as_deref_mut(),
-                    );
+                    tail(f_start, f_start + f_len, out, next_out.as_deref_mut());
                 }
             }
         });
@@ -1190,29 +1193,7 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
                         next_out.as_deref_mut(),
                     );
                 } else {
-                    conv1d_tail_oc_f_range_time_first_simd(
-                        simd,
-                        w_blk,
-                        bias_rows,
-                        residual,
-                        snake_ctx,
-                        next_snake_ctx,
-                        ext,
-                        (
-                            first_frame,
-                            f_start,
-                            f_start + f_len,
-                            stride,
-                            in_c,
-                            kernel,
-                            dilation,
-                            num_rows,
-                            oc_base,
-                            lane_w,
-                        ),
-                        out,
-                        next_out.as_deref_mut(),
-                    );
+                    tail(f_start, f_start + f_len, out, next_out.as_deref_mut());
                 }
             }
         }
@@ -1256,29 +1237,7 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
         } else {
             for f_start in (0..num_frames).step_by(f_tile) {
                 let f_end = (f_start + f_tile).min(num_frames);
-                conv1d_tail_oc_f_range_time_first_simd(
-                    simd,
-                    w_blk,
-                    bias_rows,
-                    residual,
-                    snake_ctx,
-                    next_snake_ctx,
-                    ext,
-                    (
-                        first_frame,
-                        f_start,
-                        f_end,
-                        stride,
-                        in_c,
-                        kernel,
-                        dilation,
-                        num_rows,
-                        oc_base,
-                        lane_w,
-                    ),
-                    out,
-                    next_out.as_deref_mut(),
-                );
+                tail(f_start, f_end, out, next_out.as_deref_mut());
             }
         }
     }
