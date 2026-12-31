@@ -6,13 +6,12 @@
 //! avoid the HVX activation quantizer; original Q8_K and ordered FMA stay on CPU.
 
 use super::{
-    Error, MAX_COLUMNS, MAX_ROWS, PQ2_BYTES, Q8K_BYTES, finite, half, prepare_q8k, zeroed,
+    Error, PQ2_BYTES, Q2Shape, Q8K_BYTES, TILE_BYTES, TILE_ROWS, finite, half, stage_bytes, zeroed,
 };
 
 const K: usize = 128;
 const PLANES: usize = 8;
-const TILE_ROWS: usize = 32;
-const TILE_BYTES: usize = 576;
+
 const BLOCK_TILES: usize = 2;
 
 /// One original PQ2 block and eight binary planes of existing signed i8 codes.
@@ -144,11 +143,7 @@ pub struct HmxQ2Ledger {
 
 /// First-projection-or-smaller bounded HMX packing plan; no device admission.
 #[derive(Clone, Copy, Debug)]
-pub struct HmxQ2Plan {
-    columns: usize,
-    rows: usize,
-    tile_rows: usize,
-}
+pub struct HmxQ2Plan(Q2Shape);
 
 impl HmxQ2Plan {
     /// Bound allocation before staging; unsupported geometry or capacity rejects.
@@ -163,21 +158,7 @@ impl HmxQ2Plan {
         tile_rows: usize,
         maximum_owned_payload_bytes: usize,
     ) -> Result<Self, Error> {
-        if columns == 0
-            || columns > MAX_COLUMNS
-            || !columns.is_multiple_of(256)
-            || rows == 0
-            || rows > MAX_ROWS
-            || tile_rows == 0
-            || tile_rows > rows
-        {
-            return Err(Error::Extent);
-        }
-        let plan = Self {
-            columns,
-            rows,
-            tile_rows,
-        };
+        let plan = Self(Q2Shape::new(columns, rows, tile_rows)?);
         if plan.ledger().owned_payload_bytes > maximum_owned_payload_bytes {
             return Err(Error::Capacity);
         }
@@ -187,20 +168,17 @@ impl HmxQ2Plan {
     /// Derived storage/traffic; no mapped, DMA or effective placement observation.
     #[must_use]
     pub fn ledger(self) -> HmxQ2Ledger {
-        let blocks = self.columns / K;
-        let row_tiles = self.rows.div_ceil(self.tile_rows);
-        let operation_count = blocks * row_tiles;
-        let repacked_stage_bytes = self.tile_rows.div_ceil(TILE_ROWS) * BLOCK_TILES * TILE_BYTES;
-        let prepared_activation_bytes = self.columns / 256 * Q8K_BYTES;
+        let shape = self.0;
+        let operation_count = shape.operation_count();
+        let repacked_stage_bytes = stage_bytes(shape.tile_rows, BLOCK_TILES);
+        let prepared_activation_bytes = shape.columns / 256 * Q8K_BYTES;
         let plane_activation_bytes = PLANES * K * size_of::<f32>();
-        let plane_output_bytes = PLANES * self.tile_rows * size_of::<f32>();
-        let final_output_bytes = self.rows * size_of::<f32>();
-        let last_rows = self.rows - (row_tiles - 1) * self.tile_rows;
-        let total_stage_bytes = (row_tiles - 1) * repacked_stage_bytes
-            + last_rows.div_ceil(TILE_ROWS) * BLOCK_TILES * TILE_BYTES;
+        let plane_output_bytes = PLANES * shape.tile_rows * size_of::<f32>();
+        let final_output_bytes = shape.rows * size_of::<f32>();
+
         HmxQ2Ledger {
             operation_count,
-            original_weight_bytes: self.rows * blocks * PQ2_BYTES,
+            original_weight_bytes: shape.rows * shape.blocks() * PQ2_BYTES,
             repacked_stage_bytes,
             prepared_activation_bytes,
             plane_activation_bytes,
@@ -211,9 +189,9 @@ impl HmxQ2Plan {
                 + plane_activation_bytes
                 + plane_output_bytes
                 + final_output_bytes,
-            repacked_weight_transfer_bytes: blocks * total_stage_bytes,
+            repacked_weight_transfer_bytes: shape.weight_transfer_bytes(BLOCK_TILES),
             activation_transfer_bytes: operation_count * plane_activation_bytes,
-            plane_return_bytes: self.rows * blocks * PLANES * size_of::<f32>(),
+            plane_return_bytes: shape.rows * shape.blocks() * PLANES * size_of::<f32>(),
         }
     }
 }
@@ -323,16 +301,8 @@ pub fn hmx_q2_projection(
 ) -> Result<(), Error> {
     output.clear();
     let ledger = plan.ledger();
-    if weights.len() != ledger.original_weight_bytes || input.len() != plan.columns {
-        return Err(Error::Extent);
-    }
-    if !continue_work() {
-        return Err(Error::Cancelled);
-    }
-    for block in weights.as_chunks::<PQ2_BYTES>().0 {
-        half(block)?;
-    }
-    let activation = prepare_q8k(input)?;
+    let plan = plan.0;
+    let activation = plan.prepare(weights, input, &mut continue_work)?;
     let mut pending = zeroed::<f32>(plan.rows)?;
     let mut dots = zeroed::<f32>(ledger.plane_output_bytes / size_of::<f32>())?;
     let mut operation = HmxQ2Operation {
@@ -343,12 +313,10 @@ pub fn hmx_q2_projection(
         weights: zeroed(ledger.repacked_stage_bytes)?,
         activation: [[0.0; K]; PLANES],
     };
-    let blocks = plan.columns / K;
+    let blocks = plan.blocks();
     for row_start in (0..plan.rows).step_by(plan.tile_rows) {
         let rows = plan.tile_rows.min(plan.rows - row_start);
-        operation
-            .weights
-            .truncate(rows.div_ceil(TILE_ROWS) * BLOCK_TILES * TILE_BYTES);
+        operation.weights.truncate(stage_bytes(rows, BLOCK_TILES));
         for block_index in 0..blocks {
             if !continue_work() {
                 return Err(Error::Cancelled);

@@ -6,14 +6,9 @@
 
 use super::q2_integer::{PADDED_K, Q2_BLOCK_BYTES, guarded_weights};
 use super::{
-    Error, GuardedQ2Inputs, MAX_COLUMNS, MAX_ROWS, PQ2_BYTES, Q8K_BYTES, finite, half, prepare_q8k,
-    reduce_original_block, zeroed,
+    Error, GuardedQ2Inputs, PQ2_BYTES, Q2Shape, Q8K_BYTES, TILE_BYTES, TILE_ROWS, finite,
+    reduce_original_block, stage_bytes, zeroed,
 };
-
-const TILE_ROWS: usize = 32;
-// Host storage is tightly packed. DMA copies each 576-byte tile into a
-// separately 640-byte-aligned VTCM slot; that padding is not on the host wire.
-const TILE_BYTES: usize = 576;
 const BLOCK_TILES: usize = PADDED_K / 64;
 
 /// Derived host bounds for one complete original-PQ2 projection, not admission.
@@ -45,11 +40,7 @@ pub struct GuardedQ2Ledger {
 
 /// One first-projection-or-smaller plan. It confers no device/profile eligibility.
 #[derive(Clone, Copy, Debug)]
-pub struct GuardedQ2Plan {
-    columns: usize,
-    rows: usize,
-    tile_rows: usize,
-}
+pub struct GuardedQ2Plan(Q2Shape);
 
 impl GuardedQ2Plan {
     /// Choose a row tile using an explicit owned-payload allowance.
@@ -63,21 +54,7 @@ impl GuardedQ2Plan {
         tile_rows: usize,
         maximum_owned_payload_bytes: usize,
     ) -> Result<Self, Error> {
-        if columns == 0
-            || columns > MAX_COLUMNS
-            || !columns.is_multiple_of(256)
-            || rows == 0
-            || rows > MAX_ROWS
-            || tile_rows == 0
-            || tile_rows > rows
-        {
-            return Err(Error::Extent);
-        }
-        let plan = Self {
-            columns,
-            rows,
-            tile_rows,
-        };
+        let plan = Self(Q2Shape::new(columns, rows, tile_rows)?);
         if plan.ledger().owned_payload_bytes > maximum_owned_payload_bytes {
             return Err(Error::Capacity);
         }
@@ -87,20 +64,17 @@ impl GuardedQ2Plan {
     /// Exact checked-shape payload arithmetic; excludes vendor framing/resources.
     #[must_use]
     pub fn ledger(self) -> GuardedQ2Ledger {
-        let column_blocks = self.columns / 128;
-        let row_tiles = self.rows.div_ceil(self.tile_rows);
-        let operation_count = column_blocks * row_tiles;
-        let repacked_stage_bytes = self.tile_rows.div_ceil(TILE_ROWS) * BLOCK_TILES * TILE_BYTES;
-        let prepared_activation_bytes = self.columns / 256 * Q8K_BYTES;
+        let shape = self.0;
+        let operation_count = shape.operation_count();
+        let repacked_stage_bytes = stage_bytes(shape.tile_rows, BLOCK_TILES);
+        let prepared_activation_bytes = shape.columns / 256 * Q8K_BYTES;
         let guarded_activation_bytes = 2 * PADDED_K * size_of::<f32>();
-        let limb_output_bytes = 2 * self.tile_rows * size_of::<f32>();
-        let final_output_bytes = self.rows * size_of::<f32>();
-        let last_rows = self.rows - (row_tiles - 1) * self.tile_rows;
-        let tile_weight_total = (row_tiles - 1) * repacked_stage_bytes
-            + last_rows.div_ceil(TILE_ROWS) * BLOCK_TILES * TILE_BYTES;
+        let limb_output_bytes = 2 * shape.tile_rows * size_of::<f32>();
+        let final_output_bytes = shape.rows * size_of::<f32>();
+
         GuardedQ2Ledger {
             operation_count,
-            original_weight_bytes: self.rows * column_blocks * PQ2_BYTES,
+            original_weight_bytes: shape.rows * shape.blocks() * PQ2_BYTES,
             repacked_stage_bytes,
             prepared_activation_bytes,
             guarded_activation_bytes,
@@ -111,9 +85,9 @@ impl GuardedQ2Plan {
                 + guarded_activation_bytes
                 + limb_output_bytes
                 + final_output_bytes,
-            repacked_weight_transfer_bytes: column_blocks * tile_weight_total,
+            repacked_weight_transfer_bytes: shape.weight_transfer_bytes(BLOCK_TILES),
             activation_transfer_bytes: operation_count * guarded_activation_bytes,
-            limb_return_bytes: self.rows * column_blocks * 2 * size_of::<f32>(),
+            limb_return_bytes: shape.rows * shape.blocks() * 2 * size_of::<f32>(),
         }
     }
 }
@@ -243,18 +217,8 @@ pub fn guarded_q2_projection(
 ) -> Result<(), Error> {
     output.clear();
     let ledger = plan.ledger();
-    if weights.len() != ledger.original_weight_bytes || input.len() != plan.columns {
-        return Err(Error::Extent);
-    }
-    if !continue_work() {
-        return Err(Error::Cancelled);
-    }
-    // Validate all raw scales before the first submission. A later malformed
-    // weight must not trigger device work with a partly valid projection.
-    for block in weights.as_chunks::<PQ2_BYTES>().0 {
-        half(block)?;
-    }
-    let activation = prepare_q8k(input)?;
+    let plan = plan.0;
+    let activation = plan.prepare(weights, input, &mut continue_work)?;
     let mut pending = zeroed::<f32>(plan.rows)?;
     let mut dots = zeroed::<f32>(ledger.limb_output_bytes / size_of::<f32>())?;
     let mut operation = GuardedQ2Operation {
@@ -265,11 +229,10 @@ pub fn guarded_q2_projection(
         weights: zeroed(ledger.repacked_stage_bytes)?,
         activation: [[0.0; PADDED_K]; 2],
     };
-    let blocks = plan.columns / 128;
+    let blocks = plan.blocks();
     for row_start in (0..plan.rows).step_by(plan.tile_rows) {
         let rows = plan.tile_rows.min(plan.rows - row_start);
-        let stage_bytes = rows.div_ceil(TILE_ROWS) * BLOCK_TILES * TILE_BYTES;
-        operation.weights.truncate(stage_bytes);
+        operation.weights.truncate(stage_bytes(rows, BLOCK_TILES));
         for block_index in 0..blocks {
             if !continue_work() {
                 return Err(Error::Cancelled);

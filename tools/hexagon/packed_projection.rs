@@ -12,6 +12,73 @@ const MAX_COLUMNS: usize = 5120;
 const MAX_ROWS: usize = 17408;
 const PQ2_BYTES: usize = 34;
 const Q8K_BYTES: usize = 292;
+const TILE_ROWS: usize = 32;
+// Each tightly packed 576-byte host tile occupies a separate 640-byte slot in VTCM.
+const TILE_BYTES: usize = 576;
+
+fn valid_projection_extent(columns: usize, rows: usize) -> bool {
+    (1..=MAX_COLUMNS).contains(&columns)
+        && columns.is_multiple_of(256)
+        && (1..=MAX_ROWS).contains(&rows)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Q2Shape {
+    columns: usize,
+    rows: usize,
+    tile_rows: usize,
+}
+
+impl Q2Shape {
+    fn new(columns: usize, rows: usize, tile_rows: usize) -> Result<Self, Error> {
+        if !valid_projection_extent(columns, rows) || !(1..=rows).contains(&tile_rows) {
+            return Err(Error::Extent);
+        }
+        Ok(Self {
+            columns,
+            rows,
+            tile_rows,
+        })
+    }
+
+    fn prepare(
+        self,
+        weights: &[u8],
+        input: &[f32],
+        continue_work: &mut impl FnMut() -> bool,
+    ) -> Result<Vec<u8>, Error> {
+        if weights.len() != self.rows * self.blocks() * PQ2_BYTES || input.len() != self.columns {
+            return Err(Error::Extent);
+        }
+        if !continue_work() {
+            return Err(Error::Cancelled);
+        }
+        // Validate every original scale before the first submission.
+        for block in weights.as_chunks::<PQ2_BYTES>().0 {
+            half(block)?;
+        }
+        prepare_q8k(input)
+    }
+
+    fn blocks(self) -> usize {
+        self.columns / 128
+    }
+
+    fn operation_count(self) -> usize {
+        self.blocks() * self.rows.div_ceil(self.tile_rows)
+    }
+
+    fn weight_transfer_bytes(self, block_tiles: usize) -> usize {
+        let full = self.rows / self.tile_rows;
+        let tail = self.rows % self.tile_rows;
+        self.blocks()
+            * (full * stage_bytes(self.tile_rows, block_tiles) + stage_bytes(tail, block_tiles))
+    }
+}
+
+fn stage_bytes(rows: usize, block_tiles: usize) -> usize {
+    rows.div_ceil(TILE_ROWS) * block_tiles * TILE_BYTES
+}
 
 mod packed_tiles;
 pub use packed_tiles::{DmaOverlapLedger, TileReceiver, TileSource, TileWireLedger};
@@ -98,11 +165,7 @@ impl Plan {
         tile_q8k: usize,
         effective_vtcm_allowance: usize,
     ) -> Result<Self, Error> {
-        if columns == 0
-            || columns > MAX_COLUMNS
-            || !columns.is_multiple_of(256)
-            || rows == 0
-            || rows > MAX_ROWS
+        if !valid_projection_extent(columns, rows)
             || !(1..=64).contains(&tile_rows)
             || !(1..=20).contains(&tile_q8k)
         {
