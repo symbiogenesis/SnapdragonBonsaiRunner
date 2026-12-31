@@ -400,26 +400,43 @@ fn mmproj(request: &Request, working: &Path) -> crate::Result<Value> {
     )
 }
 
+fn provision_gguf(
+    request: &Request,
+    working: &Path,
+    url: &str,
+    path: &Path,
+    bytes: u64,
+    sha256: &str,
+) -> crate::Result<()> {
+    if request.verify_only {
+        return crate::startup_download::verify(path, bytes, sha256);
+    }
+    if !request.data_directory.is_dir() {
+        return Err("The external DataDirectory must already exist.".into());
+    }
+    crate::startup_download::receive_with_timeout(
+        url,
+        path,
+        bytes,
+        sha256,
+        working,
+        std::time::Duration::from_mins(15),
+    )
+}
+
 fn nariq_model(request: &Request, working: &Path) -> crate::Result<Value> {
     let variant = request
         .nariq_variant
         .unwrap_or(bonsai_cpu_policy::NariqVariant::Bpw2_5);
     let selected = bonsai_cpu_policy::nariq_model_artifact(&request.data_directory, variant)?;
-    if !request.verify_only && !request.data_directory.is_dir() {
-        return Err("The external DataDirectory must already exist.".into());
-    }
-    if request.verify_only {
-        crate::startup_download::verify(&selected.path, selected.bytes, &selected.sha256)?;
-    } else {
-        crate::startup_download::receive_with_timeout(
-            &selected.url,
-            &selected.path,
-            selected.bytes,
-            &selected.sha256,
-            working,
-            std::time::Duration::from_mins(15),
-        )?;
-    }
+    provision_gguf(
+        request,
+        working,
+        &selected.url,
+        &selected.path,
+        selected.bytes,
+        &selected.sha256,
+    )?;
     Ok(json!({
         "Status": "verified",
         "Variant": selected.variant.as_str(),
@@ -438,21 +455,14 @@ fn bonsai25_model(request: &Request, working: &Path) -> crate::Result<Value> {
         .bonsai25_variant
         .unwrap_or(bonsai_cpu_policy::Bonsai25Variant::Pq2);
     let selected = bonsai_cpu_policy::bonsai25_model_artifact(&request.data_directory, variant)?;
-    if !request.verify_only && !request.data_directory.is_dir() {
-        return Err("The external DataDirectory must already exist.".into());
-    }
-    if request.verify_only {
-        crate::startup_download::verify(&selected.path, selected.bytes, &selected.sha256)?;
-    } else {
-        crate::startup_download::receive_with_timeout(
-            &selected.url,
-            &selected.path,
-            selected.bytes,
-            &selected.sha256,
-            working,
-            std::time::Duration::from_mins(15),
-        )?;
-    }
+    provision_gguf(
+        request,
+        working,
+        &selected.url,
+        &selected.path,
+        selected.bytes,
+        &selected.sha256,
+    )?;
     Ok(json!({
         "Status": "verified",
         "Variant": selected.variant.as_str(),
@@ -3095,103 +3105,74 @@ mod tests {
 
     #[test]
     fn nariq_model_provisioning_validates_variant_and_option_isolation() -> crate::Result<()> {
-        let root = std::env::temp_dir().join(format!(
-            "Bonsai-Provision-NariQ-{}",
-            crate::startup_process::unique()
-        ));
-        let data = root.join("data");
-        fs::create_dir_all(&data).map_err(|error| error.to_string())?;
-
-        // Reject `nariqVariant` on every non-`nariq-model` operation.
-        for op in ["model", "daisyrose-lora", "mmproj", "engine", "inference"] {
-            assert!(
-                run(json!({
-                    "operation": op,
-                    "dataDirectory": data,
-                    "nariqVariant": "2.5bpw",
-                    "verifyOnly": true,
-                }))
-                .is_err()
-            );
-        }
-
-        // Reject inapplicable options or bogus variants on `nariq-model`.
-        for bad in [
-            json!({"operation": "nariq-model", "dataDirectory": data, "nariqVariant": "4.0bpw", "verifyOnly": true}),
-            json!({"operation": "nariq-model", "dataDirectory": data, "lockPath": root.join("x.json"), "verifyOnly": true}),
-            json!({"operation": "nariq-model", "dataDirectory": data, "includeHelp": true, "verifyOnly": true}),
-            json!({"operation": "nariq-model", "dataDirectory": data, "includeCapabilities": true, "verifyOnly": true}),
-            json!({"operation": "nariq-model", "dataDirectory": data, "model": "QwenTts", "verifyOnly": true}),
-            json!({"operation": "nariq-model", "dataDirectory": data, "ttsQuantization": "Q4_K_M", "verifyOnly": true}),
-        ] {
-            assert!(run(bad).is_err());
-        }
-
-        // Verify-only on absent 2.5bpw (default), 3.0bpw, and 2.0bpw rejects cleanly without network I/O.
-        for payload in [
-            json!({"operation": "nariq-model", "dataDirectory": data, "verifyOnly": true}),
-            json!({"operation": "nariq-model", "dataDirectory": data, "nariqVariant": "3.0bpw", "verifyOnly": true}),
-            json!({"operation": "nariq-model", "dataDirectory": data, "nariqVariant": "2.0bpw", "verifyOnly": true}),
-        ] {
-            assert!(run(payload).is_err());
-        }
-
-        fs::remove_dir_all(root).map_err(|error| error.to_string())
+        check_model_provisioning(
+            "nariq-model",
+            "nariqVariant",
+            "4.0bpw",
+            &["2.5bpw", "3.0bpw", "2.0bpw"],
+        )
     }
 
     #[test]
     fn bonsai25_model_provisioning_validates_variant_and_option_isolation() -> crate::Result<()> {
-        let root = std::env::temp_dir().join(format!(
-            "Bonsai-Provision-Bonsai25-{}",
-            crate::startup_process::unique()
-        ));
-        let data = root.join("data");
-        fs::create_dir_all(&data).map_err(|error| error.to_string())?;
+        check_model_provisioning(
+            "bonsai-2.5-model",
+            "bonsai25Variant",
+            "q4",
+            &["pq2", "ptq1"],
+        )
+    }
 
-        // Reject `bonsai25Variant` on every non-`bonsai-2.5-model` operation.
-        for op in [
+    fn check_model_provisioning(
+        operation: &str,
+        field: &str,
+        invalid: &str,
+        variants: &[&str],
+    ) -> crate::Result<()> {
+        let root = crate::bounded_input::ScratchDir::new("Bonsai-Provision-Model")?;
+        let data = root.join("data");
+        fs::create_dir(&data).map_err(|error| error.to_string())?;
+        let request = json!({"operation": operation, "dataDirectory": data, "verifyOnly": true});
+
+        for other in [
             "model",
             "nariq-model",
+            "bonsai-2.5-model",
             "daisyrose-lora",
             "residual-direction",
             "mmproj",
             "engine",
             "inference",
         ] {
-            assert!(
-                run(json!({
-                    "operation": op,
-                    "dataDirectory": data,
-                    "bonsai25Variant": "pq2",
-                    "verifyOnly": true,
-                }))
-                .is_err()
-            );
+            if other != operation {
+                let mut bad = request.clone();
+                bad["operation"] = json!(other);
+                bad[field] = json!(variants[0]);
+                assert!(run(bad).is_err(), "{other} accepted {field}");
+            }
         }
 
-        // Reject inapplicable options or bogus variants on `bonsai-2.5-model`.
-        for bad in [
-            json!({"operation": "bonsai-2.5-model", "dataDirectory": data, "bonsai25Variant": "q4", "verifyOnly": true}),
-            json!({"operation": "bonsai-2.5-model", "dataDirectory": data, "nariqVariant": "2.5bpw", "verifyOnly": true}),
-            json!({"operation": "bonsai-2.5-model", "dataDirectory": data, "lockPath": root.join("x.json"), "verifyOnly": true}),
-            json!({"operation": "bonsai-2.5-model", "dataDirectory": data, "includeHelp": true, "verifyOnly": true}),
-            json!({"operation": "bonsai-2.5-model", "dataDirectory": data, "includeCapabilities": true, "verifyOnly": true}),
-            json!({"operation": "bonsai-2.5-model", "dataDirectory": data, "model": "QwenTts", "verifyOnly": true}),
-            json!({"operation": "bonsai-2.5-model", "dataDirectory": data, "ttsQuantization": "Q4_K_M", "verifyOnly": true}),
+        for (option, value) in [
+            (field, json!(invalid)),
+            ("lockPath", json!(root.join("x.json"))),
+            ("includeHelp", json!(true)),
+            ("includeCapabilities", json!(true)),
+            ("model", json!("QwenTts")),
+            ("ttsQuantization", json!("Q4_K_M")),
         ] {
-            assert!(run(bad).is_err());
+            let mut bad = request.clone();
+            bad[option] = value;
+            assert!(run(bad).is_err(), "{operation} accepted {option}");
         }
 
-        // Verify-only on absent pq2 (default) and ptq1 rejects cleanly without network I/O.
-        for payload in [
-            json!({"operation": "bonsai-2.5-model", "dataDirectory": data, "verifyOnly": true}),
-            json!({"operation": "bonsai-2.5-model", "dataDirectory": data, "bonsai25Variant": "pq2", "verifyOnly": true}),
-            json!({"operation": "bonsai-2.5-model", "dataDirectory": data, "bonsai25Variant": "ptq1", "verifyOnly": true}),
-        ] {
-            assert!(run(payload).is_err());
+        // Verify-only must reject each absent artifact, including the default, without network I/O.
+        assert!(run(request.clone()).is_err());
+        for variant in variants {
+            let mut absent = request.clone();
+            absent[field] = json!(variant);
+            assert!(run(absent).is_err());
         }
-
-        fs::remove_dir_all(root).map_err(|error| error.to_string())
+        Ok(())
     }
 
     #[test]
