@@ -496,13 +496,34 @@ mod tests {
         offset: f32,
     }
 
-    fn harness() -> Harness<'static, Scene> {
+    impl Scene {
+        fn show(&mut self, ui: &mut egui::Ui, streaming: bool) {
+            let mut scroll = egui::ScrollArea::vertical()
+                .animated(false)
+                .stick_to_bottom(streaming)
+                .auto_shrink([false, false]);
+            if let Some(offset) = self.requested_offset.take() {
+                scroll = scroll.vertical_scroll_offset(offset);
+            }
+            let output = scroll.show_viewport(ui, |ui, viewport| {
+                self.transcript
+                    .show(ui, ui.available_width().min(600.0), viewport, None, false);
+            });
+            self.offset = output.state.clamped_offset().y;
+        }
+    }
+
+    fn transcript_harness(streaming: bool) -> Harness<'static, Scene> {
         let mut transcript = Transcript::default();
-        for index in 0..24 {
+        let user_rows = if streaming { 23 } else { 24 };
+        for index in 0..user_rows {
             transcript.push(
                 Role::User,
                 format!("Message {index}: {}", "wrapping words 界 🌱 ".repeat(6)),
             );
+        }
+        if streaming {
+            transcript.push(Role::Assistant, "Streaming start.".to_owned());
         }
         Harness::builder()
             .with_size([640.0, 320.0])
@@ -515,23 +536,12 @@ mod tests {
                 });
             })
             .build_ui_state(
-                |ui, scene: &mut Scene| {
-                    let mut scroll = egui::ScrollArea::vertical()
-                        .animated(false)
-                        .auto_shrink([false, false]);
-                    if let Some(offset) = scene.requested_offset.take() {
-                        scroll = scroll.vertical_scroll_offset(offset);
+                move |ui, scene: &mut Scene| {
+                    if streaming {
+                        egui::CentralPanel::default().show(ui, |ui| scene.show(ui, true));
+                    } else {
+                        scene.show(ui, false);
                     }
-                    let output = scroll.show_viewport(ui, |ui, viewport| {
-                        scene.transcript.show(
-                            ui,
-                            ui.available_width().min(600.0),
-                            viewport,
-                            None,
-                            false,
-                        );
-                    });
-                    scene.offset = output.state.clamped_offset().y;
                 },
                 Scene {
                     transcript,
@@ -539,6 +549,49 @@ mod tests {
                     offset: 0.0,
                 },
             )
+    }
+
+    fn harness() -> Harness<'static, Scene> {
+        transcript_harness(false)
+    }
+
+    fn streaming_at_bottom() -> (Harness<'static, Scene>, f32) {
+        let mut chat = transcript_harness(true);
+        settle(&mut chat, 5);
+        let max_top = top(chat.state(), 23) + 1000.0;
+        chat.state_mut().requested_offset = Some(max_top);
+        settle(&mut chat, 3);
+        let bottom_offset = chat.state().offset;
+        assert!(bottom_offset > 0.0);
+        assert!(
+            chat.state()
+                .transcript
+                .viewport
+                .observation
+                .as_ref()
+                .is_some_and(|obs| obs.bottom)
+        );
+        chat.hover_at(egui::pos2(200.0, 160.0));
+        chat.step();
+        (chat, bottom_offset)
+    }
+
+    fn layout_deltas(chat: &mut Harness<'static, Scene>) -> Vec<usize> {
+        let before: Vec<usize> = chat
+            .state()
+            .transcript
+            .messages
+            .iter()
+            .map(|message| message.body_layouts)
+            .collect();
+        chat.step();
+        chat.state()
+            .transcript
+            .messages
+            .iter()
+            .zip(before)
+            .map(|(message, prev)| message.body_layouts - prev)
+            .collect()
     }
 
     fn count(scene: &Scene) -> usize {
@@ -852,13 +905,6 @@ mod tests {
             chat.state_mut().transcript.viewport.last_scroll_dir =
                 if scroll_down { 1.0 } else { -1.0 };
             chat.hover_at(egui::pos2(200.0, 160.0));
-            let before: Vec<usize> = chat
-                .state()
-                .transcript
-                .messages
-                .iter()
-                .map(|message| message.body_layouts)
-                .collect();
             chat.input_mut().events.push(egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
                 delta: egui::vec2(0.0, if scroll_down { -2.0 } else { 2.0 }),
@@ -866,16 +912,7 @@ mod tests {
                 source: egui::MouseWheelSource::Trackpad,
                 modifiers: egui::Modifiers::NONE,
             });
-            chat.step();
-
-            let deltas: Vec<usize> = chat
-                .state()
-                .transcript
-                .messages
-                .iter()
-                .zip(before.iter())
-                .map(|(message, prev)| message.body_layouts - prev)
-                .collect();
+            let deltas = layout_deltas(&mut chat);
             if scroll_down {
                 assert_eq!(deltas[9], 0, "scrolling down must skip rows above viewport");
                 assert!(deltas[11..].iter().any(|&d| d > 0));
@@ -898,22 +935,7 @@ mod tests {
         let target_offset = top(chat.state(), 10) + 10.0;
         chat.set_size(egui::vec2(360.0, 320.0));
         chat.state_mut().requested_offset = Some(target_offset);
-        let before: Vec<usize> = chat
-            .state()
-            .transcript
-            .messages
-            .iter()
-            .map(|message| message.body_layouts)
-            .collect();
-        chat.step();
-        let deltas: Vec<usize> = chat
-            .state()
-            .transcript
-            .messages
-            .iter()
-            .zip(before.iter())
-            .map(|(message, prev)| message.body_layouts - prev)
-            .collect();
+        let deltas = layout_deltas(&mut chat);
         let total_new: usize = deltas.iter().sum();
         assert!(total_new <= MAX_LAYOUTS_PER_FRAME);
         // Row 10 (the active visible anchor) must be measured on this frame,
@@ -924,73 +946,7 @@ mod tests {
 
     #[test]
     fn upward_wheel_scroll_breaks_bottom_stickiness_immediately_during_streaming() {
-        let mut transcript = Transcript::default();
-        for index in 0..23 {
-            transcript.push(
-                Role::User,
-                format!("Message {index}: {}", "wrapping words 界 🌱 ".repeat(6)),
-            );
-        }
-        transcript.push(Role::Assistant, "Streaming start.".to_owned());
-
-        let mut chat = Harness::builder()
-            .with_size([640.0, 320.0])
-            .with_theme(egui::Theme::Dark)
-            .with_context_setup(|context| {
-                crate::window::appearance::configure_fonts(context);
-                context.add_font_provider(crate::window::test_font_provider());
-                context.style_mut_of(egui::Theme::Dark, |style| {
-                    style.scroll_animation = egui::style::ScrollAnimation::none();
-                });
-            })
-            .build_ui_state(
-                |ui, scene: &mut Scene| {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        let mut scroll = egui::ScrollArea::vertical()
-                            .animated(false)
-                            .stick_to_bottom(true)
-                            .auto_shrink([false, false]);
-                        if let Some(offset) = scene.requested_offset.take() {
-                            scroll = scroll.vertical_scroll_offset(offset);
-                        }
-                        let output = scroll.show_viewport(ui, |ui, viewport| {
-                            scene.transcript.show(
-                                ui,
-                                ui.available_width().min(600.0),
-                                viewport,
-                                None,
-                                false,
-                            );
-                        });
-                        scene.offset = output.state.clamped_offset().y;
-                    });
-                },
-                Scene {
-                    transcript,
-                    requested_offset: None,
-                    offset: 0.0,
-                },
-            );
-
-        settle(&mut chat, 5);
-        // Scroll to the bottom so `observation.bottom == true`.
-        let max_top = top(chat.state(), 23) + 1000.0;
-        chat.state_mut().requested_offset = Some(max_top);
-        settle(&mut chat, 3);
-        let bottom_offset = chat.state().offset;
-        assert!(bottom_offset > 0.0);
-        assert!(
-            chat.state()
-                .transcript
-                .viewport
-                .observation
-                .as_ref()
-                .is_some_and(|obs| obs.bottom)
-        );
-
-        // Position pointer inside CentralPanel ScrollArea before delivering the wheel event.
-        chat.hover_at(egui::pos2(200.0, 160.0));
-        chat.step();
+        let (mut chat, bottom_offset) = streaming_at_bottom();
 
         // Deliver an upward wheel scroll event and append streaming text in the same frame.
         chat.state_mut()
@@ -1025,64 +981,7 @@ mod tests {
 
     #[test]
     fn slow_upward_scroll_below_half_point_breaks_bottom_stickiness_and_updates_anchor() {
-        let mut transcript = Transcript::default();
-        for index in 0..23 {
-            transcript.push(
-                Role::User,
-                format!("Message {index}: {}", "wrapping words 界 🌱 ".repeat(6)),
-            );
-        }
-        transcript.push(Role::Assistant, "Streaming start.".to_owned());
-
-        let mut chat = Harness::builder()
-            .with_size([640.0, 320.0])
-            .with_theme(egui::Theme::Dark)
-            .with_context_setup(|context| {
-                crate::window::appearance::configure_fonts(context);
-                context.add_font_provider(crate::window::test_font_provider());
-                context.style_mut_of(egui::Theme::Dark, |style| {
-                    style.scroll_animation = egui::style::ScrollAnimation::none();
-                });
-            })
-            .build_ui_state(
-                |ui, scene: &mut Scene| {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        let mut scroll = egui::ScrollArea::vertical()
-                            .animated(false)
-                            .stick_to_bottom(true)
-                            .auto_shrink([false, false]);
-                        if let Some(offset) = scene.requested_offset.take() {
-                            scroll = scroll.vertical_scroll_offset(offset);
-                        }
-                        let output = scroll.show_viewport(ui, |ui, viewport| {
-                            scene.transcript.show(
-                                ui,
-                                ui.available_width().min(600.0),
-                                viewport,
-                                None,
-                                false,
-                            );
-                        });
-                        scene.offset = output.state.clamped_offset().y;
-                    });
-                },
-                Scene {
-                    transcript,
-                    requested_offset: None,
-                    offset: 0.0,
-                },
-            );
-
-        settle(&mut chat, 5);
-        let max_top = top(chat.state(), 23) + 1000.0;
-        chat.state_mut().requested_offset = Some(max_top);
-        settle(&mut chat, 3);
-        let bottom_offset = chat.state().offset;
-        assert!(bottom_offset > 0.0);
-
-        // Position pointer inside CentralPanel ScrollArea before delivering the wheel event.
-        chat.hover_at(egui::pos2(200.0, 160.0));
-        chat.step();
+        let (mut chat, bottom_offset) = streaming_at_bottom();
 
         // Scroll upward by only 0.2 pt (< 0.5 pt): must still break bottom stickiness.
         chat.input_mut().events.push(egui::Event::MouseWheel {
@@ -1136,22 +1035,7 @@ mod tests {
         let bottom_target = top(chat.state(), 22);
         chat.set_size(egui::vec2(360.0, 320.0));
         chat.state_mut().requested_offset = Some(bottom_target);
-        let before: Vec<usize> = chat
-            .state()
-            .transcript
-            .messages
-            .iter()
-            .map(|message| message.body_layouts)
-            .collect();
-        chat.step();
-        let deltas: Vec<usize> = chat
-            .state()
-            .transcript
-            .messages
-            .iter()
-            .zip(before.iter())
-            .map(|(message, prev)| message.body_layouts - prev)
-            .collect();
+        let deltas = layout_deltas(&mut chat);
         let anchor = chat
             .state()
             .transcript
