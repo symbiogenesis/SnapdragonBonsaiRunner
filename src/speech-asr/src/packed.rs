@@ -19,6 +19,34 @@ use std::sync::OnceLock;
 use crate::row_workers;
 use fearless_simd::{Level, dispatch, f32x4, i32x4, prelude::*, u8x16, u32x4};
 
+// Each stage keeps its own thread-local scores and nested allocation policy.
+pub(super) fn with_score_scratch<R>(
+    scratch: &'static std::thread::LocalKey<std::cell::RefCell<Vec<f32>>>,
+    zeros: fn(usize) -> std::io::Result<Vec<f32>>,
+    len: usize,
+    action: impl FnOnce(&mut [f32]) -> std::io::Result<R>,
+) -> std::io::Result<R> {
+    const MAX_SCORE_SCRATCH_CAP: usize = 65_536;
+    scratch.with(|cell| {
+        if let Ok(mut buf) = cell.try_borrow_mut() {
+            buf.clear();
+            if buf.capacity() < len {
+                buf.try_reserve(len).map_err(std::io::Error::other)?;
+            }
+            buf.resize(len, 0.0);
+            let res = action(&mut buf[..len]);
+            if buf.capacity() > MAX_SCORE_SCRATCH_CAP {
+                buf.clear();
+                buf.shrink_to(MAX_SCORE_SCRATCH_CAP);
+            }
+            res
+        } else {
+            let mut fallback = zeros(len)?;
+            action(&mut fallback)
+        }
+    })
+}
+
 static SIMD_LEVEL: OnceLock<Level> = OnceLock::new();
 
 pub(super) fn simd_level() -> Level {

@@ -1676,34 +1676,8 @@ fn position_add(row: &mut [f32], position: usize) -> io::Result<()> {
     finite(row)
 }
 
-const MAX_SCORE_SCRATCH_CAP: usize = 65_536;
-
 thread_local! {
     static SCORE_SCRATCH: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
-}
-
-fn with_score_scratch<R>(
-    len: usize,
-    action: impl FnOnce(&mut [f32]) -> io::Result<R>,
-) -> io::Result<R> {
-    SCORE_SCRATCH.with(|cell| {
-        if let Ok(mut buf) = cell.try_borrow_mut() {
-            buf.clear();
-            if buf.capacity() < len {
-                buf.try_reserve(len).map_err(io::Error::other)?;
-            }
-            buf.resize(len, 0.0);
-            let res = action(&mut buf[..len]);
-            if buf.capacity() > MAX_SCORE_SCRATCH_CAP {
-                buf.clear();
-                buf.shrink_to(MAX_SCORE_SCRATCH_CAP);
-            }
-            res
-        } else {
-            let mut fallback = zeros(len)?;
-            action(&mut fallback)
-        }
-    })
 }
 
 #[inline]
@@ -1840,7 +1814,7 @@ fn transform_block(
     row_workers::try_run_aligned(attn_out, workers, c.hidden, &|elem_off, slice| {
         let start_row = elem_off / c.hidden;
         let rows_here = slice.len() / c.hidden;
-        with_score_scratch(score_needed, |scores| {
+        packed::with_score_scratch(&SCORE_SCRATCH, zeros, score_needed, |scores| {
             let mut local_idx = 0_usize;
             while local_idx < rows_here {
                 let row_idx = start_row + local_idx;
