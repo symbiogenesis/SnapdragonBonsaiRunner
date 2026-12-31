@@ -115,6 +115,8 @@ pub(super) mod isa;
 mod job_probe;
 mod library;
 pub(super) mod mmap;
+#[cfg(all(feature = "quant-kernels", target_arch = "aarch64"))]
+mod neon;
 pub(super) mod opencl;
 #[cfg(feature = "containment")]
 mod output;

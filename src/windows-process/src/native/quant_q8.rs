@@ -5,6 +5,8 @@
 //! [`bonsai_neon_dot::kquants::dot_q8_0_row`], [`bonsai_neon_dot::kquants::dot_q4_k_row`], and
 //! [`bonsai_neon_dot::kquants::dot_q6_k_row`].
 
+#[cfg(target_arch = "aarch64")]
+use super::neon::{load_f32x4, prefetch_l1, store_f32x4};
 use bonsai_neon_dot::kquants::{
     Arm64QuantCaps, Q4_K_REPACK8_BLOCK_BYTES, Q6_K_BLOCK_BYTES, Q8_0_BLOCK_BYTES, Q8_0ActBlock,
     Q8_KActBlock, QK_K, dot_q6_k_4rows, dot_q6_k_row, dot_q8_0_4rows, dot_q8_0_row,
@@ -20,11 +22,11 @@ use core::arch::aarch64::{
     vcvtq_f64_s64, vdivq_f32, vdotq_s32, vdup_n_s16, vdup_n_u16, vdupq_n_f32, vdupq_n_f64,
     vdupq_n_s8, vdupq_n_s32, vdupq_n_u8, vdupq_n_u16, vdupq_n_u32, vfmaq_f32, vfmaq_laneq_f32,
     vget_high_s8, vget_high_s16, vget_high_u16, vget_low_f16, vget_low_f32, vget_low_s8,
-    vget_low_s16, vget_low_s32, vget_low_u16, vld1_s8, vld1_u8, vld1_u16, vld1q_f32, vld1q_f64,
-    vld1q_s8, vld1q_s16, vld1q_s32, vld1q_u8, vld1q_u16, vmaxv_u16, vmaxvq_u16, vminvq_u32,
-    vmlal_high_s16, vmlal_laneq_s16, vmlal_s16, vmlaq_laneq_s32, vmlaq_s32, vmovl_high_s16,
-    vmovl_high_s32, vmovl_s8, vmovl_s16, vmovl_s32, vmovl_u8, vmovl_u16, vmulq_f32, vmulq_f64,
-    vmulq_laneq_f32, vorrq_u8, vpaddq_f32, vpaddq_s32, vreinterpret_f16_u16, vreinterpretq_f16_u16,
+    vget_low_s16, vget_low_s32, vget_low_u16, vld1_s8, vld1_u8, vld1_u16, vld1q_f64, vld1q_s8,
+    vld1q_s16, vld1q_s32, vld1q_u8, vld1q_u16, vmaxv_u16, vmaxvq_u16, vminvq_u32, vmlal_high_s16,
+    vmlal_laneq_s16, vmlal_s16, vmlaq_laneq_s32, vmlaq_s32, vmovl_high_s16, vmovl_high_s32,
+    vmovl_s8, vmovl_s16, vmovl_s32, vmovl_u8, vmovl_u16, vmulq_f32, vmulq_f64, vmulq_laneq_f32,
+    vorrq_u8, vpaddq_f32, vpaddq_s32, vreinterpret_f16_u16, vreinterpretq_f16_u16,
     vreinterpretq_f32_u64, vreinterpretq_s8_u8, vreinterpretq_s16_u16, vreinterpretq_s32_u32,
     vreinterpretq_u64_f32, vshlq_n_u8, vshrq_n_u8, vst1q_f32, vst1q_f64, vst1q_s8, vst1q_s32,
     vsubq_f64, vsubq_s8, vuzp1q_f32, vuzp2q_f32, vzip1q_f32, vzip1q_s32, vzip1q_u64, vzip2q_f32,
@@ -85,20 +87,6 @@ fn store_s8x16(vec: int8x16_t, out: &mut [i8; 16]) {
 
 #[cfg(target_arch = "aarch64")]
 #[inline]
-fn load_f32x4(values: &[f32; 4]) -> float32x4_t {
-    // SAFETY: `values` is a valid 4-element `f32` array reference and `vld1q_f32` requires no alignment.
-    unsafe { vld1q_f32(values.as_ptr()) }
-}
-
-#[cfg(target_arch = "aarch64")]
-#[inline]
-fn store_f32x4(vec: float32x4_t, out: &mut [f32; 4]) {
-    // SAFETY: `out` is a valid mutable 4-element `f32` array reference and `vst1q_f32` requires no alignment.
-    unsafe { vst1q_f32(out.as_mut_ptr(), vec) };
-}
-
-#[cfg(target_arch = "aarch64")]
-#[inline]
 fn store_f32x4_uninit(vec: float32x4_t, out: &mut [core::mem::MaybeUninit<f32>; 4]) {
     // SAFETY: `out` is a valid mutable 4-element `MaybeUninit<f32>` array and `vst1q_f32` writes all 4 elements.
     unsafe { vst1q_f32(out.as_mut_ptr().cast::<f32>(), vec) };
@@ -130,19 +118,6 @@ fn assume_init_slice_mut<T>(slice: &mut [core::mem::MaybeUninit<T>]) -> &mut [T]
 fn write_u8x8_uninit(dst: &mut [core::mem::MaybeUninit<u8>; 8], src: &[u8]) {
     for (slot, &byte) in dst.iter_mut().zip(src.iter()) {
         slot.write(byte);
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-#[inline]
-fn prefetch_l1(ptr: *const u8) {
-    // SAFETY: `prfm pldl1keep` is a non-faulting read prefetch hint on an address within a live slice.
-    unsafe {
-        core::arch::asm!(
-            "prfm pldl1keep, [{ptr}]",
-            ptr = in(reg) ptr,
-            options(nostack, preserves_flags),
-        );
     }
 }
 
