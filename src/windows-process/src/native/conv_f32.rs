@@ -262,15 +262,10 @@ pub(crate) fn gemm_f32_fma_16oc_frames_portable(
     acc_tile: &mut [[f32; 16]],
 ) {
     let frames = x_rows.len();
-    let Some(expected_w) = in_c.checked_mul(16) else {
+    let Some(expected_w) = checked_16oc_tile(w_ic_16, in_c, frames, acc_tile) else {
         return;
     };
-    if frames == 0
-        || acc_tile.len() < frames
-        || in_c == 0
-        || w_ic_16.len() < expected_w
-        || x_rows.iter().any(|x| x.len() < in_c)
-    {
+    if x_rows.iter().any(|x| x.len() < in_c) {
         return;
     }
     let (w_steps, _) = w_ic_16[..expected_w].as_chunks::<16>();
@@ -454,15 +449,10 @@ pub fn gemm_f32_fma_16oc_frames(
 ) {
     const IC_TILE: usize = 128;
     let frames = x_rows.len();
-    let Some(expected_w) = in_c.checked_mul(16) else {
+    let Some(expected_w) = checked_16oc_tile(w_ic_16, in_c, frames, acc_tile) else {
         return;
     };
-    if frames == 0
-        || acc_tile.len() < frames
-        || in_c == 0
-        || w_ic_16.len() < expected_w
-        || x_rows.iter().any(|x| x.len() < in_c)
-    {
+    if x_rows.iter().any(|x| x.len() < in_c) {
         return;
     }
 
@@ -531,6 +521,60 @@ pub fn gemm_f32_fma_16oc_frames(
     gemm_f32_fma_16oc_frames_portable(w_ic_16, x_rows, in_c, acc_tile);
 }
 
+/// Required length through the last live element, excluding trailing padding.
+fn strided_len(count: usize, stride: usize, width: usize) -> Option<usize> {
+    count
+        .checked_sub(1)?
+        .checked_mul(stride)?
+        .checked_add(width)
+}
+
+/// Validate all weight and accumulator blocks before writing the first one.
+/// For convolution, each weight block covers kernel * in_c input channels.
+fn checked_16oc_blocks(
+    weights: &[f32],
+    blocks: usize,
+    weight_stride: usize,
+    channels: usize,
+    frames: usize,
+    acc: &[[f32; 16]],
+    acc_stride: usize,
+) -> Option<usize> {
+    let width = channels.checked_mul(16)?;
+    if channels == 0
+        || frames == 0
+        || weight_stride < width
+        || acc_stride < frames
+        || weights.len() < strided_len(blocks, weight_stride, width)?
+        || acc.len() < strided_len(blocks, acc_stride, frames)?
+    {
+        return None;
+    }
+    Some(width)
+}
+
+fn checked_16oc_tile(
+    weights: &[f32],
+    channels: usize,
+    frames: usize,
+    acc: &[[f32; 16]],
+) -> Option<usize> {
+    checked_16oc_blocks(weights, 1, weights.len(), channels, frames, acc, acc.len())
+}
+
+fn valid_ic_panels(
+    panels: &[f32],
+    panel_frames: usize,
+    frame_offset: usize,
+    in_c: usize,
+    frames: usize,
+) -> bool {
+    frame_offset
+        .checked_add(frames)
+        .is_some_and(|end| end <= panel_frames)
+        && ic_panel_total_len(panel_frames, in_c).is_some_and(|len| len <= panels.len())
+}
+
 #[cfg(any(not(target_arch = "aarch64"), test))]
 pub(crate) fn gemm_f32_fma_16oc_strided_portable(
     w_ic_16: &[f32],
@@ -540,20 +584,10 @@ pub(crate) fn gemm_f32_fma_16oc_strided_portable(
     frames: usize,
     acc_tile: &mut [[f32; 16]],
 ) {
-    let Some(expected_w) = in_c.checked_mul(16) else {
+    let Some(expected_w) = checked_16oc_tile(w_ic_16, in_c, frames, acc_tile) else {
         return;
     };
-    let Some(last_off) = frames
-        .checked_sub(1)
-        .and_then(|last| last.checked_mul(x_frame_stride))
-    else {
-        return;
-    };
-    let Some(needed_x) = last_off.checked_add(in_c) else {
-        return;
-    };
-    if in_c == 0 || acc_tile.len() < frames || w_ic_16.len() < expected_w || x_base.len() < needed_x
-    {
+    if strided_len(frames, x_frame_stride, in_c).is_none_or(|len| len > x_base.len()) {
         return;
     }
     let (w_steps, _) = w_ic_16[..expected_w].as_chunks::<16>();
@@ -584,28 +618,21 @@ pub(crate) fn conv1d_f32_fma_16oc_strided_portable(
     frames: usize,
     acc_tile: &mut [[f32; 16]],
 ) {
-    let Some(k_in_c) = kernel.checked_mul(in_c) else {
+    let Some(_) = validate_conv1d_multi_bounds(
+        w_blk,
+        1,
+        w_blk.len(),
+        ext,
+        in_c,
+        kernel,
+        stride,
+        dilation,
+        frames,
+        acc_tile,
+        acc_tile.len(),
+    ) else {
         return;
     };
-    let Some(expected_w) = k_in_c.checked_mul(16) else {
-        return;
-    };
-    let Some(max_f) = frames.checked_sub(1).and_then(|f| f.checked_mul(stride)) else {
-        return;
-    };
-    let Some(max_k) = kernel.checked_sub(1).and_then(|k| k.checked_mul(dilation)) else {
-        return;
-    };
-    let Some(needed_ext) = max_f
-        .checked_add(max_k)
-        .and_then(|p| p.checked_add(1))
-        .and_then(|p| p.checked_mul(in_c))
-    else {
-        return;
-    };
-    if in_c == 0 || acc_tile.len() < frames || w_blk.len() < expected_w || ext.len() < needed_ext {
-        return;
-    }
     let w_step_stride = in_c * 16;
     for (f, acc_row) in acc_tile[..frames].iter_mut().enumerate() {
         let f_off = f * stride;
@@ -704,8 +731,7 @@ pub fn pack_ic_panels(
     if src_frame_stride < in_c {
         return None;
     }
-    let last_off = frames.checked_sub(1)?.checked_mul(src_frame_stride)?;
-    let needed_src = last_off.checked_add(in_c)?;
+    let needed_src = strided_len(frames, src_frame_stride, in_c)?;
     if src.len() < needed_src {
         return None;
     }
@@ -1244,20 +1270,10 @@ pub fn gemm_f32_fma_16oc_strided(
     frames: usize,
     acc_tile: &mut [[f32; 16]],
 ) {
-    let Some(expected_w) = in_c.checked_mul(16) else {
+    let Some(expected_w) = checked_16oc_tile(w_ic_16, in_c, frames, acc_tile) else {
         return;
     };
-    let Some(last_off) = frames
-        .checked_sub(1)
-        .and_then(|last| last.checked_mul(x_frame_stride))
-    else {
-        return;
-    };
-    let Some(needed_x) = last_off.checked_add(in_c) else {
-        return;
-    };
-    if in_c == 0 || acc_tile.len() < frames || w_ic_16.len() < expected_w || x_base.len() < needed_x
-    {
+    if strided_len(frames, x_frame_stride, in_c).is_none_or(|len| len > x_base.len()) {
         return;
     }
 
@@ -1375,28 +1391,21 @@ pub fn conv1d_f32_fma_16oc_strided(
     frames: usize,
     acc_tile: &mut [[f32; 16]],
 ) {
-    let Some(k_in_c) = kernel.checked_mul(in_c) else {
+    let Some(expected_w) = validate_conv1d_multi_bounds(
+        w_blk,
+        1,
+        w_blk.len(),
+        ext,
+        in_c,
+        kernel,
+        stride,
+        dilation,
+        frames,
+        acc_tile,
+        acc_tile.len(),
+    ) else {
         return;
     };
-    let Some(expected_w) = k_in_c.checked_mul(16) else {
-        return;
-    };
-    let Some(max_f) = frames.checked_sub(1).and_then(|f| f.checked_mul(stride)) else {
-        return;
-    };
-    let Some(max_k) = kernel.checked_sub(1).and_then(|k| k.checked_mul(dilation)) else {
-        return;
-    };
-    let Some(needed_ext) = max_f
-        .checked_add(max_k)
-        .and_then(|p| p.checked_add(1))
-        .and_then(|p| p.checked_mul(in_c))
-    else {
-        return;
-    };
-    if in_c == 0 || acc_tile.len() < frames || w_blk.len() < expected_w || ext.len() < needed_ext {
-        return;
-    }
 
     let w_used = &w_blk[..expected_w];
     let acc_used = &mut acc_tile[..frames];
@@ -1459,32 +1468,18 @@ pub(crate) fn gemm_f32_fma_multi_16oc_strided_portable(
     acc_blocks: &mut [[f32; 16]],
     acc_blk_stride: usize,
 ) {
-    let Some(expected_w) = in_c.checked_mul(16) else {
+    let Some(expected_w) = checked_16oc_blocks(
+        w_blocks,
+        oc_blocks,
+        w_blk_stride,
+        in_c,
+        frames,
+        acc_blocks,
+        acc_blk_stride,
+    ) else {
         return;
     };
-    let Some(last_w_off) = oc_blocks
-        .checked_sub(1)
-        .and_then(|last| last.checked_mul(w_blk_stride))
-    else {
-        return;
-    };
-    let Some(needed_w) = last_w_off.checked_add(expected_w) else {
-        return;
-    };
-    let Some(last_acc_off) = oc_blocks
-        .checked_sub(1)
-        .and_then(|last| last.checked_mul(acc_blk_stride))
-    else {
-        return;
-    };
-    let Some(needed_acc) = last_acc_off.checked_add(frames) else {
-        return;
-    };
-    if w_blk_stride < expected_w
-        || acc_blk_stride < frames
-        || w_blocks.len() < needed_w
-        || acc_blocks.len() < needed_acc
-    {
+    if strided_len(frames, x_frame_stride, in_c).is_none_or(|len| len > x_base.len()) {
         return;
     }
     for b in 0..oc_blocks {
@@ -1640,43 +1635,18 @@ pub fn gemm_f32_fma_multi_16oc_strided(
     acc_blocks: &mut [[f32; 16]],
     acc_blk_stride: usize,
 ) {
-    let Some(expected_w) = in_c.checked_mul(16) else {
+    let Some(expected_w) = checked_16oc_blocks(
+        w_blocks,
+        oc_blocks,
+        w_blk_stride,
+        in_c,
+        frames,
+        acc_blocks,
+        acc_blk_stride,
+    ) else {
         return;
     };
-    let Some(last_w_off) = oc_blocks
-        .checked_sub(1)
-        .and_then(|last| last.checked_mul(w_blk_stride))
-    else {
-        return;
-    };
-    let Some(needed_w) = last_w_off.checked_add(expected_w) else {
-        return;
-    };
-    let Some(last_acc_off) = oc_blocks
-        .checked_sub(1)
-        .and_then(|last| last.checked_mul(acc_blk_stride))
-    else {
-        return;
-    };
-    let Some(needed_acc) = last_acc_off.checked_add(frames) else {
-        return;
-    };
-    let Some(last_x_off) = frames
-        .checked_sub(1)
-        .and_then(|last| last.checked_mul(x_frame_stride))
-    else {
-        return;
-    };
-    let Some(needed_x) = last_x_off.checked_add(in_c) else {
-        return;
-    };
-    if in_c == 0
-        || w_blk_stride < expected_w
-        || acc_blk_stride < frames
-        || w_blocks.len() < needed_w
-        || acc_blocks.len() < needed_acc
-        || x_base.len() < needed_x
-    {
+    if strided_len(frames, x_frame_stride, in_c).is_none_or(|len| len > x_base.len()) {
         return;
     }
 
@@ -1784,37 +1754,21 @@ pub(crate) fn conv1d_f32_fma_multi_16oc_strided_portable(
     acc_blocks: &mut [[f32; 16]],
     acc_blk_stride: usize,
 ) {
-    let Some(k_in_c) = kernel.checked_mul(in_c) else {
+    let Some(expected_w) = validate_conv1d_multi_bounds(
+        w_blocks,
+        oc_blocks,
+        w_blk_stride,
+        ext,
+        in_c,
+        kernel,
+        stride,
+        dilation,
+        frames,
+        acc_blocks,
+        acc_blk_stride,
+    ) else {
         return;
     };
-    let Some(expected_w) = k_in_c.checked_mul(16) else {
-        return;
-    };
-    let Some(last_w_off) = oc_blocks
-        .checked_sub(1)
-        .and_then(|last| last.checked_mul(w_blk_stride))
-    else {
-        return;
-    };
-    let Some(needed_w) = last_w_off.checked_add(expected_w) else {
-        return;
-    };
-    let Some(last_acc_off) = oc_blocks
-        .checked_sub(1)
-        .and_then(|last| last.checked_mul(acc_blk_stride))
-    else {
-        return;
-    };
-    let Some(needed_acc) = last_acc_off.checked_add(frames) else {
-        return;
-    };
-    if w_blk_stride < expected_w
-        || acc_blk_stride < frames
-        || w_blocks.len() < needed_w
-        || acc_blocks.len() < needed_acc
-    {
-        return;
-    }
     for b in 0..oc_blocks {
         let w_blk = &w_blocks[b * w_blk_stride..b * w_blk_stride + expected_w];
         let acc_blk = &mut acc_blocks[b * acc_blk_stride..b * acc_blk_stride + frames];
@@ -2047,28 +2001,24 @@ fn validate_conv1d_multi_bounds(
     acc_blocks: &[[f32; 16]],
     acc_blk_stride: usize,
 ) -> Option<usize> {
-    let k_in_c = kernel.checked_mul(in_c)?;
-    let expected_w = k_in_c.checked_mul(16)?;
-    let last_w_off = oc_blocks.checked_sub(1)?.checked_mul(w_blk_stride)?;
-    let needed_w = last_w_off.checked_add(expected_w)?;
-    let last_acc_off = oc_blocks.checked_sub(1)?.checked_mul(acc_blk_stride)?;
-    let needed_acc = last_acc_off.checked_add(frames)?;
     let max_f = frames.checked_sub(1)?.checked_mul(stride)?;
     let max_k = kernel.checked_sub(1)?.checked_mul(dilation)?;
     let needed_ext = max_f
         .checked_add(max_k)?
         .checked_add(1)?
         .checked_mul(in_c)?;
-    if in_c == 0
-        || w_blk_stride < expected_w
-        || acc_blk_stride < frames
-        || w_blocks.len() < needed_w
-        || acc_blocks.len() < needed_acc
-        || ext.len() < needed_ext
-    {
+    if ext.len() < needed_ext {
         return None;
     }
-    Some(expected_w)
+    checked_16oc_blocks(
+        w_blocks,
+        oc_blocks,
+        w_blk_stride,
+        kernel.checked_mul(in_c)?,
+        frames,
+        acc_blocks,
+        acc_blk_stride,
+    )
 }
 
 /// Accumulates a strided/dilated 1D convolution across `oc_blocks` packed `[kernel, in_c, 16]`
@@ -2407,22 +2357,10 @@ pub(crate) fn gemm_f32_fma_16oc_ic_panels_portable(
     frames: usize,
     acc_tile: &mut [[f32; 16]],
 ) {
-    let Some(expected_w) = in_c.checked_mul(16) else {
+    let Some(expected_w) = checked_16oc_tile(w_ic_16, in_c, frames, acc_tile) else {
         return;
     };
-    let Some(end_frame) = frame_offset.checked_add(frames) else {
-        return;
-    };
-    let Some(expected_panels) = ic_panel_total_len(panel_frames, in_c) else {
-        return;
-    };
-    if frames == 0
-        || in_c == 0
-        || end_frame > panel_frames
-        || acc_tile.len() < frames
-        || w_ic_16.len() < expected_w
-        || panels.len() < expected_panels
-    {
+    if !valid_ic_panels(panels, panel_frames, frame_offset, in_c, frames) {
         return;
     }
     let w_used = &w_ic_16[..expected_w];
@@ -2464,22 +2402,10 @@ pub fn gemm_f32_fma_16oc_ic_panels(
     frames: usize,
     acc_tile: &mut [[f32; 16]],
 ) {
-    let Some(expected_w) = in_c.checked_mul(16) else {
+    let Some(expected_w) = checked_16oc_tile(w_ic_16, in_c, frames, acc_tile) else {
         return;
     };
-    let Some(end_frame) = frame_offset.checked_add(frames) else {
-        return;
-    };
-    let Some(expected_panels) = ic_panel_total_len(panel_frames, in_c) else {
-        return;
-    };
-    if frames == 0
-        || in_c == 0
-        || end_frame > panel_frames
-        || acc_tile.len() < frames
-        || w_ic_16.len() < expected_w
-        || panels.len() < expected_panels
-    {
+    if !valid_ic_panels(panels, panel_frames, frame_offset, in_c, frames) {
         return;
     }
 
@@ -2541,42 +2467,18 @@ pub(crate) fn gemm_f32_fma_multi_16oc_ic_panels_portable(
     acc_blocks: &mut [[f32; 16]],
     acc_blk_stride: usize,
 ) {
-    let Some(expected_w) = in_c.checked_mul(16) else {
+    let Some(expected_w) = checked_16oc_blocks(
+        w_blocks,
+        oc_blocks,
+        w_blk_stride,
+        in_c,
+        frames,
+        acc_blocks,
+        acc_blk_stride,
+    ) else {
         return;
     };
-    let Some(last_w_off) = oc_blocks
-        .checked_sub(1)
-        .and_then(|last| last.checked_mul(w_blk_stride))
-    else {
-        return;
-    };
-    let Some(needed_w) = last_w_off.checked_add(expected_w) else {
-        return;
-    };
-    let Some(end_frame) = frame_offset.checked_add(frames) else {
-        return;
-    };
-    let Some(expected_panels) = ic_panel_total_len(panel_frames, in_c) else {
-        return;
-    };
-    let Some(last_acc_off) = oc_blocks
-        .checked_sub(1)
-        .and_then(|last| last.checked_mul(acc_blk_stride))
-    else {
-        return;
-    };
-    let Some(needed_acc) = last_acc_off.checked_add(frames) else {
-        return;
-    };
-    if frames == 0
-        || in_c == 0
-        || w_blk_stride < expected_w
-        || acc_blk_stride < frames
-        || end_frame > panel_frames
-        || w_blocks.len() < needed_w
-        || panels.len() < expected_panels
-        || acc_blocks.len() < needed_acc
-    {
+    if !valid_ic_panels(panels, panel_frames, frame_offset, in_c, frames) {
         return;
     }
 
@@ -2621,42 +2523,18 @@ pub fn gemm_f32_fma_multi_16oc_ic_panels(
     acc_blocks: &mut [[f32; 16]],
     acc_blk_stride: usize,
 ) {
-    let Some(expected_w) = in_c.checked_mul(16) else {
+    let Some(_) = checked_16oc_blocks(
+        w_blocks,
+        oc_blocks,
+        w_blk_stride,
+        in_c,
+        frames,
+        acc_blocks,
+        acc_blk_stride,
+    ) else {
         return;
     };
-    let Some(last_w_off) = oc_blocks
-        .checked_sub(1)
-        .and_then(|last| last.checked_mul(w_blk_stride))
-    else {
-        return;
-    };
-    let Some(needed_w) = last_w_off.checked_add(expected_w) else {
-        return;
-    };
-    let Some(end_frame) = frame_offset.checked_add(frames) else {
-        return;
-    };
-    let Some(expected_panels) = ic_panel_total_len(panel_frames, in_c) else {
-        return;
-    };
-    let Some(last_acc_off) = oc_blocks
-        .checked_sub(1)
-        .and_then(|last| last.checked_mul(acc_blk_stride))
-    else {
-        return;
-    };
-    let Some(needed_acc) = last_acc_off.checked_add(frames) else {
-        return;
-    };
-    if frames == 0
-        || in_c == 0
-        || w_blk_stride < expected_w
-        || acc_blk_stride < frames
-        || end_frame > panel_frames
-        || w_blocks.len() < needed_w
-        || panels.len() < expected_panels
-        || acc_blocks.len() < needed_acc
-    {
+    if !valid_ic_panels(panels, panel_frames, frame_offset, in_c, frames) {
         return;
     }
 
@@ -2750,8 +2628,7 @@ impl<'a> TimeFirstBand<'a> {
         if rows == 0 || col_len == 0 || row_stride < col_end {
             return None;
         }
-        let last_row_off = rows.checked_sub(1)?.checked_mul(row_stride)?;
-        let needed = last_row_off.checked_add(col_end)?;
+        let needed = strided_len(rows, row_stride, col_end)?;
         if needed > buf.len() {
             return None;
         }
@@ -2901,6 +2778,34 @@ pub fn split_phase_time_first_bands(
     Some(bands)
 }
 
+fn valid_scatter(
+    acc_tile: &[[f32; 16]],
+    bias: Option<&[f32]>,
+    residual: Option<&[f32]>,
+    residual_stride: usize,
+    residual_col: usize,
+    start_row: usize,
+    band: &TimeFirstBand<'_>,
+) -> bool {
+    let Some(end_row) = start_row.checked_add(acc_tile.len()) else {
+        return false;
+    };
+    if acc_tile.is_empty()
+        || band.col_len != 16
+        || end_row > band.rows
+        || bias.is_some_and(|b| b.len() < 16)
+    {
+        return false;
+    }
+    residual.is_none_or(|res| {
+        let Some(col_end) = residual_col.checked_add(16) else {
+            return false;
+        };
+        residual_stride >= col_end
+            && strided_len(end_row, residual_stride, col_end).is_some_and(|len| len <= res.len())
+    })
+}
+
 #[cfg(any(not(target_arch = "aarch64"), test))]
 pub(crate) fn scatter_16oc_time_first_portable(
     acc_tile: &[[f32; 16]],
@@ -2911,31 +2816,16 @@ pub(crate) fn scatter_16oc_time_first_portable(
     start_row: usize,
     band: &mut TimeFirstBand<'_>,
 ) {
-    if acc_tile.is_empty()
-        || band.col_len != 16
-        || start_row
-            .checked_add(acc_tile.len())
-            .is_none_or(|end| end > band.rows)
-        || bias.is_some_and(|b| b.len() < 16)
-    {
+    if !valid_scatter(
+        acc_tile,
+        bias,
+        residual,
+        residual_stride,
+        residual_col,
+        start_row,
+        band,
+    ) {
         return;
-    }
-    if let Some(res) = residual {
-        let Some(res_col_end) = residual_col.checked_add(16) else {
-            return;
-        };
-        if residual_stride < res_col_end {
-            return;
-        }
-        let Some(needed_res) = (start_row + acc_tile.len() - 1)
-            .checked_mul(residual_stride)
-            .and_then(|base| base.checked_add(res_col_end))
-        else {
-            return;
-        };
-        if res.len() < needed_res {
-            return;
-        }
     }
 
     for (df, acc_row) in acc_tile.iter().enumerate() {
@@ -2983,31 +2873,16 @@ pub fn scatter_16oc_time_first(
     start_row: usize,
     band: &mut TimeFirstBand<'_>,
 ) {
-    if acc_tile.is_empty()
-        || band.col_len != 16
-        || start_row
-            .checked_add(acc_tile.len())
-            .is_none_or(|end| end > band.rows)
-        || bias.is_some_and(|b| b.len() < 16)
-    {
+    if !valid_scatter(
+        acc_tile,
+        bias,
+        residual,
+        residual_stride,
+        residual_col,
+        start_row,
+        band,
+    ) {
         return;
-    }
-    if let Some(res) = residual {
-        let Some(res_col_end) = residual_col.checked_add(16) else {
-            return;
-        };
-        if residual_stride < res_col_end {
-            return;
-        }
-        let Some(needed_res) = (start_row + acc_tile.len() - 1)
-            .checked_mul(residual_stride)
-            .and_then(|base| base.checked_add(res_col_end))
-        else {
-            return;
-        };
-        if res.len() < needed_res {
-            return;
-        }
     }
 
     let bv = bias.map(|b| {
@@ -3080,6 +2955,35 @@ pub fn scatter_16oc_time_first(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_blocks_respect_padding_and_reject_overflow_before_writes() {
+        let w = [1.0; 33];
+        let x = [2.0, 3.0];
+        let mut acc = [[1.0; 16]; 5];
+        gemm_f32_fma_multi_16oc_strided(&w, 2, 17, &x, 1, 1, 2, &mut acc, 3);
+        assert_eq!(
+            acc.map(|row| row[0].to_bits()),
+            [3.0_f32, 4.0, 1.0, 3.0, 4.0].map(f32::to_bits)
+        );
+
+        let before = acc.map(|row| row.map(f32::to_bits));
+        for (weight_stride, acc_stride) in [(usize::MAX, 3), (17, usize::MAX), (18, 3), (17, 4)] {
+            gemm_f32_fma_multi_16oc_strided(
+                &w,
+                2,
+                weight_stride,
+                &x,
+                1,
+                1,
+                2,
+                &mut acc,
+                acc_stride,
+            );
+        }
+        gemm_f32_fma_multi_16oc_ic_panels(&w, 2, 17, &x, 2, usize::MAX, 1, 2, &mut acc, 3);
+        assert_eq!(acc.map(|row| row.map(f32::to_bits)), before);
+    }
 
     fn make_edge_f32(len: usize, seed: usize) -> Vec<f32> {
         const EDGE: [u32; 8] = [
