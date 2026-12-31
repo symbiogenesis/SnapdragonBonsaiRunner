@@ -18,15 +18,7 @@ pub const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum rank of a projection patch in the artifact.
 pub const MAX_RANK: usize = 256;
 
-/// Target speech runtime family for a `LoRA` artifact.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum SpeechTarget {
-    /// Qwen3-TTS Talker `LoRA` adapter (`talker.blk.*`).
-    Tts,
-    /// Qwen3-ASR decoder `LoRA` adapter (`dec.blocks.*`).
-    Asr,
-}
+pub use crate::speech_projection::{SparseLoraRow as SparseRow, SpeechTarget};
 
 /// Source-bound recovery receipt emitted by the ASR extractor. This is a
 /// structural admission check, not independent authentication of its producer.
@@ -110,16 +102,6 @@ impl SpeechTarget {
     }
 }
 
-/// One row of a coefficient-sparse down-projection `A` (`[in_dim]`).
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SparseRow {
-    /// Strictly ascending `u16` column indices (`< in_dim`).
-    pub indices: Vec<u16>,
-    /// Finite `f32` coefficient values matching `indices`.
-    pub values: Vec<f32>,
-}
-
 /// Down-projection storage layout for a speech `LoRA` patch.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "format", rename_all = "kebab-case")]
@@ -134,6 +116,15 @@ pub enum SpeechLoraA {
         /// `rank` sparse rows.
         rows: Vec<SparseRow>,
     },
+}
+
+impl From<SpeechLoraA> for crate::speech_projection::LoraDownStorage {
+    fn from(storage: SpeechLoraA) -> Self {
+        match storage {
+            SpeechLoraA::Dense { values } => Self::Dense(values),
+            SpeechLoraA::Sparse { rows } => Self::Sparse(rows),
+        }
+    }
 }
 
 /// Validated speech `LoRA` patch for a single linear projection site.
@@ -211,7 +202,7 @@ impl SpeechLoraPatch {
             SpeechLoraA::Sparse { rows } => {
                 validate_sparse_row_count(rows.len(), self.rank)?;
                 for row in rows {
-                    validate_sparse_row(row, self.in_dim)?;
+                    row.validate(self.in_dim)?;
                 }
             }
         }
@@ -291,35 +282,6 @@ fn validate_matrix(values: &[f32], rows: usize, columns: usize, label: &str) -> 
 fn validate_sparse_row_count(count: usize, rank: usize) -> io::Result<()> {
     if count != rank {
         return Err(invalid_input("Sparse loraA row count must equal rank."));
-    }
-    Ok(())
-}
-
-fn validate_sparse_row(row: &SparseRow, in_dim: usize) -> io::Result<()> {
-    if in_dim > usize::from(u16::MAX) + 1 {
-        return Err(invalid_input(
-            "Sparse LoRA row in_dim exceeds u16 index capacity (65536).",
-        ));
-    }
-    if row.indices.len() != row.values.len() {
-        return Err(invalid_input(
-            "Sparse LoRA row indices and values lengths must match.",
-        ));
-    }
-    let mut previous = None;
-    for (&index, &value) in row.indices.iter().zip(&row.values) {
-        if usize::from(index) >= in_dim {
-            return Err(invalid_input("Sparse LoRA column index exceeds in_dim."));
-        }
-        if previous.is_some_and(|last| index <= last) {
-            return Err(invalid_input(
-                "Sparse LoRA column indices must be strictly ascending.",
-            ));
-        }
-        previous = Some(index);
-        if !value.is_finite() {
-            return Err(invalid_data("Sparse LoRA row contains nonfinite value."));
-        }
     }
     Ok(())
 }

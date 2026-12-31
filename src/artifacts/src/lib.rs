@@ -64,6 +64,8 @@ pub use lora_adapter::{
 pub mod asr_edit_capture;
 #[cfg(feature = "speech-lora")]
 pub mod speech_lora;
+#[cfg(any(feature = "speech-quant", feature = "speech-lora"))]
+pub mod speech_projection;
 #[cfg(feature = "speech-quant")]
 pub mod speech_quant;
 #[cfg(any(feature = "speech-quant", feature = "speech-lora"))]
