@@ -38,17 +38,44 @@ pub(super) enum FilteredDelta {
 /// incremental streaming answer deltas without allocating on plain text deltas.
 #[derive(Debug)]
 pub(super) struct StreamingSvgFilter {
-    state: StreamingState,
+    state: FenceState,
     line_buf: String,
     at_line_start: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum StreamingState {
-    #[default]
-    Outside,
-    InSvg(Fence),
-    InOther(Fence),
+impl FenceState {
+    fn in_svg(self) -> bool {
+        matches!(self, Self::InSvg { .. })
+    }
+
+    fn needs_more(self, prefix: &str) -> bool {
+        prefix.len() < MAX_POTENTIAL_FENCE_PREFIX
+            && match self {
+                Self::Outside => line_might_be_fence(prefix),
+                Self::InSvg { open, .. } | Self::InOther(open) => {
+                    line_might_be_closer(prefix, open)
+                }
+            }
+    }
+
+    // The opening and closing lines both belong to the SVG being suppressed.
+    // Only the incremental viewport scanner needs the original opening offset.
+    fn consume_svg_line(&mut self, line: &str, start: usize) -> bool {
+        let was_svg = self.in_svg();
+        match *self {
+            Self::Outside => match parse_opening_fence(line) {
+                Some((open, FenceKind::Svg)) => *self = Self::InSvg { open, start },
+                Some((open, FenceKind::Other)) => *self = Self::InOther(open),
+                None => {}
+            },
+            Self::InSvg { open, .. } | Self::InOther(open) => {
+                if is_closing_fence(line, open) {
+                    *self = Self::Outside;
+                }
+            }
+        }
+        was_svg || self.in_svg()
+    }
 }
 
 impl Default for StreamingSvgFilter {
@@ -61,7 +88,7 @@ impl StreamingSvgFilter {
     /// Creates a fresh filter at the start of an assistant response.
     pub(super) const fn new() -> Self {
         Self {
-            state: StreamingState::Outside,
+            state: FenceState::Outside,
             line_buf: String::new(),
             at_line_start: true,
         }
@@ -69,7 +96,7 @@ impl StreamingSvgFilter {
 
     /// Resets the filter between turns or after cancelling a stream.
     pub(super) fn reset(&mut self) {
-        self.state = StreamingState::Outside;
+        self.state = FenceState::Outside;
         self.line_buf.clear();
         self.at_line_start = true;
     }
@@ -104,15 +131,13 @@ impl StreamingSvgFilter {
             return None;
         }
         let pending = std::mem::take(&mut self.line_buf);
-        let suppress = matches!(self.state, StreamingState::InSvg(_))
-            || (matches!(self.state, StreamingState::Outside)
-                && matches!(parse_opening_fence(&pending), Some((_, FenceKind::Svg))));
+        let suppress = self.state.consume_svg_line(&pending, 0);
         self.reset();
         (!suppress).then_some(pending)
     }
 
     fn can_fast_forward(&self, delta: &str) -> bool {
-        if !matches!(self.state, StreamingState::Outside) || !self.line_buf.is_empty() {
+        if !matches!(self.state, FenceState::Outside) || !self.line_buf.is_empty() {
             return false;
         }
         let mut at_start = self.at_line_start;
@@ -138,19 +163,9 @@ impl StreamingSvgFilter {
                 } else {
                     self.line_buf.push_str(chunk);
                     chunk = "";
-                    let keep_buffering = match self.state {
-                        StreamingState::Outside => {
-                            self.line_buf.len() < MAX_POTENTIAL_FENCE_PREFIX
-                                && line_might_be_fence(&self.line_buf)
-                        }
-                        StreamingState::InSvg(open) | StreamingState::InOther(open) => {
-                            self.line_buf.len() < MAX_POTENTIAL_FENCE_PREFIX
-                                && line_might_be_closer(&self.line_buf, open)
-                        }
-                    };
-                    if !keep_buffering {
+                    if !self.state.needs_more(&self.line_buf) {
                         let flushed = std::mem::take(&mut self.line_buf);
-                        if !matches!(self.state, StreamingState::InSvg(_)) {
+                        if !self.state.in_svg() {
                             out.push_str(&flushed);
                         }
                         self.at_line_start = false;
@@ -162,13 +177,13 @@ impl StreamingSvgFilter {
             if !self.at_line_start {
                 if let Some(nl_pos) = chunk.find('\n') {
                     let (rest_of_line, remaining) = chunk.split_at(nl_pos + 1);
-                    if !matches!(self.state, StreamingState::InSvg(_)) {
+                    if !self.state.in_svg() {
                         out.push_str(rest_of_line);
                     }
                     self.at_line_start = true;
                     chunk = remaining;
                 } else {
-                    if !matches!(self.state, StreamingState::InSvg(_)) {
+                    if !self.state.in_svg() {
                         out.push_str(chunk);
                     }
                     chunk = "";
@@ -182,16 +197,10 @@ impl StreamingSvgFilter {
                 self.at_line_start = true;
                 chunk = remaining;
             } else {
-                let maybe_fence = match self.state {
-                    StreamingState::Outside => line_might_be_fence(chunk),
-                    StreamingState::InSvg(open) | StreamingState::InOther(open) => {
-                        line_might_be_closer(chunk, open)
-                    }
-                };
-                if maybe_fence && chunk.len() < MAX_POTENTIAL_FENCE_PREFIX {
+                if self.state.needs_more(chunk) {
                     self.line_buf.push_str(chunk);
                 } else {
-                    if !matches!(self.state, StreamingState::InSvg(_)) {
+                    if !self.state.in_svg() {
                         out.push_str(chunk);
                     }
                     self.at_line_start = false;
@@ -202,30 +211,8 @@ impl StreamingSvgFilter {
     }
 
     fn commit_complete_line(&mut self, line: &str, out: &mut String) {
-        match self.state {
-            StreamingState::Outside => match parse_opening_fence(line) {
-                Some((open, FenceKind::Svg)) => {
-                    self.state = StreamingState::InSvg(open);
-                }
-                Some((open, FenceKind::Other)) => {
-                    self.state = StreamingState::InOther(open);
-                    out.push_str(line);
-                }
-                None => {
-                    out.push_str(line);
-                }
-            },
-            StreamingState::InSvg(open) => {
-                if is_closing_fence(line, open) {
-                    self.state = StreamingState::Outside;
-                }
-            }
-            StreamingState::InOther(open) => {
-                if is_closing_fence(line, open) {
-                    self.state = StreamingState::Outside;
-                }
-                out.push_str(line);
-            }
+        if !self.state.consume_svg_line(line, 0) {
+            out.push_str(line);
         }
     }
 }
@@ -235,49 +222,22 @@ impl StreamingSvgFilter {
 pub(super) fn strip_svg_fences(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut state = FenceState::Outside;
-    let mut stripped_any = false;
     let mut just_stripped_svg = false;
 
     for line in text.split_inclusive('\n') {
-        match state {
-            FenceState::Outside => match parse_opening_fence(line) {
-                Some((open, FenceKind::Svg)) => {
-                    state = FenceState::InSvg { open, start: 0 };
-                    stripped_any = true;
-                    just_stripped_svg = true;
-                }
-                Some((open, FenceKind::Other)) => {
-                    state = FenceState::InOther(open);
-                    just_stripped_svg = false;
-                    out.push_str(line);
-                }
-                None => {
-                    if just_stripped_svg && is_blank_line(line) {
-                        // Collapse extra blank lines at the seam left by a removed SVG block.
-                        if out.is_empty() || ends_with_blank_line(&out) {
-                            continue;
-                        }
-                    }
-                    just_stripped_svg = false;
-                    out.push_str(line);
-                }
-            },
-            FenceState::InSvg { open, .. } => {
-                if is_closing_fence(line, open) {
-                    state = FenceState::Outside;
-                }
+        if state.consume_svg_line(line, 0) {
+            just_stripped_svg = true;
+        } else {
+            // Collapse extra blank lines at the seam left by a removed SVG block.
+            if just_stripped_svg
+                && is_blank_line(line)
+                && (out.is_empty() || ends_with_blank_line(&out))
+            {
+                continue;
             }
-            FenceState::InOther(open) => {
-                if is_closing_fence(line, open) {
-                    state = FenceState::Outside;
-                }
-                out.push_str(line);
-            }
+            just_stripped_svg = false;
+            out.push_str(line);
         }
-    }
-
-    if !stripped_any {
-        return text.to_owned();
     }
 
     if just_stripped_svg {
@@ -293,33 +253,8 @@ pub(super) fn has_spoken_text(text: &str) -> bool {
         return !text.trim().is_empty();
     }
     let mut state = FenceState::Outside;
-    for line in text.split_inclusive('\n') {
-        match state {
-            FenceState::Outside => match parse_opening_fence(line) {
-                Some((open, FenceKind::Svg)) => {
-                    state = FenceState::InSvg { open, start: 0 };
-                }
-                Some((_, FenceKind::Other)) => {
-                    // Any non-SVG fence line itself emits non-whitespace text.
-                    return true;
-                }
-                None => {
-                    if !line.trim().is_empty() {
-                        return true;
-                    }
-                }
-            },
-            FenceState::InSvg { open, .. } => {
-                if is_closing_fence(line, open) {
-                    state = FenceState::Outside;
-                }
-            }
-            FenceState::InOther(_) => {
-                // Returned true when opening the non-SVG fence above.
-            }
-        }
-    }
-    false
+    text.split_inclusive('\n')
+        .any(|line| !state.consume_svg_line(line, 0) && !line.trim().is_empty())
 }
 
 /// Incremental $O(\Delta)$ cursor for `split_streaming_svg`.
@@ -358,12 +293,7 @@ impl StreamingSvgCursor {
 
     /// Resets the cursor when the underlying message body is cleared or replaced.
     pub(super) const fn reset(&mut self) {
-        self.settled_offset = 0;
-        self.settled_state = FenceState::Outside;
-        self.last_revision = None;
-        self.last_len = 0;
-        self.last_visible_len = 0;
-        self.last_in_svg = false;
+        *self = Self::new();
     }
 
     /// Incrementally computes the same `(visible_prefix, in_svg)` tuple as
@@ -424,25 +354,7 @@ fn scan_streaming_svg<'a>(
         }
         let line_end = memchr::memchr(b'\n', &bytes[hit..]).map_or(bytes.len(), |nl| hit + nl + 1);
         let line = &text[line_start..line_end];
-        match state {
-            FenceState::Outside => match parse_opening_fence(line) {
-                Some((open, FenceKind::Svg)) => {
-                    state = FenceState::InSvg {
-                        open,
-                        start: line_start,
-                    };
-                }
-                Some((open, FenceKind::Other)) => {
-                    state = FenceState::InOther(open);
-                }
-                None => {}
-            },
-            FenceState::InSvg { open, .. } | FenceState::InOther(open) => {
-                if is_closing_fence(line, open) {
-                    state = FenceState::Outside;
-                }
-            }
-        }
+        state.consume_svg_line(line, line_start);
         if line.ends_with('\n')
             && let Some(settled_pair) = settled.as_deref_mut()
         {
@@ -616,6 +528,39 @@ mod tests {
         split_streaming_svg, strip_svg_fences,
     };
 
+    fn collect_speech<'a>(
+        filter: &mut StreamingSvgFilter,
+        chunks: impl IntoIterator<Item = &'a str>,
+    ) -> String {
+        let mut collected = String::new();
+        for chunk in chunks {
+            if let FilteredDelta::Forward(piece) = filter.push(chunk.to_owned()) {
+                collected.push_str(&piece);
+            }
+        }
+        if let Some(tail) = filter.finish() {
+            collected.push_str(&tail);
+        }
+        collected
+    }
+
+    #[test]
+    fn speech_suppresses_only_top_level_svg_at_every_split() {
+        let text =
+            "Intro\r\n~~~SVG\r\n<svg/>\r\n~~~ \t\r\nAfter\n````markdown\n```svg\n```\n````\n~~~svg";
+        let expected = "Intro\r\nAfter\n````markdown\n```svg\n```\n````\n";
+        assert_eq!(strip_svg_fences(text), expected);
+        let mut filter = StreamingSvgFilter::new();
+        for split in 0..=text.len() {
+            let (first, second) = text.split_at(split);
+            assert_eq!(
+                collect_speech(&mut filter, [first, second]),
+                expected,
+                "split {split}"
+            );
+        }
+    }
+
     #[test]
     fn has_spoken_text_matches_stripped_non_whitespace_without_allocating() {
         for sample in [
@@ -691,15 +636,7 @@ mod tests {
             "```",
             "\nAfter.",
         ];
-        let mut collected = String::new();
-        for chunk in chunks {
-            if let FilteredDelta::Forward(piece) = filter.push(chunk.to_owned()) {
-                collected.push_str(&piece);
-            }
-        }
-        if let Some(tail) = filter.finish() {
-            collected.push_str(&tail);
-        }
+        let collected = collect_speech(&mut filter, chunks);
         assert_eq!(collected, "sentence.\nAfter.");
     }
 
@@ -712,15 +649,7 @@ mod tests {
             "```svg\n<svg/>\n```\n",
             "````\nDone",
         ];
-        let mut collected = String::new();
-        for chunk in chunks {
-            if let FilteredDelta::Forward(piece) = filter.push(chunk.to_owned()) {
-                collected.push_str(&piece);
-            }
-        }
-        if let Some(tail) = filter.finish() {
-            collected.push_str(&tail);
-        }
+        let collected = collect_speech(&mut filter, chunks);
         assert_eq!(
             collected,
             "Look:\n````markdown\n```svg\n<svg/>\n```\n````\nDone"
