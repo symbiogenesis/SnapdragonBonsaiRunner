@@ -446,6 +446,44 @@ fn exhaustive_gate_latch_and_queued_drop_interleavings_prevent_orphan_admission(
         }
     }
 
+    fn queued_attempts(
+        gate: &RequestGate,
+        [a, b, c]: [usize; 3],
+        completed: bool,
+    ) -> (
+        Instant,
+        [Option<Entry<'_>>; 3],
+        [Option<AttemptGuard<'_>>; 3],
+    ) {
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let mut slots: [Option<Entry<'_>>; 3] = std::array::from_fn(|_| {
+            let entry: Entry<'_> = Box::pin(gate.reserve().unwrap().enter(deadline));
+            Some(entry)
+        });
+        let mut cx = Context::from_waker(Waker::noop());
+        let Poll::Ready(Ok(active)) = slots[a].take().unwrap().as_mut().poll(&mut cx) else {
+            unreachable!("first waiter always acquires idle active slot");
+        };
+        for id in [b, c] {
+            assert!(
+                slots[id]
+                    .as_mut()
+                    .unwrap()
+                    .as_mut()
+                    .poll(&mut cx)
+                    .is_pending()
+            );
+        }
+        let mut attempts = [None, None, None];
+        attempts[a] = Some(AttemptGuard {
+            gate,
+            active: Some(active),
+            generation_started: true,
+            completed,
+        });
+        (deadline, slots, attempts)
+    }
+
     fn permute<const N: usize>(items: [usize; N], out: &mut Vec<[usize; N]>) {
         fn recurse<const N: usize>(idx: usize, arr: &mut [usize; N], out: &mut Vec<[usize; N]>) {
             if idx == N {
@@ -479,52 +517,8 @@ fn exhaustive_gate_latch_and_queued_drop_interleavings_prevent_orphan_admission(
             for &[a, b, c] in &queue_orders {
                 for &order in &four_orders {
                     let gate = RequestGate::new(2).unwrap();
-                    let origin = Instant::now();
-                    let deadline = origin + Duration::from_millis(50);
-
-                    let r_a = gate.reserve().unwrap();
-                    let r_b = gate.reserve().unwrap();
-                    let r_c = gate.reserve().unwrap();
-
-                    let mut slots: [Option<Entry<'_>>; 3] = [
-                        Some(Box::pin(r_a.enter(deadline))),
-                        Some(Box::pin(r_b.enter(deadline))),
-                        Some(Box::pin(r_c.enter(deadline))),
-                    ];
-
-                    // Establish active owner `a` and enqueue `b`, `c` in `a -> b -> c` order.
-                    let Poll::Ready(Ok(active_a)) = slots[a]
-                        .take()
-                        .unwrap()
-                        .as_mut()
-                        .poll(&mut Context::from_waker(Waker::noop()))
-                    else {
-                        unreachable!("first waiter always acquires idle active slot");
-                    };
-                    assert!(
-                        slots[b]
-                            .as_mut()
-                            .unwrap()
-                            .as_mut()
-                            .poll(&mut Context::from_waker(Waker::noop()))
-                            .is_pending()
-                    );
-                    assert!(
-                        slots[c]
-                            .as_mut()
-                            .unwrap()
-                            .as_mut()
-                            .poll(&mut Context::from_waker(Waker::noop()))
-                            .is_pending()
-                    );
-
-                    let mut attempts: [Option<AttemptGuard<'_>>; 3] = [None, None, None];
-                    attempts[a] = Some(AttemptGuard {
-                        gate: &gate,
-                        active: Some(active_a),
-                        generation_started: true,
-                        completed: false,
-                    });
+                    let (deadline, mut slots, mut attempts) =
+                        queued_attempts(&gate, [a, b, c], false);
                     let mut latched = false;
                     let steps = [
                         Step::Release {
@@ -623,51 +617,8 @@ fn exhaustive_gate_latch_and_queued_drop_interleavings_prevent_orphan_admission(
             for &[a, b, c] in &queue_orders {
                 for &order in &five_orders {
                     let gate = RequestGate::new(2).unwrap();
-                    let origin = Instant::now();
-                    let deadline = origin + Duration::from_millis(50);
-
-                    let r_a = gate.reserve().unwrap();
-                    let r_b = gate.reserve().unwrap();
-                    let r_c = gate.reserve().unwrap();
-
-                    let mut slots: [Option<Entry<'_>>; 3] = [
-                        Some(Box::pin(r_a.enter(deadline))),
-                        Some(Box::pin(r_b.enter(deadline))),
-                        Some(Box::pin(r_c.enter(deadline))),
-                    ];
-
-                    let Poll::Ready(Ok(active_a)) = slots[a]
-                        .take()
-                        .unwrap()
-                        .as_mut()
-                        .poll(&mut Context::from_waker(Waker::noop()))
-                    else {
-                        unreachable!("first waiter always acquires idle active slot");
-                    };
-                    assert!(
-                        slots[b]
-                            .as_mut()
-                            .unwrap()
-                            .as_mut()
-                            .poll(&mut Context::from_waker(Waker::noop()))
-                            .is_pending()
-                    );
-                    assert!(
-                        slots[c]
-                            .as_mut()
-                            .unwrap()
-                            .as_mut()
-                            .poll(&mut Context::from_waker(Waker::noop()))
-                            .is_pending()
-                    );
-
-                    let mut attempts: [Option<AttemptGuard<'_>>; 3] = [None, None, None];
-                    attempts[a] = Some(AttemptGuard {
-                        gate: &gate,
-                        active: Some(active_a),
-                        generation_started: true,
-                        completed: true,
-                    });
+                    let (deadline, mut slots, mut attempts) =
+                        queued_attempts(&gate, [a, b, c], true);
                     let mut active_count = 1_usize;
                     let mut latched = false;
 
