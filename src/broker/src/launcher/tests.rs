@@ -1578,14 +1578,8 @@ fn native_chat_accepts_legacy_profile_alias_and_rejects_swift_publisher() {
     );
 }
 
-#[test]
-fn native_readiness_requires_exact_model_template_runtime_context_and_seed() -> std::io::Result<()>
-{
-    use bonsai_cpu_policy::Bonsai25Variant;
-    use serde_json::json;
-    let workers = super::WorkerReadiness::new(4);
-    let variant = Bonsai25Variant::Pq2;
-    let model = json!({
+fn native_readiness_model(variant: bonsai_cpu_policy::Bonsai25Variant) -> serde_json::Value {
+    serde_json::json!({
         "id": variant.model_id(),
         "object": "model",
         "model_sha256": variant.sha256(),
@@ -1610,7 +1604,17 @@ fn native_readiness_requires_exact_model_template_runtime_context_and_seed() -> 
             "resident_weight_bytes": 0,
             "host_metadata_bytes": 0
         }
-    });
+    })
+}
+
+#[test]
+fn native_readiness_requires_exact_model_template_runtime_context_and_seed() -> std::io::Result<()>
+{
+    use bonsai_cpu_policy::Bonsai25Variant;
+    use serde_json::json;
+    let workers = super::WorkerReadiness::new(4);
+    let variant = Bonsai25Variant::Pq2;
+    let model = native_readiness_model(variant);
     let repr = super::WeightRepresentation::Bonsai25(variant);
     let body = serde_json::to_string(&json!({"data":[model]}))?;
     assert!(
@@ -1707,33 +1711,8 @@ fn native_readiness_rejects_legacy_abliteration_adapter_fields() -> std::io::Res
         "supports_abliteration_scale",
         "abliteration_scale_range",
     ] {
-        let model = json!({
-            "id": variant.model_id(),
-            "object": "model",
-            "model_sha256": variant.sha256(),
-            "template_sha256": crate::inference::TEMPLATE_SHA256,
-            "runtime": "prism-inference",
-            "weight_representation": variant.representation_name(),
-            "context_tokens": 8192,
-            "seed": 42,
-            "row_workers": 4,
-            "prefill_row_workers": 4,
-            "kv_cache": "rsq4",
-            "startup_graph_identity": format!(
-                "{}:qwen35-text-v1:nonflash-f16:kv-rsq4-d256-rht3-v1:gdn-f32:prism-arm64-fused-v1",
-                variant.sha256()
-            ),
-            "startup_projection": {
-                "schema_version": 1,
-                "requested": "auto",
-                "effective": "cpu",
-                "identity": null,
-                "resident_tensors": 0,
-                "resident_weight_bytes": 0,
-                "host_metadata_bytes": 0
-            },
-            field: null
-        });
+        let mut model = native_readiness_model(variant);
+        model[field] = serde_json::Value::Null;
         let body = serde_json::to_string(&json!({"data":[model]}))?;
         assert!(
             super::identity::validate_native_identity_for_representation(
