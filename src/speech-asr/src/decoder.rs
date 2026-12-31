@@ -1332,6 +1332,66 @@ impl<T> KvPair<T> {
         Ok(())
     }
 
+    fn write_append<const ALIGNMENT: usize>(
+        &mut self,
+        start_kv: usize,
+        src_k: &[f32],
+        src_v: &[f32],
+        workers: usize,
+        write: impl Fn(&[f32], &[f32], &mut [T], &mut [T]) -> io::Result<()> + Sync,
+    ) -> io::Result<()>
+    where
+        T: Send,
+    {
+        struct AppendSlot<'a, T> {
+            k_dst: &'a mut [T],
+            v_dst: &'a mut [T],
+            result: io::Result<()>,
+        }
+
+        let len = src_k.len();
+        let keys = &mut self.keys[start_kv..start_kv + len];
+        let values = &mut self.values[start_kv..start_kv + len];
+        let active_workers = workers.clamp(1, threads::MAX_WORKERS);
+        if active_workers == 1 || len < 4_096 {
+            return write(src_k, src_v, keys, values);
+        }
+
+        let chunk_len = len.div_ceil(active_workers).next_multiple_of(ALIGNMENT);
+        let num_tasks = len.div_ceil(chunk_len);
+        let mut slots: [Option<AppendSlot<'_, T>>; threads::MAX_WORKERS] =
+            [const { None }; threads::MAX_WORKERS];
+        for (slot, (k_dst, v_dst)) in slots
+            .iter_mut()
+            .zip(keys.chunks_mut(chunk_len).zip(values.chunks_mut(chunk_len)))
+        {
+            *slot = Some(AppendSlot {
+                k_dst,
+                v_dst,
+                result: Ok(()),
+            });
+        }
+        row_workers::run_slice_aligned(
+            &mut slots[..num_tasks],
+            active_workers,
+            1,
+            &|start_task, slice| {
+                for (offset, slot) in slice.iter_mut().enumerate() {
+                    let Some(slot) = slot.as_mut() else {
+                        continue;
+                    };
+                    let off = (start_task + offset) * chunk_len;
+                    let end = off + slot.k_dst.len();
+                    slot.result = write(&src_k[off..end], &src_v[off..end], slot.k_dst, slot.v_dst);
+                }
+            },
+        );
+        for slot in slots.into_iter().take(num_tasks).flatten() {
+            slot.result?;
+        }
+        Ok(())
+    }
+
     fn truncate_to(&mut self, keep: usize) {
         self.keys.truncate(keep);
         self.values.truncate(keep);
@@ -1405,123 +1465,30 @@ impl LayerState {
         src_v: &[f32],
         workers: usize,
     ) -> io::Result<()> {
-        let len = src_k.len();
-        if len != src_v.len() {
+        if src_k.len() != src_v.len() {
             return Err(invalid());
         }
-        struct AppendSlot<'a, T> {
-            k_dst: &'a mut [T],
-            v_dst: &'a mut [T],
-            result: io::Result<()>,
-        }
-
-        let active_workers = workers.clamp(1, threads::MAX_WORKERS);
         match &mut self.data {
             LayerKv::F32(pair) => {
-                if active_workers > 1 && len >= 4_096 {
-                    let chunk_len = len.div_ceil(active_workers).next_multiple_of(4);
-                    let num_tasks = len.div_ceil(chunk_len);
-                    let mut slots: [Option<AppendSlot<'_, f32>>; threads::MAX_WORKERS] =
-                        [const { None }; threads::MAX_WORKERS];
-                    for (slot, (k_dst, v_dst)) in slots.iter_mut().zip(
-                        pair.keys[start_kv..start_kv + len]
-                            .chunks_mut(chunk_len)
-                            .zip(pair.values[start_kv..start_kv + len].chunks_mut(chunk_len)),
-                    ) {
-                        *slot = Some(AppendSlot {
-                            k_dst,
-                            v_dst,
-                            result: Ok(()),
-                        });
-                    }
-                    row_workers::run_slice_aligned(
-                        &mut slots[..num_tasks],
-                        active_workers,
-                        1,
-                        &|start_task, slice| {
-                            for (offset, slot) in slice.iter_mut().enumerate() {
-                                let Some(slot) = slot.as_mut() else {
-                                    continue;
-                                };
-                                let off = (start_task + offset) * chunk_len;
-                                let take = slot.k_dst.len();
-                                let ks = &src_k[off..off + take];
-                                let vs = &src_v[off..off + take];
-                                slot.result = (|| {
-                                    finite(ks)?;
-                                    finite(vs)?;
-                                    slot.k_dst.copy_from_slice(ks);
-                                    slot.v_dst.copy_from_slice(vs);
-                                    Ok(())
-                                })();
-                            }
-                        },
-                    );
-                    for slot in slots.into_iter().take(num_tasks).flatten() {
-                        slot.result?;
-                    }
-                } else {
-                    finite(src_k)?;
-                    finite(src_v)?;
-                    pair.keys[start_kv..start_kv + len].copy_from_slice(src_k);
-                    pair.values[start_kv..start_kv + len].copy_from_slice(src_v);
-                }
+                pair.write_append::<4>(start_kv, src_k, src_v, workers, |ks, vs, k_dst, v_dst| {
+                    finite(ks)?;
+                    finite(vs)?;
+                    k_dst.copy_from_slice(ks);
+                    v_dst.copy_from_slice(vs);
+                    Ok(())
+                })
             }
             LayerKv::F16(pair) => {
-                if active_workers > 1 && len >= 4_096 {
-                    let chunk_len = len.div_ceil(active_workers).next_multiple_of(8);
-                    let num_tasks = len.div_ceil(chunk_len);
-                    let mut slots: [Option<AppendSlot<'_, u16>>; threads::MAX_WORKERS] =
-                        [const { None }; threads::MAX_WORKERS];
-                    for (slot, (k_dst, v_dst)) in slots.iter_mut().zip(
-                        pair.keys[start_kv..start_kv + len]
-                            .chunks_mut(chunk_len)
-                            .zip(pair.values[start_kv..start_kv + len].chunks_mut(chunk_len)),
-                    ) {
-                        *slot = Some(AppendSlot {
-                            k_dst,
-                            v_dst,
-                            result: Ok(()),
-                        });
+                pair.write_append::<8>(start_kv, src_k, src_v, workers, |ks, vs, k_dst, v_dst| {
+                    if !packed::narrow_f32_to_f16_slice(ks, k_dst)
+                        || !packed::narrow_f32_to_f16_slice(vs, v_dst)
+                    {
+                        return Err(invalid());
                     }
-                    row_workers::run_slice_aligned(
-                        &mut slots[..num_tasks],
-                        active_workers,
-                        1,
-                        &|start_task, slice| {
-                            for (offset, slot) in slice.iter_mut().enumerate() {
-                                let Some(slot) = slot.as_mut() else {
-                                    continue;
-                                };
-                                let off = (start_task + offset) * chunk_len;
-                                let take = slot.k_dst.len();
-                                let ks = &src_k[off..off + take];
-                                let vs = &src_v[off..off + take];
-                                slot.result = if !packed::narrow_f32_to_f16_slice(ks, slot.k_dst)
-                                    || !packed::narrow_f32_to_f16_slice(vs, slot.v_dst)
-                                {
-                                    Err(invalid())
-                                } else {
-                                    Ok(())
-                                };
-                            }
-                        },
-                    );
-                    for slot in slots.into_iter().take(num_tasks).flatten() {
-                        slot.result?;
-                    }
-                } else if !packed::narrow_f32_to_f16_slice(
-                    src_k,
-                    &mut pair.keys[start_kv..start_kv + len],
-                ) || !packed::narrow_f32_to_f16_slice(
-                    src_v,
-                    &mut pair.values[start_kv..start_kv + len],
-                ) {
-                    return Err(invalid());
-                }
+                    Ok(())
+                })
             }
         }
-        Ok(())
     }
 
     fn truncate_to(&mut self, keep: usize) {
