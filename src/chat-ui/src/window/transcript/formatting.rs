@@ -1,6 +1,7 @@
 //! Bounded native Markdown presentation; original message bytes stay in history.
 #![forbid(unsafe_code)]
 use super::{egui, search};
+use crate::code_fence::{Fence, unindent};
 use crate::window::image_cache::PrehashedSvg;
 use bonsai_markdown_wire::MAX_MARKDOWN_BYTES;
 use std::{ops::Range, sync::Arc};
@@ -326,25 +327,29 @@ fn plain(
     plain_slice(body, 0, 0..body.len(), style, format, matches, false)
 }
 
-fn fence_marker(line: &str) -> Option<(u8, usize, &str)> {
-    let bytes = line.as_bytes();
-    let mut spaces = 0_usize;
-    while spaces < 3 && bytes.get(spaces) == Some(&b' ') {
-        spaces += 1;
+// Display math uses a two-dollar delimiter in addition to ordinary code fences.
+#[derive(Clone, Copy)]
+enum BlockFence {
+    Code(Fence),
+    Math,
+}
+
+impl BlockFence {
+    fn opening(line: &str) -> Option<Self> {
+        if let Some((marker, _)) = Fence::opening(line) {
+            return Some(Self::Code(marker));
+        }
+        let info = unindent(line)?.strip_prefix("$$")?;
+        (!info.contains(['$', '`'])).then_some(Self::Math)
     }
-    let rest = &line[spaces..];
-    let first = *rest.as_bytes().first()?;
-    if first != b'`' && first != b'~' && first != b'$' {
-        return None;
+
+    fn closes(self, line: &str) -> bool {
+        let line = line.trim_end_matches([' ', '\t', '\r', '\n']);
+        match self {
+            Self::Code(marker) => marker.closes(line),
+            Self::Math => unindent(line) == Some("$$"),
+        }
     }
-    let count = rest.bytes().take_while(|&byte| byte == first).count();
-    let after = &rest[count..];
-    let valid = if first == b'$' {
-        count == 2 && !after.contains('$')
-    } else {
-        count >= 3
-    };
-    valid.then_some((first, count, after))
 }
 
 fn top_level_block_ranges(text: &str) -> Vec<(usize, usize)> {
@@ -354,7 +359,7 @@ fn top_level_block_ranges(text: &str) -> Vec<(usize, usize)> {
     let mut blocks = Vec::new();
     let mut block_start = 0_usize;
     let mut offset = 0_usize;
-    let mut fence: Option<(u8, usize)> = None;
+    let mut fence: Option<BlockFence> = None;
     let mut last_non_blank_end = 0_usize;
     let mut in_blank_gap = false;
 
@@ -363,14 +368,8 @@ fn top_level_block_ranges(text: &str) -> Vec<(usize, usize)> {
         let line_end = offset + line.len();
         offset = line_end;
 
-        if let Some((fence_ch, fence_len)) = fence {
-            if let Some((ch, count, after)) = fence_marker(line)
-                && ch == fence_ch
-                && count >= fence_len
-                && after
-                    .bytes()
-                    .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
-            {
+        if let Some(open) = fence {
+            if open.closes(line) {
                 fence = None;
             }
             last_non_blank_end = line_end;
@@ -378,14 +377,12 @@ fn top_level_block_ranges(text: &str) -> Vec<(usize, usize)> {
             continue;
         }
 
-        if let Some((ch, count, info)) = fence_marker(line)
-            && (ch == b'~' || !info.contains('`'))
-        {
+        if let Some(open) = BlockFence::opening(line) {
             if in_blank_gap && last_non_blank_end > block_start {
                 blocks.push((block_start, last_non_blank_end));
                 block_start = line_start;
             }
-            fence = Some((ch, count));
+            fence = Some(open);
             last_non_blank_end = line_end;
             in_blank_gap = false;
             continue;
@@ -909,7 +906,7 @@ fn is_list_marker(after_indent: &str) -> bool {
 fn safe_top_level_splits(suffix: &str) -> Vec<usize> {
     let mut splits = Vec::new();
     let mut offset = 0_usize;
-    let mut fence: Option<(u8, usize)> = None;
+    let mut fence: Option<BlockFence> = None;
     let mut in_list = false;
     let mut in_blockquote = false;
     let mut in_indented_code = false;
@@ -921,14 +918,8 @@ fn safe_top_level_splits(suffix: &str) -> Vec<usize> {
         let line_start = offset;
         offset += line.len();
 
-        if let Some((fence_ch, fence_len)) = fence {
-            if let Some((ch, count, after)) = fence_marker(line)
-                && ch == fence_ch
-                && count >= fence_len
-                && after
-                    .bytes()
-                    .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
-            {
+        if let Some(open) = fence {
+            if open.closes(line) {
                 fence = None;
             }
             saw_non_blank = true;
@@ -955,8 +946,7 @@ fn safe_top_level_splits(suffix: &str) -> Vec<usize> {
         } else {
             ""
         };
-        let opening_fence =
-            fence_marker(line).filter(|&(ch, _, info)| ch == b'~' || !info.contains('`'));
+        let opening_fence = BlockFence::opening(line);
         let is_blockquote_line = leading_spaces <= 3 && trimmed.starts_with('>');
         let is_list_line = leading_spaces <= 3 && is_list_marker(trimmed);
         let is_table_line = line.contains('|');
@@ -976,8 +966,8 @@ fn safe_top_level_splits(suffix: &str) -> Vec<usize> {
         }
 
         saw_non_blank = true;
-        if let Some((ch, count, _)) = opening_fence {
-            fence = Some((ch, count));
+        if let Some(open) = opening_fence {
+            fence = Some(open);
             if !in_list {
                 in_indented_code = false;
             }

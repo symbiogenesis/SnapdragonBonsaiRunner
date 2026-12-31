@@ -3,14 +3,10 @@
 //! image-placeholder detection.
 #![forbid(unsafe_code)]
 
+use crate::code_fence::{Fence, unindent};
+
 /// Maximum buffered prefix length while waiting to classify a potential fence line.
 const MAX_POTENTIAL_FENCE_PREFIX: usize = 256;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Fence {
-    ch: u8,
-    len: usize,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FenceKind {
@@ -69,7 +65,7 @@ impl FenceState {
                 None => {}
             },
             Self::InSvg { open, .. } | Self::InOther(open) => {
-                if is_closing_fence(line, open) {
+                if open.closes(trim_line_end(line)) {
                     *self = Self::Outside;
                 }
             }
@@ -414,72 +410,19 @@ fn trim_trailing_blank_lines(text: &mut String) {
     }
 }
 
-fn count_leading_indent_spaces(bytes: &[u8]) -> Option<usize> {
-    let mut spaces = 0usize;
-    for &byte in bytes {
-        if byte == b' ' {
-            spaces += 1;
-            if spaces > 3 {
-                return None;
-            }
-        } else {
-            break;
-        }
-    }
-    Some(spaces)
-}
-
 fn parse_opening_fence(line: &str) -> Option<(Fence, FenceKind)> {
-    let trimmed_end = trim_line_end(line);
-    let bytes = trimmed_end.as_bytes();
-    let indent = count_leading_indent_spaces(bytes)?;
-    let rest = trimmed_end.get(indent..)?;
-    let first = *rest.as_bytes().first()?;
-    if first != b'`' && first != b'~' {
-        return None;
-    }
-    let len = rest.bytes().take_while(|&byte| byte == first).count();
-    if len < 3 {
-        return None;
-    }
-    let info = rest.get(len..)?.trim_matches([' ', '\t']);
-    if first == b'`' && info.as_bytes().contains(&b'`') {
-        return None;
-    }
+    let (marker, info) = Fence::opening(trim_line_end(line))?;
     let lang = info.split_whitespace().next().unwrap_or("");
     let kind = if lang.eq_ignore_ascii_case("svg") {
         FenceKind::Svg
     } else {
         FenceKind::Other
     };
-    Some((Fence { ch: first, len }, kind))
-}
-
-fn is_closing_fence(line: &str, open: Fence) -> bool {
-    let trimmed_end = trim_line_end(line);
-    let bytes = trimmed_end.as_bytes();
-    let Some(indent) = count_leading_indent_spaces(bytes) else {
-        return false;
-    };
-    let Some(rest) = trimmed_end.get(indent..) else {
-        return false;
-    };
-    let count = rest.bytes().take_while(|&byte| byte == open.ch).count();
-    if count < open.len {
-        return false;
-    }
-    rest.as_bytes()
-        .get(count..)
-        .is_some_and(|tail| tail.iter().all(|&byte| matches!(byte, b' ' | b'\t')))
+    Some((marker, kind))
 }
 
 fn line_might_be_fence(prefix: &str) -> bool {
-    let trimmed = trim_line_end(prefix);
-    let bytes = trimmed.as_bytes();
-    let Some(indent) = count_leading_indent_spaces(bytes) else {
-        return false;
-    };
-    let Some(rest) = bytes.get(indent..) else {
+    let Some(rest) = unindent(trim_line_end(prefix)).map(str::as_bytes) else {
         return false;
     };
     let Some(&first) = rest.first() else {
@@ -502,12 +445,7 @@ fn line_might_be_fence(prefix: &str) -> bool {
 }
 
 fn line_might_be_closer(prefix: &str, open: Fence) -> bool {
-    let trimmed = trim_line_end(prefix);
-    let bytes = trimmed.as_bytes();
-    let Some(indent) = count_leading_indent_spaces(bytes) else {
-        return false;
-    };
-    let Some(rest) = bytes.get(indent..) else {
+    let Some(rest) = unindent(trim_line_end(prefix)).map(str::as_bytes) else {
         return false;
     };
     let count = rest.iter().take_while(|&&byte| byte == open.ch).count();

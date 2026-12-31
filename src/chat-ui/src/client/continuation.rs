@@ -11,6 +11,7 @@ use super::{
     Result, StreamGenerator, check_commands, combined_turn_text,
     history_window::is_capacity_rejection, notify, serialize_request_with_options,
 };
+use crate::code_fence::Fence;
 use crate::context::{history_tokens, message_tokens, system_prompt_tokens, text_tokens};
 use bonsai_windows_process::OwnedProcess;
 use std::{
@@ -73,16 +74,15 @@ const POLITE_PREAMBLE_PREFIXES: [&str; 8] = [
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OpenFence {
-    ch: char,
-    len: usize,
+    marker: Fence,
     info: String,
 }
 
 impl OpenFence {
     fn display_tag(&self) -> String {
-        let mut out = String::with_capacity(self.len + self.info.len());
-        for _ in 0..self.len {
-            out.push(self.ch);
+        let mut out = String::with_capacity(self.marker.len + self.info.len());
+        for _ in 0..self.marker.len {
+            out.push(char::from(self.marker.ch));
         }
         if !self.info.is_empty() {
             out.push_str(&self.info);
@@ -95,10 +95,7 @@ impl OpenFence {
     }
 
     fn is_closing_line(&self, line: &str) -> bool {
-        let Some((ch, len, after)) = parse_fence_run(line) else {
-            return false;
-        };
-        ch == self.ch && len >= self.len && after.bytes().all(|b| b == b' ' || b == b'\t')
+        self.marker.closes(line.trim_end_matches('\r'))
     }
 }
 
@@ -107,42 +104,16 @@ fn tail_slice(text: &str, max_bytes: usize) -> &str {
     &text[start..]
 }
 
-fn parse_fence_run(line: &str) -> Option<(char, usize, &str)> {
-    let stripped = line.trim_end_matches('\r');
-    let spaces = stripped.bytes().take_while(|&b| b == b' ').count();
-    if spaces > 3 {
-        return None;
-    }
-    let rest = &stripped[spaces..];
-    let ch = rest.chars().next()?;
-    if ch != '`' && ch != '~' {
-        return None;
-    }
-    let fence_byte = if ch == '`' { b'`' } else { b'~' };
-    let len = rest.bytes().take_while(|&b| b == fence_byte).count();
-    if len < 3 {
-        return None;
-    }
-    Some((ch, len, &rest[len..]))
-}
-
 fn open_fence_state(text: &str) -> Option<OpenFence> {
     let mut open: Option<OpenFence> = None;
     for line in text.split('\n') {
-        let Some((ch, len, after)) = parse_fence_run(line) else {
-            continue;
-        };
         if let Some(current) = &open {
-            if ch == current.ch
-                && len >= current.len
-                && after.bytes().all(|b| b == b' ' || b == b'\t')
-            {
+            if current.is_closing_line(line) {
                 open = None;
             }
-        } else if ch != '`' || !after.contains('`') {
+        } else if let Some((marker, after)) = Fence::opening(line.trim_end_matches('\r')) {
             open = Some(OpenFence {
-                ch,
-                len,
+                marker,
                 info: after.trim().to_owned(),
             });
         }
@@ -284,10 +255,10 @@ fn strip_redundant_fence<'a>(prev_tail: &str, text: &'a str, open: &OpenFence) -
         return (text, false);
     };
     let first_line = &after_newlines[..newline_pos];
-    let Some((ch, len, after)) = parse_fence_run(first_line) else {
+    let Some((marker, after)) = Fence::run(first_line.trim_end_matches('\r')) else {
         return (text, false);
     };
-    if ch != open.ch || len < 3 {
+    if marker.ch != open.marker.ch {
         return (text, false);
     }
     let open_lang = open.language_token();
@@ -443,7 +414,7 @@ fn starts_with_horizontal_rule(text: &str) -> bool {
 
 fn starts_with_block_heading_or_fence(rest: &str) -> bool {
     let first_line = rest.split('\n').next().unwrap_or(rest);
-    if parse_fence_run(first_line).is_some() {
+    if Fence::run(first_line).is_some() {
         return true;
     }
     let hashes = rest.bytes().take_while(|&b| b == b'#').count();
@@ -1825,7 +1796,9 @@ mod tests {
         // Redundant Rust fence stripped
         let fence = open_fence_state("Intro\n```rust\nfn a() {\n");
         assert_eq!(
-            fence.as_ref().map(|f| (f.ch, f.len, f.info.as_str())),
+            fence
+                .as_ref()
+                .map(|f| (char::from(f.marker.ch), f.marker.len, f.info.as_str())),
             Some(('`', 3, "rust"))
         );
         let mut out4 = String::new();
@@ -2562,7 +2535,9 @@ mod tests {
         // Tilde fences, 4-backtick outer fences, info-string backticks, 4-space indent, CRLF, trailing tokens
         let tilde = open_fence_state("Intro\r\n~~~~python extra\r\ncode\r\n");
         assert_eq!(
-            tilde.as_ref().map(|f| (f.ch, f.len, f.info.as_str())),
+            tilde
+                .as_ref()
+                .map(|f| (char::from(f.marker.ch), f.marker.len, f.info.as_str())),
             Some(('~', 4, "python extra"))
         );
         // 3 tildes cannot close a 4-tilde fence
@@ -2572,7 +2547,9 @@ mod tests {
         // Nested ``` inside ````markdown does not close the outer fence
         let outer = open_fence_state("````markdown\n```rust\nfn x() {}\n```\nstill inside");
         assert_eq!(
-            outer.as_ref().map(|f| (f.ch, f.len, f.info.as_str())),
+            outer
+                .as_ref()
+                .map(|f| (char::from(f.marker.ch), f.marker.len, f.info.as_str())),
             Some(('`', 4, "markdown"))
         );
         // Closing fence with non-whitespace trailing text does not close

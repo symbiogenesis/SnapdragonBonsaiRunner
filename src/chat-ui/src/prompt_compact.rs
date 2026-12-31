@@ -1,6 +1,7 @@
 //! Lossless prompt and text-attachment formatting compaction with control-token safety.
 #![forbid(unsafe_code)]
 
+use crate::code_fence::Fence;
 pub(crate) use bonsai_cpu_policy::chat_controls::contains as contains_control_tokens;
 
 /// Returns the longest contiguous run of `` ` `` characters in `text`.
@@ -50,45 +51,6 @@ pub(crate) fn compact_attachment_text(text: &str) -> String {
         return text.replace("\r\n", "\n");
     }
     out
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct CodeFence {
-    ch: char,
-    len: usize,
-}
-
-fn parse_opening_fence(line: &str) -> Option<CodeFence> {
-    let bytes = line.as_bytes();
-    let indent = bytes.iter().take(3).take_while(|&&b| b == b' ').count();
-    let rest = &line[indent..];
-    let first = rest.chars().next()?;
-    if first != '`' && first != '~' {
-        return None;
-    }
-    let len = rest.chars().take_while(|&ch| ch == first).count();
-    if len < 3 {
-        return None;
-    }
-    let info = &rest[len..];
-    if first == '`' && info.contains('`') {
-        return None;
-    }
-    Some(CodeFence { ch: first, len })
-}
-
-fn is_closing_fence(line: &str, open: CodeFence) -> bool {
-    let bytes = line.as_bytes();
-    let indent = bytes.iter().take(3).take_while(|&&b| b == b' ').count();
-    let rest = trim_end_horizontal(&line[indent..]);
-    let mut len = 0_usize;
-    for ch in rest.chars() {
-        if ch != open.ch {
-            return false;
-        }
-        len += 1;
-    }
-    len >= open.len
 }
 
 fn find_matching_backticks(bytes: &[u8], start: usize, run_len: usize) -> Option<usize> {
@@ -233,7 +195,7 @@ fn try_compact_table(header: &str, remaining: &mut &str) -> Option<String> {
     // Commit the lookahead only if the entire table shrinks.
     let mut rows = *remaining;
     let (delimiter, _) = next_line(&mut rows)?;
-    if !delimiter.contains('|') || parse_opening_fence(delimiter).is_some() {
+    if !delimiter.contains('|') || Fence::opening(delimiter).is_some() {
         return None;
     }
     let header_cells = split_table_cells(header)?;
@@ -246,7 +208,7 @@ fn try_compact_table(header: &str, remaining: &mut &str) -> Option<String> {
 
     let mut lookahead = rows;
     while let Some((line, _)) = next_line(&mut lookahead) {
-        if !line.contains('|') || parse_opening_fence(line).is_some() {
+        if !line.contains('|') || Fence::opening(line).is_some() {
             break;
         }
         let Some(cells) = split_table_cells(line) else {
@@ -296,28 +258,20 @@ pub(crate) fn compact_prompt_text(text: &str) -> String {
     }
     let mut remaining = stripped;
     let mut out = String::with_capacity(stripped.len());
-    let mut fence: Option<CodeFence> = None;
+    let mut fence: Option<Fence> = None;
     let mut blank_run = 0_usize;
 
     while let Some((line, _)) = next_line(&mut remaining) {
-        if let Some(open) = fence {
+        let inside = fence.is_some();
+        fence = match fence {
+            Some(open) => (!open.closes(line)).then_some(open),
+            None => Fence::opening(line).map(|(open, _)| open),
+        };
+        if inside || fence.is_some() {
             if !out.is_empty() {
                 out.push('\n');
             }
             out.push_str(line);
-            if is_closing_fence(line, open) {
-                fence = None;
-            }
-            blank_run = 0;
-            continue;
-        }
-
-        if let Some(open) = parse_opening_fence(line) {
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str(line);
-            fence = Some(open);
             blank_run = 0;
             continue;
         }
