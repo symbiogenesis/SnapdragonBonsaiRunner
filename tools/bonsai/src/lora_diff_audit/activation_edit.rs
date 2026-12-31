@@ -3175,225 +3175,77 @@ mod tests {
         assert_eq!(real_res["published"], true);
         assert_eq!(real_res["verification"]["verified"], true);
 
-        // 1. SampleId crossing split
-        let cross_sample = vec![
-            make_realign_row(
-                "s1",
-                "g1",
-                0,
-                RealignSplit::Fit,
-                mk_vec(in_f, 1.0),
-                mk_vec(out_f, 0.4),
-            ),
-            make_realign_row(
-                "s2",
-                "g2",
-                0,
-                RealignSplit::Fit,
-                mk_vec(in_f, 2.0),
-                mk_vec(out_f, 0.8),
-            ),
-            make_realign_row(
-                "s1",
-                "g3",
-                1,
-                RealignSplit::Development,
-                mk_vec(in_f, 1.5),
-                mk_vec(out_f, 0.6),
-            ),
-        ];
-        // 2. GroupId crossing split
-        let cross_group = vec![
-            make_realign_row(
-                "s1",
-                "g1",
-                0,
-                RealignSplit::Fit,
-                mk_vec(in_f, 1.0),
-                mk_vec(out_f, 0.4),
-            ),
-            make_realign_row(
-                "s2",
-                "g2",
-                0,
-                RealignSplit::Fit,
-                mk_vec(in_f, 2.0),
-                mk_vec(out_f, 0.8),
-            ),
-            make_realign_row(
-                "s3",
-                "g1",
-                0,
-                RealignSplit::Development,
-                mk_vec(in_f, 1.5),
-                mk_vec(out_f, 0.6),
-            ),
-        ];
-        // 3. Identical F32 input crossing split
-        let cross_input = vec![
-            make_realign_row(
-                "s1",
-                "g1",
-                0,
-                RealignSplit::Fit,
-                mk_vec(in_f, 1.0),
-                mk_vec(out_f, 0.4),
-            ),
-            make_realign_row(
-                "s2",
-                "g2",
-                0,
-                RealignSplit::Fit,
-                mk_vec(in_f, 2.0),
-                mk_vec(out_f, 0.8),
-            ),
-            make_realign_row(
-                "s3",
-                "g3",
-                0,
-                RealignSplit::Development,
-                mk_vec(in_f, 1.0),
-                mk_vec(out_f, 0.4),
-            ),
-        ];
-        // 4. Only 1 fit row (needs >= 2)
-        let one_fit = vec![
-            make_realign_row(
-                "s1",
-                "g1",
-                0,
-                RealignSplit::Fit,
-                mk_vec(in_f, 1.0),
-                mk_vec(out_f, 0.4),
-            ),
-            make_realign_row(
-                "s2",
-                "g2",
-                0,
-                RealignSplit::Development,
-                mk_vec(in_f, 2.0),
-                mk_vec(out_f, 0.8),
-            ),
-            make_realign_row(
-                "s3",
-                "g3",
-                0,
-                RealignSplit::Development,
-                mk_vec(in_f, 3.0),
-                mk_vec(out_f, 1.2),
-            ),
-        ];
+        // Change only the rows relevant to each rejection.
+        let mut cross_sample = valid_rows.clone();
+        cross_sample[2].sample_id = valid_rows[0].sample_id.clone();
+        cross_sample[2].token_index = 1;
 
-        for (idx, bad_rows) in [cross_sample, cross_group, cross_input, one_fit]
-            .into_iter()
-            .enumerate()
-        {
+        let mut cross_group = valid_rows.clone();
+        cross_group[2].group_id = valid_rows[0].group_id.clone();
+
+        let mut cross_input = valid_rows.clone();
+        cross_input[2].input = valid_rows[0].input.clone();
+        cross_input[2].target_output = valid_rows[0].target_output.clone();
+
+        let mut one_fit = valid_rows.clone();
+        one_fit[1].split = RealignSplit::Development;
+        one_fit[2].input = mk_vec(in_f, 3.0);
+        one_fit[2].target_output = mk_vec(out_f, 1.2);
+
+        let rejected = |name: &str, config: Value| {
             assert!(
                 run(json!({
                     "schemaVersion": 1,
                     "operation": "realign-factors",
                     "adapterPath": src,
-                    "outputPath": scratch.join(format!("bad-rows-{idx}.gguf")),
-                    "realignConfig": {
-                        "mode": "realign-b",
-                        "diagnosticPromptSha256s": [diag],
-                        "sites": [{
-                            "target": "blk.63.ffn_down.weight",
-                            "rows": bad_rows
-                        }]
-                    }
+                    "outputPath": scratch.join(format!("{name}.gguf")),
+                    "realignConfig": config,
                 }))
                 .is_err(),
-                "Expected bad_rows[{idx}] to be rejected"
+                "Expected {name} to be rejected"
             );
+        };
+        let config = |rows: &[RealignRow]| {
+            json!({
+                "mode": "realign-b",
+                "diagnosticPromptSha256s": [diag],
+                "sites": [{ "target": "blk.63.ffn_down.weight", "rows": rows }]
+            })
+        };
+        for (name, rows) in [
+            ("cross-sample", cross_sample),
+            ("cross-group", cross_group),
+            ("cross-input", cross_input),
+            ("one-fit", one_fit),
+        ] {
+            rejected(name, config(&rows));
         }
 
-        // alternatingSteps forbidden unless alternating-ab
-        assert!(
-            run(json!({
-                "schemaVersion": 1,
-                "operation": "realign-factors",
-                "adapterPath": src,
-                "outputPath": scratch.join("bad-steps.gguf"),
-                "realignConfig": {
-                    "mode": "realign-b",
-                    "alternatingSteps": 2,
-                    "diagnosticPromptSha256s": [diag],
-                    "sites": [{ "target": "blk.63.ffn_down.weight", "rows": valid_rows }]
-                }
-            }))
-            .is_err()
-        );
+        // alternatingSteps requires alternating-ab. The other cases cover
+        // an out-of-range ridge and an unknown option.
+        for (name, field, value) in [
+            ("bad-steps", "alternatingSteps", json!(2)),
+            ("bad-ridge", "ridge", json!(1e-12)),
+            ("bad-field", "unknownOpt", json!(true)),
+        ] {
+            let mut invalid = config(&valid_rows);
+            invalid[field] = value;
+            rejected(name, invalid);
+        }
 
-        // Both rows and rowsPath provided must fail
+        // Each site needs exactly one of rows and rowsPath.
         let dummy_rows_path = scratch.join("dummy-rows.json");
         fs::write(&dummy_rows_path, b"[]").map_err(|e| e.to_string())?;
-        assert!(
-            run(json!({
-                "schemaVersion": 1,
-                "operation": "realign-factors",
-                "adapterPath": src,
-                "outputPath": scratch.join("both-rows.gguf"),
-                "realignConfig": {
-                    "mode": "realign-b",
-                    "diagnosticPromptSha256s": [diag],
-                    "sites": [{
-                        "target": "blk.63.ffn_down.weight",
-                        "rows": valid_rows,
-                        "rowsPath": dummy_rows_path
-                    }]
-                }
-            }))
-            .is_err()
-        );
+        let mut both = config(&valid_rows);
+        both["sites"][0]["rowsPath"] = json!(dummy_rows_path);
+        rejected("both-rows", both);
 
-        // Neither rows nor rowsPath provided must fail
-        assert!(
-            run(json!({
-                "schemaVersion": 1,
-                "operation": "realign-factors",
-                "adapterPath": src,
-                "outputPath": scratch.join("neither-rows.gguf"),
-                "realignConfig": {
-                    "mode": "realign-b",
-                    "diagnosticPromptSha256s": [diag],
-                    "sites": [{ "target": "blk.63.ffn_down.weight" }]
-                }
-            }))
-            .is_err()
-        );
-
-        // Ridge out of bounds must fail
-        assert!(
-            run(json!({
-                "schemaVersion": 1,
-                "operation": "realign-factors",
-                "adapterPath": src,
-                "outputPath": scratch.join("bad-ridge.gguf"),
-                "realignConfig": {
-                    "mode": "realign-b",
-                    "ridge": 1e-12,
-                    "diagnosticPromptSha256s": [diag],
-                    "sites": [{ "target": "blk.63.ffn_down.weight", "rows": valid_rows }]
-                }
-            }))
-            .is_err()
-        );
-
-        // Unknown field rejected
-        let bad_field: Result<Value, _> = run(json!({
-            "schemaVersion": 1,
-            "operation": "realign-factors",
-            "adapterPath": src,
-            "outputPath": scratch.join("bad-field.gguf"),
-            "realignConfig": {
-                "mode": "realign-b",
-                "unknownOpt": true,
-                "diagnosticPromptSha256s": [diag],
-                "sites": [{ "target": "blk.63.ffn_down.weight", "rows": valid_rows }]
-            }
-        }));
-        assert!(bad_field.is_err());
+        let mut neither = config(&valid_rows);
+        neither["sites"][0]
+            .as_object_mut()
+            .ok_or("Missing site.")?
+            .remove("rows");
+        rejected("neither-rows", neither);
 
         Ok(())
     }
