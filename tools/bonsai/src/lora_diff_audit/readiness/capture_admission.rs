@@ -138,6 +138,10 @@ struct CaptureReceipt {
 pub(in crate::lora_diff_audit) fn locked_server() -> crate::Result<(String, u64, String)> {
     let lock: Value =
         serde_json::from_str(PRISM_LOCK).map_err(|error| crate::cli::bounded_json_error(&error))?;
+    server_identity(&lock)
+}
+
+pub(super) fn server_identity(lock: &Value) -> crate::Result<(String, u64, String)> {
     let mut servers = lock["files"]
         .as_array()
         .ok_or("Compiled Prism lock lacks a file inventory.")?
