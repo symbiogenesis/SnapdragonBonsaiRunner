@@ -1775,13 +1775,89 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "End-to-end batch-4 resident multi-projection contract test keeps admission and rejection cases together."
-    )]
-    fn multi_projection_batch4_resident_binds_two_tensors_arena_and_queue_writes() -> Result<()> {
+    fn hmx_resident_result(
+        tokens: &[u32],
+        projections: &[&str],
+        batch: u32,
+        writes: u32,
+        streaming_bytes: u64,
+    ) -> Value {
+        let mut value = complete_result(tokens, ExecutionBackend::HmxBitplane);
+        for (key, val) in [
+            ("projections", json!(projections)),
+            ("residentHostWeights", json!(true)),
+            ("batchFourOperations", json!(batch == 4)),
+            ("nativeBatchOperations", json!(batch)),
+            ("integerAudit", json!("graph-parity-only")),
+            ("integerValuesCompared", json!(0)),
+            ("maximumOperations", json!(240)),
+            ("nativeOperationsSubmitted", json!(240)),
+            ("nativeOperationsCompleted", json!(240)),
+            ("nativeQueueWritesSubmitted", json!(writes)),
+            ("nativeQueueWritesCompleted", json!(writes)),
+            ("projectionsCompleted", json!(6)),
+            ("adapterCase", json!("none")),
+            ("adapterLoaded", json!(false)),
+            ("adapterSha256", Value::Null),
+            ("adapterScaleBits", json!(0)),
+            ("cpuBaselineAdapterLoaded", json!(false)),
+            ("cpuBaselineAdapterScaleBits", json!(0)),
+            ("cpuBackend", json!("scalar")),
+            ("rowWorkers", json!(1)),
+            (
+                "nativeResources",
+                json!({
+                    "residentWeightBytesPrepared": 2 * RESIDENT_WEIGHT_BYTES,
+                    "mappedAllocationBytes": streaming_bytes + 2 * RESIDENT_WEIGHT_BYTES,
+                }),
+            ),
+            (
+                "hostResidency",
+                json!({
+                    "tensorsPrepared": 2,
+                    "cacheHits": 4,
+                    "weightPayloadBytesPrepared": 2 * RESIDENT_WEIGHT_BYTES,
+                    "metadataPayloadBytes": 1280,
+                }),
+            ),
+        ] {
+            value[key] = val;
+        }
+        if batch == 10 {
+            value["batchTenOperations"] = json!(true);
+        }
+        value
+    }
+
+    fn check_resident_result(
+        request: &Request,
+        tokens: &[u32],
+        backend: ExecutionBackend,
+        value: &Value,
+        mutations: impl IntoIterator<Item = (&'static str, Value)>,
+    ) -> Result<()> {
         let driver = json!({"Path":"fixed-driver"});
+        let verify = |result_value: &Value| {
+            result(
+                &result_value.to_string(),
+                &"a".repeat(64),
+                tokens,
+                backend,
+                true,
+                &driver,
+            )
+        };
+        selection_result(&verify(value)?, request)?;
+        for (pointer, wrong) in mutations {
+            let mut changed = value.clone();
+            *changed.pointer_mut(pointer).ok_or("Test field missing.")? = wrong;
+            assert!(verify(&changed).is_err(), "Accepted mutation at {pointer}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn multi_projection_batch4_resident_binds_two_tensors_arena_and_queue_writes() -> Result<()> {
         let tokens = [42, 43, 128];
         let projections = ["blk.0.ffn_up.weight", "blk.0.ffn_gate.weight"];
         let mut req_val = request_value();
@@ -1811,92 +1887,39 @@ mod tests {
                 serde_json::from_value(invalid_req).map_err(|error| error.to_string())?;
             assert!(parsed.validate_selection().is_err());
         }
-        let mut value = complete_result(&tokens, ExecutionBackend::HmxBitplane);
-        for (key, val) in [
-            ("projections", json!(projections)),
-            ("residentHostWeights", json!(true)),
-            ("batchFourOperations", json!(true)),
-            ("nativeBatchOperations", json!(4)),
-            ("integerAudit", json!("graph-parity-only")),
-            ("integerValuesCompared", json!(0)),
-            ("maximumOperations", json!(240)),
-            ("nativeOperationsSubmitted", json!(240)),
-            ("nativeOperationsCompleted", json!(240)),
-            ("nativeQueueWritesSubmitted", json!(60)),
-            ("nativeQueueWritesCompleted", json!(60)),
-            ("projectionsCompleted", json!(6)),
-            ("adapterCase", json!("none")),
-            ("adapterLoaded", json!(false)),
-            ("adapterSha256", Value::Null),
-            ("adapterScaleBits", json!(0)),
-            ("cpuBaselineAdapterLoaded", json!(false)),
-            ("cpuBaselineAdapterScaleBits", json!(0)),
-            ("cpuBackend", json!("scalar")),
-            ("rowWorkers", json!(1)),
-            (
-                "nativeResources",
-                json!({
-                    "residentWeightBytesPrepared": 2 * RESIDENT_WEIGHT_BYTES,
-                    "mappedAllocationBytes": BATCH_STREAMING_MAPPED_BYTES + 2 * RESIDENT_WEIGHT_BYTES,
-                }),
-            ),
-            (
-                "hostResidency",
-                json!({
-                    "tensorsPrepared": 2,
-                    "cacheHits": 4,
-                    "weightPayloadBytesPrepared": 2 * RESIDENT_WEIGHT_BYTES,
-                    "metadataPayloadBytes": 1280,
-                }),
-            ),
-        ] {
-            value[key] = val;
-        }
-        let accepted = result(
-            &value.to_string(),
-            &"a".repeat(64),
+        let value = hmx_resident_result(&tokens, &projections, 4, 60, BATCH_STREAMING_MAPPED_BYTES);
+        check_resident_result(
+            &valid_req,
             &tokens,
             ExecutionBackend::HmxBitplane,
-            true,
-            &driver,
-        )?;
-        selection_result(&accepted, &valid_req)?;
-        for (pointer, wrong) in [
-            ("/projections", json!(["blk.0.ffn_up.weight"])),
-            ("/projectionsCompleted", json!(3)),
-            ("/nativeOperationsCompleted", json!(120)),
-            ("/nativeQueueWritesCompleted", json!(30)),
-            ("/hostResidency/tensorsPrepared", json!(1)),
-            ("/hostResidency/cacheHits", json!(2)),
-            (
-                "/nativeResources/residentWeightBytesPrepared",
-                json!(RESIDENT_WEIGHT_BYTES),
-            ),
-            (
-                "/nativeResources/mappedAllocationBytes",
-                json!(BATCH_RESIDENT_MAPPED_BYTES),
-            ),
-        ] {
-            let mut changed = value.clone();
-            *changed.pointer_mut(pointer).ok_or("Test field missing.")? = wrong;
-            assert!(
-                result(
-                    &changed.to_string(),
-                    &"a".repeat(64),
-                    &tokens,
-                    ExecutionBackend::HmxBitplane,
-                    true,
-                    &driver
-                )
-                .is_err()
-            );
-        }
-        Ok(())
+            &value,
+            [
+                ("/projections", json!([])),
+                ("/projections", json!(["blk.0.ffn_up.weight", null])),
+                (
+                    "/projections",
+                    json!(["blk.0.ffn_up.weight", "blk.0.ffn_up.weight"]),
+                ),
+                ("/projections", json!(["blk.0.ffn_up.weight"])),
+                ("/projectionsCompleted", json!(3)),
+                ("/nativeOperationsCompleted", json!(120)),
+                ("/nativeQueueWritesCompleted", json!(30)),
+                ("/hostResidency/tensorsPrepared", json!(1)),
+                ("/hostResidency/cacheHits", json!(2)),
+                (
+                    "/nativeResources/residentWeightBytesPrepared",
+                    json!(RESIDENT_WEIGHT_BYTES),
+                ),
+                (
+                    "/nativeResources/mappedAllocationBytes",
+                    json!(BATCH_RESIDENT_MAPPED_BYTES),
+                ),
+            ],
+        )
     }
 
     #[test]
     fn multi_projection_batch10_resident_binds_two_tensors_arena_and_queue_writes() -> Result<()> {
-        let driver = json!({"Path":"fixed-driver"});
         let tokens = [42, 43, 128];
         let projections = ["blk.0.ffn_up.weight", "blk.0.ffn_gate.weight"];
         let mut req_val = request_value();
@@ -1918,81 +1941,28 @@ mod tests {
             serde_json::from_value(conflicting).map_err(|error| error.to_string())?;
         assert!(conflicting_req.validate_selection().is_err());
 
-        let mut value = complete_result(&tokens, ExecutionBackend::HmxBitplane);
-        for (key, val) in [
-            ("projections", json!(projections)),
-            ("residentHostWeights", json!(true)),
-            ("batchFourOperations", json!(false)),
-            ("batchTenOperations", json!(true)),
-            ("nativeBatchOperations", json!(10)),
-            ("integerAudit", json!("graph-parity-only")),
-            ("integerValuesCompared", json!(0)),
-            ("maximumOperations", json!(240)),
-            ("nativeOperationsSubmitted", json!(240)),
-            ("nativeOperationsCompleted", json!(240)),
-            ("nativeQueueWritesSubmitted", json!(24)),
-            ("nativeQueueWritesCompleted", json!(24)),
-            ("projectionsCompleted", json!(6)),
-            ("adapterCase", json!("none")),
-            ("adapterLoaded", json!(false)),
-            ("adapterSha256", Value::Null),
-            ("adapterScaleBits", json!(0)),
-            ("cpuBaselineAdapterLoaded", json!(false)),
-            ("cpuBaselineAdapterScaleBits", json!(0)),
-            ("cpuBackend", json!("scalar")),
-            ("rowWorkers", json!(1)),
-            (
-                "nativeResources",
-                json!({
-                    "residentWeightBytesPrepared": 2 * RESIDENT_WEIGHT_BYTES,
-                    "mappedAllocationBytes": BATCH10_STREAMING_MAPPED_BYTES + 2 * RESIDENT_WEIGHT_BYTES,
-                }),
-            ),
-            (
-                "hostResidency",
-                json!({
-                    "tensorsPrepared": 2,
-                    "cacheHits": 4,
-                    "weightPayloadBytesPrepared": 2 * RESIDENT_WEIGHT_BYTES,
-                    "metadataPayloadBytes": 1280,
-                }),
-            ),
-        ] {
-            value[key] = val;
-        }
-        let accepted = result(
-            &value.to_string(),
-            &"a".repeat(64),
+        let value = hmx_resident_result(
+            &tokens,
+            &projections,
+            10,
+            24,
+            BATCH10_STREAMING_MAPPED_BYTES,
+        );
+        check_resident_result(
+            &valid_req,
             &tokens,
             ExecutionBackend::HmxBitplane,
-            true,
-            &driver,
-        )?;
-        selection_result(&accepted, &valid_req)?;
-        for (pointer, wrong) in [
-            ("/nativeBatchOperations", json!(4)),
-            ("/nativeQueueWritesSubmitted", json!(60)),
-            ("/nativeQueueWritesCompleted", json!(23)),
-            (
-                "/nativeResources/mappedAllocationBytes",
-                json!(BATCH10_RESIDENT_MAPPED_BYTES),
-            ),
-        ] {
-            let mut changed = value.clone();
-            *changed.pointer_mut(pointer).ok_or("Test field missing.")? = wrong;
-            assert!(
-                result(
-                    &changed.to_string(),
-                    &"a".repeat(64),
-                    &tokens,
-                    ExecutionBackend::HmxBitplane,
-                    true,
-                    &driver
-                )
-                .is_err()
-            );
-        }
-        Ok(())
+            &value,
+            [
+                ("/nativeBatchOperations", json!(4)),
+                ("/nativeQueueWritesSubmitted", json!(60)),
+                ("/nativeQueueWritesCompleted", json!(23)),
+                (
+                    "/nativeResources/mappedAllocationBytes",
+                    json!(BATCH10_RESIDENT_MAPPED_BYTES),
+                ),
+            ],
+        )
     }
 
     #[test]
@@ -2002,7 +1972,6 @@ mod tests {
     )]
     fn native_q2_resident_result_binds_single_op_queue_writes_and_bounded_tolerance() -> Result<()>
     {
-        let driver = json!({"Path":"fixed-driver"});
         let tokens = [42, 43, 128];
         let projections = ["blk.0.ffn_up.weight", "blk.0.ffn_gate.weight"];
         let mut req_val = request_value();
@@ -2039,103 +2008,9 @@ mod tests {
             expected_resident_weight_bytes(&multi_layer, ExecutionBackend::NativeQ2)?,
             212_336_640
         );
-        let full_arena = [
-            "blk.0.ffn_up.weight",
-            "blk.0.ffn_gate.weight",
-            "blk.0.ffn_down.weight",
-            "blk.0.attn_qkv.weight",
-            "blk.0.attn_gate.weight",
-            "blk.0.ssm_out.weight",
-            "blk.1.ffn_up.weight",
-            "blk.1.ffn_gate.weight",
-            "blk.1.ffn_down.weight",
-            "blk.1.attn_qkv.weight",
-            "blk.1.attn_gate.weight",
-            "blk.1.ssm_out.weight",
-            "blk.2.ffn_up.weight",
-            "blk.2.ffn_gate.weight",
-            "blk.2.ffn_down.weight",
-            "blk.2.attn_qkv.weight",
-            "blk.2.attn_gate.weight",
-            "blk.2.ssm_out.weight",
-            "blk.3.ffn_up.weight",
-            "blk.3.ffn_gate.weight",
-            "blk.3.ffn_down.weight",
-            "blk.3.attn_q.weight",
-            "blk.3.attn_k.weight",
-            "blk.3.attn_v.weight",
-            "blk.3.attn_output.weight",
-            "blk.4.ffn_up.weight",
-            "blk.4.ffn_gate.weight",
-            "blk.4.ffn_down.weight",
-        ];
-        assert_eq!(
-            expected_resident_weight_bytes(&full_arena, ExecutionBackend::NativeQ2)?,
-            502_824_960
-        );
-        let dual_arena = [
-            "blk.0.ffn_up.weight",
-            "blk.0.ffn_gate.weight",
-            "blk.0.ffn_down.weight",
-            "blk.0.attn_qkv.weight",
-            "blk.0.attn_gate.weight",
-            "blk.0.ssm_out.weight",
-            "blk.1.ffn_up.weight",
-            "blk.1.ffn_gate.weight",
-            "blk.1.ffn_down.weight",
-            "blk.1.attn_qkv.weight",
-            "blk.1.attn_gate.weight",
-            "blk.1.ssm_out.weight",
-            "blk.2.ffn_up.weight",
-            "blk.2.ffn_gate.weight",
-            "blk.2.ffn_down.weight",
-            "blk.2.attn_qkv.weight",
-            "blk.2.attn_gate.weight",
-            "blk.2.ssm_out.weight",
-            "blk.3.ffn_up.weight",
-            "blk.3.ffn_gate.weight",
-            "blk.3.ffn_down.weight",
-            "blk.3.attn_q.weight",
-            "blk.3.attn_k.weight",
-            "blk.3.attn_v.weight",
-            "blk.3.attn_output.weight",
-            "blk.4.ffn_up.weight",
-            "blk.4.ffn_gate.weight",
-            "blk.4.ffn_down.weight",
-            "blk.4.attn_qkv.weight",
-            "blk.4.attn_gate.weight",
-            "blk.4.ssm_out.weight",
-            "blk.5.ffn_up.weight",
-            "blk.5.ffn_gate.weight",
-            "blk.5.ffn_down.weight",
-            "blk.5.attn_qkv.weight",
-            "blk.5.attn_gate.weight",
-            "blk.5.ssm_out.weight",
-            "blk.6.ffn_up.weight",
-            "blk.6.ffn_gate.weight",
-            "blk.6.ffn_down.weight",
-            "blk.6.attn_qkv.weight",
-            "blk.6.attn_gate.weight",
-            "blk.6.ssm_out.weight",
-            "blk.7.ffn_up.weight",
-            "blk.7.ffn_gate.weight",
-            "blk.7.ffn_down.weight",
-            "blk.7.attn_q.weight",
-            "blk.7.attn_k.weight",
-            "blk.7.attn_v.weight",
-            "blk.7.attn_output.weight",
-            "blk.8.ffn_up.weight",
-            "blk.8.ffn_gate.weight",
-            "blk.8.ffn_down.weight",
-            "blk.8.attn_qkv.weight",
-            "blk.8.attn_gate.weight",
-            "blk.8.ssm_out.weight",
-        ];
-        assert_eq!(
-            expected_resident_weight_bytes(&dual_arena, ExecutionBackend::NativeQ2)?,
-            962_887_680
-        );
-        let quad_arena: Vec<String> = (0_u32..18)
+        // The one-, two- and four-arena cases are exact prefixes of the
+        // six-arena layer inventory. Keep expected sizes independent of the policy.
+        let inventory: Vec<String> = (0_u32..27)
             .flat_map(|layer| {
                 let suffixes: &[&str] = if (layer + 1).is_multiple_of(4) {
                     &[
@@ -2162,61 +2037,31 @@ mod tests {
                     .map(move |suffix| format!("blk.{layer}.{suffix}"))
             })
             .collect();
-        let quad_arena_refs: Vec<&str> = quad_arena.iter().map(String::as_str).collect();
-        assert_eq!(quad_arena_refs.len(), 112);
-        assert_eq!(
-            expected_resident_weight_bytes(&quad_arena_refs, ExecutionBackend::NativeQ2)?,
-            1_925_775_360
-        );
-        let mut quad_req_val = request_value();
-        quad_req_val["executionBackend"] = json!("native-q2");
-        quad_req_val["residentHostWeights"] = json!(true);
-        quad_req_val["tokenIds"] = json!(tokens);
-        quad_req_val["projections"] = json!(quad_arena);
-        let quad_req: Request =
-            serde_json::from_value(quad_req_val).map_err(|error| error.to_string())?;
-        quad_req.validate_selection()?;
-        let six_arena: Vec<String> = (0_u32..27)
-            .flat_map(|layer| {
-                let suffixes: &[&str] = if (layer + 1).is_multiple_of(4) {
-                    &[
-                        "ffn_up.weight",
-                        "ffn_gate.weight",
-                        "ffn_down.weight",
-                        "attn_q.weight",
-                        "attn_k.weight",
-                        "attn_v.weight",
-                        "attn_output.weight",
-                    ]
-                } else {
-                    &[
-                        "ffn_up.weight",
-                        "ffn_gate.weight",
-                        "ffn_down.weight",
-                        "attn_qkv.weight",
-                        "attn_gate.weight",
-                        "ssm_out.weight",
-                    ]
-                };
-                suffixes
-                    .iter()
-                    .map(move |suffix| format!("blk.{layer}.{suffix}"))
-            })
-            .collect();
-        let six_arena_refs: Vec<&str> = six_arena.iter().map(String::as_str).collect();
-        assert_eq!(six_arena_refs.len(), 168);
-        assert_eq!(
-            expected_resident_weight_bytes(&six_arena_refs, ExecutionBackend::NativeQ2)?,
-            2_888_663_040
-        );
-        let mut six_req_val = request_value();
-        six_req_val["executionBackend"] = json!("native-q2");
-        six_req_val["residentHostWeights"] = json!(true);
-        six_req_val["tokenIds"] = json!(tokens);
-        six_req_val["projections"] = json!(six_arena);
-        let six_req: Request =
-            serde_json::from_value(six_req_val).map_err(|error| error.to_string())?;
-        six_req.validate_selection()?;
+        let names: Vec<&str> = inventory.iter().map(String::as_str).collect();
+        assert_eq!(names.len(), 168);
+        assert_eq!(names[27], "blk.4.ffn_down.weight");
+        assert_eq!(names[56], "blk.9.ffn_up.weight");
+        assert_eq!(names[112], "blk.18.ffn_up.weight");
+        for (count, bytes) in [
+            (28, 502_824_960_u64),
+            (56, 962_887_680),
+            (112, 1_925_775_360),
+            (168, 2_888_663_040),
+        ] {
+            let projections = &names[..count];
+            assert_eq!(
+                expected_resident_weight_bytes(projections, ExecutionBackend::NativeQ2)?,
+                bytes,
+            );
+            let mut request = request_value();
+            request["executionBackend"] = json!("native-q2");
+            request["residentHostWeights"] = json!(true);
+            request["tokenIds"] = json!(tokens);
+            request["projections"] = json!(projections);
+            serde_json::from_value::<Request>(request)
+                .map_err(|error| error.to_string())?
+                .validate_selection()?;
+        }
         assert!(
             expected_resident_weight_bytes(&multi_layer, ExecutionBackend::GuardedHvx).is_err()
         );
@@ -2270,45 +2115,27 @@ mod tests {
         ] {
             value[key] = val;
         }
-        let accepted = result(
-            &value.to_string(),
-            &"a".repeat(64),
+        check_resident_result(
+            &valid_req,
             &tokens,
             ExecutionBackend::NativeQ2,
-            true,
-            &driver,
-        )?;
-        selection_result(&accepted, &valid_req)?;
-        for (pointer, wrong) in [
-            ("/maximumOperations", json!(240)),
-            ("/nativeOperationsCompleted", json!(240)),
-            ("/nativeQueueWritesCompleted", json!(24)),
-            ("/integerAudit", json!("graph-parity-only")),
-            ("/logitsBoundedTolerancePass", json!(false)),
-            ("/numericalTolerance/cosineSimilarity", json!(0.990)),
-            (
-                "/tokenComparisons/1/logitsBoundedTolerancePass",
-                json!(false),
-            ),
-            (
-                "/nativeResources/mappedAllocationBytes",
-                json!(NATIVE_Q2_RESIDENT_MAPPED_BYTES),
-            ),
-        ] {
-            let mut changed = value.clone();
-            *changed.pointer_mut(pointer).ok_or("Test field missing.")? = wrong;
-            assert!(
-                result(
-                    &changed.to_string(),
-                    &"a".repeat(64),
-                    &tokens,
-                    ExecutionBackend::NativeQ2,
-                    true,
-                    &driver
-                )
-                .is_err()
-            );
-        }
-        Ok(())
+            &value,
+            [
+                ("/maximumOperations", json!(240)),
+                ("/nativeOperationsCompleted", json!(240)),
+                ("/nativeQueueWritesCompleted", json!(24)),
+                ("/integerAudit", json!("graph-parity-only")),
+                ("/logitsBoundedTolerancePass", json!(false)),
+                ("/numericalTolerance/cosineSimilarity", json!(0.990)),
+                (
+                    "/tokenComparisons/1/logitsBoundedTolerancePass",
+                    json!(false),
+                ),
+                (
+                    "/nativeResources/mappedAllocationBytes",
+                    json!(NATIVE_Q2_RESIDENT_MAPPED_BYTES),
+                ),
+            ],
+        )
     }
 }
