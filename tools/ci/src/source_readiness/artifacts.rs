@@ -375,7 +375,7 @@ pub(super) fn check_prism(
 mod tests {
     use super::super::{
         Scope, inventory, reconcile,
-        tests::{REVISION, job, workflow},
+        tests::{REVISION, job, sha256_hex, workflow, zip_fixture},
     };
     use super::*;
     use crate::impact::workspace::ScratchDir;
@@ -565,29 +565,6 @@ mod tests {
         Ok(())
     }
 
-    fn prism_zip(entries: &[(&str, &[u8])]) -> Result<Vec<u8>> {
-        use std::io::{Cursor, Write as _};
-        use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
-
-        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-        for (name, bytes) in entries {
-            writer
-                .start_file(*name, options)
-                .map_err(|error| error.to_string())?;
-            writer.write_all(bytes).map_err(|error| error.to_string())?;
-        }
-        Ok(writer
-            .finish()
-            .map_err(|error| error.to_string())?
-            .into_inner())
-    }
-
-    fn sha256_hex(bytes: &[u8]) -> Result<String> {
-        let digest = bonsai_native_hash::hash_bytes(bytes).map_err(|error| error.to_string())?;
-        Ok(const_hex::encode(digest))
-    }
-
     #[test]
     fn prism_archives_require_bytes_digests_and_commit_bindings() -> Result<()> {
         let staging = ScratchDir::new("Bonsai-PrismArchives")?;
@@ -659,7 +636,7 @@ mod tests {
                     "RunAttempt": "2"
                 }))
                 .map_err(|e| e.to_string())?;
-                prism_zip(&[
+                zip_fixture(&[
                     (&format!("{name}.receipt.json"), &receipt),
                     (&format!("{name}.zip"), inner_bytes),
                 ])?
@@ -698,12 +675,12 @@ mod tests {
                         "coverage": {"shards": []}
                     }))
                     .map_err(|e| e.to_string())?;
-                    prism_zip(&[
+                    zip_fixture(&[
                         ("command-results.json", &cmd_results),
                         ("correctness-shard.json", &shard_json),
                     ])?
                 } else {
-                    prism_zip(&[("command-results.json", &cmd_results)])?
+                    zip_fixture(&[("command-results.json", &cmd_results)])?
                 }
             } else if name.starts_with("source-package-") {
                 let receipt = serde_json::to_vec(&json!({
@@ -718,7 +695,7 @@ mod tests {
                 .map_err(|e| e.to_string())?;
                 let commands = serde_json::to_vec(&json!([{"argv": ["cargo", "package"]}]))
                     .map_err(|e| e.to_string())?;
-                prism_zip(&[
+                zip_fixture(&[
                     ("receipt.json", &receipt),
                     ("commands.json", &commands),
                     ("consumer/Cargo.lock", b"# lock\n"),
@@ -732,7 +709,7 @@ mod tests {
                     "Mutants": [{"Name": "ZeroScale", "Test": "guard_zero_scale_boundary", "Compiled": true, "Killed": true}]
                 }))
                 .map_err(|e| e.to_string())?;
-                prism_zip(&[("mutation-results.json", &receipt)])?
+                zip_fixture(&[("mutation-results.json", &receipt)])?
             } else if name.starts_with("prism-runtime-regression-") {
                 let receipt = serde_json::to_vec(&json!({
                     "SchemaVersion": 1,
@@ -744,7 +721,7 @@ mod tests {
                     "CaseFailures": []
                 }))
                 .map_err(|e| e.to_string())?;
-                prism_zip(&[("regression.json", &receipt)])?
+                zip_fixture(&[("regression.json", &receipt)])?
             } else {
                 let runtime = serde_json::to_vec(&json!({
                     "SchemaVersion": 1,
@@ -764,7 +741,7 @@ mod tests {
                     "NativeRuntimeCommit": REVISION
                 }))
                 .map_err(|e| e.to_string())?;
-                prism_zip(&[
+                zip_fixture(&[
                     ("native/runtime-receipt.json", &runtime),
                     ("native/supervision.json", &supervision),
                     ("native/result.json", &result),

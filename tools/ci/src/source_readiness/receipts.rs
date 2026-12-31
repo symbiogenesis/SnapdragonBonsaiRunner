@@ -1129,11 +1129,10 @@ pub(super) fn inspect_archive_receipts<R: Read + Seek>(
     }
 }
 
-pub(super) fn verify_foundation_archives(
+fn verify_archives(
     directory: &Path,
-    run: &Run,
-    revision: &str,
     archive_verification: &ArchiveVerification,
+    mut inspect: impl FnMut(File, &str, &mut ArchiveReceiptVerification),
 ) -> ArchiveReceiptVerification {
     let mut report = ArchiveReceiptVerification::default();
     if let Some(error) = &archive_verification.directory_error {
@@ -1145,33 +1144,12 @@ pub(super) fn verify_foundation_archives(
         });
         return report;
     }
-    let mut consistency = RunConsistency::default();
+
     for (name, id) in &archive_verification.verified {
         let path = directory.join(format!("{id}.zip"));
         match open_plain_file(&path, u64::MAX) {
-            Ok(file) => inspect_archive_receipts(
-                file,
-                name,
-                run.id,
-                run.run_attempt,
-                revision,
-                &mut consistency,
-                &mut report,
-            ),
-            Err(error) => {
-                let message = error.to_string();
-                report
-                    .failures
-                    .entry(name.clone())
-                    .or_default()
-                    .push(message.clone());
-                report.findings.push(ReceiptFinding {
-                    archive: name.clone(),
-                    entry: None,
-                    status: "failed".into(),
-                    message,
-                });
-            }
+            Ok(file) => inspect(file, name, &mut report),
+            Err(error) => push_archive_failure(&mut report, name, None, error.to_string()),
         }
     }
     report.complete = archive_verification.complete
@@ -1179,6 +1157,26 @@ pub(super) fn verify_foundation_archives(
         && report.failures.is_empty()
         && report.run_conflicts.is_empty();
     report
+}
+
+pub(super) fn verify_foundation_archives(
+    directory: &Path,
+    run: &Run,
+    revision: &str,
+    archive_verification: &ArchiveVerification,
+) -> ArchiveReceiptVerification {
+    let mut consistency = RunConsistency::default();
+    verify_archives(directory, archive_verification, |file, name, report| {
+        inspect_archive_receipts(
+            file,
+            name,
+            run.id,
+            run.run_attempt,
+            revision,
+            &mut consistency,
+            report,
+        );
+    })
 }
 
 const PRISM_REPOSITORY_URL: &str = "https://github.com/symbiogenesis/prism-inference";
@@ -2140,51 +2138,19 @@ pub(super) fn verify_prism_archives(
     pin: Option<&PrismRuntimePin>,
     archive_verification: &ArchiveVerification,
 ) -> ArchiveReceiptVerification {
-    let mut report = ArchiveReceiptVerification::default();
-    if let Some(error) = &archive_verification.directory_error {
-        report.findings.push(ReceiptFinding {
-            archive: String::new(),
-            entry: None,
-            status: "failed".into(),
-            message: error.clone(),
-        });
-        return report;
-    }
-    let mut target_consistency: BTreeMap<String, RunConsistency> = BTreeMap::new();
-    for (name, id) in &archive_verification.verified {
-        let path = directory.join(format!("{id}.zip"));
-        match open_plain_file(&path, u64::MAX) {
-            Ok(file) => inspect_prism_archive_receipts(
-                file,
-                name,
-                run.id,
-                run.run_attempt,
-                revision,
-                pin,
-                &mut target_consistency,
-                &mut report,
-            ),
-            Err(error) => {
-                let message = error.to_string();
-                report
-                    .failures
-                    .entry(name.clone())
-                    .or_default()
-                    .push(message.clone());
-                report.findings.push(ReceiptFinding {
-                    archive: name.clone(),
-                    entry: None,
-                    status: "failed".into(),
-                    message,
-                });
-            }
-        }
-    }
-    report.complete = archive_verification.complete
-        && report.missing.is_empty()
-        && report.failures.is_empty()
-        && report.run_conflicts.is_empty();
-    report
+    let mut target_consistency = BTreeMap::new();
+    verify_archives(directory, archive_verification, |file, name, report| {
+        inspect_prism_archive_receipts(
+            file,
+            name,
+            run.id,
+            run.run_attempt,
+            revision,
+            pin,
+            &mut target_consistency,
+            report,
+        );
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -3147,35 +3113,11 @@ pub(super) fn build_readiness_summary(
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Cursor, Write as _};
-
-    use serde_json::json;
-    use zip::{ZipWriter, write::SimpleFileOptions};
-
-    use super::super::tests::REVISION;
+    use super::super::tests::{REVISION, zip_fixture};
     use super::*;
     use crate::impact::workspace::ScratchDir;
-
-    fn zip_fixture(entries: &[(&str, &[u8])]) -> Result<Vec<u8>> {
-        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-        for (name, bytes) in entries {
-            if name.ends_with('/') {
-                writer
-                    .add_directory(*name, options)
-                    .map_err(|error| error.to_string())?;
-            } else {
-                writer
-                    .start_file(*name, options)
-                    .map_err(|error| error.to_string())?;
-                writer.write_all(bytes).map_err(|error| error.to_string())?;
-            }
-        }
-        Ok(writer
-            .finish()
-            .map_err(|error| error.to_string())?
-            .into_inner())
-    }
+    use serde_json::json;
+    use std::io::Cursor;
 
     #[test]
     fn archive_receipts_verify_exact_run_attempt_and_revision() -> Result<()> {

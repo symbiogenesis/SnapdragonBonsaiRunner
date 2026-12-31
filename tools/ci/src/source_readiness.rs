@@ -1263,17 +1263,23 @@ mod tests {
         }
     }
 
-    fn zip_bytes(entries: &[(&str, &[u8])]) -> Result<Vec<u8>> {
+    pub(super) fn zip_fixture(entries: &[(&str, &[u8])]) -> Result<Vec<u8>> {
         use std::io::{Cursor, Write as _};
         use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         for (name, bytes) in entries {
-            writer
-                .start_file(*name, options)
-                .map_err(|error| error.to_string())?;
-            writer.write_all(bytes).map_err(|error| error.to_string())?;
+            if name.ends_with('/') {
+                writer
+                    .add_directory(*name, options)
+                    .map_err(|error| error.to_string())?;
+            } else {
+                writer
+                    .start_file(*name, options)
+                    .map_err(|error| error.to_string())?;
+                writer.write_all(bytes).map_err(|error| error.to_string())?;
+            }
         }
         Ok(writer
             .finish()
@@ -1281,7 +1287,7 @@ mod tests {
             .into_inner())
     }
 
-    fn sha256_hex(bytes: &[u8]) -> Result<String> {
+    pub(super) fn sha256_hex(bytes: &[u8]) -> Result<String> {
         let digest = bonsai_native_hash::hash_bytes(bytes).map_err(|error| error.to_string())?;
         Ok(const_hex::encode(digest))
     }
@@ -1472,7 +1478,7 @@ mod tests {
                     "Checks": [{"Name": name, "Passed": true, "ExitCode": 0}]
                 }))
                 .map_err(|e| e.to_string())?;
-                zip_bytes(&[("rust-checks.json", &receipt)])?
+                zip_fixture(&[("rust-checks.json", &receipt)])?
             } else if name.starts_with("bonsai-tools-windows-arm64-") {
                 let receipt = serde_json::to_vec(&json!({
                     "SchemaVersion": 3,
@@ -1483,7 +1489,7 @@ mod tests {
                     "Files": [{"Name": "bonsai-tools.exe", "Bytes": 128, "Sha256": "d".repeat(64)}]
                 }))
                 .map_err(|e| e.to_string())?;
-                zip_bytes(&[("receipt.json", &receipt)])?
+                zip_fixture(&[("receipt.json", &receipt)])?
             } else if name.starts_with("gguf-integration-") {
                 let receipt = serde_json::to_vec(&json!({
                     "kind": "native-gguf-integration",
@@ -1493,9 +1499,9 @@ mod tests {
                     "cases": ["gguf-fixture-1"]
                 }))
                 .map_err(|e| e.to_string())?;
-                zip_bytes(&[("checks.json", &receipt)])?
+                zip_fixture(&[("checks.json", &receipt)])?
             } else {
-                zip_bytes(&[("bonsai-ci", b"planner-binary")])?
+                zip_fixture(&[("bonsai-ci", b"planner-binary")])?
             };
             let digest = sha256_hex(&bytes)?;
             std::fs::write(foundation_dir.join(format!("{artifact_id}.zip")), &bytes)
@@ -1591,7 +1597,7 @@ mod tests {
                     "RunAttempt": 2
                 }))
                 .map_err(|e| e.to_string())?;
-                zip_bytes(&[
+                zip_fixture(&[
                     (&format!("{name}.receipt.json"), &receipt),
                     (&format!("{name}.zip"), inner_bytes),
                 ])?
@@ -1629,12 +1635,12 @@ mod tests {
                         "coverage": {}
                     }))
                     .map_err(|e| e.to_string())?;
-                    zip_bytes(&[
+                    zip_fixture(&[
                         ("command-results.json", &cmds),
                         ("correctness-shard.json", &shard_json),
                     ])?
                 } else {
-                    zip_bytes(&[("command-results.json", &cmds)])?
+                    zip_fixture(&[("command-results.json", &cmds)])?
                 }
             } else if name.starts_with("source-package-") {
                 let receipt = serde_json::to_vec(&json!({
@@ -1648,7 +1654,7 @@ mod tests {
                 .map_err(|e| e.to_string())?;
                 let cmds = serde_json::to_vec(&json!([{"argv": ["cargo", "package"]}]))
                     .map_err(|e| e.to_string())?;
-                zip_bytes(&[
+                zip_fixture(&[
                     ("receipt.json", &receipt),
                     ("commands.json", &cmds),
                     ("Cargo.lock", b"# lock\n"),
@@ -1665,7 +1671,7 @@ mod tests {
                     "Mutants": [{"Name": "ZeroScale", "Test": "guard_zero_scale_boundary", "Compiled": true, "Killed": true}]
                 }))
                 .map_err(|e| e.to_string())?;
-                zip_bytes(&[("mutation-results.json", &receipt)])?
+                zip_fixture(&[("mutation-results.json", &receipt)])?
             } else if name.starts_with("prism-runtime-regression-") {
                 let receipt = serde_json::to_vec(&json!({
                     "SchemaVersion": 1,
@@ -1677,7 +1683,7 @@ mod tests {
                     "CaseFailures": []
                 }))
                 .map_err(|e| e.to_string())?;
-                zip_bytes(&[("regression.json", &receipt)])?
+                zip_fixture(&[("regression.json", &receipt)])?
             } else {
                 let rt = serde_json::to_vec(&json!({
                     "SchemaVersion": 1,
@@ -1697,7 +1703,7 @@ mod tests {
                     "NativeRuntimeCommit": REVISION
                 }))
                 .map_err(|e| e.to_string())?;
-                zip_bytes(&[
+                zip_fixture(&[
                     ("native/runtime-receipt.json", &rt),
                     ("native/supervision.json", &sup),
                     ("native/result.json", &res),
