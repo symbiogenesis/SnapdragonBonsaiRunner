@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::{
     CLEANUP_RESERVE_SECONDS, DiscoveryProfile, MAX_TIME_BUDGET_SECONDS, MIN_TIME_BUDGET_SECONDS,
-    VisionMemoryStage, vision_memory_observation,
+    VisionMemoryStage, VisionWorkload, vision_memory_observation,
 };
 
 pub(in crate::lora_diff_audit) const REQUESTS: u32 = 6;
@@ -20,13 +20,14 @@ const X2_TILED_RECEIPT: &[u8] =
     include_bytes!("../../../../../docs/evidence/zwz2-pq2-x2-tiled-discovery.json");
 
 pub(super) struct TimingReference {
-    receipt: Value,
-    completed: usize,
-    longest: Duration,
+    pub(super) receipt: Value,
+    pub(super) completed: usize,
+    pub(super) longest: Duration,
+    bytes: &'static [u8],
 }
 
 impl TimingReference {
-    fn load_receipt(bytes: &[u8]) -> crate::Result<Self> {
+    fn load_receipt(bytes: &'static [u8]) -> crate::Result<Self> {
         let mut record: Value = serde_json::from_slice(bytes)
             .map_err(|error| crate::cli::bounded_json_error(&error))?;
         let receipt = record["discovery"].take();
@@ -57,7 +58,35 @@ impl TimingReference {
             receipt,
             completed,
             longest,
+            bytes,
         })
+    }
+
+    pub(super) fn receipt_sha256(&self) -> String {
+        crate::identity::sha256(self.bytes)
+    }
+
+    // Replay both historical snapshots for planning. Live availability is
+    // checked again at capture, so only the required footprint belongs here.
+    pub(super) fn memory_requirements(
+        &self,
+        profile: DiscoveryProfile,
+        workload: VisionWorkload,
+    ) -> crate::Result<(u64, u64)> {
+        let config = profile.config("projector".into());
+        let required = |stage, field: &str| -> crate::Result<u64> {
+            let historical = self.receipt[field]["observedAvailablePhysicalBytes"]
+                .as_u64()
+                .ok_or("Missing X2 reference memory snapshot.")?;
+            Ok(
+                vision_memory_observation(&config, workload, historical, stage)?
+                    .required_available_physical_bytes,
+            )
+        };
+        Ok((
+            required(VisionMemoryStage::Selection, "memoryBeforeIntake")?,
+            required(VisionMemoryStage::BeforeSpawn, "memoryAdmission")?,
+        ))
     }
 
     pub(super) fn x2() -> crate::Result<Self> {
@@ -159,17 +188,14 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
         return Err("Expected a schema-1 discovery plan with a positive setupAndControlSeconds estimate and a 30..=900 second allowance.".into());
     }
     let profile = plan.profile.as_deref().unwrap_or("single-image");
-    let (capture_profile, receipt_bytes) = match profile {
-        "single-image" => (DiscoveryProfile::SingleImage, X2_RECEIPT),
-        "single-image-tiled" => (
-            DiscoveryProfile::SingleImageTiled {
-                prefill_row_workers: SnapdragonFamily::default_native_row_worker_budget(Some(
-                    SnapdragonFamily::X2EliteExtreme,
-                ))
-                .1,
-            },
-            X2_TILED_RECEIPT,
-        ),
+    let capture_profile = match profile {
+        "single-image" => DiscoveryProfile::SingleImage,
+        "single-image-tiled" => DiscoveryProfile::SingleImageTiled {
+            prefill_row_workers: SnapdragonFamily::default_native_row_worker_budget(Some(
+                SnapdragonFamily::X2EliteExtreme,
+            ))
+            .1,
+        },
         _ => {
             return Err(format!(
                 "Unsupported discovery plan profile '{profile}'; expected 'single-image' or 'single-image-tiled'."
@@ -211,24 +237,14 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
         .checked_mul(2)
         .ok_or("Discovery pair estimate overflow.")?;
     let receipt = &reference.receipt;
-    let config = capture_profile.config("projector".into());
-    // Replay the policy with the historical snapshot. Only the required
-    // footprint belongs in a plan. Live availability is checked at capture.
-    let required_bytes = |stage, field: &str| -> crate::Result<u64> {
-        let historical = receipt[field]["observedAvailablePhysicalBytes"]
-            .as_u64()
-            .ok_or("Missing X2 reference memory snapshot.")?;
-        Ok(vision_memory_observation(&config, None, historical, stage)?
-            .required_available_physical_bytes)
-    };
-    let before_intake = required_bytes(VisionMemoryStage::Selection, "memoryBeforeIntake")?;
-    let before_spawn = required_bytes(VisionMemoryStage::BeforeSpawn, "memoryAdmission")?;
+    let (before_intake, before_spawn) =
+        reference.memory_requirements(capture_profile, VisionWorkload::Comparison(None))?;
     Ok(json!({
         "schemaVersion": 1, "operation": "plan-discovery",
         "profile": profile,
         "paceSource": pace_source,
         "measuredPaceMilliseconds": plan.measured_pace_milliseconds,
-        "receiptSha256": crate::identity::sha256(receipt_bytes),
+        "receiptSha256": reference.receipt_sha256(),
         "processor": receipt["hostIdentity"]["processor_name"],
         "serverSha256": receipt["serverIdentity"]["sha256"],
         "modelSha256": receipt["modelIdentity"]["sha256"],

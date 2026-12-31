@@ -23,12 +23,13 @@ use super::super::readiness::{
     capture_admission::locked_server, hash_contract, with_vision_primary,
     zwz2_discovery::COMPLETION_CAP,
 };
-use super::server_arguments::calibrated_server_memory_bytes;
+use super::discovery_budget::TimingReference;
 use super::{
     CLEANUP_RESERVE_SECONDS, CaptureEndpoint, ChatCompletionOutcome, ChatRequestControls,
     DEFAULT_REASONING_EFFORT, DiscoveryProfile, DrG2CaptureConfig, HttpExchangeError,
     MAX_TIME_BUDGET_SECONDS, MIN_TIME_BUDGET_SECONDS, VisionMemoryObservation, VisionMemoryStage,
-    run_chat_completion, validate_output_path, validate_owner_clock_config,
+    VisionWorkload, run_chat_completion, validate_output_path, validate_owner_clock_config,
+    vision_memory_observation,
 };
 
 pub(in crate::lora_diff_audit) const TEXT_PARITY_PROMPT_ID: &str = "pq2-projector-text-parity";
@@ -40,10 +41,6 @@ const FIXED_IMAGE_REQUESTS: u32 = 6;
 const FIXED_TEXT_REQUESTS: u32 = 2;
 const TEXT_CONTROL_ESTIMATE: Duration = Duration::from_secs(15);
 const MIN_PRISM_VERSION_FOR_ZWZ2: (u64, u64, u64) = (0, 1, 55);
-const X2_RECEIPT: &[u8] =
-    include_bytes!("../../../../../docs/evidence/zwz2-pq2-x2-context4352.json");
-const X2_TILED_RECEIPT: &[u8] =
-    include_bytes!("../../../../../docs/evidence/zwz2-pq2-x2-tiled-discovery.json");
 const PRISM_LOCK: &str = include_str!("../../../../../config/prism-inference.lock.json");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,81 +105,6 @@ impl ProjectorCaptureProfile {
     }
 }
 
-struct X2Reference {
-    receipt: Value,
-    completed: usize,
-    longest: Duration,
-}
-
-impl X2Reference {
-    fn memory_requirements(
-        &self,
-        profile: ProjectorCaptureProfile,
-        adapter: AdapterMode,
-    ) -> crate::Result<(u64, u64)> {
-        let workers = SnapdragonFamily::default_native_row_worker_budget(Some(
-            SnapdragonFamily::X2EliteExtreme,
-        ))
-        .1;
-        let config = profile
-            .discovery_profile(workers)
-            .config("projector".into());
-        let adapter_bytes = match adapter {
-            AdapterMode::None => None,
-            AdapterMode::DaisyRose => Some(DaisyRoseLoraLock::compiled()?.bytes),
-        };
-        // Both arms run one server at a time. Only report required bytes here.
-        // Capture checks live availability again before each launch.
-        let required = |stage, field: &str| -> crate::Result<u64> {
-            let historical = self.receipt[field]["observedAvailablePhysicalBytes"]
-                .as_u64()
-                .ok_or("Missing X2 reference memory snapshot.")?;
-            Ok(
-                single_server_vision_memory_observation(&config, adapter_bytes, historical, stage)?
-                    .required_available_physical_bytes,
-            )
-        };
-        Ok((
-            required(VisionMemoryStage::Selection, "memoryBeforeIntake")?,
-            required(VisionMemoryStage::BeforeSpawn, "memoryAdmission")?,
-        ))
-    }
-
-    fn load(bytes: &[u8]) -> crate::Result<Self> {
-        let mut record: Value = serde_json::from_slice(bytes)
-            .map_err(|error| crate::cli::bounded_json_error(&error))?;
-        let receipt = record["discovery"].take();
-        let mut completed = 0;
-        let mut longest = Duration::ZERO;
-        for case in receipt["cases"]
-            .as_array()
-            .ok_or("Missing X2 timing cases.")?
-        {
-            for arm in case["attempts"]
-                .as_array()
-                .ok_or("Missing X2 timing arms.")?
-            {
-                if arm["answerStatus"] == "complete" {
-                    let millis = arm["wallMilliseconds"]
-                        .as_u64()
-                        .filter(|v| *v > 0)
-                        .ok_or("Missing X2 completion time.")?;
-                    longest = longest.max(Duration::from_millis(millis));
-                    completed += 1;
-                }
-            }
-        }
-        if completed == 0 {
-            return Err("No completed requests in the X2 timing reference.".into());
-        }
-        Ok(Self {
-            receipt,
-            completed,
-            longest,
-        })
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PlanProjectorCaptureRequest {
@@ -218,11 +140,11 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
     if plan.measured_pace_milliseconds == Some(0) {
         return Err("measuredPaceMilliseconds must be positive.".into());
     }
-    let receipt_bytes = match profile {
-        ProjectorCaptureProfile::SingleImage => X2_RECEIPT,
-        ProjectorCaptureProfile::SingleImageTiled => X2_TILED_RECEIPT,
-    };
-    let reference = X2Reference::load(receipt_bytes)?;
+    let workers =
+        SnapdragonFamily::default_native_row_worker_budget(Some(SnapdragonFamily::X2EliteExtreme))
+            .1;
+    let capture_profile = profile.discovery_profile(workers);
+    let reference = TimingReference::for_profile(capture_profile)?;
     let (pace, pace_source) = match (profile, plan.measured_pace_milliseconds) {
         (ProjectorCaptureProfile::SingleImageTiled, Some(millis)) => {
             (Duration::from_millis(millis), "measured-tiled")
@@ -250,7 +172,12 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
         + u128::from(plan.setup_and_control_seconds)
         + u128::from(reserve);
     let total = u64::try_from(total).map_err(|_| "Projector capture estimate overflow.")?;
-    let (before_intake, before_spawn) = reference.memory_requirements(profile, adapter_mode)?;
+    let adapter_bytes = match adapter_mode {
+        AdapterMode::None => None,
+        AdapterMode::DaisyRose => Some(DaisyRoseLoraLock::compiled()?.bytes),
+    };
+    let (before_intake, before_spawn) =
+        reference.memory_requirements(capture_profile, VisionWorkload::Projector(adapter_bytes))?;
     let receipt = &reference.receipt;
     Ok(json!({
         "schemaVersion": 1,
@@ -259,7 +186,7 @@ pub(in crate::lora_diff_audit) fn plan(value: Value) -> crate::Result<Value> {
         "adapterMode": adapter_mode.as_str(),
         "paceSource": pace_source,
         "measuredPaceMilliseconds": plan.measured_pace_milliseconds,
-        "receiptSha256": crate::identity::sha256(receipt_bytes),
+        "receiptSha256": reference.receipt_sha256(),
         "processor": receipt["hostIdentity"]["processor_name"],
         "serverSha256": receipt["serverIdentity"]["sha256"],
         "modelSha256": receipt["modelIdentity"]["sha256"],
@@ -659,35 +586,12 @@ pub(super) fn single_server_vision_memory_observation(
     available_bytes: u64,
     stage: VisionMemoryStage,
 ) -> crate::Result<VisionMemoryObservation> {
-    use bonsai_cpu_policy::{
-        DAISYROSE_SCRATCH_HEADROOM_BYTES, MMPROJ_RESERVE_BYTES,
-        context::{HOST_RESERVE_BYTES, STARTUP_RESERVE_BYTES},
-    };
-    let (base_bytes, _) = calibrated_server_memory_bytes(config)?;
-    let adapter_payload_bytes = adapter_bytes.unwrap_or(0);
-    let adapter_scratch = adapter_bytes.map_or(0, |_| DAISYROSE_SCRATCH_HEADROOM_BYTES);
-    let startup_reserve = match stage {
-        VisionMemoryStage::Selection => STARTUP_RESERVE_BYTES,
-        VisionMemoryStage::BeforeSpawn => 0,
-    };
-    let required_bytes = base_bytes
-        .checked_add(MMPROJ_RESERVE_BYTES)
-        .and_then(|bytes| bytes.checked_add(startup_reserve))
-        .and_then(|bytes| bytes.checked_add(adapter_payload_bytes))
-        .and_then(|bytes| bytes.checked_add(adapter_scratch))
-        .and_then(|bytes| bytes.checked_add(HOST_RESERVE_BYTES))
-        .ok_or("Projector capture single-server memory admission calculation overflowed.")?;
-    Ok(VisionMemoryObservation {
-        base_working_set_bytes_per_server: base_bytes,
-        projector_reserve_bytes_per_server: MMPROJ_RESERVE_BYTES,
-        startup_reserve_bytes_per_server: startup_reserve,
-        adapter_payload_bytes,
-        server_count: 1,
-        adapter_scratch_reserve_bytes: adapter_scratch,
-        host_reserve_bytes: HOST_RESERVE_BYTES,
-        required_available_physical_bytes: required_bytes,
-        observed_available_physical_bytes: available_bytes,
-    })
+    vision_memory_observation(
+        config,
+        VisionWorkload::Projector(adapter_bytes),
+        available_bytes,
+        stage,
+    )
 }
 
 pub(super) fn run_projector_chat_completion(

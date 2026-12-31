@@ -2847,7 +2847,7 @@ impl DiscoveryProfile {
     ) -> crate::Result<Value> {
         let memory = vision_memory_observation(
             &self.config(PathBuf::from("projector")),
-            None,
+            VisionWorkload::Comparison(None),
             available_bytes,
             if self == Self::Legacy8k {
                 VisionMemoryStage::Selection
@@ -2895,9 +2895,17 @@ impl VisionMemoryObservation {
     }
 }
 
+#[derive(Clone, Copy)]
+enum VisionWorkload {
+    // An adapter adds a second live server in a comparison, but projector
+    // arms always run sequentially. Both reserve one adapter payload.
+    Comparison(Option<u64>),
+    Projector(Option<u64>),
+}
+
 fn vision_memory_observation(
     config: &DrG2CaptureConfig,
-    candidate: Option<u64>,
+    workload: VisionWorkload,
     available_bytes: u64,
     stage: VisionMemoryStage,
 ) -> crate::Result<VisionMemoryObservation> {
@@ -2906,7 +2914,18 @@ fn vision_memory_observation(
         context::{HOST_RESERVE_BYTES, STARTUP_RESERVE_BYTES},
     };
     let (base_bytes, _) = server_arguments::calibrated_server_memory_bytes(config)?;
-    let server_count = if candidate.is_some() { 2 } else { 1 };
+    let (server_count, candidate, overflow) = match workload {
+        VisionWorkload::Comparison(bytes) => (
+            if bytes.is_some() { 2 } else { 1 },
+            bytes,
+            "DR-G2 vision memory admission calculation overflowed.",
+        ),
+        VisionWorkload::Projector(bytes) => (
+            1,
+            bytes,
+            "Projector capture single-server memory admission calculation overflowed.",
+        ),
+    };
     let candidate_bytes = candidate.unwrap_or(0);
     let adapter_scratch = candidate.map_or(0, |_| DAISYROSE_SCRATCH_HEADROOM_BYTES);
     // The CPU policy reserves startup slack when selecting a workload before
@@ -2922,7 +2941,7 @@ fn vision_memory_observation(
         .and_then(|bytes| bytes.checked_add(candidate_bytes))
         .and_then(|bytes| bytes.checked_add(adapter_scratch))
         .and_then(|bytes| bytes.checked_add(HOST_RESERVE_BYTES))
-        .ok_or("DR-G2 vision memory admission calculation overflowed.")?;
+        .ok_or(overflow)?;
     Ok(VisionMemoryObservation {
         base_working_set_bytes_per_server: base_bytes,
         projector_reserve_bytes_per_server: MMPROJ_RESERVE_BYTES,
