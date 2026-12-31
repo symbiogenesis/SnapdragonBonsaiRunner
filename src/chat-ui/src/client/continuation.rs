@@ -102,24 +102,8 @@ impl OpenFence {
     }
 }
 
-fn floor_char_boundary(text: &str, index: usize) -> usize {
-    let mut pos = index.min(text.len());
-    while pos > 0 && !text.is_char_boundary(pos) {
-        pos -= 1;
-    }
-    pos
-}
-
-fn ceil_char_boundary(text: &str, index: usize) -> usize {
-    let mut pos = index.min(text.len());
-    while pos < text.len() && !text.is_char_boundary(pos) {
-        pos += 1;
-    }
-    pos
-}
-
 fn tail_slice(text: &str, max_bytes: usize) -> &str {
-    let start = ceil_char_boundary(text, text.len().saturating_sub(max_bytes));
+    let start = text.ceil_char_boundary(text.len().saturating_sub(max_bytes));
     &text[start..]
 }
 
@@ -332,7 +316,7 @@ const fn is_word_byte(byte: u8) -> bool {
 
 fn find_overlap(prev_tail: &str, candidate: &str) -> usize {
     let max_len = prev_tail.len().min(candidate.len());
-    let mut len = floor_char_boundary(candidate, max_len);
+    let mut len = candidate.floor_char_boundary(max_len);
     while len >= 4 {
         let Some(prev_start) = prev_tail.len().checked_sub(len) else {
             break;
@@ -356,7 +340,7 @@ fn find_overlap(prev_tail: &str, candidate: &str) -> usize {
                 return len;
             }
         }
-        len = floor_char_boundary(candidate, len.saturating_sub(1));
+        len = candidate.floor_char_boundary(len.saturating_sub(1));
     }
     0
 }

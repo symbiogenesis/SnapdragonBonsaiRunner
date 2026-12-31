@@ -1,5 +1,5 @@
 //! Stateless queued-message tray presentation; callers own queue state and dispatch.
-use crate::window::{RichText, appearance, controls, egui, icons};
+use crate::window::{RichText, appearance, attachments::truncate_name, controls, egui, icons};
 
 pub(super) struct ItemView<'a> {
     pub(super) id: u64,
@@ -427,16 +427,6 @@ fn attachment_note(item: &ItemView<'_>) -> Option<String> {
         (1, Some(name)) => Some(truncate_name(name, 28)),
         (count, Some(name)) => Some(format!("{} +{}", truncate_name(name, 24), count - 1)),
         (count, None) => Some(format!("{count} attachments")),
-    }
-}
-
-fn truncate_name(name: &str, max_chars: usize) -> String {
-    let mut chars = name.chars();
-    let prefix: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{prefix}…")
-    } else {
-        prefix
     }
 }
 
