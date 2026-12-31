@@ -1,5 +1,5 @@
 //! Local conversation filtering. Cached matches never retain a second transcript.
-use super::{Transcript, egui, workspace::Conversation};
+use super::{Transcript, egui, search_pattern, workspace::Conversation};
 use std::sync::Arc;
 
 pub(super) fn field_id() -> egui::Id {
@@ -206,18 +206,7 @@ struct Query {
 
 impl Query {
     fn new(text: String) -> Self {
-        let bytes = text.as_bytes();
-        let mut fallback = vec![0; bytes.len()];
-        let mut matched = 0;
-        for index in 1..bytes.len() {
-            while matched > 0 && bytes[index] != bytes[matched] {
-                matched = fallback[matched - 1];
-            }
-            if bytes[index] == bytes[matched] {
-                matched += 1;
-            }
-            fallback[index] = matched;
-        }
+        let fallback = search_pattern::fallback(text.as_bytes());
         Self { text, fallback }
     }
 
@@ -235,11 +224,7 @@ impl Query {
                 return false;
             }
             let first_lower = query[0];
-            let first_upper = if first_lower.is_ascii_alphabetic() {
-                first_lower.to_ascii_uppercase()
-            } else {
-                first_lower
-            };
+            let first_upper = first_lower.to_ascii_uppercase();
             let mut matched = 0;
             let mut index = 0;
             while index < bytes.len() {
@@ -254,14 +239,9 @@ impl Query {
                     }
                 }
                 let byte = bytes[index].to_ascii_lowercase();
-                while matched > 0 && byte != query[matched] {
-                    matched = self.fallback[matched - 1];
-                }
-                if byte == query[matched] {
-                    matched += 1;
-                    if matched == query.len() {
-                        return true;
-                    }
+                matched = search_pattern::advance(query, &self.fallback, matched, byte);
+                if matched == query.len() {
+                    return true;
                 }
                 index += 1;
             }
@@ -279,12 +259,7 @@ impl Query {
         for character in text.flat_map(char::to_lowercase) {
             let mut encoded = [0; 4];
             for &byte in character.encode_utf8(&mut encoded).as_bytes() {
-                while matched > 0 && byte != query[matched] {
-                    matched = self.fallback[matched - 1];
-                }
-                if byte == query[matched] {
-                    matched += 1;
-                }
+                matched = search_pattern::advance(query, &self.fallback, matched, byte);
                 if matched == query.len() {
                     return true;
                 }

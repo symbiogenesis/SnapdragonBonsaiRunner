@@ -72,6 +72,7 @@ mod placement;
 mod platform;
 mod profile;
 mod read_aloud;
+mod search_pattern;
 mod settings;
 #[cfg(test)]
 mod settings_ui_tests;

@@ -1,5 +1,6 @@
 //! Plain-text find state. Only visible message bodies participate, never reasoning.
 use super::{Message, egui};
+use crate::window::search_pattern;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, btree_map::Entry},
@@ -521,17 +522,7 @@ struct FoldedMatcher {
 
 impl FoldedMatcher {
     fn new(query: &[u8]) -> Self {
-        let mut fallback = vec![0; query.len()];
-        let mut matched = 0;
-        for index in 1..query.len() {
-            while matched > 0 && query[index] != query[matched] {
-                matched = fallback[matched - 1];
-            }
-            if query[index] == query[matched] {
-                matched += 1;
-            }
-            fallback[index] = matched;
-        }
+        let fallback = search_pattern::fallback(query);
         Self {
             query: query.to_vec(),
             fallback,
@@ -549,11 +540,7 @@ impl FoldedMatcher {
             let bytes = body.as_bytes();
             let first_lower = self.query[0];
             if first_lower.is_ascii() {
-                let first_upper = if first_lower.is_ascii_alphabetic() {
-                    first_lower.to_ascii_uppercase()
-                } else {
-                    first_lower
-                };
+                let first_upper = first_lower.to_ascii_uppercase();
                 let mut index = 0;
                 while index < bytes.len() {
                     if self.matched == 0 {
@@ -615,12 +602,7 @@ impl FoldedMatcher {
         if self.next == self.query.len() {
             self.next = 0;
         }
-        while self.matched > 0 && byte != self.query[self.matched] {
-            self.matched = self.fallback[self.matched - 1];
-        }
-        if byte == self.query[self.matched] {
-            self.matched += 1;
-        }
+        self.matched = search_pattern::advance(&self.query, &self.fallback, self.matched, byte);
         if self.matched == self.query.len() {
             let range = self.starts[self.next]..end;
             if ranges
