@@ -88,6 +88,13 @@ pub(crate) struct LexerState {
     in_backtick_string: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommentStyle {
+    C,
+    Rust,
+    Sql,
+}
+
 struct Emitter<'a, F> {
     line: &'a str,
     pos: usize,
@@ -105,6 +112,42 @@ impl<'a, F: FnMut(Range<usize>, SyntaxToken)> Emitter<'a, F> {
             (self.emit)(self.pos..clamped, token);
             self.pos = clamped;
         }
+    }
+
+    fn next_nonblank(&mut self) -> Option<(usize, u8)> {
+        let bytes = self.line.as_bytes();
+        let end = scan_spaces(bytes, self.pos);
+        self.push_to(end, SyntaxToken::Plain);
+        Some((end, *bytes.get(end)?))
+    }
+
+    fn next_code(&mut self, state: &mut LexerState, style: CommentStyle) -> Option<(usize, u8)> {
+        let single = if style == CommentStyle::Sql {
+            b"--"
+        } else {
+            b"//"
+        };
+        while self.pos < self.line.len() {
+            let start = if state.block_comment_depth > 0 {
+                self.pos
+            } else {
+                let (i, b) = self.next_nonblank()?;
+                let rest = &self.line.as_bytes()[i..];
+                if rest.starts_with(single) {
+                    self.push_to(self.line.len(), SyntaxToken::Comment);
+                    return None;
+                }
+                if !rest.starts_with(b"/*") {
+                    return Some((i, b));
+                }
+                state.block_comment_depth = 1;
+                i + 2
+            };
+            let end =
+                scan_c_block_comment_end(self.line, start, state, style == CommentStyle::Rust);
+            self.push_to(end, SyntaxToken::Comment);
+        }
+        None
     }
 
     fn finish(mut self) {
@@ -248,11 +291,15 @@ fn is_pascal_case(word: &str) -> bool {
     bytes.first().is_some_and(u8::is_ascii_uppercase) && bytes.iter().any(u8::is_ascii_lowercase)
 }
 
-fn next_non_ws(bytes: &[u8], mut i: usize) -> Option<u8> {
-    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+fn scan_spaces(bytes: &[u8], mut i: usize) -> usize {
+    while matches!(bytes.get(i), Some(b' ' | b'\t')) {
         i += 1;
     }
-    bytes.get(i).copied()
+    i
+}
+
+fn next_non_ws(bytes: &[u8], i: usize) -> Option<u8> {
+    bytes.get(scan_spaces(bytes, i)).copied()
 }
 
 fn scan_c_block_comment_end(
@@ -327,31 +374,7 @@ fn tokenize_rust<F: FnMut(Range<usize>, SyntaxToken)>(
 ) {
     let bytes = line.as_bytes();
     let mut expect_fn_name = false;
-    if state.block_comment_depth > 0 {
-        let end = scan_c_block_comment_end(line, 0, state, true);
-        out.push_to(end, SyntaxToken::Comment);
-    }
-    while out.pos < bytes.len() {
-        let i = out.pos;
-        let b = bytes[i];
-        if matches!(b, b' ' | b'\t') {
-            let mut j = i + 1;
-            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
-                j += 1;
-            }
-            out.push_to(j, SyntaxToken::Plain);
-            continue;
-        }
-        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            out.push_to(bytes.len(), SyntaxToken::Comment);
-            return;
-        }
-        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            state.block_comment_depth = 1;
-            let end = scan_c_block_comment_end(line, i + 2, state, true);
-            out.push_to(end, SyntaxToken::Comment);
-            continue;
-        }
+    while let Some((i, b)) = out.next_code(state, CommentStyle::Rust) {
         if b == b'#'
             && (bytes.get(i + 1) == Some(&b'[')
                 || (bytes.get(i + 1) == Some(&b'!') && bytes.get(i + 2) == Some(&b'[')))
@@ -481,17 +504,7 @@ fn tokenize_python<F: FnMut(Range<usize>, SyntaxToken)>(
         }
         out.push_to(end, SyntaxToken::String);
     }
-    while out.pos < bytes.len() {
-        let i = out.pos;
-        let b = bytes[i];
-        if matches!(b, b' ' | b'\t') {
-            let mut j = i + 1;
-            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
-                j += 1;
-            }
-            out.push_to(j, SyntaxToken::Plain);
-            continue;
-        }
+    while let Some((i, b)) = out.next_nonblank() {
         if b == b'#' {
             out.push_to(bytes.len(), SyntaxToken::Comment);
             return;
@@ -569,37 +582,14 @@ fn tokenize_js<F: FnMut(Range<usize>, SyntaxToken)>(
     out: &mut Emitter<'_, F>,
 ) {
     let bytes = line.as_bytes();
-    if state.block_comment_depth > 0 {
-        let end = scan_c_block_comment_end(line, 0, state, false);
-        out.push_to(end, SyntaxToken::Comment);
-    } else if state.in_backtick_string {
+    if state.block_comment_depth == 0 && state.in_backtick_string {
         let (end, closed) = scan_backtick_end(line, 0);
         if closed {
             state.in_backtick_string = false;
         }
         out.push_to(end, SyntaxToken::String);
     }
-    while out.pos < bytes.len() {
-        let i = out.pos;
-        let b = bytes[i];
-        if matches!(b, b' ' | b'\t') {
-            let mut j = i + 1;
-            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
-                j += 1;
-            }
-            out.push_to(j, SyntaxToken::Plain);
-            continue;
-        }
-        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            out.push_to(bytes.len(), SyntaxToken::Comment);
-            return;
-        }
-        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            state.block_comment_depth = 1;
-            let end = scan_c_block_comment_end(line, i + 2, state, false);
-            out.push_to(end, SyntaxToken::Comment);
-            continue;
-        }
+    while let Some((i, b)) = out.next_code(state, CommentStyle::C) {
         if b == b'"' || b == b'\'' {
             let end = scan_quoted_end(line, i, b);
             out.push_to(end, SyntaxToken::String);
@@ -957,37 +947,14 @@ fn tokenize_c_style<F: FnMut(Range<usize>, SyntaxToken)>(
     out: &mut Emitter<'_, F>,
 ) {
     let bytes = line.as_bytes();
-    if state.block_comment_depth > 0 {
-        let end = scan_c_block_comment_end(line, 0, state, false);
-        out.push_to(end, SyntaxToken::Comment);
-    } else if lang == CStyleLang::Go && state.in_backtick_string {
+    if state.block_comment_depth == 0 && lang == CStyleLang::Go && state.in_backtick_string {
         let (end, closed) = scan_raw_quoted_end(line, 0, b'`');
         if closed {
             state.in_backtick_string = false;
         }
         out.push_to(end, SyntaxToken::String);
     }
-    while out.pos < bytes.len() {
-        let i = out.pos;
-        let b = bytes[i];
-        if matches!(b, b' ' | b'\t') {
-            let mut j = i + 1;
-            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
-                j += 1;
-            }
-            out.push_to(j, SyntaxToken::Plain);
-            continue;
-        }
-        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            out.push_to(bytes.len(), SyntaxToken::Comment);
-            return;
-        }
-        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            state.block_comment_depth = 1;
-            let end = scan_c_block_comment_end(line, i + 2, state, false);
-            out.push_to(end, SyntaxToken::Comment);
-            continue;
-        }
+    while let Some((i, b)) = out.next_code(state, CommentStyle::C) {
         if b == b'#'
             && matches!(
                 lang,
@@ -996,10 +963,7 @@ fn tokenize_c_style<F: FnMut(Range<usize>, SyntaxToken)>(
             // Stop at the previous nonblank instead of rescanning the indent for every '#'.
             && bytes[..i].iter().rev().all(|&c| matches!(c, b' ' | b'\t'))
         {
-            let mut j = i + 1;
-            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
-                j += 1;
-            }
+            let j = scan_spaces(bytes, i + 1);
             let end = scan_ident_end(bytes, j);
             out.push_to(end, SyntaxToken::Attribute);
             continue;
@@ -1046,17 +1010,7 @@ fn tokenize_c_style<F: FnMut(Range<usize>, SyntaxToken)>(
 
 fn tokenize_shell<F: FnMut(Range<usize>, SyntaxToken)>(line: &str, out: &mut Emitter<'_, F>) {
     let bytes = line.as_bytes();
-    while out.pos < bytes.len() {
-        let i = out.pos;
-        let b = bytes[i];
-        if matches!(b, b' ' | b'\t') {
-            let mut j = i + 1;
-            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
-                j += 1;
-            }
-            out.push_to(j, SyntaxToken::Plain);
-            continue;
-        }
+    while let Some((i, b)) = out.next_nonblank() {
         if b == b'#' && (i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b';' | b'&' | b'|' | b'('))
         {
             out.push_to(bytes.len(), SyntaxToken::Comment);
@@ -1172,17 +1126,7 @@ fn tokenize_powershell<F: FnMut(Range<usize>, SyntaxToken)>(
         let end = scan_ps_block_comment_end(line, 0, state);
         out.push_to(end, SyntaxToken::Comment);
     }
-    while out.pos < bytes.len() {
-        let i = out.pos;
-        let b = bytes[i];
-        if matches!(b, b' ' | b'\t') {
-            let mut j = i + 1;
-            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
-                j += 1;
-            }
-            out.push_to(j, SyntaxToken::Plain);
-            continue;
-        }
+    while let Some((i, b)) = out.next_nonblank() {
         if b == b'<' && bytes.get(i + 1) == Some(&b'#') {
             state.block_comment_depth = 1;
             let end = scan_ps_block_comment_end(line, i + 2, state);
@@ -1266,31 +1210,7 @@ fn tokenize_sql<F: FnMut(Range<usize>, SyntaxToken)>(
     out: &mut Emitter<'_, F>,
 ) {
     let bytes = line.as_bytes();
-    if state.block_comment_depth > 0 {
-        let end = scan_c_block_comment_end(line, 0, state, false);
-        out.push_to(end, SyntaxToken::Comment);
-    }
-    while out.pos < bytes.len() {
-        let i = out.pos;
-        let b = bytes[i];
-        if matches!(b, b' ' | b'\t') {
-            let mut j = i + 1;
-            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
-                j += 1;
-            }
-            out.push_to(j, SyntaxToken::Plain);
-            continue;
-        }
-        if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
-            out.push_to(bytes.len(), SyntaxToken::Comment);
-            return;
-        }
-        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            state.block_comment_depth = 1;
-            let end = scan_c_block_comment_end(line, i + 2, state, false);
-            out.push_to(end, SyntaxToken::Comment);
-            continue;
-        }
+    while let Some((i, b)) = out.next_code(state, CommentStyle::Sql) {
         if b == b'\'' {
             let mut j = i + 1;
             while j < bytes.len() {
@@ -1349,31 +1269,7 @@ fn tokenize_json<F: FnMut(Range<usize>, SyntaxToken)>(
     out: &mut Emitter<'_, F>,
 ) {
     let bytes = line.as_bytes();
-    if state.block_comment_depth > 0 {
-        let end = scan_c_block_comment_end(line, 0, state, false);
-        out.push_to(end, SyntaxToken::Comment);
-    }
-    while out.pos < bytes.len() {
-        let i = out.pos;
-        let b = bytes[i];
-        if matches!(b, b' ' | b'\t') {
-            let mut j = i + 1;
-            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
-                j += 1;
-            }
-            out.push_to(j, SyntaxToken::Plain);
-            continue;
-        }
-        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            out.push_to(bytes.len(), SyntaxToken::Comment);
-            return;
-        }
-        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            state.block_comment_depth = 1;
-            let end = scan_c_block_comment_end(line, i + 2, state, false);
-            out.push_to(end, SyntaxToken::Comment);
-            continue;
-        }
+    while let Some((i, b)) = out.next_code(state, CommentStyle::C) {
         if b == b'"' {
             let end = scan_quoted_end(line, i, b'"');
             let token = if next_non_ws(bytes, end) == Some(b':') {
@@ -1425,17 +1321,7 @@ fn tokenize_toml<F: FnMut(Range<usize>, SyntaxToken)>(line: &str, out: &mut Emit
         out.push_to(j, SyntaxToken::Keyword);
     }
     let mut after_equals = false;
-    while out.pos < bytes.len() {
-        let i = out.pos;
-        let b = bytes[i];
-        if matches!(b, b' ' | b'\t') {
-            let mut j = i + 1;
-            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
-                j += 1;
-            }
-            out.push_to(j, SyntaxToken::Plain);
-            continue;
-        }
+    while let Some((i, b)) = out.next_nonblank() {
         if b == b'#' {
             out.push_to(bytes.len(), SyntaxToken::Comment);
             return;
@@ -1514,17 +1400,7 @@ fn tokenize_yaml<F: FnMut(Range<usize>, SyntaxToken)>(line: &str, out: &mut Emit
     }
     let separator = |at: usize| matches!(&bytes[at..], [b':'] | [b':', b' ' | b'\t', ..]);
     let mut after_colon = false;
-    while out.pos < bytes.len() {
-        let i = out.pos;
-        let b = bytes[i];
-        if matches!(b, b' ' | b'\t') {
-            let mut j = i + 1;
-            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
-                j += 1;
-            }
-            out.push_to(j, SyntaxToken::Plain);
-            continue;
-        }
+    while let Some((i, b)) = out.next_nonblank() {
         if b == b'#' && (i == 0 || matches!(bytes[i - 1], b' ' | b'\t')) {
             out.push_to(bytes.len(), SyntaxToken::Comment);
             return;
@@ -1685,31 +1561,7 @@ fn tokenize_css<F: FnMut(Range<usize>, SyntaxToken)>(
     out: &mut Emitter<'_, F>,
 ) {
     let bytes = line.as_bytes();
-    if state.block_comment_depth > 0 {
-        let end = scan_c_block_comment_end(line, 0, state, false);
-        out.push_to(end, SyntaxToken::Comment);
-    }
-    while out.pos < bytes.len() {
-        let i = out.pos;
-        let b = bytes[i];
-        if matches!(b, b' ' | b'\t') {
-            let mut j = i + 1;
-            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
-                j += 1;
-            }
-            out.push_to(j, SyntaxToken::Plain);
-            continue;
-        }
-        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            state.block_comment_depth = 1;
-            let end = scan_c_block_comment_end(line, i + 2, state, false);
-            out.push_to(end, SyntaxToken::Comment);
-            continue;
-        }
-        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            out.push_to(bytes.len(), SyntaxToken::Comment);
-            return;
-        }
+    while let Some((i, b)) = out.next_code(state, CommentStyle::C) {
         if b == b'"' || b == b'\'' {
             let end = scan_quoted_end(line, i, b);
             out.push_to(end, SyntaxToken::String);

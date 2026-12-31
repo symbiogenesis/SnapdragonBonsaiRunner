@@ -970,6 +970,18 @@ fn syntax_highlighter_consumes_long_runs_and_respects_delimiter_boundaries() {
         tokens
     }
 
+    for language in ["rs", "js", "cpp", "json", "css"] {
+        assert_eq!(
+            highlights(Language::from_info(Some(language)), "  /*界*/\t/**/ // end"),
+            [("/*界*/", Comment), ("/**/", Comment), ("// end", Comment)],
+            "{language}"
+        );
+    }
+    assert_eq!(
+        highlights(Language::Sql, "/*界*/ // -- end"),
+        [("/*界*/", Comment), ("-- end", Comment)]
+    );
+
     let word = "a".repeat(65_536);
     let mut calls = 0;
     tokenize_line(
