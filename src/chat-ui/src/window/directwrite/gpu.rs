@@ -437,8 +437,10 @@ impl DirectWriteGpuResources {
         let dual_src_pipeline = supports_dual_source.then(|| {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("dwrite_cleartype_dual_src"),
-                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!(
-                    "cleartype_dual_src.wgsl"
+                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(concat!(
+                    "enable dual_source_blending;\n",
+                    include_str!("cleartype_common.wgsl"),
+                    include_str!("cleartype_dual_src.wgsl"),
                 ))),
             });
             let blend = wgpu::BlendState {
@@ -467,8 +469,9 @@ impl DirectWriteGpuResources {
 
         let grayscale_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("dwrite_cleartype_grayscale"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!(
-                "cleartype_grayscale.wgsl"
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(concat!(
+                include_str!("cleartype_common.wgsl"),
+                include_str!("cleartype_grayscale.wgsl"),
             ))),
         });
         let grayscale_pipeline = build_pipeline(
