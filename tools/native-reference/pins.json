@@ -7,10 +7,10 @@
     "url": "https://github.com/PrismML-Eng/llama.cpp/archive/73bfe6cc485554822f80c473a3c0c4f25e80f41b.zip"
   },
   "rustSource": {
-    "bytes": 7158274,
-    "commit": "6f3eb9c2633cff74a78c9843412f84793dce0cf4",
-    "sha256": "71d7642c7205ae7e3cf055238bda5c89296f1bd33c2473427356a14dc88d91c1",
-    "url": "https://github.com/symbiogenesis/prism-inference/archive/6f3eb9c2633cff74a78c9843412f84793dce0cf4.zip"
+    "bytes": 7219387,
+    "commit": "7e297988d0e9b3830228dac71a6318e911f55b87",
+    "sha256": "f34b980fdf7738ca24c9f4d56707c004fffc14cc34cf147c863d3b4a90f1600f",
+    "url": "https://github.com/symbiogenesis/prism-inference/archive/7e297988d0e9b3830228dac71a6318e911f55b87.zip"
   },
   "schemaVersion": 1
 }
