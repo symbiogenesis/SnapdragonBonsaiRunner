@@ -24,6 +24,7 @@ mod bounded_json;
 mod canary;
 #[cfg(windows)]
 mod client;
+mod code_fence;
 #[cfg(windows)]
 #[allow(
     unsafe_code,

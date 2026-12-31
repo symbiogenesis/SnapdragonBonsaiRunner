@@ -4,6 +4,31 @@ use super::*;
 
 const FROZEN: &str = include_str!("../tests/fixtures/cpu-policy-v1.json");
 
+#[cfg(windows)]
+#[test]
+fn artifact_directory_validation_preserves_family_diagnostics() {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+
+    let invalid = PathBuf::from(OsString::from_wide(&[0xd800]));
+    assert_eq!(
+        validate_model_directory(&invalid).err().as_deref(),
+        Some("DataDirectory must be valid Unicode.")
+    );
+    assert_eq!(
+        validate_adapter_directory(&invalid).err().as_deref(),
+        Some("Invalid data directory.")
+    );
+
+    for path in ["relative", r"C:\%HOME%\models", "C:\\null\0byte"] {
+        for validate in [validate_model_directory, validate_adapter_directory] {
+            assert_eq!(
+                validate(Path::new(path)).err().as_deref(),
+                Some(DATA_DIRECTORY_REQUIRED)
+            );
+        }
+    }
+}
+
 fn profile(value: &Value) -> Result<Profile, String> {
     serde_json::from_value(value.clone()).map_err(|error| error.to_string())
 }

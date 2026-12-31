@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{hex, require, unexpanded_variable};
+use crate::{hex, require, validate_model_directory};
 
 /// Embedded compiled lock document for `nari-labs/Qwen3.8-27B-NariQ-GGUF`.
 pub const NARIQ_LOCK: &str = include_str!("../../../config/nariq-qwen38.lock.json");
@@ -201,13 +201,7 @@ pub fn nariq_model_artifact(
     data: &Path,
     variant: NariqVariant,
 ) -> Result<NariqModelArtifact, String> {
-    let data_text = data
-        .to_str()
-        .ok_or("DataDirectory must be valid Unicode.")?;
-    require(
-        data.is_absolute() && !data_text.contains('\0') && !unexpanded_variable(data_text),
-        "An expanded absolute data directory is required.",
-    )?;
+    validate_model_directory(data)?;
     nariq_model_artifact_from_lock(data, variant, NARIQ_LOCK)
 }
 

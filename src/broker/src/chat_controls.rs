@@ -6,7 +6,6 @@
 //! renderer parses these type-3/type-4 spellings after template rendering.
 //! Never remove text: deletion can expose another marker or change counting.
 
-#[cfg(test)]
 const SPELLINGS: [&str; 33] = [
     "<|endoftext|>",
     "<|im_start|>",
@@ -43,66 +42,9 @@ const SPELLINGS: [&str; 33] = [
     "<|audio_pad|>",
 ];
 
-const PIPE_SPELLINGS: &[&str] = &[
-    "<|endoftext|>",
-    "<|im_start|>",
-    "<|im_end|>",
-    "<|object_ref_start|>",
-    "<|object_ref_end|>",
-    "<|box_start|>",
-    "<|box_end|>",
-    "<|quad_start|>",
-    "<|quad_end|>",
-    "<|vision_start|>",
-    "<|vision_end|>",
-    "<|vision_pad|>",
-    "<|image_pad|>",
-    "<|video_pad|>",
-    "<|fim_prefix|>",
-    "<|fim_middle|>",
-    "<|fim_suffix|>",
-    "<|fim_pad|>",
-    "<|repo_name|>",
-    "<|file_sep|>",
-    "<|audio_start|>",
-    "<|audio_end|>",
-    "<|audio_pad|>",
-];
-const SLASH_SPELLINGS: &[&str] = &["</tool_call>", "</tool_response>", "</think>"];
-const T_SPELLINGS: &[&str] = &[
-    "<tool_call>",
-    "<tool_response>",
-    "<think>",
-    "<tts_pad>",
-    "<tts_text_bos>",
-    "<tts_text_eod>",
-    "<tts_text_bos_single>",
-];
-
-/// No allocation or normalization; O(1) second-byte dispatch at each `<` byte.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "Only the parent request policy uses this private module; a public export violates unreachable_pub."
-)]
-pub(super) fn contains(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    memchr::memchr_iter(b'<', bytes).any(|offset| {
-        let remainder = &bytes[offset..];
-        let candidates = match remainder.get(1) {
-            Some(b'|') => PIPE_SPELLINGS,
-            Some(b'/') => SLASH_SPELLINGS,
-            Some(b't') => T_SPELLINGS,
-            _ => return false,
-        };
-        candidates
-            .iter()
-            .any(|spelling| remainder.starts_with(spelling.as_bytes()))
-    })
-}
-
-#[cfg(test)]
 mod tests {
-    use super::{PIPE_SPELLINGS, SLASH_SPELLINGS, SPELLINGS, T_SPELLINGS, contains};
+    use super::SPELLINGS;
+    use bonsai_cpu_policy::chat_controls::{contains, spellings};
 
     #[test]
     fn inventory_matches_locked_model_and_tokenizer_identity() -> Result<(), serde_json::Error> {
@@ -140,12 +82,7 @@ mod tests {
 
     #[test]
     fn second_byte_switch_matches_complete_spelling_inventory() {
-        let mut switched: Vec<&str> = PIPE_SPELLINGS
-            .iter()
-            .chain(SLASH_SPELLINGS)
-            .chain(T_SPELLINGS)
-            .copied()
-            .collect();
+        let mut switched: Vec<_> = spellings().collect();
         let mut expected = SPELLINGS.to_vec();
         switched.sort_unstable();
         expected.sort_unstable();

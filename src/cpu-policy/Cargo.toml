@@ -12,6 +12,7 @@ description = "Pure fixed CPU completion policies, argument construction and pin
 doctest = false
 
 [dependencies]
+memchr.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 

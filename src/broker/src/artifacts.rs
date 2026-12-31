@@ -161,7 +161,6 @@ impl VerifiedArtifacts {
         workers: usize,
         cancel: &AtomicBool,
     ) -> Result<Self, ArtifactError> {
-        use std::io::Write as _;
         let artifact = bonsai_cpu_policy::nariq_model_artifact(data, variant)
             .map_err(|_| ArtifactError::Configuration)?;
         let model_guard = verify_file_with_optional_chunks(
@@ -172,27 +171,8 @@ impl VerifiedArtifacts {
             artifact.chunk_sha256s.as_deref(),
             workers,
             cancel,
-        )
-        .inspect_err(|error| {
-            if *error == ArtifactError::Cancelled {
-                return;
-            }
-            let mut err = std::io::stderr().lock();
-            let _ = writeln!(
-                err,
-                "Selected NariQ model verification failed: variant={}, reason={}, error={error:?}.",
-                variant.as_str(),
-                model_failure_reason(&artifact.path, *error),
-            );
-        })?;
-        Ok(Self {
-            executable: PathBuf::new(),
-            model: artifact.path,
-            runtime_directory: PathBuf::new(),
-            archive_path: PathBuf::new(),
-            runtime: None,
-            _model: Some(model_guard),
-        })
+        );
+        Self::retain_native_model("NariQ", variant.as_str(), artifact.path, model_guard)
     }
 
     #[cfg(windows)]
@@ -202,7 +182,6 @@ impl VerifiedArtifacts {
         workers: usize,
         cancel: &AtomicBool,
     ) -> Result<Self, ArtifactError> {
-        use std::io::Write as _;
         let artifact = bonsai_cpu_policy::bonsai25_model_artifact(data, variant)
             .map_err(|_| ArtifactError::Configuration)?;
         let model_guard = verify_file_with_optional_chunks(
@@ -213,22 +192,32 @@ impl VerifiedArtifacts {
             artifact.chunk_sha256s.as_deref(),
             workers,
             cancel,
-        )
-        .inspect_err(|error| {
+        );
+        Self::retain_native_model("Bonsai 2.5", variant.as_str(), artifact.path, model_guard)
+    }
+
+    #[cfg(windows)]
+    fn retain_native_model(
+        family: &str,
+        variant: &str,
+        model: PathBuf,
+        verification: Result<VerifiedFile, ArtifactError>,
+    ) -> Result<Self, ArtifactError> {
+        use std::io::Write as _;
+        let model_guard = verification.inspect_err(|error| {
             if *error == ArtifactError::Cancelled {
                 return;
             }
             let mut err = std::io::stderr().lock();
             let _ = writeln!(
                 err,
-                "Selected Bonsai 2.5 model verification failed: variant={}, reason={}, error={error:?}.",
-                variant.as_str(),
-                model_failure_reason(&artifact.path, *error),
+                "Selected {family} model verification failed: variant={variant}, reason={}, error={error:?}.",
+                model_failure_reason(&model, *error),
             );
         })?;
         Ok(Self {
             executable: PathBuf::new(),
-            model: artifact.path,
+            model,
             runtime_directory: PathBuf::new(),
             archive_path: PathBuf::new(),
             runtime: None,

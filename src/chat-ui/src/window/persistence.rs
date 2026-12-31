@@ -951,17 +951,6 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
-fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
-    if text.len() <= max_bytes {
-        return text;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
 fn snapshot_has_user_content(snapshot: &ConversationSnapshot) -> bool {
     !snapshot.transcript.messages.is_empty()
         || !snapshot.committed.is_empty()
@@ -1206,16 +1195,15 @@ fn salvage_snapshot(
         .get("draft_attachments")
         .map(salvage_attachments)
         .unwrap_or_default();
-    let last_answer = object
-        .get("last_answer")
-        .and_then(serde_json::Value::as_str)
-        .map(|text| truncate_utf8(text, 4 * 1024 * 1024).to_owned())
-        .unwrap_or_default();
-    let retained_draft = object
-        .get("retained_draft")
-        .and_then(serde_json::Value::as_str)
-        .map(|text| truncate_utf8(text, 4 * 1024 * 1024).to_owned())
-        .unwrap_or_default();
+    let saved_answer = |key: &str| {
+        object
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(|text| text[..text.floor_char_boundary(4 * 1024 * 1024)].to_owned())
+            .unwrap_or_default()
+    };
+    let last_answer = saved_answer("last_answer");
+    let retained_draft = saved_answer("retained_draft");
     let answer_complete = object
         .get("answer_complete")
         .and_then(serde_json::Value::as_bool)

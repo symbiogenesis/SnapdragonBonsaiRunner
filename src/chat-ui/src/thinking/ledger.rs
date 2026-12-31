@@ -742,11 +742,7 @@ pub(crate) fn clip_block(text: &str, max_bytes: usize) -> String {
         return out;
     }
     const MARK: &str = "\n[truncated]";
-    let mut end = max_bytes.saturating_sub(MARK.len());
-    while end > 0 && !out.is_char_boundary(end) {
-        end -= 1;
-    }
-    out.truncate(end);
+    out.truncate(out.floor_char_boundary(max_bytes.saturating_sub(MARK.len())));
     out.truncate(out.trim_end().len());
     out.push_str(MARK);
     out

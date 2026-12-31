@@ -12,6 +12,7 @@ description = "Native Rust desktop chat for the local Bonsai broker"
 
 [dependencies]
 # Prompt compaction is independent of the Windows UI.
+bonsai-cpu-policy.workspace = true
 memchr.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -22,7 +23,6 @@ thiserror.workspace = true
 unicode-segmentation.workspace = true
 base64.workspace = true
 bonsai-audio.workspace = true
-bonsai-cpu-policy.workspace = true
 bonsai-markdown-wire.workspace = true
 png.workspace = true
 eframe = { version = "=0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "system_fonts", "wgpu_no_default_features"] }

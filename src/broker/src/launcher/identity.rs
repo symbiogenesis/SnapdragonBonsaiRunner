@@ -829,34 +829,20 @@ mod tests {
     use super::{NativeIdentityError, WorkerReadiness};
     use bonsai_cpu_policy::Bonsai25Variant;
 
-    fn validate_native_identity(
-        bytes: &[u8],
-        ptq1: bool,
-        workers: WorkerReadiness<'_>,
-    ) -> std::io::Result<()> {
-        let variant = if ptq1 {
+    fn model_variant(ptq1: bool) -> Bonsai25Variant {
+        if ptq1 {
             Bonsai25Variant::Ptq1
         } else {
             Bonsai25Variant::Pq2
-        };
-        super::validate_native_identity_for_representation(
-            bytes,
-            super::super::WeightRepresentation::Bonsai25(variant),
-            workers,
-        )
-        .map_err(|error| std::io::Error::other(error.reason()))
+        }
     }
 
-    fn validate_native_identity_detailed(
+    pub(super) fn validate_native_identity(
         bytes: &[u8],
         ptq1: bool,
         workers: WorkerReadiness<'_>,
     ) -> Result<(), NativeIdentityError> {
-        let variant = if ptq1 {
-            Bonsai25Variant::Ptq1
-        } else {
-            Bonsai25Variant::Pq2
-        };
+        let variant = model_variant(ptq1);
         super::validate_native_identity_for_representation(
             bytes,
             super::super::WeightRepresentation::Bonsai25(variant),
@@ -866,11 +852,7 @@ mod tests {
 
     fn kv_cache_model(ptq1: bool) -> (serde_json::Value, String) {
         use serde_json::json;
-        let variant = if ptq1 {
-            Bonsai25Variant::Ptq1
-        } else {
-            Bonsai25Variant::Pq2
-        };
+        let variant = model_variant(ptq1);
         let hash = variant.sha256();
         let graph = format!(
             "{hash}:qwen35-text-v1:nonflash-f16:kv-rsq4-d256-rht3-v1:gdn-f32:prism-arm64-fused-v1"
@@ -1279,14 +1261,14 @@ mod tests {
                 ..WorkerReadiness::new(4)
             };
             assert_eq!(
-                validate_native_identity_detailed(&model_response(&prefill_model)?, false, policy),
+                validate_native_identity(&model_response(&prefill_model)?, false, policy),
                 Ok(())
             );
 
             let mut wrong_scratch = prefill_model.clone();
             wrong_scratch["cpu_prefill_scratch_bytes"] = json!(scratch + 1);
             assert_eq!(
-                validate_native_identity_detailed(&model_response(&wrong_scratch)?, false, policy),
+                validate_native_identity(&model_response(&wrong_scratch)?, false, policy),
                 Err(NativeIdentityError::CpuPrefill)
             );
 
@@ -1295,18 +1277,14 @@ mod tests {
             let mut hex_active = prefill_model.clone();
             hex_active["startup_projection"] = projection_startup("hexagon-native-q2");
             assert_eq!(
-                validate_native_identity_detailed(&model_response(&hex_active)?, false, policy),
+                validate_native_identity(&model_response(&hex_active)?, false, policy),
                 Ok(())
             );
 
             let mut external_active = prefill_model;
             external_active["startup_projection"] = projection_startup("external");
             assert_eq!(
-                validate_native_identity_detailed(
-                    &model_response(&external_active)?,
-                    false,
-                    policy,
-                ),
+                validate_native_identity(&model_response(&external_active)?, false, policy,),
                 Err(NativeIdentityError::StartupProjection)
             );
         }
@@ -1351,7 +1329,7 @@ mod tests {
         gdn_eight["row_workers"] = json!(8);
         gdn_eight["prefill_row_workers"] = json!(8);
         assert_eq!(
-            validate_native_identity_detailed(&model_response(&gdn_eight)?, false, gdn_policy),
+            validate_native_identity(&model_response(&gdn_eight)?, false, gdn_policy),
             Ok(())
         );
 
@@ -1360,14 +1338,14 @@ mod tests {
             .as_object_mut()
             .map(|o| o.remove("cpu_prefill_gdn"));
         assert_eq!(
-            validate_native_identity_detailed(&model_response(&wrong_gdn)?, false, gdn_policy),
+            validate_native_identity(&model_response(&wrong_gdn)?, false, gdn_policy),
             Err(NativeIdentityError::CpuPrefill)
         );
 
         let mut wrong_ckpts = gdn_eight;
         wrong_ckpts["prompt_reuse_checkpoints"] = json!(2);
         assert_eq!(
-            validate_native_identity_detailed(&model_response(&wrong_ckpts)?, false, gdn_policy),
+            validate_native_identity(&model_response(&wrong_ckpts)?, false, gdn_policy),
             Err(NativeIdentityError::PromptReuse)
         );
 
@@ -1392,21 +1370,21 @@ mod tests {
             ..WorkerReadiness::new(8)
         };
         assert_eq!(
-            validate_native_identity_detailed(&model_response(&spec_model)?, false, spec_policy),
+            validate_native_identity(&model_response(&spec_model)?, false, spec_policy),
             Ok(())
         );
 
         let mut wrong_spec = spec_model.clone();
         wrong_spec["cpu_speculative_tokens"] = json!(5);
         assert_eq!(
-            validate_native_identity_detailed(&model_response(&wrong_spec)?, false, spec_policy),
+            validate_native_identity(&model_response(&wrong_spec)?, false, spec_policy),
             Err(NativeIdentityError::CpuSpeculation)
         );
 
         let mut hex_spec = spec_model;
         hex_spec["startup_projection"] = projection_startup("hexagon-native-q2");
         assert_eq!(
-            validate_native_identity_detailed(&model_response(&hex_spec)?, false, spec_policy),
+            validate_native_identity(&model_response(&hex_spec)?, false, spec_policy),
             Err(NativeIdentityError::StartupProjection)
         );
 
@@ -1485,11 +1463,7 @@ mod tests {
         use serde_json::json;
 
         for ptq1 in [false, true] {
-            let variant = if ptq1 {
-                Bonsai25Variant::Ptq1
-            } else {
-                Bonsai25Variant::Pq2
-            };
+            let variant = model_variant(ptq1);
             for expected in [1, 4] {
                 let model = json!({
                     "id": variant.model_id(),
@@ -1629,7 +1603,7 @@ mod tests {
         };
         let vulkan_wire = model_response(&vulkan_model).map_err(|e| e.to_string())?;
         assert_eq!(
-            validate_native_identity_detailed(&vulkan_wire, false, vulkan_policy),
+            validate_native_identity(&vulkan_wire, false, vulkan_policy),
             Ok(())
         );
         assert_eq!(
@@ -1640,7 +1614,7 @@ mod tests {
         compact["supports_compact_top_k_one"] = json!(true);
         let compact_wire = model_response(&compact).map_err(|e| e.to_string())?;
         assert_eq!(
-            validate_native_identity_detailed(&compact_wire, false, vulkan_policy),
+            validate_native_identity(&compact_wire, false, vulkan_policy),
             Ok(())
         );
         assert_eq!(
@@ -1652,19 +1626,19 @@ mod tests {
             ..vulkan_policy
         };
         assert_eq!(
-            validate_native_identity_detailed(&compact_wire, false, sampled_policy),
+            validate_native_identity(&compact_wire, false, sampled_policy),
             Err(NativeIdentityError::Placement)
         );
         let mut sampled = compact.clone();
         sampled["vulkan_compact_sampled_top_k"] = json!(true);
         let sampled_wire = model_response(&sampled).map_err(|e| e.to_string())?;
         assert_eq!(
-            validate_native_identity_detailed(&sampled_wire, false, sampled_policy),
+            validate_native_identity(&sampled_wire, false, sampled_policy),
             Ok(())
         );
         // Default-enabled compact sampled top-k is also accepted without the explicit trial flag.
         assert_eq!(
-            validate_native_identity_detailed(&sampled_wire, false, vulkan_policy),
+            validate_native_identity(&sampled_wire, false, vulkan_policy),
             Ok(())
         );
         assert_eq!(
@@ -1674,23 +1648,19 @@ mod tests {
         for bad in [json!(false), json!(null), json!("true")] {
             sampled["vulkan_compact_sampled_top_k"] = bad.clone();
             let bad_wire = model_response(&sampled).map_err(|e| e.to_string())?;
-            assert!(validate_native_identity_detailed(&bad_wire, false, sampled_policy).is_err());
+            assert!(validate_native_identity(&bad_wire, false, sampled_policy).is_err());
             if bad == json!(false) || bad == json!("true") {
-                assert!(
-                    validate_native_identity_detailed(&bad_wire, false, vulkan_policy).is_err()
-                );
+                assert!(validate_native_identity(&bad_wire, false, vulkan_policy).is_err());
             }
         }
         sampled["vulkan_compact_sampled_top_k"] = json!(true);
         sampled["supports_compact_top_k_one"] = json!(false);
         let bad_compact_one = model_response(&sampled).map_err(|e| e.to_string())?;
-        assert!(
-            validate_native_identity_detailed(&bad_compact_one, false, sampled_policy).is_err()
-        );
-        assert!(validate_native_identity_detailed(&bad_compact_one, false, vulkan_policy).is_err());
+        assert!(validate_native_identity(&bad_compact_one, false, sampled_policy).is_err());
+        assert!(validate_native_identity(&bad_compact_one, false, vulkan_policy).is_err());
         compact["supports_compact_top_k_one"] = json!(null);
         assert!(
-            validate_native_identity_detailed(
+            validate_native_identity(
                 &model_response(&compact).map_err(|e| e.to_string())?,
                 false,
                 vulkan_policy,
@@ -1701,7 +1671,7 @@ mod tests {
             let mut candidate = vulkan_model.clone();
             candidate["supports_cognitive_controls"] = json!(supports);
             assert_eq!(
-                validate_native_identity_detailed(
+                validate_native_identity(
                     &model_response(&candidate).map_err(|e| e.to_string())?,
                     false,
                     vulkan_policy,
@@ -1721,7 +1691,7 @@ mod tests {
             let mut candidate = vulkan_model.clone();
             candidate["startup_projection"]["identity"] = json!(invalid_identity);
             assert_eq!(
-                validate_native_identity_detailed(
+                validate_native_identity(
                     &model_response(&candidate).map_err(|e| e.to_string())?,
                     false,
                     vulkan_policy,
@@ -1732,7 +1702,7 @@ mod tests {
         let mut bad_vulkan_backend = vulkan_model.clone();
         bad_vulkan_backend["projection_backend"] = json!("cpu");
         assert_eq!(
-            validate_native_identity_detailed(
+            validate_native_identity(
                 &model_response(&bad_vulkan_backend).map_err(|e| e.to_string())?,
                 false,
                 vulkan_policy,
@@ -1742,7 +1712,7 @@ mod tests {
         let mut bad_vulkan_meta = vulkan_model.clone();
         bad_vulkan_meta["startup_projection"]["host_metadata_bytes"] = json!(1);
         assert_eq!(
-            validate_native_identity_detailed(
+            validate_native_identity(
                 &model_response(&bad_vulkan_meta).map_err(|e| e.to_string())?,
                 false,
                 vulkan_policy,
@@ -1769,13 +1739,13 @@ mod tests {
         };
         let composite_wire = model_response(&composite_model).map_err(|e| e.to_string())?;
         assert_eq!(
-            validate_native_identity_detailed(&composite_wire, false, composite_policy),
+            validate_native_identity(&composite_wire, false, composite_policy),
             Ok(())
         );
         let mut non_vulkan_compact = composite_model.clone();
         non_vulkan_compact["vulkan_compact_sampled_top_k"] = json!(true);
         assert_eq!(
-            validate_native_identity_detailed(
+            validate_native_identity(
                 &model_response(&non_vulkan_compact).map_err(|e| e.to_string())?,
                 false,
                 composite_policy,
@@ -1787,14 +1757,14 @@ mod tests {
             ..composite_policy
         };
         assert_eq!(
-            validate_native_identity_detailed(&composite_wire, false, hybrid_policy),
+            validate_native_identity(&composite_wire, false, hybrid_policy),
             Err(NativeIdentityError::Placement)
         );
         let mut hybrid = composite_model.clone();
         hybrid["serial_hybrid_prefill"] = json!(true);
         // Even a matching trial flag cannot substitute for tiled CPU prefill.
         assert_eq!(
-            validate_native_identity_detailed(
+            validate_native_identity(
                 &model_response(&hybrid).map_err(|e| e.to_string())?,
                 false,
                 hybrid_policy,
@@ -1810,7 +1780,7 @@ mod tests {
         };
         let hybrid_wire = model_response(&hybrid).map_err(|e| e.to_string())?;
         assert_eq!(
-            validate_native_identity_detailed(&hybrid_wire, false, hybrid_policy),
+            validate_native_identity(&hybrid_wire, false, hybrid_policy),
             Ok(())
         );
         let denied = b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
@@ -1829,15 +1799,12 @@ mod tests {
             } else {
                 Err(NativeIdentityError::Placement)
             };
-            assert_eq!(
-                validate_native_identity_detailed(wire, false, ordinary),
-                expected
-            );
+            assert_eq!(validate_native_identity(wire, false, ordinary), expected);
         }
         for bad in [json!(false), json!(null), json!("true")] {
             hybrid["serial_hybrid_prefill"] = bad;
             assert!(
-                validate_native_identity_detailed(
+                validate_native_identity(
                     &model_response(&hybrid).map_err(|e| e.to_string())?,
                     false,
                     hybrid_policy
@@ -1848,7 +1815,7 @@ mod tests {
         hybrid["serial_hybrid_prefill"] = json!(true);
         hybrid["vulkan_compact_sampled_top_k"] = json!(true);
         assert!(
-            validate_native_identity_detailed(
+            validate_native_identity(
                 &model_response(&hybrid).map_err(|e| e.to_string())?,
                 false,
                 hybrid_policy
@@ -1863,7 +1830,7 @@ mod tests {
             candidate["startup_projection"] = projection_startup("cpu");
             candidate["startup_projection"]["requested"] = model["placement"].clone();
             assert_eq!(
-                validate_native_identity_detailed(
+                validate_native_identity(
                     &model_response(&candidate).map_err(|e| e.to_string())?,
                     false,
                     policy,
@@ -1881,7 +1848,7 @@ mod tests {
             let mut candidate = composite_model.clone();
             candidate["startup_projection"]["identity"] = json!(format!("{prefix}{digest}"));
             assert_eq!(
-                validate_native_identity_detailed(
+                validate_native_identity(
                     &model_response(&candidate).map_err(|e| e.to_string())?,
                     false,
                     composite_policy,
@@ -1892,7 +1859,7 @@ mod tests {
         let mut bad_composite_tensors = composite_model.clone();
         bad_composite_tensors["startup_projection"]["resident_tensors"] = json!(1);
         assert_eq!(
-            validate_native_identity_detailed(
+            validate_native_identity(
                 &model_response(&bad_composite_tensors).map_err(|e| e.to_string())?,
                 false,
                 composite_policy,
@@ -1902,7 +1869,7 @@ mod tests {
         let mut bad_composite_meta = composite_model;
         bad_composite_meta["startup_projection"]["host_metadata_bytes"] = json!(0);
         assert_eq!(
-            validate_native_identity_detailed(
+            validate_native_identity(
                 &model_response(&bad_composite_meta).map_err(|e| e.to_string())?,
                 false,
                 composite_policy,
@@ -2340,26 +2307,8 @@ mod tests {
 
 #[cfg(test)]
 mod context_tests {
-    use super::WorkerReadiness;
+    use super::{WorkerReadiness, tests::validate_native_identity};
     use bonsai_cpu_policy::Bonsai25Variant;
-
-    fn validate_native_identity(
-        bytes: &[u8],
-        ptq1: bool,
-        workers: WorkerReadiness<'_>,
-    ) -> std::io::Result<()> {
-        let variant = if ptq1 {
-            Bonsai25Variant::Ptq1
-        } else {
-            Bonsai25Variant::Pq2
-        };
-        super::validate_native_identity_for_representation(
-            bytes,
-            super::super::WeightRepresentation::Bonsai25(variant),
-            workers,
-        )
-        .map_err(|error| std::io::Error::other(error.reason()))
-    }
 
     #[test]
     fn readiness_rejects_any_context_other_than_the_selected_graph() {
