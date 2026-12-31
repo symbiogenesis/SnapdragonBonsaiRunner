@@ -1119,6 +1119,38 @@ Invoke-TestCase -Name 'ZwZ2 discovery seals optional and extended budget reasons
     Assert-Throws -Message 'Require a reason beyond five minutes' -ExpectedPattern '-BudgetReason is required' -Action {
         [void](& $screen -Mode DiscoveryBonsai -AllowanceSeconds 301 -EstimatedTotalSeconds 240 -PrintRequestOnly)
     }
+
+    # Exercise the execution adapter with fake helpers and in-memory receipts.
+    $pair = ConvertFrom-ProjectorReceipt -Json (. $screen -Mode DiscoveryPair -EstimatedTotalSeconds 241 -PrintRequestOnly)
+    $runnerRevision = 'test-revision'
+    $stagedTool = @{ path = 'test-tool'; sha256 = 'c' * 64 }
+    $samples = [System.Collections.Generic.Queue[int]]::new([int[]]@(99, 98, 97, 96))
+    function Get-HostPowerSnapshot {
+        return @{ source = 'GetSystemPowerStatus'; acConnected = $true; batterySaver = $false; chargePercent = $samples.Dequeue() }
+    }
+    function Invoke-StagedZwz2Screen {
+        param($ExePath, $StageRoot, $RequestName, $Request)
+        $expected = if ($RequestName -ceq 'bonsai') { $pair.discoverBonsai.request } else { $pair.discoverZwz2.request }
+        Assert-True (($Request | ConvertTo-Json -Compress) -ceq ($expected | ConvertTo-Json -Compress)) 'Preview and staged discovery requests differ.'
+        if ($RequestName -ceq 'zwz2') {
+            return @{ exitCode = 1; stderrText = 'test failure'; response = $null }
+        }
+        return @{ exitCode = 0; response = [pscustomobject]@{ status = 'repeatable-gap'; repeatableGap = $true } }
+    }
+    function Write-Utf8NoBomJson {
+        param($Path, $Data)
+        return @{ path = $Path; envelope = $Data }
+    }
+    $primary = Invoke-ProjectorDiscoveryArm -Variant bonsai -Server @{ path = $lockedServerPath } `
+        -RequestName 'bonsai' -EstimatedSeconds 121 -Workload 'test' -ReceiptPath 'baseline'
+    $donor = Invoke-ProjectorDiscoveryArm -Variant zwz2 -Server @{
+        identity = @{ path = $lockedServerPath; sha256 = $lockedServerSha256 }
+        sourceBuildTrial = $false
+    } -RequestName 'zwz2' -EstimatedSeconds 121 -Workload 'test' -ReceiptPath 'donor'
+    Assert-True ($primary.completed -and $primary.repeatableGap) 'Completed discovery was lost.'
+    Assert-True (-not $donor.completed -and $donor.error -ceq 'test failure') 'Failed discovery was lost.'
+    Assert-True ($primary.file.envelope.operatorPowerBefore.battery_percent -eq 99 -and $primary.file.envelope.operatorPowerAfter.battery_percent -eq 98) 'Wrong baseline power endpoints.'
+    Assert-True ($donor.file.envelope.operatorPowerBefore.battery_percent -eq 97 -and $donor.file.envelope.operatorPowerAfter.battery_percent -eq 96) 'Wrong donor power endpoints.'
 }
 
 Invoke-TestCase -Name 'ZwZ2 replay preserves the exact owner timestamp' -Body {
