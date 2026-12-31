@@ -76,31 +76,6 @@ $PSNativeCommandUseErrorActionPreference = $false
 
 Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath 'WeightEditing.Common.psm1') -Force -DisableNameChecking
 
-function Read-OptionalJson {
-    param([string]$Path, [string]$Label)
-    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
-    $full = [System.IO.Path]::GetFullPath($Path)
-    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
-        throw "$Label file not found: '$full'."
-    }
-    return (Get-Content -LiteralPath $full -Raw -Encoding UTF8 | ConvertFrom-Json -Depth 64)
-}
-
-function Resolve-ExistingFilePath {
-    param([string]$Path, [string]$Label, [string]$TemplateDefault, [switch]$AllowPlaceholder)
-    if (-not [string]::IsNullOrWhiteSpace($Path)) {
-        $full = [System.IO.Path]::GetFullPath($Path)
-        if (-not $AllowPlaceholder -and -not (Test-Path -LiteralPath $full -PathType Leaf)) {
-            throw "$Label file not found: '$full'."
-        }
-        return $full
-    }
-    if ($AllowPlaceholder) {
-        return $TemplateDefault
-    }
-    throw "$Label is required in live mode."
-}
-
 function Resolve-PinnedDigest {
     param(
         [string]$ExplicitDigest,
@@ -127,31 +102,9 @@ function Resolve-PinnedDigest {
         }
     }
     if ($AllowPlaceholder) {
-        $bytes = [System.Text.Encoding]::UTF8.GetBytes($Seed)
-        return [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+        return Get-WeightEditingTemplateSha256 -Seed $Seed
     }
     throw "$DigestLabel is required in live mode ($ParamHint)."
-}
-
-function ConvertTo-EvalPowerSnapshot {
-    param($Snapshot)
-    $acStatus = if ($Snapshot.acConnected -eq $true) {
-        'connected'
-    } elseif ($Snapshot.acConnected -eq $false) {
-        'disconnected'
-    } else {
-        'unknown'
-    }
-    $out = [ordered]@{
-        acStatus = $acStatus
-    }
-    if ($Snapshot.batterySaver -is [bool]) {
-        $out['batterySaver'] = $Snapshot.batterySaver
-    }
-    if ($null -ne $Snapshot.chargePercent) {
-        $out['chargePercent'] = [int]$Snapshot.chargePercent
-    }
-    return $out
 }
 
 function Try-ParseArmJsonMetrics {
@@ -361,29 +314,26 @@ if ($needsPlanPins) {
 }
 
 $resolvedCompactedPlan = if (-not [string]::IsNullOrWhiteSpace($CompactedFfnPlanPath)) {
-    Resolve-ExistingFilePath -Path $CompactedFfnPlanPath -Label 'CompactedFfnPlanPath' -TemplateDefault '' -AllowPlaceholder:$PrintRequestOnly
+    Resolve-WeightEditingFile -Path $CompactedFfnPlanPath -Label 'CompactedFfnPlanPath' -TemplateDefault '' -AllowPlaceholder:$PrintRequestOnly
 } else { $null }
 $resolvedFfnComp = if (-not [string]::IsNullOrWhiteSpace($FfnCompensationPath)) {
-    Resolve-ExistingFilePath -Path $FfnCompensationPath -Label 'FfnCompensationPath' -TemplateDefault '' -AllowPlaceholder:$PrintRequestOnly
+    Resolve-WeightEditingFile -Path $FfnCompensationPath -Label 'FfnCompensationPath' -TemplateDefault '' -AllowPlaceholder:$PrintRequestOnly
 } else { $null }
 
 $pinState = @{ tools = $null; smc = $null }
-function Get-EffectiveEvalTools {
-    if ($PrintRequestOnly) {
-        return [pscustomobject]@{ PinnedPath = $BonsaiToolsPath; Sha256 = $ExpectedToolsSha256 }
-    }
-    if ($null -eq $pinState.tools) {
-        $pinState.tools = Resolve-PinnedBonsaiToolsExe -BonsaiToolsPath $BonsaiToolsPath -ExpectedSha256 $ExpectedToolsSha256
-    }
-    return $pinState.tools
+$toolPinArgs = @{
+    PinState = $pinState
+    BonsaiToolsPath = $BonsaiToolsPath
+    ExpectedToolsSha256 = $ExpectedToolsSha256
+    PrintRequestOnly = $PrintRequestOnly
 }
 
 try {
 if ($UseNativeExecute) {
     [void](Assert-WithinBudget -Tracker $tracker -Stage 'weight-edit-eval-execute')
-    $executeRequest = Read-OptionalJson -Path $ExecuteRequestPath -Label 'ExecuteRequest'
+    $executeRequest = Read-WeightEditingJson -Path $ExecuteRequestPath -Label 'ExecuteRequest'
     $resolvedSmc = if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath) -or $null -eq $executeRequest) {
-        Resolve-ExistingFilePath -Path $SwiftModelCheckPath -Label 'SwiftModelCheckPath' `
+        Resolve-WeightEditingFile -Path $SwiftModelCheckPath -Label 'SwiftModelCheckPath' `
             -TemplateDefault 'C:\External\Tools\swift_model_check.exe' -AllowPlaceholder:$PrintRequestOnly
     } else { $null }
 
@@ -425,7 +375,7 @@ if ($UseNativeExecute) {
             }
             $executeRequest['deadlineReason'] = $DeadlineReason
         }
-        $executeRequest['modelPath'] = Resolve-ExistingFilePath -Path $BaseModelPath -Label 'BaseModelPath' `
+        $executeRequest['modelPath'] = Resolve-WeightEditingFile -Path $BaseModelPath -Label 'BaseModelPath' `
             -TemplateDefault 'C:\External\Models\Ternary-Bonsai-2.5-27B-PQ2_0.gguf' -AllowPlaceholder:$PrintRequestOnly
         $executeRequest['weightRepresentation'] = $WeightRepresentation
         $executeRequest['backend'] = $Backend
@@ -445,27 +395,27 @@ if ($UseNativeExecute) {
         }
         $executeRequest['evidenceDirectory'] = $resolvedEvidenceDir
         if ($ComparisonFamily -eq 'w2-weight-edit' -or -not [string]::IsNullOrWhiteSpace($OriginalAdapterPath)) {
-            $executeRequest['parentAdapterPath'] = Resolve-ExistingFilePath -Path $OriginalAdapterPath -Label 'OriginalAdapterPath' `
+            $executeRequest['parentAdapterPath'] = Resolve-WeightEditingFile -Path $OriginalAdapterPath -Label 'OriginalAdapterPath' `
                 -TemplateDefault 'C:\External\Artifacts\original-adapter.gguf' -AllowPlaceholder:$PrintRequestOnly
             $executeRequest['adapterScale'] = $AdapterScale
         }
         if ($ComparisonFamily -eq 'w2-weight-edit') {
-            $executeRequest['candidateAdapterPath'] = Resolve-ExistingFilePath -Path $EditedAdapterPath -Label 'EditedAdapterPath' `
+            $executeRequest['candidateAdapterPath'] = Resolve-WeightEditingFile -Path $EditedAdapterPath -Label 'EditedAdapterPath' `
                 -TemplateDefault 'C:\External\Artifacts\edited-adapter.gguf' -AllowPlaceholder:$PrintRequestOnly
         } elseif (-not [string]::IsNullOrWhiteSpace($EditedAdapterPath)) {
             throw '-EditedAdapterPath cannot be specified when ComparisonFamily is w8-omitted-ffn.'
         }
         if ($ComparisonFamily -eq 'w8-omitted-ffn') {
-            $executeRequest['compactedFfnPlanPath'] = Resolve-ExistingFilePath -Path $CompactedFfnPlanPath -Label 'CompactedFfnPlanPath' `
+            $executeRequest['compactedFfnPlanPath'] = Resolve-WeightEditingFile -Path $CompactedFfnPlanPath -Label 'CompactedFfnPlanPath' `
                 -TemplateDefault 'C:\External\Artifacts\compacted-ffn.json' -AllowPlaceholder:$PrintRequestOnly
-            $executeRequest['ffnCompensationPath'] = Resolve-ExistingFilePath -Path $FfnCompensationPath -Label 'FfnCompensationPath' `
+            $executeRequest['ffnCompensationPath'] = Resolve-WeightEditingFile -Path $FfnCompensationPath -Label 'FfnCompensationPath' `
                 -TemplateDefault 'C:\External\Artifacts\ffn-comp.json' -AllowPlaceholder:$PrintRequestOnly
         } else {
             if ($null -ne $resolvedCompactedPlan) { $executeRequest['compactedFfnPlanPath'] = $resolvedCompactedPlan }
             if ($null -ne $resolvedFfnComp) { $executeRequest['ffnCompensationPath'] = $resolvedFfnComp }
         }
         $execPrompts = if (-not [string]::IsNullOrWhiteSpace($PromptsPath)) {
-            @(Read-OptionalJson -Path $PromptsPath -Label 'PromptsPath')
+            @(Read-WeightEditingJson -Path $PromptsPath -Label 'PromptsPath')
         } elseif ($PrintRequestOnly) {
             @(
                 [ordered]@{
@@ -507,7 +457,7 @@ if ($UseNativeExecute) {
         }
     }
 
-    $toolsPin = Get-EffectiveEvalTools
+    $toolsPin = Get-WeightEditingToolPin @toolPinArgs
     $executeReceipt = Invoke-BonsaiToolsJson -Command 'weight-edit-eval' -Request $executeRequest `
         -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
 
@@ -554,7 +504,7 @@ if ($UseNativeExecute) {
 }
 
 # Fail closed before starting plan/execution if live score inputs are missing or invalid.
-$preloadedScoreRequest = Read-OptionalJson -Path $ScoreRequestPath -Label 'ScoreRequest'
+$preloadedScoreRequest = Read-WeightEditingJson -Path $ScoreRequestPath -Label 'ScoreRequest'
 $preloadedPairs = $null
 if (-not $UseNativeExecute -and -not $PrintRequestOnly) {
     if ($null -ne $preloadedScoreRequest) {
@@ -577,7 +527,7 @@ if (-not $UseNativeExecute -and -not $PrintRequestOnly) {
         if ([string]::IsNullOrWhiteSpace($PairsPath)) {
             throw 'Live weight-edit-eval score requires non-empty paired observations via -PairsPath or -ScoreRequestPath.'
         }
-        $loadedPairsPre = Read-OptionalJson -Path $PairsPath -Label 'Pairs'
+        $loadedPairsPre = Read-WeightEditingJson -Path $PairsPath -Label 'Pairs'
         $rawPairsPre = if ($loadedPairsPre -is [System.Array]) { @($loadedPairsPre) }
             elseif ($loadedPairsPre.PSObject.Properties['pairs']) { @($loadedPairsPre.pairs) }
             else { @($loadedPairsPre) }
@@ -590,7 +540,7 @@ if (-not $UseNativeExecute -and -not $PrintRequestOnly) {
 
 # 1. Plan three-arm evaluation
 [void](Assert-WithinBudget -Tracker $tracker -Stage 'weight-edit-eval-plan')
-$planRequest = Read-OptionalJson -Path $PlanRequestPath -Label 'PlanRequest'
+$planRequest = Read-WeightEditingJson -Path $PlanRequestPath -Label 'PlanRequest'
 if ($null -eq $planRequest) {
     if (-not $PrintRequestOnly -and ($null -eq $splitManifest)) {
         throw '-FitPrompts, -DevelopmentPrompts, and -HeldoutPrompts (or -PlanRequestPath) are required for live weight-edit-eval plan.'
@@ -628,7 +578,7 @@ if ($null -eq $planRequest) {
     }
 }
 
-$toolsPin = Get-EffectiveEvalTools
+$toolsPin = Get-WeightEditingToolPin @toolPinArgs
 $planReceipt = Invoke-BonsaiToolsJson -Command 'weight-edit-eval' -Request $planRequest `
     -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
 
@@ -643,16 +593,16 @@ $effectiveArmCommands = $ArmCommands
 $useSwiftModelCheck = ($null -eq $effectiveArmCommands -or $effectiveArmCommands.Count -eq 0) -and -not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath)
 $swiftLaunchCtx = $null
 if ($useSwiftModelCheck) {
-    $resolvedSmc = Resolve-ExistingFilePath -Path $SwiftModelCheckPath -Label 'SwiftModelCheckPath' `
+    $resolvedSmc = Resolve-WeightEditingFile -Path $SwiftModelCheckPath -Label 'SwiftModelCheckPath' `
         -TemplateDefault 'C:\External\Tools\swift_model_check.exe' -AllowPlaceholder:$PrintRequestOnly
-    $resolvedModel = Resolve-ExistingFilePath -Path $BaseModelPath -Label 'BaseModelPath' `
+    $resolvedModel = Resolve-WeightEditingFile -Path $BaseModelPath -Label 'BaseModelPath' `
         -TemplateDefault 'C:\External\Models\Ternary-Bonsai-2.5-27B-PQ2_0.gguf' -AllowPlaceholder:$PrintRequestOnly
     $resolvedOrigAdapter = if ($ComparisonFamily -eq 'w2-weight-edit' -or $OriginalAdapterPath) {
-        Resolve-ExistingFilePath -Path $OriginalAdapterPath -Label 'OriginalAdapterPath' `
+        Resolve-WeightEditingFile -Path $OriginalAdapterPath -Label 'OriginalAdapterPath' `
             -TemplateDefault 'C:\External\Artifacts\original-adapter.gguf' -AllowPlaceholder:$PrintRequestOnly
     } else { '' }
     $resolvedEditAdapter = if ($ComparisonFamily -eq 'w2-weight-edit') {
-        Resolve-ExistingFilePath -Path $EditedAdapterPath -Label 'EditedAdapterPath' `
+        Resolve-WeightEditingFile -Path $EditedAdapterPath -Label 'EditedAdapterPath' `
             -TemplateDefault 'C:\External\Artifacts\edited-adapter.gguf' -AllowPlaceholder:$PrintRequestOnly
     } else { '' }
 
@@ -732,8 +682,8 @@ if (($useSwiftModelCheck -or ($null -ne $effectiveArmCommands -and $effectiveArm
             orderIndex    = $seqIndex
             warmRequestMs = [Math]::Round($armSw.Elapsed.TotalMilliseconds, 3)
             exitCode      = $execResult.exitCode
-            powerBefore   = ConvertTo-EvalPowerSnapshot -Snapshot $armPowerBefore
-            powerAfter    = ConvertTo-EvalPowerSnapshot -Snapshot $armPowerAfter
+            powerBefore   = ConvertTo-WeightEditingPowerSnapshot -Snapshot $armPowerBefore
+            powerAfter    = ConvertTo-WeightEditingPowerSnapshot -Snapshot $armPowerAfter
             output        = $execResult.output
         }
         if ($null -ne $execResult.metrics) {
@@ -758,7 +708,7 @@ if ($rawArmExecutions.Count -gt 0 -and -not $PrintRequestOnly -and -not $powerEl
 [void](Assert-WithinBudget -Tracker $tracker -Stage 'weight-edit-eval-score')
 $aggregatedArmObservations = @()
 if (-not [string]::IsNullOrWhiteSpace($ArmObservationsPath)) {
-    $loadedArms = Read-OptionalJson -Path $ArmObservationsPath -Label 'ArmObservations'
+    $loadedArms = Read-WeightEditingJson -Path $ArmObservationsPath -Label 'ArmObservations'
     $armList = if ($loadedArms -is [System.Array]) { @($loadedArms) }
         elseif ($loadedArms.PSObject.Properties['arms']) { @($loadedArms.arms) }
         else { @($loadedArms) }
@@ -785,8 +735,8 @@ if ($null -eq $scoreRequest) {
         @($armsSchedule | ForEach-Object {
             [ordered]@{
                 arm         = $_
-                powerBefore = ConvertTo-EvalPowerSnapshot -Snapshot $powerBefore
-                powerAfter  = ConvertTo-EvalPowerSnapshot -Snapshot $powerAfter
+                powerBefore = ConvertTo-WeightEditingPowerSnapshot -Snapshot $powerBefore
+                powerAfter  = ConvertTo-WeightEditingPowerSnapshot -Snapshot $powerAfter
             }
         })
     }
@@ -795,7 +745,7 @@ if ($null -eq $scoreRequest) {
     if ($null -ne $preloadedPairs) {
         $scorePairs = $preloadedPairs
     } elseif (-not [string]::IsNullOrWhiteSpace($PairsPath)) {
-        $loadedPairs = Read-OptionalJson -Path $PairsPath -Label 'Pairs'
+        $loadedPairs = Read-WeightEditingJson -Path $PairsPath -Label 'Pairs'
         $rawPairs = if ($loadedPairs -is [System.Array]) { @($loadedPairs) }
             elseif ($loadedPairs.PSObject.Properties['pairs']) { @($loadedPairs.pairs) }
             else { @($loadedPairs) }
@@ -827,7 +777,7 @@ if ($null -eq $scoreRequest) {
         )
     }
 
-    $capturePower = Read-OptionalJson -Path $AggregatePowerPath -Label 'CapturedAggregatePower'
+    $capturePower = Read-WeightEditingJson -Path $AggregatePowerPath -Label 'CapturedAggregatePower'
     if ($null -eq $capturePower) {
         $capturePower = [ordered]@{ before = @{ acStatus = 'unknown' }; after = @{ acStatus = 'unknown' } }
     }
@@ -846,7 +796,7 @@ if ($null -eq $scoreRequest) {
     if ($null -ne $InfrastructureValid) { $scoreRequest['infrastructureValid'] = $InfrastructureValid }
 }
 
-$toolsPin = Get-EffectiveEvalTools
+$toolsPin = Get-WeightEditingToolPin @toolPinArgs
 $scoreReceipt = Invoke-BonsaiToolsJson -Command 'weight-edit-eval' -Request $scoreRequest `
     -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
 

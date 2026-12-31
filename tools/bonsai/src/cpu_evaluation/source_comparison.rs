@@ -12,7 +12,7 @@ use bonsai_cpu_policy::{Bonsai25Variant, hardware::SnapdragonFamily};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
-use crate::Result;
+use crate::{Result, require};
 
 #[cfg(windows)]
 mod owner_capture;
@@ -255,14 +255,6 @@ struct Owner {
     power_before: Value,
     power_after: Value,
     arms: Vec<Arm>,
-}
-
-fn require(condition: bool, message: &str) -> Result<()> {
-    if condition {
-        Ok(())
-    } else {
-        Err(message.into())
-    }
 }
 
 fn digest(value: &str) -> Result<()> {

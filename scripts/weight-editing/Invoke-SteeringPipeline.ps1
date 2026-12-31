@@ -156,12 +156,6 @@ function Assert-FiniteDouble {
     }
 }
 
-function Get-TemplateDigest {
-    param([string]$Seed)
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Seed)
-    return [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
-}
-
 function Resolve-HexDigestOrTemplate {
     param(
         [string]$Value,
@@ -178,7 +172,7 @@ function Resolve-HexDigestOrTemplate {
         return $lower
     }
     if ($AllowPlaceholder) {
-        return (Get-TemplateDigest -Seed $TemplateSeed).Substring(0, $Length)
+        return (Get-WeightEditingTemplateSha256 -Seed $TemplateSeed).Substring(0, $Length)
     }
     throw "$Label is required in live mode."
 }
@@ -201,27 +195,6 @@ function Resolve-CapturePathList {
         $resolved.Add($full)
     }
     return ,$resolved.ToArray()
-}
-
-function ConvertTo-SteeringPowerEndpoint {
-    param($Snapshot)
-    $acStatus = if ($Snapshot.acConnected -eq $true) {
-        'connected'
-    } elseif ($Snapshot.acConnected -eq $false) {
-        'disconnected'
-    } else {
-        'unknown'
-    }
-    $out = [ordered]@{
-        acStatus = $acStatus
-    }
-    if ($Snapshot.batterySaver -is [bool]) {
-        $out['batterySaver'] = $Snapshot.batterySaver
-    }
-    if ($null -ne $Snapshot.chargePercent) {
-        $out['chargePercent'] = [int]$Snapshot.chargePercent
-    }
-    return $out
 }
 
 function Get-HostFreeMemoryGiB {
@@ -313,14 +286,11 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256) -and $ExpectedSha256 -cno
 }
 
 $pinState = @{ tools = $null; smc = $null }
-function Get-EffectiveSteeringTools {
-    if ($PrintRequestOnly) {
-        return [pscustomobject]@{ PinnedPath = $BonsaiToolsPath; Sha256 = $ExpectedToolsSha256 }
-    }
-    if ($null -eq $pinState.tools) {
-        $pinState.tools = Resolve-PinnedBonsaiToolsExe -BonsaiToolsPath $BonsaiToolsPath -ExpectedSha256 $ExpectedToolsSha256
-    }
-    return $pinState.tools
+$toolPinArgs = @{
+    PinState = $pinState
+    BonsaiToolsPath = $BonsaiToolsPath
+    ExpectedToolsSha256 = $ExpectedToolsSha256
+    PrintRequestOnly = $PrintRequestOnly
 }
 
 $captureReceipt = $null
@@ -476,7 +446,7 @@ switch ($Operation) {
                     $pinState.smc = Protect-RevisionExecutable -ExecutablePath $resolvedSmc -ExpectedSha256 $checkerPin
                     $request.checkerPath = $pinState.smc.PinnedPath
                 }
-                $toolsPin = Get-EffectiveSteeringTools
+                $toolsPin = Get-WeightEditingToolPin @toolPinArgs
                 $captureResult = Invoke-BonsaiToolsJson -Command 'steering-extract' -Request $request -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256
                 $captureReceipt = $captureResult.capture
                 $captureInvocation = $captureResult.captureInvocation
@@ -607,7 +577,7 @@ switch ($Operation) {
         }
 
         [void](Assert-WithinBudget -Tracker $tracker -Stage "steering-extract-$($request.operation)")
-        $toolsPin = Get-EffectiveSteeringTools
+        $toolsPin = Get-WeightEditingToolPin @toolPinArgs
         $steeringReceipt = Invoke-BonsaiToolsJson -Command 'steering-extract' -Request $request `
             -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
     }
@@ -635,7 +605,7 @@ switch ($Operation) {
         }
 
         [void](Assert-WithinBudget -Tracker $tracker -Stage 'steering-extract-inspect')
-        $toolsPin = Get-EffectiveSteeringTools
+        $toolsPin = Get-WeightEditingToolPin @toolPinArgs
         $steeringReceipt = Invoke-BonsaiToolsJson -Command 'steering-extract' -Request $request `
             -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
     }
@@ -676,8 +646,8 @@ switch ($Operation) {
         } else {
             $planPowerAfterSnap = Get-HostPowerSnapshot
             [void](Test-PowerEligibility -Snapshots @($powerBefore, $planPowerAfterSnap) -ThrowOnIneligible)
-            $planPowerBefore = ConvertTo-SteeringPowerEndpoint -Snapshot $powerBefore
-            $planPowerAfter = ConvertTo-SteeringPowerEndpoint -Snapshot $planPowerAfterSnap
+            $planPowerBefore = ConvertTo-WeightEditingPowerSnapshot -Snapshot $powerBefore
+            $planPowerAfter = ConvertTo-WeightEditingPowerSnapshot -Snapshot $planPowerAfterSnap
         }
 
         $request = [ordered]@{
@@ -697,7 +667,7 @@ switch ($Operation) {
         }
 
         [void](Assert-WithinBudget -Tracker $tracker -Stage 'steering-extract-plan')
-        $toolsPin = Get-EffectiveSteeringTools
+        $toolsPin = Get-WeightEditingToolPin @toolPinArgs
         $steeringReceipt = Invoke-BonsaiToolsJson -Command 'steering-extract' -Request $request `
             -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
     }
@@ -820,7 +790,7 @@ switch ($Operation) {
             }
         }
 
-        $toolsPin = Get-EffectiveSteeringTools
+        $toolsPin = Get-WeightEditingToolPin @toolPinArgs
         $compareReceipt = Invoke-BonsaiToolsJson -Command 'teacher-forced-compare' -Request $compareRequest `
             -BonsaiToolsPath $toolsPin.PinnedPath -ExpectedToolsSha256 $toolsPin.Sha256 -PrintRequestOnly:$PrintRequestOnly
     }

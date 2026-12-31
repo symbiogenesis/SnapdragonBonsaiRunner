@@ -129,30 +129,6 @@ $PSNativeCommandUseErrorActionPreference = $false
 
 Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath 'WeightEditing.Common.psm1') -Force -DisableNameChecking
 
-function Read-JsonPath {
-    param([string]$Path, [string]$Label)
-    $full = [System.IO.Path]::GetFullPath($Path)
-    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
-        throw "$Label file not found: '$full'."
-    }
-    return (Get-Content -LiteralPath $full -Raw -Encoding UTF8 | ConvertFrom-Json -Depth 64)
-}
-
-function Resolve-ExistingLeafPath {
-    param([string]$Path, [string]$Label, [string]$TemplateDefault, [switch]$AllowPlaceholder)
-    if (-not [string]::IsNullOrWhiteSpace($Path)) {
-        $full = [System.IO.Path]::GetFullPath($Path)
-        if (-not $AllowPlaceholder -and -not (Test-Path -LiteralPath $full -PathType Leaf)) {
-            throw "$Label file not found: '$full'."
-        }
-        return $full
-    }
-    if ($AllowPlaceholder) {
-        return $TemplateDefault
-    }
-    throw "$Label is required in live mode."
-}
-
 function Resolve-SiteSensitivityTokens {
     param(
         [string]$Path,
@@ -365,15 +341,15 @@ switch ($Mode) {
                 throw 'Pinned site sensitivity requires an existing -SiteSensitivitiesPath and -ExpectedInputSha256, without a new collector invocation.'
             }
             $sensitivityCapturePin = [ordered]@{
-                path = Resolve-ExistingLeafPath -Path $SiteSensitivitiesPath -Label 'SiteSensitivitiesPath' -AllowPlaceholder:$PrintRequestOnly
+                path = Resolve-WeightEditingFile -Path $SiteSensitivitiesPath -Label 'SiteSensitivitiesPath' -AllowPlaceholder:$PrintRequestOnly
                 expectedSha256 = $SiteSensitivityCaptureSha256
             }
         }
         if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath)) {
             [void](Assert-WithinBudget -Tracker $tracker -Stage 'swift-model-check-site-sensitivity')
-            $resolvedSmc = Resolve-ExistingLeafPath -Path $SwiftModelCheckPath -Label 'SwiftModelCheckPath' `
+            $resolvedSmc = Resolve-WeightEditingFile -Path $SwiftModelCheckPath -Label 'SwiftModelCheckPath' `
                 -TemplateDefault 'C:\External\Tools\swift_model_check.exe' -AllowPlaceholder:$PrintRequestOnly
-            $resolvedModel = Resolve-ExistingLeafPath -Path $ModelPath -Label 'ModelPath' `
+            $resolvedModel = Resolve-WeightEditingFile -Path $ModelPath -Label 'ModelPath' `
                 -TemplateDefault 'C:\External\Models\Ternary-Bonsai-2.5-27B-PQ2_0.gguf' -AllowPlaceholder:$PrintRequestOnly
 
             $tempSensCreated = $false
@@ -434,7 +410,7 @@ switch ($Mode) {
                     if ($LASTEXITCODE -ne 0) {
                         throw "swift_model_check site-sensitivity exited with code $LASTEXITCODE."
                     }
-                    $sensitivityCapture = Read-JsonPath -Path $sensitivityOut -Label 'SiteSensitivityOutput'
+                    $sensitivityCapture = Read-WeightEditingJson -Required -Path $sensitivityOut -Label 'SiteSensitivityOutput'
                     $siteSensitivityReceipt = [pscustomobject]@{
                         status     = 'completed'
                         executable = $smcExe
@@ -452,7 +428,7 @@ switch ($Mode) {
 
         if ($null -eq $sensitivityCapture -and $null -eq $sensitivityCapturePin) {
             $sensitivities = if (-not [string]::IsNullOrWhiteSpace($SiteSensitivitiesPath)) {
-                $loaded = Read-JsonPath -Path $SiteSensitivitiesPath -Label 'SiteSensitivities'
+                $loaded = Read-WeightEditingJson -Required -Path $SiteSensitivitiesPath -Label 'SiteSensitivities'
                 if ($loaded.PSObject.Properties['expectedInputSha256']) {
                     $sensitivityCapture = $loaded
                 } elseif ($loaded -is [System.Array]) { @($loaded) }
@@ -522,7 +498,7 @@ switch ($Mode) {
         if ($DirectionVector.Count -gt 0) {
             $resolvedDirection = @($DirectionVector)
         } elseif (-not [string]::IsNullOrWhiteSpace($DirectionPath)) {
-            $dirObj = Read-JsonPath -Path $DirectionPath -Label 'Direction'
+            $dirObj = Read-WeightEditingJson -Required -Path $DirectionPath -Label 'Direction'
             if ($dirObj -is [System.Array]) {
                 $resolvedDirection = @($dirObj)
             } elseif ($dirObj.PSObject.Properties['direction']) {
@@ -551,7 +527,7 @@ switch ($Mode) {
                 throw 'Pinned refitting requires -RefitCaptureReceiptPath, -RefitCaptureReceiptSha256 and -ExpectedInputSha256 together.'
             }
             $siteEntry['captureReceipt'] = [ordered]@{
-                receiptPath = Resolve-ExistingLeafPath -Path $RefitCaptureReceiptPath -Label 'RefitCaptureReceiptPath' -AllowPlaceholder:$PrintRequestOnly
+                receiptPath = Resolve-WeightEditingFile -Path $RefitCaptureReceiptPath -Label 'RefitCaptureReceiptPath' -AllowPlaceholder:$PrintRequestOnly
                 expectedSha256 = $RefitCaptureReceiptSha256
             }
         }
@@ -560,7 +536,7 @@ switch ($Mode) {
                 throw 'Producer request replay requires -RefitProducerRequestPath, -RefitProducerRequestSha256 and the pinned capture receipt.'
             }
             $siteEntry['captureReceipt']['producerRequest'] = [ordered]@{
-                path = Resolve-ExistingLeafPath -Path $RefitProducerRequestPath -Label 'RefitProducerRequestPath' -AllowPlaceholder:$PrintRequestOnly
+                path = Resolve-WeightEditingFile -Path $RefitProducerRequestPath -Label 'RefitProducerRequestPath' -AllowPlaceholder:$PrintRequestOnly
                 expectedSha256 = $RefitProducerRequestSha256
             }
         }
@@ -644,7 +620,7 @@ switch ($Mode) {
         }
         if ($speechOp -eq 'build') {
             $patchesMap = if (-not [string]::IsNullOrWhiteSpace($PatchesPath)) {
-                $loaded = Read-JsonPath -Path $PatchesPath -Label 'Patches'
+                $loaded = Read-WeightEditingJson -Required -Path $PatchesPath -Label 'Patches'
                 if ($loaded.PSObject.Properties['patches']) { $loaded.patches } else { $loaded }
             } elseif ($PrintRequestOnly) {
                 $sampleSite = if ($SpeechTarget -ceq 'asr') { 'dec.blocks.0.attn.q.weight' } else { 'talker.blk.0.attn_q.weight' }
@@ -684,13 +660,13 @@ switch ($Mode) {
             }
         } elseif ($speechOp -eq 'inspect-gguf') {
             $ggufSrc = if (-not [string]::IsNullOrWhiteSpace($AdapterPath)) { $AdapterPath } else { $BaseGgufPath }
-            $resolvedGguf = Resolve-ExistingLeafPath -Path $ggufSrc -Label 'AdapterPath or BaseGgufPath' `
+            $resolvedGguf = Resolve-WeightEditingFile -Path $ggufSrc -Label 'AdapterPath or BaseGgufPath' `
                 -TemplateDefault 'C:\External\Artifacts\speech-adapter.gguf' -AllowPlaceholder:$PrintRequestOnly
             $sweepRequest['ggufPath'] = $resolvedGguf
         } elseif ($speechOp -eq 'diff-extract') {
-            $resolvedBaseGguf = Resolve-ExistingLeafPath -Path $BaseGgufPath -Label 'BaseGgufPath' `
+            $resolvedBaseGguf = Resolve-WeightEditingFile -Path $BaseGgufPath -Label 'BaseGgufPath' `
                 -TemplateDefault 'C:\External\Models\speech-base.gguf' -AllowPlaceholder:$PrintRequestOnly
-            $resolvedTunedGguf = Resolve-ExistingLeafPath -Path $TunedGgufPath -Label 'TunedGgufPath' `
+            $resolvedTunedGguf = Resolve-WeightEditingFile -Path $TunedGgufPath -Label 'TunedGgufPath' `
                 -TemplateDefault 'C:\External\Models\speech-tuned.gguf' -AllowPlaceholder:$PrintRequestOnly
             if ([string]::IsNullOrWhiteSpace($resolvedOutput)) {
                 throw '-OutputPath is required for SpeechLora diff-extract.'

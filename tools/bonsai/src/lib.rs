@@ -4,6 +4,10 @@
 /// A command result suitable for a JSON receipt or a diagnostic on stderr.
 pub type Result<T> = std::result::Result<T, String>;
 
+fn require(condition: bool, message: &str) -> Result<()> {
+    condition.ok_or_else(|| message.into())
+}
+
 const PRISM_INFERENCE_LOCK: &str = include_str!("../../../config/prism-inference.lock.json");
 
 fn inference_lock_sha256(lock: &str) -> String {

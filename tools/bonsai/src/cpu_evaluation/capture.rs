@@ -1,5 +1,6 @@
 //! Observed Snapdragon planning, original-deadline X2 capture and pair reconciliation.
 
+use crate::require;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -42,14 +43,6 @@ pub(super) const MINIMUM_COMPLETE_WORK_SECONDS: u64 = 221;
 
 const fn budget() -> u64 {
     240
-}
-
-fn require(condition: bool, message: &str) -> crate::Result<()> {
-    if condition {
-        Ok(())
-    } else {
-        Err(message.into())
-    }
 }
 
 fn external(path: &Path) -> crate::Result<()> {

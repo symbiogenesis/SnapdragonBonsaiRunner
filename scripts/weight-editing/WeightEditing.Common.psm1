@@ -403,6 +403,74 @@ function Resolve-PinnedBonsaiToolsExe {
     }
 }
 
+function Get-WeightEditingTemplateSha256 {
+    param([string]$Seed)
+    return Get-CanonicalSha256HexFromBytes -Bytes ([System.Text.Encoding]::UTF8.GetBytes($Seed))
+}
+
+function Read-WeightEditingJson {
+    param([string]$Path, [string]$Label, [switch]$Required)
+    if (-not $Required -and [string]::IsNullOrWhiteSpace($Path)) { return $null }
+    $full = [System.IO.Path]::GetFullPath($Path)
+    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+        throw "$Label file not found: '$full'."
+    }
+    return (Get-Content -LiteralPath $full -Raw -Encoding UTF8 | ConvertFrom-Json -Depth 64)
+}
+
+function Get-WeightEditingToolPin {
+    # The caller owns the pin through cleanup. Previewing a request must never acquire one.
+    param(
+        [hashtable]$PinState,
+        [string]$BonsaiToolsPath,
+        [string]$ExpectedToolsSha256,
+        [switch]$PrintRequestOnly
+    )
+    if ($PrintRequestOnly) {
+        return [pscustomobject]@{ PinnedPath = $BonsaiToolsPath; Sha256 = $ExpectedToolsSha256 }
+    }
+    if ($null -eq $PinState.tools) {
+        $PinState.tools = Resolve-PinnedBonsaiToolsExe -BonsaiToolsPath $BonsaiToolsPath -ExpectedSha256 $ExpectedToolsSha256
+    }
+    return $PinState.tools
+}
+
+function Resolve-WeightEditingFile {
+    param([string]$Path, [string]$Label, [string]$TemplateDefault, [switch]$AllowPlaceholder)
+    if (-not [string]::IsNullOrWhiteSpace($Path)) {
+        $full = [System.IO.Path]::GetFullPath($Path)
+        if (-not $AllowPlaceholder -and -not (Test-Path -LiteralPath $full -PathType Leaf)) {
+            throw "$Label file not found: '$full'."
+        }
+        return $full
+    }
+    if ($AllowPlaceholder) {
+        return $TemplateDefault
+    }
+    throw "$Label is required in live mode."
+}
+
+function ConvertTo-WeightEditingPowerSnapshot {
+    param($Snapshot)
+    $acStatus = if ($Snapshot.acConnected -eq $true) {
+        'connected'
+    } elseif ($Snapshot.acConnected -eq $false) {
+        'disconnected'
+    } else {
+        'unknown'
+    }
+    $out = [ordered]@{
+        acStatus = $acStatus
+    }
+    if ($Snapshot.batterySaver -is [bool]) {
+        $out['batterySaver'] = $Snapshot.batterySaver
+    }
+    if ($null -ne $Snapshot.chargePercent) {
+        $out['chargePercent'] = [int]$Snapshot.chargePercent
+    }
+    return $out
+}
+
 function Invoke-BonsaiToolsJson {
     <#
     .SYNOPSIS
@@ -1146,6 +1214,11 @@ function Merge-ArmObservations {
 }
 
 Export-ModuleMember -Function @(
+    'Get-WeightEditingTemplateSha256',
+    'Read-WeightEditingJson',
+    'Resolve-WeightEditingFile',
+    'ConvertTo-WeightEditingPowerSnapshot',
+    'Get-WeightEditingToolPin',
     'Resolve-BonsaiToolsExe',
     'Resolve-PinnedBonsaiToolsExe',
     'Protect-RevisionExecutable',

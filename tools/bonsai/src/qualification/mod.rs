@@ -23,8 +23,8 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
-use crate::Result;
 use crate::identity::{is_lower_hex, sha256};
+use crate::{Result, require};
 use schema::{Controls, Prompt};
 
 const CONTRACT: &str = include_str!("../../../../config/swift-lora.qualification.json");
@@ -76,10 +76,6 @@ fn digest(text: &str) -> String {
 
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
     serde_json::from_value(value).map_err(|error| format!("Invalid qualification input: {error}"))
-}
-
-fn require(condition: bool, message: &str) -> Result<()> {
-    condition.ok_or_else(|| message.into())
 }
 
 fn string(value: &str, maximum: usize) -> Result<()> {

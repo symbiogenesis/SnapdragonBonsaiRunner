@@ -1,5 +1,6 @@
 //! Exporter-independent serialized fixtures exercised against the pinned CLI.
 
+use crate::require;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -22,14 +23,6 @@ pub(super) struct Request {
 
 fn all() -> String {
     "all".into()
-}
-
-fn require(condition: bool, message: &str) -> crate::Result<()> {
-    if condition {
-        Ok(())
-    } else {
-        Err(message.into())
-    }
 }
 
 fn count(value: &Value, name: &str) -> crate::Result<u64> {

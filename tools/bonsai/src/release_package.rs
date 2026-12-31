@@ -3,6 +3,7 @@
 use crate::{
     Result,
     release_tool::{bytes, portable_executable_name, resolve, version},
+    require,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -70,13 +71,6 @@ struct Build {
     sha256: String,
 }
 
-fn require(condition: bool, message: &str) -> Result<()> {
-    if condition {
-        Ok(())
-    } else {
-        Err(message.into())
-    }
-}
 fn native() -> Result<()> {
     require(
         cfg!(all(windows, target_arch = "aarch64")),

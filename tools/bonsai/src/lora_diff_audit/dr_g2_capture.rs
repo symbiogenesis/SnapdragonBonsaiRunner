@@ -1725,25 +1725,27 @@ struct ChatRequestControls<'a> {
     reasoning_effort: &'a str,
     reasoning_budget: Option<u32>,
     image_url: Option<&'a str>,
+    has_orca_adapter: bool,
+    // A zero-scale control still loads the candidate adapter.
+    candidate_scale: Option<f64>,
+    // Projector comparisons use greedy decoding with an explicit seed.
+    greedy_seed: Option<u32>,
 }
 
 fn build_chat_completion_payload(
     prompt_text: &str,
     max_completion_tokens: u32,
     enable_thinking: bool,
-    has_orca_adapter: bool,
-    has_candidate_adapter: bool,
-    daisyrose_scale: f64,
     controls: ChatRequestControls<'_>,
 ) -> crate::Result<Vec<u8>> {
-    let lora = match (has_orca_adapter, has_candidate_adapter) {
-        (true, false) => Some(json!([{ "id": 0, "scale": 1.3 }])),
-        (true, true) => Some(json!([
+    let lora = match (controls.has_orca_adapter, controls.candidate_scale) {
+        (true, None) => Some(json!([{ "id": 0, "scale": 1.3 }])),
+        (true, Some(scale)) => Some(json!([
             { "id": 0, "scale": 1.3 },
-            { "id": 1, "scale": daisyrose_scale }
+            { "id": 1, "scale": scale }
         ])),
-        (false, false) => None,
-        (false, true) => Some(json!([{ "id": 0, "scale": daisyrose_scale }])),
+        (false, None) => None,
+        (false, Some(scale)) => Some(json!([{ "id": 0, "scale": scale }])),
     };
     let content = controls.image_url.map_or_else(
         || json!(prompt_text),
@@ -1762,7 +1764,7 @@ fn build_chat_completion_payload(
         "cache_prompt": false,
         "n_cache_reuse": 0,
         "ignore_eos": false,
-        "temperature": 1.0,
+        "temperature": if controls.greedy_seed.is_some() { 0.0 } else { 1.0 },
         "top_p": 0.95,
         "top_k": 20,
         "min_p": 0.0,
@@ -1776,6 +1778,9 @@ fn build_chat_completion_payload(
         }
     });
     if let Some(obj) = payload.as_object_mut() {
+        if let Some(seed) = controls.greedy_seed {
+            obj.insert("seed".to_owned(), json!(seed));
+        }
         if enable_thinking && let Some(budget) = controls.reasoning_budget {
             obj.insert("reasoning_budget".to_owned(), json!(budget));
         }
@@ -1930,18 +1935,11 @@ pub(super) fn detect_repetition_loop(text: &str) -> bool {
     false
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Passes explicit prompt, model/adapter scales, cognitive controls, and shared deadline."
-)]
 fn run_chat_completion(
     endpoint: &CaptureEndpoint<'_>,
     prompt_text: &str,
     max_completion_tokens: u32,
     enable_thinking: bool,
-    has_orca_adapter: bool,
-    has_candidate_adapter: bool,
-    daisyrose_scale: f64,
     controls: ChatRequestControls<'_>,
     deadline: Instant,
     check: impl Fn() -> crate::Result<()>,
@@ -1950,9 +1948,6 @@ fn run_chat_completion(
         prompt_text,
         max_completion_tokens,
         enable_thinking,
-        has_orca_adapter,
-        has_candidate_adapter,
-        daisyrose_scale,
         controls,
     )
     .map_err(HttpExchangeError::Fatal)?;
@@ -2141,6 +2136,9 @@ fn capture_against_endpoints_inner(
         reasoning_effort,
         reasoning_budget: config.reasoning_budget,
         image_url: None,
+        has_orca_adapter,
+        candidate_scale: None,
+        greedy_seed: None,
     };
 
     let (
@@ -2219,9 +2217,6 @@ fn capture_against_endpoints_inner(
             &ctrl.prompt_text,
             max_tokens,
             enable_thinking,
-            has_orca_adapter,
-            false,
-            0.0,
             chat_controls,
             inference_deadline,
             &check_servers,
@@ -2275,10 +2270,10 @@ fn capture_against_endpoints_inner(
             &ctrl.prompt_text,
             max_tokens,
             enable_thinking,
-            has_orca_adapter,
-            true,
-            0.0,
-            chat_controls,
+            ChatRequestControls {
+                candidate_scale: Some(0.0),
+                ..chat_controls
+            },
             inference_deadline,
             &check_servers,
         ) {
@@ -2345,9 +2340,6 @@ fn capture_against_endpoints_inner(
             &prompt.prompt_text,
             max_tokens,
             true,
-            has_orca_adapter,
-            false,
-            0.0,
             chat_controls,
             inference_deadline,
             &check_servers,
@@ -2401,10 +2393,10 @@ fn capture_against_endpoints_inner(
             &prompt.prompt_text,
             max_tokens,
             true,
-            has_orca_adapter,
-            true,
-            config.selected_scale,
-            chat_controls,
+            ChatRequestControls {
+                candidate_scale: Some(config.selected_scale),
+                ..chat_controls
+            },
             inference_deadline,
             &check_servers,
         ) {
@@ -2529,9 +2521,6 @@ fn capture_against_endpoints_inner(
             prompt_text,
             max_tokens,
             false,
-            has_orca_adapter,
-            false,
-            0.0,
             chat_controls,
             inference_deadline,
             &check_servers,
@@ -2578,10 +2567,10 @@ fn capture_against_endpoints_inner(
             prompt_text,
             max_tokens,
             false,
-            has_orca_adapter,
-            true,
-            config.selected_scale,
-            chat_controls,
+            ChatRequestControls {
+                candidate_scale: Some(config.selected_scale),
+                ..chat_controls
+            },
             inference_deadline,
             &check_servers,
         ) {
@@ -2858,7 +2847,7 @@ impl DiscoveryProfile {
     ) -> crate::Result<Value> {
         let memory = vision_memory_observation(
             &self.config(PathBuf::from("projector")),
-            None,
+            VisionWorkload::Comparison(None),
             available_bytes,
             if self == Self::Legacy8k {
                 VisionMemoryStage::Selection
@@ -2906,9 +2895,17 @@ impl VisionMemoryObservation {
     }
 }
 
+#[derive(Clone, Copy)]
+enum VisionWorkload {
+    // An adapter adds a second live server in a comparison, but projector
+    // arms always run sequentially. Both reserve one adapter payload.
+    Comparison(Option<u64>),
+    Projector(Option<u64>),
+}
+
 fn vision_memory_observation(
     config: &DrG2CaptureConfig,
-    candidate: Option<u64>,
+    workload: VisionWorkload,
     available_bytes: u64,
     stage: VisionMemoryStage,
 ) -> crate::Result<VisionMemoryObservation> {
@@ -2917,7 +2914,18 @@ fn vision_memory_observation(
         context::{HOST_RESERVE_BYTES, STARTUP_RESERVE_BYTES},
     };
     let (base_bytes, _) = server_arguments::calibrated_server_memory_bytes(config)?;
-    let server_count = if candidate.is_some() { 2 } else { 1 };
+    let (server_count, candidate, overflow) = match workload {
+        VisionWorkload::Comparison(bytes) => (
+            if bytes.is_some() { 2 } else { 1 },
+            bytes,
+            "DR-G2 vision memory admission calculation overflowed.",
+        ),
+        VisionWorkload::Projector(bytes) => (
+            1,
+            bytes,
+            "Projector capture single-server memory admission calculation overflowed.",
+        ),
+    };
     let candidate_bytes = candidate.unwrap_or(0);
     let adapter_scratch = candidate.map_or(0, |_| DAISYROSE_SCRATCH_HEADROOM_BYTES);
     // The CPU policy reserves startup slack when selecting a workload before
@@ -2933,7 +2941,7 @@ fn vision_memory_observation(
         .and_then(|bytes| bytes.checked_add(candidate_bytes))
         .and_then(|bytes| bytes.checked_add(adapter_scratch))
         .and_then(|bytes| bytes.checked_add(HOST_RESERVE_BYTES))
-        .ok_or("DR-G2 vision memory admission calculation overflowed.")?;
+        .ok_or(overflow)?;
     Ok(VisionMemoryObservation {
         base_working_set_bytes_per_server: base_bytes,
         projector_reserve_bytes_per_server: MMPROJ_RESERVE_BYTES,
@@ -3333,18 +3341,19 @@ mod tests {
                 .any(|w| w == ["--cpu-prefill-gdn", "wy-f32"])
         );
 
+        let controls = ChatRequestControls {
+            reasoning_effort: "medium",
+            reasoning_budget: Some(512),
+            image_url: None,
+            has_orca_adapter: true,
+            candidate_scale: Some(1.0),
+            greedy_seed: None,
+        };
         let payload_on: Value = serde_json::from_slice(&build_chat_completion_payload(
             "test prompt",
             2048,
             true,
-            true,
-            true,
-            1.0,
-            ChatRequestControls {
-                reasoning_effort: "medium",
-                reasoning_budget: Some(512),
-                image_url: None,
-            },
+            controls,
         )?)
         .map_err(|e| e.to_string())?;
         assert_eq!(
@@ -3352,19 +3361,18 @@ mod tests {
             "medium"
         );
         assert_eq!(payload_on["reasoning_budget"], 512);
+        assert_eq!(payload_on["temperature"], 1.0);
+        assert!(payload_on.get("seed").is_none());
+        assert_eq!(
+            payload_on["lora"],
+            json!([{"id": 0, "scale": 1.3}, {"id": 1, "scale": 1.0}])
+        );
 
         let payload_off: Value = serde_json::from_slice(&build_chat_completion_payload(
             "test prompt",
             1024,
             false,
-            true,
-            true,
-            1.0,
-            ChatRequestControls {
-                reasoning_effort: "medium",
-                reasoning_budget: Some(512),
-                image_url: None,
-            },
+            controls,
         )?)
         .map_err(|e| e.to_string())?;
         assert!(payload_off.get("reasoning_budget").is_none());
@@ -3373,13 +3381,11 @@ mod tests {
             "test prompt",
             1024,
             false,
-            false,
-            true,
-            0.75,
             ChatRequestControls {
-                reasoning_effort: "medium",
                 reasoning_budget: None,
-                image_url: None,
+                has_orca_adapter: false,
+                candidate_scale: Some(0.75),
+                ..controls
             },
         )?)
         .map_err(|e| e.to_string())?;

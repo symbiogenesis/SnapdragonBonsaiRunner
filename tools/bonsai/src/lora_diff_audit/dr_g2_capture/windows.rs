@@ -294,7 +294,12 @@ fn observe_vision_capture_memory(
 ) -> crate::Result<super::VisionMemoryObservation> {
     let available_bytes = available_memory_bytes()
         .map_err(|error| format!("Read DR-G2 vision capture available physical memory: {error}"))?;
-    super::vision_memory_observation(config, candidate, available_bytes, stage)
+    super::vision_memory_observation(
+        config,
+        super::VisionWorkload::Comparison(candidate),
+        available_bytes,
+        stage,
+    )
 }
 
 fn verify_server(

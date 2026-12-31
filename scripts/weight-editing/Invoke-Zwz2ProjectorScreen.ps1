@@ -444,6 +444,78 @@ function Build-OwnerDiscoveryEnvelope {
     }
 }
 
+function New-ProjectorDiscoveryRequest {
+    param(
+        [ValidateSet('bonsai', 'zwz2')][string]$Variant,
+        [string]$ServerPath,
+        [string]$ServerSha256 = $lockedServerSha256,
+        [bool]$Trial = $false,
+        [int]$EstimatedSeconds
+    )
+    # All arms use the original owner clock and allowance, including paired previews.
+    return [ordered]@{
+        schemaVersion         = 1
+        operation             = 'discover'
+        serverPath            = $ServerPath
+        serverSha256          = $ServerSha256
+        modelPath             = $pq2ModelPath
+        mmprojPath            = if ($Variant -ceq 'bonsai') { $bonsaiMmprojPath } else { $zwz2MmprojPath }
+        estimatedTotalSeconds = $EstimatedSeconds
+        timeBudgetSeconds     = $AllowanceSeconds
+        budgetReason          = $BudgetReason
+        ownerStartedTick      = $startedTick
+        ownerStartedUtc       = $startedUtc
+        ownerClockFrequency   = $clockFreq
+        workDeadlineTick      = $workDeadlineTick
+        profile               = $Profile
+        projectorVariant      = $Variant
+        sourceBuildTrial      = $Trial
+    }
+}
+
+function Invoke-ProjectorDiscoveryArm {
+    param(
+        [string]$Variant,
+        $Server,
+        [int]$EstimatedSeconds,
+        [string]$RequestName,
+        [string]$Workload,
+        [string]$ReceiptPath
+    )
+    $before = ConvertTo-ObservedPowerSnapshot -Snapshot (Get-HostPowerSnapshot)
+    $request = if ($Variant -ceq 'bonsai') {
+        New-ProjectorDiscoveryRequest -Variant bonsai -ServerPath $Server.path -EstimatedSeconds $EstimatedSeconds
+    } else {
+        New-ProjectorDiscoveryRequest -Variant zwz2 -ServerPath $Server.identity.path -ServerSha256 $Server.identity.sha256 `
+            -Trial ([bool]$Server.sourceBuildTrial) -EstimatedSeconds $EstimatedSeconds
+    }
+    $run = Invoke-StagedZwz2Screen -ExePath $stagedTool.path -StageRoot $stageRoot -RequestName $RequestName -Request $request
+    $after = ConvertTo-ObservedPowerSnapshot -Snapshot (Get-HostPowerSnapshot)
+    $elapsedMs = (([double]([Diagnostics.Stopwatch]::GetTimestamp() - $startedTick)) / $clockFreq) * 1000.0
+    $opErr = if ($run.exitCode -ne 0) {
+        $run.stderrText
+    } elseif ($null -ne $run.response -and $run.response.PSObject.Properties['error']) {
+        [string]$run.response.error
+    } else {
+        ''
+    }
+    $wrapped = Build-OwnerDiscoveryEnvelope -Workload $Workload -RunnerRevision $runnerRevision `
+        -HelperSha256 $stagedTool.sha256 -EstimatedSeconds $EstimatedSeconds -Allowance $AllowanceSeconds `
+        -Reason $BudgetReason -StartUtc $startedUtc -PowerBefore $before -PowerAfter $after `
+        -ExitCode $run.exitCode -OperatorError $opErr -ElapsedMsBeforeSeal $elapsedMs -DiscoveryReceipt $run.response
+    $file = Write-Utf8NoBomJson -Path $ReceiptPath -Data $wrapped
+    return [pscustomobject]@{
+        file          = $file
+        before        = $before
+        after         = $after
+        exitCode      = $run.exitCode
+        status        = if ($null -ne $run.response) { [string]$run.response.status } else { 'failed' }
+        repeatableGap = if ($null -ne $run.response) { $run.response.repeatableGap } else { $null }
+        error         = $wrapped.operatorError
+        completed     = ($run.exitCode -eq 0) -and ($null -ne $run.response) -and ([string]$run.response.status -cne 'unresolved')
+    }
+}
+
 $liveCapture = $Mode -in 'DiscoveryBonsai', 'DiscoveryZwz2', 'DiscoveryPair', 'HeldoutPair'
 if ($liveCapture -and -not $PrintRequestOnly -and -not $PSBoundParameters.ContainsKey('EstimatedTotalSeconds')) {
     throw '-EstimatedTotalSeconds is required for live capture. Include intake, all requests, cleanup and retention.'
@@ -621,43 +693,10 @@ if ($PrintRequestOnly) {
         $EstimatedTotalSeconds
     }
 
-    $discoverBonsaiReq = [ordered]@{
-        schemaVersion         = 1
-        operation             = 'discover'
-        serverPath            = $stagedBonsaiServerPreview
-        serverSha256          = $lockedServerSha256
-        modelPath             = $pq2ModelPath
-        mmprojPath            = $bonsaiMmprojPath
-        estimatedTotalSeconds = $perArmEstimate
-        timeBudgetSeconds     = $AllowanceSeconds
-        budgetReason          = $BudgetReason
-        ownerStartedTick      = $startedTick
-        ownerStartedUtc       = $startedUtc
-        ownerClockFrequency   = $clockFreq
-        workDeadlineTick      = $workDeadlineTick
-        profile               = $Profile
-        projectorVariant      = 'bonsai'
-        sourceBuildTrial      = $false
-    }
-
-    $discoverZwz2Req = [ordered]@{
-        schemaVersion         = 1
-        operation             = 'discover'
-        serverPath            = $stagedZwz2ServerPreview
-        serverSha256          = $zwz2ServerShaPreview
-        modelPath             = $pq2ModelPath
-        mmprojPath            = $zwz2MmprojPath
-        estimatedTotalSeconds = $perArmEstimate
-        timeBudgetSeconds     = $AllowanceSeconds
-        budgetReason          = $BudgetReason
-        ownerStartedTick      = $startedTick
-        ownerStartedUtc       = $startedUtc
-        ownerClockFrequency   = $clockFreq
-        workDeadlineTick      = $workDeadlineTick
-        profile               = $Profile
-        projectorVariant      = 'zwz2'
-        sourceBuildTrial      = $zwz2IsTrialPreview
-    }
+    $discoverBonsaiReq = New-ProjectorDiscoveryRequest -Variant bonsai -ServerPath $stagedBonsaiServerPreview `
+        -EstimatedSeconds $perArmEstimate
+    $discoverZwz2Req = New-ProjectorDiscoveryRequest -Variant zwz2 -ServerPath $stagedZwz2ServerPreview `
+        -ServerSha256 $zwz2ServerShaPreview -Trial $zwz2IsTrialPreview -EstimatedSeconds $perArmEstimate
 
     $helperShaPreview = 'c' * 64
     $bonsaiReceiptPreviewPath = if (-not [string]::IsNullOrWhiteSpace($BonsaiDiscoveryReceiptPath)) {
@@ -1038,136 +1077,38 @@ try {
     $resultSummary = $null
 
     switch ($Mode) {
-        'DiscoveryBonsai' {
-            $srv = & $resolveBonsaiServer
-            $armPowerBefore = ConvertTo-ObservedPowerSnapshot -Snapshot (Get-HostPowerSnapshot)
-            $req = [ordered]@{
-                schemaVersion         = 1
-                operation             = 'discover'
-                serverPath            = $srv.path
-                serverSha256          = $lockedServerSha256
-                modelPath             = $pq2ModelPath
-                mmprojPath            = $bonsaiMmprojPath
-                estimatedTotalSeconds = $EstimatedTotalSeconds
-                timeBudgetSeconds     = $AllowanceSeconds
-                budgetReason          = $BudgetReason
-                ownerStartedTick      = $startedTick
-                ownerStartedUtc       = $startedUtc
-                ownerClockFrequency   = $clockFreq
-                workDeadlineTick      = $workDeadlineTick
-                profile               = $Profile
-                projectorVariant      = 'bonsai'
-                sourceBuildTrial      = $false
+        { $_ -in 'DiscoveryBonsai', 'DiscoveryZwz2' } {
+            $variant = if ($Mode -eq 'DiscoveryBonsai') { 'bonsai' } else { 'zwz2' }
+            $server = if ($variant -ceq 'bonsai') { & $resolveBonsaiServer } else { & $resolveZwz2Server }
+            $arm = Invoke-ProjectorDiscoveryArm -Variant $variant -Server $server -EstimatedSeconds $EstimatedTotalSeconds `
+                -RequestName "discover-$variant" -Workload "ZwZ2 discovery ($Profile, $variant)" -ReceiptPath $effectiveReceiptPath
+            $resultSummary = [ordered]@{ schemaVersion = 1; mode = $Mode; profile = $Profile }
+            if ($variant -ceq 'zwz2') {
+                $resultSummary['sourceBuildTrial'] = [bool]$server.sourceBuildTrial
             }
-            $run = Invoke-StagedZwz2Screen -ExePath $stagedTool.path -StageRoot $stageRoot -RequestName 'discover-bonsai' -Request $req
-            $armPowerAfter = ConvertTo-ObservedPowerSnapshot -Snapshot (Get-HostPowerSnapshot)
-            $elapsedMs = (([double]([Diagnostics.Stopwatch]::GetTimestamp() - $startedTick)) / $clockFreq) * 1000.0
-            $opErr = if ($run.exitCode -ne 0) { $run.stderrText } elseif ($null -ne $run.response -and $run.response.PSObject.Properties['error']) { [string]$run.response.error } else { '' }
-            $wrapped = Build-OwnerDiscoveryEnvelope -Workload "ZwZ2 discovery ($Profile, bonsai)" -RunnerRevision $runnerRevision `
-                -HelperSha256 $stagedTool.sha256 -EstimatedSeconds $EstimatedTotalSeconds -Allowance $AllowanceSeconds `
-                -Reason $BudgetReason -StartUtc $startedUtc -PowerBefore $armPowerBefore -PowerAfter $armPowerAfter `
-                -ExitCode $run.exitCode -OperatorError $opErr -ElapsedMsBeforeSeal $elapsedMs -DiscoveryReceipt $run.response
-            $receiptFile = Write-Utf8NoBomJson -Path $effectiveReceiptPath -Data $wrapped
-            $resultSummary = [ordered]@{
-                schemaVersion     = 1
-                mode              = $Mode
-                profile           = $Profile
-                stagedHelperSha256 = $stagedTool.sha256
-                receiptPath       = $receiptFile.path
-                receiptSha256     = $receiptFile.sha256
-                exitCode          = $run.exitCode
-                status            = if ($null -ne $run.response) { [string]$run.response.status } else { 'failed' }
-                repeatableGap     = if ($null -ne $run.response) { $run.response.repeatableGap } else { $null }
-                error             = $wrapped.operatorError
-            }
-        }
-        'DiscoveryZwz2' {
-            $zwz2Srv = & $resolveZwz2Server
-            $armPowerBefore = ConvertTo-ObservedPowerSnapshot -Snapshot (Get-HostPowerSnapshot)
-            $req = [ordered]@{
-                schemaVersion         = 1
-                operation             = 'discover'
-                serverPath            = $zwz2Srv.identity.path
-                serverSha256          = $zwz2Srv.identity.sha256
-                modelPath             = $pq2ModelPath
-                mmprojPath            = $zwz2MmprojPath
-                estimatedTotalSeconds = $EstimatedTotalSeconds
-                timeBudgetSeconds     = $AllowanceSeconds
-                budgetReason          = $BudgetReason
-                ownerStartedTick      = $startedTick
-                ownerStartedUtc       = $startedUtc
-                ownerClockFrequency   = $clockFreq
-                workDeadlineTick      = $workDeadlineTick
-                profile               = $Profile
-                projectorVariant      = 'zwz2'
-                sourceBuildTrial      = [bool]$zwz2Srv.sourceBuildTrial
-            }
-            $run = Invoke-StagedZwz2Screen -ExePath $stagedTool.path -StageRoot $stageRoot -RequestName 'discover-zwz2' -Request $req
-            $armPowerAfter = ConvertTo-ObservedPowerSnapshot -Snapshot (Get-HostPowerSnapshot)
-            $elapsedMs = (([double]([Diagnostics.Stopwatch]::GetTimestamp() - $startedTick)) / $clockFreq) * 1000.0
-            $opErr = if ($run.exitCode -ne 0) { $run.stderrText } elseif ($null -ne $run.response -and $run.response.PSObject.Properties['error']) { [string]$run.response.error } else { '' }
-            $wrapped = Build-OwnerDiscoveryEnvelope -Workload "ZwZ2 discovery ($Profile, zwz2)" -RunnerRevision $runnerRevision `
-                -HelperSha256 $stagedTool.sha256 -EstimatedSeconds $EstimatedTotalSeconds -Allowance $AllowanceSeconds `
-                -Reason $BudgetReason -StartUtc $startedUtc -PowerBefore $armPowerBefore -PowerAfter $armPowerAfter `
-                -ExitCode $run.exitCode -OperatorError $opErr -ElapsedMsBeforeSeal $elapsedMs -DiscoveryReceipt $run.response
-            $receiptFile = Write-Utf8NoBomJson -Path $effectiveReceiptPath -Data $wrapped
-            $resultSummary = [ordered]@{
-                schemaVersion      = 1
-                mode               = $Mode
-                profile            = $Profile
-                sourceBuildTrial   = [bool]$zwz2Srv.sourceBuildTrial
-                stagedHelperSha256 = $stagedTool.sha256
-                receiptPath        = $receiptFile.path
-                receiptSha256      = $receiptFile.sha256
-                exitCode           = $run.exitCode
-                status             = if ($null -ne $run.response) { [string]$run.response.status } else { 'failed' }
-                repeatableGap      = if ($null -ne $run.response) { $run.response.repeatableGap } else { $null }
-                error              = $wrapped.operatorError
-            }
+            $resultSummary['stagedHelperSha256'] = $stagedTool.sha256
+            $resultSummary['receiptPath'] = $arm.file.path
+            $resultSummary['receiptSha256'] = $arm.file.sha256
+            $resultSummary['exitCode'] = $arm.exitCode
+            $resultSummary['status'] = $arm.status
+            $resultSummary['repeatableGap'] = $arm.repeatableGap
+            $resultSummary['error'] = $arm.error
         }
         'DiscoveryPair' {
             $bonsaiSrv = & $resolveBonsaiServer
             $zwz2Srv = & $resolveZwz2Server
             $perArmEstimate = [Math]::Max(1, [int][Math]::Ceiling($EstimatedTotalSeconds / 2.0))
-
-            # Arm 1: Bonsai projector
-            $arm1PowerBefore = ConvertTo-ObservedPowerSnapshot -Snapshot (Get-HostPowerSnapshot)
-            $req1 = [ordered]@{
-                schemaVersion         = 1
-                operation             = 'discover'
-                serverPath            = $bonsaiSrv.path
-                serverSha256          = $lockedServerSha256
-                modelPath             = $pq2ModelPath
-                mmprojPath            = $bonsaiMmprojPath
-                estimatedTotalSeconds = $perArmEstimate
-                timeBudgetSeconds     = $AllowanceSeconds
-                budgetReason          = $BudgetReason
-                ownerStartedTick      = $startedTick
-                ownerStartedUtc       = $startedUtc
-                ownerClockFrequency   = $clockFreq
-                workDeadlineTick      = $workDeadlineTick
-                profile               = $Profile
-                projectorVariant      = 'bonsai'
-                sourceBuildTrial      = $false
-            }
-            $run1 = Invoke-StagedZwz2Screen -ExePath $stagedTool.path -StageRoot $stageRoot -RequestName 'discover-arm1-bonsai' -Request $req1
-            $arm1PowerAfter = ConvertTo-ObservedPowerSnapshot -Snapshot (Get-HostPowerSnapshot)
-            $arm1ElapsedMs = (([double]([Diagnostics.Stopwatch]::GetTimestamp() - $startedTick)) / $clockFreq) * 1000.0
-            $arm1Err = if ($run1.exitCode -ne 0) { $run1.stderrText } elseif ($null -ne $run1.response -and $run1.response.PSObject.Properties['error']) { [string]$run1.response.error } else { '' }
-            $arm1Wrapped = Build-OwnerDiscoveryEnvelope -Workload "ZwZ2 discovery pair arm 1 ($Profile, bonsai)" -RunnerRevision $runnerRevision `
-                -HelperSha256 $stagedTool.sha256 -EstimatedSeconds $perArmEstimate -Allowance $AllowanceSeconds `
-                -Reason $BudgetReason -StartUtc $startedUtc -PowerBefore $arm1PowerBefore -PowerAfter $arm1PowerAfter `
-                -ExitCode $run1.exitCode -OperatorError $arm1Err -ElapsedMsBeforeSeal $arm1ElapsedMs -DiscoveryReceipt $run1.response
-            $arm1File = Write-Utf8NoBomJson -Path (Join-Path -Path $effectiveOutputDir -ChildPath 'discovery-bonsai.json') -Data $arm1Wrapped
-            $arm1Ok = ($run1.exitCode -eq 0) -and ($null -ne $run1.response) -and ([string]$run1.response.status -cne 'unresolved')
+            $arm1 = Invoke-ProjectorDiscoveryArm -Variant bonsai -Server $bonsaiSrv -EstimatedSeconds $perArmEstimate `
+                -RequestName 'discover-arm1-bonsai' -Workload "ZwZ2 discovery pair arm 1 ($Profile, bonsai)" `
+                -ReceiptPath (Join-Path -Path $effectiveOutputDir -ChildPath 'discovery-bonsai.json')
 
             $arm2Summary = $null
             $compareResult = $null
             $readinessResult = $null
             $stoppedReason = $null
 
-            if (-not $arm1Ok) {
-                $detail = if (-not [string]::IsNullOrWhiteSpace($arm1Err)) { $arm1Err } else { "exit $($run1.exitCode)" }
+            if (-not $arm1.completed) {
+                $detail = if (-not [string]::IsNullOrWhiteSpace($arm1.error)) { $arm1.error } else { "exit $($arm1.exitCode)" }
                 $stoppedReason = "Arm 1 (bonsai) did not complete cleanly: $detail"
             } else {
                 $nowTick = [Diagnostics.Stopwatch]::GetTimestamp()
@@ -1175,65 +1116,38 @@ try {
                 if ($remainingSec -lt $perArmEstimate) {
                     $stoppedReason = "Stopped before Arm 2 (zwz2): remaining allowance $([Math]::Round($remainingSec, 2))s < per-arm estimate ${perArmEstimate}s."
                 } else {
-                    # Arm 2: ZwZ2 projector
-                    $arm2PowerBefore = ConvertTo-ObservedPowerSnapshot -Snapshot (Get-HostPowerSnapshot)
-                    $req2 = [ordered]@{
-                        schemaVersion         = 1
-                        operation             = 'discover'
-                        serverPath            = $zwz2Srv.identity.path
-                        serverSha256          = $zwz2Srv.identity.sha256
-                        modelPath             = $pq2ModelPath
-                        mmprojPath            = $zwz2MmprojPath
-                        estimatedTotalSeconds = $perArmEstimate
-                        timeBudgetSeconds     = $AllowanceSeconds
-                        budgetReason          = $BudgetReason
-                        ownerStartedTick      = $startedTick
-                        ownerStartedUtc       = $startedUtc
-                        ownerClockFrequency   = $clockFreq
-                        workDeadlineTick      = $workDeadlineTick
-                        profile               = $Profile
-                        projectorVariant      = 'zwz2'
-                        sourceBuildTrial      = [bool]$zwz2Srv.sourceBuildTrial
-                    }
-                    $run2 = Invoke-StagedZwz2Screen -ExePath $stagedTool.path -StageRoot $stageRoot -RequestName 'discover-arm2-zwz2' -Request $req2
-                    $arm2PowerAfter = ConvertTo-ObservedPowerSnapshot -Snapshot (Get-HostPowerSnapshot)
-                    $arm2ElapsedMs = (([double]([Diagnostics.Stopwatch]::GetTimestamp() - $startedTick)) / $clockFreq) * 1000.0
-                    $arm2Err = if ($run2.exitCode -ne 0) { $run2.stderrText } elseif ($null -ne $run2.response -and $run2.response.PSObject.Properties['error']) { [string]$run2.response.error } else { '' }
-                    $arm2Wrapped = Build-OwnerDiscoveryEnvelope -Workload "ZwZ2 discovery pair arm 2 ($Profile, zwz2)" -RunnerRevision $runnerRevision `
-                        -HelperSha256 $stagedTool.sha256 -EstimatedSeconds $perArmEstimate -Allowance $AllowanceSeconds `
-                        -Reason $BudgetReason -StartUtc $startedUtc -PowerBefore $arm2PowerBefore -PowerAfter $arm2PowerAfter `
-                        -ExitCode $run2.exitCode -OperatorError $arm2Err -ElapsedMsBeforeSeal $arm2ElapsedMs -DiscoveryReceipt $run2.response
-                    $arm2File = Write-Utf8NoBomJson -Path (Join-Path -Path $effectiveOutputDir -ChildPath 'discovery-zwz2.json') -Data $arm2Wrapped
-                    $arm2Ok = ($run2.exitCode -eq 0) -and ($null -ne $run2.response) -and ([string]$run2.response.status -cne 'unresolved')
+                    $arm2 = Invoke-ProjectorDiscoveryArm -Variant zwz2 -Server $zwz2Srv -EstimatedSeconds $perArmEstimate `
+                        -RequestName 'discover-arm2-zwz2' -Workload "ZwZ2 discovery pair arm 2 ($Profile, zwz2)" `
+                        -ReceiptPath (Join-Path -Path $effectiveOutputDir -ChildPath 'discovery-zwz2.json')
 
                     $arm2Summary = [ordered]@{
-                        receiptPath      = $arm2File.path
-                        receiptSha256    = $arm2File.sha256
+                        receiptPath      = $arm2.file.path
+                        receiptSha256    = $arm2.file.sha256
                         sourceBuildTrial = [bool]$zwz2Srv.sourceBuildTrial
                         serverSha256     = $zwz2Srv.identity.sha256
-                        powerBefore      = $arm2PowerBefore
-                        powerAfter       = $arm2PowerAfter
-                        exitCode         = $run2.exitCode
-                        status           = if ($null -ne $run2.response) { [string]$run2.response.status } else { 'failed' }
-                        repeatableGap    = if ($null -ne $run2.response) { $run2.response.repeatableGap } else { $null }
-                        error            = $arm2Wrapped.operatorError
+                        powerBefore      = $arm2.before
+                        powerAfter       = $arm2.after
+                        exitCode         = $arm2.exitCode
+                        status           = $arm2.status
+                        repeatableGap    = $arm2.repeatableGap
+                        error            = $arm2.error
                     }
 
-                    if (-not $arm2Ok) {
-                        $detail2 = if (-not [string]::IsNullOrWhiteSpace($arm2Err)) { $arm2Err } else { "exit $($run2.exitCode)" }
+                    if (-not $arm2.completed) {
+                        $detail2 = if (-not [string]::IsNullOrWhiteSpace($arm2.error)) { $arm2.error } else { "exit $($arm2.exitCode)" }
                         $stoppedReason = "Arm 2 (zwz2) did not complete cleanly: $detail2"
                     } else {
                         $zwz2ComparePin = [ordered]@{
-                            receiptPath   = $arm2File.path
-                            receiptSha256 = $arm2File.sha256
+                            receiptPath   = $arm2.file.path
+                            receiptSha256 = $arm2.file.sha256
                             helperSha256  = $stagedTool.sha256
                         }
                         if ($zwz2Srv.sourceBuildTrial) {
                             $zwz2ComparePin['sourceBuildServerSha256'] = $zwz2Srv.identity.sha256
                         }
                         $bonsaiPin = [ordered]@{
-                            receiptPath   = $arm1File.path
-                            receiptSha256 = $arm1File.sha256
+                            receiptPath   = $arm1.file.path
+                            receiptSha256 = $arm1.file.sha256
                             helperSha256  = $stagedTool.sha256
                         }
                         $compareReq = [ordered]@{
@@ -1277,15 +1191,15 @@ try {
                 elapsedMilliseconds   = [Math]::Round($totalElapsedMs, 3)
                 stoppedReason         = $stoppedReason
                 arm1Bonsai            = [ordered]@{
-                    receiptPath   = $arm1File.path
-                    receiptSha256 = $arm1File.sha256
+                    receiptPath   = $arm1.file.path
+                    receiptSha256 = $arm1.file.sha256
                     serverSha256  = $lockedServerSha256
-                    powerBefore   = $arm1PowerBefore
-                    powerAfter    = $arm1PowerAfter
-                    exitCode      = $run1.exitCode
-                    status        = if ($null -ne $run1.response) { [string]$run1.response.status } else { 'failed' }
-                    repeatableGap = if ($null -ne $run1.response) { $run1.response.repeatableGap } else { $null }
-                    error         = $arm1Wrapped.operatorError
+                    powerBefore   = $arm1.before
+                    powerAfter    = $arm1.after
+                    exitCode      = $arm1.exitCode
+                    status        = $arm1.status
+                    repeatableGap = $arm1.repeatableGap
+                    error         = $arm1.error
                 }
                 arm2Zwz2              = $arm2Summary
                 compareProjector      = $compareResult

@@ -1,5 +1,6 @@
 //! Bounded native-reference format admission and complete-state comparisons.
 
+use crate::require;
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -21,14 +22,6 @@ pub use teacher_forced::{
 
 const MODEL: &str = "e658f0f0736a03a4549535a439f9b07254ebf8ab88ae27cbe6e52d098ca5d1f5";
 const ADAPTER: &str = "f1669534803d340a496015f5c45125f3437b4d13ec764f40e34488ce83967f42";
-
-fn require(condition: bool, message: &str) -> crate::Result<()> {
-    if condition {
-        Ok(())
-    } else {
-        Err(message.into())
-    }
-}
 
 fn check_json_depth(value: &Value, depth: usize) -> crate::Result<()> {
     require(depth <= 64, "reference JSON nesting exceeds depth 64")?;
