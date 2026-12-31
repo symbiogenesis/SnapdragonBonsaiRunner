@@ -5716,35 +5716,10 @@ fn unpack_repacked_q6_k_8_tile(
         for half_idx in 0..2 {
             for sub in 0..2 {
                 let hs = half_idx * 2 + sub;
-                let sc_base = 16 + hs * 32;
-                let tuple_base = 144 + hs * 8 * 48;
-                let mut s_vecs = [[vdupq_n_s32(0); 4]; 4];
-                for q in 0..4 {
-                    let sc_s16 = vmovl_s8(load_s8x8(
-                        &block[sc_base + q * 8..sc_base + (q + 1) * 8]
-                            .as_chunks::<8>()
-                            .0[0],
-                    ));
-                    let sc_lo = vmovl_s16(vget_low_s16(sc_s16));
-                    let sc_hi = vmovl_high_s16(sc_s16);
-                    s_vecs[q] = [
-                        vzip1q_s32(sc_lo, sc_lo),
-                        vzip2q_s32(sc_lo, sc_lo),
-                        vzip1q_s32(sc_hi, sc_hi),
-                        vzip2q_s32(sc_hi, sc_hi),
-                    ];
-                }
+                let s_vecs = repacked_q6_k_pair_scales(block, hs);
                 for pair in 0..4 {
-                    let t_even = &block
-                        [tuple_base + (pair * 2) * 48..tuple_base + (pair * 2 + 1) * 48]
-                        .as_chunks::<48>()
-                        .0[0];
-                    let t_odd = &block
-                        [tuple_base + (pair * 2 + 1) * 48..tuple_base + (pair * 2 + 2) * 48]
-                        .as_chunks::<48>()
-                        .0[0];
-                    let w_even = unpack_repacked_q6_k_tuple(t_even, mask_0f, mask_30, bias_32);
-                    let w_odd = unpack_repacked_q6_k_tuple(t_odd, mask_0f, mask_30, bias_32);
+                    let (w_even, w_odd) =
+                        unpack_repacked_q6_k_pair(block, hs, pair, mask_0f, mask_30, bias_32);
                     for q in 0..4 {
                         store_s8x16_uninit(
                             vcombine_s8(vget_low_s8(w_even[q]), vget_low_s8(w_odd[q])),
@@ -6238,6 +6213,46 @@ fn prefetch_repacked_q6_k_8_block(block: &[u8; 1680]) {
         prefetch_l1(ptr.wrapping_add(off));
         off += 64;
     }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "neon")]
+fn repacked_q6_k_pair_scales(block: &[u8; 1680], hs: usize) -> [[int32x4_t; 4]; 4] {
+    // One scale per row, duplicated for both token columns of each SMMLA pair.
+    let scales = block[16..144].as_chunks::<8>().0;
+    let mut pairs = [[vdupq_n_s32(0); 4]; 4];
+    for q in 0..4 {
+        let widened = vmovl_s8(load_s8x8(&scales[hs * 4 + q]));
+        let lo = vmovl_s16(vget_low_s16(widened));
+        let hi = vmovl_high_s16(widened);
+        pairs[q] = [
+            vzip1q_s32(lo, lo),
+            vzip2q_s32(lo, lo),
+            vzip1q_s32(hi, hi),
+            vzip2q_s32(hi, hi),
+        ];
+    }
+    pairs
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "neon")]
+fn unpack_repacked_q6_k_pair(
+    block: &[u8; 1680],
+    hs: usize,
+    pair: usize,
+    mask_0f: uint8x16_t,
+    mask_30: uint8x16_t,
+    bias_32: int8x16_t,
+) -> ([int8x16_t; 4], [int8x16_t; 4]) {
+    let tuples = block[144..].as_chunks::<48>().0;
+    let even = hs * 8 + pair * 2;
+    (
+        unpack_repacked_q6_k_tuple(&tuples[even], mask_0f, mask_30, bias_32),
+        unpack_repacked_q6_k_tuple(&tuples[even + 1], mask_0f, mask_30, bias_32),
+    )
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -6830,35 +6845,10 @@ fn gemm_repacked_q6_k_8_8x_i8mm<const TOKENS: usize, const COL_PAIRS: usize>(
         for half_idx in 0..2 {
             for sub in 0..2 {
                 let hs = half_idx * 2 + sub;
-                let sc_base = 16 + hs * 32;
-                let tuple_base = 144 + hs * 8 * 48;
-                let mut s_vecs = [[vdupq_n_s32(0); 4]; 4];
-                for q in 0..4 {
-                    let sc_s16 = vmovl_s8(load_s8x8(
-                        &block[sc_base + q * 8..sc_base + (q + 1) * 8]
-                            .as_chunks::<8>()
-                            .0[0],
-                    ));
-                    let sc_lo = vmovl_s16(vget_low_s16(sc_s16));
-                    let sc_hi = vmovl_high_s16(sc_s16);
-                    s_vecs[q] = [
-                        vzip1q_s32(sc_lo, sc_lo),
-                        vzip2q_s32(sc_lo, sc_lo),
-                        vzip1q_s32(sc_hi, sc_hi),
-                        vzip2q_s32(sc_hi, sc_hi),
-                    ];
-                }
+                let s_vecs = repacked_q6_k_pair_scales(block, hs);
                 for pair in 0..4 {
-                    let t_even = &block
-                        [tuple_base + (pair * 2) * 48..tuple_base + (pair * 2 + 1) * 48]
-                        .as_chunks::<48>()
-                        .0[0];
-                    let t_odd = &block
-                        [tuple_base + (pair * 2 + 1) * 48..tuple_base + (pair * 2 + 2) * 48]
-                        .as_chunks::<48>()
-                        .0[0];
-                    let w_even = unpack_repacked_q6_k_tuple(t_even, mask_0f, mask_30, bias_32);
-                    let w_odd = unpack_repacked_q6_k_tuple(t_odd, mask_0f, mask_30, bias_32);
+                    let (w_even, w_odd) =
+                        unpack_repacked_q6_k_pair(block, hs, pair, mask_0f, mask_30, bias_32);
                     for q in 0..4 {
                         let w_0 = vcombine_s8(vget_low_s8(w_even[q]), vget_low_s8(w_odd[q]));
                         let w_1 = vcombine_s8(vget_high_s8(w_even[q]), vget_high_s8(w_odd[q]));
