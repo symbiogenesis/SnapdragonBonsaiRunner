@@ -68,6 +68,36 @@ enum ExecutionBackend {
 }
 
 impl ExecutionBackend {
+    const fn max_projections(self, resident: bool) -> usize {
+        match self {
+            Self::NativeQ2 => 168,
+            Self::GuardedHvx | Self::HmxBitplane => {
+                if resident {
+                    2
+                } else {
+                    4
+                }
+            }
+        }
+    }
+
+    const fn resident_weight_limit(self) -> u64 {
+        match self {
+            Self::NativeQ2 => NATIVE_Q2_MAX_RESIDENT_WEIGHT_BYTES,
+            Self::HmxBitplane => 2 * RESIDENT_WEIGHT_BYTES,
+            Self::GuardedHvx => 0,
+        }
+    }
+
+    fn valid_projections(self, projections: &[&str], resident: bool) -> bool {
+        let mut seen = BTreeSet::new();
+        projections.len() <= self.max_projections(resident)
+            && projections.first() == Some(&"blk.0.ffn_up.weight")
+            && projections
+                .iter()
+                .all(|&name| projection_dimensions(name, self).is_some() && seen.insert(name))
+    }
+
     const fn integer_values_per_token(self) -> u64 {
         match self {
             Self::GuardedHvx => 1_392_640,
@@ -221,19 +251,9 @@ impl Request {
 
     fn validate_selection(&self) -> Result<()> {
         let projections = self.projections();
-        let max_projections = match self.execution_backend {
-            ExecutionBackend::NativeQ2 => 168,
-            ExecutionBackend::GuardedHvx | ExecutionBackend::HmxBitplane => {
-                if self.resident_host_weights { 2 } else { 4 }
-            }
-        };
-        let unique: BTreeSet<&str> = projections.iter().copied().collect();
-        if !(1..=max_projections).contains(&projections.len())
-            || projections.first() != Some(&"blk.0.ffn_up.weight")
-            || unique.len() != projections.len()
-            || projections
-                .iter()
-                .any(|&name| projection_dimensions(name, self.execution_backend).is_none())
+        if !self
+            .execution_backend
+            .valid_projections(&projections, self.resident_host_weights)
         {
             return Err(
                 "Select valid unique layer projections beginning with blk.0.ffn_up.weight within the backend's projection limit."
@@ -243,16 +263,11 @@ impl Request {
         if self.resident_host_weights {
             let resident_bytes =
                 expected_resident_weight_bytes(&projections, self.execution_backend)?;
-            match self.execution_backend {
-                ExecutionBackend::HmxBitplane if resident_bytes <= 2 * RESIDENT_WEIGHT_BYTES => {}
-                ExecutionBackend::NativeQ2
-                    if resident_bytes <= NATIVE_Q2_MAX_RESIDENT_WEIGHT_BYTES => {}
-                _ => {
-                    return Err(
-                        "Resident host weights require the explicit HMX bitplane or native-q2 backend within its arena capacity."
-                            .into(),
-                    );
-                }
+            if resident_bytes > self.execution_backend.resident_weight_limit() {
+                return Err(
+                    "Resident host weights require the explicit HMX bitplane or native-q2 backend within its arena capacity."
+                        .into(),
+                );
             }
         }
         if self.batch_four_operations && self.batch_ten_operations {
@@ -582,51 +597,21 @@ fn result(
             let list = projections
                 .as_array()
                 .ok_or("The model result projections field must be an array.")?;
-            let max_projections = match backend {
-                ExecutionBackend::NativeQ2 => 168,
-                ExecutionBackend::GuardedHvx | ExecutionBackend::HmxBitplane => {
-                    if resident_host_weights {
-                        2
-                    } else {
-                        4
-                    }
-                }
-            };
-            let mut seen = BTreeSet::new();
-            let mut names = Vec::with_capacity(list.len());
-            if !(1..=max_projections).contains(&list.len())
-                || list.first().and_then(Value::as_str) != Some("blk.0.ffn_up.weight")
-            {
-                return Err(
-                    "The model result projections list is invalid or out of bounds.".into(),
-                );
+            const INVALID: &str = "The model result projections list is invalid or out of bounds.";
+            if list.len() > backend.max_projections(resident_host_weights) {
+                return Err(INVALID.into());
             }
-            for item in list {
-                let Some(name) = item.as_str() else {
-                    return Err(
-                        "The model result projections list is invalid or out of bounds.".into(),
-                    );
-                };
-                if projection_dimensions(name, backend).is_none() || !seen.insert(name) {
-                    return Err(
-                        "The model result projections list is invalid or out of bounds.".into(),
-                    );
-                }
-                names.push(name);
-            }
+            let names = list
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<Vec<_>>>()
+                .filter(|names| backend.valid_projections(names, resident_host_weights))
+                .ok_or(INVALID)?;
             let resident_bytes = expected_resident_weight_bytes(&names, backend)?;
-            if resident_host_weights {
-                let max_bytes = match backend {
-                    ExecutionBackend::NativeQ2 => NATIVE_Q2_MAX_RESIDENT_WEIGHT_BYTES,
-                    ExecutionBackend::HmxBitplane => 2 * RESIDENT_WEIGHT_BYTES,
-                    ExecutionBackend::GuardedHvx => 0,
-                };
-                if resident_bytes > max_bytes {
-                    return Err(
-                        "The model result projections list exceeds the resident arena bound."
-                            .into(),
-                    );
-                }
+            if resident_host_weights && resident_bytes > backend.resident_weight_limit() {
+                return Err(
+                    "The model result projections list exceeds the resident arena bound.".into(),
+                );
             }
             (
                 u64::try_from(list.len()).map_err(|error| error.to_string())?,
