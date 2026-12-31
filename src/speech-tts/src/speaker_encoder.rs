@@ -1334,11 +1334,18 @@ mod tests {
         Ok(())
     }
 
+    fn pointwise(in_c: usize, out_c: usize, weight: f32, bias: f32) -> TdnnConv1d {
+        TdnnConv1d {
+            out_c,
+            in_c,
+            kernel: 1,
+            dilation: 1,
+            weight: vec![weight; in_c * out_c],
+            bias: vec![bias; out_c],
+        }
+    }
+
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Constructs synthetic TDNN, SE-Res2Net, MFA, ASP, and FC layers in one end-to-end test."
-    )]
     fn ecapa_tdnn_speaker_encoder_extracts_finite_xvector() -> std::io::Result<()> {
         let cfg = AudioMelConfig {
             sample_rate: 24_000,
@@ -1352,14 +1359,7 @@ mod tests {
         let hidden = 4_usize;
         let scale = 2_usize;
         let make_block = |dilation: usize| SeRes2NetBlock {
-            tdnn1: TdnnConv1d {
-                out_c: hidden,
-                in_c: hidden,
-                kernel: 1,
-                dilation: 1,
-                weight: vec![0.1; hidden * hidden],
-                bias: vec![0.01; hidden],
-            },
+            tdnn1: pointwise(hidden, hidden, 0.1, 0.01),
             branches: vec![TdnnConv1d {
                 out_c: hidden / scale,
                 in_c: hidden / scale,
@@ -1368,31 +1368,10 @@ mod tests {
                 weight: vec![0.05; (hidden / scale) * (hidden / scale) * 3],
                 bias: vec![0.0; hidden / scale],
             }],
-            tdnn2: TdnnConv1d {
-                out_c: hidden,
-                in_c: hidden,
-                kernel: 1,
-                dilation: 1,
-                weight: vec![0.1; hidden * hidden],
-                bias: vec![0.0; hidden],
-            },
+            tdnn2: pointwise(hidden, hidden, 0.1, 0.0),
             se: SqueezeExcitation {
-                conv1: TdnnConv1d {
-                    out_c: 2,
-                    in_c: hidden,
-                    kernel: 1,
-                    dilation: 1,
-                    weight: vec![0.1; 2 * hidden],
-                    bias: vec![0.0; 2],
-                },
-                conv2: TdnnConv1d {
-                    out_c: hidden,
-                    in_c: 2,
-                    kernel: 1,
-                    dilation: 1,
-                    weight: vec![0.1; hidden * 2],
-                    bias: vec![0.0; hidden],
-                },
+                conv1: pointwise(hidden, 2, 0.1, 0.0),
+                conv2: pointwise(2, hidden, 0.1, 0.0),
             },
             scale,
         };
@@ -1408,40 +1387,12 @@ mod tests {
                 bias: vec![0.01; hidden],
             },
             blocks: [make_block(2), make_block(3), make_block(4)],
-            mfa: TdnnConv1d {
-                out_c: mfa_c,
-                in_c: mfa_c,
-                kernel: 1,
-                dilation: 1,
-                weight: vec![0.05; mfa_c * mfa_c],
-                bias: vec![0.0; mfa_c],
-            },
+            mfa: pointwise(mfa_c, mfa_c, 0.05, 0.0),
             asp: AttentiveStatPool {
-                tdnn: TdnnConv1d {
-                    out_c: 4,
-                    in_c: mfa_c * 3,
-                    kernel: 1,
-                    dilation: 1,
-                    weight: vec![0.02; 4 * mfa_c * 3],
-                    bias: vec![0.0; 4],
-                },
-                conv: TdnnConv1d {
-                    out_c: mfa_c,
-                    in_c: 4,
-                    kernel: 1,
-                    dilation: 1,
-                    weight: vec![0.02; mfa_c * 4],
-                    bias: vec![0.0; mfa_c],
-                },
+                tdnn: pointwise(mfa_c * 3, 4, 0.02, 0.0),
+                conv: pointwise(4, mfa_c, 0.02, 0.0),
             },
-            fc: TdnnConv1d {
-                out_c: 8,
-                in_c: mfa_c * 2,
-                kernel: 1,
-                dilation: 1,
-                weight: vec![0.05; 8 * mfa_c * 2],
-                bias: vec![0.01; 8],
-            },
+            fc: pointwise(mfa_c * 2, 8, 0.05, 0.01),
         };
         let audio: Vec<f32> = (0..64)
             .map(|i| (f32::from(u8::try_from(i).unwrap_or(0)) * 0.2).cos())
@@ -1494,31 +1445,10 @@ mod tests {
                     bias: vec![0.0; hidden / scale],
                 })
                 .collect(),
-            tdnn2: TdnnConv1d {
-                out_c: hidden,
-                in_c: hidden,
-                kernel: 1,
-                dilation: 1,
-                weight: vec![0.02; hidden * hidden],
-                bias: vec![0.0; hidden],
-            },
+            tdnn2: pointwise(hidden, hidden, 0.02, 0.0),
             se: SqueezeExcitation {
-                conv1: TdnnConv1d {
-                    out_c: 6,
-                    in_c: hidden,
-                    kernel: 1,
-                    dilation: 1,
-                    weight: vec![0.05; 6 * hidden],
-                    bias: vec![0.0; 6],
-                },
-                conv2: TdnnConv1d {
-                    out_c: hidden,
-                    in_c: 6,
-                    kernel: 1,
-                    dilation: 1,
-                    weight: vec![0.05; hidden * 6],
-                    bias: vec![0.0; hidden],
-                },
+                conv1: pointwise(hidden, 6, 0.05, 0.0),
+                conv2: pointwise(6, hidden, 0.05, 0.0),
             },
             scale,
         };
@@ -1536,40 +1466,12 @@ mod tests {
                 bias: vec![0.01; hidden],
             },
             blocks: [make_block(2), make_block(3), make_block(4)],
-            mfa: TdnnConv1d {
-                out_c: mfa_c,
-                in_c: mfa_c,
-                kernel: 1,
-                dilation: 1,
-                weight: vec![0.01; mfa_c * mfa_c],
-                bias: vec![0.0; mfa_c],
-            },
+            mfa: pointwise(mfa_c, mfa_c, 0.01, 0.0),
             asp: AttentiveStatPool {
-                tdnn: TdnnConv1d {
-                    out_c: 8,
-                    in_c: mfa_c * 3,
-                    kernel: 1,
-                    dilation: 1,
-                    weight: vec![0.01; 8 * mfa_c * 3],
-                    bias: vec![0.0; 8],
-                },
-                conv: TdnnConv1d {
-                    out_c: mfa_c,
-                    in_c: 8,
-                    kernel: 1,
-                    dilation: 1,
-                    weight: vec![0.01; mfa_c * 8],
-                    bias: vec![0.0; mfa_c],
-                },
+                tdnn: pointwise(mfa_c * 3, 8, 0.01, 0.0),
+                conv: pointwise(8, mfa_c, 0.01, 0.0),
             },
-            fc: TdnnConv1d {
-                out_c: 16,
-                in_c: mfa_c * 2,
-                kernel: 1,
-                dilation: 1,
-                weight: vec![0.02; 16 * mfa_c * 2],
-                bias: vec![0.01; 16],
-            },
+            fc: pointwise(mfa_c * 2, 16, 0.02, 0.01),
         };
         let seq_xvec = encoder.extract_xvector(&audio)?;
         for threads in [8_usize, 4, 2] {

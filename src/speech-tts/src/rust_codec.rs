@@ -232,6 +232,7 @@ fn snake<S: CodecSource + ?Sized>(
     )
 }
 
+#[cfg_attr(test, derive(Clone))]
 struct TransformerLayer {
     norm: Vec<f32>,
     norm_bias: Option<Vec<f32>>,
@@ -4100,6 +4101,79 @@ mod tests {
         }
     }
 
+    fn mimi_repacked_outputs(
+        make_proj: impl Fn(&str, usize, usize, usize) -> std::io::Result<super::LinearProjection>,
+        repack: impl FnMut(&mut super::LinearProjection),
+        is_repacked: impl Fn(&crate::engine::WeightQuantization) -> bool,
+    ) -> std::io::Result<(Vec<f32>, Vec<f32>)> {
+        let hidden = 256_usize;
+        let raw_layer = super::TransformerLayer {
+            norm: vec![1.0; hidden],
+            norm_bias: Some(vec![0.01; hidden]),
+            q: make_proj("tok_enc.blk.0.attn_q.weight", hidden, hidden, 1)?,
+            k: make_proj("tok_enc.blk.0.attn_k.weight", hidden, hidden, 2)?,
+            v: make_proj("tok_enc.blk.0.attn_v.weight", hidden, hidden, 3)?,
+            output: make_proj("tok_enc.blk.0.attn_output.weight", hidden, hidden, 4)?,
+            attn_scale: vec![0.9; hidden],
+            ffn_norm: vec![1.0; hidden],
+            ffn_bias: Some(vec![0.02; hidden]),
+            gate: Some(make_proj(
+                "tok_enc.blk.0.ffn_gate.weight",
+                hidden,
+                hidden,
+                5,
+            )?),
+            up: make_proj("tok_enc.blk.0.ffn_up.weight", hidden, hidden, 6)?,
+            down: make_proj("tok_enc.blk.0.ffn_down.weight", hidden, hidden, 7)?,
+            ffn_scale: vec![0.8; hidden],
+        };
+        let mut repacked_layer = raw_layer.clone();
+        repack_test_layer(&mut repacked_layer, repack);
+        if bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod {
+            for proj in [
+                &repacked_layer.q,
+                &repacked_layer.k,
+                &repacked_layer.v,
+                &repacked_layer.output,
+                &repacked_layer.up,
+                &repacked_layer.down,
+            ] {
+                assert!(is_repacked(&proj.weight));
+            }
+            assert!(
+                repacked_layer
+                    .gate
+                    .as_ref()
+                    .is_some_and(|gate| is_repacked(&gate.weight))
+            );
+        }
+
+        let make_tfm = |layer| super::Transformer {
+            threads: 2,
+            hidden,
+            heads: 4,
+            kv_heads: 4,
+            head_dim: 64,
+            window: Some(8),
+            theta: 10_000.0,
+            eps: 1e-5,
+            input: None,
+            output: None,
+            final_norm: None,
+            layers: vec![layer],
+        };
+        let raw_tfm = make_tfm(raw_layer);
+        let repacked_tfm = make_tfm(repacked_layer);
+        let mut raw_state = super::TransformerState::default();
+        let mut repacked_state = super::TransformerState::default();
+        let input: Vec<f32> = (0..hidden)
+            .map(|i| f32::from(i16::try_from((i * 13) % 31).unwrap_or(0) - 15) * 0.05)
+            .collect();
+        let raw_out = raw_tfm.step(&input, &mut raw_state)?;
+        let repacked_out = repacked_tfm.step(&input, &mut repacked_state)?;
+        Ok((raw_out, repacked_out))
+    }
+
     #[test]
     fn mimi_transformer_repacks_aligned_q4_k_projections_with_parity() -> std::io::Result<()> {
         let make_q4_proj = |name: &str, in_dim: usize, out_dim: usize, seed: usize| {
@@ -4139,89 +4213,16 @@ mod tests {
             )
         };
 
-        let hidden = 256_usize;
-        let raw_layer = super::TransformerLayer {
-            norm: vec![1.0; hidden],
-            norm_bias: Some(vec![0.01; hidden]),
-            q: make_q4_proj("tok_enc.blk.0.attn_q.weight", hidden, hidden, 1)?,
-            k: make_q4_proj("tok_enc.blk.0.attn_k.weight", hidden, hidden, 2)?,
-            v: make_q4_proj("tok_enc.blk.0.attn_v.weight", hidden, hidden, 3)?,
-            output: make_q4_proj("tok_enc.blk.0.attn_output.weight", hidden, hidden, 4)?,
-            attn_scale: vec![0.9; hidden],
-            ffn_norm: vec![1.0; hidden],
-            ffn_bias: Some(vec![0.02; hidden]),
-            gate: Some(make_q4_proj(
-                "tok_enc.blk.0.ffn_gate.weight",
-                hidden,
-                hidden,
-                5,
-            )?),
-            up: make_q4_proj("tok_enc.blk.0.ffn_up.weight", hidden, hidden, 6)?,
-            down: make_q4_proj("tok_enc.blk.0.ffn_down.weight", hidden, hidden, 7)?,
-            ffn_scale: vec![0.8; hidden],
-        };
-        let mut repacked_layer = super::TransformerLayer {
-            norm: raw_layer.norm.clone(),
-            norm_bias: raw_layer.norm_bias.clone(),
-            q: raw_layer.q.clone(),
-            k: raw_layer.k.clone(),
-            v: raw_layer.v.clone(),
-            output: raw_layer.output.clone(),
-            attn_scale: raw_layer.attn_scale.clone(),
-            ffn_norm: raw_layer.ffn_norm.clone(),
-            ffn_bias: raw_layer.ffn_bias.clone(),
-            gate: raw_layer.gate.clone(),
-            up: raw_layer.up.clone(),
-            down: raw_layer.down.clone(),
-            ffn_scale: raw_layer.ffn_scale.clone(),
-        };
-        repack_test_layer(
-            &mut repacked_layer,
+        let (raw_out, repacked_out) = mimi_repacked_outputs(
+            make_q4_proj,
             super::LinearProjection::repack_q4_k_if_aligned,
-        );
-        if bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod {
-            for proj in [
-                &repacked_layer.q,
-                &repacked_layer.k,
-                &repacked_layer.v,
-                &repacked_layer.output,
-                &repacked_layer.up,
-                &repacked_layer.down,
-            ] {
-                assert!(matches!(
-                    proj.weight,
+            |weight| {
+                matches!(
+                    weight,
                     crate::engine::WeightQuantization::RepackedQ4K8 { .. }
-                ));
-            }
-            assert!(matches!(
-                repacked_layer.gate.as_ref().map(|g| &g.weight),
-                Some(crate::engine::WeightQuantization::RepackedQ4K8 { .. })
-            ));
-        }
-
-        let make_tfm = |layer| super::Transformer {
-            threads: 2,
-            hidden,
-            heads: 4,
-            kv_heads: 4,
-            head_dim: 64,
-            window: Some(8),
-            theta: 10_000.0,
-            eps: 1e-5,
-            input: None,
-            output: None,
-            final_norm: None,
-            layers: vec![layer],
-        };
-        let raw_tfm = make_tfm(raw_layer);
-        let repacked_tfm = make_tfm(repacked_layer);
-        let mut raw_state = super::TransformerState::default();
-        let mut repacked_state = super::TransformerState::default();
-        let input: Vec<f32> = (0..hidden)
-            .map(|i| f32::from(i16::try_from((i * 13) % 31).unwrap_or(0) - 15) * 0.05)
-            .collect();
-        let raw_out = raw_tfm.step(&input, &mut raw_state)?;
-        let repacked_out = repacked_tfm.step(&input, &mut repacked_state)?;
+                )
+            },
+        )?;
         for (a, b) in repacked_out.iter().zip(&raw_out) {
             assert!((a - b).abs() <= 1e-6, "repacked={a} raw={b}");
         }
@@ -4273,89 +4274,16 @@ mod tests {
             )
         };
 
-        let hidden = 256_usize;
-        let raw_layer = super::TransformerLayer {
-            norm: vec![1.0; hidden],
-            norm_bias: Some(vec![0.01; hidden]),
-            q: make_q6_proj("tok_enc.blk.0.attn_q.weight", hidden, hidden, 1)?,
-            k: make_q6_proj("tok_enc.blk.0.attn_k.weight", hidden, hidden, 2)?,
-            v: make_q6_proj("tok_enc.blk.0.attn_v.weight", hidden, hidden, 3)?,
-            output: make_q6_proj("tok_enc.blk.0.attn_output.weight", hidden, hidden, 4)?,
-            attn_scale: vec![0.9; hidden],
-            ffn_norm: vec![1.0; hidden],
-            ffn_bias: Some(vec![0.02; hidden]),
-            gate: Some(make_q6_proj(
-                "tok_enc.blk.0.ffn_gate.weight",
-                hidden,
-                hidden,
-                5,
-            )?),
-            up: make_q6_proj("tok_enc.blk.0.ffn_up.weight", hidden, hidden, 6)?,
-            down: make_q6_proj("tok_enc.blk.0.ffn_down.weight", hidden, hidden, 7)?,
-            ffn_scale: vec![0.8; hidden],
-        };
-        let mut repacked_layer = super::TransformerLayer {
-            norm: raw_layer.norm.clone(),
-            norm_bias: raw_layer.norm_bias.clone(),
-            q: raw_layer.q.clone(),
-            k: raw_layer.k.clone(),
-            v: raw_layer.v.clone(),
-            output: raw_layer.output.clone(),
-            attn_scale: raw_layer.attn_scale.clone(),
-            ffn_norm: raw_layer.ffn_norm.clone(),
-            ffn_bias: raw_layer.ffn_bias.clone(),
-            gate: raw_layer.gate.clone(),
-            up: raw_layer.up.clone(),
-            down: raw_layer.down.clone(),
-            ffn_scale: raw_layer.ffn_scale.clone(),
-        };
-        repack_test_layer(
-            &mut repacked_layer,
+        let (raw_out, repacked_out) = mimi_repacked_outputs(
+            make_q6_proj,
             super::LinearProjection::repack_q6_k_if_aligned,
-        );
-        if bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod {
-            for proj in [
-                &repacked_layer.q,
-                &repacked_layer.k,
-                &repacked_layer.v,
-                &repacked_layer.output,
-                &repacked_layer.up,
-                &repacked_layer.down,
-            ] {
-                assert!(matches!(
-                    proj.weight,
+            |weight| {
+                matches!(
+                    weight,
                     crate::engine::WeightQuantization::RepackedQ6K8 { .. }
-                ));
-            }
-            assert!(matches!(
-                repacked_layer.gate.as_ref().map(|g| &g.weight),
-                Some(crate::engine::WeightQuantization::RepackedQ6K8 { .. })
-            ));
-        }
-
-        let make_tfm = |layer| super::Transformer {
-            threads: 2,
-            hidden,
-            heads: 4,
-            kv_heads: 4,
-            head_dim: 64,
-            window: Some(8),
-            theta: 10_000.0,
-            eps: 1e-5,
-            input: None,
-            output: None,
-            final_norm: None,
-            layers: vec![layer],
-        };
-        let raw_tfm = make_tfm(raw_layer);
-        let repacked_tfm = make_tfm(repacked_layer);
-        let mut raw_state = super::TransformerState::default();
-        let mut repacked_state = super::TransformerState::default();
-        let input: Vec<f32> = (0..hidden)
-            .map(|i| f32::from(i16::try_from((i * 13) % 31).unwrap_or(0) - 15) * 0.05)
-            .collect();
-        let raw_out = raw_tfm.step(&input, &mut raw_state)?;
-        let repacked_out = repacked_tfm.step(&input, &mut repacked_state)?;
+                )
+            },
+        )?;
         assert_eq!(
             repacked_out.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
             raw_out.iter().map(|v| v.to_bits()).collect::<Vec<_>>()

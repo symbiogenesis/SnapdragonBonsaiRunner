@@ -8537,6 +8537,61 @@ mod tests {
         Ok(())
     }
 
+    fn assert_repacked_parity(
+        packed: [&LinearProjection; 2],
+        repacked: [&LinearProjection; 2],
+        batches: &[usize],
+    ) -> std::io::Result<()> {
+        let in_dim = packed[0].in_dim;
+        for &batch in batches {
+            let inputs: Vec<f32> = (0..batch * in_dim)
+                .map(|i| f32::from(i16::try_from((i * 11 + 5) % 43).unwrap_or(0) - 21) * 0.03)
+                .collect();
+            for threads in [1_usize, 4] {
+                let single = |proj: &LinearProjection| -> std::io::Result<Vec<f32>> {
+                    let mut out = Vec::new();
+                    if batch == 1 {
+                        proj.forward_vec_into(&inputs, None, None, threads, &mut out)?;
+                    } else {
+                        proj.forward_batch_into(&inputs, batch, None, threads, &mut out)?;
+                    }
+                    Ok(out)
+                };
+                let group = |[a, b]: [&LinearProjection; 2]| -> std::io::Result<[Vec<f32>; 2]> {
+                    let mut left = Vec::new();
+                    let mut right = Vec::new();
+                    let mut targets = [(a, None, &mut left), (b, None, &mut right)];
+                    if batch == 1 {
+                        super::forward_group_into(&mut targets, &inputs, threads)?;
+                    } else {
+                        LinearProjection::forward_batch_group_into(
+                            &mut targets,
+                            &inputs,
+                            batch,
+                            threads,
+                        )?;
+                    }
+                    Ok([left, right])
+                };
+                let check = |name: &str, expected: &[f32], actual: &[f32]| {
+                    assert_eq!(
+                        actual.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                        expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                        "{} {name} out_dim={} batch={batch} threads={threads}",
+                        packed[0].name,
+                        packed[0].out_dim,
+                    );
+                };
+                check("single", &single(packed[0])?, &single(repacked[0])?);
+                let [want_a, want_b] = group(packed)?;
+                let [got_a, got_b] = group(repacked)?;
+                check("group_a", &want_a, &got_a);
+                check("group_b", &want_b, &got_b);
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn repacked_q8_0_8_matches_packed_q8_0_bit_exact_and_rejects_non_finite() -> std::io::Result<()>
     {
@@ -8588,80 +8643,11 @@ mod tests {
         let mut p_rep_nobias = p_q8_nobias.clone();
         p_rep_nobias.repack_q8_0_if_aligned();
 
-        for batch in [1_usize, 2, 8] {
-            let inputs: Vec<f32> = (0..batch * in_dim)
-                .map(|i| f32::from(i16::try_from((i * 11 + 5) % 43).unwrap_or(0) - 21) * 0.03)
-                .collect();
-            for threads in [1_usize, 4] {
-                let mut want = Vec::new();
-                let mut got = Vec::new();
-                if batch == 1 {
-                    p_packed.forward_vec_into(&inputs, None, None, threads, &mut want)?;
-                    p_repacked.forward_vec_into(&inputs, None, None, threads, &mut got)?;
-                } else {
-                    p_packed.forward_batch_into(&inputs, batch, None, threads, &mut want)?;
-                    p_repacked.forward_batch_into(&inputs, batch, None, threads, &mut got)?;
-                }
-                assert_eq!(
-                    got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                    want.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                    "RepackedQ8_0_8 single parity batch={batch} threads={threads}"
-                );
-
-                // Grouped dispatch parity across (RepackedQ8_0_8 + bias) and (RepackedQ8_0_8 no bias)
-                let mut want_a = Vec::new();
-                let mut want_b = Vec::new();
-                let mut got_a = Vec::new();
-                let mut got_b = Vec::new();
-                if batch == 1 {
-                    super::forward_group_into(
-                        &mut [
-                            (&p_packed, None, &mut want_a),
-                            (&p_q8_nobias, None, &mut want_b),
-                        ],
-                        &inputs,
-                        threads,
-                    )?;
-                    super::forward_group_into(
-                        &mut [
-                            (&p_repacked, None, &mut got_a),
-                            (&p_rep_nobias, None, &mut got_b),
-                        ],
-                        &inputs,
-                        threads,
-                    )?;
-                } else {
-                    LinearProjection::forward_batch_group_into(
-                        &mut [
-                            (&p_packed, None, &mut want_a),
-                            (&p_q8_nobias, None, &mut want_b),
-                        ],
-                        &inputs,
-                        batch,
-                        threads,
-                    )?;
-                    LinearProjection::forward_batch_group_into(
-                        &mut [
-                            (&p_repacked, None, &mut got_a),
-                            (&p_rep_nobias, None, &mut got_b),
-                        ],
-                        &inputs,
-                        batch,
-                        threads,
-                    )?;
-                }
-                assert_eq!(
-                    got_a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                    want_a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                    "RepackedQ8_0_8 group_a parity batch={batch} threads={threads}"
-                );
-                assert_eq!(
-                    got_b.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                    want_b.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                    "RepackedQ8_0_8 group_b parity batch={batch} threads={threads}"
-                );
-            }
-        }
+        assert_repacked_parity(
+            [&p_packed, &p_q8_nobias],
+            [&p_repacked, &p_rep_nobias],
+            &[1, 2, 8],
+        )?;
         Ok(())
     }
 
@@ -8696,79 +8682,11 @@ mod tests {
             let mut p_rep_nobias = p_q6_nobias.clone();
             p_rep_nobias.repack_q6_k_if_aligned();
 
-            for batch in [1_usize, 2, 4, 8, 9, 17] {
-                let inputs: Vec<f32> = (0..batch * in_dim)
-                    .map(|i| f32::from(i16::try_from((i * 11 + 5) % 43).unwrap_or(0) - 21) * 0.03)
-                    .collect();
-                for threads in [1_usize, 4] {
-                    let mut want = Vec::new();
-                    let mut got = Vec::new();
-                    if batch == 1 {
-                        p_packed.forward_vec_into(&inputs, None, None, threads, &mut want)?;
-                        p_repacked.forward_vec_into(&inputs, None, None, threads, &mut got)?;
-                    } else {
-                        p_packed.forward_batch_into(&inputs, batch, None, threads, &mut want)?;
-                        p_repacked.forward_batch_into(&inputs, batch, None, threads, &mut got)?;
-                    }
-                    assert_eq!(
-                        got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                        want.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                        "RepackedQ6K8 single parity out_dim={out_dim} batch={batch} threads={threads}"
-                    );
-
-                    let mut want_a = Vec::new();
-                    let mut want_b = Vec::new();
-                    let mut got_a = Vec::new();
-                    let mut got_b = Vec::new();
-                    if batch == 1 {
-                        super::forward_group_into(
-                            &mut [
-                                (&p_packed, None, &mut want_a),
-                                (&p_q6_nobias, None, &mut want_b),
-                            ],
-                            &inputs,
-                            threads,
-                        )?;
-                        super::forward_group_into(
-                            &mut [
-                                (&p_repacked, None, &mut got_a),
-                                (&p_rep_nobias, None, &mut got_b),
-                            ],
-                            &inputs,
-                            threads,
-                        )?;
-                    } else {
-                        LinearProjection::forward_batch_group_into(
-                            &mut [
-                                (&p_packed, None, &mut want_a),
-                                (&p_q6_nobias, None, &mut want_b),
-                            ],
-                            &inputs,
-                            batch,
-                            threads,
-                        )?;
-                        LinearProjection::forward_batch_group_into(
-                            &mut [
-                                (&p_repacked, None, &mut got_a),
-                                (&p_rep_nobias, None, &mut got_b),
-                            ],
-                            &inputs,
-                            batch,
-                            threads,
-                        )?;
-                    }
-                    assert_eq!(
-                        got_a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                        want_a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                        "RepackedQ6K8 group_a parity out_dim={out_dim} batch={batch} threads={threads}"
-                    );
-                    assert_eq!(
-                        got_b.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                        want_b.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                        "RepackedQ6K8 group_b parity out_dim={out_dim} batch={batch} threads={threads}"
-                    );
-                }
-            }
+            assert_repacked_parity(
+                [&p_packed, &p_q6_nobias],
+                [&p_repacked, &p_rep_nobias],
+                &[1, 2, 4, 8, 9, 17],
+            )?;
         }
 
         // Non-finite F16 `d` scale must leave the projection as Packed instead of repacking.
