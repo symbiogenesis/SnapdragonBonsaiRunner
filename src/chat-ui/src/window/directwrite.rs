@@ -1626,6 +1626,25 @@ mod tests {
         }
     }
 
+    fn rewrite_test_text(
+        text_shape: &epaint::TextShape,
+        clip: Rect,
+        scratch: &mut RewriteScratch,
+    ) -> Option<RewrittenTextOutput> {
+        build_rewritten_text(
+            text_shape,
+            clip,
+            1.0,
+            egui::Vec2::ZERO,
+            [1024, 512],
+            false,
+            1,
+            0,
+            scratch,
+            fake_shape_clusters,
+        )
+    }
+
     fn layout_test_galley(
         ctx: &egui::Context,
         text: &str,
@@ -1743,18 +1762,7 @@ mod tests {
         let text_shape = epaint::TextShape::new(Pos2::new(10.0, 10.0), galley, fallback);
         let clip = Rect::from_min_max(Pos2::ZERO, Pos2::new(500.0, 500.0));
         let mut scratch = RewriteScratch::default();
-        let out = build_rewritten_text(
-            &text_shape,
-            clip,
-            1.0,
-            egui::Vec2::ZERO,
-            [1024, 512],
-            false,
-            1,
-            0,
-            &mut scratch,
-            fake_shape_clusters,
-        );
+        let out = rewrite_test_text(&text_shape, clip, &mut scratch);
         let Some(out) = out else {
             assert!(out.is_some());
             return;
@@ -1785,18 +1793,7 @@ mod tests {
 
         let clip = Rect::from_min_max(Pos2::ZERO, Pos2::new(500.0, 500.0));
         let mut scratch = RewriteScratch::default();
-        let out = build_rewritten_text(
-            &text_shape,
-            clip,
-            1.0,
-            egui::Vec2::ZERO,
-            [1024, 512],
-            false,
-            1,
-            0,
-            &mut scratch,
-            fake_shape_clusters,
-        );
+        let out = rewrite_test_text(&text_shape, clip, &mut scratch);
         let Some(out) = out else {
             assert!(out.is_some());
             return;
@@ -1841,18 +1838,7 @@ mod tests {
         let text_shape = epaint::TextShape::new(Pos2::new(5.0, 5.0), galley, Color32::BLACK);
         let clip = Rect::from_min_max(Pos2::ZERO, Pos2::new(500.0, 500.0));
         let mut scratch = RewriteScratch::default();
-        let out = build_rewritten_text(
-            &text_shape,
-            clip,
-            1.0,
-            egui::Vec2::ZERO,
-            [1024, 512],
-            false,
-            1,
-            0,
-            &mut scratch,
-            fake_shape_clusters,
-        );
+        let out = rewrite_test_text(&text_shape, clip, &mut scratch);
         let Some(out) = out else {
             assert!(out.is_some());
             return;

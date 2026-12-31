@@ -996,21 +996,16 @@ mod tests {
         assert!(light_on_dark > dark_on_light);
     }
 
-    #[test]
-    fn gpu_cleartype_pipeline_renders_subpixel_text_to_offscreen_bgra8() {
-        let Some(mut engine) = DirectWriteEngine::new(None) else {
-            return;
-        };
-        let shaped = engine.shape_run(
-            FontSlot::Proportional,
-            "ClearType Typography",
-            22.0,
-            400.0,
-            22.0,
-            false,
-        );
+    fn glyph_requests(
+        engine: &mut DirectWriteEngine,
+        text: &str,
+        size: f32,
+        mut cursor_x: f32,
+        y_int_px: i32,
+        color: Color32,
+    ) -> Vec<GlyphDrawRequest> {
+        let shaped = engine.shape_run(FontSlot::Proportional, text, size, 400.0, size, false);
         let mut requests = Vec::new();
-        let mut cursor_x = 16.0_f32;
         for cluster in shaped.clusters.iter() {
             if let ClusterShape::Glyphs {
                 face_id,
@@ -1028,15 +1023,18 @@ mod tests {
                         em_size_q8: em_q8,
                         bin,
                         x_int_px: x_int,
-                        y_int_px: 48,
-                        color: Color32::from_rgb(30, 38, 32),
+                        y_int_px,
+                        color,
                     });
                     cursor_x += g.advance_px;
                 }
             }
         }
         assert!(!requests.is_empty());
+        requests
+    }
 
+    fn test_device(label: &str) -> Option<(wgpu::Device, wgpu::Queue, bool)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::DX12 | wgpu::Backends::VULKAN | wgpu::Backends::GL,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -1049,7 +1047,7 @@ mod tests {
                 apply_limit_buckets: false,
             }))
         else {
-            return;
+            return None;
         };
         let dual_src_supported = adapter
             .features()
@@ -1061,14 +1059,33 @@ mod tests {
         };
         let Some(Ok((device, queue))) =
             block_on_ready(adapter.request_device(&wgpu::DeviceDescriptor {
-                label: Some("dwrite_gpu_test_device"),
+                label: Some(label),
                 required_features,
                 ..Default::default()
             }))
         else {
+            return None;
+        };
+        Some((device, queue, dual_src_supported))
+    }
+
+    #[test]
+    fn gpu_cleartype_pipeline_renders_subpixel_text_to_offscreen_bgra8() {
+        let Some(mut engine) = DirectWriteEngine::new(None) else {
             return;
         };
-
+        let requests = glyph_requests(
+            &mut engine,
+            "ClearType Typography",
+            22.0,
+            16.0,
+            48,
+            Color32::from_rgb(30, 38, 32),
+        );
+        let Some((device, queue, dual_src_supported)) = test_device("dwrite_gpu_test_device")
+        else {
+            return;
+        };
         let target_format = wgpu::TextureFormat::Bgra8Unorm;
         let engine_arc = Arc::new(Mutex::new(engine));
         let resources =
@@ -1374,41 +1391,14 @@ mod tests {
         let Some(mut engine) = DirectWriteEngine::new(None) else {
             return;
         };
-        let shaped = engine.shape_run(
-            FontSlot::Proportional,
+        let base_requests = glyph_requests(
+            &mut engine,
             "Coalesced Batch Glyph",
             18.0,
-            400.0,
-            18.0,
-            false,
+            8.0,
+            24,
+            Color32::WHITE,
         );
-        let mut base_requests = Vec::new();
-        let mut cursor_x = 8.0_f32;
-        for cluster in shaped.clusters.iter() {
-            if let ClusterShape::Glyphs {
-                face_id,
-                em_size_px,
-                glyph_start,
-                glyph_end,
-            } = cluster.shape
-            {
-                let em_q8 = quantize_q8(em_size_px);
-                for g in shaped.cluster_glyphs(glyph_start, glyph_end) {
-                    let (x_int, bin) = SubpixelBin::from_pos(cursor_x + g.x_offset_px);
-                    base_requests.push(GlyphDrawRequest {
-                        face_id,
-                        glyph_id: g.glyph_id,
-                        em_size_q8: em_q8,
-                        bin,
-                        x_int_px: x_int,
-                        y_int_px: 24,
-                        color: Color32::WHITE,
-                    });
-                    cursor_x += g.advance_px;
-                }
-            }
-        }
-        assert!(!base_requests.is_empty());
 
         // Replicate into a large >2000-glyph coalesced callback exceeding INITIAL_VERTEX_CAPACITY.
         let mut large_requests = Vec::with_capacity(2_200);
@@ -1421,38 +1411,9 @@ mod tests {
         }
         assert!(large_requests.len() > INITIAL_VERTEX_CAPACITY / 4);
 
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::DX12 | wgpu::Backends::VULKAN | wgpu::Backends::GL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let Some(Ok(adapter)) =
-            block_on_ready(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::LowPower,
-                compatible_surface: None,
-                force_fallback_adapter: false,
-                apply_limit_buckets: false,
-            }))
-        else {
+        let Some((device, queue, _)) = test_device("dwrite_gpu_large_batch_device") else {
             return;
         };
-        let dual_src_supported = adapter
-            .features()
-            .contains(wgpu::Features::DUAL_SOURCE_BLENDING);
-        let required_features = if dual_src_supported {
-            wgpu::Features::DUAL_SOURCE_BLENDING
-        } else {
-            wgpu::Features::empty()
-        };
-        let Some(Ok((device, queue))) =
-            block_on_ready(adapter.request_device(&wgpu::DeviceDescriptor {
-                label: Some("dwrite_gpu_large_batch_device"),
-                required_features,
-                ..Default::default()
-            }))
-        else {
-            return;
-        };
-
         let engine_arc = Arc::new(Mutex::new(engine));
         let resources = DirectWriteGpuResources::new(
             &device,
